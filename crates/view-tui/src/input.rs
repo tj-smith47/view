@@ -330,6 +330,9 @@ pub struct InputSource {
     fatal_signal: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// The last `SIGINT` or `SIGQUIT`.
     interrupt_signal: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Held for its `Drop`, which unregisters every signal hook this
+    /// handle took.
+    _hooks: SignalHooks,
     dead: bool,
     /// Armed for [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP) after a
     /// startup that wrote the capability probe's queries. See
@@ -441,6 +444,105 @@ fn swallowed_while_lent(signal: usize) -> bool {
     [signal_hook::consts::SIGINT, signal_hook::consts::SIGQUIT]
         .into_iter()
         .any(|s| usize::try_from(s).is_ok_and(|s| s == signal))
+}
+
+/// The signal-hook registrations one [`InputSource`] takes, released when it
+/// is dropped.
+///
+/// Each pipe registration owns a write end until it is unregistered, so a
+/// handle that dropped its ids kept a descriptor per registration and a
+/// handler per signal for the rest of the process.
+#[cfg(unix)]
+struct SignalHooks(Vec<signal_hook::SigId>);
+
+#[cfg(unix)]
+impl SignalHooks {
+    /// Registers the SIGWINCH pipe and the hooks of every signal in
+    /// `fatal` ([`FATAL_SIGNALS`] outside tests). A registration that fails
+    /// drops the ones already taken with it.
+    fn register(
+        winch_write: OwnedFd,
+        fatal_write: &OwnedFd,
+        fatal_signal: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        interrupt_signal: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fatal: &[std::ffi::c_int],
+    ) -> std::io::Result<Self> {
+        let mut hooks = Self(Vec::new());
+        hooks.0.push(signal_hook::low_level::pipe::register(
+            signal_hook::consts::SIGWINCH,
+            winch_write,
+        )?);
+        // one signal's hooks run in registration order, so the ones below
+        // are ordered by what each of them makes true for the next:
+        //
+        // 1. the number is recorded first, so a byte on the pipe always
+        //    has a signal to read behind it;
+        // 2. the shutdown is armed on a flag still false, so it fires on
+        //    the *second* delivery only -- a loop too wedged to reach its
+        //    own quit stays killable with a repeat `kill`, not just
+        //    `SIGKILL`;
+        // 3. the flag is raised, arming that second delivery;
+        // 4. the byte wakes the readiness poll last of all.
+        //
+        // that repeat-signal escape hatch is a deliberately blunt one:
+        // `_exit` runs from the handler, so a second signal ends the process
+        // with raw mode on, the alternate screen up and the kitty keyboard
+        // protocol still pushed. It is still the better outcome, because the
+        // alternative is an editor that cannot be ended without `SIGKILL`,
+        // and a `reset` repairs a terminal where a lost session cannot be
+        // recovered. Only `SIGHUP` and `SIGTERM` arm it: a program the
+        // terminal is lent to raises `SIGINT` and `SIGQUIT` from its own
+        // keys, as often as its user presses them, and the handler cannot
+        // tell whether the terminal is lent when one lands.
+        let repeat = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        for &signal in fatal {
+            // a signal that cannot be recorded is left unregistered rather
+            // than recorded as 0, which is `take_fatal_signal`'s "nothing
+            // delivered" answer and would spin the readiness poll on a woken
+            // fd with no message behind it
+            let Ok(recorded) = usize::try_from(signal) else {
+                continue;
+            };
+            let interrupt = swallowed_while_lent(recorded);
+            let slot = if interrupt {
+                interrupt_signal
+            } else {
+                fatal_signal
+            };
+            hooks.0.push(signal_hook::flag::register_usize(
+                signal,
+                std::sync::Arc::clone(slot),
+                recorded,
+            )?);
+            if !interrupt {
+                hooks
+                    .0
+                    .push(signal_hook::flag::register_conditional_shutdown(
+                        signal,
+                        128 + signal,
+                        std::sync::Arc::clone(&repeat),
+                    )?);
+                hooks.0.push(signal_hook::flag::register(
+                    signal,
+                    std::sync::Arc::clone(&repeat),
+                )?);
+            }
+            hooks.0.push(signal_hook::low_level::pipe::register(
+                signal,
+                fatal_write.try_clone()?,
+            )?);
+        }
+        Ok(hooks)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SignalHooks {
+    fn drop(&mut self) {
+        for id in self.0.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -574,58 +676,16 @@ impl InputSource {
     fn open_with(guard: Option<LateReplyGuard>) -> std::io::Result<Self> {
         let tty = TtyFd::open()?;
         let (winch_read, winch_write) = new_signal_pipe()?;
-        signal_hook::low_level::pipe::register(signal_hook::consts::SIGWINCH, winch_write)?;
         let (fatal_read, fatal_write) = new_signal_pipe()?;
         let fatal_signal = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let interrupt_signal = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        // one signal's hooks run in registration order, so the ones below
-        // are ordered by what each of them makes true for the next:
-        //
-        // 1. the number is recorded first, so a byte on the pipe always
-        //    has a signal to read behind it;
-        // 2. the shutdown is armed on a flag still false, so it fires on
-        //    the *second* delivery only -- a loop too wedged to reach its
-        //    own quit stays killable with a repeat `kill`, not just
-        //    `SIGKILL`;
-        // 3. the flag is raised, arming that second delivery;
-        // 4. the byte wakes the readiness poll last of all.
-        //
-        // that repeat-signal escape hatch is a deliberately blunt one:
-        // `_exit` runs from the handler, so a second signal ends the process
-        // with raw mode on, the alternate screen up and the kitty keyboard
-        // protocol still pushed. It is still the better outcome, because the
-        // alternative is an editor that cannot be ended without `SIGKILL`,
-        // and a `reset` repairs a terminal where a lost session cannot be
-        // recovered. Only `SIGHUP` and `SIGTERM` arm it: a program the
-        // terminal is lent to raises `SIGINT` and `SIGQUIT` from its own
-        // keys, as often as its user presses them, and the handler cannot
-        // tell whether the terminal is lent when one lands.
-        let repeat = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        for signal in FATAL_SIGNALS {
-            // a signal that cannot be recorded is left unregistered rather
-            // than recorded as 0, which is `take_fatal_signal`'s "nothing
-            // delivered" answer and would spin the readiness poll on a woken
-            // fd with no message behind it
-            let Ok(recorded) = usize::try_from(signal) else {
-                continue;
-            };
-            let interrupt = swallowed_while_lent(recorded);
-            let slot = if interrupt {
-                &interrupt_signal
-            } else {
-                &fatal_signal
-            };
-            signal_hook::flag::register_usize(signal, std::sync::Arc::clone(slot), recorded)?;
-            if !interrupt {
-                signal_hook::flag::register_conditional_shutdown(
-                    signal,
-                    128 + signal,
-                    std::sync::Arc::clone(&repeat),
-                )?;
-                signal_hook::flag::register(signal, std::sync::Arc::clone(&repeat))?;
-            }
-            signal_hook::low_level::pipe::register(signal, fatal_write.try_clone()?)?;
-        }
+        let hooks = SignalHooks::register(
+            winch_write,
+            &fatal_write,
+            &fatal_signal,
+            &interrupt_signal,
+            &FATAL_SIGNALS,
+        )?;
         let mut source = Self {
             tty,
             winch_read,
@@ -633,6 +693,7 @@ impl InputSource {
             fatal_write,
             fatal_signal,
             interrupt_signal,
+            _hooks: hooks,
             dead: false,
             guard: None,
             guard_msgs: std::collections::VecDeque::new(),
@@ -1167,6 +1228,167 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
+    /// Held by every test here that registers `SIGUSR1` or `SIGUSR2`: a
+    /// signal one of them raises reaches every hook registered at that
+    /// moment, and would write a byte into another test's pipe.
+    static SIGNAL_HOOKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Dropping the hooks unregisters every one of them: the flags they
+    /// set are back to this test's own reference, and both pipes read end
+    /// of file, which a pipe does only once every write end a registration
+    /// held is closed. `SIGUSR1` and `SIGUSR2` stand in for the fatal set,
+    /// whose own members would leave this binary's `SIGINT` and `SIGTERM`
+    /// handled by nothing once the hooks are gone.
+    #[test]
+    fn dropping_the_signal_hooks_releases_every_registration_and_descriptor() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+        let _hooks = SIGNAL_HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (winch_read, winch_write) = new_signal_pipe().unwrap();
+        let (fatal_read, fatal_write) = new_signal_pipe().unwrap();
+        let fatal = Arc::new(AtomicUsize::new(0));
+        let interrupt = Arc::new(AtomicUsize::new(0));
+        let hooks = SignalHooks::register(
+            winch_write,
+            &fatal_write,
+            &fatal,
+            &interrupt,
+            &[signal_hook::consts::SIGUSR1, signal_hook::consts::SIGUSR2],
+        )
+        .unwrap();
+        assert_eq!(Arc::strong_count(&fatal), 3, "one per registered signal");
+        drop(hooks);
+        drop(fatal_write);
+        assert_eq!(
+            Arc::strong_count(&fatal),
+            1,
+            "a flag hook outlived the drop"
+        );
+        assert_eq!(Arc::strong_count(&interrupt), 1);
+        let mut byte = [0_u8; 1];
+        for (name, read) in [("SIGWINCH", &winch_read), ("fatal", &fatal_read)] {
+            wait_readable(read.as_fd());
+            assert_eq!(
+                rustix::io::read(read, &mut byte),
+                Ok(0),
+                "a {name} pipe registration still holds its write end"
+            );
+        }
+    }
+
+    /// Blocks until `read` is readable, for up to the host deadline: a byte
+    /// has arrived, or every write end is closed.
+    ///
+    /// Other tests in this binary start children, and a child forked while
+    /// a write end is open holds its own copy until it execs, or until it
+    /// exits where the end is not yet close-on-exec (macOS sets the flag
+    /// after the pipe is made). An end this test closed can stay open in
+    /// that child for a moment after.
+    fn wait_readable(read: BorrowedFd<'_>) {
+        let budget = view_test_support::host_deadline(Duration::from_secs(2));
+        let timeout = rustix::event::Timespec {
+            tv_sec: i64::try_from(budget.as_secs()).unwrap(),
+            tv_nsec: i64::from(budget.subsec_nanos()),
+        };
+        let mut fds = [rustix::event::PollFd::from_borrowed_fd(
+            read,
+            rustix::event::PollFlags::IN,
+        )];
+        let _ = rustix::event::poll(&mut fds, Some(&timeout));
+    }
+
+    /// A registration that fails partway releases the ones taken before it:
+    /// signal 9999 exists nowhere, so its first hook is refused after
+    /// `SIGUSR1`'s four are in.
+    #[test]
+    fn a_registration_refused_partway_releases_the_hooks_before_it() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+        let _hooks = SIGNAL_HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (winch_read, winch_write) = new_signal_pipe().unwrap();
+        let (fatal_read, fatal_write) = new_signal_pipe().unwrap();
+        let fatal = Arc::new(AtomicUsize::new(0));
+        let interrupt = Arc::new(AtomicUsize::new(0));
+        let refused = SignalHooks::register(
+            winch_write,
+            &fatal_write,
+            &fatal,
+            &interrupt,
+            &[signal_hook::consts::SIGUSR1, 9999],
+        );
+        assert!(refused.is_err(), "signal 9999 was accepted");
+        drop(fatal_write);
+        assert_eq!(
+            Arc::strong_count(&fatal),
+            1,
+            "a flag hook outlived the refusal"
+        );
+        let mut byte = [0_u8; 1];
+        for (name, read) in [("SIGWINCH", &winch_read), ("fatal", &fatal_read)] {
+            wait_readable(read.as_fd());
+            assert_eq!(
+                rustix::io::read(read, &mut byte),
+                Ok(0),
+                "a {name} pipe registration outlived the refusal"
+            );
+        }
+    }
+
+    /// Hooks registered after an earlier set was dropped receive the
+    /// signal, and the dropped set's flag does not: a reopened handle wakes
+    /// on its own pipe, and nothing of the handle before it still runs.
+    #[test]
+    fn hooks_registered_after_a_drop_receive_the_signal_alone() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let _hooks = SIGNAL_HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let usr1 = signal_hook::consts::SIGUSR1;
+        let register = || {
+            let (_, winch_write) = new_signal_pipe().unwrap();
+            let (fatal_read, fatal_write) = new_signal_pipe().unwrap();
+            let fatal = Arc::new(AtomicUsize::new(0));
+            let interrupt = Arc::new(AtomicUsize::new(0));
+            let hooks =
+                SignalHooks::register(winch_write, &fatal_write, &fatal, &interrupt, &[usr1])
+                    .unwrap();
+            (hooks, fatal_read, fatal)
+        };
+        let (first, first_read, first_flag) = register();
+        drop(first);
+        let (second, second_read, second_flag) = register();
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::USR1)
+            .unwrap();
+        wait_readable(second_read.as_fd());
+        let mut byte = [0_u8; 1];
+        assert_eq!(
+            rustix::io::read(&second_read, &mut byte),
+            Ok(1),
+            "the second set's pipe saw no signal"
+        );
+        assert_eq!(
+            second_flag.load(Ordering::SeqCst),
+            usize::try_from(usr1).unwrap(),
+            "the second set's flag saw no signal"
+        );
+        assert_eq!(
+            first_flag.load(Ordering::SeqCst),
+            0,
+            "a dropped set's flag still ran"
+        );
+        assert_ne!(
+            rustix::io::read(&first_read, &mut byte),
+            Ok(1),
+            "a dropped set's pipe still received a byte"
+        );
+        drop(second);
+    }
+
     /// One decoder, in the guard's window and out of it: a second reader
     /// of the same fd is what folded a doubled `ESC` into one Escape key
     /// and held a bare `ESC [` forever, and either is back the moment a
@@ -1240,6 +1462,7 @@ mod tests {
             "a live far end with nothing ready is not a hangup"
         );
         drop(write);
+        wait_readable(read.as_fd());
         assert!(
             terminal_hungup(read.as_fd()),
             "a closed far end answers POLLHUP for a mask the kernel watches"
