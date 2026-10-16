@@ -1085,7 +1085,9 @@ mod tests {
         assert_eq!(path.dirs, ["/h/.terminfo", "/b", "/c"].map(PathBuf::from));
         assert_eq!(
             SearchPath::from_env(|_| None).dirs,
-            split_list(RELEASE_DIRS.as_ref()).collect::<Vec<_>>()
+            split_list(RELEASE_DIRS.as_ref())
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .collect::<Vec<_>>()
         );
         let empty = |name: &str| matches!(name, "TERMINFO" | "HOME").then(|| "".into());
         let path = SearchPath::from_env(empty);

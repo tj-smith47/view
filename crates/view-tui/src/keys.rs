@@ -1581,9 +1581,11 @@ mod tests {
     }
 
     /// nvim reads the codepoint of `CSI u` with no field from a slot the
-    /// key before it set: alone `ESC CSI u` types `<M-ÿ>`, after `CSI A`
-    /// both forms crash nvim, and after `CSI ; u` the bare one types `ÿ`.
-    /// With no reading of nvim's to match, view types the empty field's.
+    /// key before it set, so its reading is undefined and differs by build:
+    /// alone `ESC CSI u` types `<M-ÿ>`; after `CSI A` the Homebrew 0.12.4
+    /// build crashes on both forms where the release build types `ÿ` or
+    /// `<M-ý>` and garbage; after `CSI ; u` the bare one types `ÿ`. With no
+    /// reading of nvim's to match, view types the empty field's.
     #[test]
     fn a_csi_u_with_no_codepoint_field_reads_as_an_empty_one() {
         assert_eq!(encode_residue_bytes(b"\x1b[u", &[]), vec!["\u{ff}"]);

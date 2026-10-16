@@ -406,6 +406,19 @@ mod tests {
     }
 
     #[test]
+    fn the_editors_own_list_is_the_one_its_keys_are_named_from() {
+        let root = view_test_support::ScratchDir::new("engine-dirs").unwrap();
+        let bin = write(
+            &root.join("bin/nvim"),
+            &elf_image(&rodata_with(LIST), "libc.so.6", ""),
+        );
+        assert_eq!(
+            super::super::engine_dirs(&bin),
+            OsString::from_vec(LIST.to_vec())
+        );
+    }
+
+    #[test]
     fn an_elf_editor_linking_unibilium_names_the_librarys_list() {
         let root = view_test_support::ScratchDir::new("engine-elf-lib").unwrap();
         write(
