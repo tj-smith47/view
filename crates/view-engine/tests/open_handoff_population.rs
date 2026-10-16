@@ -14,6 +14,11 @@
 //! any cell whose verdict is another, which includes a cell that now matches
 //! nvim where a difference was expected, so a fix moves its cells to `SAME` in
 //! the file in the commit that makes it.
+//! `every_cause_fits_the_cells_it_labels` holds each cause to the cells its
+//! row in the plan's ledger can describe, from the request, answer,
+//! invocation, reporter and differing fields, and
+//! `every_hand_checked_cell_carries_the_cause_its_values_show` holds the
+//! causes read by hand off recorded values.
 //!
 //! `task test` runs the cells marked `cover`: every pair of axis values, a
 //! cell of every cause, and the probes, which
@@ -1346,6 +1351,248 @@ fn every_cause_has_a_cell_in_the_cover_set() {
     }
     let missing: Vec<_> = all.difference(&covered).collect();
     assert!(missing.is_empty(), "causes with no cover cell: {missing:?}");
+}
+
+/// Reporters that leave the handler with no error: bare nvim's `try`
+/// catches none of them.
+const QUIET_REPORTERS: &[&str] = &[
+    "v-echomsg",
+    "v-echo",
+    "v-silent-echoerr",
+    "v-set-errmsg",
+    "v-none",
+    "l-cmd-echomsg",
+    "l-echo",
+    "l-errwrite-nonl",
+    "l-notify-warn",
+    "l-outwrite",
+    "l-print",
+    "l-vimprint",
+    "l-set-errmsg",
+    "l-none",
+];
+
+/// Lua errors a `pcall` swallows. The error message an API call writes
+/// is shown through one.
+const LUA_ERRORS: &[&str] = &[
+    "l-error",
+    "l-error-tbl",
+    "l-error-nil",
+    "l-cmd-echoerr",
+    "l-nvim-command",
+    "l-exec2",
+];
+
+/// Pattern spellings that match the picture in neither engine, so no
+/// handler answers whatever the case sets.
+const UNMATCHED_PATTERNS: &[&str] = &["$PD/s/*", "s/[!x]png", "S/[[=.=]]PNG"];
+
+/// One cell as its row in `verdicts.tsv` names it.
+struct LabelledCell<'a> {
+    request: bool,
+    rep: &'a str,
+    shape: &'a str,
+    answer: &'a str,
+    inv: &'a str,
+    state: &'a str,
+    fields: BTreeSet<&'a str>,
+}
+
+impl LabelledCell<'_> {
+    /// Whether the handler leaves with an error, which `D2`, `D1-second`
+    /// and `D13/D16` state that it did.
+    fn raised(&self) -> bool {
+        self.shape == "then-error"
+            || !QUIET_REPORTERS.contains(&self.rep)
+                && !(self.shape == "pcall" && LUA_ERRORS.contains(&self.rep))
+    }
+
+    fn unanswered(&self) -> bool {
+        self.answer.starts_with("n:")
+    }
+
+    fn key(&self) -> char {
+        self.answer.chars().last().unwrap_or_default()
+    }
+
+    /// Whether `cause` can describe this cell, from the request, answer,
+    /// invocation, reporter and fields its ledger row states; `None` for a
+    /// cause the ledger has no row for.
+    fn fits(&self, cause: &str) -> Option<bool> {
+        let typed = !self.request;
+        let has = |f: &str| self.fields.contains(f);
+        let silent = matches!(self.inv, "silent" | "silent!");
+        let second = matches!(self.shape, "top2" | "func2" | "twice" | "then-error");
+        let try_no_catch = matches!(self.shape, "trync" | "tryfin");
+        Some(match cause {
+            "D15" => self.unanswered() && (self.request || self.inv == "try"),
+            "D5/D11" => self.inv == "bufload",
+            "D13" => self.unanswered(),
+            "D13/D16" => self.unanswered() && self.raised(),
+            "D10" => {
+                (matches!(self.shape, "func" | "func2" | "abort")
+                    || try_no_catch
+                    || matches!(self.rep, "v-func-echoerr" | "v-user-au" | "v-set-bad"))
+                    && self.fields.iter().any(|f| *f != "cap")
+            }
+            "D10-thrown" => typed && second && self.rep == "v-throw",
+            "D2" => typed && self.key() == 'a' && self.raised(),
+            "D3" => self.request && self.answer == "b:r",
+            "D9" | "N-2" | "N-7" => self.inv == "redir" && has("cap"),
+            "D1-second" => typed && second && self.raised(),
+            "D1-after" => typed && self.answer.starts_with("a:"),
+            "D1-try" | "N-3" => typed && try_no_catch,
+            "D14" => self.inv == "silent!" && self.rep == "v-echomsg",
+            "D6" => self.state == "noext" && has("rpc"),
+            "N-1" => self.inv == "second" && matches!(self.key(), 'q' | 'a' | 'r'),
+            "N-4" => self.key() == 'r',
+            "N-6" => self.rep == "v-echo" && silent,
+            "N-8" => self.request && self.key() == 'a' && self.inv == "try",
+            "N-9" => self.shape == "sched" && self.unanswered() && has("errmsg"),
+            "N-10" => self.request && self.inv == "silent!" && try_no_catch && has("rpc"),
+            "V-1" => typed && self.shape == "abort",
+            "V-2" => self.inv == "silent!" && self.unanswered() && has("errmsg"),
+            "C-1" => matches!(self.rep, "l-cached-echo" | "l-cached-notify"),
+            "C-1-class" => self.rep == "v-echo-err" && !silent,
+            "C-2" => matches!(self.rep, "l-errwriteln-ml" | "v-errwriteln-ml"),
+            "C-3" => {
+                self.inv == "silent"
+                    && matches!(
+                        self.rep,
+                        "l-print" | "l-vimprint" | "l-notify-err" | "l-notify-warn"
+                    )
+            }
+            "C-3-class" => {
+                matches!(self.rep, "v-echo-err" | "l-echo-err" | "l-echo-err-nohist") && silent
+            }
+            "C-4" => self.inv == "silent" && self.rep == "v-echomsg",
+            "C-6" => self.shape == "then-error",
+            "C-7" => matches!(self.rep, "l-cmd-echomsg" | "l-outwrite"),
+            "C-8" => self.rep == "l-echo-err-chunks",
+            "C-9" => self.rep == "v-notify",
+            "C-10" => self.rep == "v-lua-errwriteln",
+            "C-11" => matches!(self.rep, "l-errwriteln-empty" | "v-errwriteln-empty"),
+            _ => return None,
+        })
+    }
+}
+
+/// The cell a population row names, or `None` for a probe, whose shape no
+/// axis states.
+fn labelled_cell<'a>(id: &'a str, request: bool, verdict: &'a str) -> Option<LabelledCell<'a>> {
+    let a: Vec<&str> = id.split('|').collect();
+    let (rep, shape, answer, inv, state) = match a.as_slice() {
+        ["A", rep, shape, answer, inv] => (*rep, *shape, *answer, *inv, "base"),
+        ["B", pat, rep, answer, inv] => {
+            let answer = if UNMATCHED_PATTERNS.contains(pat) {
+                "n:\r"
+            } else {
+                answer
+            };
+            (*rep, "top", answer, *inv, "base")
+        }
+        ["C", state, _, rep, answer, inv] => (*rep, "top", *answer, *inv, *state),
+        _ => return None,
+    };
+    Some(LabelledCell {
+        request,
+        rep,
+        shape,
+        answer,
+        inv,
+        state,
+        fields: verdict.split(',').collect(),
+    })
+}
+
+#[test]
+fn every_cause_fits_the_cells_it_labels() {
+    let mut misfits = BTreeMap::<&str, (usize, String)>::new();
+    for cols in verdict_rows() {
+        for (request, verdict, label) in [(false, cols[1], cols[2]), (true, cols[3], cols[4])] {
+            if matches!(label, "-" | "open") {
+                continue;
+            }
+            let Some(cell) = labelled_cell(cols[0], request, verdict) else {
+                continue;
+            };
+            for cause in label.split('+') {
+                let fits = cell
+                    .fits(cause)
+                    .unwrap_or_else(|| panic!("{cause} on {} has no ledger row", cols[0]));
+                if !fits {
+                    let kind = if request { "request" } else { "typed" };
+                    let e = misfits
+                        .entry(cause)
+                        .or_insert((0, format!("{} {kind} {verdict} {label}", cols[0])));
+                    e.0 += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        misfits.is_empty(),
+        "causes on cells their ledger row cannot describe (cause: count, first cell): {misfits:?}"
+    );
+}
+
+/// Cells whose cause was read off their recorded values by hand, one per
+/// cause the `v:errmsg` reporters carry and more spread across shapes.
+const HAND_CHECKED: &[(&str, &str, &str)] = &[
+    ("A|v-set-errmsg|top|b:o|redir", "typed", "D9"),
+    ("A|v-set-errmsg|top|b:o|bufload", "typed", "D5/D11"),
+    ("A|v-set-errmsg|top|b:q|second", "typed", "N-1"),
+    ("A|v-set-errmsg|top|b:a|bufload", "typed", "D5/D11"),
+    ("A|v-set-errmsg|top|n:o|plain", "typed", "D13"),
+    ("A|v-set-errmsg|top|n:o|plain", "request", "D15"),
+    ("A|v-set-errmsg|top|n:o|redir", "request", "N-2"),
+    ("A|v-set-errmsg|top|n:o|bufload", "typed", "D5/D11"),
+    ("A|v-set-errmsg|top2|b:o|bufload", "typed", "D5/D11"),
+    ("A|v-set-errmsg|top2|b:q|second", "typed", "N-1"),
+    ("A|v-set-errmsg|func|b:o|redir", "typed", "D9"),
+    ("A|l-set-errmsg|then-error|b:r|plain", "request", "D3"),
+    ("A|l-set-errmsg|then-error|b:r|silent", "typed", "N-4"),
+    ("A|l-set-errmsg|then-error|b:r|redir", "request", "N-7"),
+    ("A|l-set-errmsg|then-error|b:a|plain", "typed", "C-6"),
+    ("A|l-set-errmsg|then-error|b:a|try", "typed", "D2"),
+    ("A|l-set-errmsg|then-error|b:a|try", "request", "N-8"),
+    ("A|l-set-errmsg|sched|n:o|plain", "typed", "D13"),
+    ("A|l-set-errmsg|sched|n:q|silent!", "typed", "N-9"),
+    ("A|v-set-errmsg|top|b:r|redir", "typed", "D9"),
+    ("A|v-set-errmsg|top2|n:o|keepalt", "typed", "D13"),
+    ("A|v-set-errmsg|func|n:e|keepalt", "typed", "D13"),
+    ("A|v-set-errmsg|func2|n:q|keepalt", "request", "D15"),
+    ("A|v-set-errmsg|trync|b:e|bufload", "typed", "D5/D11"),
+    ("A|v-set-errmsg|tryfin|a:e|bufload", "typed", "D5/D11"),
+    ("A|l-set-errmsg|top|n:o|feedkeys", "request", "D15"),
+    ("A|l-set-errmsg|twice|n:e|feedkeys", "typed", "D13"),
+    ("A|l-set-errmsg|then-error|n:q|silent", "request", "D15"),
+    ("A|l-set-errmsg|sched|b:e|redir", "typed", "D9"),
+    ("A|v-set-errmsg|abort|b:q|second", "typed", "N-1"),
+    ("A|v-set-errmsg|abort|a:q|second", "typed", "N-1"),
+    ("A|v-set-errmsg|abort|n:o|plain", "typed", "D13"),
+    ("A|v-set-errmsg|abort|n:o|plain", "request", "D15"),
+];
+
+#[test]
+fn every_hand_checked_cell_carries_the_cause_its_values_show() {
+    let labels: HashMap<(&str, &str), &str> = verdict_rows()
+        .flat_map(|cols| {
+            [
+                ((cols[0], "typed"), cols[2]),
+                ((cols[0], "request"), cols[4]),
+            ]
+        })
+        .collect();
+    let wrong: Vec<_> = HAND_CHECKED
+        .iter()
+        .filter(|(id, kind, cause)| labels.get(&(*id, *kind)) != Some(cause))
+        .map(|(id, kind, cause)| (id, kind, cause, labels.get(&(*id, *kind))))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "(cell, kind, checked cause, label): {wrong:?}"
+    );
 }
 
 #[test]

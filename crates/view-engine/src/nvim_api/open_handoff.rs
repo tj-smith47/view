@@ -115,14 +115,15 @@ use crate::handle::{EngineError, EngineHandle};
 /// `BufEnter` and `BufWinEnter` once more inside a request, and typed fires
 /// `BufWinEnter` after the `BufEnter` nvim fires, as it does inside a request
 /// under `:silent!` where the handler raised. Where no `SwapExists` answers,
-/// nvim keeps `E325: ATTENTION` in `v:errmsg` and `:messages` once its prompt
-/// is answered and the hand-off keeps it in neither, under `:silent!` both
-/// keep it in `v:errmsg` alone, and a Quit typed there fires `BufReadPre` as
-/// well. Under `:silent!` a Vimscript handler's `:echomsg` is left out of
-/// `:messages`, which nvim keeps it in. Inside a request or a Vimscript `try`,
-/// nvim's edit then fails with that `E325`, and the hand-off's carries on as
-/// the key typed says. A handler that raises with no answer given before that
-/// prompt has its error shown by nvim and not by the hand-off.
+/// nvim keeps `E325: ATTENTION` in `v:errmsg`, `:messages`, on the screen and
+/// in a `:redir` once its prompt is answered and the hand-off keeps it in
+/// none of them, under `:silent!` both keep it in `v:errmsg` alone, and a
+/// Quit typed there fires `BufReadPre` as well. Under `:silent!` a Vimscript
+/// handler's `:echomsg` is left out of `:messages`, which nvim keeps it in.
+/// Inside a request or a Vimscript `try`, nvim's edit then fails with that
+/// `E325`, and the hand-off's carries on as the key typed says. A handler that
+/// raises with no answer given before that prompt has its error shown by nvim
+/// and not by the hand-off.
 ///
 /// A `:view` or `:view!` of a buffer read before is read as `:e!` reads
 /// it: the swap file is checked, and kept, before `'readonly'` is set.

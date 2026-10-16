@@ -697,12 +697,13 @@ An edit of a picture with a swap file runs the `SwapExists` autocommands of
 the config. The error one of them reports, and the messages around it, can
 read otherwise than nvim's in these cases:
 
-- the edit is sent as a request, no autocommand answers, and the request
-  fails at the attention prompt nvim waits at;
+- the edit is sent as a request or made inside a `try`, no autocommand
+  answers, and nvim fails it with `E325`. The hand-off completes it, and a
+  command chained after it runs under the hand-off alone;
 - the picture is read by `bufload()`, whose attention message comes before
   the load returns;
-- no autocommand answers, and `E325` is left out of `v:errmsg` and
-  `:messages`;
+- no autocommand answers, and `E325` is left out of `v:errmsg`,
+  `:messages`, the screen and a `:redir` open across the edit;
 - no autocommand answers and the handler raises, and the error is not
   shown;
 - no autocommand answers and the handler schedules its report to run after
