@@ -11,9 +11,11 @@
 //! which takes over an hour on twelve cores, and `AXES_ONLY` narrows a run
 //! to the actions it lists, separated by `;`. A cell that lays out other
 //! than nvim does is listed in `window_zoom_matrix_known.tsv` with its
-//! cause group, and a run fails on a listed cell that passes as well as on
-//! an unlisted cell that fails. Every cell checks the outcome a person
-//! expects:
+//! cause group and the checks it fails ([`reasons`]), and a run fails on a
+//! listed cell that passes or fails other checks as well as on an unlisted
+//! cell that fails. The gate runs no listed cell, so a listed cell that
+//! passes is seen only by `task zoom:matrix`. Every cell checks the outcome
+//! a person expects:
 //!
 //! - the second press puts the layout back exactly;
 //! - a zoom the person makes of another window by hand is left as nvim
@@ -122,15 +124,34 @@ const EQUALIZER: &str = ":lua vim.api.nvim_create_autocmd('VimResized', { callba
 const SCHEDULED_EQUALIZER: &str = ":lua vim.api.nvim_create_autocmd('VimResized', { callback = \
     function() vim.schedule(function() vim.cmd('wincmd =') end) end })<CR>";
 
-/// [`EQUALIZER`]'s `wincmd =`, run from a timer the handler starts.
+/// [`EQUALIZER`]'s `wincmd =`, run from a timer the handler starts, late
+/// enough on a loaded host to follow view's own spread of the resize. It
+/// counts the timers still to fire in `g:view_timers`, which [`settle`]
+/// waits on.
 const TIMED_EQUALIZER: &str = ":lua vim.api.nvim_create_autocmd('VimResized', { callback = \
-    function() vim.defer_fn(function() vim.cmd('wincmd =') end, 50) end })<CR>";
+    function() vim.g.view_timers = (vim.g.view_timers or 0) + 1 \
+    vim.defer_fn(function() vim.cmd('wincmd =') \
+    vim.g.view_timers = vim.g.view_timers - 1 end, 300) end })<CR>";
 
+/// Waits for the session to fall silent with no [`TIMED_EQUALIZER`] timer
+/// left to fire: on a loaded host a timer can fire after the silence a
+/// quiesce waits for.
 fn settle(engine: &mut EngineSession, step: &str) {
-    assert!(
-        engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap(),
-        "{step}: the session never settled"
-    );
+    let deadline = std::time::Instant::now() + view_test_support::host_deadline(QUIESCE_DEADLINE);
+    loop {
+        assert!(
+            engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap(),
+            "{step}: the session never settled"
+        );
+        let pending = engine.eval_str("get(g:, 'view_timers', 0)").unwrap();
+        if pending == "0" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{step}: the config's timer never fired"
+        );
+    }
 }
 
 fn keys(engine: &mut EngineSession, notation: &str) {
@@ -356,19 +377,10 @@ fn scaled(before: &Layout, after: &Layout, grow: bool) -> bool {
     scaled_to(before, after, columns, rows)
 }
 
-/// Whether `after` is `expected` give or take one cell on each axis of
-/// each window: the same windows, the same command line, the tree at the
-/// same columns. nvim and view's spread hand an odd cell to different
-/// windows.
-fn near(after: &Layout, expected: &Layout) -> bool {
-    after.cmdheight == expected.cmdheight
-        && after.ids() == expected.ids()
-        && after.tree().width == expected.tree().width
-        && after
-            .windows
-            .iter()
-            .zip(&expected.windows)
-            .all(|(a, e)| a.width.abs_diff(e.width) <= 1 && a.height.abs_diff(e.height) <= 1)
+/// Whether `after` holds the windows of `expected` at the same sizes under
+/// the same command line, whatever zoom either records.
+fn same_windows(after: &Layout, expected: &Layout) -> bool {
+    after.cmdheight == expected.cmdheight && after.windows == expected.windows
 }
 
 /// The windows of `layout` that are not the tree.
@@ -704,7 +716,12 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 "shrink" | "grow" => resize(&mut engine, *action == "grow"),
                 "unzoomed shrink, then <C-w>=" => {
                     resize_to(&mut engine, 98, 26);
-                    keys(&mut engine, "<C-w>=");
+                    // nvim records its own layout in the same input as the key,
+                    // before view hears of either
+                    keys(
+                        &mut engine,
+                        &format!("<C-w>=:let g:view_evened = {LAYOUT}<CR>"),
+                    );
                 }
                 "unzoomed shrink" | "unzoomed grow" => {
                     resize(&mut engine, *action == "unzoomed grow")
@@ -1034,7 +1051,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         let pressed = read(&mut engine);
                         cell.note("press", &pressed, &before);
                         cell.check(
-                            pressed == before || near(&pressed, &evened),
+                            pressed == before || same_windows(&pressed, &evened),
                             &format!(
                                 "the press after resizes the config evens out left neither the \
                              layout before nor nvim's <C-w>=: {evened}"
@@ -1042,7 +1059,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         );
                     } else {
                         cell.check(
-                            near(&after, &evened),
+                            same_windows(&after, &evened),
                             &format!(
                                 "resizes the config evens out left other than nvim's <C-w>=: \
                              {evened}"
@@ -1146,7 +1163,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         let evened = if grow { &grown_evened } else { &shrunk_evened };
                         let evened = evened.as_ref().unwrap();
                         cell.check(
-                            near(&after, evened),
+                            same_windows(&after, evened),
                             &format!(
                                 "the resize the config evens out left other than nvim's <C-w>= \
                              at that size: {evened}"
@@ -1158,29 +1175,40 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     && (width_trip.is_some() || *action == "unzoomed stepped round trip") =>
                 {
                     cell.check(
-                        near(&after, &evened()),
+                        same_windows(&after, &evened()),
                         &format!(
                             "the resizes and back the config evens out left other than nvim's \
                          <C-w>=: {}",
                             evened()
                         ),
                     );
+                    if let Some(width) = width_trip {
+                        let narrow_evened = {
+                            let mut engine = session_in(setup, build);
+                            resize_to(&mut engine, width, 26);
+                            keys(&mut engine, "<C-w>=");
+                            read(&mut engine)
+                        };
+                        for name in ["narrow", "again"] {
+                            cell.same(
+                                &at(name),
+                                &narrow_evened,
+                                &format!(
+                                    "{name}: the shrink the config evens out left other than \
+                                     nvim's <C-w>= at that size"
+                                ),
+                            );
+                        }
+                    }
                 }
                 "unzoomed stepped round trip" => {
                     cell.same(&after, &before, "resizes and back left another layout");
                 }
                 "unzoomed shrink, then <C-w>=" => {
-                    let expected = {
-                        let mut engine = session_in(setup, build);
-                        resize_to(&mut engine, 98, 26);
-                        keys(&mut engine, "<C-w>=");
-                        read(&mut engine)
-                    };
-                    cell.same(
-                        &after,
-                        &expected,
-                        "the person's <C-w>= after a shrink laid out other than the same keys \
-                         in another session",
+                    let evened = engine.eval_str("g:view_evened").unwrap();
+                    cell.check(
+                        engine.eval_str(LAYOUT).unwrap() == evened,
+                        "view moved windows after the person's <C-w>= following a shrink",
                     );
                 }
                 _ if width_trip.is_some() => {
@@ -1338,33 +1366,73 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
     }
     let mut wrong = Vec::new();
     for (action, cell) in &cells {
-        let (verdict, fails) = verdict(cell.wrong.is_empty(), known(setup, shape, action));
+        let failed = reasons(&cell.wrong);
+        let listed = known(setup, shape, action);
+        let (verdict, fails) = verdict(&failed, listed);
         println!(
             "CELL {verdict} {} {} {action} :: {}{}",
             setup.id, shape.id, cell.name, cell.trace
         );
+        if !failed.is_empty() {
+            println!("REASONS\t{}\t{}\t{action}\t{failed}", setup.id, shape.id);
+        }
         if fails {
-            wrong.push(if verdict == "FIXED" {
-                format!(
+            wrong.push(match verdict {
+                "FIXED" => format!(
                     "{}: passes, so its line in window_zoom_matrix_known.tsv goes",
                     cell.name
-                )
-            } else {
-                format!("{}: {}{}", cell.name, cell.wrong.join("; "), cell.trace)
+                ),
+                "CHANGED" => format!(
+                    "{}: listed as failing `{}`, fails `{failed}`{}",
+                    cell.name,
+                    listed.unwrap_or_default(),
+                    cell.trace
+                ),
+                _ => format!("{}: {}{}", cell.name, cell.wrong.join("; "), cell.trace),
             });
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
-/// A cell's verdict, and whether it fails the run: an unlisted cell that
-/// fails, and a listed cell that passes, so the list only shrinks.
-fn verdict(passed: bool, listed: bool) -> (&'static str, bool) {
-    match (passed, listed) {
-        (true, false) => ("ok", false),
-        (false, true) => ("KNOWN", false),
-        (false, false) => ("FAIL", true),
-        (true, true) => ("FIXED", true),
+/// The checks a cell failed, as its line in the known list states them:
+/// each message with the layouts it quotes cut out, sorted, and joined by
+/// `; `. A panic is its message's first line.
+fn reasons(wrong: &[String]) -> String {
+    let mut all: Vec<String> = wrong
+        .iter()
+        .map(|message| {
+            let mut text = message.lines().next().unwrap_or_default().to_string();
+            while let Some(start) = text.find("ch=") {
+                let Some(v) = text[start..].find(" v=") else {
+                    break;
+                };
+                let end = start + v + 3;
+                let digits = text[end..]
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(text.len() - end);
+                text.replace_range(start..end + digits, "<layout>");
+            }
+            text
+        })
+        .collect();
+    all.sort();
+    all.dedup();
+    all.join("; ")
+}
+
+/// A cell's verdict from the checks it failed and the ones its line in the
+/// known list states, and whether it fails the run: an unlisted cell that
+/// fails, a listed cell that passes, and a listed cell that fails other
+/// checks than its line states, so the list only shrinks and a listed
+/// cell cannot hide a new failure.
+fn verdict(failed: &str, listed: Option<&str>) -> (&'static str, bool) {
+    match (failed.is_empty(), listed) {
+        (true, None) => ("ok", false),
+        (false, Some(stated)) if stated == failed => ("KNOWN", false),
+        (false, Some(_)) => ("CHANGED", true),
+        (false, None) => ("FAIL", true),
+        (true, Some(_)) => ("FIXED", true),
     }
 }
 
@@ -1709,16 +1777,20 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
 }
 
 /// The cells known to lay out other than nvim does, one per line: the
-/// cause group, the setup, the layout and the action, tab separated. A
-/// full run fails on a listed cell that passes, so the list only shrinks.
+/// cause group, the setup, the layout, the action and the checks it fails
+/// ([`reasons`]), tab separated. A full run fails on a listed cell that
+/// passes or fails other checks, so the list only shrinks.
 const KNOWN: &str = include_str!("window_zoom_matrix_known.tsv");
 
-fn known(setup: &Setup, shape: &Shape, action: &str) -> bool {
-    KNOWN.lines().any(|line| {
+/// The checks the known list states `action` fails on `shape` under
+/// `setup`, where it lists the cell.
+fn known(setup: &Setup, shape: &Shape, action: &str) -> Option<&'static str> {
+    KNOWN.lines().find_map(|line| {
         let mut fields = line.split('\t').skip(1);
-        fields.next() == Some(setup.id)
+        (fields.next() == Some(setup.id)
             && fields.next() == Some(shape.id)
-            && fields.next() == Some(action)
+            && fields.next() == Some(action))
+        .then(|| fields.next().unwrap_or_default())
     })
 }
 
@@ -1742,7 +1814,7 @@ fn gated(setup: &Setup, shape: &Shape, action: &str) -> bool {
     (0..cells)
         .map(|k| (start * 7 + k * 5) % cells)
         .map(|k| (&SETUPS[k % SETUPS.len()], &SHAPES[k / SETUPS.len()]))
-        .filter(|(s, l)| actions(s, l).contains(&action) && !known(s, l, action))
+        .filter(|(s, l)| actions(s, l).contains(&action) && known(s, l, action).is_none())
         .take(GATED_PER_ACTION)
         .any(|(s, l)| s.id == setup.id && l.id == shape.id)
 }
@@ -1769,14 +1841,17 @@ fn run(setup_id: &str, shape_id: &str) {
 
 #[test]
 fn every_known_cell_is_a_cell_of_the_population() {
+    let mut seen = std::collections::HashSet::new();
     let stale: Vec<&str> = KNOWN
         .lines()
         .filter(|line| {
             let fields: Vec<&str> = line.split('\t').collect();
-            let [group, setup, shape, action] = fields[..] else {
+            let [group, setup, shape, action, failed] = fields[..] else {
                 return true;
             };
             !group.starts_with('G')
+                || failed.is_empty()
+                || !seen.insert((setup, shape, action))
                 || !SETUPS.iter().any(|s| {
                     s.id == setup
                         && SHAPES
@@ -1787,7 +1862,7 @@ fn every_known_cell_is_a_cell_of_the_population() {
         .collect();
     assert!(
         stale.is_empty(),
-        "known cells naming no cell:\n{}",
+        "known lines naming no cell, no failed check, or a cell another line names:\n{}",
         stale.join("\n")
     );
 }
@@ -1820,7 +1895,8 @@ fn the_ids_number_the_tables_and_every_action_is_gated() {
                     .map(move |l| (s, l))
             })
         };
-        cells().any(|(s, l)| !known(s, l, action)) && !cells().any(|(s, l)| gated(s, l, action))
+        cells().any(|(s, l)| known(s, l, action).is_none())
+            && !cells().any(|(s, l)| gated(s, l, action))
     });
     assert!(
         ungated.is_empty(),
@@ -1828,16 +1904,22 @@ fn the_ids_number_the_tables_and_every_action_is_gated() {
     );
 }
 
-/// The give each grading allows, at its edge: [`near`] one cell and the
-/// tree exact, [`scaled_to`] two cells, [`spread`] one column.
 #[test]
-fn a_run_fails_on_an_unlisted_failure_and_a_listed_pass() {
-    assert_eq!(verdict(true, false), ("ok", false));
-    assert_eq!(verdict(false, true), ("KNOWN", false));
-    assert_eq!(verdict(false, false), ("FAIL", true));
-    assert_eq!(verdict(true, true), ("FIXED", true));
+fn a_run_fails_on_an_unlisted_failure_a_listed_pass_and_a_listed_cell_failing_otherwise() {
+    assert_eq!(verdict("", None), ("ok", false));
+    assert_eq!(verdict("a", Some("a")), ("KNOWN", false));
+    assert_eq!(verdict("a; b", Some("a")), ("CHANGED", true));
+    assert_eq!(verdict("a", None), ("FAIL", true));
+    assert_eq!(verdict("", Some("a")), ("FIXED", true));
+    let quoted = |what: &str| format!("{what}: ch=1 1000:T30x28 1001:60x28 z=0 v=1001");
+    assert_eq!(
+        reasons(&[quoted("b"), "a\nmore".into(), quoted("b")]),
+        "a; b: <layout>"
+    );
 }
 
+/// The give each grading allows, at its edge: [`same_windows`] none and
+/// the zoom aside, [`scaled_to`] two cells, [`spread`] one column.
 #[test]
 fn the_gradings_give_what_they_state_and_no_more() {
     let layout = |widths: &[u16]| Layout {
@@ -1855,9 +1937,13 @@ fn the_gradings_give_what_they_state_and_no_more() {
         record: 0,
     };
     let base = layout(&[30, 60, 60]);
-    assert!(near(&layout(&[30, 61, 59]), &base));
-    assert!(!near(&layout(&[30, 62, 58]), &base));
-    assert!(!near(&layout(&[31, 60, 59]), &base));
+    let zoomed = Layout {
+        zoom: 1001,
+        ..base.clone()
+    };
+    assert!(same_windows(&zoomed, &base));
+    assert!(!same_windows(&layout(&[30, 61, 59]), &base));
+    assert!(!same_windows(&layout(&[31, 60, 59]), &base));
     let (columns, rows) = (f64::from(COLS), f64::from(ROWS));
     assert!(scaled_to(&base, &layout(&[30, 62, 58]), columns, rows));
     assert!(!scaled_to(&base, &layout(&[30, 63, 57]), columns, rows));
