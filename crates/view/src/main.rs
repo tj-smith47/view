@@ -2511,6 +2511,18 @@ mod tests {
     /// exists, not into it. The far side is the screen: a redirect landing
     /// after `Term::init` leaves the capability probe's own window open for
     /// a library to write across.
+    /// The table `Term::init` installs reads the directories
+    /// `search_terminfo_as` names, so naming them later leaves every key of
+    /// the session named from the release build's list.
+    #[test]
+    fn the_engines_terminfo_directories_are_named_before_the_terminal_is_entered() {
+        assert!(
+            offset_of("view_tui::search_terminfo_as(") < offset_of("Term::init("),
+            "the terminal is entered before the engine's terminfo \
+             directories are named"
+        );
+    }
+
     #[test]
     fn stderr_leaves_the_terminal_after_every_probe_of_it_and_before_the_screen() {
         let redirect = offset_of("route_stderr_off_the_terminal()");

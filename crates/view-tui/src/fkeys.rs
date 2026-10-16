@@ -17,6 +17,9 @@ use std::sync::OnceLock;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
+#[cfg(unix)]
+mod engine;
+
 /// What one of an entry's key strings stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Sym {
@@ -273,21 +276,27 @@ impl SearchPath {
         }
     }
 
-    /// The search unibilium makes under `env`. An empty `$TERMINFO` is no
-    /// directory.
+    /// The search unibilium makes under `env`. unibilium writes `/` and the
+    /// rest of the path behind `$TERMINFO` and `$HOME` as they are, so an
+    /// empty one is the filesystem root.
     pub(crate) fn from_env(env: impl Fn(&str) -> Option<OsString>) -> Self {
-        let terminfo = env("TERMINFO")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from);
+        let rooted = |dir: OsString| {
+            if dir.is_empty() {
+                PathBuf::from("/")
+            } else {
+                PathBuf::from(dir)
+            }
+        };
+        let terminfo = env("TERMINFO").map(rooted);
         let mut dirs: Vec<PathBuf> = env("HOME")
-            .map(|home| Path::new(&home).join(".terminfo"))
+            .map(|home| rooted(home).join(".terminfo"))
             .into_iter()
             .collect();
         let listed = env("TERMINFO_DIRS").unwrap_or_else(|| {
             ENGINE_DIRS
                 .get()
                 .cloned()
-                .unwrap_or_else(|| UNIBILIUM_DIRS.into())
+                .unwrap_or_else(|| RELEASE_DIRS.into())
         });
         dirs.extend(split_list(&listed).filter(|dir| !dir.as_os_str().is_empty()));
         Self { terminfo, dirs }
@@ -310,42 +319,41 @@ fn split_list(list: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
     dirs
 }
 
-/// unibilium's compiled-in list as unibilium itself ships it.
-const UNIBILIUM_DIRS: &str = "/etc/terminfo:/lib/terminfo:/usr/share/terminfo:\
-                              /usr/lib/terminfo:/usr/local/share/terminfo:/usr/local/lib/terminfo";
+/// The list each release build of nvim carries, for an editor whose own
+/// list view cannot read: the Linux build's from the ncurses it was built
+/// against, the macOS build's unibilium's own, and none on Windows, where
+/// unibilium is built without one.
+const RELEASE_DIRS: &str = if cfg!(windows) {
+    ""
+} else if cfg!(target_vendor = "apple") {
+    "/etc/terminfo:/lib/terminfo:/usr/share/terminfo:\
+     /usr/lib/terminfo:/usr/local/share/terminfo:/usr/local/lib/terminfo"
+} else {
+    "/etc/terminfo:/lib/terminfo:/usr/share/terminfo"
+};
 
 /// The list the editor view runs was built with, named before the terminal
 /// is entered.
 static ENGINE_DIRS: OnceLock<OsString> = OnceLock::new();
 
 /// Names keys from the terminfo directories `engine`, the editor view runs,
-/// searches when `$TERMINFO_DIRS` is unset. Takes effect only ahead of the
-/// terminal being entered, where the table is read.
+/// searches when `$TERMINFO_DIRS` is unset: the list its binary or its
+/// unibilium library carries, or the release build's. Takes effect only
+/// ahead of the terminal being entered, where the table is read.
 pub fn search_terminfo_as(engine: &Path) {
-    let engine = std::fs::canonicalize(engine).unwrap_or_else(|_| engine.to_path_buf());
     // a second call names the same editor and the first answer stands
-    let _ = ENGINE_DIRS.set(engine_dirs(&engine));
+    let _ = ENGINE_DIRS.set(engine_dirs(engine));
 }
 
-/// The list unibilium was built with for the editor at `engine`. Homebrew
-/// builds it with its own ncurses directory first, followed by the one
-/// directory macOS ships, or unibilium's own list elsewhere.
 fn engine_dirs(engine: &Path) -> OsString {
-    let Some(prefix) = engine
-        .ancestors()
-        .find(|dir| cfg!(unix) && dir.file_name() == Some(std::ffi::OsStr::new("Cellar")))
-        .and_then(Path::parent)
-    else {
-        return UNIBILIUM_DIRS.into();
+    #[cfg(unix)]
+    let read = engine::dirs_of(engine);
+    #[cfg(not(unix))]
+    let read = {
+        let _ = engine;
+        None::<OsString>
     };
-    let mut dirs = prefix.join("opt/ncurses/share/terminfo").into_os_string();
-    dirs.push(":");
-    dirs.push(if cfg!(target_vendor = "apple") {
-        "/usr/share/terminfo"
-    } else {
-        UNIBILIUM_DIRS
-    });
-    dirs
+    read.unwrap_or_else(|| RELEASE_DIRS.into())
 }
 
 /// What one path of the search holds.
@@ -1077,10 +1085,12 @@ mod tests {
         assert_eq!(path.dirs, ["/h/.terminfo", "/b", "/c"].map(PathBuf::from));
         assert_eq!(
             SearchPath::from_env(|_| None).dirs,
-            split_list(UNIBILIUM_DIRS.as_ref()).collect::<Vec<_>>()
+            split_list(RELEASE_DIRS.as_ref()).collect::<Vec<_>>()
         );
-        let empty = |name: &str| (name == "TERMINFO").then(|| "".into());
-        assert_eq!(SearchPath::from_env(empty).terminfo, None);
+        let empty = |name: &str| matches!(name, "TERMINFO" | "HOME").then(|| "".into());
+        let path = SearchPath::from_env(empty);
+        assert_eq!(path.terminfo, Some(PathBuf::from("/")));
+        assert_eq!(path.dirs.first(), Some(&PathBuf::from("/.terminfo")));
     }
 
     #[cfg(unix)]
@@ -1104,34 +1114,21 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_homebrew_editor_searches_homebrews_ncurses_first() {
-        let tail = if cfg!(target_vendor = "apple") {
-            "/usr/share/terminfo"
+    fn an_editor_view_cannot_read_searches_the_release_builds_list() {
+        assert_eq!(
+            engine_dirs(Path::new("/nonexistent/view-engine/nvim")),
+            OsString::from(RELEASE_DIRS)
+        );
+        let expected = if cfg!(windows) {
+            ""
+        } else if cfg!(target_vendor = "apple") {
+            "/etc/terminfo:/lib/terminfo:/usr/share/terminfo:/usr/lib/terminfo:\
+             /usr/local/share/terminfo:/usr/local/lib/terminfo"
         } else {
-            UNIBILIUM_DIRS
+            "/etc/terminfo:/lib/terminfo:/usr/share/terminfo"
         };
-        for prefix in ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"] {
-            let engine = format!("{prefix}/Cellar/neovim/0.12.4/bin/nvim");
-            assert_eq!(
-                engine_dirs(Path::new(&engine)),
-                OsString::from(format!("{prefix}/opt/ncurses/share/terminfo:{tail}")),
-            );
-        }
-        for engine in ["/usr/bin/nvim", "/opt/view/libexec/view/nvim", "nvim"] {
-            assert_eq!(
-                engine_dirs(Path::new(engine)),
-                OsString::from(UNIBILIUM_DIRS)
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_windows_editor_searches_unibiliums_own_list() {
-        let engine = Path::new(r"C:\Cellar\neovim\bin\nvim.exe");
-        assert_eq!(engine_dirs(engine), OsString::from(UNIBILIUM_DIRS));
+        assert_eq!(RELEASE_DIRS, expected);
     }
 
     /// The names a key sequence reaches nvim under, decoded the way view's
@@ -1154,6 +1151,19 @@ mod tests {
             .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
             .collect()
     }
+
+    /// The cells where view types its own keys in place of nvim's name:
+    /// the row, nvim's name and view's keys. nvim reads a bare `CSI R` as
+    /// F3, which is also the cursor-position report view never types, and
+    /// its built-in Suspend string is the two characters `^Z`, which view
+    /// types as the characters they are.
+    #[cfg(unix)]
+    const VIEW_OWN: [(&str, &str, &str); 4] = [
+        ("1b5b52", "<F3>", "<none>"),
+        ("1b1b5b52", "<M-F3>", "<none>"),
+        ("5e5a", "<C-Z>", "^ Z"),
+        ("1b5e5a", "<C-Z>", "<M-^> Z"),
+    ];
 
     /// `names.tsv` holds nvim 0.12.4's own names (`keytrans(getcharstr())`
     /// under a pty) for every key string the entries and nvim's built-in
@@ -1182,20 +1192,22 @@ mod tests {
             })
             .collect();
         let mut cells = 0;
+        let mut own = 0;
         let mut wrong = Vec::new();
         for row in rows {
             let fields: Vec<&str> = row.split('\t').collect();
             let run = hex(fields[0]);
-            // nvim reads a bare `CSI R` and `CSI 1 ; m R` as F3, which is
-            // also the cursor-position report view must never type; and
-            // its built-in Suspend string is the two characters `^Z`,
-            // which view types as the characters they are
-            if matches!(fields[0], "1b5b52" | "1b1b5b52" | "5e5a" | "1b5e5a") {
-                continue;
-            }
             for (column, keys) in tables.iter().enumerate() {
                 let cell = fields.get(column + 2).copied().unwrap_or("");
-                let expected = match if cell.is_empty() { fields[1] } else { cell } {
+                let mut named = if cell.is_empty() { fields[1] } else { cell };
+                if let Some((_, _, view)) = VIEW_OWN
+                    .iter()
+                    .find(|(seq, nvim, _)| *seq == fields[0] && *nvim == named)
+                {
+                    named = view;
+                    own += 1;
+                }
+                let expected = match named {
                     "<none>" => String::new(),
                     named => named.to_string(),
                 };
@@ -1219,7 +1231,9 @@ mod tests {
             wrong.len(),
             wrong.join("\n")
         );
-        assert!(cells > 26_000, "{cells}");
+        assert_eq!(cells, (table.lines().count() - 1) * tables.len());
+        assert!(cells > 28_000, "{cells}");
+        assert_eq!(own, 64);
     }
 
     /// An entry `tic` would write: the names `rv`, `bools` booleans, the

@@ -2886,6 +2886,7 @@ version = "0.0.1"
 dependencies = [
  "criterion",
  "crossterm",
+ "memchr",
  "ratatui",
  "rustix",
  "signal-hook",

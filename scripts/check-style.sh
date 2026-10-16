@@ -583,6 +583,7 @@ crates/view-ai/src/provision.rs 3 an installer making the binary it just unpacke
 crates/view-engine/src/process.rs 3 the ETXTBSY pin itself, where the write is the whole point, and two wrappers spawned through spawn_past_busy_text
 crates/view-engine/tests/checktime_live.rs 1 a --nvim-bin wrapper, spawned through that same retry
 crates/view-oracle/tests/smoke.rs 2 a --nvim-bin wrapper spawned through that retry, plus a directory mode this walk cannot tell apart from a file mode
+crates/view-tui/tests/terminfo_dirs_follow_the_engine.rs 1 a wrapper whose one line names the engine by an absolute path no committed file can hold, written by the only test in its binary, so no sibling forks inside the write
 '
 # A long-lived child goes out through `view_proc::spawn_tied_to_this_process`
 # (or a re-export of it), so a parent killed outright cannot leave it

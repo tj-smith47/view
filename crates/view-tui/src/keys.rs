@@ -463,6 +463,11 @@ fn csi_sequence(run: &[u8], held: KeyModifiers, registered: &[String]) -> Escape
     let fields = param_fields(params);
     let modifier = modifiers(field(&fields, 1)) | held;
     let unnamed = Escape::Unknown { len };
+    // as written, since an empty field and a `0` both parse to 0
+    let codepoint = params
+        .split(|&byte| byte == b';')
+        .next()
+        .unwrap_or_default();
     match final_byte {
         // termkey's names for the VT220's Find and Select keys, which an
         // entry that names Home and End `CSI 1 ~` and `CSI 4 ~` has
@@ -479,12 +484,24 @@ fn csi_sequence(run: &[u8], held: KeyModifiers, registered: &[String]) -> Escape
             Some((code, mods)) => decoded(len, code, mods | held),
             None => unnamed,
         },
+        // an empty codepoint field, which nvim reads as -1 and types as
+        // U+00FF. With no field at all nvim reads the codepoint from a slot
+        // the key before it left set, so the same bytes crash it after one
+        // key and type `ÿ` after another, and view reads them as the empty
+        // field
+        b'u' if codepoint.is_empty() && modifier.is_empty() => {
+            decoded(len, KeyCode::Char('\u{ff}'), modifier)
+        }
+        // nvim keeps a Shift on both of these apart from the key
+        b'u' if codepoint.is_empty() => term_key(len, Sym::Named("\u{ff}"), modifier),
+        // a codepoint of 0, which nvim reads as Ctrl+Space
+        b'u' if codepoint.iter().all(|&byte| byte == b'0') => {
+            term_key(len, Sym::Named("Space"), modifier | KeyModifiers::CONTROL)
+        }
         // the kitty keyboard protocol's own form, which a terminal keeps
         // speaking for as long as some earlier process left it pushed. Its
         // modifier field carries the event type as a sub-parameter, and a
         // release is not a keypress
-        // a codepoint of 0, which nvim reads as Ctrl+Space
-        b'u' if fields.is_empty() => decoded(len, KeyCode::Char(' '), held | KeyModifiers::CONTROL),
         b'u' => match kitty_notation(&fields, held, registered) {
             Some(notation) => Escape::Decoded {
                 len,
@@ -492,14 +509,14 @@ fn csi_sequence(run: &[u8], held: KeyModifiers, registered: &[String]) -> Escape
             },
             None => unnamed,
         },
-        // a focus report, which `event_to_msg` also drops for crossterm's
-        // own events -- and which typed through would insert at the line
-        // start or open a line above
         // read under an `ESC` in front of it, nvim types that `ESC` as the
         // Escape key and drops the report all the same
         b'I' | b'O' if fields.is_empty() && held.contains(KeyModifiers::ALT) => {
             escape_key(len, held.difference(KeyModifiers::ALT))
         }
+        // a focus report, which `event_to_msg` also drops for crossterm's
+        // own events -- and which typed through would insert at the line
+        // start or open a line above
         b'I' | b'O' if fields.is_empty() => Escape::Decoded { len, msg: None },
         // `CSI R` is a cursor-position report in every form a terminal
         // sends one unasked, and crossterm names none of those a key: bare
@@ -1563,6 +1580,17 @@ mod tests {
         );
     }
 
+    /// nvim reads the codepoint of `CSI u` with no field from a slot the
+    /// key before it set: alone `ESC CSI u` types `<M-ÿ>`, after `CSI A`
+    /// both forms crash nvim, and after `CSI ; u` the bare one types `ÿ`.
+    /// With no reading of nvim's to match, view types the empty field's.
+    #[test]
+    fn a_csi_u_with_no_codepoint_field_reads_as_an_empty_one() {
+        assert_eq!(encode_residue_bytes(b"\x1b[u", &[]), vec!["\u{ff}"]);
+        assert_eq!(encode_residue_bytes(b"\x1b\x1b[u", &[]), vec!["<M-\u{ff}>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[;u", &[]), vec!["\u{ff}"]);
+    }
+
     #[test]
     fn residue_lt_byte_is_escaped_like_encode_key_does() {
         assert_eq!(encode_residue_bytes(b"<", &[]), vec!["<lt>"]);
@@ -2524,18 +2552,21 @@ mod tests {
             .map_or_else(Vec::new, |name| canonical_keys(&name))
     }
 
-    /// nvim 0.12.4 on Windows, under ConPTY, named each key with `TERM`
+    /// nvim 0.12.4 on Windows, in a console, named each key with `TERM`
     /// unset (the console's own `vtpcon` entry) and set to
-    /// `xterm-256color`.
+    /// `xterm-256color`, `conemu` and `win32con`.
     #[test]
     fn a_console_key_reaches_nvim_under_the_name_its_term_gives_it() {
         let tables = [
             FunctionKeys::builtin(Some("vtpcon")),
             FunctionKeys::builtin(Some("xterm-256color")),
+            FunctionKeys::builtin(Some("conemu")),
+            FunctionKeys::builtin(Some("win32con")),
         ];
         let events = console_events();
         assert_eq!(events.len(), 177);
         for (ev, names) in &events {
+            assert_eq!(names.len(), tables.len());
             for (table, name) in tables.iter().zip(names) {
                 assert_eq!(console_name(ev, table), canonical_keys(name), "{ev:?}");
             }

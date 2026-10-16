@@ -392,7 +392,7 @@ expect_accept 0 '' 'a leg that copies a whole config and probes the live scheme'
 # in the UFCS spelling the site this pin exists for actually used, which is
 # the one a call-anchored pattern reads straight past.
 #
-# The four rows mirror the checker's own WRITTEN_PROGRAM_SITES: a pin that
+# The five rows mirror the checker's own WRITTEN_PROGRAM_SITES: a pin that
 # legitimately moves moves here too, and a clean case that stopped matching
 # the tree is a case nobody watched fail.
 # ---------------------------------------------------------------------------
@@ -415,6 +415,7 @@ new_written_case() {
   plant_modes 'crates/view-engine/src/process.rs' 3
   plant_modes 'crates/view-engine/tests/checktime_live.rs' 1
   plant_modes 'crates/view-oracle/tests/smoke.rs' 2
+  plant_modes 'crates/view-tui/tests/terminfo_dirs_follow_the_engine.rs' 1
 }
 
 # The report's whole content is the population it walked, so the found rows
@@ -452,7 +453,7 @@ expect_written 1 "crates/view-ai/src/provision.rs=3 \
 crates/view-engine/src/process.rs=3 \
 crates/view-engine/tests/checktime_live.rs=1 \
 crates/view-native/src/tree/git.rs=1 crates/view-oracle/tests/smoke.rs=2 \
-written-programs" \
+crates/view-tui/tests/terminfo_dirs_follow_the_engine.rs=1 written-programs" \
   'a source outside the pinned set writing a program of its own'
 
 new_written_case
@@ -460,14 +461,14 @@ plant_modes 'crates/view-oracle/tests/smoke.rs' 3
 expect_written 1 "crates/view-ai/src/provision.rs=3 \
 crates/view-engine/src/process.rs=3 \
 crates/view-engine/tests/checktime_live.rs=1 crates/view-oracle/tests/smoke.rs=3 \
-written-programs" \
+crates/view-tui/tests/terminfo_dirs_follow_the_engine.rs=1 written-programs" \
   'a second site inside a file the pin already lists'
 
 new_written_case
 rm -f "$CASE/crates/view-engine/tests/checktime_live.rs"
 expect_written 1 "crates/view-ai/src/provision.rs=3 \
 crates/view-engine/src/process.rs=3 crates/view-oracle/tests/smoke.rs=2 \
-written-programs" \
+crates/view-tui/tests/terminfo_dirs_follow_the_engine.rs=1 written-programs" \
   'a pinned site that no longer exists, which the pin would otherwise vouch for'
 
 # ---------------------------------------------------------------------------

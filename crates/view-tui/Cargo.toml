@@ -69,6 +69,10 @@ rustix = { version = "1", default-features = false, features = [
 # resolved transitively via crossterm's own unix event backend, same as
 # rustix above.
 signal-hook = { version = "0.3", default-features = false }
+# The search for the terminfo directory list in the editor's binary
+# (src/fkeys/engine.rs). Already in the workspace through regex,
+# serde_json and the file search crates, so no new crate is built.
+memchr = "2.8.3"
 
 # `TtySnapshot` reads and restores the console's modes around a media
 # player view may have to kill. Already a vetted dependency in this
