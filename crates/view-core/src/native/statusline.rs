@@ -304,8 +304,9 @@ impl StatuslineState {
     /// moment `laststatus` is 2, which is what tiles mode holds it at, so
     /// under tiles that segment has no other source.
     ///
-    /// Which of them a tile carries is its kind's
-    /// [`segments`](crate::model::TileKind::segments). The branch is read
+    /// Which of them a tile carries is `kind`'s
+    /// [`segments`](crate::model::TileKind::segments): the status's own, or
+    /// the view surface's that took its window. The branch is read
     /// after startup, so a tile drawn before it lands carries none.
     ///
     /// No truncation here. A frame edge is as wide as its tile and the
@@ -316,10 +317,11 @@ impl StatuslineState {
     #[must_use]
     pub fn tile_segments(
         &self,
+        kind: &crate::model::TileKind,
         status: &crate::model::WindowStatus,
         active: bool,
     ) -> Vec<Vec<Span>> {
-        let shown = status.kind.segments();
+        let shown = kind.segments();
         let mut groups: Vec<Vec<Span>> = Vec::new();
         // the resize mode's word shows on every kind of tile, since a
         // sidebar's own tile carries no mode and is the one being resized
@@ -683,7 +685,7 @@ mod tests {
         };
         let first = |active| {
             state
-                .tile_segments(&tree, active)
+                .tile_segments(&tree.kind, &tree, active)
                 .first()
                 .map(|group| text(group))
         };
@@ -724,7 +726,7 @@ mod tests {
         status.lines = 90;
         let drawn = |state: &StatuslineState, status: &crate::model::WindowStatus| {
             state
-                .tile_segments(status, true)
+                .tile_segments(&status.kind, status, true)
                 .iter()
                 .map(|group| text(group))
                 .collect::<Vec<_>>()
@@ -772,7 +774,7 @@ mod tests {
     #[test]
     fn the_position_segment_reads_the_window_trigger_under_tiles() {
         let (state, status) = positioned();
-        let segments = text(&state.tile_segments(&status, true).concat());
+        let segments = text(&state.tile_segments(&status.kind, &status, true).concat());
         assert!(
             segments.contains("42:13"),
             "the window's own position is missing: {segments:?}"

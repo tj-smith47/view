@@ -89,7 +89,7 @@ fn every_keyboard_shape_survives_the_guard_that_reads_it_first() {
             vec!["A"],
             "the kitty alternate-key pair",
         ),
-        (b"\x1b[28~".as_slice(), vec!["<F13>"], "a high function key"),
+        (b"\x1b[28~".as_slice(), vec!["<F15>"], "a high function key"),
         // what the terminal, not the keyboard, puts on this fd: each of
         // these is well formed and named by no key table, and typing its
         // parameters through would edit the buffer

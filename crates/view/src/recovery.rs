@@ -63,8 +63,18 @@ pub(crate) struct LoopState {
     /// A restart is owed at the top of the next pass. Deferred rather than
     /// performed where it is asked for, so the replacement happens once,
     /// off any effect batch, with nothing borrowed from the engine it
-    /// replaces.
+    /// replaces. A write that fails meanwhile went to that engine and
+    /// reports nothing.
     pub(crate) restart_requested: bool,
+    /// A branch is replacing the engine off the loop thread
+    /// ([`crate::dvr::branch::InFlight`]): it stopped the engine on
+    /// purpose, so a write that fails meanwhile reports nothing and the
+    /// supervision fold reads nothing.
+    pub(crate) branching: bool,
+    /// The generation of the engine a branch stopped, whose own stop is
+    /// the branch's doing and never the person quitting, including after
+    /// a replacement that could not start.
+    pub(crate) branch_stopped: Option<u64>,
 }
 
 /// Whether replacing `engine` is a reconnect -- spaced by the backoff and
@@ -250,6 +260,9 @@ pub(crate) struct LoopChannels {
     /// re-pointed at a restart's fresh engine through its own
     /// [`crate::ai_context_worker::OpsRoute`], not rebuilt.
     pub(crate) ai_context: mpsc::Sender<crate::ai_context_worker::AiContextJob>,
+    /// The terminal-loan channel the loop drains, outliving any single
+    /// engine the same way `osc52` does.
+    pub(crate) loans: mpsc::Sender<view_core::msg::TerminalLoan>,
 }
 
 impl LoopChannels {
@@ -272,12 +285,13 @@ impl LoopChannels {
             .with_picker(self.picker.clone())
             .with_ai(self.ai.clone())
             .with_ai_context(self.ai_context.clone())
+            .with_loans(self.loans.clone())
     }
 }
 
 /// The engine half of one session: the connection [`run`] drives, the
-/// damage pump already attached to it, and the factory a restart builds its
-/// replacement from.
+/// damage pump already attached to it, the factory a restart builds its
+/// replacement from, and the branch replacing the engine, if one is.
 ///
 /// `respawn` is a factory rather than a stored [`EngineConfig`] because the
 /// config is consumed by the spawn it describes -- it can carry an owned
@@ -286,9 +300,13 @@ impl LoopChannels {
 /// restart asks for a fresh config instead of holding one it could not
 /// copy.
 pub struct EngineSession<'a> {
-    pub engine: Engine,
+    pub engine: &'a mut Engine,
     pub pump: view_engine::DamagePump,
     pub respawn: &'a dyn Fn(&[String]) -> view_engine::EngineConfig,
+    /// The caller's on every return, like `engine`, so a replacement
+    /// spawned and not yet installed is ended once the terminal is restored
+    /// ([`end_unused`](crate::dvr::branch::end_unused)).
+    pub flight: &'a mut Option<crate::dvr::branch::InFlight>,
 }
 
 /// The replacement session [`restart_engine`] produced, and everything
@@ -353,9 +371,9 @@ pub(crate) fn restart_engine(
     model
         .supervision
         .note_restart_unsaved(view_core::model::unsaved_files(&model.buffers));
-    let fresh = replace_engine(engine, respawn, model, channels, bound, &reopen)?;
-    model.dvr.note_restart();
-    Ok(fresh)
+    replace_engine(engine, respawn, model, channels, bound, &reopen, |model| {
+        model.dvr.note_restart();
+    })
 }
 
 /// The routes bound to the engine being replaced, which the replacement
@@ -367,7 +385,13 @@ pub(crate) type Bound<'a> = (
 );
 
 /// Replaces `engine` with one opening `open`, or the launch's files when
-/// `open` is empty. See [`restart_engine`] for the order and its latency.
+/// `open` is empty, and runs `started` on the model once the replacement
+/// is up. See [`restart_engine`] for the order and its latency.
+///
+/// A replacement that attached ahead of its startup is asked to settle
+/// here, behind `started`, which stages any replay the settle bounds. One
+/// that attaches late is asked where that attach is taken
+/// ([`view_core::update::take_attach`]).
 pub(crate) fn replace_engine(
     engine: &mut Engine,
     respawn: &dyn Fn(&[String]) -> view_engine::EngineConfig,
@@ -375,22 +399,40 @@ pub(crate) fn replace_engine(
     channels: &LoopChannels,
     (route, ai_context_route, executor): Bound<'_>,
     open: &[String],
+    started: impl FnOnce(&mut Model),
 ) -> Result<Restarted, crate::startup::AttachFailure> {
     let (width, height) = model.grid_target();
+    forget_engine(model, executor);
+    let engine = crate::startup::respawn_engine(
+        engine,
+        respawn(open).with_late_attach(width, height),
+        || model.takes_attach(),
+    )?;
+    Ok(install(
+        engine,
+        model,
+        channels,
+        (route, ai_context_route),
+        started,
+    ))
+}
+
+/// Readies the model for an engine about to be replaced, running what the
+/// closes owe on `executor`, the one that started their work.
+pub(crate) fn forget_engine(model: &mut Model, executor: &Executor<EngineHandle>) {
     // ahead of the forget below, which drops the claims that record which
-    // surfaces the dead engine held windows for. The closes run on
-    // `executor`, the one that started their work, before the spawn can
-    // fail: a failed attempt leaves the model reading them closed, and the
-    // next attempt finds no claim left to close
+    // surfaces the dead engine held windows for. The closes run before the
+    // spawn can fail: a failed attempt leaves the model reading them
+    // closed, and the next attempt finds no claim left to close
     for effect in view_core::update::forget_native_windows(model) {
         // a close owes only local work (a tree scan's cancel), which
         // answers no flow of its own
         let _ = executor.run(effect);
     }
     // before the spawn rather than after the attach: the overlays belong to
-    // the connection being torn down on the next line, and a failed attempt
-    // leaves the caller painting with the dead engine's grid, which has no
-    // command line of its own to correct one left behind
+    // the connection being torn down, and a failed attempt leaves the
+    // caller painting with the dead engine's grid, which has no command
+    // line of its own to correct one left behind
     // ([`EngineModel::forget_overlays`])
     model.engine.forget_overlays();
     model.forget_engine_windows();
@@ -402,16 +444,26 @@ pub(crate) fn replace_engine(
     // ([`Model::rearm_attach`]); until it puts a window on screen, the
     // screen keeps the frame `forget_overlays` held
     model.rearm_attach();
-    // the forgets change what is painted whether or not the spawn below
+    // the forgets change what is painted whether or not the spawn
     // succeeds: a failed attempt goes back to a loop that only repaints on
     // its own account, and would leave the dropped overlays painted and the
     // released startup lines unpainted until something else dirtied the model
     model.dirty = true;
-    let mut engine = crate::startup::respawn_engine(
-        engine,
-        respawn(open).with_late_attach(width, height),
-        || model.takes_attach(),
-    )?;
+}
+
+/// Re-points everything bound to the engine `engine` replaces at it, runs
+/// `started` on the model, and asks a replacement attached ahead of its
+/// startup to settle (see [`replace_engine`]).
+pub(crate) fn install(
+    mut engine: Engine,
+    model: &mut Model,
+    channels: &LoopChannels,
+    (route, ai_context_route): (
+        &crate::clipboard::ReplyRoute<EngineHandle>,
+        &crate::ai_context_worker::OpsRoute<EngineHandle>,
+    ),
+    started: impl FnOnce(&mut Model),
+) -> Restarted {
     let (pump, cutover) = engine.start_pump(channels.msg.clone());
     let pending_redraw = if cutover.redraw_pending {
         let (events, folded_at) = pump.take_damage_folded();
@@ -424,7 +476,15 @@ pub(crate) fn replace_engine(
     ai_context_route.rebind(engine.handle.clone());
     // after the rebind, so the epoch read here is the replacement's
     let executor = channels.executor(engine.handle.clone(), route.epoch());
-    Ok(Restarted {
+    started(model);
+    if !model.awaits_attach() {
+        for effect in model.dvr.settle_attached() {
+            // a write that fails here finds the engine gone, which its own
+            // `EngineDown` reports
+            let _ = executor.run(effect);
+        }
+    }
+    Restarted {
         engine,
         pump,
         executor,
@@ -437,7 +497,7 @@ pub(crate) fn replace_engine(
             resize: None,
             keys: Vec::new(),
         },
-    })
+    }
 }
 
 /// What a stopped engine reports about how it stopped: the child's real
@@ -494,8 +554,8 @@ pub(crate) fn resolve<E: EngineOps>(
 ) -> Option<i32> {
     match flow {
         Flow::Continue => None,
-        // run() owns the engine: returning here runs Drop (graceful qa!
-        // then kill)
+        // the engine is main's: returning here lets it restore the
+        // terminal and then end the engine (`Engine::finish_exit`)
         Flow::Quit(code) => Some(code),
         Flow::RestartEngine => {
             state.restart_requested = true;
@@ -505,7 +565,14 @@ pub(crate) fn resolve<E: EngineOps>(
         // UI. The rest of that batch targeted an engine that is already
         // gone, which is why `dispatch` stops on the first failure rather
         // than reporting the same loss once per remaining effect
-        Flow::EngineLost if state.connection_lost || state.write_lost => None,
+        Flow::EngineLost
+            if state.connection_lost
+                || state.write_lost
+                || state.branching
+                || state.restart_requested =>
+        {
+            None
+        }
         Flow::EngineLost => {
             let Some(EngineStop {
                 exit,
@@ -782,7 +849,7 @@ mod tests {
         let mut state = LoopState {
             connection_lost: true,
             write_lost: false,
-            restart_requested: false,
+            ..LoopState::default()
         };
 
         let code = step(
@@ -822,6 +889,7 @@ mod tests {
             osc52,
             picker,
             ai_context,
+            loans: mpsc::channel().0,
             // `cat`, not `inert_ai_worker`'s "claude-code" id: a real,
             // provisioning-free child this test can spawn, whose process
             // stays alive for as long as the test needs, which is what
@@ -1092,6 +1160,7 @@ mod tests {
             picker,
             ai: inert_ai_worker(&msg),
             ai_context,
+            loans: mpsc::channel().0,
             msg,
         };
         let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
@@ -1183,6 +1252,7 @@ mod tests {
             picker,
             ai: inert_ai_worker(&msg),
             ai_context,
+            loans: mpsc::channel().0,
             msg,
         };
         let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
@@ -1229,6 +1299,7 @@ mod tests {
             picker,
             ai: inert_ai_worker(&msg),
             ai_context,
+            loans: mpsc::channel().0,
             msg,
         };
         let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
@@ -1472,6 +1543,7 @@ mod tests {
             picker,
             ai: inert_ai_worker(&msg),
             ai_context,
+            loans: mpsc::channel().0,
             msg,
         };
         // the relay double, so killing the client closes the pipes the way

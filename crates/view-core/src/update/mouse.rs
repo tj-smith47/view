@@ -11,8 +11,9 @@
 //! wrong buffer rather than nowhere.
 
 use crate::grid::registry::{BorderAxis, GridId};
-use crate::model::{Model, MouseCapture};
-use crate::msg::{Effect, MouseInput, RpcCall};
+use crate::model::{Focus, Model, MouseCapture};
+use crate::msg::{Effect, MouseInput, OpenIn, RpcCall};
+use crate::native::picker::Picked;
 use crate::native::pill::{PillNames, PillView};
 
 /// Routes one mouse event to the surface that owns it.
@@ -29,7 +30,16 @@ pub(super) fn route(model: &mut Model, input: MouseInput) -> Vec<Effect> {
     // row 0 owns its own presses, and the pill owns what is left of the row
     if input.action == "press" && model.overlay_at(input.row, input.col).is_none() {
         if let Some(call) = pill_press(model, &input) {
-            return vec![Effect::Rpc(call)];
+            return match call {
+                // from a window of view's own the buffer opens where the
+                // picker's Enter would open it, which never puts it in a
+                // sidebar, a quickfix list or a `winfixbuf` window
+                RpcCall::SelectBuffer { buf } if matches!(model.focus(), Focus::Pane(_)) => {
+                    let target = Picked::Buffer { handle: buf };
+                    super::open::open_chosen(model, target, OpenIn::Current)
+                }
+                call => vec![Effect::Rpc(call)],
+            };
         }
     }
     let owner = match input.action.as_str() {

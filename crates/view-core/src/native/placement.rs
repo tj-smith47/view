@@ -3,9 +3,11 @@
 //!
 //! The layouts are config, read once at startup and re-read when a user
 //! changes one mid-session. They live in a table of their own beside the
-//! model, because every surface reads the same four, and a field per
-//! surface would be four facts that have to agree.
+//! model, because every surface reads the same table, and a field per
+//! surface would be one fact per surface that has to agree.
 
+use crate::events::WinHandle;
+use crate::grid::registry::GridId;
 use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
 
 /// The placement of every surface, and the generation the next window-open
@@ -13,13 +15,13 @@ use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlace
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurfaceState {
-    layouts: [SurfaceLayout; 4],
+    layouts: [SurfaceLayout; NativeSurface::COUNT],
     /// What `view.toml` (its layers already applied) put each surface at,
     /// captured once by [`Self::set_layouts`] and never touched by a resize
     /// or a cycle step -- the `config` stop [`Self::advance_ring`]'s ring
     /// always returns to, whatever the ring has done to
     /// [`Self::layouts`] since.
-    configured: [SurfacePlacement; 4],
+    configured: [SurfacePlacement; NativeSurface::COUNT],
     /// The anchor `view.toml` put each surface at, captured alongside
     /// [`Self::configured`] and read by [`Self::advance_ring`] to resolve
     /// the anchor a ring step lands a surface on: a config anchor is only
@@ -28,19 +30,25 @@ pub struct SurfaceState {
     /// that placement was not configured for needs its own answer, and the
     /// stop it was falls straight back to this. A generic default could
     /// silently replace a real config value equal to it.
-    configured_anchor: [Anchor; 4],
+    configured_anchor: [Anchor; NativeSurface::COUNT],
+    /// Whether each surface's size was written in `view.toml` or set by a
+    /// resize. An unwritten size is resolved per placement on every ring
+    /// step or toggle, the way [`Self::configured_anchor`] resolves the
+    /// anchor, since the picture viewer's float share would leave the
+    /// buffer a few columns beside a window that wide.
+    sized: [bool; NativeSurface::COUNT],
     /// The shared three-position ring's own position: 0 is `config`, 1 is
     /// `windowed`, 2 is `overlay`. Starts at 0 -- every surface begins at
     /// its configured placement, so the first `cycle_surfaces` press has
     /// somewhere to advance *from* that is not itself.
     ring: u8,
-    /// One counter per surface, never one shared by all four: a ring step
+    /// One counter per surface, never one shared by all of them: a ring step
     /// that carries two surfaces to `windowed` in the same fold issues two
     /// `OpenNativeWindow` calls before either reply lands, and a shared
     /// counter would answer for whichever call went last, dropping the
     /// other's handle and leaving nvim holding a scratch window view never
     /// claims.
-    generation: [u64; 4],
+    generation: [u64; NativeSurface::COUNT],
     /// Whether `generation`'s own open is still awaiting its reply. Nvim's
     /// `cmdline_show` can arrive twice in the one redraw batch one `update`
     /// call folds, and the palette's own open guard reads
@@ -51,24 +59,120 @@ pub struct SurfaceState {
     /// `OpenNativeWindow`, opening two windows in nvim for one surface and
     /// leaving the first orphaned once the second's reply overwrote the
     /// claim.
-    pending: [bool; 4],
+    pending: [bool; NativeSurface::COUNT],
     /// The surfaces an engine restart closed out of their windows, which
     /// the replacement's `VimEnter` opens again.
-    reopen: [bool; 4],
+    reopen: [bool; NativeSurface::COUNT],
     /// The cells view last asked nvim to size each surface's window to,
-    /// and the count of nvim flushes from which a placement answers the
-    /// request, until a placement reports those cells or arrives in that
-    /// flush or a later one. A placement reported earlier predates the
-    /// request, so its cells are no width the user chose. A placement at
-    /// other cells from that flush on is the size nvim settled on, which
-    /// is how a request nvim clamps is answered.
-    asked: [Option<(u16, u64)>; 4],
-    /// The nvim flushes seen so far.
-    flushes: u64,
-    /// Whether a redraw batch has arrived since the last flush, so the
-    /// placements still to come in that flush were sent before any
-    /// request made now.
-    mid_flush: bool,
+    /// and the generation of that request, until a placement reports those
+    /// cells or comes after nvim reported that generation. A placement
+    /// reported earlier predates the request, so its cells are no width the
+    /// user chose. A placement at other cells after the report is the size
+    /// nvim settled on, which is how a request nvim clamps is answered.
+    asked: [Option<(u16, u64)>; NativeSurface::COUNT],
+    /// The generation the last request view sent that changes a window's
+    /// size carried. nvim reports it back with the layout once it has run
+    /// that request.
+    layout_generation: u64,
+    /// The highest generation nvim has reported back.
+    reported: u64,
+    /// Each zoom the `window zoom` verb made. One per tabpage at most,
+    /// since a zoom fills its tabpage. Every record is read at each layout
+    /// nvim reports, and a record for another tabpage is left as it is.
+    pub(crate) zooms: Vec<ZoomRecord>,
+    /// The last layout nvim reported, which the next one is read against
+    /// for a size the person gave a surface in nvim.
+    pub(crate) last_report: Option<LayoutReport>,
+    /// The windowed surfaces whose window a terminal resize found on a
+    /// tabpage nvim was not showing, sized again from their share once nvim
+    /// reports their tabpage.
+    pub(crate) reshare: Vec<NativeSurface>,
+}
+
+/// nvim's report of the tiled windows on its current tabpage. Each request
+/// of view's that changes a window's size sends one ahead of the redraw
+/// that shows the request. Every other resize nvim makes sends one too,
+/// ahead of its redraw, except while the command line is open, where the
+/// report follows the redraw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutReport {
+    /// The tabpage, as nvim addresses it.
+    pub tab: u64,
+    /// The generation of the last such request nvim has run.
+    pub generation: u64,
+    /// The window the zoom nvim keeps for the tabpage was made around, or
+    /// 0 when it keeps none.
+    pub zoom: u64,
+    /// The current window.
+    pub current: u64,
+    /// `winwidth` and `winheight`, the size nvim grows a window the cursor
+    /// enters to.
+    pub focus: (u16, u16),
+    /// Every tiled window on the tabpage.
+    pub windows: Vec<WindowReport>,
+}
+
+/// One tiled window in a [`LayoutReport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowReport {
+    /// The window, as nvim addresses it.
+    pub win: u64,
+    /// Its columns.
+    pub width: u16,
+    /// Its rows, the winbar's included.
+    pub height: u16,
+    /// Its top row on the screen nvim lays out.
+    pub row: u16,
+    /// Its left column on the screen nvim lays out.
+    pub col: u16,
+    /// Whether it sits at the smallest width nvim's layout allows it.
+    pub narrowest: bool,
+    /// Whether it sits at the smallest height nvim's layout allows it.
+    pub shortest: bool,
+}
+
+/// One zoom the `window zoom` verb made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoomRecord {
+    /// The grid of the window the zoom fills the tabpage with.
+    pub grid: GridId,
+    /// That window, as nvim addresses it.
+    pub win: WinHandle,
+    /// Where the zoom stands.
+    pub stage: Zoom,
+    /// The tabpage, from nvim's answer to the press that zoomed.
+    pub tab: Option<u64>,
+    /// The generation the last press carried.
+    pub generation: u64,
+    /// Every laid-out window, its columns and its rows at the press that
+    /// zoomed.
+    pub before: Vec<(u64, u16, u16)>,
+    /// Every tiled window, its columns and its rows in nvim's answer to
+    /// that press, empty until it comes.
+    pub shown: Vec<(u64, u16, u16)>,
+    /// The windows of `shown` the cursor has entered since, the zoomed
+    /// window excepted.
+    pub entered: Vec<u64>,
+    /// Each window nvim's answer to the press made smaller than in
+    /// `before`, and whether it made it narrower and whether shorter, as
+    /// that first answer gave it: `shown` moves to every later screen the
+    /// zoom stands on.
+    pub squeezed: Vec<(u64, bool, bool)>,
+    /// The columns and rows the tiled windows of `shown` cover.
+    pub screen: (u32, u32),
+}
+
+/// Where a zoom the `window zoom` verb made stands, as nvim's reports after
+/// the press show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zoom {
+    /// Asked for, and nvim has not answered yet.
+    Asked,
+    /// nvim answered with the zoom made.
+    Shown,
+    /// The second press asked for the layout back, and nvim has not
+    /// answered yet.
+    Restoring,
 }
 
 impl Default for SurfaceState {
@@ -77,14 +181,18 @@ impl Default for SurfaceState {
         Self {
             configured: layouts.map(|layout| layout.placement),
             configured_anchor: layouts.map(|layout| layout.anchor),
+            sized: [false; NativeSurface::COUNT],
             layouts,
             ring: 0,
-            generation: [0; 4],
-            pending: [false; 4],
-            reopen: [false; 4],
-            asked: [None; 4],
-            flushes: 0,
-            mid_flush: false,
+            generation: [0; NativeSurface::COUNT],
+            pending: [false; NativeSurface::COUNT],
+            reopen: [false; NativeSurface::COUNT],
+            asked: [None; NativeSurface::COUNT],
+            layout_generation: 0,
+            reported: 0,
+            zooms: Vec::new(),
+            last_report: None,
+            reshare: Vec::new(),
         }
     }
 }
@@ -110,18 +218,31 @@ impl SurfaceState {
     /// re-captures [`Self::configured`] from it -- a config reload (`:View`
     /// has none today, but a session that gains one owes the ring the new
     /// file's own answer) moves the ring's `config` stop along with
-    /// everything else.
-    pub fn set_layouts(&mut self, layouts: [SurfaceLayout; 4]) {
+    /// everything else. `sized` says which surfaces had their `size`
+    /// written; the others take each placement's default size as they move.
+    pub fn set_layouts(
+        &mut self,
+        layouts: [SurfaceLayout; NativeSurface::COUNT],
+        sized: [bool; NativeSurface::COUNT],
+    ) {
         self.configured = layouts.map(|layout| layout.placement);
         self.configured_anchor = layouts.map(|layout| layout.anchor);
+        self.sized = sized;
         self.layouts = layouts;
     }
 
     /// Replaces one surface's layout. Leaves [`Self::configured`] alone: a
     /// resize or a cycle step is runtime drift from the file's own answer,
-    /// never a new one.
+    /// never a new one. A size other than the current one is kept across
+    /// later ring steps and toggles.
     pub fn set_layout(&mut self, surface: NativeSurface, layout: SurfaceLayout) {
-        if let Some(slot) = self.layouts.get_mut(surface.index()) {
+        let index = surface.index();
+        if let Some(slot) = self.layouts.get_mut(index) {
+            if slot.size != layout.size {
+                if let Some(sized) = self.sized.get_mut(index) {
+                    *sized = true;
+                }
+            }
             *slot = layout;
         }
     }
@@ -131,8 +252,8 @@ impl SurfaceState {
     /// from the placement it had a moment ago -- what a caller needs to
     /// know whether anything open under it has to move.
     ///
-    /// The ring runs `config -> windowed -> overlay -> config`, all four
-    /// surfaces at the one shared position: a per-surface ring would let
+    /// The ring runs `config -> windowed -> overlay -> config`, every
+    /// surface at the one shared position: a per-surface ring would let
     /// two surfaces drift out of step with a press that names no surface at
     /// all to aim it at.
     ///
@@ -148,7 +269,9 @@ impl SurfaceState {
     /// anchor its own placement refuses reached `WinSplit::for_anchor` with
     /// a corner or `Center`, both of which resolve to `Left`, and opened a
     /// window at the left edge no config or ring position asked for.
-    pub fn advance_ring(&mut self) -> [(NativeSurface, SurfacePlacement, bool); 4] {
+    pub fn advance_ring(
+        &mut self,
+    ) -> [(NativeSurface, SurfacePlacement, bool); NativeSurface::COUNT] {
         self.ring = (self.ring + 1) % 3;
         let ring = self.ring;
         NativeSurface::ALL.map(|surface| {
@@ -162,6 +285,9 @@ impl SurfaceState {
             self.layouts[index].placement = target;
             self.layouts[index].anchor =
                 resolved_anchor(surface, target, self.configured_anchor[index]);
+            if !self.sized[index] {
+                self.layouts[index].size = SurfaceLayout::default_size_at(surface, target);
+            }
             (surface, target, changed)
         })
     }
@@ -180,29 +306,37 @@ impl SurfaceState {
         *slot
     }
 
-    /// Notes that view asked nvim to size `surface`'s window to `cells`.
-    pub fn ask_size(&mut self, surface: NativeSurface, cells: u16) {
-        let answered_from = self.flushes + u64::from(self.mid_flush);
-        self.asked[surface.index()] = Some((cells, answered_from));
+    /// The generation the next request view sends that changes a window's
+    /// size carries.
+    pub fn next_layout_generation(&mut self) -> u64 {
+        self.layout_generation = self.layout_generation.wrapping_add(1);
+        self.layout_generation
     }
 
-    /// Notes that a redraw batch from nvim has begun arriving.
-    pub fn redraw_began(&mut self) {
-        self.mid_flush = true;
+    /// The generation the last request that changes a window's size
+    /// carried.
+    #[cfg(test)]
+    pub(crate) fn layout_generation(&self) -> u64 {
+        self.layout_generation
     }
 
-    /// Notes the end of one nvim flush.
-    pub fn flushed(&mut self) {
-        self.flushes = self.flushes.wrapping_add(1);
-        self.mid_flush = false;
+    /// Notes that view asked nvim to size `surface`'s window to `cells` in
+    /// the request carrying `generation`.
+    pub fn ask_size(&mut self, surface: NativeSurface, cells: u16, generation: u64) {
+        self.asked[surface.index()] = Some((cells, generation));
+    }
+
+    /// Notes that nvim has run every request up to `generation`.
+    pub fn note_report(&mut self, generation: u64) {
+        self.reported = self.reported.max(generation);
     }
 
     /// Notes a placement of `surface`'s window at `cells`, which answers
-    /// the request for that size, or any request made before this flush.
+    /// the request for that size, or any request nvim has reported.
     pub fn placed_at(&mut self, surface: NativeSurface, cells: u16) {
-        let flushes = self.flushes;
+        let reported = self.reported;
         let asked = &mut self.asked[surface.index()];
-        if asked.is_some_and(|(want, from)| want == cells || flushes >= from) {
+        if asked.is_some_and(|(want, generation)| want == cells || reported >= generation) {
             *asked = None;
         }
     }
@@ -212,6 +346,17 @@ impl SurfaceState {
     #[must_use]
     pub fn awaits_size(&self, surface: NativeSurface) -> bool {
         self.asked[surface.index()].is_some()
+    }
+
+    /// The window of each zoom the `window zoom` verb made that nvim has
+    /// shown and that stands.
+    #[must_use]
+    pub fn zoomed_windows(&self) -> Vec<u64> {
+        self.zooms
+            .iter()
+            .filter(|record| record.stage == Zoom::Shown)
+            .map(|record| record.win.0)
+            .collect()
     }
 
     /// The generation `surface`'s last window-open carried.
@@ -239,7 +384,7 @@ impl SurfaceState {
     /// Flips `surface` alone between [`SurfacePlacement::Windowed`] and
     /// [`SurfacePlacement::Overlay`], leaving the shared ring position and
     /// every other surface untouched -- `window float`'s own step, distinct
-    /// from [`Self::advance_ring`], which moves all four together.
+    /// from [`Self::advance_ring`], which moves every surface together.
     ///
     /// Answers with the placement `surface` now has and whether that is a
     /// change, on [`Self::advance_ring`]'s own terms, so a caller can reuse
@@ -254,6 +399,9 @@ impl SurfaceState {
         self.layouts[index].placement = target;
         self.layouts[index].anchor =
             resolved_anchor(surface, target, self.configured_anchor[index]);
+        if !self.sized[index] {
+            self.layouts[index].size = SurfaceLayout::default_size_at(surface, target);
+        }
         (target, changed)
     }
 
@@ -384,12 +532,16 @@ mod tests {
     #[test]
     fn the_ring_runs_config_then_windowed_then_overlay_then_config() {
         let mut state = SurfaceState::default();
-        state.set_layouts([
-            SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 30),
-            SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Right, 30),
-            SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Center, 30),
-            SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::TopRight, 30),
-        ]);
+        state.set_layouts(
+            [
+                SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 30),
+                SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Right, 30),
+                SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Center, 30),
+                SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::TopRight, 30),
+                SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Center, 70),
+            ],
+            [true; NativeSurface::COUNT],
+        );
         // windowed, every surface, whatever it was configured at
         for (_, placement, _) in state.advance_ring() {
             assert_eq!(placement, SurfacePlacement::Windowed);

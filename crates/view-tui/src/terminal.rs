@@ -12,13 +12,13 @@ use ratatui::backend::Backend;
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-#[cfg(not(unix))]
 use std::sync::mpsc::SyncSender;
 use view_core::grid::GridDamage;
 use view_core::model::{Model, TermCaps, Tier};
-#[cfg(not(unix))]
 use view_core::msg::Msg;
 use view_surface::{CursorShape, Surface};
+
+mod graphics;
 
 /// Owns raw mode and the alternate screen for the lifetime of the value,
 /// restoring both (plus mouse capture and bracketed paste) on drop.
@@ -102,21 +102,27 @@ impl TerminalGuard {
     }
 
     fn enter_raw(alt_screen: bool) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        let cooked = TtySnapshot::take();
+        #[cfg(unix)]
+        let erase = crate::input::erase_byte();
+        // nvim's Windows build reads Backspace as DEL on a console taking VT input
+        #[cfg(not(unix))]
+        let erase = Some(0x7f);
         crossterm::terminal::enable_raw_mode()?;
         // a panic must restore the terminal before the message prints, or the
         // user is left with a broken shell and an invisible error; installed
         // right after raw mode rather than after the alternate screen so a
         // panic during capability detection is covered too
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            restore(alt_screen);
-            prev(info);
-        }));
+        restore_on_panic(move || restore(alt_screen));
+        #[cfg(unix)]
+        restore_on_abort(alt_screen, cooked);
         // the value first: from here the alternate screen (when entered) is
         // this guard's to undo, and a failed write leaves a dropped guard to
         // undo it
         let guard = Self(alt_screen);
         enter_bytes_if(&mut std::io::stdout(), alt_screen)?;
+        crate::fkeys::install_from_env(erase);
         Ok(guard)
     }
 
@@ -167,16 +173,21 @@ impl Drop for TerminalGuard {
 }
 
 /// The kitty keyboard-protocol push view sends on entry when the terminal
-/// speaks it: `CSI > 1 u`, `DISAMBIGUATE_ESCAPE_CODES` alone.
+/// speaks it: `CSI > 5 u`, `DISAMBIGUATE_ESCAPE_CODES` and
+/// `REPORT_ALTERNATE_KEYS`.
 ///
-/// One bit narrower than nvim's own, and deliberately so. Neovim v0.12.4's
-/// `tui_set_key_encoding` (`src/nvim/tui/tui.c:315`) sends `CSI > 3 u`,
-/// adding `REPORT_EVENT_TYPES`; [`crate::keys::encode_key`] discards every
-/// release event, so that bit would only make the terminal send, and the
-/// input drain parse, one more escape per keystroke that is then thrown
-/// away -- a per-key cost on the latency-gated dispatch path buying no
-/// behaviour at all. Widen it the day a release event has a use here.
-const KITTY_KBD_PUSH: &[u8] = b"\x1b[>1u";
+/// The alternate keys are what name a shifted symbol: with the first flag
+/// alone the terminal reports Alt+Shift+2 as `CSI 50 ; 4 u`, which reads as
+/// `<M-2>`, and with both it adds the shifted key, `CSI 50 : 64 ; 4 u`,
+/// which reads as `<M-@>`. Only keys the first flag already encodes carry
+/// them, so plain typing stays text.
+///
+/// `REPORT_EVENT_TYPES`, which Neovim v0.12.4's `tui_set_key_encoding`
+/// (`src/nvim/tui/tui.c:315`) adds, is left off: [`crate::keys::encode_key`]
+/// discards every release event, so that bit would only make the terminal
+/// send, and the input drain parse, one more escape per keystroke that is
+/// then thrown away.
+const KITTY_KBD_PUSH: &[u8] = b"\x1b[>5u";
 
 /// The pop that undoes [`KITTY_KBD_PUSH`]: `CSI < u`, byte-identical to
 /// nvim's `tui_reset_key_encoding` (`src/nvim/tui/tui.c:330`). Written by
@@ -212,6 +223,14 @@ static KITTY_KBD_PUSHED: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// nothing is being published behind it.
 static RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether [`Term::suspend`] has handed the terminal back without a
+/// [`Term::resume`] since.
+///
+/// [`restore`] reads it because a session that ends while the terminal is
+/// lent has already written its teardown, and a second one would clear the
+/// screen the shell or the player is showing.
+static SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether the terminal is reporting keys in the kitty keyboard protocol,
 /// which decides the name [`crate::keys::encode_terminal_key`] gives four
 /// of the C0 bytes.
@@ -244,6 +263,21 @@ fn enter_bytes<W: Write>(out: &mut W) -> std::io::Result<()> {
         crossterm::terminal::EnterAlternateScreen,
         crossterm::event::EnableBracketedPaste
     )
+}
+
+/// Ends an escape string the borrower left open. A terminal reads every
+/// byte after an unterminated APC, DCS or OSC as part of that string, and
+/// mpv 0.41's kitty output exits with its image delete unterminated. With no
+/// string open the terminator does nothing.
+const STRING_TERMINATOR: &[u8] = b"\x1b\\";
+
+/// Writes what taking the terminal back after [`suspend_to`] owes it: the
+/// end of any string the borrower left open, the entry bytes, then the
+/// keyboard-protocol push when `kitty_kbd` says the terminal speaks it.
+fn resume_to<W: Write>(out: &mut W, kitty_kbd: bool) -> std::io::Result<()> {
+    out.write_all(STRING_TERMINATOR)?;
+    enter_bytes(out)?;
+    push_kitty_keyboard(out, false, kitty_kbd)
 }
 
 /// [`enter_bytes`] when `alt_screen` is set, and nothing at all otherwise --
@@ -315,13 +349,25 @@ fn push_kitty_keyboard<W: Write>(
 /// shell an invisible or insert-mode caret at its own prompt -- which reads
 /// to a user as a terminal that has stopped responding.
 fn restore_bytes<W: Write>(out: &mut W, rows: u16) -> std::io::Result<()> {
+    // popped unconditionally, for the same reason the ESU close is written
+    // unconditionally: `restore` is a free function reachable from the
+    // panic hook, where no `TermCaps` is in scope to consult. A pop against
+    // an empty stack is a no-op on terminals that speak the protocol and an
+    // ignored unknown CSI on terminals that do not.
+    suspend_to(out, rows, true)
+}
+
+/// Writes the teardown a loan of the terminal owes it: every byte of
+/// [`restore_bytes`], with the keyboard-protocol pop written only when
+/// `kitty_kbd_pushed` says the push is on the stack.
+///
+/// The loan is undone by [`resume_to`], so nothing here is guarded by
+/// [`RESTORED`]: a session lends its terminal as often as it is asked to.
+fn suspend_to<W: Write>(out: &mut W, rows: u16, kitty_kbd_pushed: bool) -> std::io::Result<()> {
     out.write_all(b"\x1b[?2026l")?;
-    // popped unconditionally, for the same reason the ESU close above is
-    // written unconditionally: `restore` is a free function reachable from
-    // the panic hook, where no `TermCaps` is in scope to consult. A pop
-    // against an empty stack is a no-op on terminals that speak the
-    // protocol and an ignored unknown CSI on terminals that do not.
-    out.write_all(KITTY_KBD_POP)?;
+    if kitty_kbd_pushed {
+        out.write_all(KITTY_KBD_POP)?;
+    }
     // DECSCUSR 0 rather than any of the explicit shapes `write_cursor_shape`
     // emits. 0 is not a guaranteed restore -- xterm's own ctlseqs read it as
     // blinking block, the same as 1 -- but terminals that track a configured
@@ -413,7 +459,8 @@ fn restore(alt_screen: bool) {
     // TerminalGuard::enter_bare) has nothing `restore_bytes`' frame-shaped
     // teardown undoes, and writing it anyway would land those bytes in
     // whatever the flag's stdout is redirected to, ahead of the table.
-    let _ = restore_bytes_once_if(&mut out, rows, alt_screen);
+    let lent = SUSPENDED.load(std::sync::atomic::Ordering::Relaxed);
+    let _ = restore_bytes_once_if(&mut out, rows, alt_screen && !lent);
     set_kitty_keyboard_pushed(false);
     let _ = crossterm::terminal::disable_raw_mode();
     let _ = out.flush();
@@ -480,11 +527,7 @@ impl StderrGuard {
             // `restore` already covers a panic once `TerminalGuard` has
             // chained its own hook; this covers the window before that,
             // where the message would otherwise print into the sink
-            let prev = std::panic::take_hook();
-            std::panic::set_hook(Box::new(move |info| {
-                restore_stderr();
-                prev(info);
-            }));
+            restore_on_panic(restore_stderr);
         }
         // on a dup2 failure the saved fd and hook above stay armed: both are
         // benign no-ops with fd 2 untouched, and installing them first keeps
@@ -498,6 +541,106 @@ impl StderrGuard {
 impl Drop for StderrGuard {
     fn drop(&mut self) {
         restore_stderr();
+    }
+}
+
+/// Name prefixes of the threads of third-party pools that abort the process
+/// on a panic. None does today: the matcher's pool catches its own job's
+/// panic (`vendor/nucleo`).
+pub const ABORTING_POOL_THREADS: &[&str] = &[];
+
+/// Whether a panic on the thread named `name` ends the whole process.
+#[must_use]
+pub fn aborts_on_panic(name: Option<&str>) -> bool {
+    name.is_some_and(|name| {
+        ABORTING_POOL_THREADS
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+    })
+}
+
+/// Chains `restore` ahead of the panic hook already installed, run for a
+/// panic on the thread that calls this and for one on a thread of a pool
+/// that aborts the process ([`ABORTING_POOL_THREADS`]).
+///
+/// Call it from the thread whose panic must hand the terminal back. A
+/// panic on any other thread leaves the terminal as it is.
+pub fn restore_on_panic(restore: impl Fn() + Send + Sync + 'static) {
+    restore_on_panic_where(restore, aborts_on_panic);
+}
+
+/// [`restore_on_panic`] with `aborts` deciding which threads' panics end
+/// the process.
+fn restore_on_panic_where(
+    restore: impl Fn() + Send + Sync + 'static,
+    aborts: fn(Option<&str>) -> bool,
+) {
+    let owner = std::thread::current().id();
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // a worker's panic ends that worker alone, so handing the terminal
+        // back would leave the loop painting into the user's shell
+        let thread = std::thread::current();
+        if thread.id() == owner || aborts(thread.name()) {
+            restore();
+        }
+        prev(info);
+    }));
+}
+
+/// What the `SIGABRT` handler writes and puts back: [`restore_bytes`]
+/// worked out ahead, since a signal handler can allocate nothing, and the
+/// terminal's mode from before raw mode was entered.
+#[cfg(unix)]
+static ABORT_RESTORE: std::sync::OnceLock<(Vec<u8>, Option<TtySnapshot>)> =
+    std::sync::OnceLock::new();
+
+/// Hands the terminal back on `SIGABRT`, which a panic while panicking, a
+/// panic in a drop during unwinding and a panic in a pool that aborts all
+/// end in. Only async-signal-safe calls run in the handler: atomics, one
+/// `write` to stdout and one `tcsetattr`. The cursor is parked on row 1,
+/// since the terminal's height cannot be asked from a handler.
+///
+/// Windows has no counterpart. `std::process::abort` there raises
+/// `__fastfail`, which ends the process without running any handler, so
+/// the restore in [`restore_on_panic`] is the only one a pool that aborts
+/// gets.
+#[cfg(unix)]
+fn restore_on_abort(alt_screen: bool, cooked: Option<TtySnapshot>) {
+    let mut bytes = Vec::new();
+    if alt_screen {
+        let _ = restore_bytes(&mut bytes, 1);
+    }
+    if ABORT_RESTORE.set((bytes, cooked)).is_err() {
+        return;
+    }
+    // SAFETY: the action reads statics set before it is registered and
+    // makes only async-signal-safe calls
+    #[allow(unsafe_code)]
+    let _ = unsafe {
+        signal_hook::low_level::register(signal_hook::consts::SIGABRT, restore_from_handler)
+    };
+}
+
+#[cfg(unix)]
+fn restore_from_handler() {
+    use std::sync::atomic::Ordering;
+    // lent, the terminal and its mode are the borrower's
+    if SUSPENDED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some((bytes, cooked)) = ABORT_RESTORE.get() else {
+        return;
+    };
+    if !RESTORED.swap(true, Ordering::Relaxed) {
+        let _ = rustix::io::write(rustix::stdio::stdout(), bytes);
+    }
+    if let Some(cooked) = cooked {
+        let _ = rustix::termios::tcsetattr(
+            &cooked.tty,
+            rustix::termios::OptionalActions::Now,
+            &cooked.termios,
+        );
     }
 }
 
@@ -665,6 +808,11 @@ pub struct Term {
     /// batch to answer at all. [`Term::settle_probe`] takes whatever it has
     /// heard by then; a `--tier` override leaves it `None`.
     probe: Option<tiers::Probe<'static>>,
+    /// The pictures the terminal holds for the placeholder cells on screen.
+    transmitted: graphics::Transmitted,
+    /// The longest frame written that carried no picture, which a frame
+    /// that carried one gives its buffer back down to.
+    plain_peak: usize,
 }
 
 impl Term {
@@ -730,6 +878,8 @@ impl Term {
             #[cfg(all(unix, feature = "bench-taps"))]
             agent_repaint: false,
             probe,
+            transmitted: graphics::Transmitted::default(),
+            plain_peak: 0,
         })
     }
 
@@ -757,8 +907,7 @@ impl Term {
     /// for at the conservative capabilities resolved so far, and the
     /// caller opens
     /// [`InputSource::open_after_probe`](crate::input::InputSource::open_after_probe)
-    /// on a false `fence_seen` so a reply still in flight is recognized on
-    /// the input path and delivered as
+    /// so a reply still in flight is recognized on the input path and delivered as
     /// [`Msg::CapsUpgraded`](view_core::msg::Msg::CapsUpgraded) instead.
     /// Waiting here is what put an ssh session's first frame behind
     /// [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP) -- 400ms of empty
@@ -788,6 +937,9 @@ impl Term {
                 fence_seen: true,
                 cpr_seen: true,
                 partial_reply: Vec::new(),
+                pictures_refused: false,
+                unprobed: true,
+                fence_from_conpty: false,
             });
         };
         // zero, not a budget: every byte the terminal has already sent is
@@ -910,7 +1062,7 @@ impl Term {
         // one made before the frame is known to be empty pairs with the
         // next frame's write -- and still ahead of TAG_FLUSH_START, so
         // neither lands inside the bracket that isolates the pty write.
-        let mut frame = self.frame_buf.borrow_mut();
+        let frame = self.frame_buf.borrow_mut();
         let wrote = !frame.is_empty();
         if wrote {
             #[cfg(all(unix, feature = "bench-taps"))]
@@ -925,12 +1077,30 @@ impl Term {
             crate::tap::tap(crate::tap::TAG_FLUSH_START);
             let mut out = std::io::stdout().lock();
             out.write_all(&frame)?;
-            frame.clear();
             out.flush()?;
+            drop(frame);
+            self.frame_written(std::time::Instant::now());
             #[cfg(all(unix, feature = "bench-taps"))]
             crate::tap::tap(crate::tap::TAG_TERM_WRITTEN);
         }
         Ok(wrote)
+    }
+
+    /// Empties the frame buffer once its bytes reached the terminal at
+    /// `now`. A frame that carried a picture gives the buffer back down to
+    /// the longest frame that carried none, so one picture's megabytes are
+    /// not held for the rest of the session.
+    fn frame_written(&mut self, now: std::time::Instant) {
+        let mut frame = self.frame_buf.borrow_mut();
+        if self.transmitted.take_sent() {
+            frame.clear();
+            frame.shrink_to(self.plain_peak);
+        } else {
+            self.plain_peak = self.plain_peak.max(frame.len());
+            frame.clear();
+        }
+        drop(frame);
+        self.transmitted.flushed(now);
     }
 
     /// Queues one frame's whole byte stream into `frame_buf`, leaving the
@@ -1032,6 +1202,13 @@ impl Term {
         self.shadow.compose(model, surface, &damage);
         #[cfg(all(unix, feature = "bench-taps"))]
         crate::tap::tap(crate::tap::TAG_COMPOSED);
+        // ahead of the cells, so a placeholder never names a picture the
+        // terminal no longer holds or does not hold yet
+        if model.caps.kitty_graphics {
+            let shown = crate::paint::image::shown(&self.shadow, surface, area);
+            self.transmitted
+                .sync(&mut sink, &shown, graphics::cell_pixels)?;
+        }
         // a terminal that cannot hold a frame back draws each write as it
         // lands, so a shown caret travels with the emission and is seen over
         // cells of a half-painted frame. tmux 3.7c holds a bracketed frame's
@@ -1238,6 +1415,157 @@ impl Term {
         out.flush()
     }
 
+    /// Hands the terminal back to whatever runs in the foreground next: the
+    /// synchronized-update close, the keyboard-protocol pop when it was
+    /// pushed, the caret shown in its default shape, mouse reporting and
+    /// bracketed paste off, the main screen back, then cooked mode.
+    ///
+    /// The panic hook stays installed and fd 2 stays redirected: the
+    /// session is still running, and [`resume`](Self::resume) takes the
+    /// terminal back.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying `std::io::Error` if the teardown cannot be
+    /// written or raw mode cannot be left.
+    pub fn suspend(&mut self) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        let rows = crossterm::terminal::window_size().map_or(1, |size| size.rows);
+        // marked before the first byte, so a teardown that fails partway is
+        // still one `resume` undoes and an exit in between does not write a
+        // second one over the borrower's screen
+        SUSPENDED.store(true, Ordering::Relaxed);
+        let mut out = std::io::stdout().lock();
+        self.release_held_state(&mut out)?;
+        suspend_to(&mut out, rows, KITTY_KBD_PUSHED.load(Ordering::Relaxed))?;
+        set_kitty_keyboard_pushed(false);
+        crossterm::terminal::disable_raw_mode()
+    }
+
+    /// How long from `now` until [`settle_pictures`](Self::settle_pictures)
+    /// has something to write, or `None` when nothing is owed.
+    #[must_use]
+    pub fn pictures_due(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.transmitted.settle_due(now)
+    }
+
+    /// Marks `model` dirty when a picture's scaled copy has finished
+    /// building on its own thread, so the next frame sends it. Each copy
+    /// marks it once.
+    pub fn owe_built_pictures(&mut self, model: &mut Model) {
+        if self.transmitted.ready() {
+            model.dirty = true;
+        }
+    }
+
+    /// Why a picture's scaled copy could not be built, the first time one
+    /// fails in the session, for the caller's log. The picture stays unsent,
+    /// and its copy is not tried again while it is shown at the same cells.
+    pub fn take_picture_failure(&mut self) -> Option<String> {
+        self.transmitted.take_failure()
+    }
+
+    /// Asks the terminal to render again once the frame that gave it its
+    /// first picture is [`pictures_due`](Self::pictures_due) at `now`, with a
+    /// write that changes no cell. kitty draws no picture on the render that
+    /// first places one, and renders again only on input.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying `std::io::Error` if the write fails.
+    pub fn settle_pictures(&mut self, now: std::time::Instant) -> std::io::Result<()> {
+        self.transmitted.settle(&mut std::io::stdout().lock(), now)
+    }
+
+    /// Deletes what the terminal holds for this session beyond the cells on
+    /// its screen, ahead of a loan that hands the screen to another program:
+    /// every picture sent for placeholder cells, which the first frame after
+    /// the loan sends again.
+    fn release_held_state<W: Write>(&mut self, out: &mut W) -> std::io::Result<()> {
+        self.transmitted.release(out)
+    }
+
+    /// Takes the terminal back after [`suspend`](Self::suspend): raw mode,
+    /// the alternate screen and bracketed paste, the keyboard protocol when
+    /// the terminal speaks it, and a diff state that knows nothing of the
+    /// screen, so the next frame paints every cell.
+    ///
+    /// The session owns the terminal again whether or not every step lands:
+    /// the screen is forgotten first and the loan is over, so a failure
+    /// leaves a session whose next frame and whose exit both treat the
+    /// terminal as its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first underlying `std::io::Error` if raw mode cannot be
+    /// entered or the entry bytes cannot be written.
+    pub fn resume(&mut self) -> std::io::Result<()> {
+        self.forget_the_screen();
+        SUSPENDED.store(false, std::sync::atomic::Ordering::Relaxed);
+        // the `SIGCONT` that runs this can interrupt the mode change itself,
+        // which nvim retries for the same reason (neovim#12322)
+        let raw = loop {
+            match crossterm::terminal::enable_raw_mode() {
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                done => break done,
+            }
+        };
+        let pushed = cfg!(unix) && self.caps.kitty_kbd;
+        let entered = resume_to(&mut std::io::stdout().lock(), pushed);
+        set_kitty_keyboard_pushed(pushed);
+        raw.and(entered)
+    }
+
+    /// Everything this value believes the terminal is showing, dropped, so
+    /// the next frame states all of it again.
+    fn forget_the_screen(&mut self) {
+        self.shadow = Shadow::new();
+        self.last_cursor = None;
+        self.cursor_shown = None;
+        self.last_mouse_reporting = Some(false);
+        self.last_cursor_shape = None;
+        self.last_offset = None;
+        self.recorded_front.set(false);
+        self.delta_base = false;
+    }
+
+    /// Stops this process's job the way a shell's `<C-z>` would, with the
+    /// terminal handed back first, and takes it back once a `SIGCONT` (the
+    /// shell's `fg`) lets the job run again.
+    ///
+    /// The stop goes to the whole process group, so the program that started
+    /// view (`git commit` with view as its editor) stops with it and the
+    /// shell gets its prompt back. The engine and anything else view started
+    /// stop and continue with it.
+    ///
+    /// A shell without job control discards the stop, and the terminal is
+    /// taken back at once. Off unix there is no job control to hand the
+    /// terminal to, and this does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying `std::io::Error` if the terminal cannot be
+    /// handed back or taken back, or the stop cannot be sent. The terminal
+    /// is taken back whatever failed.
+    pub fn suspend_until_continued(&mut self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use rustix::process::{kill_current_process_group, Signal};
+            let suspended = self.suspend();
+            // a stop raised against this process's group lands before the
+            // call returns, so the return is the `SIGCONT`. A teardown that
+            // failed is not stopped on: the shell would show its prompt over
+            // a screen the session has not handed back
+            let stopped = match &suspended {
+                Ok(()) => kill_current_process_group(Signal::TSTP).map_err(std::io::Error::from),
+                Err(_) => Ok(()),
+            };
+            let resumed = self.resume();
+            suspended.and(stopped).and(resumed)?;
+        }
+        Ok(())
+    }
+
     /// Restores the terminal immediately rather than waiting for [`Drop`].
     ///
     /// `std::process::exit` bypasses destructors, so the exit path that
@@ -1279,6 +1607,8 @@ impl Term {
             #[cfg(all(unix, feature = "bench-taps"))]
             agent_repaint: false,
             probe: None,
+            transmitted: graphics::Transmitted::default(),
+            plain_peak: 0,
         })
     }
 
@@ -1363,11 +1693,12 @@ pub fn size_now() -> std::io::Result<(u16, u16)> {
     crossterm::terminal::size()
 }
 
-/// Spawns a dedicated thread that blocks on `crossterm::event::read()` and
-/// forwards every key, resize, paste, or mouse event to `tx` as a core
-/// [`Msg`] (see [`crate::input::event_to_msg`] for the translation both
-/// platforms share). Exits once `crossterm::event::read()` errors or `tx`'s
-/// receiver is gone.
+/// Spawns a dedicated thread that waits on `crossterm::event::poll()`, reads
+/// with `crossterm::event::read()` and forwards every key, resize, paste, or
+/// mouse event to `tx` as a core [`Msg`] (see [`crate::input::event_to_msg`]
+/// for the translation both platforms share). Reads nothing while the
+/// terminal is lent ([`crate::input::set_lent`]). Exits once crossterm
+/// errors or `tx`'s receiver is gone.
 ///
 /// The non-unix input path only: on unix the runtime loop polls the
 /// terminal fd itself and decodes inline through [`crate::input`], which
@@ -1379,17 +1710,146 @@ pub fn size_now() -> std::io::Result<(u16, u16)> {
 /// keystroke is never an acceptable loss the way a coalescible redraw
 /// token is, so this thread blocks rather than discards when the channel
 /// is momentarily full.
+///
+/// However the thread ends while the loop still listens, a crossterm error
+/// or a panic, the loop is sent [`Msg::InputLost`], so view hands the
+/// terminal back and exits.
+///
+/// # Errors
+///
+/// Returns the error the host refused the thread with.
 #[cfg(not(unix))]
-pub fn spawn_input_thread(tx: SyncSender<Msg>, size: TermSizeCell) {
-    std::thread::spawn(move || {
-        while let Ok(event) = crossterm::event::read() {
-            if let Some(msg) = crate::input::event_to_msg(event, &size) {
-                if tx.send(msg).is_err() {
-                    break;
-                }
+pub fn spawn_input_thread(tx: SyncSender<Msg>, size: TermSizeCell) -> std::io::Result<()> {
+    let end = tx.clone();
+    let read = move || loop {
+        // a bounded wait, so a terminal lent while this thread sleeps is
+        // noticed before a read takes the borrower's input
+        match crossterm::event::poll(std::time::Duration::from_millis(50)) {
+            Ok(false) => continue,
+            Ok(true) if crate::input::is_lent() => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            Ok(true) => {}
+            Err(_) => break,
+        }
+        let Ok(event) = crossterm::event::read() else {
+            break;
+        };
+        if let Some(msg) = crate::input::event_to_msg(event, &size) {
+            if tx.send(msg).is_err() {
+                break;
             }
         }
-    });
+    };
+    spawn_reader(end, read)
+}
+
+/// Starts the keyboard reader thread running `read`, which sends
+/// [`Msg::InputLost`] over `tx` however `read` ends.
+#[cfg_attr(unix, allow(dead_code))]
+fn spawn_reader(tx: SyncSender<Msg>, read: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    let end = InputEnd(tx);
+    std::thread::Builder::new()
+        .name("view-input".to_owned())
+        .spawn(move || {
+            let _end = end;
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
+        })?;
+    Ok(())
+}
+
+/// Sends [`Msg::InputLost`] when the input thread lets go of it.
+struct InputEnd(SyncSender<Msg>);
+
+impl Drop for InputEnd {
+    fn drop(&mut self) {
+        let _ = self.0.send(Msg::InputLost);
+    }
+}
+
+/// The terminal's mode as it stood before another program was given the
+/// terminal, for putting back after that program is killed before it could
+/// put back its own.
+pub struct TtySnapshot {
+    #[cfg(unix)]
+    tty: std::fs::File,
+    #[cfg(unix)]
+    termios: rustix::termios::Termios,
+    #[cfg(windows)]
+    modes: [(usize, u32); 2],
+}
+
+impl TtySnapshot {
+    /// Reads the mode of the terminal this process runs on. `None` when it
+    /// has none to read.
+    #[must_use]
+    pub fn take() -> Option<Self> {
+        #[cfg(unix)]
+        {
+            let tty = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/tty")
+                .ok()?;
+            Self::of(tty)
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Console::{
+                GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            };
+            let read = |which| {
+                // SAFETY: the standard handles belong to this process, and
+                // the mode is written into a local this call owns
+                #[allow(unsafe_code)]
+                unsafe {
+                    let handle = GetStdHandle(which);
+                    let mut mode = 0;
+                    (GetConsoleMode(handle, &mut mode) != 0).then_some((handle as usize, mode))
+                }
+            };
+            Some(Self {
+                modes: [read(STD_INPUT_HANDLE)?, read(STD_OUTPUT_HANDLE)?],
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        None
+    }
+
+    /// Reads the mode of `tty`, which [`put_back`](Self::put_back) writes
+    /// to. `None` when `tty` is no terminal.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn of(tty: std::fs::File) -> Option<Self> {
+        let termios = rustix::termios::tcgetattr(&tty).ok()?;
+        Some(Self { tty, termios })
+    }
+
+    /// Puts the saved mode back. On unix it also ends an escape string,
+    /// leaves the alternate screen and shows the cursor, which a program
+    /// killed mid-draw leaves behind.
+    pub fn put_back(&self) {
+        #[cfg(unix)]
+        {
+            let _ = rustix::termios::tcsetattr(
+                &self.tty,
+                rustix::termios::OptionalActions::Now,
+                &self.termios,
+            );
+            let mut tty = &self.tty;
+            let _ = tty.write_all(STRING_TERMINATOR);
+            let _ = tty.write_all(b"\x1b[?1049l\x1b[?25h");
+        }
+        #[cfg(windows)]
+        for (handle, mode) in self.modes {
+            use windows_sys::Win32::System::Console::SetConsoleMode;
+            // SAFETY: the handle is a standard handle of this process, read
+            // by `take`
+            #[allow(unsafe_code)]
+            let _ = unsafe { SetConsoleMode(handle as _, mode) };
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1453,6 +1913,7 @@ pub(crate) mod tests {
         let hints = tiers::EnvHints {
             colorterm: None,
             locale: Some("en_US.UTF-8".to_owned()),
+            term_program: None,
         };
         let mut term = Term::frame_probe(TermCaps::default());
         term.probe = Some(
@@ -1503,7 +1964,7 @@ pub(crate) mod tests {
             let mut term = settled_on(b"");
             let hinted = term.caps;
             assert!(hinted.unicode_boxes && !term.shadow.boxes_one_cell);
-            let upgraded = tiers::scan_replies(late, true).upgraded(hinted);
+            let upgraded = tiers::scan_replies(late, true).upgraded(hinted, false);
             assert_eq!(
                 upgraded != hinted,
                 measured,
@@ -1770,9 +2231,9 @@ pub(crate) mod tests {
         let on = session_bytes(true);
         let enter_alt = find_subslice(&on, b"\x1b[?1049h")
             .expect("entry still switches to the alternate screen");
-        let push = find_subslice(&on, b"\x1b[>1u").expect(
-            "the full tier must push DISAMBIGUATE_ESCAPE_CODES, or a shifted and a plain \
-             <CR> stay the same byte and <S-CR> can never fire",
+        let push = find_subslice(&on, b"\x1b[>5u").expect(
+            "the full tier must push DISAMBIGUATE_ESCAPE_CODES and REPORT_ALTERNATE_KEYS, or \
+             <S-CR> can never fire and an Alt+Shift digit never names its symbol",
         );
         assert!(
             enter_alt < push,
@@ -1781,7 +2242,7 @@ pub(crate) mod tests {
 
         let off = session_bytes(false);
         assert!(
-            find_subslice(&off, b"\x1b[>1u").is_none(),
+            find_subslice(&off, b"\x1b[>5u").is_none(),
             "a terminal whose probe said no must be sent no keyboard-protocol push at all"
         );
         assert!(
@@ -1796,12 +2257,23 @@ pub(crate) mod tests {
     /// write nothing, or the clear, the park and the buffer switch land on
     /// top of the message the first pass made readable.
     ///
+    /// A loan of the terminal ahead of the exit leaves the exit's teardown
+    /// owed, however often it is lent and taken back.
+    ///
     /// The only test that touches [`RESTORED`], and it leaves the flag set
     /// on purpose: the flag is the process's, and nothing else in this
     /// binary reaches [`restore_bytes_once`].
     #[cfg(unix)]
     #[test]
     fn the_teardown_escapes_are_written_once_per_process() {
+        for _ in 0..2 {
+            suspend_to(&mut Vec::new(), 24, true).unwrap();
+            resume_to(&mut Vec::new(), true).unwrap();
+        }
+        assert!(
+            !RESTORED.load(std::sync::atomic::Ordering::Relaxed),
+            "a loan spent the once-per-process teardown"
+        );
         let mut first = Vec::new();
         restore_bytes_once(&mut first, 24).unwrap();
         assert!(
@@ -1816,6 +2288,112 @@ pub(crate) mod tests {
             "a second pass writes nothing: on the panic path it would otherwise clear and \
              switch buffers over the message the first pass made readable -- {:?}",
             String::from_utf8_lossy(&second)
+        );
+    }
+
+    /// A loan is written as often as it is asked for: a session that has
+    /// already lent its terminal still hands it back whole. That the loan
+    /// leaves [`RESTORED`] alone is checked by
+    /// `the_teardown_escapes_are_written_once_per_process`, the one test
+    /// that reads the flag.
+    #[cfg(unix)]
+    #[test]
+    fn suspend_writes_the_teardown_without_marking_restored() {
+        for _ in 0..2 {
+            let mut buf = Vec::new();
+            suspend_to(&mut buf, 24, true).unwrap();
+            assert!(find_subslice(&buf, b"\x1b[?1049l").is_some(), "{buf:?}");
+            assert!(find_subslice(&buf, KITTY_KBD_POP).is_some(), "{buf:?}");
+        }
+        let mut unpushed = Vec::new();
+        suspend_to(&mut unpushed, 24, false).unwrap();
+        assert!(
+            find_subslice(&unpushed, KITTY_KBD_POP).is_none(),
+            "a protocol nothing pushed is popped: {unpushed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resume_reenters_and_repushes_kitty_keyboard_when_the_terminal_has_it() {
+        let mut with = Vec::new();
+        resume_to(&mut with, true).unwrap();
+        assert!(
+            with.starts_with(STRING_TERMINATOR),
+            "a string the borrower left open swallows the entry: {with:?}"
+        );
+        let enter = find_subslice(&with, b"\x1b[?1049h").expect("the alternate screen");
+        let push = find_subslice(&with, KITTY_KBD_PUSH).expect("the keyboard protocol");
+        assert!(enter < push, "the push lands outside the alternate screen");
+        assert!(find_subslice(&with, b"\x1b[?2004h").is_some(), "{with:?}");
+
+        let mut without = Vec::new();
+        resume_to(&mut without, false).unwrap();
+        assert!(find_subslice(&without, KITTY_KBD_PUSH).is_none());
+    }
+
+    /// A writer that takes `room` bytes and refuses the rest.
+    #[cfg(unix)]
+    struct Refusing {
+        room: usize,
+    }
+
+    #[cfg(unix)]
+    impl Write for Refusing {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.room == 0 {
+                return Err(std::io::Error::other("the terminal refused the write"));
+            }
+            let taken = buf.len().min(self.room);
+            self.room -= taken;
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A hand-over that stopped partway through its teardown is taken back
+    /// with the whole entry, wherever the teardown stopped.
+    #[cfg(unix)]
+    #[test]
+    fn a_teardown_cut_short_is_taken_back_whole() {
+        let mut whole = Vec::new();
+        suspend_to(&mut whole, 24, true).unwrap();
+        let mut entry = Vec::new();
+        resume_to(&mut entry, true).unwrap();
+        for room in 0..whole.len() {
+            assert!(
+                suspend_to(&mut Refusing { room }, 24, true).is_err(),
+                "a teardown cut at byte {room} reported success"
+            );
+            let mut back = Vec::new();
+            resume_to(&mut back, true).unwrap();
+            assert_eq!(back, entry, "cut at byte {room}");
+        }
+    }
+
+    /// The screen the terminal shows after a loan is whatever the shell or
+    /// the player left there, so the first frame after it states every cell.
+    #[test]
+    fn resume_forces_a_full_frame() {
+        let model = probe_model(TermCaps::default());
+        let surface = view_surface::render(&model);
+        let mut term = Term::frame_probe(model.caps);
+        let _ = frame_bytes(&mut term, &model, &surface, &GridDamage::full());
+        assert!(
+            frame_bytes(&mut term, &model, &surface, &GridDamage::default()).is_empty(),
+            "an unchanged frame writes nothing before the loan"
+        );
+        term.forget_the_screen();
+        let after = frame_bytes(&mut term, &model, &surface, &GridDamage::default());
+        let mut fresh = Term::frame_probe(model.caps);
+        let first = frame_bytes(&mut fresh, &model, &surface, &GridDamage::full());
+        assert_eq!(
+            String::from_utf8_lossy(&after),
+            String::from_utf8_lossy(&first),
+            "the frame after a resume is not the whole frame"
         );
     }
 
@@ -1895,7 +2473,7 @@ pub(crate) mod tests {
             .count()
     }
 
-    // Serves only the unix-gated enter/restore byte tests above.
+    // Serves only the unix-gated enter/restore/suspend byte tests above.
     #[cfg(unix)]
     fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         haystack
@@ -2545,6 +3123,118 @@ pub(crate) mod tests {
         assert_eq!(
             buf, b"\x1b]52;p;aGkh\x1b\\",
             "'*' maps to primary-selection code p"
+        );
+    }
+
+    /// However the keyboard reader ends, returning or panicking, the loop
+    /// hears `InputLost`, and not before it ends; a loop already gone
+    /// neither blocks nor panics it.
+    #[test]
+    #[allow(clippy::panic)]
+    fn a_keyboard_reader_that_ends_or_panics_ends_the_session() {
+        let _watchdog = view_test_support::watchdog();
+        let deadline = view_test_support::host_deadline(std::time::Duration::from_secs(5));
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        spawn_reader(tx, move || {
+            let _ = wait.recv();
+        })
+        .unwrap();
+        // an end dropped with the spawning call has sent by now
+        assert!(
+            matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "the session ended while its reader still ran"
+        );
+        drop(release);
+        assert!(matches!(rx.recv_timeout(deadline), Ok(Msg::InputLost)));
+        let ends: [Box<dyn FnOnce() + Send>; 2] =
+            [Box::new(|| {}), Box::new(|| panic!("console gone"))];
+        for read in ends {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            spawn_reader(tx, read).unwrap();
+            assert!(matches!(rx.recv_timeout(deadline), Ok(Msg::InputLost)));
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        drop(rx);
+        spawn_reader(tx, || {}).unwrap();
+    }
+
+    const ABORT_CASE: &str = "VIEW_TUI_ABORT_CASE";
+
+    /// Runs this binary again on `test` alone with [`ABORT_CASE`] set to
+    /// `case`, and returns its stdout once it has ended without success.
+    fn aborted_child(test: &str, case: &str) -> Vec<u8> {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env(ABORT_CASE, case)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "the {case} child did not abort");
+        out.stdout
+    }
+
+    fn holds(stdout: &[u8], wanted: &[u8]) -> bool {
+        stdout.windows(wanted.len()).any(|w| w == wanted)
+    }
+
+    /// A panic on a thread of a pool that aborts the process hands the
+    /// terminal back before the abort, so the shell is left usable.
+    #[test]
+    #[allow(clippy::panic)]
+    fn a_panic_in_a_pool_that_aborts_hands_the_terminal_back() {
+        if std::env::var_os(ABORT_CASE).is_some() {
+            restore_on_panic_where(
+                || {
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(b"<restored>");
+                    let _ = out.flush();
+                },
+                |name| name == Some("aborting pool 0"),
+            );
+            // the shape of rayon's own guard around a spawned job
+            struct AbortOnUnwind;
+            impl Drop for AbortOnUnwind {
+                fn drop(&mut self) {
+                    std::process::abort();
+                }
+            }
+            let pool = std::thread::Builder::new()
+                .name("aborting pool 0".to_owned())
+                .spawn(|| {
+                    let _guard = AbortOnUnwind;
+                    panic!("a matcher fails");
+                })
+                .unwrap();
+            let _ = pool.join();
+            return;
+        }
+        let stdout = aborted_child(
+            "terminal::tests::a_panic_in_a_pool_that_aborts_hands_the_terminal_back",
+            "pool",
+        );
+        assert!(
+            holds(&stdout, b"<restored>"),
+            "{}",
+            String::from_utf8_lossy(&stdout)
+        );
+    }
+
+    /// An abort no panic hook sees, as a panic while panicking is, still
+    /// hands the terminal back through the `SIGABRT` handler.
+    #[cfg(unix)]
+    #[test]
+    fn an_abort_hands_the_terminal_back() {
+        if std::env::var_os(ABORT_CASE).is_some() {
+            restore_on_abort(true, None);
+            std::process::abort();
+        }
+        let stdout = aborted_child("terminal::tests::an_abort_hands_the_terminal_back", "abort");
+        assert!(
+            holds(&stdout, b"\x1b[?1049l\x1b[?25h"),
+            "{}",
+            String::from_utf8_lossy(&stdout)
         );
     }
 }

@@ -80,6 +80,8 @@ Every key and command is on one page in
 fires: the key, whose mapping it is, and the mapping of yours it took the
 key from.
 
+![the key log listing mappings as they fire, one row showing the mapping of the user's own that a default took over](assets/tapes/key-log.gif)
+
 **Agents in the editor.** A panel for the coding agent you already run, an
 agent that sees the file, selection and diagnostics you are looking at, and
 every proposed change reviewed as a diff in the file itself.
@@ -102,6 +104,8 @@ as they are by default.
 **Rewind the session.** Turn it on with `[dvr] enabled = true`, then
 `<leader>fv` scrubs back through what the screen showed. Branch the editor
 from any moment still in the recording, export a clip, and play it back.
+
+![lines typed into a file, the scrub stepping back through them, then the editor branched from the earlier frame](assets/tapes/session-rewind.gif)
 
 **Fast where you feel it.** Launch, keypress and scroll are measured with
 your config loaded. See [Performance](#performance).
@@ -164,8 +168,8 @@ view brings together ideas from across the open-source community:
 - **Image viewing.** Open an image in a pane, or preview one from the
   picker or the tree. Sharp on terminals that can show pictures, blocky
   elsewhere.
-- **Media handoff.** `view talk.mp4`, or a video picked in the tree, hands
-  the terminal to `mpv` and takes it back on exit.
+- **Media handoff.** `view talk.mp4`, `:e talk.mp4`, or a video picked in
+  the tree, hands the terminal to `mpv` and takes it back on exit.
 - **`view doctor`.** Which terminal you are in and what it can show,
   whether tmux is in the way, whether `mpv` is installed, and a report to
   paste into an issue.

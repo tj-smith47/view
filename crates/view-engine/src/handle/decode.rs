@@ -140,6 +140,47 @@ pub(super) fn decode_clipboard_set(token: ReplyToken, params: &[Value]) -> Optio
     }))
 }
 
+/// Decodes a `layout` report: the tabpage, the generation, the window
+/// `t:view_zoom` holds (0 for none), the current window, `winwidth` and
+/// `winheight`, and one `{ win, columns, rows, row, col, narrowest,
+/// shortest }` per tiled window.
+/// Sizes past u16 are clamped and still accepted, since a window that wide
+/// is still the size nvim gave it.
+fn decode_layout(params: &[Value]) -> Option<Msg> {
+    let [_, tab, generation, zoom, current, focus_width, focus_height, windows] = params else {
+        return None;
+    };
+    let cells = |value: &Value| value.as_u64().map(|n| u16::try_from(n).unwrap_or(u16::MAX));
+    let windows = windows
+        .as_array()?
+        .iter()
+        .map(|entry| match entry.as_array()?.as_slice() {
+            [win, width, height, row, col, narrowest, shortest] => {
+                Some(view_core::native::placement::WindowReport {
+                    win: win.as_u64()?,
+                    width: cells(width)?,
+                    height: cells(height)?,
+                    row: cells(row)?,
+                    col: cells(col)?,
+                    narrowest: narrowest.as_bool()?,
+                    shortest: shortest.as_bool()?,
+                })
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Msg::LayoutReported(
+        view_core::native::placement::LayoutReport {
+            tab: tab.as_u64()?,
+            generation: generation.as_u64()?,
+            zoom: zoom.as_u64()?,
+            current: current.as_u64()?,
+            focus: (cells(focus_width)?, cells(focus_height)?),
+            windows,
+        },
+    ))
+}
+
 /// Decodes a `view_bridge` notification's `(event, ...payload)` positional
 /// params into the message its consumer reads, or `None` when this build
 /// has no consumer for the event. Each event names its own payload shape
@@ -147,9 +188,13 @@ pub(super) fn decode_clipboard_set(token: ReplyToken, params: &[Value]) -> Optio
 /// and `colorscheme_failed` carry the scheme's name alone, `diagnostics` an `(errors, warnings)`
 /// count pair, `git` the branch name alone, `buffer` a `(name, modified)`
 /// pair, `ttimeout` the effective escape wait in milliseconds as a string,
-/// `showtabline` nvim's own option value as a number,
-/// `handed_back` the module names a late hand-back pass turned off, and
-/// `float` the twelve positional fields [`decode_float_observed`] names.
+/// `showtabline` nvim's own option value as a number, `layout` the
+/// tabpage's tiled windows as [`decode_layout`] reads them,
+/// `handed_back` the module names a late hand-back pass turned off, `open`
+/// the full path of a picture or a video nvim was asked to edit,
+/// `open_pattern_skipped` the `(event, pattern, group)` of an autocmd the
+/// hand-off could not match, and `float` the twelve positional fields
+/// [`decode_float_observed`] names.
 ///
 /// The bridge deliberately carries more triggers than there are consumers
 /// today: the group is registered once, and adding a consumer must not mean
@@ -183,6 +228,29 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
         "replay_flushed" => Some(Msg::ReplayFlushed {
             generation: first.as_u64()?,
         }),
+        "replay_ran" => Some(Msg::ReplayRan {
+            generation: first.as_u64()?,
+        }),
+        "settle_started" => Some(Msg::SettleStarted {
+            generation: first.as_u64()?,
+        }),
+        "startup_prompt" => Some(Msg::StartupPrompt {
+            generation: first.as_u64()?,
+            kind: rest.first()?.as_str()?.to_owned(),
+        }),
+        "settled" => Some(Msg::EngineSettled {
+            after: std::time::Duration::from_millis(first.as_u64()?),
+            capped: rest.first().and_then(Value::as_bool).unwrap_or(false),
+            prompted: rest.get(1).and_then(Value::as_str).map(str::to_owned),
+        }),
+        "open" => Some(Msg::OpenHandedOver {
+            path: std::path::PathBuf::from(first.as_str()?),
+        }),
+        "open_pattern_skipped" => Some(Msg::OpenPatternSkipped {
+            event: first.as_str()?.to_owned(),
+            pattern: rest.first()?.as_str()?.to_owned(),
+            group: rest.get(1).and_then(Value::as_str).unwrap_or("").to_owned(),
+        }),
         "git" => Some(Msg::GitBranchChanged {
             branch: first.as_str().unwrap_or_default().to_owned(),
         }),
@@ -212,14 +280,7 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
         "showtabline" => Some(Msg::ShowTablineChanged {
             value: u8::try_from(first.as_u64()?).unwrap_or(u8::MAX),
         }),
-        // both floored non-negative in the chunk itself, and clamped and
-        // still accepted for the same reason `showtabline` is: a
-        // config that raised either past u16 still reads as "wide enough
-        // to never be squeezed"
-        "min_pane_size" => Some(Msg::MinPaneSizeChanged {
-            width: u16::try_from(first.as_u64()?).unwrap_or(u16::MAX),
-            height: u16::try_from(rest.first()?.as_u64()?).unwrap_or(u16::MAX),
-        }),
+        "layout" => decode_layout(params),
         "float" => decode_float_observed(params),
         // the window view opened for one of its own surfaces holding a
         // buffer view did not put there: the surface id is the whole

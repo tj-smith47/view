@@ -802,6 +802,7 @@ fn answered_by(redraw: &[UiEvent], cell: &PredictedCell) -> bool {
         | UiEvent::MouseOn
         | UiEvent::MouseOff
         | UiEvent::UiSend { .. }
+        | UiEvent::Suspend
         | UiEvent::Unknown { .. } => false,
     })
 }

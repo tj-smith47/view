@@ -44,7 +44,8 @@ names work. View's own flags go first.
 | `<Space>fb` (`:View picker buffers`) | Opens the finder on your open buffers. |
 | `<Space>fg` (`:View picker grep`) | Opens a live search through the text of your files. |
 | `<Space><Space>` (`:View palette open`) | Opens the command line. |
-| `<Space>e` (`:View tree toggle`) | Opens the file tree, jumps back into it, or closes it when you are already in it. |
+| `<Space>e` (`:View tree toggle`) | Opens the file tree, or closes it when it is open. |
+| `:View tree focus` | Opens the file tree when it is closed, and puts your keys in it. |
 
 While the finder is open:
 
@@ -64,6 +65,9 @@ A search match opens on its line. A buffer result switches to that buffer. A
 title ending in `200+` means more results matched than the list holds, so narrow
 the search.
 
+The pane beside the list shows the selected file. A picture shows as the
+picture. An audio or video file shows a line saying `<CR>` plays it.
+
 While you are in the file tree:
 
 | Key | What it does |
@@ -76,12 +80,15 @@ While you are in the file tree:
 | `d` | Asks before it deletes the selected file. Folders are left alone. |
 | `<Esc>` | Closes a floating tree. A tree in its own window stays, and you go back to the window you came from. |
 
+Stop on a picture in the tree and it is shown beside the tree. Moving to
+another row closes it.
+
 ## Panes and tiles
 
 | Key or command | What it does |
 | --- | --- |
 | `<Space>wn` (`:View window new`) | Splits the current tile along its longer side. |
-| `<Space>wz` (`:View window zoom`) | Makes the current tile fill the screen. Press it again to even the tiles out. |
+| `<Space>wz` (`:View window zoom`) | Makes the window you are in fill the screen, the tree or a panel included. Press it again to put every window back where it was. It works from any window on the tabpage. The zoom stays when you resize the terminal, unless your config evens the windows out on a resize. `<C-w>=` ends it and evens the windows out. Closing the zoomed window evens out the windows left. If you opened, closed or moved a window meanwhile, the second press evens the windows out. On a layout you zoomed yourself, it evens the windows out as `<C-w>=` does, and a sidebar that keeps its own width stays as it is. |
 | `<Space>wf` (`:View window fit`) | Sizes the tile to its longest line. |
 | `<Space>ws` (`:View window flip`) | With exactly two tiles, switches them between side by side and stacked. |
 | `<Space>uf` (`:View window float`) | Moves the tree, agent panel or message history you are in between a window of its own and floating over your buffers. |
@@ -133,6 +140,11 @@ desktop, on macOS and on Windows. `[keys] profile = "desktop"` turns them on and
 Super form where your terminal speaks the kitty keyboard protocol, and the Alt
 form everywhere else.
 
+The key you type is the key view sends, on every keyboard layout. A key
+outside the Latin alphabet (Cyrillic, Greek) reaches a chord by the key in the
+same place on a US keyboard. Where the terminal reports no shifted keys,
+Alt+Shift+2 reaches `<M-@>`, the shifted 2 on a US keyboard.
+
 | Key | What it does |
 | --- | --- |
 | `<D-Left>` or `<M-Left>` | Moves to the window on the left. |
@@ -153,7 +165,7 @@ form everywhere else.
 | `<D-t>` or `<M-t>` | Moves the panel you are in between a window of its own and floating. |
 | `<D-Space>` or `<M-Space>` | Opens the command line. |
 | `<M-D-Space>` or `<C-M-Space>` | Opens the file finder. |
-| `<S-D-f>` or `<M-F>` | Opens the file tree, jumps back into it, or closes it. |
+| `<S-D-f>` or `<M-F>` | Opens the file tree, or closes it when it is open. |
 | `<D-1>` or `<M-1>` | Goes to tab page 1. |
 | `<D-2>` or `<M-2>` | Goes to tab page 2. |
 | `<D-3>` or `<M-3>` | Goes to tab page 3. |
@@ -181,7 +193,7 @@ form everywhere else.
 | `<S-D-BS>` or `<C-M-g>` | Turns the gaps between tiles on or off. |
 | `<S-M-D-,>` or `<C-M-n>` | Opens or closes the message history. |
 | `<D-,>` or `<M-,>` | Takes down the newest notification. |
-| `<C-S-D-a>` or `<C-M-a>` | Opens the agent panel, jumps back into it, or closes it. |
+| `<C-S-D-a>` or `<C-M-a>` | Opens the agent panel, jumps back into a floating one, or closes it. |
 
 ## The agent panel
 
@@ -190,7 +202,7 @@ the panel in a project, view asks whether you trust that project.
 
 | Key or command | What it does |
 | --- | --- |
-| `<Space>ai` (`:View ai toggle`) | Opens the panel with the cursor in the prompt. Closes it when you are in it. Takes you back into it when it is open and you are not. |
+| `<Space>ai` (`:View ai toggle`) | Opens the panel with the cursor in the prompt. Closes it when you are in it, or when it is open in a window of its own. Takes you back into a floating panel you are not in. |
 | `:View ai open` | Opens the panel and puts you in it. |
 | `:View ai focus` | Puts you in the panel, opening it first if needed. |
 | `:View ai close` | Closes the panel and leaves the agent session running. |

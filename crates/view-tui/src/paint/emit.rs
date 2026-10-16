@@ -76,7 +76,10 @@ pub(crate) fn may_widen(symbol: &str, boxes_one_cell: bool) -> bool {
 /// a variation selector adds no column of its own, it selects the emoji
 /// presentation of the character before it, which this already answers for.
 fn char_may_widen(c: char) -> bool {
+    // the placeholder is ambiguous-width private use, and the protocol that
+    // draws it fixes it at one column
     c as u32 >= 0x80
+        && c != super::image::PLACEHOLDER
         && (c.width() != c.width_cjk() || c.is_emoji_char() || is_regional_indicator(c))
 }
 

@@ -67,15 +67,17 @@ under() { awk -v v="$1" -v hi="$2" 'BEGIN { exit !(v <= hi) }'; }
 in_range() { awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v >= lo && v <= hi) }'; }
 plus() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", a + b }'; }
 
-# A directory for the pane dumps a failing run keeps, with the ones earlier
-# failures kept reaped first.
+# A directory for the pane dumps a failing run keeps, under
+# `view-acceptance/<script>/` in the job's scratch directory or the user's
+# cache, with the ones earlier failures kept reaped first.
 #
-# Nothing removes a kept dump afterwards -- deliberately, since it is the
-# evidence -- so on a host whose TMPDIR is a small tmpfs a run of failures
-# fills it and the next run has nowhere to write. A day is long enough for
-# whoever the dump was kept for to have read it.
+# Never `/tmp`: on these hosts it is a small tmpfs shared by every job
+# beside this one. Nothing removes a kept dump afterwards, since it is the
+# evidence, and a day is long enough for whoever it was kept for to read it.
 dump_dir() {
-    local prefix="$1" parent="${TMPDIR:-/tmp}"
+    local prefix="$1" parent
+    parent=${CLAUDE_JOB_DIR:-$HOME/.cache}/view-acceptance/$(basename "$0" .sh)
+    mkdir -p "$parent" || return 1
     find "$parent" -maxdepth 1 -name "$prefix-*" -type d -mtime +1 \
         -exec rm -rf {} + 2>/dev/null || true
     mktemp -d "$parent/$prefix-XXXXXX"
@@ -695,6 +697,26 @@ pass() { printf 'ok   [%s] %s\n' "$CURRENT_LEG" "$1"; }
 # leaves a line saying exactly that rather than a leg failing for a reason
 # the log does not carry.
 skip() { printf 'skip [%s] %s\n' "$CURRENT_LEG" "$1"; }
+
+# Waits for the command after `what` to succeed. `fail`, `WAIT_SECS` and
+# `POLL` are the caller's own, and `fail` names `what` and the bound when it
+# never does.
+wait_succeeds() {
+    local what="$1" start el
+    shift
+    start=$(now)
+    until "$@"; do
+        el=$(elapsed "$start" "$(now)")
+        if ! in_range "$el" 0 "$WAIT_SECS"; then
+            fail "$what: not seen after ${WAIT_SECS}s"
+            return 1
+        fi
+        sleep "$POLL"
+    done
+}
+
+# Whether the process `pid` has exited.
+gone() { ! kill -0 "$1" 2>/dev/null; }
 
 # Waits for `pattern` to be on the pane, answering how long that took, and
 # for it to leave again.

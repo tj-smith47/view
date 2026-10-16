@@ -205,10 +205,10 @@ pub struct ResolvedConfig {
     native: Vec<Source>,
     /// Where each of view's own surfaces sits, indexed by
     /// [`NativeSurface::index`].
-    pub surfaces: [SurfaceLayout; 4],
+    pub surfaces: [SurfaceLayout; NativeSurface::COUNT],
     /// Where each surface's `placement`, `anchor` and `size` came from, in
     /// that order, indexed by [`NativeSurface::index`].
-    surfaces_source: [[Source; 3]; 4],
+    surfaces_source: [[Source; 3]; NativeSurface::COUNT],
     /// Where `[native] tree_width` came from.
     tree_width: Source,
     /// Where `[native] tabline_shows` came from.
@@ -225,6 +225,17 @@ pub struct ResolvedConfig {
     supervision: Source,
     /// Where `[dvr] enabled` and `[dvr] max_mb` came from, in that order.
     dvr: [Source; 2],
+    /// The `[media]` table's answers.
+    pub media: super::MediaConfig,
+    /// Where `[media] enabled` and `[media] player` came from, in that order.
+    media_sources: [Source; 2],
+    /// Whether pictures open in the viewer.
+    pub image_enabled: bool,
+    /// Where `[image] enabled` came from.
+    image_source: Source,
+    /// The tree's picture preview: its delay, its size, and where each came
+    /// from.
+    pub(super) tree_hover: super::tree_hover::TreeHover,
     /// The `NVIM_APPNAME` this process already carries, which is what an
     /// unset `[engine] appname` resolves to in the child. Captured here
     /// rather than read at render time so a report is a statement about the
@@ -539,6 +550,10 @@ pub fn resolve_with(
         SupervisionConfig::default().auto_restart,
     );
     let (dvr, dvr_enabled, dvr_max_mb) = super::dvr::resolve(&file.dvr_file, env, &mut notices);
+    let (media, media_enabled, media_player) =
+        super::media::resolve(&file.media_file, env, &mut notices);
+    let (image_enabled, image_source) = super::image::resolve(&file.image_file, env, &mut notices);
+    let tree_hover = super::tree_hover::resolve(file, env, &mut notices);
     let (profile, profile_marker) = resolve_profile(file, env, &mut notices);
     let desktop_modifier = layer(
         None,
@@ -585,6 +600,8 @@ pub fn resolve_with(
             },
             dvr,
             dvr_file: file.dvr_file.clone(),
+            media_file: file.media_file.clone(),
+            image_file: file.image_file.clone(),
             keys: KeysConfig {
                 bindings,
                 notices: file.keys.notices().to_vec(),
@@ -606,6 +623,11 @@ pub fn resolve_with(
         ui_keys,
         supervision: auto_restart.source,
         dvr: [dvr_enabled, dvr_max_mb],
+        media,
+        media_sources: [media_enabled, media_player],
+        image_enabled,
+        image_source,
+        tree_hover,
         inherited_appname: env(INHERITED_APPNAME_ENV).filter(|name| !name.is_empty()),
     }
 }
@@ -962,13 +984,16 @@ pub(super) fn layer<T>(
 /// a second key.
 fn resolve_surfaces(
     file: &ViewConfig,
-    file_surfaces: [SurfaceLayout; 4],
+    file_surfaces: [SurfaceLayout; NativeSurface::COUNT],
     tree_width: &Resolved<u16>,
     env: &dyn Fn(&str) -> Option<String>,
     notices: &mut Vec<String>,
-) -> ([SurfaceLayout; 4], [[Source; 3]; 4]) {
+) -> (
+    [SurfaceLayout; NativeSurface::COUNT],
+    [[Source; 3]; NativeSurface::COUNT],
+) {
     let mut surfaces = file_surfaces;
-    let mut sources = [[Source::Derived; 3]; 4];
+    let mut sources = [[Source::Derived; 3]; NativeSurface::COUNT];
     for surface in NativeSurface::ALL {
         let table = surface.dotted_table();
         let index = surface.index();
@@ -1009,7 +1034,7 @@ fn resolve_surfaces(
             (spelled("size")
                 || (surface == NativeSurface::Tree && file.spells("native", "tree_width")))
             .then_some(from_file.size),
-            SurfaceLayout::default_for(surface).size,
+            super::surfaces::default_size(surface, placement.value),
         );
         if let Some(layout) = surfaces.get_mut(index) {
             *layout = SurfaceLayout::new(placement.value, anchor.value, size.value);
@@ -2161,7 +2186,7 @@ mod tests {
 
         let from_document = resolved.surfaces;
         let mut state = view_core::native::placement::SurfaceState::default();
-        state.set_layouts(from_document);
+        state.set_layouts(from_document, resolved.sizes_written());
         assert!(
             state.layout(NativeSurface::Agent).windowed(),
             "[ui.surfaces.agent] placement did not open the agent panel as a window"

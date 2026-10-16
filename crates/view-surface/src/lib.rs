@@ -7,8 +7,11 @@
 
 pub mod cache;
 pub mod overlay;
+mod picture;
 
 pub use cache::SurfaceCache;
+pub use picture::{fit_picture, picture_frame};
+use picture::{picture_layer, tree_hover_layer};
 
 use std::borrow::Cow;
 
@@ -222,6 +225,9 @@ pub enum LayerKind {
     /// column and leaves it there until an authoritative redraw touches that
     /// exact cell.
     Speculated(Vec<PredictedCell>),
+    /// A decoded picture, scaled to fill its rect two pixels to a cell.
+    /// Unframed: the picture viewer's frame is the layer under it.
+    Image(std::sync::Arc<view_core::model::DecodedImage>),
     /// The agent panel's composer line and transcript rows.
     Ai(AiPanelView),
     /// Blank cells between an edge-anchored overlay's frame and the tiles
@@ -278,6 +284,7 @@ impl LayerKind {
             | Self::Pill(_)
             | Self::Popupmenu(_)
             | Self::Speculated(_)
+            | Self::Image(_)
             | Self::Gutter
             | Self::Shell => false,
         }
@@ -577,7 +584,8 @@ pub fn render(model: &Model) -> Surface {
     // hide it is the one not answering, so a modal under it is never seen.
     //
     // The picker is the third: a toast over its list hides the rows being
-    // chosen from, and the stack holds its notices until it closes.
+    // chosen from, and the stack holds its notices until it closes. The
+    // picture viewer is the fourth, held the same way.
     let overlays = model.overlays();
     let (under_toasts, over_toasts) = match overlays.last() {
         Some(open)
@@ -586,6 +594,7 @@ pub fn render(model: &Model) -> Surface {
                 OverlayKind::MessageHistory(_)
                     | OverlayKind::EngineBusy(_)
                     | OverlayKind::Picker(_)
+                    | OverlayKind::Image(_)
             ) =>
         {
             overlays.split_at(overlays.len().saturating_sub(1))
@@ -1110,6 +1119,12 @@ fn native_layer(model: &Model, open: &Overlay) -> Option<Layer> {
 /// painted first.
 fn native_layers(model: &Model, open: &Overlay) -> impl Iterator<Item = Layer> {
     let framed = native_layer(model, open);
+    let picture = match &open.kind {
+        OverlayKind::Tree(tree) => tree_hover_layer(model, tree, framed.as_ref()),
+        kind => framed
+            .as_ref()
+            .and_then(|frame| picture_layer(model, kind, frame)),
+    };
     let gutter = framed
         .as_ref()
         .and(model.overlay_gutter(open))
@@ -1120,7 +1135,7 @@ fn native_layers(model: &Model, open: &Overlay) -> impl Iterator<Item = Layer> {
                 model.caps,
             )
         });
-    gutter.into_iter().chain(framed)
+    gutter.into_iter().chain(framed).chain(picture)
 }
 
 /// The paint-facing layer content for one overlay's feature state, or
@@ -1152,6 +1167,7 @@ fn layer_kind(model: &Model, kind: &OverlayKind, height: u16, width: u16) -> Opt
         // the log takes no query, so it is drawn as the stream is: rows in
         // a titled box with no prompt row and no rule
         OverlayKind::KeyLog(state) => Some(LayerKind::Stream(state.view())),
+        OverlayKind::Image(state) => Some(LayerKind::Stream(picture_frame(&state.view()))),
         // a titled box with a message line and a fixed answer list is what
         // the confirm prompt's own layer already draws; the busy modal
         // carries no field that shape does not
@@ -1254,6 +1270,11 @@ fn cursor_spec(model: &Model, origin: (u16, u16), layers: &[Layer]) -> Option<Cu
     // overlay -- is stale state about an editor nobody is typing into.
     if let Some(spec) = overlay_cursor(model, layers) {
         return Some(spec);
+    }
+    // a picture has no insertion point, and the engine's own cursor stands
+    // in the window the viewer covers, where it would show over the picture
+    if viewing_a_picture(model) {
+        return None;
     }
     if let Some(spec) = pane_cursor(model, origin) {
         return Some(spec);
@@ -1434,6 +1455,14 @@ fn pane_cursor(model: &Model, origin: (u16, u16)) -> Option<CursorSpec> {
         col: col.saturating_add(local_col).saturating_add(origin.1),
         shape: text_field_shape(model),
     })
+}
+
+/// Whether the picture viewer holds the keyboard, as a float or in its pane.
+fn viewing_a_picture(model: &Model) -> bool {
+    model.focus() == Focus::Pane(NativeSurface::Image)
+        || model
+            .focused_overlay()
+            .is_some_and(|overlay| matches!(overlay.kind, OverlayKind::Image(_)))
 }
 
 /// The raw cmdline caret: the typed position on the grid's own bottom row,
@@ -1842,6 +1871,62 @@ mod tests {
                 _ => None,
             });
             assert_eq!(icons, Some(forced), "forced {forced:?}");
+        }
+    }
+
+    /// The tree's picture preview stands beside the tree on the side with
+    /// room, inside the screen, and never over the tree.
+    #[test]
+    fn a_tree_hover_stands_beside_the_tree_and_never_over_it() {
+        use std::sync::Arc;
+        use view_core::model::DecodedImage;
+        use view_core::native::geometry::{Anchor, OverlayBox};
+        use view_core::native::tree::{TreeEntry, TreeState};
+
+        for anchor in [Anchor::Left, Anchor::Right] {
+            let mut model = model_with_grid(100, 30);
+            model.term_width = 100;
+            model.term_height = 30;
+            let mut tree = TreeState::open(std::path::PathBuf::from("/p"));
+            tree.apply_scan(
+                tree.generation(),
+                vec![
+                    TreeEntry::new("notes.md".into(), false, 0),
+                    TreeEntry::new("a.png".into(), false, 0),
+                ],
+            );
+            tree.move_selection(1);
+            let image = Arc::new(DecodedImage {
+                id: 3,
+                width: 64,
+                height: 64,
+                rgba: Arc::new(vec![0; 64 * 64 * 4]),
+            });
+            assert!(tree.show_hover(tree.hover_generation(), Arc::clone(&image)));
+            model.push_overlay(
+                OverlayBox::new(30, 100).with_anchor(anchor),
+                OverlayKind::Tree(tree),
+            );
+            let surface = render(&model);
+            let frame = surface
+                .layers
+                .iter()
+                .find(|l| matches!(l.kind, LayerKind::Tree(_)))
+                .unwrap()
+                .rect;
+            let hover = surface
+                .layers
+                .iter()
+                .find(|l| matches!(&l.kind, LayerKind::Image(i) if Arc::ptr_eq(i, &image)))
+                .expect("a hover beside the tree")
+                .rect;
+            let beside = match anchor {
+                Anchor::Left => hover.col > frame.col + frame.width,
+                _ => hover.col + hover.width < frame.col,
+            };
+            assert!(beside, "{anchor:?}: hover {hover:?} against tree {frame:?}");
+            assert!(hover.col + hover.width <= 100 && hover.row + hover.height <= 30);
+            assert!(hover.width > 0 && hover.height > 0);
         }
     }
 
@@ -3172,6 +3257,315 @@ mod tests {
             toast < history,
             "a notice standing over the history hides the list opened to read it"
         );
+    }
+
+    /// The viewer's picture is its own layer above the frame, inside the
+    /// border, centred, at two pixels to a cell.
+    #[test]
+    fn image_layer_fits_inside_its_rect_at_a_one_to_two_cell_aspect() {
+        use std::sync::Arc;
+        use view_core::model::DecodedImage;
+        use view_core::native::geometry::OverlayBox;
+        use view_core::native::image_view::ImageViewState;
+
+        let mut model = model_with_grid(80, 24);
+        model.term_width = 80;
+        model.term_height = 24;
+        model.caps = model.caps.with_kitty_graphics(false);
+        let mut state = ImageViewState::open(vec!["square.png".into()]).unwrap();
+        let generation = state.generation();
+        let image = DecodedImage {
+            id: 9,
+            width: 64,
+            height: 64,
+            rgba: Arc::new(vec![0; 64 * 64 * 4]),
+        };
+        assert!(state.decoded(generation, Ok(Arc::new(image))));
+        model.push_overlay(OverlayBox::new(70, 70), OverlayKind::Image(state));
+
+        let surface = render(&model);
+        let at = |matches: fn(&LayerKind) -> bool| {
+            surface
+                .layers
+                .iter()
+                .position(|l| matches(&l.kind))
+                .expect("the layer is drawn")
+        };
+        let frame =
+            &surface.layers[at(|k| matches!(k, LayerKind::Stream(v) if v.title == "square.png"))];
+        let picture = &surface.layers[at(|k| matches!(k, LayerKind::Image(_)))];
+        assert!(
+            at(|k| matches!(k, LayerKind::Image(_))) > at(|k| matches!(k, LayerKind::Stream(_)))
+        );
+        assert!(picture.borders.is_none(), "the picture carries a frame");
+        let (inner_row, inner_col) = (frame.rect.row + 1, frame.rect.col + 1);
+        let (inner_w, inner_h) = (frame.rect.width - 2, frame.rect.height - 2);
+        assert!(picture.rect.row >= inner_row && picture.rect.col >= inner_col);
+        assert!(picture.rect.row + picture.rect.height <= inner_row + inner_h);
+        assert!(picture.rect.col + picture.rect.width <= inner_col + inner_w);
+        // a square picture is twice as many columns as rows, filling the
+        // interior's height
+        assert_eq!(picture.rect.height, inner_h);
+        assert_eq!(picture.rect.width, 2 * inner_h);
+        let left = picture.rect.col - inner_col;
+        let right = inner_col + inner_w - picture.rect.col - picture.rect.width;
+        assert!(left.abs_diff(right) <= 1, "{left} {right}");
+    }
+
+    /// One decoded picture shown by the viewer and by the picker's preview
+    /// over it is two image layers sharing that one decode, so the terminal
+    /// is sent it once and places it twice. The preview's stands inside
+    /// the picker's preview column.
+    #[test]
+    fn a_picture_in_the_viewer_and_the_picker_preview_is_two_layers_of_one_decode() {
+        use std::sync::Arc;
+        use view_core::model::DecodedImage;
+        use view_core::native::geometry::OverlayBox;
+        use view_core::native::image_view::ImageViewState;
+        use view_core::native::picker::{PickerItem, PickerState, Source};
+
+        let mut model = model_with_grid(100, 30);
+        model.term_width = 100;
+        model.term_height = 30;
+        let image = DecodedImage {
+            id: 9,
+            width: 64,
+            height: 64,
+            rgba: Arc::new(vec![0; 64 * 64 * 4]),
+        };
+        let mut viewer = ImageViewState::open(vec!["square.png".into()]).unwrap();
+        assert!(viewer.decoded(viewer.generation(), Ok(Arc::new(image))));
+        let shared = Arc::clone(viewer.image().unwrap());
+        model.push_overlay(OverlayBox::new(70, 70), OverlayKind::Image(viewer));
+        let mut picker = PickerState::open(Source::Files { root: "".into() });
+        picker.apply_results(picker.generation(), vec![PickerItem::new("square.png")]);
+        let (generation, _) = picker.refresh_preview().unwrap();
+        assert!(picker.apply_preview_image(generation, Arc::clone(&shared)));
+        model.push_overlay(OverlayBox::new(70, 60), OverlayKind::Picker(picker));
+
+        let surface = render(&model);
+        let pictures: Vec<&Layer> = surface
+            .layers
+            .iter()
+            .filter(|l| matches!(&l.kind, LayerKind::Image(i) if Arc::ptr_eq(i, &shared)))
+            .collect();
+        assert_eq!(pictures.len(), 2, "{:?}", surface.layers);
+        assert_ne!(pictures[0].rect, pictures[1].rect);
+        let frame = surface
+            .layers
+            .iter()
+            .find(|l| matches!(l.kind, LayerKind::Picker(_)))
+            .unwrap();
+        let preview = pictures[1].rect;
+        let text = view_core::native::geometry::interior_text_width(frame.rect.width);
+        let (offset, width) = overlay::picker_preview_columns(text).unwrap();
+        let first = frame.rect.col + 2 + offset;
+        assert!(preview.col >= first && preview.col + preview.width <= first + width);
+        assert!(preview.row > frame.rect.row);
+        assert!(preview.row + preview.height < frame.rect.row + frame.rect.height);
+        let borders = frame.borders.unwrap();
+        let rows = overlay::rows(frame.rect.width, frame.rect.height, &frame.kind, borders);
+        let inner: String = rows.lines[1]
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect();
+        assert!(
+            inner
+                .trim_matches(borders.vertical)
+                .contains(borders.vertical),
+            "the picker did not split for its picture: {:?}",
+            rows.lines[1]
+        );
+    }
+
+    /// A picker frame open on its left side is measured from the box its
+    /// frame is laid out on, as its rows are, so its picture stands where
+    /// the closed frame's would.
+    #[test]
+    fn a_picker_picture_open_on_the_left_measures_from_its_frame_box() {
+        use std::sync::Arc;
+        use view_core::model::DecodedImage;
+        use view_core::native::geometry::OverlayBox;
+        use view_core::native::picker::{PickerItem, PickerState, Source};
+
+        let mut model = model_with_grid(100, 30);
+        model.term_width = 100;
+        model.term_height = 30;
+        let mut picker = PickerState::open(Source::Files { root: "".into() });
+        picker.apply_results(picker.generation(), vec![PickerItem::new("square.png")]);
+        let (generation, _) = picker.refresh_preview().unwrap();
+        let image = Arc::new(DecodedImage {
+            id: 9,
+            width: 64,
+            height: 64,
+            rgba: Arc::new(vec![0; 64 * 64 * 4]),
+        });
+        assert!(picker.apply_preview_image(generation, image));
+        model.push_overlay(OverlayBox::new(70, 60), OverlayKind::Picker(picker));
+        let surface = render(&model);
+        let closed = surface
+            .layers
+            .iter()
+            .find(|l| matches!(l.kind, LayerKind::Picker(_)))
+            .unwrap()
+            .clone();
+        let kind = &model.overlays().last().unwrap().kind;
+        let at = |frame: &Layer| picture::picture_layer(&model, kind, frame).unwrap().rect;
+        let mut open = closed.clone();
+        open.rect.col += 1;
+        open.rect.width -= 1;
+        open.open = Some(OpenSide::Left);
+        assert_eq!(open.frame_rect(), closed.rect);
+        assert_eq!(at(&open), at(&closed));
+    }
+
+    /// A windowed tree's picture preview stands one column clear of the
+    /// box its frame is drawn on, as a floating tree's does of its frame.
+    #[test]
+    fn a_windowed_tree_hover_stands_clear_of_the_tree_frame() {
+        use std::sync::Arc;
+        use view_core::events::WinHandle;
+        use view_core::model::DecodedImage;
+        use view_core::native::geometry::{Anchor, SurfaceLayout, SurfacePlacement};
+        use view_core::native::tree::TreeEntry;
+
+        let mut model = model_with_grid(100, 30);
+        model.term_width = 100;
+        model.term_height = 30;
+        model = model.with_look(view_core::model::Look::new(
+            view_core::model::Panes::Tiles,
+            true,
+        ));
+        model.surfaces.set_layout(
+            NativeSurface::Tree,
+            SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 30),
+        );
+        let effects = update(
+            &mut model,
+            Msg::FeatureInvoke {
+                generation: None,
+                feature: "tree".to_string(),
+                verb: "toggle".to_string(),
+            },
+        );
+        let generation = effects
+            .iter()
+            .find_map(|effect| match effect {
+                view_core::msg::Effect::Rpc(view_core::msg::RpcCall::OpenNativeWindow {
+                    generation,
+                    ..
+                }) => Some(*generation),
+                _ => None,
+            })
+            .expect("the tree asks for a window");
+        let win = WinHandle(1001);
+        let _ = update(
+            &mut model,
+            Msg::NativeWindowOpened {
+                generation,
+                surface: NativeSurface::Tree,
+                win,
+            },
+        );
+        apply(
+            &mut model,
+            UiEvent::GridResize {
+                grid: 4,
+                width: 28,
+                height: 26,
+            },
+        );
+        apply(
+            &mut model,
+            UiEvent::WinPos {
+                grid: 4,
+                win,
+                startrow: 0,
+                startcol: 0,
+                width: 28,
+                height: 26,
+            },
+        );
+        let tree = model.tree_mut().expect("the tree is open");
+        tree.apply_scan(
+            tree.generation(),
+            vec![
+                TreeEntry::new("notes.md".into(), false, 0),
+                TreeEntry::new("a.png".into(), false, 0),
+            ],
+        );
+        assert!(tree.move_selection(1));
+        let image = Arc::new(DecodedImage {
+            id: 3,
+            width: 64,
+            height: 64,
+            rgba: Arc::new(vec![0; 64 * 64 * 4]),
+        });
+        assert!(tree.show_hover(tree.hover_generation(), Arc::clone(&image)));
+        let (_, left, width, _) = model
+            .engine
+            .painted_grids()
+            .window_filled(win)
+            .expect("the tree's window is placed");
+        let text = model
+            .engine
+            .painted_grids()
+            .pane_text(GridId(4))
+            .expect("the tree's window is placed");
+        assert!(text.1 > left, "the fixture draws no frame around the tree");
+        let surface = render(&model);
+        let hover = surface
+            .layers
+            .iter()
+            .find(|l| matches!(&l.kind, LayerKind::Image(i) if Arc::ptr_eq(i, &image)))
+            .expect("a hover beside the windowed tree")
+            .rect;
+        let (_, origin) = grid_origin(&model);
+        assert_eq!(
+            hover.col,
+            origin + left + width + 1,
+            "the hover does not stand one column clear of the tree's frame"
+        );
+    }
+
+    /// The floating viewer places no caret over its picture.
+    #[test]
+    fn the_floating_picture_viewer_shows_no_caret() {
+        use view_core::native::geometry::OverlayBox;
+        use view_core::native::image_view::ImageViewState;
+
+        let mut model = model_with_grid(80, 24);
+        model.term_width = 80;
+        model.term_height = 24;
+        assert!(render(&model).cursor.is_some());
+        let state = ImageViewState::open(vec!["a.png".into()]).unwrap();
+        model.push_overlay(OverlayBox::new(70, 70), OverlayKind::Image(state));
+        assert_eq!(render(&model).cursor, None);
+    }
+
+    /// A notice standing when the viewer opens is painted under it, where
+    /// it would otherwise cover the picture.
+    #[test]
+    fn the_picture_viewer_paints_above_a_standing_notice() {
+        use view_core::native::geometry::OverlayBox;
+        use view_core::native::image_view::ImageViewState;
+
+        let mut model = model_with_grid(80, 24);
+        model.term_width = 80;
+        model.term_height = 24;
+        model.caps = model.caps.with_kitty_graphics(false);
+        model
+            .engine
+            .record_native_notice("a notice".to_string(), false);
+        let state = ImageViewState::open(vec!["a.png".into()]).unwrap();
+        model.push_overlay(OverlayBox::new(70, 70), OverlayKind::Image(state));
+
+        let surface = render(&model);
+        let position =
+            |matches: fn(&LayerKind) -> bool| surface.layers.iter().position(|l| matches(&l.kind));
+        let viewer = position(|k| matches!(k, LayerKind::Stream(v) if v.title == "a.png")).unwrap();
+        let toast = position(|k| matches!(k, LayerKind::Toast { .. })).unwrap();
+        assert!(toast < viewer, "a notice covers the picture");
     }
 
     /// A command that wedges nvim leaves the palette drawn for as long as

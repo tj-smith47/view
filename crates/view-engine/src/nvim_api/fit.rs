@@ -35,20 +35,22 @@ use rmpv::Value;
 /// plugin's) and terminals are left alone.
 ///
 /// `on` replaces the `view_fit` group with a `WinEnter` hook that fits the
-/// entered window at the inset it was handed. It skips a layout a zoom
-/// left behind, read the way `window zoom` reads one: every other window at
-/// `winminwidth` or `winminheight`, view's own native windows and floats
-/// left out. So opening and closing a float over a zoomed tile does not
-/// undo the zoom.
+/// entered window at the inset it was handed. It skips every window on a
+/// tabpage whose `t:view_zoom` names a window still on that tabpage and is
+/// not marked `ended`, so a look into a window the zoom squeezed and back
+/// leaves the zoom to the `window zoom` verb's own rules. It also skips a
+/// window every other window is squeezed around, each at the minimum
+/// nvim's layout allows it on either axis (`layout_squeeze_lua!`), view's
+/// own native windows and floats left out. So opening and closing a float
+/// over a zoomed tile does not undo the zoom.
 ///
 /// [`EngineHandle::fit_window`]: super::EngineHandle::fit_window
 /// [`EngineHandle::set_fit_active`]: super::EngineHandle::set_fit_active
-pub(crate) const FIT_CHUNK: &str = "\
-local op, inset = ...
-local api = vim.api
-local function floating(win)
-  return api.nvim_win_get_config(win).relative ~= ''
-end
+pub(crate) const FIT_CHUNK: &str = concat!(
+    "local op, inset = ...\n",
+    "local api = vim.api\n",
+    layout_squeeze_lua!(),
+    "\
 local function fit(win)
   local buf = api.nvim_win_get_buf(win)
   if floating(win) or vim.wo[win].winfixwidth
@@ -94,15 +96,21 @@ local function fit(win)
   end
 end
 local function zoomed(win)
+  local tab = api.nvim_win_get_tabpage(win)
+  local zoom = vim.t[tab].view_zoom
+  if type(zoom) == 'table' and not zoom.ended
+    and api.nvim_win_is_valid(zoom.win)
+    and api.nvim_win_get_tabpage(zoom.win) == tab then
+    return true
+  end
   local native = {}
   for _, held in pairs(vim.g.view_native_windows or {}) do
     native[held.win] = true
   end
-  local tab = api.nvim_win_get_tabpage(win)
+  local narrow, short = squeezed(tab)
   for _, other in ipairs(api.nvim_tabpage_list_wins(tab)) do
     if other ~= win and not native[other] and not floating(other)
-      and api.nvim_win_get_width(other) > vim.o.winminwidth
-      and api.nvim_win_get_height(other) > vim.o.winminheight then
+      and not narrow[other] and not short[other] then
       return false
     end
   end
@@ -130,7 +138,8 @@ if op == 'on' then
       end
     end,
   })
-end";
+end"
+);
 
 impl super::EngineHandle {
     /// Sizes nvim's current window to the longest line it shows, `inset_cols`

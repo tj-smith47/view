@@ -977,6 +977,7 @@ fn resolve_view_bin(cli: &Cli) -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
+    view_proc::prepare_to_tie_children();
     let matches = <Cli as clap::CommandFactory>::command().get_matches();
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());

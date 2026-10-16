@@ -12,7 +12,7 @@ use std::time::Duration;
 use rmpv::Value;
 
 use crate::handle::EngineError;
-use view_core::msg::WinSplit;
+use view_core::msg::{TabpageDestination, WinSplit};
 
 /// How long [`EngineHandle::open_native_window_sync`] waits for nvim to
 /// answer. The same five seconds every other blocking call in this crate
@@ -172,7 +172,7 @@ pub(crate) const OPEN_NATIVE_WINDOW_CHUNK: &str = concat!(
 -- closer to the edge, whichever one opened second -- design puts the
 -- tree above the agent panel, a rule this table states once rather than
 -- letting the open order of two `OpenNativeWindow` calls decide it
-local stack_order = { tree = 1, agent = 2, notifications = 3 }
+local stack_order = { tree = 1, agent = 2, notifications = 3, image = 4 }
 local wins = vim.g.view_native_windows or {}
 local live = wins[id]
 if is_ours(live) then
@@ -229,6 +229,12 @@ local ok, result = pcall(function()
   vim.bo[buf].buflisted = false
   vim.bo[buf].swapfile = false
   vim.bo[buf].filetype = 'view-' .. id
+  -- nvim labels a tabpage with its window's buffer, and an unnamed scratch
+  -- buffer reads `[Scratch]`; `noautocmd` keeps the rename from the user's
+  -- BufFile autocmds, and the pcall leaves the buffer unnamed where another
+  -- buffer still holds the name
+  pcall(vim.cmd, 'noautocmd lua vim.api.nvim_buf_set_name(' .. buf
+    .. ', [[view://' .. id .. ']])')
   local vertical = split == 'left' or split == 'right'
   local total = vertical and vim.o.columns or vim.o.lines
   local cells = math.max(1, math.floor(total * pct / 100))
@@ -486,26 +492,425 @@ end"
 );
 
 /// The lua chunk [`EngineHandle::set_window_size`] runs inside nvim,
-/// taking the window handle, a width and a height, either of which may be
-/// nil.
+/// taking view's channel, the request's generation, the window handle, a
+/// width and a height, either of which may be nil.
 ///
 /// The axis a surface does not own is left alone, because nvim re-flows
 /// the layout around every set, even one to the value it already holds.
 /// Each axis is tested with `type(...) == 'number'`: msgpack's nil crosses
 /// into Lua as `vim.NIL`, which is truthy, and a width of `vim.NIL` throws
-/// before the height is set.
+/// before the height is set. Once the size is set, the generation is
+/// stored and the layout is reported (`layout_report_lua!`), so view
+/// knows which placements come after nvim ran the request.
+///
+/// With `spread`, the other windows of the innermost row (for a width) or
+/// column (for a height) that holds the window share what it leaves, each
+/// in proportion to its size, and a window holding `winfixwidth` or
+/// `winfixheight` on that axis keeps the size it had before the terminal
+/// resized. Every window keeps at least one cell, the cells that takes come
+/// from the largest, and a cell the rounding leaves over goes to the first
+/// of the largest windows, as nvim's `<C-w>=` gives it to the leftmost or
+/// topmost. A bare set takes all the cells from the window beside it. The
+/// sizes are the ones the bridge noted before the last terminal resize
+/// while the windows still stand as nvim's own resize left them, since nvim
+/// hands every cell a resize adds or takes to one window, and the sizes the
+/// windows stand at otherwise, as a config that evened them out on the
+/// resize left them. A spread keeps, in `_G.view_spread`, the weights it
+/// shared by and the sizes it left, and the next spread on that tabpage
+/// shares by the same weights while every window still stands at those
+/// sizes on the axis it shares, so a shrink and a grow back return the
+/// layout exactly. A window moved in between on that axis makes the sizes
+/// it was moved to the weights. Inside a window's own frame the cells are
+/// shared the same way, and every window is then set to its size twice
+/// over, as `winrestcmd()` does. With no other window to share them, the
+/// set is a bare one. `cmdheight` is put back if setting a height moved it.
 ///
 /// [`EngineHandle::set_window_size`]: super::EngineHandle::set_window_size
-pub(crate) const SET_WINDOW_SIZE_CHUNK: &str = "\
-local win, width, height = ...
-if not vim.api.nvim_win_is_valid(win) then
-  return
+pub(crate) const SET_WINDOW_SIZE_CHUNK: &str = concat!(
+    "local channel, generation, win, width, height, spread = ...\n",
+    "local api = vim.api\n",
+    layout_squeeze_lua!(),
+    layout_report_lua!(),
+    "\
+local function contains(node)
+  if node[1] == 'leaf' then
+    return node[2] == win
+  end
+  for _, child in ipairs(node[2]) do
+    if contains(child) then
+      return true
+    end
+  end
+  return false
 end
-if type(width) == 'number' then
-  vim.api.nvim_win_set_width(win, width)
+local function holder(node, kind)
+  if node[1] == 'leaf' then
+    return nil
+  end
+  for at, child in ipairs(node[2]) do
+    if contains(child) then
+      local inner, inner_at = holder(child, kind)
+      if inner then
+        return inner, inner_at
+      end
+      if node[1] == kind then
+        return node, at
+      end
+      return nil
+    end
+  end
 end
-if type(height) == 'number' then
-  vim.api.nvim_win_set_height(win, height)
+local function before_resize()
+  local tab = api.nvim_get_current_tabpage()
+  local noted = (_G.view_resize or {})[tab]
+  if not noted then
+    return nil
+  end
+  _G.view_resize[tab] = nil
+  for _, other in ipairs(api.nvim_tabpage_list_wins(tab)) do
+    if not floating(other) then
+      local raw, from = noted.raw[other], noted.from[other]
+      if not raw or not from or raw[1] ~= api.nvim_win_get_width(other)
+        or raw[2] ~= api.nvim_win_get_height(other) then
+        return nil
+      end
+    end
+  end
+  return noted.from
+end
+local function spread_set(across, cells)
+  local kind = across and 'row' or 'col'
+  local fixed = across and 'winfixwidth' or 'winfixheight'
+  local from = before_resize()
+  local tab = api.nvim_get_current_tabpage()
+  local kept = (_G.view_spread or {})[tab]
+  if from and kept then
+    local same, axis = true, across and 1 or 2
+    for other, was in pairs(from) do
+      local left = kept.sizes[other]
+      if not left or left[axis] ~= was[axis] then
+        same = false
+      end
+    end
+    if same then
+      from = kept.weights
+    end
+  end
+  local function size(node, weigh)
+    if node[1] == 'leaf' then
+      if weigh and from then
+        return from[node[2]][across and 1 or 2]
+      end
+      return across and api.nvim_win_get_width(node[2])
+        or api.nvim_win_get_height(node[2])
+    end
+    local total = 0
+    for at, child in ipairs(node[2]) do
+      if node[1] == kind then
+        total = total + size(child, weigh) + (at > 1 and 1 or 0)
+      else
+        total = math.max(total, size(child, weigh))
+      end
+    end
+    return total
+  end
+  local targets = {}
+  local function assign(node, target, held)
+    if node[1] == 'leaf' then
+      targets[#targets + 1] = { node[2], math.max(1, target) }
+      return
+    end
+    if node[1] ~= kind then
+      for _, child in ipairs(node[2]) do
+        assign(child, target)
+      end
+      return
+    end
+    local free, kids, total = target - (#node[2] - 1), {}, 0
+    for _, child in ipairs(node[2]) do
+      if child == held then
+        free = free - cells
+        assign(child, cells)
+      elseif child[1] == 'leaf' and vim.wo[child[2]][fixed] then
+        free = free - size(child, true)
+        assign(child, size(child, true))
+      else
+        local weight = size(child, true)
+        kids[#kids + 1] = { child, weight }
+        total = total + weight
+      end
+    end
+    local given, largest = 0, nil
+    for _, kid in ipairs(kids) do
+      kid[3] = math.max(1, math.floor(free * kid[2] / total + 0.5))
+      given = given + kid[3]
+    end
+    for _, kid in ipairs(kids) do
+      if not largest or kid[2] > largest[2]
+        or given > free and kid[2] == largest[2] then
+        largest = kid
+      end
+    end
+    if largest then
+      largest[3] = largest[3] + free - given
+    end
+    for _, kid in ipairs(kids) do
+      assign(kid[1], kid[3])
+    end
+  end
+  local parent, own = holder(vim.fn.winlayout(), kind)
+  if not parent then
+    return false
+  end
+  local others = false
+  for at, child in ipairs(parent[2]) do
+    others = others or at ~= own
+      and (child[1] ~= 'leaf' or not vim.wo[child[2]][fixed])
+  end
+  if not others then
+    return false
+  end
+  assign(parent, size(parent), parent[2][own])
+  local cmdheight = vim.o.cmdheight
+  for _ = 1, 2 do
+    for _, target in ipairs(targets) do
+      if across then
+        api.nvim_win_set_width(target[1], target[2])
+      else
+        api.nvim_win_set_height(target[1], target[2])
+      end
+    end
+  end
+  if vim.o.cmdheight ~= cmdheight then
+    vim.o.cmdheight = cmdheight
+  end
+  if from then
+    local sizes = {}
+    for other in pairs(from) do
+      if api.nvim_win_is_valid(other) then
+        sizes[other] = {
+          api.nvim_win_get_width(other),
+          api.nvim_win_get_height(other),
+        }
+      end
+    end
+    _G.view_spread = _G.view_spread or {}
+    for gone in pairs(_G.view_spread) do
+      if not api.nvim_tabpage_is_valid(gone) then
+        _G.view_spread[gone] = nil
+      end
+    end
+    _G.view_spread[tab] = { sizes = sizes, weights = from }
+  end
+  return true
+end
+local ok, err = pcall(function()
+  if not api.nvim_win_is_valid(win) then
+    return
+  end
+  if type(width) == 'number'
+    and not (spread and spread_set(true, width)) then
+    api.nvim_win_set_width(win, width)
+  end
+  if type(height) == 'number'
+    and not (spread and spread_set(false, height)) then
+    api.nvim_win_set_height(win, height)
+  end
+end)
+vim.g.view_layout_generation = generation
+pcall(report, true)
+if not ok then
+  error(err, 0)
+end"
+);
+
+/// The lua chunk [`EngineHandle::zoom_window`] runs inside nvim, taking
+/// view's channel, the request's generation, whether it puts the layout
+/// back, a list of `{ win, width, height }`, either size of which may be
+/// nil, and whether the zoom ended outside the press
+/// ([`EngineHandle::even_out_zoom`]).
+///
+/// The zoom fills the tabpage with the current window and keeps, in
+/// `vim.t.view_zoom`, the zoomed window, the tabpage's `winlayout()` and
+/// each tiled window's width and height before the zoom by its id. A zoom
+/// that moves no window finds the layout already zoomed, by hand or by a
+/// plugin, keeps nothing and evens the layout out instead. Put back, each
+/// saved window is set to its size when `winlayout()` still reads the
+/// same, which brings every window back to its size, a plugin's own
+/// pinned sidebar and the horizontal splits included. Each pass sets the
+/// height and then the width of every window, twice over, as
+/// `winrestcmd()` does, because a window set early is moved again by a
+/// neighbour set after it. Floats are outside `winlayout()`, so one opened
+/// or closed in between changes nothing and none is ever resized.
+///
+/// A window opened, closed or moved since gives a different `winlayout()`,
+/// and a zoom the bridge marked `ended`, or one view found ended, was
+/// undone by `<C-w>=`, a resize or a config that evened the tabpage out.
+/// Either way no saved size fits the windows as they stand, so the tabpage
+/// is evened out. Before that, each saved window still open that holds
+/// `winfixheight` or `winfixwidth` is set to its size on that axis, since
+/// evening out leaves it at the size the zoom squeezed it to. A window
+/// listed in `sizes` is left to evening out, which sets it to its listed
+/// size. Setting a height can push the command line taller when nothing
+/// below the window can give, so `cmdheight` is put back to what it was
+/// before the sizes were set. A terminal resize since the zoom (`screen`,
+/// the size it was made at) scales every saved size to the screen as it
+/// is now, and each listed window takes its own size from `sizes`.
+///
+/// Evening out spreads the tabpage with `wincmd =` and sets each listed
+/// window to its size. Each listed window holds `winfixwidth` and
+/// `winfixheight`, which `wincmd =` leaves alone, so they come off for one
+/// `wincmd =` that spreads the whole tabpage, each window is set to its
+/// size, and they go back on for a second `wincmd =` that spreads what the
+/// sizes left. The pins go off and on under `noautocmd`, so no `OptionSet`
+/// handler sees a window lose its pin.
+///
+/// Whatever the press did, the generation is stored and the layout is
+/// reported last (`layout_report_lua!`): that report, carrying the
+/// generation and the window `t:view_zoom` now holds, is nvim's answer to
+/// the press.
+///
+/// [`EngineHandle::zoom_window`]: super::EngineHandle::zoom_window
+/// [`EngineHandle::even_out_zoom`]: super::EngineHandle::even_out_zoom
+pub(crate) const ZOOM_WINDOW_CHUNK: &str = concat!(
+    "local channel, generation, restore, sizes, ended = ...\n",
+    "local api = vim.api\n",
+    layout_squeeze_lua!(),
+    layout_report_lua!(),
+    "\
+local function tiled()
+  local wins = {}
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if not floating(win) then
+      wins[#wins + 1] = {
+        win,
+        api.nvim_win_get_width(win),
+        api.nvim_win_get_height(win),
+      }
+    end
+  end
+  return wins
+end
+local function layout()
+  return vim.inspect(vim.fn.winlayout())
+end
+local function even_out()
+  local held = {}
+  for _, size in ipairs(sizes) do
+    if api.nvim_win_is_valid(size[1]) then
+      held[#held + 1] = size
+    end
+  end
+  local function pin(on)
+    local set = on and 'noautocmd setlocal winfixwidth winfixheight'
+      or 'noautocmd setlocal nowinfixwidth nowinfixheight'
+    for _, size in ipairs(held) do
+      api.nvim_win_call(size[1], function()
+        vim.cmd(set)
+      end)
+    end
+  end
+  pin(false)
+  local ok, err = pcall(function()
+    vim.cmd('wincmd =')
+    for _, size in ipairs(held) do
+      if type(size[2]) == 'number' then
+        api.nvim_win_set_width(size[1], size[2])
+      end
+      if type(size[3]) == 'number' then
+        api.nvim_win_set_height(size[1], size[3])
+      end
+    end
+  end)
+  pin(true)
+  if not ok then
+    error(err, 0)
+  end
+  vim.cmd('wincmd =')
+end
+local function press()
+  local saved = vim.t.view_zoom
+  vim.t.view_zoom = nil
+  if not restore then
+    local before = tiled()
+    vim.cmd('wincmd _')
+    vim.cmd('wincmd |')
+    if not vim.deep_equal(before, tiled()) then
+      local screen = { vim.o.columns, vim.o.lines }
+      vim.t.view_zoom = {
+        win = api.nvim_get_current_win(),
+        layout = layout(),
+        sizes = before,
+        screen = screen,
+        filled = tiled_area(),
+      }
+      return
+    end
+  elseif type(saved) == 'table' then
+    local back = saved.sizes
+    local screen = { vim.o.columns, vim.o.lines }
+    local own = {}
+    for _, size in ipairs(sizes) do
+      own[size[1]] = size
+    end
+    if not vim.deep_equal(saved.screen, screen) then
+      local function scaled(size, axis)
+        local given = (own[size[1]] or {})[axis]
+        if type(given) == 'number' then
+          return given
+        end
+        local cells = size[axis] * screen[axis - 1] / saved.screen[axis - 1]
+        return math.max(1, math.floor(cells + 0.5))
+      end
+      back = {}
+      for i, size in ipairs(saved.sizes) do
+        back[i] = { size[1], scaled(size, 2), scaled(size, 3) }
+      end
+    end
+    local exact = not ended and not saved.ended and saved.layout == layout()
+    local cmdheight = vim.o.cmdheight
+    for _ = 1, 2 do
+      for _, size in ipairs(back) do
+        local win = size[1]
+        if api.nvim_win_is_valid(win) and (exact or not own[win]) then
+          if exact or vim.wo[win].winfixheight then
+            api.nvim_win_set_height(win, size[3])
+          end
+          if exact or vim.wo[win].winfixwidth then
+            api.nvim_win_set_width(win, size[2])
+          end
+        end
+      end
+    end
+    if vim.o.cmdheight ~= cmdheight then
+      vim.o.cmdheight = cmdheight
+    end
+    if exact then
+      return
+    end
+  end
+  even_out()
+end
+local ok, err = pcall(press)
+vim.g.view_layout_generation = generation
+pcall(report, true)
+if not ok then
+  error(err, 0)
+end"
+);
+
+/// The lua chunk [`EngineHandle::forget_zoom`] runs inside nvim, taking
+/// the window a zoom was made around. Clears the layout that zoom saved on
+/// whichever tabpage holds it.
+///
+/// [`EngineHandle::forget_zoom`]: super::EngineHandle::forget_zoom
+pub(crate) const FORGET_ZOOM_CHUNK: &str = "\
+local win = ...
+for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+  local zoom = vim.t[tab].view_zoom
+  if type(zoom) == 'table' and zoom.win == win then
+    vim.t[tab].view_zoom = nil
+  end
 end";
 
 /// The lua chunk [`EngineHandle::focus_previous_window`] runs inside nvim.
@@ -518,49 +923,83 @@ end";
 pub(crate) const FOCUS_PREVIOUS_WINDOW_CHUNK: &str = "\
 pcall(vim.cmd, 'wincmd p')";
 
-/// The lua chunk [`EngineHandle::move_window_to_tabpage`] runs inside nvim,
-/// for `:View window to_tabpage <N>`.
+/// The method [`EngineHandle::confirm_window_leave`] calls. It is not
+/// `api-fast`, so nvim runs it behind the keys and calls sent ahead of it.
 ///
-/// Everything the source window carries -- its buffer, its cursor, its
-/// scroll view -- is read off `win` before any navigation runs, because
-/// once the destination tabpage takes focus `win` is no longer the current
-/// window and nothing about it can be read through a command that acts on
-/// "the current window" any more. `tabpagenr('$')` is read in the same
-/// breath, ahead of the close that can shrink it: closing `win` may take
-/// its own tabpage with it (the last window of a tabpage always does),
-/// which renumbers every tabpage after it, and a count read after that
-/// would be answering about a layout the destination was never chosen
-/// against. The destination window's own width and height, read once it is
-/// current, decide the split the way `window new` decides one: a wide
-/// window splits beside itself, a tall one below.
+/// [`EngineHandle::confirm_window_leave`]: super::EngineHandle::confirm_window_leave
+const CURRENT_WINDOW: &str = "nvim_get_current_win";
+
+/// The lua chunk [`EngineHandle::move_window_to_tabpage`] runs inside nvim,
+/// for `:View window to_tabpage <N>` and a windowed surface's `<C-w>T`.
+///
+/// The window itself moves (`nvim_win_set_config` with a `win`), so its
+/// handle, buffer and cursor go with it, and a window of view's own stays
+/// claimed by its surface. nvim refuses to move the last docked window of
+/// a tabpage, so a lone window first gets a placeholder beside it, closed
+/// once the window has moved, which closes the source tabpage. The
+/// destination is read against `tabpagenr('$')` before that close
+/// renumbers anything. A `destination` of 0 is a new tabpage, opened after
+/// the source tabpage when `before` is 0 and before tabpage `before`
+/// otherwise, as `<C-w>T` and `<C-w>{N}T` place it, and past the last
+/// tabpage the window goes to a new one at the end. In a new tabpage the
+/// window stands alone. The destination window's own width and
+/// height decide the split the way `window new` decides one: a wide window
+/// splits beside itself, a tall one below, on the side `'splitright'` and
+/// `'splitbelow'` name. The scroll view is restored after the move.
 ///
 /// [`EngineHandle::move_window_to_tabpage`]: super::EngineHandle::move_window_to_tabpage
 pub(crate) const MOVE_WINDOW_TO_TABPAGE_CHUNK: &str = "\
-local win, destination = ...
+local win, destination, before = ...
 if not vim.api.nvim_win_is_valid(win) then
   return
 end
 local ok, err = pcall(function()
-  local buf = vim.api.nvim_win_get_buf(win)
-  local cursor = vim.api.nvim_win_get_cursor(win)
   local view = vim.api.nvim_win_call(win, vim.fn.winsaveview)
-  local last = vim.fn.tabpagenr('$')
-  if destination > last then
-    vim.cmd('$tabnew')
+  local function docked(w)
+    return vim.api.nvim_win_get_config(w).relative == ''
+  end
+  local source = vim.api.nvim_win_get_tabpage(win)
+  local placeholder = nil
+  if #vim.tbl_filter(docked, vim.api.nvim_tabpage_list_wins(source)) == 1 then
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[buf].bufhidden = 'wipe'
+    placeholder = vim.api.nvim_open_win(buf, false,
+      { win = win, split = 'left' })
+  end
+  local after = nil
+  if destination == 0 and before == 0 then
+    after = vim.api.nvim_tabpage_get_number(source)
+  elseif destination == 0 then
+    after = math.min(before - 1, vim.fn.tabpagenr('$'))
+  elseif destination > vim.fn.tabpagenr('$') then
+    after = '$'
+  end
+  local fresh = nil
+  if after ~= nil then
+    vim.cmd(after .. 'tabnew')
+    fresh = vim.api.nvim_get_current_win()
+    vim.bo[vim.api.nvim_win_get_buf(fresh)].bufhidden = 'wipe'
   else
     vim.cmd(destination .. 'tabnext')
   end
   local base = vim.api.nvim_get_current_win()
-  local width = vim.api.nvim_win_get_width(base)
-  local height = vim.api.nvim_win_get_height(base)
-  vim.cmd(width >= height and 'vsplit' or 'split')
-  local placed = vim.api.nvim_get_current_win()
-  vim.api.nvim_win_set_buf(placed, buf)
-  vim.api.nvim_win_set_cursor(placed, cursor)
-  vim.api.nvim_win_call(placed, function()
+  local split
+  if vim.api.nvim_win_get_width(base) >= vim.api.nvim_win_get_height(base) then
+    split = vim.o.splitright and 'right' or 'left'
+  else
+    split = vim.o.splitbelow and 'below' or 'above'
+  end
+  vim.api.nvim_win_set_config(win, { win = base, split = split })
+  vim.api.nvim_set_current_win(win)
+  if fresh ~= nil then
+    vim.api.nvim_win_close(fresh, true)
+  end
+  if placeholder ~= nil then
+    vim.api.nvim_win_close(placeholder, true)
+  end
+  vim.api.nvim_win_call(win, function()
     vim.fn.winrestview(view)
   end)
-  vim.api.nvim_win_close(win, false)
 end)
 if not ok then
   vim.notify(
@@ -664,8 +1103,9 @@ impl super::EngineHandle {
         )
     }
 
-    /// Sets `win`'s width, its height, or both. A notify on
-    /// [`close_native_window`](Self::close_native_window)'s terms.
+    /// Sets `win`'s width, its height, or both, then reports the layout
+    /// with `generation` as nvim's answer ([`SET_WINDOW_SIZE_CHUNK`]). A
+    /// notify on [`close_native_window`](Self::close_native_window)'s terms.
     ///
     /// # Errors
     ///
@@ -673,6 +1113,7 @@ impl super::EngineHandle {
     /// already exited.
     pub fn set_window_size(
         &self,
+        generation: u64,
         win: u64,
         width: Option<u16>,
         height: Option<u16>,
@@ -682,10 +1123,124 @@ impl super::EngineHandle {
             vec![
                 Value::from(SET_WINDOW_SIZE_CHUNK),
                 Value::Array(vec![
+                    Value::from(self.channel_id),
+                    Value::from(generation),
                     Value::from(win),
                     width.map_or(Value::Nil, Value::from),
                     height.map_or(Value::Nil, Value::from),
                 ]),
+            ],
+        )
+    }
+
+    /// [`set_window_size`](Self::set_window_size), with the cells the
+    /// window gains or gives up spread over the other windows of its row
+    /// or column in proportion to their sizes ([`SET_WINDOW_SIZE_CHUNK`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn spread_window_size(
+        &self,
+        generation: u64,
+        win: u64,
+        width: Option<u16>,
+        height: Option<u16>,
+    ) -> Result<(), EngineError> {
+        self.notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from(SET_WINDOW_SIZE_CHUNK),
+                Value::Array(vec![
+                    Value::from(self.channel_id),
+                    Value::from(generation),
+                    Value::from(win),
+                    width.map_or(Value::Nil, Value::from),
+                    height.map_or(Value::Nil, Value::from),
+                    Value::from(true),
+                ]),
+            ],
+        )
+    }
+
+    /// Ends a zoom that ended outside the press: evens the tabpage out
+    /// with each of `sizes` set to its size, a window holding
+    /// `winfixwidth` or `winfixheight` back at the size the zoom saved, and
+    /// never the saved layout itself ([`ZOOM_WINDOW_CHUNK`]). A notify on
+    /// [`close_native_window`](Self::close_native_window)'s terms.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn even_out_zoom(
+        &self,
+        generation: u64,
+        sizes: &[(u64, Option<u16>, Option<u16>)],
+    ) -> Result<(), EngineError> {
+        self.notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from(ZOOM_WINDOW_CHUNK),
+                Value::Array(vec![
+                    Value::from(self.channel_id),
+                    Value::from(generation),
+                    Value::from(true),
+                    zoom_sizes(sizes),
+                    Value::from(true),
+                ]),
+            ],
+        )
+    }
+
+    /// Zooms the current window to fill its tabpage, or, with `restore`,
+    /// puts the tabpage's layout back. A layout already zoomed, one the
+    /// saved layout no longer fits, or one whose zoom ended, is evened out
+    /// with each of `sizes` (a surface window, its columns and its rows)
+    /// set to its size. The layout is then reported with `generation` as
+    /// nvim's answer ([`ZOOM_WINDOW_CHUNK`]). A notify on
+    /// [`close_native_window`](Self::close_native_window)'s terms.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn zoom_window(
+        &self,
+        generation: u64,
+        restore: bool,
+        sizes: &[(u64, Option<u16>, Option<u16>)],
+    ) -> Result<(), EngineError> {
+        self.notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from(ZOOM_WINDOW_CHUNK),
+                Value::Array(vec![
+                    Value::from(self.channel_id),
+                    Value::from(generation),
+                    Value::from(restore),
+                    zoom_sizes(sizes),
+                ]),
+            ],
+        )
+    }
+
+    /// Drops the layout a zoom around `win` saved, so a later second press
+    /// never puts back a layout from before a zoom that already ended. A
+    /// notify on [`close_native_window`](Self::close_native_window)'s
+    /// terms.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn forget_zoom(&self, win: u64) -> Result<(), EngineError> {
+        self.notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from(FORGET_ZOOM_CHUNK),
+                Value::Array(vec![Value::from(win)]),
             ],
         )
     }
@@ -708,25 +1263,87 @@ impl super::EngineHandle {
         )
     }
 
-    /// Moves `win` to tabpage `destination` (one-based, `tabpagenr('$')`'s
-    /// own numbering, past the last tabpage creates a new one at the end),
-    /// splitting the destination along its longer side and keeping the
-    /// window's buffer, cursor and scroll view. A notify on
+    /// Asks nvim which window its cursor is in once every call sent ahead
+    /// of this one has run, and routes the answer back as
+    /// `Msg::WindowLeft`. Sent behind a request that may move the cursor
+    /// out of one of view's own windows, it tells a move from one that
+    /// moved nothing, which nvim's redraw cannot.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection is already closed or
+    /// the writer thread has already exited.
+    pub fn confirm_window_leave(&self) -> Result<(), EngineError> {
+        self.request_async(
+            CURRENT_WINDOW,
+            Vec::new(),
+            crate::handle::Waiter::WindowLeft,
+        )
+    }
+
+    /// [`confirm_window_leave`](Self::confirm_window_leave) blocking for
+    /// its answer, for a driver with no pump to route it through.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection is already closed,
+    /// or a timeout error if nvim does not answer within
+    /// [`OPEN_NATIVE_WINDOW_TIMEOUT`].
+    pub fn confirm_window_leave_sync(
+        &self,
+    ) -> Result<Option<view_core::events::WinHandle>, EngineError> {
+        let reply = self.request_timeout(CURRENT_WINDOW, Vec::new(), OPEN_NATIVE_WINDOW_TIMEOUT)?;
+        Ok(decode_window_handle(&reply))
+    }
+
+    /// Moves `win` to `destination`, splitting an existing tabpage along
+    /// its longer side and keeping the window's buffer, cursor and scroll
+    /// view. A notify on
     /// [`close_native_window`](Self::close_native_window)'s terms.
     ///
     /// # Errors
     ///
     /// Returns `EngineError::Closed` if the connection's writer thread has
     /// already exited.
-    pub fn move_window_to_tabpage(&self, win: u64, destination: u32) -> Result<(), EngineError> {
+    pub fn move_window_to_tabpage(
+        &self,
+        win: u64,
+        destination: TabpageDestination,
+    ) -> Result<(), EngineError> {
+        let (tabpage, before) = match destination {
+            TabpageDestination::Tabpage(tabpage) => (tabpage.max(1), 0),
+            TabpageDestination::NewAfterCurrent => (0, 0),
+            TabpageDestination::NewBefore(before) => (0, before.max(1)),
+        };
         self.notify(
             "nvim_exec_lua",
             vec![
                 Value::from(MOVE_WINDOW_TO_TABPAGE_CHUNK),
-                Value::Array(vec![Value::from(win), Value::from(destination)]),
+                Value::Array(vec![
+                    Value::from(win),
+                    Value::from(tabpage),
+                    Value::from(before),
+                ]),
             ],
         )
     }
+}
+
+/// `sizes` as [`ZOOM_WINDOW_CHUNK`] reads them: a list of
+/// `{ win, width, height }`, nil for an axis left alone.
+fn zoom_sizes(sizes: &[(u64, Option<u16>, Option<u16>)]) -> Value {
+    Value::Array(
+        sizes
+            .iter()
+            .map(|&(win, width, height)| {
+                Value::Array(vec![
+                    Value::from(win),
+                    width.map_or(Value::Nil, Value::from),
+                    height.map_or(Value::Nil, Value::from),
+                ])
+            })
+            .collect(),
+    )
 }
 
 /// The window handle the open chunk's reply carries, or `None` for a
@@ -741,6 +1358,28 @@ pub(crate) fn decode_native_window_reply(result: &Value) -> Option<view_core::ev
         Value::Integer(n) => n.as_u64().map(view_core::events::WinHandle),
         _ => None,
     }
+}
+
+/// The window a `RpcCall::ConfirmWindowLeave` reply names.
+///
+/// An error reply reads as no window, which gives the keys back to the
+/// window left: a hand-off kept on a reply nobody could read would leave
+/// them with nvim behind a window that still looks focused.
+#[must_use]
+pub(crate) fn decode_window_left_reply(
+    error: &Value,
+    result: &Value,
+) -> Option<view_core::events::WinHandle> {
+    if *error == Value::Nil {
+        decode_window_handle(result)
+    } else {
+        None
+    }
+}
+
+/// The window an API method answers with, a msgpack `Window` extension.
+fn decode_window_handle(result: &Value) -> Option<view_core::events::WinHandle> {
+    crate::ui_events::decode_ext_handle(result).map(view_core::events::WinHandle)
 }
 
 #[cfg(test)]
@@ -1204,6 +1843,18 @@ mod tests {
         assert_eq!(decode_native_window_reply(&Value::Nil), None);
         assert_eq!(
             decode_native_window_reply(&Value::from("not a window")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_window_leave_reply_that_failed_names_no_window() {
+        assert_eq!(
+            decode_window_left_reply(&Value::Nil, &Value::Ext(1, vec![7])),
+            Some(view_core::events::WinHandle(7))
+        );
+        assert_eq!(
+            decode_window_left_reply(&Value::from("E5108"), &Value::Ext(1, vec![7])),
             None
         );
     }

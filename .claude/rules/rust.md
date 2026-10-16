@@ -44,6 +44,47 @@ paths: ["**/*.rs"] template-source: "rules/rust.md.tmpl"
 
 ## view specifics
 
+- **Every git command view runs passes `--no-optional-locks` before its
+  subcommand**, in Rust and in the Lua chunks alike. view runs git inside the
+  user's own repository, and a `git status` killed while it held
+  `.git/index.lock` left the lock behind and blocked the user's commits.
+  `view-oracle/tests/git_locks.rs` fails on a `git` literal in production code
+  whose statement lacks the flag, unless `NOT_A_GIT_COMMAND` lists it with
+  grounds.
+- **A bounded wait on a child reads its pipes against the same deadline.** A
+  process the child started can hold the pipes open after the child is killed
+  or has exited, so a read to the end of file waits on it.
+  `tree::git::wait_with_timeout` and the oracle's `compat::wait_with_timeout`
+  read through a channel with the deadline's remainder and drop the reader
+  at the deadline. The child leads a process group of its own (a job object
+  for `tree::git` on Windows), and a wait that gives up ends the whole
+  group, so no grandchild keeps a pipe or a drain thread alive. A child that
+  exited reads on for a short grace past the deadline, so an exit at the
+  deadline's edge keeps its output. Each has a test in which a grandchild
+  holds the pipes the wait reads, stdout for `tree::git` and both for the
+  oracle, once with the child killed and once with it exited, and asserts
+  the grandchild is gone when the wait returns. `tree::git` has the Windows
+  twin, `fake-git-orphan.cmd`. The group is ended before the child is
+  reaped: an exit is seen through `view_proc::exited_unreaped`, which leaves
+  the pid reserved, since a reaped pid can lead some other process's group.
+  A test of each wait asserts the child is still unreaped when the group is
+  ended. A look for the exit that fails ends the wait with an error and
+  signals nothing, since the pid may already be free.
+- **A tied child is reaped through `view_proc::wait` or
+  `view_proc::try_wait`.** Off Linux the tie is a watcher process holding a
+  record per tied child it saw running, and only those two calls tell it a
+  child is gone; a git read reaped any other way left a record per write for
+  the rest of the session. `REAP_SITES` in `scripts/check-style.sh` pins
+  every other production reap per file, saying why its child is untied.
+- **Every binary's `main` opens with
+  `view_proc::prepare_to_tie_children()`.** The call restores the default
+  `SIGCHLD` action and makes the watcher's pipe while `main` is the only
+  thread. A binary started with `SIGCHLD` ignored has its children reaped
+  by the kernel, and a later kill of one can reach a pid already free.
+  `view-proc/tests/binary_mains.rs` reads every `fn main` under
+  `crates/` and fails on one that opens with any other statement, unless
+  `EXEMPT` lists its file with the grounds. A `criterion_main!` writes a
+  main the call cannot open, so a criterion bench's file is always listed.
 - Workspace lints already deny unwrap/expect/panic/todo/unimplemented/dbg. Test
   modules may open with `#![allow(clippy::unwrap_used, clippy::expect_used)]`.
   Lib code never does.
@@ -306,6 +347,38 @@ paths: ["**/*.rs"] template-source: "rules/rust.md.tmpl"
   the process table: the first version of the bench pin adopted an
   `nvim --version` capability probe and passed identically against a plain
   spawn.
+- **A production thread starts through `view_proc::spawn_thread`,
+  `spawn_or_log` in the view crate, or a sibling that catches the unwind.** The
+  panic hook in `crates/view/src/panic_report.rs` logs every panic and raises a
+  notice for one off the loop thread, however the thread was started. The
+  spawners add three things to that: a name for the notice where the thread
+  would read `unnamed`, the host's refusal returned as an error where
+  `std::thread::spawn` panics, and `T::default()` at `join` after a panic.
+  `check_thread_spawns` in `scripts/check-style.sh` pins every direct
+  `thread::spawn`, `thread::Builder`, `thread::scope`, tokio spawn or
+  `task::spawn`, `rayon::` path and `ThreadPoolBuilder` per production file
+  with the grounds it has. A tokio spawn written as a method on a runtime, a
+  handle or a set is counted where that spawner is obtained (a runtime
+  built or created, `Handle::current`, `JoinSet::new` or `default`,
+  `LocalSet::new` or `default`, `#[tokio::main]`), since a panic in the task
+  it spawns is caught into a handle and seen only if the row says how. It
+  refuses a `use` that brings a spawner or `tokio::task` in under a short
+  name, renames `Runtime`, `Handle`, `JoinSet` or `LocalSet`, or renames
+  `std::thread` or `tokio`, and reads a `use` that wraps across lines whole.
+  A pool a dependency starts is outside that pin. One that aborts the
+  process on a panic ends the session, so the dependency is patched to
+  catch the panic: the vendored nucleo (`vendor/nucleo`) catches a matching
+  job's panic, and the picker drops its matcher and shows an error row. A pool
+  that still aborts names its threads in
+  `view_tui::terminal::ABORTING_POOL_THREADS`, which hands the terminal back
+  and raises no crash notice for them. The list is empty.
+- **The gates do not read `vendor/`.** Lint, style, line-count and file-size
+  checks walk `crates/` and the workspace members, and `vendor/` is excluded
+  from the workspace. The code there is upstream's, held to upstream's
+  conventions, so the only edits allowed are the ones its README lists:
+  a refresh against a new upstream release is then that short list
+  reapplied. A test of a vendored change lives in the view crate that
+  depends on it, since the vendored crate's own tests run under no gate.
 - **A module-scope item whose only use sits inside a
   `#[cfg(target_os = "linux")]` block is dead code on the other two legs, and
   nothing on a Linux host says so.** `task lint` denies `dead_code` and

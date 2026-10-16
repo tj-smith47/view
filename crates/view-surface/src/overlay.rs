@@ -161,6 +161,10 @@ pub struct Rows {
     /// than recomputed by the painter, because it depends on the same
     /// scroll window the rows were cut from.
     pub selected: Option<u16>,
+    /// How many cells of the selected row, from its left edge, the
+    /// selection covers, or `None` for the whole row. A picker's preview
+    /// pane shares its rows with the list and is no part of the selection.
+    pub selection_width: Option<u16>,
     /// Whether the first and last row, and the first and last cell of every
     /// row between them, are the frame's own glyphs.
     ///
@@ -185,6 +189,9 @@ pub fn layer_rows(layer: &Layer) -> Rows {
     let Some(open) = layer.open else {
         return laid;
     };
+    if open == OpenSide::Left {
+        laid.selection_width = laid.selection_width.map(|w| w.saturating_sub(1));
+    }
     for line in &mut laid.lines {
         match open {
             OpenSide::Left => {
@@ -256,6 +263,7 @@ pub fn rows(width: u16, height: u16, kind: &LayerKind, borders: BorderSet) -> Ro
     Rows {
         lines,
         selected: laid.selected.map(|r| r.saturating_add(1)),
+        selection_width: laid.selection_width.map(|w| w + 1 + pad),
         framed: true,
     }
 }
@@ -355,10 +363,10 @@ const _: () = assert!(UNSELECTED_MARK.len() == LIST_MARKER_COLS as usize);
 
 /// Cuts `kind`'s interior into exactly `height` rows of exactly `width`
 /// cells, the same total [`rows`] guarantees for its own caller: a picker
-/// carrying preview lines gets a second, right-hand column for them (see
-/// [`picker_split_rows`]); every other layer kind, and a picker with no
-/// preview to show, still goes through the single-column [`lay_out`] this
-/// module always used.
+/// carrying preview lines or a picture gets a second, right-hand column for
+/// them (see [`picker_split_rows`]); every other layer kind, and a picker
+/// with no preview to show, still goes through the single-column
+/// [`lay_out`] this module always used.
 fn content_rows(
     kind: &LayerKind,
     body: &Body,
@@ -367,20 +375,36 @@ fn content_rows(
     borders: BorderSet,
 ) -> Rows {
     if let LayerKind::Picker(view) = kind {
-        if !view.preview.is_empty() {
+        if !view.preview.is_empty() || view.picture.is_some() {
             return picker_split_rows(view, body, width, height, borders);
         }
     }
     lay_out(body, width, height, borders)
 }
 
+/// The first column of a picker's preview pane and its width, counted in
+/// the `width` text columns of the picker's interior, or `None` below
+/// [`MIN_PREVIEW_SPLIT_WIDTH`].
+#[must_use]
+pub fn picker_preview_columns(width: u16) -> Option<(u16, u16)> {
+    if width < MIN_PREVIEW_SPLIT_WIDTH {
+        return None;
+    }
+    // three-fifths to the results list, the rest (less the separator
+    // column) to the preview: the list's rows are what a picker is
+    // navigated by, so it keeps the larger share
+    let list_width = width * 3 / 5;
+    Some((list_width + 1, width - list_width - 1))
+}
+
 /// Splits a picker's interior into two columns separated by one frame-glyph
 /// rule: the results list (left, `body`, unchanged from the no-preview
-/// layout) and the RPC-read buffer preview (right, the window
-/// [`PickerView::preview_window`] cuts around the selected line), painted
-/// by reusing [`lay_out`] and [`Line`]'s existing per-row column machinery
-/// (called once per side) rather than inventing a second layout primitive.
-/// Both painters
+/// layout) and the preview (right): the RPC-read buffer text, the window
+/// [`PickerView::preview_window`] cuts around the selected line, or for a
+/// picture no lines at all, the column left clear for the picture layer
+/// drawn over it. Painted by reusing [`lay_out`] and [`Line`]'s existing
+/// per-row column machinery (called once per side) rather than inventing a
+/// second layout primitive. Both painters
 /// (`view-tui`'s real terminal backend and `view-oracle`'s rasterizer)
 /// consume this module's [`rows`] for every other overlay already; a picker
 /// preview reaches them the same way, with no separate wiring on either
@@ -396,14 +420,10 @@ fn picker_split_rows(
     height: u16,
     borders: BorderSet,
 ) -> Rows {
-    if width < MIN_PREVIEW_SPLIT_WIDTH {
+    let Some((preview_at, preview_width)) = picker_preview_columns(width) else {
         return lay_out(body, width, height, borders);
-    }
-    // three-fifths to the results list, the rest (less the separator
-    // column) to the preview: the list's rows are what a picker is
-    // navigated by, so it keeps the larger share
-    let list_width = width * 3 / 5;
-    let preview_width = width - list_width - 1;
+    };
+    let list_width = preview_at - 1;
 
     let list = lay_out(body, list_width, height, borders);
     let (window, marked) = view.preview_window(usize::from(height));
@@ -442,6 +462,7 @@ fn picker_split_rows(
     Rows {
         lines,
         selected: list.selected,
+        selection_width: Some(list_width),
         framed: false,
     }
 }
@@ -841,6 +862,7 @@ fn lay_out(body: &Body, width: u16, height: u16, borders: BorderSet) -> Rows {
     Rows {
         lines,
         selected: selected_row,
+        selection_width: None,
         framed: false,
     }
 }
@@ -883,6 +905,7 @@ fn lay_out_chat(body: &Body, width: u16, height: u16, borders: BorderSet) -> Row
     Rows {
         lines,
         selected: None,
+        selection_width: None,
         framed: false,
     }
 }
@@ -924,6 +947,7 @@ fn body(kind: &LayerKind, text_width: u16, height: u16) -> Option<Body> {
         | LayerKind::Toast { .. }
         | LayerKind::Popupmenu(_)
         | LayerKind::Speculated(_)
+        | LayerKind::Image(_)
         | LayerKind::Pill(_)
         | LayerKind::Gutter
         | LayerKind::Shell => None,

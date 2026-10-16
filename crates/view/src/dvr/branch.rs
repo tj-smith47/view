@@ -1,71 +1,324 @@
 //! Replaces the editor with one brought to a recorded frame.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 use view_core::model::Model;
-use view_core::msg::Msg;
-use view_core::native::dvr::BranchPlan;
-use view_engine::{Engine, EngineConfig};
+use view_core::msg::{Effect, Msg, RpcCall};
+use view_core::native::dvr::{BranchPlan, DvrIoReply};
+use view_engine::{Engine, EngineConfig, EngineError, EngineHandle};
 
 use crate::native::NativeSession;
-use crate::recovery::{replace_engine, Bound, LoopChannels, Restarted};
+use crate::recovery::{forget_engine, install, Bound, LoopChannels, Restarted};
 use crate::startup::AttachFailure;
+use crate::wake::LoopSender;
 
-/// Stops `engine` and replaces it with one opening the launch's files,
-/// staging the recorded input `plan` replays. Once the replacement starts,
-/// the input log ends at the branch point and the frames after it can no
-/// longer be branched from. A replacement that fails leaves the recording
-/// as it was.
+/// A branch being carried out off the loop thread. The editor it replaces
+/// keeps its unsaved text's swaps and is stopped on one thread, and the
+/// replacement is spawned on another. Each says it is done by waking the
+/// loop with [`DvrIoReply::Branching`], and the loop takes the next step in
+/// [`advance`]. The loop meanwhile paints the frame the branch was
+/// confirmed from and folds every key, so the hold on the screen and
+/// `<C-c>` keep working.
+pub(crate) struct InFlight {
+    plan: Option<BranchPlan>,
+    stage: Receiver<Stage>,
+    wake: LoopSender,
+    /// The swaps kept, once the stop has answered.
+    kept: Option<KeptSwaps>,
+    /// Whether the replacement was attached on its spawn thread.
+    attached: bool,
+    /// The grid size the replacement was spawned at.
+    size: (u16, u16),
+}
+
+/// What a branch's thread answered.
+enum Stage {
+    /// The editor was stopped, or outlived the stop's bound.
+    Stopped { kept: KeptSwaps, copies: SwapCopies },
+    /// The replacement was spawned, or could not be.
+    Started(Result<Engine, AttachFailure>),
+}
+
+/// Starts carrying out `plan` against `engine`: on a thread, keeps the
+/// swap of every buffer with unsaved changes in `copies` and stops the
+/// editor, waiting for it to exit. Returns at once. The engine's heartbeat
+/// is paused, since the stop is asked for.
 ///
 /// # Latency
 ///
-/// The bound [`crate::recovery::restart_engine`] states: the stop waits up
-/// to the engine's `shutdown_timeout` and the spawn up to its
-/// `handshake_timeout`, on a frame the person asked to stall by confirming.
-/// Ahead of the stop, the swap writes (`preserve`) and the list of changed
-/// buffers' swaps are two requests bounded at 5 s each. An engine too busy
-/// to answer them stalls the branch up to their joint 10 s bound. The
-/// replay folds once per recorded input, once the replacement's takeover
-/// has claimed view's keys ([`due_replay`]).
-pub(crate) fn replace(
+/// Nothing here blocks the loop. The swap writes (`preserve`) and the list
+/// of changed buffers' swaps are two requests bounded at 5 s each, and the
+/// stop waits up to [`JOB_KILL_GRACE`](view_engine::process::JOB_KILL_GRACE)
+/// for the editor to exit and kills it then, all on the thread. A host that
+/// refuses the thread has that work run on the loop thread, which then
+/// blocks for up to those bounds. [`BRANCH_BOUNDS`] lists each bound on the
+/// branch's path.
+pub(crate) fn begin(
+    engine: &Engine,
+    plan: BranchPlan,
+    copies: &mut SwapCopies,
+    wake: &LoopSender,
+) -> InFlight {
+    engine.heartbeat.pause();
+    let (tx, stage) = mpsc::channel();
+    let handle = engine.handle.clone();
+    let remote = engine.is_remote();
+    let bound = view_engine::process::JOB_KILL_GRACE;
+    let reaper = engine.reaper();
+    let mut copies = std::mem::replace(copies, SwapCopies::in_dir(None));
+    run_off_loop("dvr-branch-stop", wake, tx, move || {
+        // the abandoned timeline's swap files go with it: `qa!` deletes
+        // them, and the replacement would otherwise stop at the prompt
+        // each one raises. A copy waits for the replacement, so the
+        // restart after a failed one offers the unsaved text back
+        let kept = keep_swaps(&handle, remote, &mut copies);
+        let deadline = std::time::Instant::now() + bound;
+        let _ = handle.notify("nvim_command", vec!["qa!".into()]);
+        let _ = handle.wait_until_settled(bound);
+        // nvim closes its connection before it ends its jobs and deletes
+        // its swaps, so the stop ends at the exit, bounded past nvim's own
+        // kill of its jobs. A child killed at the bound leaves its swaps
+        // behind, which the copies stand in for
+        if reaper.reap_by(deadline).unwrap_or(true) {
+            for (swap, _) in &kept.copied {
+                let _ = std::fs::remove_file(swap);
+            }
+        }
+        Stage::Stopped { kept, copies }
+    });
+    InFlight {
+        plan: Some(plan),
+        stage,
+        wake: wake.clone(),
+        kept: None,
+        attached: false,
+        size: (0, 0),
+    }
+}
+
+/// The branch in flight, held for as long as the loop may start one.
+/// Dropping it ends the replacement that branch spawned and never
+/// installed ([`end_unused`]), whether the loop quit or a panic is
+/// unwinding through its owner.
+#[derive(Default)]
+pub(crate) struct FlightSlot(pub(crate) Option<InFlight>);
+
+impl Drop for FlightSlot {
+    fn drop(&mut self) {
+        if let Some(flight) = self.0.take() {
+            end_unused(flight);
+        }
+    }
+}
+
+/// Ends the replacement `flight` spawned and never installed, once the loop
+/// has quit and the terminal is restored. A replacement still starting is
+/// waited for, within the bounds its spawn meets ([`BRANCH_BOUNDS`]), and
+/// its `Drop` gives it the grace a quit gives the editor to end its jobs.
+/// Ending it on the spawn thread instead would leave it to the parent-death
+/// tie once view exits, which kills it before its jobs have ended.
+pub(crate) fn end_unused(flight: InFlight) {
+    // no stop has answered, so no replacement was spawned
+    if flight.kept.is_none() {
+        return;
+    }
+    if let Ok(Stage::Started(Ok(replacement))) = flight.stage.recv() {
+        drop(replacement);
+    }
+}
+
+/// Runs `work` on a thread named `name`, sending its answer on `tx` and
+/// waking the loop, also when `work` panics. A host that refuses the
+/// thread has it run here.
+fn run_off_loop<W>(name: &'static str, wake: &LoopSender, tx: mpsc::Sender<Stage>, work: W)
+where
+    W: FnOnce() -> Stage + Send + 'static,
+{
+    let slot = Arc::new(Mutex::new(Some((work, tx, wake.clone()))));
+    let shared = Arc::clone(&slot);
+    if !crate::runtime::spawn_or_log(name, move || run_slot(&shared)) {
+        run_slot(&slot);
+    }
+}
+
+/// Runs the work `slot` holds, once, whichever thread gets to it.
+fn run_slot<W: FnOnce() -> Stage>(slot: &Mutex<Option<(W, mpsc::Sender<Stage>, LoopSender)>>) {
+    let taken = slot.lock().ok().and_then(|mut slot| slot.take());
+    if let Some((work, tx, wake)) = taken {
+        let end = WakeOnEnd { tx: Some(tx), wake };
+        let stage = work();
+        if let Some(tx) = &end.tx {
+            let _ = tx.send(stage);
+        }
+    }
+}
+
+/// Wakes the loop when a branch's thread ends, however it ends, once its
+/// sender is gone, so the loop reads the answer or the panic that took it.
+struct WakeOnEnd {
+    tx: Option<mpsc::Sender<Stage>>,
+    wake: LoopSender,
+}
+
+impl Drop for WakeOnEnd {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        let _ = self.wake.send(Msg::DvrIo(DvrIoReply::Branching));
+    }
+}
+
+/// Takes the branch's next step once its thread has answered, and returns
+/// the replacement, or why it could not be started, once the branch is
+/// over. On the stop's answer, reaps the stopped editor and spawns the
+/// replacement on a thread, attaching it there when nvim will not run it
+/// headless. On the spawn's answer, installs the replacement and stages
+/// the replay, or puts the swaps back for the restart that follows.
+///
+/// # Latency
+///
+/// The reap is a `try_wait` of a child the stop's thread has reaped, and a
+/// kill only where that reap failed. The rest is the work a
+/// restart's install does ([`install`]). The replay folds once per
+/// recorded input, once the replacement's takeover has claimed view's
+/// keys ([`due_replay`]). [`BRANCH_BOUNDS`] lists each bound on the
+/// branch's path.
+pub(crate) fn advance(
+    flight: &mut InFlight,
     engine: &mut Engine,
     respawn: &dyn Fn(&[String]) -> EngineConfig,
     model: &mut Model,
     channels: &LoopChannels,
-    bound: Bound<'_>,
-    plan: BranchPlan,
+    (route, ai_context_route, executor): Bound<'_>,
     copies: &mut SwapCopies,
-) -> Result<Restarted, AttachFailure> {
+) -> Option<Result<Restarted, AttachFailure>> {
+    let started = match flight.stage.try_recv() {
+        Err(TryRecvError::Empty) => return None,
+        Ok(Stage::Stopped {
+            kept,
+            copies: returned,
+        }) => {
+            *copies = returned;
+            flight.kept = Some(kept);
+            // the stop's thread reaped the child, unless the reap failed
+            let _ = engine.kill_exit();
+            spawn(flight, model, respawn);
+            return None;
+        }
+        Ok(Stage::Started(started)) => started,
+        // the thread ended without answering, which only a panic does
+        Err(TryRecvError::Disconnected) => Err(AttachFailure::Spawn(EngineError::Closed)),
+    };
     for effect in view_core::update::prepare_branch(model) {
         // a close owes only local work, which answers no flow of its own
-        let _ = bound.2.run(effect);
+        let _ = executor.run(effect);
     }
-    // the abandoned timeline's swap files go with it: `qa!` deletes them,
-    // and the replacement would otherwise offer to recover each one. A copy
-    // waits for the replacement, so the restart after a failed one offers
-    // the unsaved text back
-    let kept = keep_swaps(engine, copies);
-    let _ = engine.wait_exit();
-    let fresh = replace_engine(engine, respawn, model, channels, bound, &[]);
+    let kept = flight.kept.take().unwrap_or_default();
+    let fresh = started.map(|fresh| {
+        forget_engine(model, executor);
+        if flight.attached {
+            // the spawn thread sent it
+            let _ = model.takes_attach();
+        }
+        let plan = flight.plan.take();
+        let restarted = install(fresh, model, channels, (route, ai_context_route), |model| {
+            if let Some(plan) = plan {
+                model.dvr.branched(plan.at_frame, plan.replay);
+            }
+        });
+        // a replay closes on the terminal's size; with none, a resize made
+        // after the spawn attached reached only the stopped editor
+        let (width, height) = model.grid_target();
+        if flight.attached && !model.dvr.has_replay() && (width, height) != flight.size {
+            let resize = Effect::Rpc(RpcCall::TryResize { width, height });
+            // a failed write finds the replacement gone, which its own stop
+            // reports
+            let _ = restarted.executor.run(resize);
+        }
+        restarted
+    });
     if fresh.is_ok() {
-        model.dvr.branched(plan.at_frame, plan.replay);
         for (_, copy) in &kept.copied {
             let _ = std::fs::remove_file(copy);
         }
     } else {
         model.dvr.branch_failed();
+        // the held input waits for the restart that follows
+        model.rearm_attach();
         for (swap, copy) in &kept.copied {
             let _ = std::fs::rename(copy, swap);
         }
+        model.dirty = true;
         for text in lost_text(&kept) {
             for effect in model.engine.record_native_notice(text, false) {
-                let _ = bound.2.run(effect);
+                let _ = executor.run(effect);
             }
         }
     }
     copies.clear();
-    fresh
+    Some(fresh)
 }
+
+/// Spawns the replacement on a thread from the launch's config, at the
+/// grid's size, attaching it there when nvim will not run it headless.
+fn spawn(flight: &mut InFlight, model: &mut Model, respawn: &dyn Fn(&[String]) -> EngineConfig) {
+    let (width, height) = model.grid_target();
+    flight.size = (width, height);
+    let cfg = respawn(&[]).with_late_attach(width, height);
+    let attach: Option<RpcCall> = if cfg.attaches_late() {
+        None
+    } else {
+        // read without leaving the attach owed: the editor stopped was
+        // attached, and the replacement's is sent on its spawn thread
+        model.rearm_attach();
+        model.takes_attach()
+    };
+    flight.attached = attach.is_some();
+    let (tx, stage) = mpsc::channel();
+    flight.stage = stage;
+    run_off_loop("dvr-branch-spawn", &flight.wake, tx, move || {
+        Stage::Started(crate::startup::spawn_replacement(cfg, move || attach))
+    });
+}
+
+/// The bounds a branch meets from `y` to the end of its replay, in the
+/// order its path meets them: keeping the unsaved text, the stop, starting
+/// and connecting to the fresh editor, its start, and the replay's drain.
+/// The start counts each spawn macOS kills while an installer writes the
+/// binary, bounded by the window that tells such a death apart and the
+/// grace it is read in, with the growing wait between them, then the
+/// handshake, the follow-up `--noswapfile` sends, and the attach. An
+/// attach sent at its deadline waits out the deadline before its own
+/// bound, the longer of the two ways a fresh editor is attached.
+// a figure the page states, which nothing reads at run time
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const BRANCH_BOUNDS: [std::time::Duration; 5] = {
+    use view_core::native::dvr::{BUSY_BOUND_CEILING, DRAIN_BOUND, START_BOUND_MAX};
+    use view_engine::nvim_api::{EVAL_TIMEOUT, UI_ATTACH_TIMEOUT};
+    use view_engine::process::{
+        BUSY_TEXT_ATTEMPTS, BUSY_TEXT_BACKOFF, DEFAULT_HANDSHAKE_TIMEOUT, JOB_KILL_GRACE,
+        KILLED_AT_SPAWN_REAP_GRACE, KILLED_AT_SPAWN_WINDOW,
+    };
+    let keep = EVAL_TIMEOUT.saturating_mul(2);
+    let retries = BUSY_TEXT_ATTEMPTS - 1;
+    let killed = KILLED_AT_SPAWN_WINDOW
+        .saturating_add(KILLED_AT_SPAWN_REAP_GRACE)
+        .saturating_mul(retries)
+        .saturating_add(BUSY_TEXT_BACKOFF.saturating_mul(retries * (retries + 1) / 2));
+    let late = crate::runtime::ATTACH_DEADLINE.saturating_add(UI_ATTACH_TIMEOUT);
+    let attach = if late.as_nanos() > UI_ATTACH_TIMEOUT.as_nanos() {
+        late
+    } else {
+        UI_ATTACH_TIMEOUT
+    };
+    let start = killed
+        .saturating_add(DEFAULT_HANDSHAKE_TIMEOUT)
+        .saturating_add(DEFAULT_HANDSHAKE_TIMEOUT)
+        .saturating_add(attach);
+    let ready = START_BOUND_MAX.saturating_mul(BUSY_BOUND_CEILING);
+    [keep, JOB_KILL_GRACE, start, ready, DRAIN_BOUND]
+};
 
 /// The swap file of every loaded buffer with unsaved changes, as an
 /// absolute path per line.
@@ -184,16 +437,15 @@ const COPY_SUFFIX: &str = ".view-branch";
 const FRESH_SUFFIX: &str = ".new";
 
 /// Writes the swap file of every buffer with unsaved changes and copies
-/// each beside itself, noting each copy in `copies` first. A remote
+/// each beside itself, noting each copy in `copies` first. A `remote`
 /// engine's swaps are on its own host, out of reach, so none is kept.
-fn keep_swaps(engine: &Engine, copies: &mut SwapCopies) -> KeptSwaps {
-    if engine.is_remote() {
+fn keep_swaps(handle: &EngineHandle, remote: bool, copies: &mut SwapCopies) -> KeptSwaps {
+    if remote {
         return KeptSwaps::default();
     }
-    let listed = engine
-        .handle
+    let listed = handle
         .preserve_changed()
-        .and_then(|()| engine.handle.eval_str(CHANGED_SWAPS));
+        .and_then(|()| handle.eval_str(CHANGED_SWAPS));
     keep_listed(listed.map_err(|err| err.to_string()), copies)
 }
 
@@ -327,7 +579,7 @@ fn put_back(copy: &std::path::Path) {
 /// folded before view has claimed its mappings is read as nvim's own, so
 /// a picker query replayed behind view's key would reach the buffer.
 pub(crate) fn due_replay(model: &mut Model, native: &NativeSession) -> Vec<Msg> {
-    if !model.dvr.has_replay() || native.holds_input() {
+    if !model.dvr.owes_input() || native.holds_input() {
         return Vec::new();
     }
     view_core::update::due_replay(model)
@@ -341,7 +593,7 @@ mod tests {
 
     use view_core::model::{Focus, OverlayKind};
     use view_core::msg::{Key, Msg};
-    use view_core::native::dvr::DvrRequest;
+    use view_core::native::dvr::{BranchPhase, DvrRequest};
     use view_engine::DamagePump;
 
     use super::*;
@@ -377,6 +629,7 @@ mod tests {
                     msg.clone(),
                 ),
                 ai_context: mpsc::channel().0,
+                loans: mpsc::channel().0,
                 msg,
             };
             let mut model = Model::with_term_size(80, 24);
@@ -434,7 +687,8 @@ mod tests {
         }
 
         /// Starts the first engine the way a launch does and waits until
-        /// it takes keys.
+        /// it takes keys. One nvim runs only once attached is attached
+        /// ahead of its startup, as `main` does.
         fn launch(
             &mut self,
             cfg: EngineConfig,
@@ -445,12 +699,32 @@ mod tests {
             crate::ai_context_worker::OpsRoute<view_engine::EngineHandle>,
             Executor<view_engine::EngineHandle>,
         ) {
-            let mut engine = Engine::spawn(cfg.with_late_attach(80, 24)).unwrap();
+            let cfg = cfg.with_late_attach(80, 24);
+            let early = !cfg.attaches_late();
+            let mut engine = Engine::spawn(cfg).unwrap();
             self.native.rebind(engine.api_info.channel_id);
             let (pump, cutover) = engine.start_pump(self.channels.msg.clone());
             let route = crate::clipboard::ReplyRoute::new(engine.handle.clone());
             let ai_context_route = crate::ai_context_worker::OpsRoute::new(engine.handle.clone());
             let executor = self.channels.executor(engine.handle.clone(), route.epoch());
+            if early {
+                let (attach, settle) = crate::startup::attached_early(&mut self.model);
+                let (width, height, surfaces) = match attach {
+                    Some(view_core::msg::RpcCall::UiAttach {
+                        width,
+                        height,
+                        surfaces,
+                        ..
+                    }) => Some((width, height, surfaces)),
+                    _ => None,
+                }
+                .expect("the launch owes an attach");
+                let names: Vec<&str> = surfaces.iter().copied().map(|s| s.as_str()).collect();
+                engine.handle.ui_attach(width, height, &names).unwrap();
+                for effect in settle {
+                    let _ = executor.run(effect);
+                }
+            }
             for msg in cutover.presink {
                 self.dispatch(&executor, msg);
             }
@@ -500,7 +774,20 @@ mod tests {
                 "the branch replays",
                 |r, e| !r.model.dvr.has_replay() && !r.model.dvr.draining() && done(r, e),
             );
+            self.answered_in_time();
             fresh
+        }
+
+        /// Fails when a bound told the person the replay did not wait for
+        /// the engine it ran into.
+        fn answered_in_time(&self) {
+            let entries = format!("{:?}", self.model.engine.messages.entries);
+            assert!(
+                !entries.contains("has not finished")
+                    && !entries.contains("slow to start")
+                    && !entries.contains("could not be replayed"),
+                "the replacement never answered its settle: {entries}"
+            );
         }
 
         /// Confirms a branch from frame `at` and replaces the engine as
@@ -521,6 +808,7 @@ mod tests {
                 bound,
                 plan,
                 &mut self.copies,
+                &self.rx,
             )?;
             Ok(self.cut_over(fresh))
         }
@@ -592,6 +880,47 @@ mod tests {
                 ..fresh
             }
         }
+    }
+
+    /// Carries out `plan` against `engine` as the loop does, taking each
+    /// step the moment the thread before it wakes the loop. What else
+    /// reaches the loop meanwhile goes back on its channel, in order.
+    // the loop's own pieces, each passed as the loop passes it
+    #[allow(clippy::too_many_arguments)]
+    fn replace(
+        engine: &mut Engine,
+        respawn: &dyn Fn(&[String]) -> EngineConfig,
+        model: &mut Model,
+        channels: &LoopChannels,
+        bound: Bound<'_>,
+        plan: BranchPlan,
+        copies: &mut SwapCopies,
+        rx: &mpsc::Receiver<Msg>,
+    ) -> Result<Restarted, AttachFailure> {
+        let mut flight = begin(engine, plan, copies, &channels.msg);
+        let deadline = std::time::Instant::now()
+            + view_test_support::host_deadline(std::time::Duration::from_secs(30));
+        let mut other = Vec::new();
+        let done = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left).expect("the branch never landed") {
+                Msg::DvrIo(DvrIoReply::Branching) => {}
+                msg => {
+                    other.push(msg);
+                    continue;
+                }
+            }
+            if let Some(done) =
+                advance(&mut flight, engine, respawn, model, channels, bound, copies)
+            {
+                break done;
+            }
+        };
+        other.extend(rx.try_iter());
+        for msg in other {
+            channels.msg.send(msg).unwrap();
+        }
+        done
     }
 
     fn answers(engine: &Engine) -> bool {
@@ -693,7 +1022,16 @@ mod tests {
         let plan = rig.confirm_branch(1);
         rig.model.dvr.branched(plan.at_frame, plan.replay);
         rig.model.rearm_attach();
-        let _ = rig.model.takes_attach();
+        for effect in view_core::update::take_attach(&mut rig.model) {
+            if let view_core::msg::Effect::Rpc(view_core::msg::RpcCall::FlushReplay {
+                generation,
+                settle: Some(_),
+            }) = effect
+            {
+                let _ =
+                    view_core::update::update(&mut rig.model, Msg::ReplayFlushed { generation });
+            }
+        }
         let mut taking_over = NativeSession::all_enabled(0, None);
         let _ = taking_over.follow_up(&mut rig.model, crate::native::Stage::VimEnter);
         assert!(taking_over.holds_input());
@@ -702,6 +1040,307 @@ mod tests {
         let claimed = NativeSession::all_enabled(0, None);
         let replay = due_replay(&mut rig.model, &claimed);
         assert!(format!("{replay:?}").contains("\"x\""), "{replay:?}");
+    }
+
+    /// The keys held behind a replay `<C-c>` dropped go to the editor as
+    /// it started, once view's keys are claimed.
+    #[test]
+    fn keys_held_behind_a_dropped_replay_reach_the_editor() {
+        let mut rig = Rig::new();
+        rig.model.engine.mode.current = "normal".to_owned();
+        let key = |notation: &str| {
+            Msg::Key(Key {
+                notation: notation.to_owned(),
+            })
+        };
+        let _ = view_core::update::update(&mut rig.model, key("x"));
+        rig.model.dvr.note_frame(1, 1);
+        let plan = rig.confirm_branch(1);
+        let _ = view_core::update::prepare_branch(&mut rig.model);
+        rig.model.dvr.branched(plan.at_frame, plan.replay);
+        rig.model.rearm_attach();
+        let _ = view_core::update::take_attach(&mut rig.model);
+        let _ = view_core::update::update(&mut rig.model, key("a"));
+        let _ = view_core::update::update(&mut rig.model, key("<C-c>"));
+        assert!(!rig.model.dvr.has_replay(), "<C-c> left the replay staged");
+        let claimed = NativeSession::all_enabled(0, None);
+        let held = due_replay(&mut rig.model, &claimed);
+        assert!(format!("{held:?}").contains("\"a\""), "{held:?}");
+        assert!(!rig.model.dvr.owes_input());
+    }
+
+    /// A language server that starts on the current buffer and answers
+    /// nothing.
+    const MUTE_SERVER: &str = "lua vim.lsp.start({ name = 'mute', \
+        cmd = function() return { \
+        request = function() return true, 1 end, \
+        notify = function() return true end, \
+        is_closing = function() return false end, \
+        terminate = function() end } end })";
+
+    /// A replacement that dies before it settles is replaced in turn, and
+    /// the replay and the keys typed meanwhile run in the engine that
+    /// comes back.
+    #[test]
+    fn a_replay_outlives_a_replacement_that_dies_before_it_settles() {
+        let mut rig = Rig::new();
+        let tries = std::cell::Cell::new(0);
+        // the replacement's language server never answers `initialize`,
+        // so its settle cannot answer before it is killed
+        let respawn = |_: &[String]| {
+            tries.set(tries.get() + 1);
+            match tries.get() {
+                1 => EngineConfig::isolated()
+                    .with_arg("-c")
+                    .with_arg(MUTE_SERVER),
+                _ => EngineConfig::isolated(),
+            }
+        };
+        let (mut engine, _pump, route, ai_route, executor) = rig.launch(EngineConfig::isolated());
+        let mut hello = keys(&["i"]);
+        hello.extend(chars("hello"));
+        hello.push("<Esc>".to_owned());
+        typed(&mut rig, &executor, &hello);
+        let at = rig.frames;
+        typed(&mut rig, &executor, &keys(&["o", "x", "<Esc>"]));
+
+        let mut fresh = rig
+            .start_branch(&mut engine, &respawn, (&route, &ai_route, &executor), at)
+            .expect("the replacement starts");
+        rig.settle(
+            &fresh.engine,
+            &fresh.pump,
+            &fresh.executor,
+            "the replacement is asked to settle",
+            |r, _| r.model.dvr.start_bound().is_some(),
+        );
+        typed(&mut rig, &fresh.executor, &keys(&["A", "!", "<Esc>"]));
+        assert!(rig.model.dvr.owes_input(), "the keys typed are held");
+        let back = crate::recovery::restart_engine(
+            &mut fresh.engine,
+            &respawn,
+            &mut rig.model,
+            &rig.channels,
+            (&route, &ai_route, &fresh.executor),
+        )
+        .expect("an engine comes back");
+        let back = rig.cut_over(back);
+        rig.settle(
+            &back.engine,
+            &back.pump,
+            &back.executor,
+            "the replay and the held keys run in the engine that came back",
+            |r, e| {
+                !r.model.dvr.owes_input()
+                    && !r.model.dvr.draining()
+                    && line(e, 1) == "hello!"
+                    && eval(e, "mode()") == "n"
+            },
+        );
+        assert_eq!(
+            eval(&back.engine, "line('$')"),
+            "1",
+            "the later line is gone"
+        );
+        rig.answered_in_time();
+    }
+
+    /// A session started with `-r` attaches each engine ahead of its
+    /// startup, and a branch there still replays once the replacement has
+    /// settled.
+    #[test]
+    fn a_branch_replays_in_a_session_started_with_r() {
+        branch_in_a_recovered_session(&[]);
+    }
+
+    /// A replacement attached ahead of a startup longer than the start
+    /// bound is bounded from its settle starting, so its replay waits for
+    /// it with no notice and reaches the frame's text.
+    #[test]
+    fn a_branch_waits_out_a_startup_longer_than_its_bound_in_a_session_started_with_r() {
+        let sleep = format!(
+            "lua vim.uv.sleep({})",
+            view_core::native::dvr::REPLAY_ANSWER_BOUND.as_millis() + 500
+        );
+        branch_in_a_recovered_session(&["--cmd", sleep.as_str()]);
+    }
+
+    /// A replacement whose startup waits on events past the start bound,
+    /// where the launch's did not, runs the settle only once that startup
+    /// has finished, so it raises no notice and the replay reaches the
+    /// frame's text.
+    #[test]
+    fn a_branch_waits_out_a_startup_that_waits_on_events_in_a_session_started_with_r() {
+        let marks = view_test_support::ScratchDir::new("dvr-wait").expect("scratch dir");
+        let marker = marks.path().join("wait");
+        let wait = format!(
+            "lua if vim.uv.fs_stat([[{}]]) then vim.wait({}) end",
+            marker.display(),
+            view_core::native::dvr::REPLAY_ANSWER_BOUND.as_millis() + 1500
+        );
+        in_a_recovered_session(
+            &["--cmd", wait.as_str()],
+            |rig, engine, respawn, bound, at| {
+                std::fs::write(&marker, "").expect("write the marker");
+                replays_the_frame(rig, engine, respawn, bound, at);
+            },
+        );
+    }
+
+    /// A replacement whose startup asks a question the launch's never
+    /// asked has its replay dropped with a notice naming the prompt, and
+    /// the question is left for the person to answer: no replayed key
+    /// reaches it, and the keys typed after the notice do.
+    #[test]
+    fn a_startup_prompt_only_the_replacement_shows_drops_its_replay() {
+        let marks = view_test_support::ScratchDir::new("dvr-prompt").expect("scratch dir");
+        let marker = marks.path().join("ask");
+        let ask = format!(
+            "lua if vim.uv.fs_stat([[{}]]) then vim.g.answer = vim.fn.input('startup? ') end",
+            marker.display()
+        );
+        in_a_recovered_session(
+            &["--cmd", ask.as_str()],
+            |rig, engine, respawn, bound, at| {
+                std::fs::write(&marker, "").expect("write the marker");
+                let fresh = rig
+                    .start_branch(engine, respawn, bound, at)
+                    .expect("the replacement starts");
+                rig.settle(
+                    &fresh.engine,
+                    &fresh.pump,
+                    &fresh.executor,
+                    "the replay is dropped",
+                    |r, _| !r.model.dvr.has_replay(),
+                );
+                let entries = format!("{:?}", rig.model.engine.messages.entries);
+                assert!(
+                    entries.contains("stopped at an input prompt"),
+                    "no notice names the prompt: {entries}"
+                );
+                assert!(!rig.model.dvr.holds_paint(), "the prompt is never shown");
+                let mut answer = chars("yes");
+                answer.push("<CR>".to_owned());
+                typed(rig, &fresh.executor, &answer);
+                rig.settle(
+                    &fresh.engine,
+                    &fresh.pump,
+                    &fresh.executor,
+                    "the person answers the prompt",
+                    |_, e| eval(e, "get(g:, 'answer', '')") == "yes",
+                );
+                assert_eq!(line(&fresh.engine, 1), "one", "the recovered line moved");
+                assert_eq!(
+                    eval(&fresh.engine, "line('$')"),
+                    "1",
+                    "a replayed key reached the editor"
+                );
+            },
+        );
+    }
+
+    /// Branches in a session whose editors start with `-r` and `extra`,
+    /// and checks the replacement's text and that it answered in time.
+    fn branch_in_a_recovered_session(extra: &[&str]) {
+        in_a_recovered_session(extra, replays_the_frame);
+    }
+
+    /// Branches from frame `at` of a recovered session and checks the
+    /// replacement's text and that it answered in time.
+    fn replays_the_frame(
+        rig: &mut Rig,
+        engine: &mut Engine,
+        respawn: &dyn Fn(&[String]) -> EngineConfig,
+        bound: Bound<'_>,
+        at: u64,
+    ) {
+        let fresh = rig.branch(engine, respawn, bound, at, |_, e| {
+            line(e, 2) == "hello" && eval(e, "mode()") == "n"
+        });
+        assert_eq!(line(&fresh.engine, 1), "one", "the recovered line moved");
+        assert_eq!(
+            eval(&fresh.engine, "line('$')"),
+            "2",
+            "the later line is gone"
+        );
+    }
+
+    /// A file holding `one` that a crashed editor left a swap for, so `-r`
+    /// has a buffer to recover: the directory holding both, the option
+    /// that puts swaps there, and the file's path.
+    fn crashed_swap() -> (view_test_support::ScratchDir, String, String) {
+        let dir = view_test_support::ScratchDir::new("dvr-recover").expect("scratch dir");
+        let swaps = format!("set directory={}//", dir.path().display());
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "").expect("write the file");
+        let file = file.display().to_string();
+        // the editor kills itself, so its socket goes where it is removed
+        let socket = view_engine::SocketDir::create();
+        let listen: Vec<std::ffi::OsString> = socket
+            .iter()
+            .flat_map(|socket| ["--listen".into(), socket.socket().into_os_string()])
+            .collect();
+        let crashed = std::process::Command::new("nvim")
+            .args(&listen)
+            .args([
+                "--clean",
+                "--headless",
+                "--cmd",
+                swaps.as_str(),
+                file.as_str(),
+            ])
+            .args(["-c", "normal! ione", "-c", "preserve"])
+            .args(["-c", "execute 'silent !kill -9' getpid()"])
+            .status()
+            .expect("run nvim");
+        assert!(
+            !crashed.success(),
+            "the editor that wrote the swap was killed"
+        );
+        (dir, swaps, file)
+    }
+
+    /// Starts a session whose editors start with `-r` and `extra`, types
+    /// a line before frame `at` and one after it, then hands `run` the
+    /// launch, how to start a replacement and `at`.
+    fn in_a_recovered_session(
+        extra: &[&str],
+        run: impl FnOnce(&mut Rig, &mut Engine, &dyn Fn(&[String]) -> EngineConfig, Bound<'_>, u64),
+    ) {
+        let (_dir, swaps, file) = crashed_swap();
+        let mut rig = Rig::new();
+        let respawn = |_: &[String]| {
+            extra
+                .iter()
+                .fold(EngineConfig::isolated(), |cfg, arg| cfg.with_arg(*arg))
+                .with_arg("--cmd")
+                .with_arg(swaps.as_str())
+                .with_arg("-r")
+                .with_arg(file.as_str())
+        };
+        assert!(
+            !respawn(&[]).with_late_attach(80, 24).attaches_late(),
+            "the replacement attaches at its VimEnter"
+        );
+        let (mut engine, pump, route, ai_route, executor) = rig.launch(respawn(&[]));
+        // the recovery's report waits for a key, at the launch and again in
+        // the replacement
+        let mut hello = keys(&["<CR>", "o"]);
+        hello.extend(chars("hello"));
+        hello.push("<Esc>".to_owned());
+        typed(&mut rig, &executor, &hello);
+        let at = rig.frames;
+        typed(&mut rig, &executor, &keys(&["o", "x", "<Esc>"]));
+        rig.settle(&engine, &pump, &executor, "the session types", |_, e| {
+            line(e, 1) == "one" && line(e, 3) == "x"
+        });
+        run(
+            &mut rig,
+            &mut engine,
+            &respawn,
+            (&route, &ai_route, &executor),
+            at,
+        );
     }
 
     #[test]
@@ -796,6 +1435,52 @@ mod tests {
 
     #[test]
     fn branch_discards_swaps_of_the_abandoned_timeline() {
+        discards_the_abandoned_swaps(&Leaving::Plain);
+    }
+
+    /// A stopped editor whose job takes a moment to end after nvim has
+    /// closed its connection deletes its swaps once the job has ended, and
+    /// the branch waits for that.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_editor_slow_to_exit_deletes_its_swaps_before_the_replacement_starts() {
+        discards_the_abandoned_swaps(&Leaving::Job("trap 'sleep 0.2; exit 0' TERM\n"));
+    }
+
+    /// A job that takes a second to end after the SIGTERM nvim sends its
+    /// jobs on the way out has ended before the replacement starts, so
+    /// the stop never kills the editor out from under it.
+    #[cfg(unix)]
+    #[test]
+    fn a_job_slow_to_end_ends_before_the_replacement_starts() {
+        discards_the_abandoned_swaps(&Leaving::Job("trap 'sleep 1; exit 0' TERM\n"));
+    }
+
+    /// A stopped editor held past the stop's bound is killed with its swap
+    /// still on disk, and the branch removes the swap all the same.
+    #[test]
+    fn a_stopped_editor_held_past_its_bound_leaves_no_swap_behind() {
+        discards_the_abandoned_swaps(&Leaving::Held);
+    }
+
+    /// What the stopped editor is doing as a branch stops it.
+    // the job tests run a shell script, so only unix builds a `Job`
+    #[cfg_attr(not(unix), allow(dead_code))]
+    enum Leaving {
+        /// Nothing.
+        Plain,
+        /// Running a shell script as a job, whose `TERM` trap is the text
+        /// given.
+        Job(&'static str),
+        /// Sleeping in a `VimLeave` past the stop's bound.
+        Held,
+    }
+
+    /// Branches from before an unsaved edit and checks that only the
+    /// replacement's own swap is left. A job the stopped editor runs is
+    /// waited on until it has started, has ended by the time the
+    /// replacement starts, and leaves no process of its group behind.
+    fn discards_the_abandoned_swaps(leaving: &Leaving) {
         let scratch = view_test_support::ScratchDir::new("dvr-branch-swap").unwrap();
         let file = scratch.path().join("doc.txt");
         std::fs::write(&file, "on disk\n").unwrap();
@@ -810,8 +1495,14 @@ mod tests {
                 .with_arg(&file)
         };
         let respawn = |_: &[String]| session();
+        let launched = match leaving {
+            Leaving::Held => session()
+                .with_arg("--cmd")
+                .with_arg("autocmd VimLeave * lua vim.uv.sleep(10000)"),
+            Leaving::Plain | Leaving::Job(_) => session(),
+        };
         let mut rig = Rig::new();
-        let (mut engine, pump, route, ai_route, executor) = rig.launch(session());
+        let (mut engine, pump, route, ai_route, executor) = rig.launch(launched);
         let at = rig.frames + 1;
         typed(&mut rig, &executor, &keys(&["x"]));
         let mut edit = keys(&["c", "c"]);
@@ -823,6 +1514,10 @@ mod tests {
         });
         engine.handle.eval_str("execute('preserve')").unwrap();
         assert_eq!(crate::dvr::io::listed(&swaps).len(), 1);
+        let job = match leaving {
+            Leaving::Job(trap) => Some(start_job(&engine, scratch.path(), trap)),
+            Leaving::Plain | Leaving::Held => None,
+        };
 
         let fresh = rig.branch(
             &mut engine,
@@ -831,6 +1526,13 @@ mod tests {
             at,
             |_, e| line(e, 1) == "n disk" && eval(e, "mode()") == "n",
         );
+        if let Some(job) = &job {
+            assert!(
+                job.done.exists(),
+                "the job ended before the replacement started"
+            );
+            job.wait_gone();
+        }
         assert_eq!(
             eval(&fresh.engine, "&modified"),
             "1",
@@ -839,6 +1541,76 @@ mod tests {
         let own = eval(&fresh.engine, "fnamemodify(swapname('%'), ':t')");
         let left = crate::dvr::io::listed(&swaps);
         assert_eq!(left, [own], "only the replacement's own swap is left");
+    }
+
+    /// A job started in a shell script: the files it writes once it has
+    /// started its work and once it has ended, and its processes.
+    struct Job {
+        done: std::path::PathBuf,
+        pids: [u32; 2],
+    }
+
+    impl Job {
+        /// Waits until no process of the job is running.
+        fn wait_gone(&self) {
+            let deadline = std::time::Instant::now()
+                + view_test_support::host_deadline(std::time::Duration::from_secs(10));
+            while self
+                .pids
+                .iter()
+                .any(|pid| view_test_support::pid_running(*pid))
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "a process of the job's group is left: {:?}",
+                    self.pids
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// Starts a job in `engine` that runs `trap`, then work of its own in
+    /// the background, and waits until it has started.
+    fn start_job(engine: &Engine, dir: &std::path::Path, trap: &str) -> Job {
+        let ready = dir.join("ready");
+        let done = dir.join("done");
+        let worker = dir.join("worker");
+        let script = dir.join("job.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "trap \": > '{}'\" EXIT\n{trap}sleep 5 &\necho $! > '{}'\n: > '{}'\nwait\n",
+                done.display(),
+                worker.display(),
+                ready.display()
+            ),
+        )
+        .unwrap();
+        let start = format!("jobstart(['sh', '{}'])", script.display());
+        let id: i64 = engine.handle.eval_str(&start).unwrap().parse().unwrap();
+        assert!(id > 0);
+        let shell: u32 = engine
+            .handle
+            .eval_str(&format!("jobpid({id})"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let deadline = std::time::Instant::now()
+            + view_test_support::host_deadline(std::time::Duration::from_secs(10));
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < deadline, "the job starts");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let worker: u32 = std::fs::read_to_string(&worker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        Job {
+            done,
+            pids: [shell, worker],
+        }
     }
 
     #[test]
@@ -1017,10 +1789,10 @@ mod tests {
         let swap = eval(&engine, "fnamemodify(swapname('%'), ':t')");
 
         let mut copies = SwapCopies::in_dir(Some(records.clone()));
-        let kept = keep_swaps(&engine, &mut copies);
+        let kept = keep_swaps(&engine.handle, engine.is_remote(), &mut copies);
         assert_eq!(kept.copied.len(), 1);
         let _ = engine.handle.command("qa!");
-        let _ = engine.wait_exit();
+        let _ = engine.finish_exit();
         assert_eq!(
             crate::dvr::io::listed(&swaps),
             [format!("{swap}{COPY_SUFFIX}")]
@@ -1062,7 +1834,11 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the link closes");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let kept = keep_swaps(&engine, &mut SwapCopies::in_dir(None));
+        let kept = keep_swaps(
+            &engine.handle,
+            engine.is_remote(),
+            &mut SwapCopies::in_dir(None),
+        );
         let told = lost_text(&kept);
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(
@@ -1104,7 +1880,11 @@ mod tests {
             )
             .unwrap();
 
-        let kept = keep_swaps(&engine, &mut SwapCopies::in_dir(None));
+        let kept = keep_swaps(
+            &engine.handle,
+            engine.is_remote(),
+            &mut SwapCopies::in_dir(None),
+        );
         let _ = engine.handle.command("qa!");
         let _ = engine.wait_exit();
         assert_eq!(kept.copied.len(), 2, "{:?}", kept.copied);
@@ -1500,5 +2280,552 @@ mod tests {
             .markers()
             .iter()
             .any(|(_, m)| *m == Marker::EngineRestart));
+    }
+
+    /// A startup that asks a question and then sets a mapping from a
+    /// scheduled `VimEnter` callback, in both editors: the replay answers
+    /// the question, and the keys typed after the launch had started wait
+    /// for the replacement's startup, so they reach the mapping as the
+    /// recorded ones did.
+    #[test]
+    fn a_startup_prompt_both_editors_show_gets_its_answer_and_the_rest_waits_for_the_startup() {
+        let (_dir, swaps, file) = crashed_swap();
+        let respawn = |_: &[String]| {
+            EngineConfig::isolated()
+                .with_arg("--cmd")
+                .with_arg("lua vim.g.answer = vim.fn.input('startup? ')")
+                .with_arg("--cmd")
+                .with_arg(
+                    "autocmd VimEnter * lua vim.schedule(function() \
+                     vim.keymap.set('n', 'O', 'O>> ') end)",
+                )
+                .with_arg("--cmd")
+                .with_arg(swaps.as_str())
+                .with_arg("-r")
+                .with_arg(file.as_str())
+        };
+        let mut rig = Rig::new();
+        let (mut engine, pump, route, ai_route, executor) = rig.launch(respawn(&[]));
+        // the answer, then the key the recovery's report waits for
+        let mut answer = chars("yes");
+        answer.extend(keys(&["<CR>", "<CR>"]));
+        typed(&mut rig, &executor, &answer);
+        let deadline = std::time::Instant::now()
+            + view_test_support::host_deadline(std::time::Duration::from_secs(20));
+        let mut settled = false;
+        // an eval waits behind the prompt, so the mapping is read only once
+        // the launch has settled
+        while !(settled && !eval(&engine, "maparg('O', 'n')").is_empty()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the launch settles and maps O"
+            );
+            let Ok(msg) = rig.rx.try_recv() else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            };
+            settled |= matches!(msg, Msg::EngineSettled { .. });
+            let msg = match msg {
+                Msg::RedrawReady => Msg::Redraw(pump.take_damage()),
+                msg => msg,
+            };
+            rig.dispatch(&executor, msg);
+        }
+        let mut second = keys(&["O"]);
+        second.extend(chars("Second line."));
+        second.push("<Esc>".to_owned());
+        typed(&mut rig, &executor, &second);
+        rig.settle(&engine, &pump, &executor, "the mapping runs", |_, e| {
+            line(e, 1) == ">> Second line." && eval(e, "mode()") == "n"
+        });
+        let at = rig.frames;
+
+        let fresh = rig.branch(
+            &mut engine,
+            &respawn,
+            (&route, &ai_route, &executor),
+            at,
+            |_, e| line(e, 2) == "one" && eval(e, "mode()") == "n",
+        );
+        assert_eq!(
+            line(&fresh.engine, 1),
+            ">> Second line.",
+            "the frame's text"
+        );
+        assert_eq!(eval(&fresh.engine, "get(g:, 'answer', '')"), "yes");
+        let entries = format!("{:?}", rig.model.engine.messages.entries);
+        assert!(!entries.contains("stopped at"), "{entries}");
+    }
+
+    /// A replacement that misses its handshake fails the branch. The stop
+    /// of the editor the branch replaced is the branch's own, so the
+    /// restart that follows brings an editor back and view keeps running.
+    /// The keys typed while the branch waited reach the restarted editor in
+    /// order. A pass that goes on after the failure sends them nowhere
+    /// else, and a write it makes to the stopped editor quits nothing.
+    #[test]
+    fn a_branch_whose_replacement_misses_its_handshake_restarts_the_editor() {
+        let tries = std::cell::Cell::new(0);
+        let respawn = |_: &[String]| {
+            tries.set(tries.get() + 1);
+            if tries.get() == 1 {
+                EngineConfig::isolated()
+                    .with_arg("--cmd")
+                    .with_arg("lua vim.uv.sleep(3000)")
+                    .with_handshake_timeout(std::time::Duration::from_millis(300))
+            } else {
+                EngineConfig::isolated()
+            }
+        };
+        let mut rig = Rig::new();
+        let (mut engine, pump, route, ai_route, executor) = rig.launch(EngineConfig::isolated());
+        typed(&mut rig, &executor, &keys(&["i", "a", "<Esc>"]));
+        let at = rig.frames;
+        rig.settle(&engine, &pump, &executor, "the session types", |_, e| {
+            line(e, 1) == "a"
+        });
+        let stopped = engine.generation();
+
+        let plan = rig.confirm_branch(at);
+        let mut flight = begin(&engine, plan, &mut rig.copies, &rig.channels.msg);
+        let deadline = std::time::Instant::now()
+            + view_test_support::host_deadline(std::time::Duration::from_secs(30));
+        let mut waited = keys(&["o", "b", "c", "<Esc>"]).into_iter();
+        let failed = loop {
+            if let Some(landed) = advance(
+                &mut flight,
+                &mut engine,
+                &respawn,
+                &mut rig.model,
+                &rig.channels,
+                (&route, &ai_route, &executor),
+                &mut rig.copies,
+            ) {
+                break landed;
+            }
+            if let Some(key) = waited.next() {
+                typed(&mut rig, &executor, &[key]);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the branch never landed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(matches!(failed, Err(AttachFailure::Spawn(_))));
+        assert_eq!(waited.next(), None, "the branch failed before every key");
+        assert_eq!(
+            rig.model.dvr.branch_wait(),
+            None,
+            "the failed branch still waits"
+        );
+        let received = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let msg = rig
+                .rx
+                .recv_timeout(left)
+                .expect("the stopped editor's stop arrives");
+            if matches!(msg, Msg::EngineStopped { .. }) {
+                break Ok(msg);
+            }
+        };
+        let mut state = crate::recovery::LoopState {
+            branch_stopped: Some(stopped),
+            restart_requested: true,
+            ..crate::recovery::LoopState::default()
+        };
+        assert!(
+            !crate::runtime::stopped_by_branch(&received, &crate::recovery::LoopState::default()),
+            "a stop no branch caused is read as one"
+        );
+        assert!(
+            crate::runtime::stopped_by_branch(&received, &state),
+            "the branch's stop reads as the person quitting"
+        );
+
+        // the rest of a pass that went on past the failure
+        let mut due = due_replay(&mut rig.model, &rig.native);
+        assert!(
+            due.is_empty(),
+            "the keys went to the stopped editor: {due:?}"
+        );
+        due.push(Msg::Resized {
+            width: 90,
+            height: 30,
+        });
+        due.push(Msg::Key(Key {
+            notation: "<C-l>".to_owned(),
+        }));
+        let mut follow_ups = FollowUps {
+            native: &mut rig.native,
+            theme: &mut rig.theme,
+            speculate: crate::speculate::SpeculationClock::default(),
+        };
+        for msg in due {
+            let quit = crate::recovery::step(
+                &mut rig.model,
+                &executor,
+                &mut follow_ups,
+                &mut state,
+                || crate::runtime::engine_stop(&mut engine),
+                msg,
+            );
+            assert_eq!(quit, None, "a write to the stopped editor quit view");
+        }
+        assert!(!state.connection_lost, "the stopped editor read as lost");
+
+        // the restart the loop runs after a failed branch
+        let back = crate::recovery::restart_engine(
+            &mut engine,
+            &respawn,
+            &mut rig.model,
+            &rig.channels,
+            (&route, &ai_route, &executor),
+        )
+        .expect("an engine comes back");
+        let back = rig.cut_over(back);
+        rig.settle(
+            &back.engine,
+            &back.pump,
+            &back.executor,
+            "the keys typed while the branch waited reach the restarted editor",
+            |r, e| !r.model.dvr.owes_input() && line(e, 2) == "bc" && eval(e, "mode()") == "n",
+        );
+        assert_eq!(
+            eval(&back.engine, "line('$')"),
+            "2",
+            "the held keys were sent more than once"
+        );
+    }
+
+    /// A terminal resized while a replacement started, after it was
+    /// attached at the old size and with no replay to close on the new one,
+    /// leaves the fresh editor at the size the terminal has.
+    #[test]
+    fn a_resize_while_the_replacement_starts_reaches_it_with_no_replay() {
+        resized_while_the_replacement_starts(false);
+    }
+
+    /// The same resize reaches the fresh editor when its staged replay is
+    /// dropped after it was installed.
+    #[test]
+    fn a_resize_while_the_replacement_starts_reaches_it_when_its_replay_is_dropped() {
+        resized_while_the_replacement_starts(true);
+    }
+
+    /// Resizes the terminal while a replacement attached on its spawn
+    /// thread starts, dropping the replay with `<C-c>` before the spawn,
+    /// or after the install when `staged`, and waits for the fresh editor
+    /// to take the terminal's size.
+    fn resized_while_the_replacement_starts(staged: bool) {
+        in_a_recovered_session(
+            &[],
+            |rig, engine, respawn, (route, ai_route, executor), at| {
+                let plan = rig.confirm_branch(at);
+                let interrupt = Msg::Key(Key {
+                    notation: "<C-c>".to_owned(),
+                });
+                if !staged {
+                    let _ = view_core::update::update(&mut rig.model, interrupt.clone());
+                }
+                let mut flight = begin(engine, plan, &mut rig.copies, &rig.channels.msg);
+                let deadline = std::time::Instant::now()
+                    + view_test_support::host_deadline(std::time::Duration::from_secs(30));
+                let mut resized = false;
+                let fresh = loop {
+                    if let Some(landed) = advance(
+                        &mut flight,
+                        engine,
+                        respawn,
+                        &mut rig.model,
+                        &rig.channels,
+                        (route, ai_route, executor),
+                        &mut rig.copies,
+                    ) {
+                        break landed.expect("the replacement starts");
+                    }
+                    if flight.kept.is_some() && !resized {
+                        assert!(flight.attached, "the replacement attaches on its thread");
+                        rig.dispatch(
+                            executor,
+                            Msg::Resized {
+                                width: 100,
+                                height: 30,
+                            },
+                        );
+                        resized = true;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the branch never landed"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                };
+                assert!(resized, "the spawn answered before the resize");
+                let fresh = rig.cut_over(fresh);
+                if staged {
+                    assert!(rig.model.dvr.has_replay(), "the replay is staged");
+                    rig.dispatch(&fresh.executor, interrupt);
+                    assert!(!rig.model.dvr.has_replay(), "the replay is dropped");
+                }
+                let (width, _) = rig.model.grid_target();
+                rig.settle(
+                    &fresh.engine,
+                    &fresh.pump,
+                    &fresh.executor,
+                    "the fresh editor takes the terminal's size",
+                    |_, e| eval(e, "nvim_list_uis()[0].width") == width.to_string(),
+                );
+            },
+        );
+    }
+
+    /// A branch's thread that panics still wakes the loop, and the loop
+    /// reads the branch as failed.
+    #[test]
+    fn a_branch_thread_that_panics_wakes_the_loop() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let wake = crate::wake::LoopSender::new(tx);
+        let (stage_tx, stage) = mpsc::channel();
+        run_off_loop("dvr-branch-test", &wake, stage_tx, || {
+            std::panic::resume_unwind(Box::new("the work failed"))
+        });
+        let woke = rx.recv_timeout(view_test_support::host_deadline(
+            std::time::Duration::from_secs(5),
+        ));
+        assert!(
+            matches!(woke, Ok(Msg::DvrIo(DvrIoReply::Branching))),
+            "{woke:?}"
+        );
+        assert!(matches!(stage.try_recv(), Err(TryRecvError::Disconnected)));
+    }
+
+    /// A replacement spawned and never installed when the loop quits is
+    /// ended after the terminal is restored, whether its spawn had answered
+    /// by then or answers later, and its job is gone when view's teardown
+    /// returns.
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_left_by_a_quit_ends_after_the_restore_with_its_jobs() {
+        for late in [false, true] {
+            let scratch = view_test_support::ScratchDir::new("dvr-branch-unused").unwrap();
+            let replacement = Engine::spawn(EngineConfig::isolated()).unwrap();
+            let job = start_job(
+                &replacement,
+                scratch.path(),
+                "trap 'sleep 1; exit 0' TERM\n",
+            );
+            let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+            let engine_pid = engine.pid();
+            let (tx, stage) = mpsc::channel();
+            let (wake, _woken) = mpsc::sync_channel(4);
+            let flight = InFlight {
+                plan: None,
+                stage,
+                wake: crate::wake::LoopSender::new(wake),
+                kept: Some(KeptSwaps::default()),
+                attached: false,
+                size: (0, 0),
+            };
+            let send = move || {
+                let _ = tx.send(Stage::Started(Ok(replacement)));
+            };
+            let sender = if late {
+                Some(std::thread::spawn(move || {
+                    // sent once the engine has ended, so the teardown is
+                    // already waiting on the replacement when it arrives
+                    let deadline = std::time::Instant::now()
+                        + view_test_support::host_deadline(std::time::Duration::from_secs(10));
+                    while view_test_support::pid_running(engine_pid)
+                        && std::time::Instant::now() < deadline
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    send();
+                }))
+            } else {
+                send();
+                None
+            };
+            let mut running_at_restore = false;
+            let code = crate::end_session(
+                || {
+                    running_at_restore = job
+                        .pids
+                        .iter()
+                        .all(|pid| view_test_support::pid_running(*pid));
+                },
+                &mut engine,
+                FlightSlot(Some(flight)),
+                7,
+            );
+            let [shell, _] = job.pids;
+            let left = view_test_support::pid_running(shell);
+            if let Some(sender) = sender {
+                let _ = sender.join();
+            }
+            job.wait_gone();
+            assert!(
+                running_at_restore,
+                "the replacement was ended before the terminal was restored"
+            );
+            assert!(
+                !left,
+                "view's teardown returned with the replacement's job running (late: {late})"
+            );
+            assert_eq!(code, 7, "a replacement's status is not view's");
+        }
+    }
+
+    /// A panic unwinding past the branch in flight still ends the
+    /// replacement its spawn sends afterwards, jobs first, before the
+    /// unwind goes on.
+    #[test]
+    fn a_panic_during_a_branch_ends_a_replacement_sent_after_it() {
+        let scratch = view_test_support::ScratchDir::new("dvr-branch-panic").unwrap();
+        let replacement = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let job = start_job(
+            &replacement,
+            scratch.path(),
+            "trap 'sleep 1; exit 0' TERM\n",
+        );
+        let (tx, stage) = mpsc::channel();
+        let (wake, _woken) = mpsc::sync_channel(4);
+        let flight = InFlight {
+            plan: None,
+            stage,
+            wake: crate::wake::LoopSender::new(wake),
+            kept: Some(KeptSwaps::default()),
+            attached: false,
+            size: (0, 0),
+        };
+        let (armed, unwinding) = mpsc::channel::<()>();
+        let sender = std::thread::spawn(move || {
+            let _ = unwinding.recv();
+            let _ = tx.send(Stage::Started(Ok(replacement)));
+        });
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _slot = FlightSlot(Some(flight));
+            // dropped first, so the send comes once the unwind has begun
+            let _armed = armed;
+            std::panic::resume_unwind(Box::new("a paint panicked"));
+        }));
+        let [shell, _] = job.pids;
+        let left = view_test_support::pid_running(shell);
+        let _ = sender.join();
+        job.wait_gone();
+        assert!(unwound.is_err(), "the panic went on past the slot");
+        assert!(
+            !left,
+            "the unwind went on with the replacement's job running"
+        );
+    }
+
+    /// The longest a branch can take from `y` to the end of its replay, as
+    /// `docs/keymaps.md` states it, is the sum of [`BRANCH_BOUNDS`], and the
+    /// page names each of them.
+    #[test]
+    fn the_documented_worst_case_of_a_branch_is_the_sum_of_its_bounds() {
+        let parts = BRANCH_BOUNDS;
+        let seconds = |bound: std::time::Duration| format!("{} seconds", bound.as_secs_f64());
+        let page = include_str!("../../../../docs/keymaps.md").replace('\n', " ");
+        let stated = page
+            .split_once("A branch takes at most ")
+            .and_then(|(_, rest)| rest.split_once("finish."))
+            .map(|(sentence, _)| sentence)
+            .expect("the page states the worst case");
+        let total: std::time::Duration = parts.iter().sum();
+        assert!(
+            stated.starts_with(&format!("{} from `y`", seconds(total))),
+            "the page states {stated:?} where the bounds add up to {total:?}"
+        );
+        for part in parts {
+            assert!(
+                stated.contains(&format!(" {}", seconds(part))),
+                "the page leaves out {part:?}: {stated:?}"
+            );
+        }
+    }
+
+    /// A replacement slow to start holds up none of the loop's passes: each
+    /// step of the branch returns at once, the frame stays on screen
+    /// meanwhile, and a key typed then waits for the replay.
+    #[test]
+    fn a_slow_replacement_never_holds_up_the_loop() {
+        let respawn = |_: &[String]| {
+            EngineConfig::isolated()
+                .with_arg("--cmd")
+                .with_arg("lua vim.uv.sleep(1500)")
+        };
+        let mut rig = Rig::new();
+        let (mut engine, pump, route, ai_route, executor) = rig.launch(EngineConfig::isolated());
+        let mut hello = keys(&["i"]);
+        hello.extend(chars("hello"));
+        hello.push("<Esc>".to_owned());
+        typed(&mut rig, &executor, &hello);
+        rig.settle(&engine, &pump, &executor, "the session types", |_, e| {
+            line(e, 1) == "hello" && eval(e, "mode()") == "n"
+        });
+        let at = rig.frames;
+
+        let plan = rig.confirm_branch(at);
+        let mut flight = begin(&engine, plan, &mut rig.copies, &rig.channels.msg);
+        let step_bound = view_test_support::host_deadline(std::time::Duration::from_millis(250));
+        let deadline = std::time::Instant::now()
+            + view_test_support::host_deadline(std::time::Duration::from_secs(30));
+        let mut longest = std::time::Duration::ZERO;
+        let mut held = false;
+        let fresh = loop {
+            let step = std::time::Instant::now();
+            let landed = advance(
+                &mut flight,
+                &mut engine,
+                &respawn,
+                &mut rig.model,
+                &rig.channels,
+                (&route, &ai_route, &executor),
+                &mut rig.copies,
+            );
+            longest = longest.max(step.elapsed());
+            if let Some(landed) = landed {
+                break landed.expect("the replacement starts");
+            }
+            assert_eq!(
+                rig.model.dvr.waiting_frame(),
+                Some(at),
+                "the frame stays on screen"
+            );
+            if !held {
+                typed(&mut rig, &executor, &keys(&["a"]));
+                assert_eq!(
+                    rig.model.dvr.branch_wait(),
+                    Some((BranchPhase::Starting, 1))
+                );
+                held = true;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the branch never landed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(
+            longest < step_bound,
+            "a step of the branch held the loop for {longest:?}"
+        );
+        let fresh = rig.cut_over(fresh);
+        rig.settle(
+            &fresh.engine,
+            &fresh.pump,
+            &fresh.executor,
+            "the replay runs, then the key",
+            |r, e| {
+                !r.model.dvr.owes_input()
+                    && !r.model.dvr.draining()
+                    && line(e, 1) == "hello"
+                    && eval(e, "mode()") == "i"
+            },
+        );
+        rig.answered_in_time();
     }
 }

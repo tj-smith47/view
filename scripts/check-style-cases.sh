@@ -237,6 +237,18 @@ expect 1 "chunk-width $NVIM:2:81" 'a chunk body line one character over'
 
 new_case
 plant_chunk 60
+plant_literals 60 60
+mkdir -p "$CASE/$SRC/nvim_api"
+{
+  printf 'pub(super) const B_CHUNK: &str = concat!(\n'
+  pad 81 '    "' '\n",'
+  printf ');\n'
+} > "$CASE/$SRC/nvim_api/sub.rs"
+expect 1 "chunk-width $SRC/nvim_api/sub.rs:2:81" \
+  'a pub(super) chunk in a file of the nvim_api directory, one character over'
+
+new_case
+plant_chunk 60
 plant_literals 81 60
 expect 1 "$LIT:3:81 lit-width" 'a literal opening on its own line, one character over'
 
@@ -575,6 +587,341 @@ expect_tied 1 'tied-spawns' \
   'a pinned site that no longer exists, which the pin would otherwise vouch for'
 
 # ---------------------------------------------------------------------------
+# the reap pin: a tied child is reaped through view-proc, which tells the tie
+# it is gone, and every other reap says in a row of its own why its child is
+# untied. Planted the way the tied pin above plants its population, in all
+# three spellings, with a doc comment quoting a call.
+# ---------------------------------------------------------------------------
+plant_reaps() {
+  mkdir -p "$(dirname "$CASE/$1")"
+  : > "$CASE/$1"
+  printf '/// A doc comment naming child.wait(), not a reap.\n' >> "$CASE/$1"
+  i=0
+  while [ "$i" -lt "$2" ]; do
+    case $((i % 3)) in
+      (0) printf 'let status = child.wait()?;\n' >> "$CASE/$1" ;;
+      (1) printf 'let status = child.try_wait()?;\n' >> "$CASE/$1" ;;
+      (*) printf 'let output = child.wait_with_output()?;\n' >> "$CASE/$1" ;;
+    esac
+    i=$((i + 1))
+  done
+}
+
+REAP_POPULATION=$(bash "$CHECKER" --reap-sites "$WORK/seed" 2>&1 | awk '
+  /^pinned:$/ { on = 1; next }
+  /^found:$/ { exit }
+  on && NF >= 2 { print $1, $2 }
+')
+if [ -z "$REAP_POPULATION" ]; then
+  printf 'REAP-SELF-FAIL: the checker printed no pinned listing to plant from\n'
+  exit 2
+fi
+
+new_reap_case() {
+  n=$((n + 1))
+  CASE="$WORK/case$n"
+  mkdir -p "$CASE/crates"
+  git -C "$CASE" init -q
+  printf '%s\n' "$REAP_POPULATION" | while read -r reap_path reap_count; do
+    plant_reaps "$reap_path" "$reap_count"
+  done
+}
+
+expect_reaps() {
+  want_rc="$1"
+  want="$2"
+  desc="$3"
+  git -C "$CASE" add -A
+  out=$(bash "$CHECKER" --reap-sites "$CASE" 2>&1)
+  rc=$?
+  got=$(printf '%s\n' "$out" | awk '
+    /^pinned:$/ { inpinned = 1; next }
+    /^found:$/ { inpinned = 0; infound = 1; next }
+    /^STYLE FAIL: a production reap outside the pinned set$/ {
+      infound = 0; print "reap-sites"; next
+    }
+    inpinned && NF == 2 { pinned[$1 "=" $2] = 1; next }
+    infound && NF == 2 { if (!($1 "=" $2 in pinned)) print $1 "=" $2 }
+  ' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ *$//')
+  if [ "$rc" = "$want_rc" ] && [ "$got" = "$want" ]; then
+    printf 'ok %s - %s\n' "$n" "$desc"
+    return
+  fi
+  failures=$((failures + 1))
+  printf 'not ok %s - %s\n  want rc=%s findings [%s]\n  got  rc=%s findings [%s]\n' \
+    "$n" "$desc" "$want_rc" "$want" "$rc" "$got"
+  printf '%s\n' "$out" | sed 's/^/  | /'
+}
+
+new_reap_case
+expect_reaps 0 '' 'the pinned population, in all three spellings, with a doc comment quoting a call'
+
+new_reap_case
+plant_reaps 'crates/view-engine/src/process.rs' 1
+expect_reaps 1 'crates/view-engine/src/process.rs=1 reap-sites' \
+  'a tied child reaped in a file outside the pinned set'
+
+new_reap_case
+plant_reaps 'crates/view-ai/src/watch.rs' 3
+expect_reaps 1 'crates/view-ai/src/watch.rs=3 reap-sites' \
+  'a third reap inside a file the pin already lists'
+
+new_reap_case
+printf 'let status = Child::wait(&mut child)?;\n' >> "$CASE/crates/view-ai/src/watch.rs"
+printf 'let status = std::process::Child::try_wait(&mut c)?;\n' >> "$CASE/crates/view-ai/src/watch.rs"
+expect_reaps 1 'crates/view-ai/src/watch.rs=4 reap-sites' \
+  'two reaps written as path calls on Child, inside a file the pin already lists'
+
+new_reap_case
+rm -f "$CASE/crates/view/src/remote_guard.rs"
+expect_reaps 1 'reap-sites' \
+  'a pinned site that no longer exists, which the pin would otherwise vouch for'
+
+# ---------------------------------------------------------------------------
+# the thread pin: every production thread, task or pool started directly is
+# pinned per file with how its panic is seen, so a new one fails by name, and
+# an import that hides a spawner under a short name fails on its own. Planted
+# the way the tied pin above plants its population, read off the checker
+# listing.
+# ---------------------------------------------------------------------------
+plant_threads() {
+  mkdir -p "$(dirname "$CASE/$1")"
+  : > "$CASE/$1"
+  printf '/// A doc comment naming std::thread::spawn, not a spawn.\n' >> "$CASE/$1"
+  i=0
+  while [ "$i" -lt "$2" ]; do
+    case $((i % 2)) in
+      (0) printf 'let worker = std::thread::spawn(move || run());\n' >> "$CASE/$1" ;;
+      (*) printf 'let worker = thread::Builder::new().name(n).spawn(run);\n' >> "$CASE/$1" ;;
+    esac
+    i=$((i + 1))
+  done
+}
+
+THREAD_POPULATION=$(bash "$CHECKER" --thread-spawns "$WORK/seed" 2>&1 | awk '
+  /^pinned:$/ { on = 1; next }
+  /^found:$/ { exit }
+  on && NF >= 2 { print $1, $2 }
+')
+if [ -z "$THREAD_POPULATION" ]; then
+  printf 'THREAD-SELF-FAIL: the checker printed no pinned listing to plant from\n'
+  exit 2
+fi
+
+new_thread_case() {
+  n=$((n + 1))
+  CASE="$WORK/case$n"
+  mkdir -p "$CASE/crates"
+  git -C "$CASE" init -q
+  printf '%s\n' "$THREAD_POPULATION" | while read -r thread_path thread_count; do
+    plant_threads "$thread_path" "$thread_count"
+  done
+}
+
+expect_threads() {
+  want_rc="$1"
+  want="$2"
+  desc="$3"
+  git -C "$CASE" add -A
+  out=$(bash "$CHECKER" --thread-spawns "$CASE" 2>&1)
+  rc=$?
+  got=$(printf '%s\n' "$out" | awk '
+    /^pinned:$/ { inpinned = 1; next }
+    /^found:$/ { inpinned = 0; infound = 1; next }
+    /^thread import: / {
+      sub(/^thread import: /, ""); split($0, at, ":"); print at[1] "=import"; next
+    }
+    /^STYLE FAIL: a thread spawner imported under a short name$/ { print "thread-imports"; next }
+    /^STYLE FAIL: a production thread started outside the pinned set$/ {
+      infound = 0; print "thread-spawns"; next
+    }
+    inpinned && NF == 2 { pinned[$1 "=" $2] = 1; next }
+    infound && NF == 2 { if (!($1 "=" $2 in pinned)) print $1 "=" $2 }
+  ' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ *$//')
+  if [ "$rc" = "$want_rc" ] && [ "$got" = "$want" ]; then
+    printf 'ok %s - %s\n' "$n" "$desc"
+    return
+  fi
+  failures=$((failures + 1))
+  printf 'not ok %s - %s\n  want rc=%s findings [%s]\n  got  rc=%s findings [%s]\n' \
+    "$n" "$desc" "$want_rc" "$want" "$rc" "$got"
+  printf '%s\n' "$out" | sed 's/^/  | /'
+}
+
+new_thread_case
+expect_threads 0 '' 'the pinned thread population, in both spellings, with a doc comment quoting the call'
+
+new_thread_case
+printf 'use std::thread::JoinHandle;\nuse std::{thread, io};\nuse std::thread::sleep;\n' \
+  >> "$CASE/crates/view-proc/src/lib.rs"
+expect_threads 0 '' 'imports of std::thread that name no spawner'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use std::thread::{self, Builder};\nlet worker = Builder::new().spawn(run);\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'a Builder imported beside self, then spawned by its short name'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use std::thread::spawn;\nlet a = spawn(run);\nlet b = spawn(run);\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=1 crates/view/src/startup.rs=import thread-imports thread-spawns' \
+  'spawn imported by name, so only the use line spells the module'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use std::thread as th;\nlet worker = th::spawn(run);\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'std::thread renamed, then spawned through the new name'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use tokio::task::spawn_blocking;\n' > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=1 crates/view/src/startup.rs=import thread-imports thread-spawns' \
+  'a tokio spawner imported by name'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use tokio::task;\ntask::spawn(async move { run().await });\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=1 crates/view/src/startup.rs=import thread-imports thread-spawns' \
+  'the tokio task module imported, then spawned through its short path'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use tokio::task::{self, JoinHandle};\n' > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'the tokio task module imported through self'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use tokio::{\n    sync,\n    task,\n};\n' > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'the tokio task module imported in a group rustfmt wrapped'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use std::thread::{\n    self, Builder,\n};\nlet worker = Builder::new().spawn(run);\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'a Builder imported in a group rustfmt wrapped, then spawned by its short name'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use std::thread::{\n    sleep,\n    spawn,\n};\nlet a = spawn(run);\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'spawn imported in a wrapped group, then called bare'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use std::thread::sleep as nap;\nuse std::thread::{self as th};\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'std::thread renamed through self'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'use std::thread::sleep as nap;\nuse tokio::sync::mpsc as channel;\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 0 '' 'a rename of something that is no spawner'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'tokio::spawn(async move { run().await });\n' > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=1 thread-spawns' \
+  'a tokio task outside the pinned set'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'let wait = tokio::task::spawn_blocking(move || child.wait());\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=1 thread-spawns' \
+  'a blocking tokio task outside the pinned set'
+
+while IFS='|' read -r spawner_line spawner_desc; do
+  new_thread_case
+  mkdir -p "$CASE/crates/view/src"
+  printf '%s\n' "$spawner_line" > "$CASE/crates/view/src/startup.rs"
+  expect_threads 1 'crates/view/src/startup.rs=1 thread-spawns' \
+    "a tokio spawner obtained through $spawner_desc"
+done <<'SPAWNERS'
+let rt = tokio::runtime::Builder::new_multi_thread().build()?;|a multi-thread runtime
+let rt = tokio::runtime::Builder::new_current_thread().build()?;|a current-thread runtime
+let rt = tokio::runtime::Runtime::new()?;|Runtime::new
+Handle::current().spawn(async move { run().await });|Handle::current
+let handle = tokio::runtime::Handle::try_current()?;|Handle::try_current
+let mut set = JoinSet::new();|JoinSet::new
+let local = LocalSet::new();|LocalSet::new
+let mut set = JoinSet::default();|JoinSet::default
+let local = tokio::task::LocalSet::default();|LocalSet::default
+let mut set = JoinSet::<Result<(), E>>::new();|a JoinSet with a turbofish
+#[tokio::main]|the tokio::main attribute
+SPAWNERS
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf '%s\n' 'use tokio::runtime::Runtime as Rt;' > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'a Runtime renamed on import'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf '%s\n' 'use tokio::runtime::Handle as H;' > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'a Handle renamed on import'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf '%s\n' 'use tokio::task::JoinSet as Set;' > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'a JoinSet renamed on import'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf '%s\n' 'use tokio::task::{LocalSet as Loc};' > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=import thread-imports' \
+  'a LocalSet in a group renamed on import'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'let w = WindowHandle::current();\nlet r = LuaRuntime::new();\nlet s = MyJoinSet::default();\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 0 '' 'types that only end in a spawner name'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'rayon::spawn(move || run());\n' > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=1 thread-spawns' \
+  'a rayon job, whose panic aborts the process'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'let pool = ThreadPoolBuilder::new().num_threads(2).build();\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_threads 1 'crates/view/src/startup.rs=1 thread-spawns' \
+  'a pool built through an imported ThreadPoolBuilder'
+
+new_thread_case
+plant_threads 'crates/view/src/startup.rs' 1
+expect_threads 1 'crates/view/src/startup.rs=1 thread-spawns' \
+  'a production file outside the pinned set starting a thread of its own'
+
+new_thread_case
+mkdir -p "$CASE/crates/view/src"
+printf 'let worker = std::thread::Builder::new()\n' > "$CASE/crates/view/src/runtime.rs"
+expect_threads 1 'crates/view/src/runtime.rs=1 thread-spawns' \
+  'a thread built with a Builder whose spawn is on the next line'
+
+new_thread_case
+rm -f "$CASE/crates/view-test-support/src/lib.rs"
+expect_threads 1 'thread-spawns' \
+  'a pinned thread site that no longer exists'
+
+# ---------------------------------------------------------------------------
 # the geometry pin: every production site that names a (width, height) to
 # the engine is pinned per file with where that pair came from, because a
 # site spending the terminal own reading instead of grid_target_for is
@@ -632,10 +979,12 @@ new_geometry_case() {
   plant_geometry 'crates/view-core/src/model.rs' 1
   plant_geometry 'crates/view-core/src/msg.rs' 3
   plant_release 'crates/view-core/src/update/ai_fs.rs' 4
+  plant_geometry 'crates/view-core/src/update/dvr.rs' 1
+  plant_geometry 'crates/view-core/src/update/hand_off.rs' 3
   plant_geometry 'crates/view-core/src/update/look.rs' 2
   plant_geometry 'crates/view-core/src/update/mod.rs' 3
   plant_geometry 'crates/view-engine/src/nvim_api.rs' 11
-  plant_geometry 'crates/view-engine/src/process.rs' 10
+  plant_geometry 'crates/view-engine/src/process.rs' 8
   # the render and the field read, the two spellings that carry the seed
   # without being a call named late_attach: a walk narrowed to
   # `late_attach(` or to `with_late_attach` stops counting them
@@ -643,11 +992,14 @@ new_geometry_case() {
     >> "$CASE/crates/view-engine/src/process.rs"
   printf 'if let Some((width, height)) = cfg.late_attach {\n' \
     >> "$CASE/crates/view-engine/src/process.rs"
+  plant_geometry 'crates/view-engine/src/process/remote.rs' 3
   plant_geometry 'crates/view-oracle/src/hang.rs' 5
   plant_geometry 'crates/view-oracle/src/lib.rs' 3
   plant_geometry 'crates/view-oracle/src/reference.rs' 2
   plant_geometry 'crates/view-oracle/src/speculate.rs' 2
-  plant_geometry 'crates/view/src/engine_ops.rs' 14
+  plant_geometry 'crates/view/src/dvr/branch.rs' 2
+  plant_geometry 'crates/view/src/engine_ops.rs' 10
+  plant_geometry 'crates/view/src/engine_ops/rc.rs' 4
   plant_release 'crates/view/src/main.rs' 1
   # the one file holding both spellings: the guard release and the argv
   # seed the spawn carries

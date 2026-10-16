@@ -34,6 +34,7 @@
 
 pub mod commands;
 mod line_report;
+mod open;
 mod typed_ahead;
 mod user_run;
 
@@ -45,9 +46,10 @@ pub(crate) use user_run::canonical_typed;
 
 use commands::names_view;
 use line_report::{same_line, submitted_line, TYPES_TEXT};
+pub(crate) use open::{hold_for_open, hold_for_window, released_by_open};
 
 use crate::events::UiEvent;
-use crate::model::{CmdlineState, Focus, Model};
+use crate::model::{CmdlineState, Model};
 use crate::msg::{Effect, Msg};
 use crate::native::geometry::NativeSurface;
 use crate::native::keys::{canonical, key_tokens, modified, notation_char, Modified};
@@ -325,6 +327,9 @@ pub struct SubmitHold {
     /// the command-line backstop.
     ended_at: Option<SpecStamp>,
     held: Option<(Armed, Vec<Msg>)>,
+    /// The surface whose window an open is entering while another hold
+    /// stands, which the keys that hold releases wait for in turn.
+    entering: Option<NativeSurface>,
     /// The line a command hold waits for nvim to report.
     armed_line: String,
     /// Whether nvim had not shown that line open by its `<CR>`, so its `:`
@@ -1030,16 +1035,6 @@ impl SubmitHold {
             .is_some_and(|(reported, sent)| reported >= sent)
     }
 
-    /// Notes nvim's answer to the open carrying `generation`, which left
-    /// the cursor in `lands_in`'s window, `None` for an ordinary one.
-    pub(crate) fn note_open_answered(&mut self, generation: u64, lands_in: Option<NativeSurface>) {
-        if let Some((Armed::Open { answered }, _)) = &mut self.held {
-            if generation == self.generation {
-                *answered = Some(lands_in);
-            }
-        }
-    }
-
     /// Keeps `msg` when a hold stands and it is input, handing it back
     /// otherwise. A `replayed` input is kept as a [`Msg::Replayed`], so it
     /// is released still marked.
@@ -1457,40 +1452,6 @@ pub fn released_by_input(model: &Model) -> bool {
         Some((Armed::Command, _)) => hold.armed_unshown && TYPES_TEXT.contains(&mode),
         _ => false,
     })
-}
-
-/// Whether the hold an open armed ends with the message just applied: nvim
-/// has answered the open, and view's focus agrees with the window the
-/// answer says the cursor is in. nvim reports the cursor's new window on
-/// the flush after its answer, and the keys are routed by where view last
-/// read the cursor, so either can arrive last. An overlay holding the
-/// keyboard takes the keys wherever the cursor is, and so does nvim's
-/// message area (`in_messages`), where nvim reads the next key as a
-/// prompt's answer.
-#[must_use]
-pub(crate) fn released_by_open(model: &Model, in_messages: fn(&Model) -> bool) -> bool {
-    let Some((
-        Armed::Open {
-            answered: Some(lands_in),
-        },
-        _,
-    )) = model.submit_hold.held
-    else {
-        return false;
-    };
-    match model.focus() {
-        Focus::Pane(surface) => lands_in == Some(surface),
-        Focus::Engine => lands_in.is_none() || in_messages(model),
-        Focus::Native(_) => true,
-    }
-}
-
-/// Holds the input that follows an open of a picked file or buffer until
-/// nvim answers the open, on [`arm`]'s bound. Returns the generation the
-/// open carries to nvim and the effect arming the bound.
-pub(crate) fn hold_for_open(model: &mut Model) -> (u64, Vec<Effect>) {
-    let effects = arm(model, Armed::Open { answered: None });
-    (model.submit_hold.generation, effects)
 }
 
 /// Holds the input behind a submitted `:View` line until nvim reports

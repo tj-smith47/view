@@ -116,12 +116,25 @@ end";
 /// the buffer handle as its single vararg. Guarded for
 /// [`SELECT_TAB_CHUNK`]'s reason.
 ///
+/// From a window of view's own (one `g:view_native_windows` records)
+/// nothing is switched: the view window's buffer is the surface's own
+/// scratch, which a file shown in its place would take over. A press view
+/// reads in such a window goes through `OPEN_PICKED_CHUNK`, which chooses
+/// the window.
+///
 /// [`EngineHandle::select_buffer`]: super::EngineHandle::select_buffer
 pub(crate) const SELECT_BUFFER_CHUNK: &str = "\
 local buf = ...
-if vim.api.nvim_buf_is_valid(buf) then
-  vim.api.nvim_set_current_buf(buf)
-end";
+if not vim.api.nvim_buf_is_valid(buf) then
+  return
+end
+local here = vim.api.nvim_get_current_win()
+for _, held in pairs(vim.g.view_native_windows or {}) do
+  if held.win == here then
+    return
+  end
+end
+vim.api.nvim_set_current_buf(buf)";
 
 impl super::EngineHandle {
     /// Switches nvim to `tab`, for a click on a pill tab.

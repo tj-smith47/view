@@ -100,6 +100,8 @@ mod tests {
             }),
             Waiter::Opened { generation: 1 },
             Waiter::ReplayFlush { generation: 1 },
+            Waiter::ReplayBlocking { generation: 1 },
+            Waiter::WindowLeft,
         ]
     }
 
@@ -128,6 +130,8 @@ mod tests {
             Waiter::Checktime(_) => 18,
             Waiter::Opened { .. } => 19,
             Waiter::ReplayFlush { .. } => 20,
+            Waiter::ReplayBlocking { .. } => 21,
+            Waiter::WindowLeft => 22,
         }
     }
 

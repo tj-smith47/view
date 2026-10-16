@@ -57,6 +57,7 @@
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
@@ -344,9 +345,18 @@ pub enum CompatError {
     ProbeFailed { expr: String, stderr: String },
     /// The probe subprocess did not exit within [`PROBE_TIMEOUT`] and was
     /// killed -- the target is wedged (e.g. a blocking hit-enter prompt)
-    /// rather than merely slow.
-    #[error("probe {expr:?} did not respond within {timeout:?}; target may be wedged")]
-    ProbeTimedOut { expr: String, timeout: Duration },
+    /// rather than merely slow. `status` is the probe's own exit status
+    /// where it exited in time and a process it started held its output
+    /// open past the deadline.
+    #[error(
+        "probe {expr:?} did not respond within {timeout:?}; target may be wedged{}",
+        exited_note(.status.as_ref())
+    )]
+    ProbeTimedOut {
+        expr: String,
+        timeout: Duration,
+        status: Option<std::process::ExitStatus>,
+    },
     /// [`CompatSession::prime_probe_channel`] typed the `serverstart` command
     /// into the pty, but no probe succeeded before its own deadline: the
     /// fixture-less priming path never actually opened the channel.
@@ -414,58 +424,143 @@ pub enum CompatError {
 /// before exiting would otherwise block on a full pipe with nothing
 /// draining it, so this function's own deadline would kill and report a
 /// merely slow-draining child as wedged.
-fn wait_with_timeout(
+///
+/// The deadline also bounds the reads after a normal exit, extended by
+/// [`READ_AFTER_EXIT`]: a process the child started can hold the pipes open
+/// after the child has exited, and the call then fails as a timeout
+/// carrying the child's exit status.
+///
+/// A child spawned through [`spawn_in_own_group`] leads a process group on
+/// unix, and both failing paths end that group, which closes the pipes and
+/// leaves no process and no drain thread behind.
+fn wait_with_timeout(child: Child, timeout: Duration) -> Result<std::process::Output, CompatError> {
+    wait_ending_with(child, timeout, |child| {
+        crate::pty::kill_process_group(child.id());
+    })
+}
+
+/// [`wait_with_timeout`], ending the group with `end`. `child` is reaped
+/// only after `end` has run, on both failing paths, since the group id is
+/// its pid and a reaped pid can lead some other process's group.
+fn wait_ending_with(
     mut child: Child,
     timeout: Duration,
+    end: impl Fn(&Child),
 ) -> Result<std::process::Output, CompatError> {
     let stdout_reader = child.stdout.take().map(spawn_pipe_drain);
     let stderr_reader = child.stderr.take().map(spawn_pipe_drain);
 
     let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
-        }
+    while !view_proc::exited_unreaped(&mut child)? {
         if Instant::now() >= deadline {
+            end(&child);
             let _ = child.kill();
             let _ = child.wait();
-            break None;
+            return Err(CompatError::ProbeTimedOut {
+                expr: String::new(),
+                timeout,
+                status: None,
+            });
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let read_until = deadline.max(Instant::now() + READ_AFTER_EXIT);
+    let read = || -> Result<_, CompatError> {
+        let Some(stdout) = drained(stdout_reader.as_ref(), read_until)? else {
+            return Ok(None);
+        };
+        Ok(drained(stderr_reader.as_ref(), read_until)?.map(|stderr| (stdout, stderr)))
     };
-
-    // joined only after the child has already exited or been killed, so
-    // each reader thread is already at (or immediately reaches) EOF rather
-    // than blocking this call past its own deadline
-    let stdout = stdout_reader
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_reader
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-
-    match status {
-        Some(status) => Ok(std::process::Output {
-            status,
-            stdout,
-            stderr,
-        }),
-        None => Err(CompatError::ProbeTimedOut {
+    let read = read();
+    if !matches!(read, Ok(Some(_))) {
+        end(&child);
+    }
+    let status = child.wait()?;
+    let Some((stdout, stderr)) = read? else {
+        return Err(CompatError::ProbeTimedOut {
             expr: String::new(),
             timeout,
-        }),
-    }
+            status: Some(status),
+        });
+    };
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
-/// Spawns a background thread that reads `pipe` to EOF and returns its full
-/// contents, the concurrent counterpart [`wait_with_timeout`]'s own doc
-/// comment explains the need for.
-fn spawn_pipe_drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = pipe.read_to_end(&mut buf);
-        buf
+/// How long the reads of a child that exited on its own may run past the
+/// deadline, so one that exits just before it keeps the output it wrote.
+const READ_AFTER_EXIT: Duration = Duration::from_millis(100);
+
+/// The clause [`CompatError::ProbeTimedOut`] adds for a probe that exited.
+fn exited_note(status: Option<&std::process::ExitStatus>) -> String {
+    status.map_or_else(String::new, |status| {
+        format!(" (it exited with {status}, and a process it started held its output open)")
     })
+}
+
+/// Spawns `cmd`, on unix as the leader of a process group of its own, so
+/// [`wait_with_timeout`] can end it with every process it started.
+fn spawn_in_own_group(cmd: &mut Command) -> std::io::Result<Child> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+    cmd.spawn()
+}
+
+/// Spawns a background thread that reads `pipe` and sends each chunk it
+/// reads, then an empty chunk at end of file: the concurrent counterpart
+/// [`wait_with_timeout`]'s own doc comment explains the need for. The
+/// thread ends at the first send its receiver is no longer there for, so a
+/// drain abandoned at the deadline holds one chunk at most while the pipe
+/// stays open.
+fn spawn_pipe_drain(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (chunks, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = vec![0; 64 * 1024];
+        loop {
+            let read = match pipe.read(&mut buf) {
+                Ok(read) => read,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => 0,
+            };
+            if chunks.send(buf[..read].to_vec()).is_err() || read == 0 {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+/// Everything a [`spawn_pipe_drain`] read, empty for a pipe that was never
+/// taken, or `None` when the end of file does not arrive by `deadline`.
+///
+/// # Errors
+///
+/// [`CompatError::Io`] when the drain ended without reaching the end of
+/// file.
+fn drained(
+    chunks: Option<&mpsc::Receiver<Vec<u8>>>,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>, CompatError> {
+    let mut out = Vec::new();
+    let Some(chunks) = chunks else {
+        return Ok(Some(out));
+    };
+    loop {
+        match chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(chunk) if chunk.is_empty() => return Ok(Some(out)),
+            Ok(chunk) => out.extend_from_slice(&chunk),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(CompatError::Io(std::io::Error::other(
+                    "a pipe drain ended before the end of file",
+                )))
+            }
+        }
+    }
 }
 
 /// Drives one compat scenario's steps against a real `view` process over a
@@ -538,19 +633,23 @@ impl CompatSession {
     /// [`PROBE_TIMEOUT`], or [`CompatError::ProbeFailed`] if it exits
     /// non-zero.
     pub fn probe(&self, expr: &str) -> Result<String, CompatError> {
-        let child = Command::new(&self.nvim_bin)
-            .arg("--server")
-            .arg(&self.sock_path)
-            .arg("--remote-expr")
-            .arg(expr)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+        let child = spawn_in_own_group(
+            Command::new(&self.nvim_bin)
+                .arg("--server")
+                .arg(&self.sock_path)
+                .arg("--remote-expr")
+                .arg(expr)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )?;
 
         let output = wait_with_timeout(child, PROBE_TIMEOUT).map_err(|err| match err {
-            CompatError::ProbeTimedOut { timeout, .. } => CompatError::ProbeTimedOut {
+            CompatError::ProbeTimedOut {
+                timeout, status, ..
+            } => CompatError::ProbeTimedOut {
                 expr: expr.to_string(),
                 timeout,
+                status,
             },
             other => other,
         })?;
@@ -1067,12 +1166,13 @@ fn run_engine_reference(mut cmd: Command, timeout: Duration) -> Result<ErrorBase
     // is its other caller; naming the cause here is what keeps this
     // function's documented contract true, the same remap CompatSession's
     // probe applies for its own expression
-    let output = wait_with_timeout(cmd.spawn()?, timeout).map_err(|err| match err {
-        CompatError::ProbeTimedOut { timeout, .. } => {
-            CompatError::EngineReferenceTimedOut { timeout }
-        }
-        other => other,
-    })?;
+    let output =
+        wait_with_timeout(spawn_in_own_group(&mut cmd)?, timeout).map_err(|err| match err {
+            CompatError::ProbeTimedOut { timeout, .. } => {
+                CompatError::EngineReferenceTimedOut { timeout }
+            }
+            other => other,
+        })?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let captures = parse_engine_references(&stdout);
     let [early, settled] = captures.as_slice() else {
@@ -1117,7 +1217,7 @@ pub fn run_plugin_bootstrap(
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
-    wait_with_timeout(cmd.spawn()?, timeout).map_err(|err| match err {
+    wait_with_timeout(spawn_in_own_group(&mut cmd)?, timeout).map_err(|err| match err {
         CompatError::ProbeTimedOut { timeout, .. } => {
             CompatError::PluginBootstrapTimedOut { timeout }
         }
@@ -2348,6 +2448,10 @@ mod tests {
     /// performs, and by its absence marks an ordinary test run.
     const FIXTURE_MODE: &str = "VIEW_ORACLE_COMPAT_FIXTURE";
 
+    /// Where the `orphan` fixture writes the pid of the grandchild it
+    /// leaves holding its pipes, so the test can end that grandchild.
+    const FIXTURE_PIDFILE: &str = "VIEW_ORACLE_COMPAT_FIXTURE_PIDFILE";
+
     /// The fixture body the two `wait_with_timeout` tests below drive, run
     /// by re-invoking this very test binary rather than by spawning
     /// `/bin/sleep` and `/bin/sh -c 'head -c ... /dev/zero'`.
@@ -2377,6 +2481,23 @@ mod tests {
             // outlives any deadline its parent sets, so only being killed
             // can end it
             "sleep" => std::thread::sleep(Duration::from_secs(60)),
+            // a grandchild in `sleep` mode inherits both pipes and outlives
+            // this process, the way a process a probe starts can
+            "orphan" => {
+                let mut grandchild = spawn_fixture("sleep", Stdio::inherit(), Stdio::inherit());
+                let pidfile = std::env::var(FIXTURE_PIDFILE).expect("the pidfile is named");
+                std::fs::write(pidfile, grandchild.id().to_string())
+                    .expect("fixture pidfile write failed");
+                let _ = grandchild.wait();
+            }
+            // the same grandchild, left holding both pipes after this
+            // process has exited on its own
+            "orphan-exits" => {
+                let grandchild = spawn_fixture("sleep", Stdio::inherit(), Stdio::inherit()).id();
+                let pidfile = std::env::var(FIXTURE_PIDFILE).expect("the pidfile is named");
+                std::fs::write(pidfile, grandchild.to_string())
+                    .expect("fixture pidfile write failed");
+            }
             "flood" => {
                 let len: usize = FIXTURE_PAYLOAD_LEN;
                 let payload = vec![b'z'; len];
@@ -2446,6 +2567,167 @@ mod tests {
             "child pid {pid} still has a process-table entry after \
              wait_with_timeout returned; it was killed but not reaped"
         );
+    }
+
+    /// A grandchild still holding the pipes does not hold the call past its
+    /// deadline, whether the child is killed there (`orphan`) or exits on
+    /// its own first (`orphan-exits`). The watchdog turns a read that waits
+    /// on the grandchild into a failure: the grandchild sleeps longer than
+    /// the watchdog allows.
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_timeout_returns_while_a_grandchild_still_holds_the_pipes() {
+        let _watchdog = view_test_support::watchdog();
+        let dir = view_test_support::ScratchDir::new("compat-orphan").expect("scratch dir");
+        let exe = std::env::current_exe().expect("the running test binary must be locatable");
+        for mode in ["orphan", "orphan-exits"] {
+            let pidfile = dir.path().join(format!("{mode}.pid"));
+            let child = testenv::spawning(|| {
+                spawn_in_own_group(
+                    Command::new(&exe)
+                        .args([
+                            "--exact",
+                            "compat::tests::fixture_child_body",
+                            "--nocapture",
+                            "--test-threads=1",
+                        ])
+                        .env(FIXTURE_MODE, mode)
+                        .env(FIXTURE_PIDFILE, &pidfile)
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped()),
+                )
+            })
+            .expect("failed to re-invoke the test binary as a fixture");
+
+            let result = wait_with_timeout(
+                child,
+                view_test_support::host_deadline(Duration::from_secs(2)),
+            );
+            let grandchild = std::fs::read_to_string(&pidfile).unwrap_or_default();
+            let left_behind = !ended_within_deadline(grandchild.trim());
+            if left_behind {
+                let _ = testenv::spawning(|| Command::new("kill").arg(grandchild.trim()).status());
+            }
+
+            let Err(CompatError::ProbeTimedOut { status, .. }) = result else {
+                panic!("{mode}: expected ProbeTimedOut, got {result:?}");
+            };
+            assert!(
+                !grandchild.is_empty(),
+                "{mode}: the fixture ended before it started its grandchild, \
+                 so this run shows nothing"
+            );
+            assert_eq!(
+                status.map(|status| status.success()),
+                (mode == "orphan-exits").then_some(true),
+                "{mode}: a child that exited carries its exit status, and a \
+                 killed one none"
+            );
+            assert!(
+                !left_behind,
+                "{mode}: the grandchild holding the pipes outlived the call: \
+                 the child must be ended with its whole process group"
+            );
+        }
+    }
+
+    /// The group is ended while the probe that exited still holds its pid:
+    /// once reaped, the pid and the group id it named can belong to another
+    /// process. The probe exits at once and a member of its group holds
+    /// stdout, so the read gives up and the group is ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_that_exited_is_reaped_only_after_its_group_is_ended() {
+        let _watchdog = view_test_support::watchdog();
+        let child = testenv::spawning(|| {
+            spawn_in_own_group(
+                Command::new("sh")
+                    .args(["-c", "sleep 30 &"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped()),
+            )
+        })
+        .expect("sh must run");
+        let held = std::cell::Cell::new(None);
+
+        let result = wait_ending_with(child, Duration::from_millis(200), |child| {
+            held.set(Some(still_waitable(child)));
+            crate::pty::kill_process_group(child.id());
+        });
+
+        assert!(
+            matches!(
+                result,
+                Err(CompatError::ProbeTimedOut {
+                    status: Some(_),
+                    ..
+                })
+            ),
+            "stdout held open after the exit reads as a timeout carrying the \
+             exit status: {result:?}"
+        );
+        assert_eq!(
+            held.get(),
+            Some(true),
+            "the group was ended after the probe was reaped (None: it was \
+             never ended), when its pid was free for another process to take"
+        );
+    }
+
+    /// Whether `child` has exited and is still waiting to be reaped, asked
+    /// of the kernel: a `Child` remembers a status it collected.
+    #[cfg(unix)]
+    fn still_waitable(child: &Child) -> bool {
+        use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        waitid(WaitId::Pid(Pid::from_child(child)), options).is_ok_and(|status| status.is_some())
+    }
+
+    /// A child whose exit is seen only once its deadline has passed keeps
+    /// what it wrote: the call is handed a child that has already exited and
+    /// a deadline that ends as it is entered, so the drains have read
+    /// nothing when the exit is seen.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_exiting_at_its_deadline_keeps_its_output() {
+        let _watchdog = view_test_support::watchdog();
+        let child = testenv::spawning(|| {
+            Command::new("sh")
+                .args(["-c", "printf out; printf err >&2"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        })
+        .expect("sh must run");
+        assert!(
+            ended_within_deadline(&child.id().to_string()),
+            "the child never exited"
+        );
+
+        let output = wait_with_timeout(child, Duration::ZERO)
+            .expect("an exit seen at the deadline keeps its output");
+
+        assert_eq!(
+            (output.stdout, output.stderr),
+            (b"out".to_vec(), b"err".to_vec())
+        );
+    }
+
+    /// Whether the process `pid` names has stopped running by the host
+    /// deadline. An empty `pid` names none.
+    #[cfg(unix)]
+    fn ended_within_deadline(pid: &str) -> bool {
+        let Ok(pid) = pid.parse::<u32>() else {
+            return true;
+        };
+        let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(2));
+        while view_test_support::pid_running(pid) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
     }
 
     /// Whether the OS still holds a process-table entry for `pid`.

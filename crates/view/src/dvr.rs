@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use view_core::model::{Model, OverlayKind};
 use view_core::msg::{Effect, Msg};
 use view_core::native::dvr::{
-    BranchPlan, DvrIoReply, DvrRequest, ExportRefusal, CLIP_HINT, SCRUB_HINT,
+    BranchPhase, BranchPlan, DvrIoReply, DvrRequest, ExportRefusal, CLIP_HINT, SCRUB_HINT,
 };
 use view_proc::writer::BackgroundWriter;
 use view_tui::dvr::FrameRing;
@@ -294,15 +294,17 @@ impl DvrLoop {
     }
 
     /// Settles the model for one scrub pass and names the recorded frame
-    /// and bar to paint. `None` on the live screen, `Some(None)` when the
-    /// frame on screen is still the one to show.
+    /// and bar to paint: the frame the scrub shows, or the one a branch
+    /// still waiting past its hold on paint was confirmed from. `None` on
+    /// the live screen, `Some(None)` when the frame on screen is still the
+    /// one to show.
     ///
     /// The pass clears `dirty` and marks no question seen: the terminal
     /// shows a recorded frame, so a prompt that opened meanwhile reads keys
     /// only once a frame carrying it is painted. The branch confirm is the
     /// one question a recorded frame carries.
     fn scrub_pass(&mut self, model: &mut Model) -> Option<Option<(u64, String)>> {
-        let Some(seq) = model.dvr.scrub_frame() else {
+        let Some(seq) = model.dvr.scrub_frame().or(model.dvr.waiting_frame()) else {
             self.painted = None;
             return None;
         };
@@ -313,6 +315,8 @@ impl DvrLoop {
         let waits = waiting(model);
         let legend = if model.branch_confirm_focused() {
             Legend::Confirm
+        } else if let Some((phase, keys)) = model.dvr.branch_wait() {
+            Legend::Branching(phase, keys)
         } else if model.dvr.is_asking() {
             Legend::Checking
         } else {
@@ -397,6 +401,22 @@ impl DvrLoop {
             // the confirm over the frame names its own keys
             Legend::Confirm => return format!("{head}  -{age:.1}s of {reach:.1}s{flag}{cut}"),
             Legend::Checking => CHECKING,
+            Legend::Branching(phase, keys) => {
+                let queued = match keys {
+                    0 => String::new(),
+                    1 => " · 1 key waiting".to_owned(),
+                    n => format!(" · {n} keys waiting"),
+                };
+                // a dropped replay prepares no branch from this frame
+                let lead = match phase {
+                    BranchPhase::Dropped => String::new(),
+                    _ => format!("{BRANCHING} · "),
+                };
+                return format!(
+                    "{head}  -{age:.1}s of {reach:.1}s{flag}  {lead}{}{queued}",
+                    phase.words()
+                );
+            }
             Legend::Keys => hint,
         };
         // the flag and the legend go ahead of the count, since a narrow
@@ -415,10 +435,16 @@ enum Legend {
     Checking,
     /// The branch confirm is painted over the frame and names its own keys.
     Confirm,
+    /// A confirmed branch replaces the editor, waiting on what it names
+    /// with this many keys queued behind the start, and `<C-c>` drops it.
+    Branching(BranchPhase, usize),
 }
 
 /// The bar's legend while a branch waits on its disk check.
 const CHECKING: &str = "checking files on disk before the branch  q cancel";
+
+/// The bar's legend while a confirmed branch replaces the editor.
+const BRANCHING: &str = "preparing the branch from this frame";
 
 /// A loop dropped without [`DvrLoop::finish`], on an error or a panic,
 /// cancels the clip in flight and removes its part file without waiting.
@@ -754,12 +780,96 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pass, Painted::Recorded(true));
-        let (seq, bar) = painted.unwrap();
+        let (seq, bar) = painted.take().unwrap();
         assert_eq!(seq, 5, "the frame b was pressed on");
         assert_eq!(bar, "DVR  -0.4s of 2.0s", "the confirm names its own keys");
-        let _ = update(&mut model, key("y"));
+        let confirmed = update(&mut model, key("y"));
         assert!(model.dvr.is_branching());
-        assert!(model.dvr.scrub_frame().is_none());
+        let pass = paint_pass(
+            &mut model,
+            Some(&mut dvr),
+            &mut painted,
+            |_, _| Ok(true),
+            |painted, _, _, seq, bar| {
+                *painted = Some((seq, bar.to_owned()));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            pass,
+            Painted::Recorded(true),
+            "the live screen the branch abandons is shown"
+        );
+        assert_eq!(
+            painted,
+            Some((
+                5,
+                format!("DVR  -0.4s of 2.0s  {BRANCHING} · starting the editor")
+            )),
+            "the frame stays up, saying the branch is being prepared"
+        );
+        // the editor is replaced, and its start outlasts the hold on paint
+        let hold = confirmed
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::ScheduleReplayBound { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("the confirm bounds the hold on paint");
+        let _ = view_core::update::prepare_branch(&mut model);
+        model.dvr.branched(5, vec![key("x")]);
+        let _ = update(&mut model, key("a"));
+        let _ = update(&mut model, key("b"));
+        assert!(model.dvr.holds_paint());
+        let _ = update(&mut model, Msg::ReplayUnanswered { generation: hold });
+        assert!(!model.dvr.holds_paint(), "the screen stays frozen");
+        let pass = paint_pass(
+            &mut model,
+            Some(&mut dvr),
+            &mut painted,
+            |_, _| Ok(true),
+            |painted, _, _, seq, bar| {
+                *painted = Some((seq, bar.to_owned()));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(pass, Painted::Recorded(true), "the fresh editor is shown");
+        assert_eq!(
+            painted,
+            Some((
+                5,
+                format!("DVR  -0.4s of 2.0s  {BRANCHING} · starting the editor · 2 keys waiting")
+            )),
+            "the bar says what the branch waits on"
+        );
+        let _ = update(&mut model, key("<C-c>"));
+        let pass = paint_pass(
+            &mut model,
+            Some(&mut dvr),
+            &mut painted,
+            |_, _| Ok(true),
+            |painted, _, _, seq, bar| {
+                *painted = Some((seq, bar.to_owned()));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            pass,
+            Painted::Recorded(true),
+            "the abandoned editor is shown"
+        );
+        assert_eq!(
+            painted,
+            Some((
+                5,
+                "DVR  -0.4s of 2.0s  the replay was dropped · starting the editor · 2 keys waiting"
+                    .to_owned()
+            )),
+            "the bar says the replay was dropped"
+        );
     }
 
     #[test]

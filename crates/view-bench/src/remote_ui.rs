@@ -172,7 +172,7 @@ impl RemoteUiServer {
             if self.socket.exists() {
                 return Ok(());
             }
-            if let Ok(Some(status)) = self.child.try_wait() {
+            if let Ok(Some(status)) = view_proc::try_wait(&mut self.child) {
                 self.reaped = true;
                 return Err(BenchError::Desync {
                     context: format!(
@@ -200,7 +200,7 @@ impl Drop for RemoteUiServer {
             view_oracle::kill_process_group(self.child.id());
         }
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = view_proc::wait(&mut self.child);
         let _ = std::fs::remove_file(&self.socket);
         if let Some(dir) = &self.swap_dir {
             crate::session::empty_swap_dir(dir);

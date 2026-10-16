@@ -3,68 +3,21 @@ set -euo pipefail
 INPUT=$(cat)
 COMMAND=$(printf %s "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
 [[ -z "$COMMAND" ]] && exit 0
-# The command is flattened to one line, then quotes and backslashes are dropped,
-# so that `git "push"` and a continuation split mid-word cannot hide the
-# subcommand from the greps below. Two spans are removed before that flattening
-# rather than after, because dropping the quotes around them is what let text
-# that is never executed reach a grep looking for commands:
-#
-#   -m / --message arguments -- a message is data, so `task commit -- -m "fix:
-#     the git hook blocks push"` was refused by the guard it describes, and a
-#     guard that refuses the sentence explaining it is one people route around.
-#     Nothing about a real push is expressed through -m: `git push -m x` still
-#     reads as a push here, because the subcommand precedes the flag.
-#   `git stash push` -- a local stash, not a remote one. Anchored on `git`
-#     immediately preceding `stash` so that `git -C stash push`, where `push`
-#     genuinely is the subcommand and `stash` is a directory, keeps being read
-#     as a push.
-#
-# A message span is only recognised where a flag can actually begin: the start
-# of the flattened line, or a space. A looser leading boundary that merely
-# excluded word characters also matched `=`, so the tail of an attached value
-# read as a flag and the word behind it was deleted as its argument -- in
-# `git -c a.b=-m push` that word is the subcommand, and git accepts that line,
-# so a real push reached the allow path. For the same reason an unquoted value
-# stops at `;`, `&` and `|`: those end the command rather than the word, and
-# consuming past one would swallow the command that follows it.
-#
-# Line continuations are joined with awk rather than `sed -z`, which is a GNU
-# extension: BSD sed rejects the option outright, and under `set -o pipefail`
-# that aborts the guard before either check runs, so the hook would fail OPEN
-# on macOS and let an unrequested push through. For the same reason the
-# expressions below -- the sed ones here and the `[[ =~ ]]` ones further
-# down alike -- spell their word boundaries as character classes: `\b` in
-# sed is GNU-only and no-ops on BSD sed, and `[[ =~ ]]` compiles its pattern
-# with the platform libc's `regcomp(REG_EXTENDED)`, where `\b`, `\s` and
-# `\w` are equally glibc-only. On macOS such a pattern matches nothing, so
-# every check written with one fails OPEN -- the one direction a guard must
-# never fail in.
-SQ=\'
-FLAT=$(printf %s "$COMMAND" |
-  awk '{ if (sub(/\\$/, "")) printf "%s", $0; else print }' |
-  tr '\n' ' ' |
-  tr -d '\\' |
-  sed -E \
-    -e "s/(^|[[:space:]])(-m|--message)[[:space:]=]*\"[^\"]*\"/\1/g" \
-    -e "s/(^|[[:space:]])(-m|--message)[[:space:]=]*${SQ}[^${SQ}]*${SQ}/\1/g" \
-    -e "s/(^|[[:space:]])(-m|--message)[[:space:]=]+[^-[:space:];&|][^[:space:];&|]*/\1/g" \
-    -e "s/([^[:alnum:]_]|^)git[[:space:]]+stash[[:space:]]+push([^[:alnum:]_]|\$)/\1git stash\2/g" |
-  tr -d "'\"")
 # A singular, deliberate push is not refused here: it falls through to the
 # permission layer, whose ask-rule surfaces the exact command for interactive
 # approval. Only the standalone form qualifies -- the RAW command, one line,
 # literally starting `git push`, with no chaining, substitution, redirection,
 # expansion or escapes in its arguments -- so a push can never ride in on the
 # tail of a compound command, hide behind quoting, or smuggle a second command
-# past the approval prompt. Judged on $COMMAND, not $FLAT: the flattening
-# exists to expose hidden subcommands to the greps below, and would also erase
-# exactly the disguises (quotes, continuations) that disqualify a push from
-# being called deliberate.
+# past the approval prompt.
 #
 # Matched with `[[ =~ ]]` rather than a pipe into `grep -q`, here and below:
 # a quiet grep exits at its first match and SIGPIPEs what feeds it, which
 # `pipefail` turns into a failed pipeline -- a refusal read as a pass, in
-# the one place that reads as an approval nobody gave.
+# the one place that reads as an approval nobody gave. The expressions spell
+# their word boundaries as character classes: `\b`, `\s` and `\w` are
+# glibc-only, match nothing on macOS, and a check written with one fails OPEN
+# there -- the one direction a guard must never fail in.
 STANDALONE='^git push([[:space:]]+[^;&|<>`$\\]*)?$'
 case "$COMMAND" in
   *$'\n'*) : ;;
@@ -74,21 +27,179 @@ case "$COMMAND" in
     fi
     ;;
 esac
-CHAINED_PUSH='(^|[^[:alnum:]_])git([^|;&]*[^[:alnum:]_])push([^[:alnum:]_]|$)'
-if [[ $FLAT =~ $CHAINED_PUSH ]]; then
-  echo "BLOCKED: git push requires interactive approval and must be a singular standalone command: git push <args>, nothing before or after it on the line." >&2
-  exit 2
-fi
-CHAINED_COMMIT='(^|[^[:alnum:]_])git([^|;&]*[^[:alnum:]_])commit([^[:alnum:]_]|$)'
-if [[ $FLAT =~ $CHAINED_COMMIT ]]; then
-  echo "BLOCKED: commit via: task commit -- -m \"<msg>\" (runs the ci gate)." >&2
-  exit 2
-fi
+# The command is read the way the shell reads it: split into words with
+# quotes, backslashes, heredoc bodies and comments honoured, one simple
+# command at a time. A push or a commit is then a `git` word whose subcommand
+# word is `push` or `commit`, after git's own value-taking options. Quoted
+# text is data (`-m "git push"`, `grep 'git commit'`, a heredoc that mentions
+# either) and never reaches the comparison; a quoted WORD is still a word
+# (`git "push"`), because the quotes come off and `push` is left. The earlier
+# flattening dropped every quote before grepping, so any prose naming a push
+# read as one, and a carve-out per data flag (`-m`, `git stash push`) was never
+# going to list them all.
+#
+# What runs as a command inside a word is scanned as one: `$(...)`, `<(...)`,
+# backticks, and the string arguments of the wrappers that execute them
+# (`bash -c`, `eval`, `ssh`, `xargs`, `tmux`, `winps.sh`). A subcommand that
+# is only known at run time (`git $sub`) is refused, since the guard cannot
+# read it.
+#
+# awk, because the guard has to run on the stock tools of macOS (bash 3.2,
+# BSD awk and sed): only POSIX awk is used, no gawk extensions, and a `sub`
+# builtin is never shadowed by a variable.
+CLASSIFY='
+function isws(c) { return c == " " || c == "\t" }
+function nested(s, i, depth,    n, j, lvl, c, inner) {
+  n = length(s)
+  if (substr(s, i, 1) == "`") {
+    j = i + 1
+    while (j <= n && substr(s, j, 1) != "`") { if (substr(s, j, 1) == "\\") j++; j++ }
+    inner = substr(s, i + 1, j - i - 1)
+    scan(inner, depth + 1)
+    return j + 1
+  }
+  j = i + 2; lvl = 1
+  while (j <= n && lvl > 0) {
+    c = substr(s, j, 1)
+    if (c == "\\") { j += 2; continue }
+    if (c == "(") lvl++
+    else if (c == ")") lvl--
+    j++
+  }
+  inner = substr(s, i + 2, j - i - 3)
+  scan(inner, depth + 1)
+  return j
+}
+function flush(toks, ntok, tok, started) {
+  if (tok != "" || started) { toks[ntok + 1] = tok; return ntok + 1 }
+  return ntok
+}
+function scan(s, depth,    i, n, c, c2, q, tok, ntok, toks, hd, hdstrip, nhd, j, k, line, dlm, eol, started) {
+  if (depth > 6) return
+  n = length(s); i = 1; q = ""; tok = ""; ntok = 0; nhd = 0; started = 0
+  while (i <= n) {
+    c = substr(s, i, 1); c2 = substr(s, i, 2)
+    if (q == "\047") {
+      if (c == "\047") q = ""; else tok = tok c
+      i++; continue
+    }
+    if (q == "\"") {
+      if (c == "\\") { tok = tok substr(s, i + 1, 1); i += 2; continue }
+      if (c == "\"") { q = ""; i++; continue }
+      if (c2 == "$(" || c == "`") { tok = tok "$("; i = nested(s, i, depth); continue }
+      tok = tok c; i++; continue
+    }
+    if (c == "\\") {
+      if (substr(s, i + 1, 1) == "\n") { i += 2; continue }
+      tok = tok substr(s, i + 1, 1); started = 1; i += 2; continue
+    }
+    if (c == "\047" || c == "\"") { q = c; started = 1; i++; continue }
+    if (c2 == "$(" || c2 == "<(" || c2 == ">(" || c == "`") { tok = tok "$("; started = 1; i = nested(s, i, depth); continue }
+    if (c == "#" && tok == "" && !started) {
+      while (i <= n && substr(s, i, 1) != "\n") i++
+      continue
+    }
+    if (c2 == "<<") {
+      j = i + 2
+      if (substr(s, j, 1) == "<") { i = j + 1; continue }
+      nhd++; hdstrip[nhd] = 0
+      if (substr(s, j, 1) == "-") { hdstrip[nhd] = 1; j++ }
+      while (isws(substr(s, j, 1))) j++
+      dlm = ""
+      c = substr(s, j, 1)
+      if (c == "\047" || c == "\"") {
+        k = c; j++
+        while (j <= n && substr(s, j, 1) != k) { dlm = dlm substr(s, j, 1); j++ }
+        j++
+      } else {
+        while (j <= n) {
+          c = substr(s, j, 1)
+          if (isws(c) || c == "\n" || c == ";" || c == "&" || c == "|") break
+          if (c != "\\") dlm = dlm c
+          j++
+        }
+      }
+      hd[nhd] = dlm
+      i = j; continue
+    }
+    if (c == "\n" || c == ";" || c == "&" || c == "|" || c == "(" || c == ")") {
+      ntok = flush(toks, ntok, tok, started); tok = ""; started = 0
+      check(toks, ntok, depth); ntok = 0
+      i++
+      if (c == "\n" && nhd > 0) {
+        for (k = 1; k <= nhd; k++) {
+          while (i <= n) {
+            eol = index(substr(s, i), "\n")
+            if (eol == 0) { line = substr(s, i); i = n + 1 } else { line = substr(s, i, eol - 1); i += eol }
+            if (hdstrip[k]) sub(/^\t+/, "", line)
+            if (line == hd[k]) break
+          }
+        }
+        nhd = 0
+      }
+      continue
+    }
+    if (isws(c)) { ntok = flush(toks, ntok, tok, started); tok = ""; started = 0; i++; continue }
+    tok = tok c; started = 1; i++
+  }
+  ntok = flush(toks, ntok, tok, started)
+  check(toks, ntok, depth)
+}
+function valued(w) {
+  return w == "-C" || w == "-c" || w == "--git-dir" || w == "--work-tree" || w == "--namespace" || w == "--exec-path" || w == "--super-prefix" || w == "--config-env" || w == "--list-cmds" || w == "--attr-source"
+}
+function shell(b) { return b == "sh" || b == "bash" || b == "zsh" || b == "dash" || b == "ksh" || b == "su" || b == "pwsh" || b == "powershell" }
+function wrapper(b) { return b == "eval" || b == "ssh" || b == "xargs" || b == "tmux" || b == "screen" || b == "expect" || b == "winps.sh" }
+function check(t, n, depth,    i, j, sc, w, base) {
+  for (i = 1; i <= n; i++) {
+    w = t[i]; base = w; sub(/.*\//, "", base)
+    if (base == "git") {
+      sc = ""
+      for (j = i + 1; j <= n; j++) {
+        if (valued(t[j])) { j++; continue }
+        if (substr(t[j], 1, 1) == "-") continue
+        sc = t[j]; break
+      }
+      if (sc == "push") print "PUSH"
+      else if (sc == "commit") print "COMMIT"
+      else if (sc ~ /[$`]/) print "DYNAMIC"
+    }
+    if (wrapper(base) || (shell(base) && i < n)) {
+      for (j = i + 1; j <= n; j++) if (t[j] ~ /[ \t\n;&|]/) scan(t[j], depth + 1)
+    }
+  }
+}
+BEGIN { txt = "" }
+{ txt = txt $0 "\n" }
+END { scan(txt, 0) }
+'
+VERDICT=$(printf '%s\n' "$COMMAND" | awk "$CLASSIFY")
+case "$VERDICT" in
+  *PUSH*)
+    echo "BLOCKED: git push requires interactive approval and must be a singular standalone command: git push <args>, nothing before or after it on the line." >&2
+    exit 2
+    ;;
+  *DYNAMIC*)
+    echo "BLOCKED: a git subcommand that is only known at run time cannot be checked; spell it out." >&2
+    exit 2
+    ;;
+  *COMMIT*)
+    echo "BLOCKED: commit via: task commit -- -m \"<msg>\" (runs the ci gate)." >&2
+    exit 2
+    ;;
+esac
 # A measurement on this shared host is only evidence if the other sessions
 # on it were asked to hold their cargo work first. The lock is the receipt
 # for that exchange: created by hand after the peer session (cfgd-*) says
 # "go", removed when it is told "released". Its age caps a forgotten lock.
 QUIET_LOCK="$HOME/.cache/view-quiet-host.lock"
+# Line continuations are joined with awk rather than `sed -z`, a GNU extension
+# BSD sed rejects outright: under `pipefail` that would abort the guard and
+# fail it OPEN on macOS.
+FLAT=$(printf %s "$COMMAND" |
+  awk '{ if (sub(/\\$/, "")) printf "%s", $0; else print }' |
+  tr '\n' ' ' |
+  tr -d "\\\\'\"")
 # anchored to the task name: a path such as crates/view-bench/... inside a
 # `task commit PATHS=` list is not a measurement
 MEASUREMENT='(^|[^[:alnum:]_])task[[:space:]]+(bench|bench-micro|perf-audit|heartbeat-ab)([[:space:]]|$)'

@@ -142,13 +142,16 @@ def main() -> int:
     assert child.stdin is not None
     assert child.stdout is not None
 
-    to_child = threading.Thread(target=_relay, args=(sys.stdin.buffer, child.stdin, delay_s))
+    # a daemon, because the real client exits once the remote command has,
+    # with the caller's side of the connection still open
+    to_child = threading.Thread(
+        target=_relay, args=(sys.stdin.buffer, child.stdin, delay_s), daemon=True
+    )
     from_child = threading.Thread(target=_relay, args=(child.stdout, sys.stdout.buffer, delay_s))
     to_child.start()
     from_child.start()
 
     code = child.wait()
-    to_child.join()
     from_child.join()
     return code
 

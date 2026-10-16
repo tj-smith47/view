@@ -92,6 +92,8 @@ rustix = { version = "1", default-features = false, features = [
     "fs",
     # PIPE_BUF is the size half of what makes an inline write safe on unix
     "pipe",
+    # the socket sweep's connect needs a send timeout set before it connects
+    "net",
 ] }
 
 # Windows-only, and not optional for the same reason rustix is not: the

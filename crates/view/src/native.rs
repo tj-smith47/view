@@ -252,6 +252,9 @@ pub(crate) struct NativeSession {
     record_pending: Vec<String>,
     /// The thread that writes the first-run record.
     writer: RecordWriter,
+    /// The keys the newest registration holds, until the terminal reader
+    /// takes them ([`Self::take_registered_keys`]).
+    registered_keys: Option<Vec<String>>,
 }
 
 /// One write to the first-run record.
@@ -508,6 +511,7 @@ impl NativeSession {
             announced: Vec::new(),
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
+            registered_keys: None,
         };
         (session, effects)
     }
@@ -872,6 +876,9 @@ impl NativeSession {
     /// back on `model` as well.
     fn build_mapping_call(&mut self, model: &mut Model) -> (RpcCall, Vec<Effect>) {
         let (held, super_notice) = self.live_specs(model);
+        self.registered_keys = Some(view_tui::keys::registered_keys(
+            held.specs.iter().map(|spec| spec.lhs.as_ref()),
+        ));
         model.key_bindings = held.bindings;
         let mut notice_effects = Vec::new();
         let notices = super_notice.map(str::to_string).into_iter();
@@ -887,6 +894,13 @@ impl NativeSession {
             channel_id: self.channel_id,
         };
         (mapping_call, notice_effects)
+    }
+
+    /// The keys the newest registration holds, once per registration, for
+    /// the terminal reader to decode keys against.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn take_registered_keys(&mut self) -> Option<Vec<String>> {
+        self.registered_keys.take()
     }
 
     /// Every key this session registers, in the order
@@ -981,7 +995,7 @@ impl NativeSession {
         // reply, and the attach goes out behind it ([`Model::takes_attach`],
         // and `view::runtime`'s `dispatch` for the split).
         let mut effects = batched(effects);
-        effects.extend(model.takes_attach().map(Effect::Rpc));
+        effects.extend(view_core::update::take_attach(model));
         // and last of all: `nvim_ui_set_option` is about a UI on this
         // channel and is refused where there is none. The claim is worth
         // nothing earlier anyway -- nvim's own tty defaults have finished
@@ -1179,6 +1193,7 @@ impl NativeSession {
             announced: Vec::new(),
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
+            registered_keys: None,
         }
     }
 
@@ -1218,6 +1233,7 @@ impl NativeSession {
             announced: Vec::new(),
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
+            registered_keys: None,
         }
     }
 
@@ -1612,6 +1628,7 @@ mod tests {
             announced: Vec::new(),
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
+            registered_keys: None,
         };
         let mut m = model();
         let specs = startup_specs(&mut session, &mut m);
@@ -1716,6 +1733,7 @@ mod tests {
             announced: Vec::new(),
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
+            registered_keys: None,
         };
         let mut m = model();
         let effects = unbatched(session.follow_up(&mut m, Stage::VimEnter));
@@ -3003,6 +3021,62 @@ dvr_scrub = \"<F5>\"
             lhss.len(),
             2,
             "the chord and the default map must not collapse onto the same lhs: {specs:?}"
+        );
+    }
+
+    /// Each registration hands the keys it holds to the terminal reader
+    /// once, and what it hands changes what a kitty report decodes to:
+    /// Alt+Shift+2 from a terminal that reports no shifted key is `<M-@>`
+    /// while the desktop chords under Alt are registered, and the
+    /// `<S-M-2>` it typed once the editor profile registers none.
+    #[test]
+    fn a_registration_changes_what_the_reader_decodes() {
+        let report = b"\x1b[50;4u";
+        let mut session = NativeSession {
+            desktop_modifier_choice: ModifierChoice::Alt,
+            ..NativeSession::desktop(7, None)
+        };
+        let mut m = model();
+        let _ = session.build_mapping_call(&mut m);
+        let desktop = session
+            .take_registered_keys()
+            .expect("the registration hands its keys over");
+        assert_eq!(session.take_registered_keys(), None, "handed over twice");
+        assert_eq!(
+            view_tui::keys::encode_residue_bytes(report, &desktop),
+            ["<M-@>"]
+        );
+        session.profile = KeyProfile::Editor;
+        let _ = session.build_mapping_call(&mut m);
+        let editor = session
+            .take_registered_keys()
+            .expect("the second registration hands its keys over");
+        assert_eq!(
+            view_tui::keys::encode_residue_bytes(report, &editor),
+            ["<S-M-2>"]
+        );
+    }
+
+    /// A key the config spells `<A-y>` is handed to the reader as the
+    /// `<M-y>` the decode spells, so Cyrillic Alt+н, in the place of `y`,
+    /// reaches it.
+    #[test]
+    fn a_registered_key_reaches_the_reader_in_the_decode_s_spelling() {
+        let at = view_native::config::UI_KEYS
+            .iter()
+            .position(|ui| ui.key == "toggle_gaps")
+            .unwrap();
+        let mut session = NativeSession::desktop(7, None);
+        session.ui_keys_lhs[at] = "<A-y>".into();
+        let mut m = model();
+        let _ = session.build_mapping_call(&mut m);
+        let keys = session
+            .take_registered_keys()
+            .expect("the registration hands its keys over");
+        assert_eq!(
+            view_tui::keys::encode_residue_bytes(b"\x1b[1085::121;3u", &keys),
+            ["<M-y>"],
+            "{keys:?}"
         );
     }
 

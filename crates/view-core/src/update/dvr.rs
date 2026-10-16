@@ -3,7 +3,10 @@
 
 use crate::model::{unsaved_files, unsaved_without_swap, Model, OverlayKind};
 use crate::msg::{Effect, Msg, RpcCall};
-use crate::native::dvr::{BranchRefusal, DvrIoReply, ExportRefusal, ScrubStep};
+use crate::native::dvr::{
+    BranchRefusal, DvrIoReply, Elapsed, ExportRefusal, ScrubStep, StartupPrompt, DRAIN_BOUND,
+    REPLAY_ANSWER_BOUND,
+};
 use crate::native::prompt::PromptState;
 
 /// What `:View dvr` answers while recording is off.
@@ -64,9 +67,10 @@ pub(super) fn invoke(model: &mut Model, verb: &str) -> Vec<Effect> {
         }
         "export" => export(model, path.trim_start()),
         "play" => play(model, path.trim_start()),
-        _ => model
-            .engine
-            .record_native_notice(super::feature_invoke_notice("dvr", verb, false), false),
+        _ => model.engine.record_native_notice(
+            super::invoke::feature_invoke_notice("dvr", verb, false),
+            false,
+        ),
     }
 }
 
@@ -249,23 +253,180 @@ pub(super) const DRAIN_NOTICE: &str =
 pub(super) const UNANSWERED_NOTICE: &str =
     "view: the branch's replay has not finished; review and DVR commands do nothing until it has";
 
-/// Notes nvim's answer to the replay's flush `generation`.
+/// What a replacement that has not settled within its bound says.
+pub(super) const START_NOTICE: &str =
+    "view: the new editor is slow to start; the branch's replay runs once it has";
+
+/// What a replacement that has not settled within its ceiling says.
+pub(super) const ABANDON_NOTICE: &str =
+    "view: the branch could not be replayed: the new editor never finished starting, and is left as it started";
+
+/// What `<C-c>` while a branch's fresh editor starts says.
+pub(super) const DROP_NOTICE: &str =
+    "view: the branch's replay was dropped; the new editor is left as it started";
+
+/// What a replacement whose startup stopped at a `kind` of prompt the
+/// launch's did not says, naming the `keys` typed and the `others`, pastes
+/// and clicks, made meanwhile.
+fn prompt_notice(kind: &str, keys: usize, others: usize) -> String {
+    let typed = match keys {
+        0 => None,
+        1 => Some("the key typed meanwhile".to_owned()),
+        n => Some(format!("the {n} keys typed meanwhile")),
+    };
+    let made = match others {
+        0 => None,
+        1 => Some("the paste or click made meanwhile".to_owned()),
+        n => Some(format!("the {n} pastes and clicks made meanwhile")),
+    };
+    let keys = match (typed, made) {
+        (None, None) => String::new(),
+        (Some(one), None) | (None, Some(one)) => format!("; {one} was not sent"),
+        (Some(typed), Some(made)) => format!("; {typed} and {made} were not sent"),
+    };
+    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!(
+        "view: the branch could not be replayed: the new editor stopped at {article} {kind} prompt \
+         while starting, which the recording does not answer, and is left there for you to answer{keys}"
+    )
+}
+
+/// Notes nvim's answer to the replay's flush `generation`. The frame that
+/// ends a drain paints the live screen.
 pub(super) fn on_flushed(model: &mut Model, generation: u64) -> Vec<Effect> {
+    let draining = model.dvr.draining();
     model.dvr.note_flushed(generation);
+    model.dirty |= draining && !model.dvr.draining();
     Vec::new()
 }
 
-/// Asks the drain's flush again when its newest `generation` went
-/// unanswered for its whole bound, saying so once per drain. The flush
-/// and its bound go out behind the message, from [`flush_behind`].
+/// Drops a waiting replay when the replacement's startup stopped at a
+/// `kind` of prompt the launch's did not, saying so, and lets the replay
+/// answer it when the launch's did.
+pub(super) fn on_startup_prompt(model: &mut Model, generation: u64, kind: &str) -> Vec<Effect> {
+    match model.dvr.note_startup_prompt(generation, kind) {
+        StartupPrompt::Ignored | StartupPrompt::Answered => Vec::new(),
+        StartupPrompt::Abandoned { keys, others } => {
+            let notice = prompt_notice(kind, keys, others);
+            let mut effects = slow(model, &notice);
+            effects.extend(close_dropped(model));
+            effects
+        }
+    }
+}
+
+/// Asks the drain's flush again when its newest bound `generation`
+/// elapsed unanswered, saying so once per drain. The flush and its bound
+/// go out behind the message, from [`flush_behind`]. A flush whose
+/// callback nvim has not started asks first whether nvim is blocked on a
+/// prompt, and waits another bound. A replacement's start bound says the
+/// editor is slow to start while the replay waits on, and the ceiling on
+/// its settle abandons the replay.
 pub(super) fn on_unanswered(model: &mut Model, generation: u64) -> Vec<Effect> {
-    if !model.dvr.note_unanswered(generation) {
+    match model.dvr.note_unanswered(generation) {
+        Elapsed::Nothing | Elapsed::Slow(false) | Elapsed::SlowStart(false) => Vec::new(),
+        Elapsed::HoldOver => {
+            model.dirty = true;
+            Vec::new()
+        }
+        Elapsed::AskBlocking(generation) => vec![
+            Effect::Rpc(RpcCall::ReplayBlocking { generation }),
+            Effect::ScheduleReplayBound {
+                after: REPLAY_ANSWER_BOUND,
+                generation,
+            },
+        ],
+        Elapsed::SlowStart(true) => slow(model, START_NOTICE),
+        Elapsed::Abandoned => {
+            let mut effects = slow(model, ABANDON_NOTICE);
+            effects.extend(close_dropped(model));
+            effects
+        }
+        Elapsed::Slow(true) => slow(model, UNANSWERED_NOTICE),
+    }
+}
+
+/// Arms the start bound of a replacement whose settle `generation` has
+/// started running.
+pub(super) fn on_settle_started(model: &mut Model, generation: u64) -> Vec<Effect> {
+    let after = model.dvr.start_bound_after();
+    model
+        .dvr
+        .note_settle_started(generation)
+        .map(|generation| Effect::ScheduleReplayBound { after, generation })
+        .into_iter()
+        .collect()
+}
+
+/// Says the replay has not finished when nvim answered that it was
+/// `blocking` on a prompt while flush `generation` waited for its callback.
+pub(super) fn on_blocking(model: &mut Model, generation: u64, blocking: bool) -> Vec<Effect> {
+    if !model.dvr.note_blocking(generation, blocking) {
         return Vec::new();
     }
+    slow(model, UNANSWERED_NOTICE)
+}
+
+/// The resize a staged replay would have closed on, once it is dropped: the
+/// replacement may have attached at the size the terminal had when it was
+/// spawned. One still to attach is attached at the terminal's size.
+fn close_dropped(model: &Model) -> Option<Effect> {
+    if model.awaits_attach() {
+        return None;
+    }
+    let (width, height) = model.grid_target();
+    Some(Effect::Rpc(RpcCall::TryResize { width, height }))
+}
+
+/// Raises `notice`, which says the branch is slow or was not replayed.
+fn slow(model: &mut Model, notice: &str) -> Vec<Effect> {
     model.dirty = true;
+    model.engine.record_native_notice(notice.to_owned(), false)
+}
+
+/// Re-arms the drain's bound from the moment nvim started the callback of
+/// flush `generation`, since the inputs ahead of it run for as long as
+/// they take.
+pub(super) fn on_ran(model: &mut Model, generation: u64) -> Vec<Effect> {
     model
-        .engine
-        .record_native_notice(UNANSWERED_NOTICE.to_owned(), false)
+        .dvr
+        .note_ran(generation)
+        .map(|generation| Effect::ScheduleReplayBound {
+            after: REPLAY_ANSWER_BOUND,
+            generation,
+        })
+        .into_iter()
+        .collect()
+}
+
+/// Notes that the engine settled `after` its settle started, `capped` when its
+/// wait on a language server reached the cap, and the prompt its startup
+/// stopped at, if any.
+pub(super) fn on_settled(
+    model: &mut Model,
+    after: std::time::Duration,
+    capped: bool,
+    prompted: Option<String>,
+) -> Vec<Effect> {
+    model.dvr.note_settled_after(after, capped, prompted);
+    Vec::new()
+}
+
+/// Takes the attach an engine owes, and asks the attached engine to say
+/// when it has settled: a replacement a staged replay waits on, with the
+/// bound on that wait, and the launch, whose time to settle sizes that
+/// bound. Empty once the attach was taken.
+pub(super) fn take_attach(model: &mut Model) -> Vec<Effect> {
+    let Some(attach) = model.takes_attach() else {
+        return Vec::new();
+    };
+    let mut effects = vec![Effect::Rpc(attach)];
+    effects.extend(model.dvr.settle_attached());
+    effects
 }
 
 /// Runs `fold`, the fold of one message, and puts the one flush it owes,
@@ -276,9 +437,9 @@ pub(super) fn flush_behind(
     model: &mut Model,
     fold: impl FnOnce(&mut Model) -> Vec<Effect>,
 ) -> Vec<Effect> {
-    let asked = model.dvr.flushes();
+    let asked = model.dvr.flush();
     let mut effects = fold(model);
-    if model.dvr.flushes() == asked {
+    if model.dvr.flush() == asked {
         return effects;
     }
     effects.retain(|effect| {
@@ -288,19 +449,23 @@ pub(super) fn flush_behind(
         )
     });
     if let Some(generation) = model.dvr.flush() {
-        effects.push(Effect::Rpc(RpcCall::FlushReplay { generation }));
+        effects.push(Effect::Rpc(RpcCall::FlushReplay {
+            generation,
+            settle: None,
+        }));
         effects.push(Effect::ScheduleReplayBound {
             after: REPLAY_ANSWER_BOUND,
             generation,
         });
     }
+    if let Some(generation) = model.dvr.arm_deadline() {
+        effects.push(Effect::ScheduleReplayBound {
+            after: DRAIN_BOUND,
+            generation,
+        });
+    }
     effects
 }
-
-/// How long nvim has to answer a replay's flush before view asks again
-/// and says the replay has not finished: a callback starved behind a
-/// prompt, or a failed notify, is answered by the newer flush.
-const REPLAY_ANSWER_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Runs `fold`, the fold of one input, keeping every effect that reaches
 /// the agent from leaving it while a `replayed` input, or one folded inside
@@ -346,23 +511,52 @@ pub(super) fn close_view_surfaces(model: &mut Model) -> Vec<Effect> {
 }
 
 /// Takes every key, paste and click while the scrub is open, so none
-/// reaches the engine. `None` on the live screen, for a key while the
-/// branch confirm answers keys over the frame it names, and for any other
-/// message.
+/// reaches the engine, and holds each one once a branch is confirmed or
+/// while input is owed behind it, to follow the replay. `None` on the
+/// live screen with nothing owed, for a key while the branch confirm
+/// answers keys over the frame it names, and for any other message.
 pub(super) fn scrub_input(model: &mut Model, msg: &Msg) -> Option<Vec<Effect>> {
-    let shown = model.dvr.scrub_frame()?;
+    let input = matches!(msg, Msg::Key(_) | Msg::Paste(_) | Msg::Mouse(_));
+    let Some(shown) = model.dvr.scrub_frame() else {
+        // the replacement runs its typeahead after `VimEnter`, so input
+        // sent now would run ahead of the replay and the input held behind it
+        return (input && model.dvr.owes_input()).then(|| hold(model, msg));
+    };
     match msg {
         Msg::Key(_) if model.branch_confirm_focused() => None,
+        _ if input && model.dvr.is_branching() => Some(hold(model, msg)),
         Msg::Key(key) => Some(scrub_key(model, &key.notation, shown)),
         Msg::Paste(_) | Msg::Mouse(_) => Some(Vec::new()),
         _ => None,
     }
 }
 
+/// Holds `msg`, input folded while a branch is started, to follow its
+/// replay, or drops that replay on `<C-c>`, saying so.
+fn hold(model: &mut Model, msg: &Msg) -> Vec<Effect> {
+    let interrupt = matches!(msg, Msg::Key(key) if key.notation == "<C-c>");
+    let staged = model.dvr.has_replay();
+    if interrupt && model.dvr.drop_replay() {
+        let mut effects = slow(model, DROP_NOTICE);
+        if staged {
+            effects.extend(close_dropped(model));
+        }
+        return effects;
+    }
+    model.dvr.hold_live(msg.clone());
+    // the bar counts the queued input once the hold on paint has passed
+    model.dirty = true;
+    Vec::new()
+}
+
 /// Moves the scrub cursor off frame `shown`, closes the scrub, exports the
-/// recording or branches from `shown`. Any other key does nothing, and
-/// while a branch waits on its disk check only closing acts.
+/// recording or branches from `shown`. `<C-z>` suspends view with the
+/// scrub open. Any other key does nothing, and while a branch waits on its
+/// disk check only closing acts.
 fn scrub_key(model: &mut Model, notation: &str, shown: u64) -> Vec<Effect> {
+    if notation == super::route::SUSPEND_KEY {
+        return super::route::suspend(model);
+    }
     if model.dvr.is_asking() && !matches!(notation, "q" | "<Esc>") {
         return Vec::new();
     }
@@ -392,8 +586,11 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use std::time::Duration;
+
+    use crate::events::UiEvent;
     use crate::msg::{Key, MouseInput};
-    use crate::native::dvr::{DvrRequest, Marker};
+    use crate::native::dvr::{BranchPhase, DvrRequest, Marker, BUSY_BOUND_CEILING, HOLD_BOUND};
     use crate::update::update;
 
     fn key(notation: &str) -> Msg {
@@ -753,6 +950,247 @@ mod tests {
         assert!(prompt_text(&m).is_none());
     }
 
+    /// The settle a replacement's attach asks for, and the start bound it
+    /// carries, from the effects of that attach.
+    fn settle_asked(effects: &[Effect]) -> Option<(u64, Duration)> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::Rpc(RpcCall::FlushReplay {
+                generation,
+                settle: Some(cap),
+            }) => Some((*generation, *cap)),
+            _ => None,
+        })
+    }
+
+    /// The ceiling an attach's `effects` arm on the replay's wait,
+    /// [`BUSY_BOUND_CEILING`] times the start bound its settle carries.
+    fn ceiling_armed(effects: &[Effect]) -> Option<u64> {
+        let (_, cap) = settle_asked(effects)?;
+        effects.iter().find_map(|effect| match effect {
+            Effect::ScheduleReplayBound { after, generation }
+                if *after == cap * BUSY_BOUND_CEILING =>
+            {
+                Some(*generation)
+            }
+            _ => None,
+        })
+    }
+
+    /// The start bound runs from the settle starting to run, since an
+    /// engine attached ahead of its startup runs that first, and is armed
+    /// once, for the settle the replay waits on.
+    #[test]
+    fn the_start_bound_runs_from_the_settle_starting() {
+        let mut m = recorded();
+        m.dvr.branched(2, vec![key("i")]);
+        let (generation, after) =
+            settle_asked(&crate::update::take_attach(&mut m)).expect("the settle and its ceiling");
+        let other = update(
+            &mut m,
+            Msg::SettleStarted {
+                generation: generation + 1,
+            },
+        );
+        assert!(other.is_empty(), "another settle armed it: {other:?}");
+        let started = update(&mut m, Msg::SettleStarted { generation });
+        assert!(
+            matches!(started.as_slice(), [Effect::ScheduleReplayBound { after: a, generation: g }]
+                if *a == after && *g != generation),
+            "{started:?}"
+        );
+        let again = update(&mut m, Msg::SettleStarted { generation });
+        assert!(again.is_empty(), "armed twice: {again:?}");
+    }
+
+    /// A replacement slow to settle says so at its start bound, and its
+    /// replay still waits for the settle, the keys typed meanwhile behind
+    /// it. One that never settles by the ceiling has its replay dropped,
+    /// and the keys go to it as it started.
+    #[test]
+    fn a_replay_never_runs_into_an_editor_that_has_not_settled() {
+        for settles in [true, false] {
+            let mut m = recorded();
+            let _ = update(&mut m, key("x"));
+            m.dvr.branched(10, vec![key("x")]);
+            m.rearm_attach();
+            let attach = crate::update::take_attach(&mut m);
+            let (generation, _) = settle_asked(&attach).expect("the settle");
+            let ceiling = ceiling_armed(&attach).expect("the ceiling");
+            let started = update(&mut m, Msg::SettleStarted { generation });
+            let start = bounds_armed(&started)[0];
+            assert!(m.dvr.holds_paint());
+            let _ = update(&mut m, Msg::ReplayUnanswered { generation: start });
+            assert!(m.dirty, "the notice is never drawn");
+            assert_eq!(told(&m, START_NOTICE), 1);
+            assert!(update(&mut m, key("i")).is_empty(), "the key overtook");
+            assert!(
+                crate::update::due_replay(&mut m).is_empty(),
+                "replayed into an editor that has not settled"
+            );
+            let sent = if settles {
+                let _ = update(&mut m, Msg::ReplayFlushed { generation });
+                let replay = crate::update::due_replay(&mut m);
+                inputs_sent(&mut m, replay)
+            } else {
+                let _ = update(&mut m, Msg::ReplayUnanswered { generation });
+                assert!(m.dvr.has_replay(), "the settle's own number dropped it");
+                let _ = update(
+                    &mut m,
+                    Msg::ReplayUnanswered {
+                        generation: ceiling,
+                    },
+                );
+                assert_eq!(told(&m, ABANDON_NOTICE), 1);
+                assert!(!m.dvr.has_replay(), "the replay waits on");
+                assert!(
+                    m.dvr.markers().last().map(|(_, k)| *k) == Some(Marker::EngineRestart),
+                    "a later branch replays what never ran"
+                );
+                let late = update(&mut m, Msg::ReplayFlushed { generation });
+                assert!(late.is_empty(), "{late:?}");
+                let held = crate::update::due_replay(&mut m);
+                inputs_sent(&mut m, held)
+            };
+            let expected: &[&str] = if settles { &["x", "i"] } else { &["i"] };
+            assert_eq!(sent, expected, "settles={settles}");
+            assert!(!m.dvr.owes_input());
+            assert_eq!(told(&m, UNANSWERED_NOTICE), 0);
+        }
+    }
+
+    /// The drain holds the screen for its own bound at most, armed once
+    /// with its first flush: a callback that starts at the last busy bound
+    /// re-arms no more than that.
+    #[test]
+    fn the_drain_frees_the_screen_at_its_own_bound() {
+        let mut m = recorded();
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        let replayed = branched(&mut m, 10, 10);
+        let first = bounds(&replayed)[0];
+        let deadline = replayed
+            .iter()
+            .find_map(|e| match e {
+                Effect::ScheduleReplayBound { after, generation } if *after == DRAIN_BOUND => {
+                    Some(*generation)
+                }
+                _ => None,
+            })
+            .expect("the drain's own bound");
+        // a replayed key held as the start of a mapped sequence resolves
+        // mid-drain, which asks a flush behind it
+        let mut later = flush_behind(&mut m, |m| {
+            let outer = m.dvr.set_replaying(true);
+            m.dvr.hold_sequenced(true, false);
+            m.dvr.set_replaying(outer);
+            m.dvr.note_sequence(false);
+            Vec::new()
+        });
+        let flush = *bounds(&later).last().expect("a flush behind the sequence");
+        assert!(flush > first.max(deadline), "no newer flush: {later:?}");
+        for _ in 1..BUSY_BOUND_CEILING {
+            later.extend(update(&mut m, Msg::ReplayUnanswered { generation: flush }));
+            later.extend(update(
+                &mut m,
+                Msg::ReplayBlocking {
+                    generation: flush,
+                    blocking: false,
+                },
+            ));
+        }
+        later.extend(update(&mut m, Msg::ReplayRan { generation: flush }));
+        assert!(
+            !later.iter().any(|e| matches!(e,
+                Effect::ScheduleReplayBound { after, .. } if *after == DRAIN_BOUND)),
+            "the drain's bound armed again: {later:?}"
+        );
+        assert!(m.dvr.holds_paint(), "a busy engine released paint");
+        let _ = update(
+            &mut m,
+            Msg::ReplayUnanswered {
+                generation: deadline,
+            },
+        );
+        assert_eq!(told(&m, UNANSWERED_NOTICE), 1);
+        assert!(!m.dvr.holds_paint(), "the screen stays frozen");
+        assert!(m.dvr.draining(), "the bound ends no drain");
+        let again = update(
+            &mut m,
+            Msg::ReplayUnanswered {
+                generation: deadline,
+            },
+        );
+        assert!(again.is_empty(), "{again:?}");
+        assert_eq!(told(&m, UNANSWERED_NOTICE), 1, "said twice");
+    }
+
+    /// A start said to be slow leaves the drain its own notice: a replay
+    /// that then stops at a prompt says so, and frees the screen.
+    #[test]
+    fn a_slow_start_leaves_the_drain_its_own_notice() {
+        let mut m = recorded();
+        let _ = update(&mut m, key("x"));
+        m.dvr.branched(10, vec![key("x")]);
+        m.rearm_attach();
+        let (generation, _) =
+            settle_asked(&crate::update::take_attach(&mut m)).expect("the settle");
+        let started = update(&mut m, Msg::SettleStarted { generation });
+        let _ = update(
+            &mut m,
+            Msg::ReplayUnanswered {
+                generation: bounds_armed(&started)[0],
+            },
+        );
+        assert_eq!(told(&m, START_NOTICE), 1);
+        let _ = update(&mut m, Msg::ReplayFlushed { generation });
+        let mut replayed = Vec::new();
+        for msg in crate::update::due_replay(&mut m) {
+            replayed.extend(update(&mut m, msg));
+        }
+        let flush = bounds(&replayed)[0];
+        assert!(m.dvr.holds_paint(), "the slow start freed the drain");
+        let _ = update(&mut m, Msg::ReplayUnanswered { generation: flush });
+        let _ = update(
+            &mut m,
+            Msg::ReplayBlocking {
+                generation: flush,
+                blocking: true,
+            },
+        );
+        assert_eq!(told(&m, UNANSWERED_NOTICE), 1, "the prompt went unsaid");
+        assert!(!m.dvr.holds_paint(), "the prompt is never shown");
+    }
+
+    /// The generations of every bound `effects` arm.
+    fn bounds_armed(effects: &[Effect]) -> Vec<u64> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ScheduleReplayBound { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The work a config queues at startup ran ahead of the recorded
+    /// input, so the replay waits for the replacement to have run it.
+    #[test]
+    fn a_replay_waits_for_the_replacement_to_settle() {
+        let mut m = recorded();
+        let _ = update(&mut m, key("x"));
+        m.dvr.branched(10, vec![key("x")]);
+        let sent = crate::update::take_attach(&mut m);
+        assert!(
+            crate::update::due_replay(&mut m).is_empty(),
+            "the replay runs ahead of the config's queued work"
+        );
+        let (generation, _) = settle_asked(&sent).expect("the replacement is asked to settle");
+        let _ = update(&mut m, Msg::ReplayFlushed { generation });
+        assert!(m.dvr.holds_paint(), "settling shows the fresh editor");
+        let replay = crate::update::due_replay(&mut m);
+        assert!(format!("{:?}", replay[0]).contains("\"x\""), "{replay:?}");
+    }
+
     /// Confirms a branch from frame `at` and settles it the way the loop
     /// does once the fresh engine is up, then paints frames up to `upto`.
     /// Returns what folding the replay owed the executor.
@@ -772,8 +1210,8 @@ mod tests {
             })
             .expect("y queues the branch");
         assert_eq!(plan.at_frame, at);
-        m.dvr.branched(plan.at_frame, plan.replay);
-        let _ = m.takes_attach();
+        replaced(m, plan);
+        attached(m);
         let mut effects = Vec::new();
         for msg in crate::update::due_replay(m) {
             effects.extend(update(m, msg));
@@ -895,7 +1333,7 @@ mod tests {
     /// Folds nvim's answer to every flush in `effects`.
     fn flushed(m: &mut Model, effects: &[Effect]) {
         for effect in effects {
-            if let Effect::Rpc(RpcCall::FlushReplay { generation }) = effect {
+            if let Effect::Rpc(RpcCall::FlushReplay { generation, .. }) = effect {
                 let _ = update(
                     m,
                     Msg::ReplayFlushed {
@@ -965,19 +1403,92 @@ mod tests {
         let flushes: Vec<u64> = effects
             .iter()
             .filter_map(|e| match e {
-                Effect::Rpc(RpcCall::FlushReplay { generation }) => Some(*generation),
+                Effect::Rpc(RpcCall::FlushReplay { generation, .. }) => Some(*generation),
                 _ => None,
             })
             .collect();
         let bounds: Vec<u64> = effects
             .iter()
             .filter_map(|e| match e {
-                Effect::ScheduleReplayBound { generation, .. } => Some(*generation),
+                Effect::ScheduleReplayBound { generation, after } if *after != DRAIN_BOUND => {
+                    Some(*generation)
+                }
                 _ => None,
             })
             .collect();
         assert_eq!(flushes, bounds, "one bound per flush: {effects:?}");
         bounds
+    }
+
+    /// Elapses the bound on flush `generation`, whose callback nvim has not
+    /// started, and answers that nvim is blocked on a prompt, returning
+    /// what the answer asks.
+    fn blocked(m: &mut Model, generation: u64) -> Vec<Effect> {
+        let asked = update(m, Msg::ReplayUnanswered { generation });
+        assert!(
+            asked.iter().any(|e| matches!(e,
+                Effect::Rpc(RpcCall::ReplayBlocking { generation: g }) if *g == generation)),
+            "the bound asks nothing of nvim: {asked:?}"
+        );
+        update(
+            m,
+            Msg::ReplayBlocking {
+                generation,
+                blocking: true,
+            },
+        )
+    }
+
+    /// Replayed input nvim runs past the bound, blocked on no prompt, holds
+    /// the drain and the screen without a notice, and up to the ceiling of
+    /// bounds at most.
+    #[test]
+    fn replayed_input_running_past_the_bound_unblocked_raises_no_notice() {
+        for starts in [true, false] {
+            let mut m = recorded();
+            let _ = update(&mut m, key("x"));
+            m.dvr.note_frame(10, 2);
+            let flush = bounds(&branched(&mut m, 10, 10))[0];
+            for bound in 1..BUSY_BOUND_CEILING {
+                let asked = update(&mut m, Msg::ReplayUnanswered { generation: flush });
+                assert!(
+                    matches!(
+                        asked.as_slice(),
+                        [
+                            Effect::Rpc(RpcCall::ReplayBlocking { generation: a }),
+                            Effect::ScheduleReplayBound { after, generation: b },
+                        ] if *a == flush && *b == flush && *after == REPLAY_ANSWER_BOUND
+                    ),
+                    "bound {bound}: {asked:?}"
+                );
+                let busy = update(
+                    &mut m,
+                    Msg::ReplayBlocking {
+                        generation: flush,
+                        blocking: false,
+                    },
+                );
+                assert!(busy.is_empty(), "{busy:?}");
+                assert!(m.dvr.holds_paint(), "bound {bound} released paint");
+                assert_eq!(told(&m, UNANSWERED_NOTICE), 0, "bound {bound}");
+                if starts {
+                    break;
+                }
+            }
+            if starts {
+                let _ = update(&mut m, Msg::ReplayRan { generation: flush });
+                m.dirty = false;
+                let _ = update(&mut m, Msg::ReplayFlushed { generation: flush });
+                assert!(!m.dvr.draining(), "nvim's answer ends the drain");
+                assert!(m.dirty, "the screen the drain held is never drawn");
+                assert_eq!(told(&m, UNANSWERED_NOTICE), 0);
+            } else {
+                let past = update(&mut m, Msg::ReplayUnanswered { generation: flush });
+                assert_eq!(bounds(&past).len(), 1, "no newer flush: {past:?}");
+                assert_eq!(told(&m, UNANSWERED_NOTICE), 1);
+                assert!(!m.dvr.holds_paint(), "the screen stays frozen");
+            }
+        }
     }
 
     /// A replayed command nvim runs past the bound keeps the drain: the
@@ -1004,12 +1515,7 @@ mod tests {
         );
         assert!(stale.is_empty(), "an older bound asks nothing: {stale:?}");
 
-        let asked = update(
-            &mut m,
-            Msg::ReplayUnanswered {
-                generation: first[0],
-            },
-        );
+        let asked = blocked(&mut m, first[0]);
         let second = bounds(&asked);
         assert_eq!(second.len(), 1, "the bound asks again: {asked:?}");
         assert!(second[0] > first[0], "a newer flush: {asked:?}");
@@ -1024,12 +1530,7 @@ mod tests {
             "the late replayed verb leaves the live review"
         );
 
-        let third = bounds(&update(
-            &mut m,
-            Msg::ReplayUnanswered {
-                generation: second[0],
-            },
-        ));
+        let third = bounds(&blocked(&mut m, second[0]));
         assert_eq!(third.len(), 1);
         assert_eq!(told(&m, UNANSWERED_NOTICE), 1, "said once per drain");
 
@@ -1078,7 +1579,7 @@ mod tests {
         let _ = update(&mut m, Msg::CommandLineRan { line: line.clone() });
         m.dvr.note_frame(10, 2);
         staged(&mut m, 10);
-        let _ = m.takes_attach();
+        attached(&mut m);
         let mut folded = Vec::new();
         for msg in crate::update::due_replay(&mut m) {
             folded.extend(update(&mut m, msg));
@@ -1119,7 +1620,7 @@ mod tests {
         }
         m.dvr.note_frame(10, 2);
         staged(&mut m, 10);
-        let _ = m.takes_attach();
+        attached(&mut m);
         let replay = crate::update::due_replay(&mut m);
         let resize = replay[3].clone();
         // `b` and `c` wait in a hold the resize does not
@@ -1137,7 +1638,7 @@ mod tests {
         let asked: Vec<_> = flushes
             .iter()
             .filter_map(|e| match e {
-                Effect::Rpc(RpcCall::FlushReplay { generation }) => Some(*generation),
+                Effect::Rpc(RpcCall::FlushReplay { generation, .. }) => Some(*generation),
                 _ => None,
             })
             .collect();
@@ -1287,11 +1788,19 @@ mod tests {
                 prompt_text(&m).is_none(),
                 "{answer}: the key answers the confirm"
             );
-            assert!(
-                m.dvr.scrub_frame().is_none(),
-                "{answer}: the answer closes it"
+            assert_eq!(
+                m.dvr.scrub_frame(),
+                at.filter(|_| branches),
+                "{answer}: a branch holds the frame until the editor is \
+                 replaced, and a cancel closes it"
             );
             assert_eq!(m.dvr.is_branching(), branches, "{answer}");
+            if branches {
+                let _ = update(&mut m, key("q"));
+                assert_eq!(m.dvr.scrub_frame(), at, "a key acts on nothing meanwhile");
+                let _ = crate::update::prepare_branch(&mut m);
+                assert!(m.dvr.scrub_frame().is_none(), "the replacement closes it");
+            }
         }
     }
 
@@ -1442,8 +1951,22 @@ mod tests {
                 _ => None,
             })
             .expect("y queues the branch");
+        replaced(m, plan);
+    }
+
+    /// Replaces the editor for `plan` the way the loop does.
+    fn replaced(m: &mut Model, plan: crate::native::dvr::BranchPlan) {
+        let _ = m.dvr.close_scrub();
         m.dvr.branched(plan.at_frame, plan.replay);
         m.rearm_attach();
+    }
+
+    /// Attaches the replacement and answers the settle it is asked for.
+    fn attached(m: &mut Model) {
+        let sent = crate::update::take_attach(m);
+        if let Some((generation, _)) = settle_asked(&sent) {
+            let _ = update(m, Msg::ReplayFlushed { generation });
+        }
     }
 
     #[test]
@@ -1454,7 +1977,7 @@ mod tests {
         staged(&mut m, 10);
         assert!(crate::update::due_replay(&mut m).is_empty());
         assert!(m.dvr.has_replay());
-        let _ = m.takes_attach();
+        attached(&mut m);
         let replay = crate::update::due_replay(&mut m);
         assert!(format!("{:?}", replay[0]).contains("\"x\""), "{replay:?}");
         assert!(!m.dvr.has_replay());
@@ -1475,7 +1998,7 @@ mod tests {
             1,
             "nothing typed meanwhile is logged"
         );
-        let _ = m.takes_attach();
+        attached(&mut m);
         let mut sent = Vec::new();
         for msg in crate::update::due_replay(&mut m) {
             for effect in update(&mut m, msg) {
@@ -1658,5 +2181,502 @@ mod tests {
         m.dvr.note_restart();
         let _ = update(&mut m, invoke_msg("scrub"));
         assert!(m.dvr.scrub_frame().is_some());
+    }
+
+    /// The keys `msgs` send to the engine, in order.
+    fn inputs_sent(m: &mut Model, msgs: Vec<Msg>) -> Vec<String> {
+        let mut sent = Vec::new();
+        for msg in msgs {
+            for effect in update(m, msg) {
+                if let Effect::Rpc(RpcCall::Input { notation }) = effect {
+                    sent.push(notation);
+                }
+            }
+        }
+        sent
+    }
+
+    /// A replacement that dies before its settle is answered is followed
+    /// by one the replay waits on afresh: its own attach asks its own
+    /// settle, held to the ceiling the branch's first attach armed, which
+    /// no restart arms again. The input held meanwhile follows the replay
+    /// into it once that settle answers, or goes alone where the ceiling
+    /// elapses first.
+    #[test]
+    fn a_replacement_that_dies_before_it_settles_replays_into_the_next_one() {
+        for answered in [false, true] {
+            for settles in [true, false] {
+                let mut m = recorded();
+                let _ = update(&mut m, key("x"));
+                m.dvr.branched(10, vec![key("x")]);
+                m.rearm_attach();
+                assert!(update(&mut m, key("i")).is_empty(), "held");
+                let attach = crate::update::take_attach(&mut m);
+                let (first, _) = settle_asked(&attach).expect("settle");
+                let ceiling = ceiling_armed(&attach).expect("the ceiling");
+                if answered {
+                    let _ = update(&mut m, Msg::ReplayFlushed { generation: first });
+                }
+                let mut last = first;
+                // the replacement dies twice, and recovery replaces it
+                for _ in 0..2 {
+                    m.dvr.note_restart();
+                    m.rearm_attach();
+                    assert!(
+                        crate::update::due_replay(&mut m).is_empty(),
+                        "replayed into a dead engine"
+                    );
+                    let stale = update(&mut m, Msg::ReplayUnanswered { generation: last });
+                    assert!(stale.is_empty() && m.dvr.holds_paint(), "{stale:?}");
+                    assert_eq!(told(&m, START_NOTICE), 0, "the dead one's bound spoke");
+                    let attach = crate::update::take_attach(&mut m);
+                    let (next, after) = settle_asked(&attach).expect("asked afresh");
+                    assert!(next > last, "the dead engine's settle reused");
+                    assert_eq!(after, REPLAY_ANSWER_BOUND);
+                    assert_eq!(ceiling_armed(&attach), None, "the restart armed a ceiling");
+                    last = next;
+                }
+                assert!(
+                    crate::update::due_replay(&mut m).is_empty(),
+                    "replayed ahead of the replacement's settle"
+                );
+                let _ = if settles {
+                    update(&mut m, Msg::ReplayFlushed { generation: last })
+                } else {
+                    update(
+                        &mut m,
+                        Msg::ReplayUnanswered {
+                            generation: ceiling,
+                        },
+                    )
+                };
+                assert_eq!(told(&m, ABANDON_NOTICE), usize::from(!settles));
+                let replay = crate::update::due_replay(&mut m);
+                let expected: &[&str] = if settles { &["x", "i"] } else { &["i"] };
+                assert_eq!(
+                    inputs_sent(&mut m, replay),
+                    expected,
+                    "answered={answered} settles={settles}"
+                );
+                assert!(!m.dvr.owes_input());
+                let again = update(
+                    &mut m,
+                    Msg::ReplayUnanswered {
+                        generation: ceiling,
+                    },
+                );
+                assert!(again.is_empty(), "the ceiling spoke twice: {again:?}");
+            }
+        }
+    }
+
+    /// Past the hold armed at the confirm the screen shows the frame and
+    /// what the branch waits on, with the keys queued behind it, while the
+    /// replacement's settle never starts. `<C-c>` then drops the replay
+    /// with a notice, and the queued keys go to the editor as it started,
+    /// in order.
+    #[test]
+    fn the_hold_frees_the_screen_at_its_bound_and_ctrl_c_drops_the_replay() {
+        let mut m = recorded();
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        m.dvr.open_scrub();
+        m.dvr.show(10);
+        let _ = update(&mut m, key("b"));
+        checked(&mut m, &[], false);
+        m.note_frame_painted();
+        let confirmed = update(&mut m, key("y"));
+        let hold = match confirmed.as_slice() {
+            [Effect::ScheduleReplayBound { after, generation }] if *after == HOLD_BOUND => {
+                Some(*generation)
+            }
+            _ => None,
+        }
+        .expect("the confirm arms the hold");
+        let plan = std::iter::from_fn(|| m.dvr.take_request())
+            .find_map(|r| match r {
+                DvrRequest::Branch(plan) => Some(plan),
+                _ => None,
+            })
+            .expect("y queues the branch");
+        replaced(&mut m, plan);
+        let attach = crate::update::take_attach(&mut m);
+        assert!(settle_asked(&attach).is_some());
+        for notation in ["a", "b"] {
+            assert!(
+                update(&mut m, key(notation)).is_empty(),
+                "{notation} overtook"
+            );
+        }
+        assert!(m.dvr.holds_paint());
+        m.dirty = false;
+        assert!(update(&mut m, Msg::ReplayUnanswered { generation: hold }).is_empty());
+        assert!(m.dirty, "the wait is never drawn");
+        assert!(
+            !m.dvr.holds_paint(),
+            "the screen stays frozen past the hold"
+        );
+        assert_eq!(m.dvr.waiting_frame(), Some(10));
+        assert_eq!(m.dvr.branch_wait(), Some((BranchPhase::Starting, 2)));
+        assert!(m.dvr.has_replay(), "the hold dropped the replay");
+        assert!(crate::update::due_replay(&mut m).is_empty());
+        m.dirty = false;
+        let _ = update(&mut m, key("c"));
+        assert!(m.dirty, "the count of keys waiting is never drawn");
+        assert_eq!(m.dvr.branch_wait(), Some((BranchPhase::Starting, 3)));
+        let dropped = update(&mut m, key("<C-c>"));
+        assert!(!dropped.is_empty(), "the drop said nothing");
+        assert_eq!(told(&m, DROP_NOTICE), 1);
+        assert!(!m.dvr.has_replay(), "the replay outlived <C-c>");
+        assert_eq!(m.dvr.branch_wait(), Some((BranchPhase::Dropped, 3)));
+        assert_eq!(m.dvr.waiting_frame(), Some(10), "the stopped editor shows");
+        let held = crate::update::due_replay(&mut m);
+        assert_eq!(inputs_sent(&mut m, held), ["a", "b", "c"]);
+        assert!(!m.dvr.owes_input());
+        assert_eq!(
+            m.dvr.waiting_frame(),
+            Some(10),
+            "the frame went before a draw"
+        );
+        let _ = update(&mut m, Msg::Redraw(vec![UiEvent::Flush]));
+        assert_eq!(
+            m.dvr.waiting_frame(),
+            None,
+            "the fresh editor's draw stays hidden"
+        );
+    }
+
+    /// `<C-c>` between the confirm and the replacement drops the replay
+    /// the loop has yet to stage, and the keys before it go to the editor
+    /// as it started.
+    #[test]
+    fn ctrl_c_before_the_replacement_starts_drops_its_replay() {
+        let mut m = recorded();
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        m.dvr.open_scrub();
+        m.dvr.show(10);
+        let _ = update(&mut m, key("b"));
+        checked(&mut m, &[], false);
+        m.note_frame_painted();
+        let _ = update(&mut m, key("y"));
+        let _ = update(&mut m, key("a"));
+        let _ = update(&mut m, key("<C-c>"));
+        assert_eq!(told(&m, DROP_NOTICE), 1);
+        let _ = update(&mut m, key("<C-c>"));
+        assert_eq!(told(&m, DROP_NOTICE), 1, "said twice");
+        let plan = std::iter::from_fn(|| m.dvr.take_request())
+            .find_map(|r| match r {
+                DvrRequest::Branch(plan) => Some(plan),
+                _ => None,
+            })
+            .expect("y queues the branch");
+        replaced(&mut m, plan);
+        assert!(!m.dvr.has_replay(), "the dropped replay was staged");
+        let attach = crate::update::take_attach(&mut m);
+        assert!(ceiling_armed(&attach).is_none(), "{attach:?}");
+        let held = crate::update::due_replay(&mut m);
+        assert_eq!(inputs_sent(&mut m, held), ["a", "<C-c>"]);
+    }
+
+    /// A key folded after the confirm with the scrub closed waits behind
+    /// the branch, since the editor it would reach is being stopped.
+    #[test]
+    fn a_key_after_the_confirm_with_the_scrub_closed_waits_for_the_branch() {
+        let mut m = recorded();
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        m.dvr.open_scrub();
+        m.dvr.show(10);
+        let _ = update(&mut m, key("b"));
+        checked(&mut m, &[], false);
+        m.note_frame_painted();
+        let _ = update(&mut m, key("y"));
+        let _ = m.dvr.close_scrub();
+        assert!(
+            update(&mut m, key("a")).is_empty(),
+            "the key reached the stopped editor"
+        );
+        assert_eq!(m.dvr.branch_wait(), Some((BranchPhase::Starting, 1)));
+    }
+
+    /// A replacement whose startup stops at a prompt the launch's did not
+    /// has its replay dropped at once, with a notice naming the prompt,
+    /// and the keys typed at the frame meanwhile are not sent into it. One
+    /// that stops at the prompt the launch did replays into it, since the
+    /// recording holds the answer.
+    #[test]
+    fn a_startup_prompt_the_launch_never_showed_drops_the_replay() {
+        for launch in [None, Some("hit-enter"), Some("input")] {
+            let mut m = recorded();
+            let settled = Msg::EngineSettled {
+                after: Duration::from_millis(200),
+                capped: false,
+                prompted: launch.map(str::to_owned),
+            };
+            let _ = update(&mut m, settled);
+            let _ = update(&mut m, key("x"));
+            m.dvr.branched(10, vec![key("x")]);
+            m.rearm_attach();
+            let (generation, _) =
+                settle_asked(&crate::update::take_attach(&mut m)).expect("the settle");
+            assert!(update(&mut m, key("i")).is_empty(), "the key overtook");
+            let pasted = Msg::Paste("p".to_owned());
+            assert!(update(&mut m, pasted).is_empty(), "the paste overtook");
+            let other = Msg::StartupPrompt {
+                generation: generation + 1,
+                kind: "input".to_owned(),
+            };
+            assert!(update(&mut m, other).is_empty(), "another engine's prompt");
+            let prompt = Msg::StartupPrompt {
+                generation,
+                kind: "input".to_owned(),
+            };
+            let said = update(&mut m, prompt);
+            let replay = crate::update::due_replay(&mut m);
+            if launch == Some("input") {
+                assert!(said.is_empty(), "{said:?}");
+                assert_eq!(inputs_sent(&mut m, replay), ["x", "i"]);
+                continue;
+            }
+            assert!(!said.is_empty(), "launch={launch:?}: nothing said");
+            let entries = format!("{:?}", m.engine.messages.entries);
+            assert!(
+                entries.contains("stopped at an input prompt")
+                    && entries.contains(
+                        "the key typed meanwhile and the paste or click made meanwhile were not sent"
+                    ),
+                "{entries}"
+            );
+            assert!(!m.dvr.has_replay(), "launch={launch:?}: replayed into it");
+            assert!(!m.dvr.holds_paint(), "the prompt is never shown");
+            assert!(replay.is_empty(), "typed into the prompt: {replay:?}");
+            assert!(
+                m.dvr.markers().last().map(|(_, k)| *k) == Some(Marker::EngineRestart),
+                "a later branch replays what never ran"
+            );
+            let answer = update(&mut m, key("<CR>"));
+            assert!(reaches_engine(&answer), "the answer is held: {answer:?}");
+        }
+    }
+
+    /// The replayed answer to a startup prompt both editors stopped at
+    /// reaches the replacement, while the rest of the replay waits for its
+    /// settle.
+    #[test]
+    fn a_replayed_answer_to_a_shared_startup_prompt_reaches_the_engine() {
+        let mut m = recorded();
+        let (launch, _) = settle_asked(&m.dvr.settle_attached()).expect("the launch's settle");
+        let _ = update(&mut m, key("y"));
+        let _ = update(&mut m, Msg::SettleStarted { generation: launch });
+        let settled = Msg::EngineSettled {
+            after: Duration::from_millis(200),
+            capped: false,
+            prompted: Some("input".to_owned()),
+        };
+        let _ = update(&mut m, settled);
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        let replay = m.dvr.replay_until(10);
+        m.dvr.branched(10, replay);
+        m.rearm_attach();
+        let (generation, _) =
+            settle_asked(&crate::update::take_attach(&mut m)).expect("the settle");
+        let prompt = Msg::StartupPrompt {
+            generation,
+            kind: "input".to_owned(),
+        };
+        let _ = update(&mut m, prompt);
+        let answers = crate::update::due_replay(&mut m);
+        assert_eq!(inputs_sent(&mut m, answers), ["y"], "the answer is held");
+        assert!(m.dvr.has_replay(), "the rest ran ahead of the settle");
+    }
+
+    /// A key, paste or click folded between the confirm and the
+    /// replacement follows the replay, and goes to the restarted engine
+    /// when the replacement cannot start.
+    #[test]
+    fn input_folded_while_a_branch_is_confirmed_follows_it() {
+        for starts in [true, false] {
+            let mut m = recorded();
+            let _ = update(&mut m, key("x"));
+            m.dvr.note_frame(10, 2);
+            m.dvr.open_scrub();
+            m.dvr.show(10);
+            let _ = update(&mut m, key("b"));
+            checked(&mut m, &[], false);
+            m.note_frame_painted();
+            let _ = update(&mut m, key("y"));
+            assert!(m.dvr.is_branching());
+            let mut early = update(&mut m, key("i"));
+            early.extend(update(&mut m, Msg::Paste("p".to_owned())));
+            assert!(early.is_empty(), "{early:?}");
+            let plan = std::iter::from_fn(|| m.dvr.take_request())
+                .find_map(|r| match r {
+                    DvrRequest::Branch(plan) => Some(plan),
+                    _ => None,
+                })
+                .expect("y queues the branch");
+            let _ = m.dvr.close_scrub();
+            if starts {
+                m.dvr.branched(plan.at_frame, plan.replay);
+            } else {
+                m.dvr.branch_failed();
+                m.dvr.note_restart();
+            }
+            m.rearm_attach();
+            assert!(update(&mut m, key("j")).is_empty(), "a later key overtakes");
+            assert!(
+                crate::update::due_replay(&mut m).is_empty(),
+                "before the attach"
+            );
+            attached(&mut m);
+            let sent: Vec<String> = crate::update::due_replay(&mut m)
+                .into_iter()
+                .flat_map(|msg| update(&mut m, msg))
+                .filter_map(|effect| match effect {
+                    Effect::Rpc(RpcCall::Input { notation }) => Some(notation),
+                    Effect::Rpc(RpcCall::Paste { .. }) => Some("<paste>".to_owned()),
+                    _ => None,
+                })
+                .collect();
+            let expected: &[&str] = if starts {
+                &["x", "i", "<paste>", "j"]
+            } else {
+                &["i", "<paste>", "j"]
+            };
+            assert_eq!(sent, expected, "starts={starts}");
+            assert!(!m.dvr.owes_input());
+        }
+    }
+
+    /// The launch's own settle sizes the bound a replacement's settle is
+    /// held to, three times over, never under the floor, and a launch whose
+    /// wait on a language server reached the cap sizes nothing.
+    #[test]
+    fn the_start_bound_scales_with_the_launchs_own_settle() {
+        for (launch_ms, capped, bound_ms) in [
+            (400, false, 3000),
+            (1500, false, 4500),
+            (1500, true, 3000),
+            (5000, false, 10_000),
+        ] {
+            let mut m = recorded();
+            let launch = crate::update::take_attach(&mut m);
+            let asked = launch.iter().any(|effect| {
+                matches!(
+                    effect,
+                    Effect::Rpc(RpcCall::FlushReplay { settle: Some(cap), .. })
+                        if *cap == REPLAY_ANSWER_BOUND
+                )
+            });
+            assert!(asked, "the launch is not asked to settle: {launch:?}");
+            assert!(
+                !launch
+                    .iter()
+                    .any(|e| matches!(e, Effect::ScheduleReplayBound { .. })),
+                "nothing waits on the launch's settle: {launch:?}"
+            );
+            let after = Duration::from_millis(launch_ms);
+            let prompted = None;
+            let _ = update(
+                &mut m,
+                Msg::EngineSettled {
+                    after,
+                    capped,
+                    prompted,
+                },
+            );
+            let _ = update(
+                &mut m,
+                Msg::EngineSettled {
+                    after: Duration::from_secs(60),
+                    capped: false,
+                    prompted: None,
+                },
+            );
+            m.rearm_attach();
+            assert!(
+                settle_asked(&crate::update::take_attach(&mut m)).is_none(),
+                "a restart with no replay is asked to settle"
+            );
+            let _ = update(&mut m, key("x"));
+            m.dvr.branched(10, vec![key("x")]);
+            m.rearm_attach();
+            let (_, after) = settle_asked(&crate::update::take_attach(&mut m)).expect("settle");
+            assert_eq!(
+                after,
+                Duration::from_millis(bound_ms),
+                "launch {launch_ms} ms"
+            );
+        }
+    }
+
+    /// The drain's bound runs from the moment nvim starts the flush's
+    /// callback, so replayed inputs that run past the bound's length raise
+    /// no notice, and the bound armed then still asks again.
+    #[test]
+    fn replayed_inputs_that_outrun_the_bound_are_bounded_from_their_callback() {
+        for answered in [true, false] {
+            let mut m = recorded();
+            let _ = update(&mut m, key("x"));
+            m.dvr.note_frame(10, 2);
+            let replayed = branched(&mut m, 10, 10);
+            let flush = bounds(&replayed)[0];
+            let early = update(
+                &mut m,
+                Msg::ReplayUnanswered {
+                    generation: flush - 1,
+                },
+            );
+            assert!(early.is_empty());
+            let ran = update(&mut m, Msg::ReplayRan { generation: flush });
+            let rearmed = ran.iter().find_map(|effect| match effect {
+                Effect::ScheduleReplayBound { after, generation }
+                    if *after == REPLAY_ANSWER_BOUND && *generation != flush =>
+                {
+                    Some(*generation)
+                }
+                _ => None,
+            });
+            assert_eq!(ran.len(), 1, "{ran:?}");
+            let rearmed = rearmed.expect("the bound is armed again");
+            assert!(
+                update(&mut m, Msg::ReplayRan { generation: flush }).is_empty(),
+                "armed twice"
+            );
+            let sent = update(&mut m, Msg::ReplayUnanswered { generation: flush });
+            assert!(
+                sent.is_empty(),
+                "the bound from the send asked again: {sent:?}"
+            );
+            assert!(
+                m.dvr.holds_paint(),
+                "the bound from the send released paint"
+            );
+            assert_eq!(told(&m, UNANSWERED_NOTICE), 0);
+            if answered {
+                let _ = update(&mut m, Msg::ReplayFlushed { generation: flush });
+                assert!(!m.dvr.draining());
+                let late = update(
+                    &mut m,
+                    Msg::ReplayUnanswered {
+                        generation: rearmed,
+                    },
+                );
+                assert!(late.is_empty(), "{late:?}");
+                assert_eq!(told(&m, UNANSWERED_NOTICE), 0);
+            } else {
+                let asked = update(
+                    &mut m,
+                    Msg::ReplayUnanswered {
+                        generation: rearmed,
+                    },
+                );
+                assert_eq!(bounds(&asked).len(), 1, "no newer flush: {asked:?}");
+                assert_eq!(told(&m, UNANSWERED_NOTICE), 1);
+                assert!(m.dvr.draining());
+            }
+        }
     }
 }

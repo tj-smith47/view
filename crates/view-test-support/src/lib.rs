@@ -121,6 +121,30 @@ impl ScratchDir {
         Ok(dir)
     }
 
+    /// [`new`](Self::new) under `/tmp` on Unix, for a fixture that binds a
+    /// socket in it or hands it to a child as a runtime directory.
+    ///
+    /// A socket path holds at most 104 bytes on macOS, and `TMPDIR` there
+    /// spends about 50 of them before the fixture's own name, so a socket a
+    /// few directories down a [`new`](Self::new) scratch cannot be bound.
+    /// Off Unix there are no socket paths, and this is [`new`](Self::new).
+    ///
+    /// # Errors
+    ///
+    /// The [`new`](Self::new) errors.
+    pub fn for_sockets(label: &str) -> std::io::Result<Self> {
+        let name = format!(
+            "vs-{label}-{}-{}",
+            std::process::id(),
+            NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
+        );
+        if cfg!(unix) {
+            Self::new_at(Path::new("/tmp").join(name))
+        } else {
+            Self::new_at(std::env::temp_dir().join(name))
+        }
+    }
+
     /// The directory's path, for a call site that wants it explicitly
     /// rather than through `Deref`.
     #[must_use]

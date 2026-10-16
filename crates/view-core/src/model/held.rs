@@ -422,12 +422,15 @@ impl EngineModel {
 
 impl Model {
     /// Records what each window of the held frame showed, then drops what
-    /// the dead engine's windows leave behind: their statuses, whose
-    /// handles the replacement numbers its own windows with, and a mouse
-    /// gesture captured on one of their grids.
+    /// the dead engine's windows leave behind: their statuses and cursors,
+    /// whose handles the replacement numbers its own windows with, the
+    /// zooms the `window zoom` verb made around them, and a mouse gesture
+    /// captured on one of their grids.
     pub fn forget_engine_windows(&mut self) {
         self.engine.name_held_windows(&self.window_status);
         self.window_status.clear();
+        self.window_cursor.clear();
+        self.surfaces.zooms.clear();
         if matches!(self.mouse_capture, Some(MouseCapture::Engine(_))) {
             self.mouse_capture = None;
         }

@@ -32,6 +32,30 @@ use view_core::model::TermCaps;
 use view_core::msg::Key;
 use view_core::msg::Msg;
 
+/// Whether the terminal is lent to another program: a shell the session
+/// was suspended to, or a player it handed the screen to.
+///
+/// Process-wide because the terminal is: both the unix readiness loop and
+/// the non-unix reader thread consult it, and the non-unix loop holds no
+/// input handle to carry it on.
+static LENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lends the terminal's input (`true`) or takes it back (`false`). While
+/// lent, nothing here reads the terminal, and an interrupt or quit signal
+/// the borrower's keys raise is swallowed.
+///
+/// On unix a loan ends through `InputSource::end_loan`, which judges a
+/// signal the loan left pending before the terminal is taken back.
+pub fn set_lent(lent: bool) {
+    LENT.store(lent, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the terminal is lent; see [`set_lent`].
+#[must_use]
+pub fn is_lent() -> bool {
+    LENT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The descriptor terminal input arrives on, mirroring crossterm's own
 /// choice (`tty_fd()` in its unix backend) so readiness on this fd always
 /// describes the same kernel input queue crossterm's reads consume:
@@ -57,6 +81,15 @@ impl TtyFd {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
     }
+}
+
+/// The erase character of the terminal input arrives on, which nvim
+/// reads as Backspace.
+#[cfg(unix)]
+pub(crate) fn erase_byte() -> Option<u8> {
+    let tty = TtyFd::open().ok()?;
+    let mode = rustix::termios::tcgetattr(tty.as_fd()).ok()?;
+    Some(mode.special_codes[rustix::termios::SpecialCodeIndex::VERASE])
 }
 
 /// Makes descriptor 0 name this process's terminal when it does not
@@ -292,11 +325,15 @@ pub struct InputSource {
     /// hangup can wake the readiness poll through the same pipe a signal
     /// wakes it through.
     fatal_write: OwnedFd,
+    /// The last `SIGHUP` or `SIGTERM`, held apart from `interrupt_signal`
+    /// so an interrupt landing after a termination cannot overwrite it.
     fatal_signal: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// The last `SIGINT` or `SIGQUIT`.
+    interrupt_signal: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     dead: bool,
-    /// Armed only when the startup capability probe handed the terminal
-    /// over without its DA1 fence, i.e. only when the terminal may still
-    /// owe a reply. See [`InputSource::open_after_probe`].
+    /// Armed for [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP) after a
+    /// startup that wrote the capability probe's queries. See
+    /// [`InputSource::open_after_probe`].
     guard: Option<LateReplyGuard>,
     /// What the guard decoded out of a swept read -- keystrokes, and the
     /// capability upgrade a recognized answer resolves to -- waiting for
@@ -310,6 +347,9 @@ pub struct InputSource {
     /// of nvim's own sentinels resolve to: read it on the pass that read
     /// the bytes.
     escape_timeout: Duration,
+    /// The keys the session registers in nvim, which a kitty report may
+    /// reach by its base-layout key.
+    registered: Vec<String>,
 }
 
 /// The state behind [`InputSource::open_after_probe`]: how long the terminal is
@@ -319,11 +359,23 @@ pub struct InputSource {
 struct LateReplyGuard {
     until: std::time::Instant,
     buf: Vec<u8>,
-    /// Whether the DA1 fence is still owed. False means the probe already
-    /// had it, so the only thing keeping this guard armed is `buf`: once
-    /// that resolves there is nothing left to recognize and the terminal
-    /// goes back to the steady-state drain rather than idling out the cap.
+    /// When the last byte arrived, which dates a run held for the read
+    /// that finishes it.
+    last_read: std::time::Instant,
+    /// Whether every read since the buffer was last empty brought a single
+    /// byte, the shape of keys typed one at a time.
+    typed_bytewise: bool,
+    /// Whether `until` has already been moved past the cap once, to let a
+    /// stalled answer's tail arrive and be discarded with it.
+    overtime: bool,
+    /// Whether the DA1 fence is still owed. Until it arrives every answer
+    /// in the batch is expected, so a run that may open one is held to the
+    /// cap. Once it has arrived, a run a keyboard can also produce is held
+    /// only for nvim's key timeout, the wait the steady-state decoder gives
+    /// it.
     fence_owed: bool,
+    /// Whether the fence came from a ConPTY, whose terminal answers behind it.
+    fence_proxied: bool,
     /// Everything the probe's own window settled on, plus every later
     /// answer folded into it. Held so a sweep can tell a reply that
     /// changes the session's capabilities from one that only restates
@@ -339,20 +391,57 @@ struct LateReplyGuard {
     /// is tmux's `Shift-F3`; once the answer is in, those six bytes are the
     /// user's.
     cpr_wanted: bool,
+    /// The probe's [`pictures_refused`](crate::tiers::ProbeOutcome::pictures_refused),
+    /// replaced by the name in an XTVERSION answer any sweep reads.
+    pictures_refused: bool,
+}
+
+#[cfg(unix)]
+impl LateReplyGuard {
+    /// When the held run is given up on: the cap while the fence is owed or
+    /// was answered by a ConPTY, for a run only the terminal sends, and for
+    /// a paste, whose closer no key timeout bounds. Any other run is a
+    /// keypress as much as an answer, and behind the terminal's own fence it
+    /// waits `escape_timeout` from its last byte, as the steady-state
+    /// decoder would make it wait.
+    fn held_until(&self, escape_timeout: Duration) -> std::time::Instant {
+        if self.fence_owed
+            || self.fence_proxied
+            || crate::tiers::is_terminal_only_remainder(&self.buf)
+            || !crate::keys::forceable(&self.buf)
+        {
+            return self.until;
+        }
+        (self.last_read + escape_timeout).min(self.until)
+    }
 }
 
 /// The signals that must end the session through view's own teardown
 /// rather than where they land.
 ///
-/// `SIGINT` is in the set for signals sent from outside (`kill -INT`, a
-/// process-group interrupt): raw mode clears `ISIG`, so a user's own
-/// `<C-c>` reaches view as a key and never reaches this path.
+/// `SIGINT` and `SIGQUIT` are in the set for signals sent from outside
+/// (`kill -INT`, a process-group interrupt): raw mode clears `ISIG`, so a
+/// user's own `<C-c>` reaches view as a key and never reaches this path.
+/// A program the terminal is lent to keeps `ISIG`, so its `<C-c>` and
+/// `<C-\>` reach view's process group as these two signals, and
+/// [`InputSource::take_fatal_signal`] swallows them while the terminal is
+/// lent.
 #[cfg(unix)]
-const FATAL_SIGNALS: [std::ffi::c_int; 3] = [
+const FATAL_SIGNALS: [std::ffi::c_int; 4] = [
     signal_hook::consts::SIGHUP,
     signal_hook::consts::SIGTERM,
     signal_hook::consts::SIGINT,
+    signal_hook::consts::SIGQUIT,
 ];
+
+/// Whether `signal`, delivered while the terminal is lent, is the
+/// borrower's own interrupt or quit.
+#[cfg(unix)]
+fn swallowed_while_lent(signal: usize) -> bool {
+    [signal_hook::consts::SIGINT, signal_hook::consts::SIGQUIT]
+        .into_iter()
+        .any(|s| usize::try_from(s).is_ok_and(|s| s == signal))
+}
 
 #[cfg(unix)]
 impl InputSource {
@@ -368,8 +457,9 @@ impl InputSource {
     }
 
     /// [`open`](Self::open) for a startup handing the terminal over from its
-    /// capability probe, with the late-reply guard armed unless the probe
-    /// ended with nothing outstanding.
+    /// capability probe, with the late-reply guard armed for
+    /// [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP) unless no query
+    /// was written.
     ///
     /// Four things in [`ProbeOutcome`](crate::tiers::ProbeOutcome) concern
     /// the input path, and the whole outcome is taken rather than picked
@@ -383,30 +473,20 @@ impl InputSource {
     /// the guard re-asks on every sweep a question the probe already had
     /// answered.
     ///
-    /// Either a missing fence or a non-empty tail arms it, and the caller is
-    /// not asked which. Neither condition proves the terminal owes anything:
-    /// the fence is answered last, so a missing one means every earlier
-    /// reply *may* still be owed, and a tail is only bytes that *could*
-    /// still become an answer -- a user's bare `ESC [` landing in the same
-    /// read as the fence arms the guard on a terminal that owes nothing at
-    /// all. Arming on the possibility is the cheap side of both: a guard
-    /// that idles costs typed bytes one decoder, and a guard that was not
-    /// armed costs a capability for the session or a keypress for the user.
-    /// Which of the two the bytes actually were is decided when the run
-    /// finishes or the cap expires, not here.
-    ///
-    /// A terminal answers queries in the order it received them and the
-    /// fence is asked last, so a fence that arrived proves nothing is still
-    /// in flight and plain [`open`](Self::open) is right. A fence that never
-    /// arrived proves the opposite, and a reply landing after the probe has
-    /// handed the terminal over is not harmless: an unrecognized
-    /// private-mode answer (`ESC [ ? 2026 ; 1 $ y` is one) reaches the key
-    /// path as a sequence to consume, so what it answered about the
-    /// terminal is lost -- and the capability it carries is one the session
-    /// then paints a whole run of frames without.
+    /// The guard is armed whether or not the fence arrived. A terminal
+    /// answers queries in the order it received them and the fence is asked
+    /// last, but the fence can be answered by something between view and
+    /// the terminal: a Windows ConPTY answers it itself and passes the
+    /// keyboard-flags and XTVERSION queries on to the terminal in front of
+    /// it, whose answers then arrive behind the fence (capture AA in
+    /// `docs/terminal-probe-wire-capture.md`). A reply landing after the
+    /// probe has handed the terminal over is not harmless: a DCS answer cut
+    /// by a read types its name into the buffer as keys, and an answer read
+    /// whole by the key decoder is dropped along with what it said about
+    /// the terminal. A guard that idles costs typed bytes one scan.
     ///
     /// While armed, ready bytes are read here first and matched against the
-    /// four grammars the query batch can be answered with
+    /// grammars the query batch can be answered with
     /// ([`scan_replies`](crate::tiers::scan_replies)). A run that completes
     /// one is the terminal's: its bytes are kept off the key path, and what
     /// it answered is folded into `settled` and handed to the loop as
@@ -429,17 +509,15 @@ impl InputSource {
     /// Only the grammars decide, which is what keeps a keystroke out of the
     /// guard's mouth: `?2026` plus the `c`, `u` or `y` a user pressed while
     /// the terminal stalled is not a DA1 fence, a kitty claim or a DECRPM
-    /// answer, and `ESC P` is Alt+Shift+P rather than the opening of a DCS.
+    /// answer, and `ESC P` followed by a byte no DCS answer carries is
+    /// Alt+Shift+P.
     ///
-    /// Recognizing an answer costs a typed byte nothing, so it lasts as long
-    /// as anything is still outstanding: until the fence arrives if one was
-    /// owed, until the seeded tail resolves if that was the whole reason it
-    /// armed, and in either case no longer than
-    /// [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP) from the handover.
-    /// Replies land in whatever read the link happens to deliver them in,
-    /// and one that arrives whole, in its own read, after a keystroke has
-    /// already come through is the ordinary case on a slow link, not an
-    /// exotic one.
+    /// Recognizing an answer costs a typed byte nothing, so it lasts
+    /// [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP) from the handover,
+    /// fence or no fence. Replies land in whatever read the link happens to
+    /// deliver them in, and one that arrives whole, in its own read, after a
+    /// keystroke has already come through is the ordinary case on a slow link,
+    /// not an exotic one.
     ///
     /// Two shapes are kept back rather than decoded on arrival, both of them
     /// buffer tails with nothing typed behind them to delay: a live answer
@@ -449,17 +527,22 @@ impl InputSource {
     /// -- and a read that finishes neither drops the introducer alone, so
     /// `ESC [` followed by `hello` costs two bytes and types five keys.
     ///
-    /// Nothing of the user's is dropped unseen. When the fence lands or the
-    /// cap expires, whatever is still buffered goes to that same decoder --
-    /// unless it is provably the terminal's own half-arrived answer, which
-    /// is dropped, because replaying that would type the answer into the
-    /// buffer.
+    /// Nothing of the user's is dropped unseen. When the cap expires,
+    /// whatever is still buffered goes to the steady-state decoder, unless
+    /// it is provably the terminal's own half-arrived answer. Such an
+    /// answer is typed when every read that built it brought one byte, the
+    /// shape of keys typed one at a time. Otherwise it is held one key
+    /// timeout more, so a tail arriving in that time completes it and is
+    /// dropped with it, and the first byte outside it is typed.
     ///
-    /// One shape stays out of reach: a reply split immediately after its
-    /// `ESC`. A lone trailing `ESC` is residue by policy -- it is the
-    /// Escape key, the one key that cannot afford to wait a read -- so a
-    /// `[ ? 2 0 2 6 ; 1 $ y` tail arrives with no introducer in front of it
-    /// and reads as literal keys.
+    /// A reply split inside its first bytes (`ESC`, `ESC P`, `ESC P >`) is
+    /// held the same way. Those runs are also Escape and Alt chords, so
+    /// they wait for the read that decides. While the fence is owed, and
+    /// behind a fence a ConPTY answered with its own parameters, that wait
+    /// is the cap, unless the next read comes later than nvim's key timeout
+    /// and does not complete an answer with the run, or the run and that
+    /// read each brought one byte. Behind any other fence the wait is nvim's
+    /// key timeout. Either way the run is then typed as the keys it spells.
     ///
     /// A separate constructor rather than a call after `open`, so the
     /// seeded tail is in hand before this handle's first read rather than
@@ -470,15 +553,21 @@ impl InputSource {
     /// Returns the underlying `std::io::Error` if the terminal fd or the
     /// signal pipe cannot be set up.
     pub fn open_after_probe(outcome: &crate::tiers::ProbeOutcome) -> std::io::Result<Self> {
-        if outcome.fence_seen && outcome.partial_reply.is_empty() {
+        if outcome.unprobed {
             return Self::open_with(None);
         }
+        let now = std::time::Instant::now();
         Self::open_with(Some(LateReplyGuard {
-            until: std::time::Instant::now() + crate::tiers::PROBE_HARD_CAP,
+            until: now + crate::tiers::PROBE_HARD_CAP,
             buf: outcome.partial_reply.clone(),
+            last_read: now,
+            typed_bytewise: outcome.partial_reply.is_empty(),
+            overtime: false,
             caps: outcome.caps,
             fence_owed: !outcome.fence_seen,
+            fence_proxied: outcome.fence_from_conpty,
             cpr_wanted: !outcome.cpr_seen,
+            pictures_refused: outcome.pictures_refused,
         }))
     }
 
@@ -488,7 +577,8 @@ impl InputSource {
         signal_hook::low_level::pipe::register(signal_hook::consts::SIGWINCH, winch_write)?;
         let (fatal_read, fatal_write) = new_signal_pipe()?;
         let fatal_signal = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        // one signal's hooks run in registration order, so the three below
+        let interrupt_signal = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // one signal's hooks run in registration order, so the ones below
         // are ordered by what each of them makes true for the next:
         //
         // 1. the number is recorded first, so a byte on the pipe always
@@ -503,13 +593,13 @@ impl InputSource {
         // that repeat-signal escape hatch is a deliberately blunt one:
         // `_exit` runs from the handler, so a second signal ends the process
         // with raw mode on, the alternate screen up and the kitty keyboard
-        // protocol still pushed -- the very state this whole path exists to
-        // avoid. It is still the better outcome,
-        // because the alternative is an editor that cannot be ended without
-        // `SIGKILL`, and a `reset` repairs a terminal where a lost session
-        // cannot be recovered. The flag is shared across all three signals
-        // on purpose: any second fatal signal, of any kind, is the user
-        // saying the first one did not work.
+        // protocol still pushed. It is still the better outcome, because the
+        // alternative is an editor that cannot be ended without `SIGKILL`,
+        // and a `reset` repairs a terminal where a lost session cannot be
+        // recovered. Only `SIGHUP` and `SIGTERM` arm it: a program the
+        // terminal is lent to raises `SIGINT` and `SIGQUIT` from its own
+        // keys, as often as its user presses them, and the handler cannot
+        // tell whether the terminal is lent when one lands.
         let repeat = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         for signal in FATAL_SIGNALS {
             // a signal that cannot be recorded is left unregistered rather
@@ -519,17 +609,21 @@ impl InputSource {
             let Ok(recorded) = usize::try_from(signal) else {
                 continue;
             };
-            signal_hook::flag::register_usize(
-                signal,
-                std::sync::Arc::clone(&fatal_signal),
-                recorded,
-            )?;
-            signal_hook::flag::register_conditional_shutdown(
-                signal,
-                128 + signal,
-                std::sync::Arc::clone(&repeat),
-            )?;
-            signal_hook::flag::register(signal, std::sync::Arc::clone(&repeat))?;
+            let interrupt = swallowed_while_lent(recorded);
+            let slot = if interrupt {
+                &interrupt_signal
+            } else {
+                &fatal_signal
+            };
+            signal_hook::flag::register_usize(signal, std::sync::Arc::clone(slot), recorded)?;
+            if !interrupt {
+                signal_hook::flag::register_conditional_shutdown(
+                    signal,
+                    128 + signal,
+                    std::sync::Arc::clone(&repeat),
+                )?;
+                signal_hook::flag::register(signal, std::sync::Arc::clone(&repeat))?;
+            }
             signal_hook::low_level::pipe::register(signal, fatal_write.try_clone()?)?;
         }
         let mut source = Self {
@@ -538,11 +632,13 @@ impl InputSource {
             fatal_read,
             fatal_write,
             fatal_signal,
+            interrupt_signal,
             dead: false,
             guard: None,
             guard_msgs: std::collections::VecDeque::new(),
             pending: None,
             escape_timeout: DEFAULT_ESCAPE_TIMEOUT,
+            registered: Vec::new(),
         };
         if guard.is_some() {
             source.guard = guard;
@@ -571,34 +667,80 @@ impl InputSource {
         let Some(mut guard) = self.guard.take() else {
             return;
         };
-        if std::time::Instant::now() >= guard.until {
+        let now = std::time::Instant::now();
+        if now >= guard.until {
             // out of time is not proof of anything about bytes that could
-            // still be a keypress, so those go to the decoder rather than
-            // dying with the guard. What is provably the terminal's own
-            // half-arrived answer does die here: replaying it as keys would
-            // type the answer into the buffer
-            if !crate::tiers::is_terminal_only_remainder(&guard.buf) {
-                self.queue_residue(&guard.buf);
+            // still be a keypress, so those go on to the steady-state
+            // decoder, dated from their last byte, which also keeps a paste
+            // still arriving whole. A terminal-only run typed one byte per
+            // read is a person's keys too. What is provably the terminal's
+            // own half-arrived answer gets one key timeout more, so a tail
+            // still on its way completes the answer and dies with it; a
+            // tail later than that is typed, as the steady decoder types it
+            if guard.buf.is_empty() {
+                return;
             }
-            return;
+            if !crate::tiers::is_terminal_only_remainder(&guard.buf) {
+                self.pending = Some((guard.buf, guard.last_read));
+                return;
+            }
+            if guard.typed_bytewise {
+                self.queue_residue(&guard.buf);
+                return;
+            }
+            if guard.overtime {
+                return;
+            }
+            guard.overtime = true;
+            guard.until = now + self.escape_timeout;
         }
+        if guard.buf.is_empty() {
+            guard.typed_bytewise = true;
+        }
+        // a held run the key timeout lapsed on before the next read is what
+        // the steady decoder would already have typed. Typed one byte per
+        // read and followed by one more byte, it is typed now, before that
+        // byte can extend it into an answer prefix. Otherwise it is typed
+        // after the scan, unless the new bytes complete an answer with it
+        let mut lapsed = 0;
         while let Some(chunk) = read_ready(self.tty.as_fd()) {
+            let now = std::time::Instant::now();
+            if !guard.buf.is_empty() && now.duration_since(guard.last_read) > self.escape_timeout {
+                if guard.typed_bytewise && chunk.len() == 1 {
+                    let held = std::mem::take(&mut guard.buf);
+                    self.queue_residue(&held);
+                } else if lapsed == 0 {
+                    lapsed = guard.buf.len();
+                }
+            }
+            guard.typed_bytewise &= chunk.len() == 1;
             guard.buf.extend_from_slice(&chunk);
+            guard.last_read = now;
         }
         let mut replies = crate::tiers::scan_replies(&guard.buf, guard.cpr_wanted);
         // a question answered stays answered, whichever sweep answered it:
         // the buffer is drained below, so nothing else remembers
         guard.cpr_wanted &= replies.unicode_boxes.is_none();
+        // the same for the terminal's name: a later sweep's graphics `OK`
+        // is decided by the name an earlier one read
+        guard.pictures_refused = replies.pictures_refused(guard.pictures_refused);
         // the answer's payload, not only its bytes: this is the whole
         // reason the probe may hand the terminal over before the fence --
         // what it would have waited for is recognized here instead, and
         // reaches the loop as the one message that upgrades the tier
-        let upgraded = replies.upgraded(guard.caps);
+        let upgraded = replies.upgraded(guard.caps, guard.pictures_refused);
         if upgraded != guard.caps {
             guard.caps = upgraded;
             self.guard_msgs.push_back(Msg::CapsUpgraded(upgraded));
         }
-        let typed = crate::keys::decode_residue(&replies.residue);
+        if lapsed > 0
+            && replies.residue.starts_with(&guard.buf[..lapsed])
+            && crate::keys::forceable(&guard.buf[..lapsed])
+        {
+            self.queue_residue(&guard.buf[..lapsed]);
+            replies.residue.drain(..lapsed);
+        }
+        let typed = crate::keys::decode_residue(&replies.residue, &self.registered);
         // a keypress whose own sequence is still arriving waits for the
         // read that finishes it, exactly as a half-arrived answer does:
         // decoded now it would be dropped down to its `ESC [`, and its tail
@@ -612,43 +754,22 @@ impl InputSource {
         guard.buf.drain(..replies.consumed);
         guard.buf.splice(..0, held);
         self.guard_msgs.extend(typed.msgs);
-        // a fence ends what the guard is *listening* for: it is answered
-        // last, so nothing the probe asked for can still be behind it,
-        // whatever else has happened on the fd since
-        if replies.da1 {
-            // a keypress still arriving behind the fence is the same shape
-            // the settle cut leaves, one read later: handed over now it
-            // would be decoded down to its `ESC [` and its own last byte
-            // would reach the next read alone, typing an arrow's `A` into
-            // the buffer as a literal key. So the guard stays for the tail
-            // alone, owed no fence, and the rule below hands the fd back
-            // the moment that tail resolves -- to an answer or to the key
-            if !guard.buf.is_empty() && !crate::tiers::is_terminal_only_remainder(&guard.buf) {
-                guard.fence_owed = false;
-                self.guard = Some(guard);
-            }
-            return;
-        }
-        // a guard that armed on a tail alone, with its fence already in the
-        // probe's hands, is owed nothing once that tail resolves -- and an
-        // empty buffer is exactly that, since anything half-arrived is put
-        // back above. Without this it would idle out the whole cap with the
-        // key path routed through a decoder for no reply that can arrive.
-        if !guard.fence_owed && guard.buf.is_empty() {
-            return;
+        guard.fence_owed &= !replies.da1;
+        guard.fence_proxied |= replies.da1_conpty;
+        let due = guard.held_until(self.escape_timeout);
+        if due < guard.until && std::time::Instant::now() >= due {
+            let held = std::mem::take(&mut guard.buf);
+            self.queue_residue(&held);
         }
         self.guard = Some(guard);
     }
 
-    /// Queues `bytes` as the messages they decode to, for a caller that
-    /// read them off the terminal during the probe's own window. An escape
-    /// run still arriving when this runs has run out of reads to arrive
-    /// in, so it is forced here rather than dropped: the guard has already
-    /// drained the descriptor, and the keystroke behind a run it dropped
-    /// would be one the user typed at startup and never saw.
+    /// Queues `bytes` as the messages they decode to, an escape run still
+    /// arriving read as the chord its bytes spell, the way the steady-state
+    /// decoder reads one whose key timeout has passed.
     fn queue_residue(&mut self, bytes: &[u8]) {
         self.guard_msgs
-            .extend(crate::keys::decode_residue_forced(bytes));
+            .extend(crate::keys::decode_residue_forced(bytes, &self.registered));
     }
 
     /// The terminal read fd, for readiness polling only.
@@ -682,18 +803,53 @@ impl InputSource {
     /// the drain is skipped when there is no number: the handlers store it
     /// before they write the byte ([`open`](Self::open)), so a pipe holding
     /// a byte always has a number behind it and the steady state -- every
-    /// wakeup of every session that is never signalled -- costs one atomic
-    /// swap and no syscall at all.
+    /// wakeup of every session that is never signalled -- costs two atomic
+    /// swaps and no syscall at all.
+    ///
+    /// A `SIGHUP` or `SIGTERM` outranks a `SIGINT` or `SIGQUIT` taken in the
+    /// same call, whichever arrived first. A `SIGINT` or `SIGQUIT` delivered
+    /// while the terminal is lent ([`set_lent`]) is the borrower's own
+    /// `<C-c>` or `<C-\>`, and is swallowed.
     pub fn take_fatal_signal(&mut self) -> Option<std::ffi::c_int> {
         use std::sync::atomic::Ordering;
 
-        let signal = self.fatal_signal.swap(0, Ordering::AcqRel);
-        if signal == 0 {
+        let terminating = self.fatal_signal.swap(0, Ordering::AcqRel);
+        let interrupt = self.interrupt_signal.swap(0, Ordering::AcqRel);
+        if terminating == 0 && interrupt == 0 {
             return None;
         }
         let mut scratch = [0_u8; 64];
         while matches!(rustix::io::read(&self.fatal_read, &mut scratch), Ok(n) if n > 0) {}
+        let signal = match terminating {
+            0 if is_lent() => return None,
+            0 => interrupt,
+            terminating => terminating,
+        };
         std::ffi::c_int::try_from(signal).ok()
+    }
+
+    /// Takes the terminal's input back from a loan ([`set_lent`]).
+    ///
+    /// A signal delivered during the loan is judged while the terminal is
+    /// still lent: the borrower's interrupt or quit is swallowed, and a
+    /// hangup or termination stays recorded, its byte back on the pipe, for
+    /// the next [`take_fatal_signal`](Self::take_fatal_signal).
+    pub fn end_loan(&mut self) {
+        use std::sync::atomic::Ordering;
+
+        if let Some(kept) = self
+            .take_fatal_signal()
+            .and_then(|signal| usize::try_from(signal).ok())
+        {
+            if self
+                .fatal_signal
+                .compare_exchange(0, kept, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let _ = rustix::io::write(&self.fatal_write, &[1_u8]);
+            }
+        }
+        set_lent(false);
     }
 
     /// Whether a prior drain reported the terminal gone; the poll loop
@@ -758,8 +914,10 @@ impl InputSource {
     /// proves it: those bytes wait here, but what they are waiting for is a
     /// read or a deadline ([`next_deadline`](Self::next_deadline)), not a
     /// caller to come and collect them.
+    ///
+    /// False while the terminal is lent ([`set_lent`]).
     pub fn has_buffered(&mut self) -> bool {
-        if self.dead {
+        if self.dead || is_lent() {
             return false;
         }
         if terminal_hungup(self.tty.as_fd()) {
@@ -783,17 +941,39 @@ impl InputSource {
         self.escape_timeout = within;
     }
 
+    /// Replaces the keys the session registers in nvim, as
+    /// [`crate::keys::registered_keys`] writes them, which the decode reads
+    /// every kitty report against from the next read on.
+    pub fn set_registered_keys(&mut self, keys: Vec<String>) {
+        self.registered = keys;
+    }
+
     /// When a half-arrived key code must be read as the chord its bytes
     /// spell, so the runtime loop can bound its sleep on it; `None` while
     /// nothing is waiting, or while what is waiting is a paste no keystroke
-    /// timeout bounds.
+    /// timeout bounds. A run the late-reply guard holds is due at the
+    /// guard's cap while the fence is owed or the run can only be the
+    /// terminal's, and otherwise at nvim's key timeout from its last byte.
     ///
     /// A deadline in the past is a flush the next
     /// [`drain`](Self::drain) performs, so a caller that turns this into a
     /// sleep saturates rather than waiting a whole clock's wrap.
+    ///
+    /// `None` while the terminal is lent ([`set_lent`]).
     #[must_use]
     pub fn next_deadline(&self) -> Option<std::time::Instant> {
+        if is_lent() {
+            return None;
+        }
+        let held = self
+            .guard
+            .as_ref()
+            .filter(|guard| !guard.buf.is_empty())
+            .map(|guard| guard.held_until(self.escape_timeout));
         escape_deadline(self.pending.as_ref(), self.escape_timeout)
+            .into_iter()
+            .chain(held)
+            .min()
     }
 
     /// Drains everything ready without blocking: empties the SIGWINCH
@@ -811,7 +991,13 @@ impl InputSource {
     /// input: there is nothing left to paint to and nothing left to read, so
     /// it is reported through [`note_hangup`](Self::note_hangup) and the
     /// session leaves by the fatal-signal path.
+    ///
+    /// Reads nothing while the terminal is lent ([`set_lent`]): its bytes
+    /// are the borrower's.
     pub fn drain(&mut self, size: &TermSizeCell, mut sink: impl FnMut(Msg)) -> DrainOutcome {
+        if is_lent() {
+            return DrainOutcome::Drained;
+        }
         if !self.dead && terminal_hungup(self.tty.as_fd()) {
             self.note_hangup();
             return DrainOutcome::SourceLost;
@@ -881,7 +1067,7 @@ impl InputSource {
         if buf.is_empty() {
             return;
         }
-        let decoded = crate::keys::decode_residue(&buf);
+        let decoded = crate::keys::decode_residue(&buf, &self.registered);
         let tail = buf.split_off(buf.len() - decoded.unfinished);
         for msg in decoded.msgs {
             emit(msg, sink);
@@ -902,7 +1088,7 @@ impl InputSource {
         if opened + self.escape_timeout <= std::time::Instant::now()
             && crate::keys::forceable(&tail)
         {
-            for msg in crate::keys::decode_residue_forced(&tail) {
+            for msg in crate::keys::decode_residue_forced(&tail, &self.registered) {
                 emit(msg, sink);
             }
             return;
@@ -953,8 +1139,15 @@ fn escape_deadline(
 #[cfg(not(unix))]
 pub(crate) fn event_to_msg(event: Event, size: &TermSizeCell) -> Option<Msg> {
     match event {
-        Event::Key(k) => encode_terminal_key(&k, crate::terminal::kitty_keyboard_pushed())
-            .map(|notation| Msg::Key(Key { notation })),
+        Event::Key(k) => {
+            let kitty = crate::terminal::kitty_keyboard_pushed();
+            let named = (!kitty)
+                .then(|| crate::keys::console_key(&k, crate::fkeys::installed()))
+                .flatten();
+            named
+                .unwrap_or_else(|| encode_terminal_key(&k, kitty))
+                .map(|notation| Msg::Key(Key { notation }))
+        }
         Event::Resize(width, height) => {
             // published before the message is queued: the message may sit
             // behind a burst of keys or redraw tokens, and every frame

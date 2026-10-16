@@ -1,0 +1,905 @@
+# seq	baseline	tmux-256color|7f	xterm-256color|7f	xterm-kitty|7f	screen-256color|7f	rxvt-unicode-256color|7f	rxvt|7f	linux|7f	putty-256color|7f	vt220|7f	vte-256color|7f	st-256color|7f	interix|7f	iterm2|7f	xterm-ghostty|7f	view-unknown-term|7f	xterm-viewnodb|7f	tmux-viewnodb|7f	screen-viewnodb|7f	rxvt-viewnodb|7f	putty-viewnodb|7f	linux-viewnodb|7f	interix-viewnodb|7f	iterm2-viewnodb|7f	st-viewnodb|7f	vte-viewnodb|7f	cygwin-viewnodb|7f	xterm-256color|08	interix|08	interix-viewnodb|08
+08	<C-H>												<Del>										<Del>					<BS>	<BS>	<BS>
+1a	<C-Z>																													
+1b09	<M-Tab>							<S-Tab>																						
+1b4624	<M-F> $												<S-Right>										<S-Right>						<S-Right>	<S-Right>
+1b465e	<M-F> ^												<S-Left>										<S-Left>						<S-Left>	<S-Left>
+1b4f43	<Right>																													
+1b4f44	<Left>																													
+1b4f45	<none>																													
+1b4f46	<End>																													
+1b4f48	<Home>																													
+1b4f61	<M-O> a																													
+1b4f63	<M-O> c																													
+1b4f64	<M-O> d																													
+1b5b3124	<M-[> 1 $					<S-Find>																								
+1b5b313b3243	<S-Right>																													
+1b5b313b3244	<S-Left>																													
+1b5b313b3245	<none>																													
+1b5b313b3246	<S-End>																													
+1b5b313b3248	<S-Home>																													
+1b5b313b327e	<S-Find>																													
+1b5b317e	<Find>	<Home>			<Home>			<Home>	<Home>			<Home>						<Home>	<Home>		<Home>	<Home>			<Home>		<Home>			
+1b5b3224	<M-[> 2 $					<S-Insert>	<S-Insert>													<S-Insert>										
+1b5b323b327e	<S-Insert>																													
+1b5b325e	<none>																													
+1b5b327e	<Insert>																													
+1b5b3324	<M-[> 3 $					<S-Del>	<S-Del>													<S-Del>										
+1b5b333b327e	<S-Del>																													
+1b5b333b357e	<C-Del>											<none>													<none>					
+1b5b335e	<none>																													
+1b5b337e	<Del>																													
+1b5b343b327e	<S-Select>																													
+1b5b347e	<Select>	<End>			<End>			<End>	<End>			<End>						<End>	<End>		<End>	<End>			<End>		<End>			
+1b5b357e	<PageUp>																													
+1b5b367e	<PageDown>																													
+1b5b3724	<M-[> 7 $					<S-Home>	<S-Home>													<S-Home>										
+1b5b3740	<none>																													
+1b5b375e	<none>																													
+1b5b377e	<Home>																													
+1b5b3824	<M-[> 8 $					<S-End>	<S-End>													<S-End>										
+1b5b385e	<none>																													
+1b5b387e	<End>																													
+1b5b3b3252	<S-F3>																													
+1b5b43	<Right>																													
+1b5b44	<Left>																													
+1b5b45	<none>																													
+1b5b46	<End>																													
+1b5b47	<none>																													
+1b5b48	<Home>																													
+1b5b4c	<none>												<Insert>			<Insert>							<Insert>						<Insert>	<Insert>
+1b5b53	<F4>												<PageUp>										<PageUp>						<PageUp>	<PageUp>
+1b5b54	<none>												<PageDown>										<PageDown>						<PageDown>	<PageDown>
+1b5b55	<none>												<End>										<End>						<End>	<End>
+1b5b5a	<S-Tab>																													
+1b5b61	<none>																													
+1b5b62	<none>																													
+1b5b63	<none>					<S-Right>	<S-Right>													<S-Right>										
+1b5b64	<none>					<S-Left>	<S-Left>													<S-Left>										
+1b5e49	<M-^> I																					<S-Tab>								
+5e5a	^ Z																				<C-Z>	<C-Z>					<C-Z>			
+7f	<BS>																												<Del>	<Del>
+1b1b09	<M-Tab>							<M-S-Tab>																						
+1b1b4624	<M-F> $												<M-S-Right>										<M-S-Right>						<M-S-Right>	<M-S-Right>
+1b1b465e	<M-F> ^												<M-S-Left>										<M-S-Left>						<M-S-Left>	<M-S-Left>
+1b1b4f43	<M-Right>																													
+1b1b4f44	<M-Left>																													
+1b1b4f45	<none>																													
+1b1b4f46	<M-End>																													
+1b1b4f48	<M-Home>																													
+1b1b5b3124	<M-[> 1 $					<M-S-Find>																								
+1b1b5b313b3243	<M-S-Right>																													
+1b1b5b313b3244	<M-S-Left>																													
+1b1b5b313b3245	<none>																													
+1b1b5b313b3246	<M-S-End>																													
+1b1b5b313b3248	<M-S-Home>																													
+1b1b5b313b327e	<M-S-Find>																													
+1b1b5b317e	<M-Find>	<M-Home>			<M-Home>			<M-Home>	<M-Home>			<M-Home>						<M-Home>	<M-Home>		<M-Home>	<M-Home>			<M-Home>		<M-Home>			
+1b1b5b3224	<M-[> 2 $					<M-S-Insert>	<M-S-Insert>													<M-S-Insert>										
+1b1b5b323b327e	<M-S-Insert>																													
+1b1b5b327e	<M-Insert>																													
+1b1b5b3324	<M-[> 3 $					<M-S-Del>	<M-S-Del>													<M-S-Del>										
+1b1b5b333b327e	<M-S-Del>																													
+1b1b5b333b357e	<M-C-Del>											<none>													<none>					
+1b1b5b337e	<M-Del>																													
+1b1b5b343b327e	<M-S-Select>																													
+1b1b5b347e	<M-Select>	<M-End>			<M-End>			<M-End>	<M-End>			<M-End>						<M-End>	<M-End>		<M-End>	<M-End>			<M-End>		<M-End>			
+1b1b5b357e	<M-PageUp>																													
+1b1b5b367e	<M-PageDown>																													
+1b1b5b3724	<M-[> 7 $					<M-S-Home>	<M-S-Home>													<M-S-Home>										
+1b1b5b377e	<M-Home>																													
+1b1b5b3824	<M-[> 8 $					<M-S-End>	<M-S-End>													<M-S-End>										
+1b1b5b387e	<M-End>																													
+1b1b5b43	<M-Right>																													
+1b1b5b44	<M-Left>																													
+1b1b5b48	<M-Home>																													
+1b1b5b4c	<none>												<M-Insert>			<M-Insert>							<M-Insert>						<M-Insert>	<M-Insert>
+1b1b5b53	<M-F4>												<M-PageUp>										<M-PageUp>						<M-PageUp>	<M-PageUp>
+1b1b5b54	<none>												<M-PageDown>										<M-PageDown>						<M-PageDown>	<M-PageDown>
+1b1b5b55	<none>												<M-End>										<M-End>						<M-End>	<M-End>
+1b1b5b5a	<M-S-Tab>																													
+1b1b5b63	<none>					<M-S-Right>	<M-S-Right>													<M-S-Right>										
+1b1b5b64	<none>					<M-S-Left>	<M-S-Left>													<M-S-Left>										
+1b1b5e49	<M-^> I																					<M-S-Tab>								
+1b4631	<M-F> 1												<F1>										<F1>						<F1>	<F1>
+1b4632	<M-F> 2												<F2>										<F2>						<F2>	<F2>
+1b4633	<M-F> 3												<F3>										<F3>						<F3>	<F3>
+1b4634	<M-F> 4												<F4>										<F4>						<F4>	<F4>
+1b4635	<M-F> 5												<F5>										<F5>						<F5>	<F5>
+1b4636	<M-F> 6												<F6>										<F6>						<F6>	<F6>
+1b4637	<M-F> 7												<F7>										<F7>						<F7>	<F7>
+1b4638	<M-F> 8												<F8>										<F8>						<F8>	<F8>
+1b4639	<M-F> 9												<F9>										<F9>						<F9>	<F9>
+1b4641	<M-F> A												<F10>										<F10>						<F10>	<F10>
+1b4642	<M-F> B												<F11>										<F11>						<F11>	<F11>
+1b4643	<M-F> C												<F12>										<F12>						<F12>	<F12>
+1b4644	<M-F> D												<F13>										<F13>						<F13>	<F13>
+1b4645	<M-F> E												<F14>										<F14>						<F14>	<F14>
+1b4646	<M-F> F												<F15>										<F15>						<F15>	<F15>
+1b4647	<M-F> G												<F16>										<F16>						<F16>	<F16>
+1b4648	<M-F> H												<F17>										<F17>						<F17>	<F17>
+1b4649	<M-F> I												<F18>										<F18>						<F18>	<F18>
+1b464a	<M-F> J												<F19>										<F19>						<F19>	<F19>
+1b464b	<M-F> K												<F20>										<F20>						<F20>	<F20>
+1b464c	<M-F> L												<F21>										<F21>						<F21>	<F21>
+1b464d	<M-F> M												<F22>										<F22>						<F22>	<F22>
+1b464e	<M-F> N												<F23>										<F23>						<F23>	<F23>
+1b464f	<M-F> O												<F24>										<F24>						<F24>	<F24>
+1b4650	<M-F> P												<F25>										<F25>						<F25>	<F25>
+1b4651	<M-F> Q												<F26>										<F26>						<F26>	<F26>
+1b4652	<M-F> R												<F27>										<F27>						<F27>	<F27>
+1b4653	<M-F> S												<F28>										<F28>						<F28>	<F28>
+1b4654	<M-F> T												<F29>										<F29>						<F29>	<F29>
+1b4655	<M-F> U												<F30>										<F30>						<F30>	<F30>
+1b4656	<M-F> V												<F31>										<F31>						<F31>	<F31>
+1b4657	<M-F> W												<F32>										<F32>						<F32>	<F32>
+1b4658	<M-F> X												<F33>										<F33>						<F33>	<F33>
+1b4659	<M-F> Y												<F34>										<F34>						<F34>	<F34>
+1b465a	<M-F> Z												<F35>										<F35>						<F35>	<F35>
+1b4661	<M-F> a												<F36>										<F36>						<F36>	<F36>
+1b4662	<M-F> b												<F37>										<F37>						<F37>	<F37>
+1b4663	<M-F> c												<F38>										<F38>						<F38>	<F38>
+1b4664	<M-F> d												<F39>										<F39>						<F39>	<F39>
+1b4665	<M-F> e												<F40>										<F40>						<F40>	<F40>
+1b4666	<M-F> f												<F41>										<F41>						<F41>	<F41>
+1b4667	<M-F> g												<F42>										<F42>						<F42>	<F42>
+1b4668	<M-F> h												<F43>										<F43>						<F43>	<F43>
+1b4669	<M-F> i												<F44>										<F44>						<F44>	<F44>
+1b466a	<M-F> j												<F45>										<F45>						<F45>	<F45>
+1b466b	<M-F> k												<F46>										<F46>						<F46>	<F46>
+1b466d	<M-F> m												<F47>										<F47>						<F47>	<F47>
+1b466e	<M-F> n												<F48>										<F48>						<F48>	<F48>
+1b466f	<M-F> o												<F49>										<F49>						<F49>	<F49>
+1b4670	<M-F> p												<F50>										<F50>						<F50>	<F50>
+1b4671	<M-F> q												<F51>										<F51>						<F51>	<F51>
+1b4672	<M-F> r												<F52>										<F52>						<F52>	<F52>
+1b4673	<M-F> s												<F53>										<F53>						<F53>	<F53>
+1b4674	<M-F> t												<F54>										<F54>						<F54>	<F54>
+1b4675	<M-F> u												<F55>										<F55>						<F55>	<F55>
+1b4676	<M-F> v												<F56>										<F56>						<F56>	<F56>
+1b4677	<M-F> w												<F57>										<F57>						<F57>	<F57>
+1b4678	<M-F> x												<F58>										<F58>						<F58>	<F58>
+1b4679	<M-F> y												<F59>										<F59>						<F59>	<F59>
+1b467a	<M-F> z												<F60>										<F60>						<F60>	<F60>
+1b4f50	<F1>																													
+1b4f51	<F2>																													
+1b4f52	<F3>																													
+1b4f53	<F4>																													
+1b5b31315e	<none>						<F23>													<F23>										
+1b5b31317e	<F1>																													
+1b5b31325e	<none>						<F24>													<F24>										
+1b5b31327e	<F2>																													
+1b5b31333b327e	<S-F3>			<F15>																										
+1b5b31333b337e	<M-F3>			<F51>																										
+1b5b31333b347e	<M-S-F3>			<F63>																										
+1b5b31333b357e	<C-F3>			<F27>																										
+1b5b31333b367e	<C-S-F3>			<F39>																										
+1b5b31335e	<none>						<F25>													<F25>										
+1b5b31337e	<F3>																													
+1b5b31345e	<none>						<F26>													<F26>										
+1b5b31347e	<F4>																													
+1b5b31353b327e	<S-F5>	<F17>	<F17>	<F17>							<F17>	<F17>		<F17>	<F17>		<F17>	<F17>						<F17>	<F17>	<F17>		<F17>		
+1b5b31353b337e	<M-F5>	<F53>	<F53>	<F53>							<F53>	<F53>			<F53>		<F53>	<F53>							<F53>	<F53>		<F53>		
+1b5b31353b357e	<C-F5>	<F29>	<F29>	<F29>							<F29>	<F29>			<F29>		<F29>	<F29>							<F29>	<F29>		<F29>		
+1b5b31353b367e	<C-S-F5>	<F41>	<F41>	<F41>							<F41>	<F41>			<F41>		<F41>	<F41>							<F41>	<F41>		<F41>		
+1b5b31355e	<none>						<F27>													<F27>										
+1b5b31357e	<F5>																													
+1b5b31373b327e	<S-F6>	<F18>	<F18>	<F18>							<F18>	<F18>		<F18>	<F18>		<F18>	<F18>						<F18>	<F18>	<F18>		<F18>		
+1b5b31373b337e	<M-F6>	<F54>	<F54>	<F54>							<F54>	<F54>			<F54>		<F54>	<F54>							<F54>	<F54>		<F54>		
+1b5b31373b357e	<C-F6>	<F30>	<F30>	<F30>							<F30>	<F30>			<F30>		<F30>	<F30>							<F30>	<F30>		<F30>		
+1b5b31373b367e	<C-S-F6>	<F42>	<F42>	<F42>							<F42>	<F42>			<F42>		<F42>	<F42>							<F42>	<F42>		<F42>		
+1b5b31375e	<none>						<F28>													<F28>										
+1b5b31377e	<F6>																													
+1b5b31383b327e	<S-F7>	<F19>	<F19>	<F19>							<F19>	<F19>		<F19>	<F19>		<F19>	<F19>						<F19>	<F19>	<F19>		<F19>		
+1b5b31383b337e	<M-F7>	<F55>	<F55>	<F55>							<F55>	<F55>			<F55>		<F55>	<F55>							<F55>	<F55>		<F55>		
+1b5b31383b357e	<C-F7>	<F31>	<F31>	<F31>							<F31>	<F31>			<F31>		<F31>	<F31>							<F31>	<F31>		<F31>		
+1b5b31383b367e	<C-S-F7>	<F43>	<F43>	<F43>							<F43>	<F43>			<F43>		<F43>	<F43>							<F43>	<F43>		<F43>		
+1b5b31385e	<none>						<F29>													<F29>										
+1b5b31387e	<F7>																													
+1b5b31393b327e	<S-F8>	<F20>	<F20>	<F20>							<F20>	<F20>		<F20>	<F20>		<F20>	<F20>						<F20>	<F20>	<F20>		<F20>		
+1b5b31393b337e	<M-F8>	<F56>	<F56>	<F56>							<F56>	<F56>			<F56>		<F56>	<F56>							<F56>	<F56>		<F56>		
+1b5b31393b357e	<C-F8>	<F32>	<F32>	<F32>							<F32>	<F32>			<F32>		<F32>	<F32>							<F32>	<F32>		<F32>		
+1b5b31393b367e	<C-S-F8>	<F44>	<F44>	<F44>							<F44>	<F44>			<F44>		<F44>	<F44>							<F44>	<F44>		<F44>		
+1b5b31395e	<none>						<F30>													<F30>										
+1b5b31397e	<F8>																													
+1b5b313b3250	<S-F1>	<F13>	<F13>	<F13>							<F13>	<F13>		<F13>	<F13>		<F13>	<F13>						<F13>	<F13>	<F13>		<F13>		
+1b5b313b3251	<S-F2>	<F14>	<F14>	<F14>							<F14>	<F14>		<F14>	<F14>		<F14>	<F14>						<F14>	<F14>	<F14>		<F14>		
+1b5b313b3252	<S-F3>	<F15>	<F15>								<F15>	<F15>		<F15>	<F15>		<F15>	<F15>						<F15>	<F15>	<F15>		<F15>		
+1b5b313b3253	<S-F4>	<F16>	<F16>	<F16>							<F16>	<F16>		<F16>	<F16>		<F16>	<F16>						<F16>	<F16>	<F16>		<F16>		
+1b5b313b3350	<M-F1>	<F49>	<F49>	<F49>							<F49>	<F49>			<F49>		<F49>	<F49>							<F49>	<F49>		<F49>		
+1b5b313b3351	<M-F2>	<F50>	<F50>	<F50>							<F50>	<F50>			<F50>		<F50>	<F50>							<F50>	<F50>		<F50>		
+1b5b313b3352	<M-F3>	<F51>	<F51>								<F51>	<F51>			<F51>		<F51>	<F51>							<F51>	<F51>		<F51>		
+1b5b313b3353	<M-F4>	<F52>	<F52>	<F52>							<F52>	<F52>			<F52>		<F52>	<F52>							<F52>	<F52>		<F52>		
+1b5b313b3450	<M-S-F1>	<F61>	<F61>	<F61>							<F61>	<F61>			<F61>		<F61>	<F61>							<F61>	<F61>		<F61>		
+1b5b313b3451	<M-S-F2>	<F62>	<F62>	<F62>							<F62>	<F62>			<F62>		<F62>	<F62>							<F62>	<F62>		<F62>		
+1b5b313b3452	<M-S-F3>	<F63>	<F63>								<F63>	<F63>			<F63>		<F63>	<F63>							<F63>	<F63>		<F63>		
+1b5b313b3550	<C-F1>	<F25>	<F25>	<F25>							<F25>	<F25>			<F25>		<F25>	<F25>							<F25>	<F25>		<F25>		
+1b5b313b3551	<C-F2>	<F26>	<F26>	<F26>							<F26>	<F26>			<F26>		<F26>	<F26>							<F26>	<F26>		<F26>		
+1b5b313b3552	<C-F3>	<F27>	<F27>								<F27>	<F27>			<F27>		<F27>	<F27>							<F27>	<F27>		<F27>		
+1b5b313b3553	<C-F4>	<F28>	<F28>	<F28>							<F28>	<F28>			<F28>		<F28>	<F28>							<F28>	<F28>		<F28>		
+1b5b313b3650	<C-S-F1>	<F37>	<F37>	<F37>							<F37>	<F37>			<F37>		<F37>	<F37>							<F37>	<F37>		<F37>		
+1b5b313b3651	<C-S-F2>	<F38>	<F38>	<F38>							<F38>	<F38>			<F38>		<F38>	<F38>							<F38>	<F38>		<F38>		
+1b5b313b3652	<C-S-F3>	<F39>	<F39>								<F39>	<F39>			<F39>		<F39>	<F39>							<F39>	<F39>		<F39>		
+1b5b313b3653	<C-S-F4>	<F40>	<F40>	<F40>							<F40>	<F40>			<F40>		<F40>	<F40>							<F40>	<F40>		<F40>		
+1b5b32303b327e	<S-F9>	<F21>	<F21>	<F21>							<F21>	<F21>		<F21>	<F21>		<F21>	<F21>						<F21>	<F21>	<F21>		<F21>		
+1b5b32303b337e	<M-F9>	<F57>	<F57>	<F57>							<F57>	<F57>			<F57>		<F57>	<F57>							<F57>	<F57>		<F57>		
+1b5b32303b357e	<C-F9>	<F33>	<F33>	<F33>							<F33>	<F33>			<F33>		<F33>	<F33>							<F33>	<F33>		<F33>		
+1b5b32303b367e	<C-S-F9>	<F45>	<F45>	<F45>							<F45>	<F45>			<F45>		<F45>	<F45>							<F45>	<F45>		<F45>		
+1b5b32305e	<none>						<F31>													<F31>										
+1b5b32307e	<F9>																													
+1b5b32313b327e	<S-F10>	<F22>	<F22>	<F22>							<F22>	<F22>		<F22>	<F22>		<F22>	<F22>						<F22>	<F22>	<F22>		<F22>		
+1b5b32313b337e	<M-F10>	<F58>	<F58>	<F58>							<F58>	<F58>			<F58>		<F58>	<F58>							<F58>	<F58>		<F58>		
+1b5b32313b357e	<C-F10>	<F34>	<F34>	<F34>							<F34>	<F34>			<F34>		<F34>	<F34>							<F34>	<F34>		<F34>		
+1b5b32313b367e	<C-S-F10>	<F46>	<F46>	<F46>							<F46>	<F46>			<F46>		<F46>	<F46>							<F46>	<F46>		<F46>		
+1b5b32315e	<none>						<F32>													<F32>										
+1b5b32317e	<F10>																													
+1b5b323324	<M-[> 2 3 $						<F21>													<F21>										
+1b5b32333b327e	<S-F11>	<F23>	<F23>	<F23>							<F23>	<F23>		<F23>	<F23>		<F23>	<F23>						<F23>	<F23>	<F23>		<F23>		
+1b5b32333b337e	<M-F11>	<F59>	<F59>	<F59>							<F59>	<F59>			<F59>		<F59>	<F59>							<F59>	<F59>		<F59>		
+1b5b32333b357e	<C-F11>	<F35>	<F35>	<F35>							<F35>	<F35>			<F35>		<F35>	<F35>							<F35>	<F35>		<F35>		
+1b5b32333b367e	<C-S-F11>	<F47>	<F47>	<F47>							<F47>	<F47>			<F47>		<F47>	<F47>							<F47>	<F47>		<F47>		
+1b5b323340	<none>						<F43>													<F43>										
+1b5b32335e	<none>						<F33>													<F33>										
+1b5b32337e	<F11>																													
+1b5b323424	<M-[> 2 4 $						<F22>													<F22>										
+1b5b32343b327e	<S-F12>	<F24>	<F24>	<F24>							<F24>	<F24>		<F24>	<F24>		<F24>	<F24>						<F24>	<F24>	<F24>		<F24>		
+1b5b32343b337e	<M-F12>	<F60>	<F60>	<F60>							<F60>	<F60>			<F60>		<F60>	<F60>							<F60>	<F60>		<F60>		
+1b5b32343b357e	<C-F12>	<F36>	<F36>	<F36>							<F36>	<F36>			<F36>		<F36>	<F36>							<F36>	<F36>		<F36>		
+1b5b32343b367e	<C-S-F12>	<F48>	<F48>	<F48>							<F48>	<F48>			<F48>		<F48>	<F48>							<F48>	<F48>		<F48>		
+1b5b323440	<none>						<F44>													<F44>										
+1b5b32345e	<none>						<F34>													<F34>										
+1b5b32347e	<F12>																													
+1b5b32355e	<none>						<F35>													<F35>										
+1b5b32357e	<F13>																													
+1b5b32365e	<none>						<F36>													<F36>										
+1b5b32367e	<F14>																													
+1b5b32385e	<none>						<F37>													<F37>										
+1b5b32387e	<F15>																													
+1b5b32395e	<none>						<F38>													<F38>										
+1b5b32397e	<F16>																													
+1b5b33315e	<none>						<F39>													<F39>										
+1b5b33317e	<F17>																													
+1b5b33325e	<none>						<F40>													<F40>										
+1b5b33327e	<F18>																													
+1b5b33335e	<none>						<F41>													<F41>										
+1b5b33337e	<F19>																													
+1b5b33345e	<none>						<F42>													<F42>										
+1b5b33347e	<F20>																													
+1b5b5b41	A							<F1>														<F1>					<F1>			
+1b5b5b42	B							<F2>														<F2>					<F2>			
+1b5b5b43	C							<F3>														<F3>					<F3>			
+1b5b5b44	D							<F4>														<F4>					<F4>			
+1b5b5b45	E							<F5>														<F5>					<F5>			
+1b4f40	<M-O> @																													
+1b5b40	<none>																													
+1b4f41	<Up>																													
+1b5b41	<Up>																													
+1b4f42	<Down>																													
+1b5b42	<Down>																													
+1b4f47	<M-O> G																													
+1b4f49	<M-O> I																													
+1b5b49	<none>																													
+1b4f4a	<M-O> J																													
+1b5b4a	<none>																													
+1b4f4b	<M-O> K																													
+1b5b4b	<none>																													
+1b4f4c	<M-O> L																													
+1b4f4d	<CR>																													
+1b5b4d	<M-[> M																													
+1b4f4e	<M-O> N																													
+1b5b4e	<none>																													
+1b4f4f	<M-O> O																													
+1b5b4f	<none>																													
+1b5b50	<F1>																													
+1b5b51	<F2>																													
+1b5b52	<F3>																													
+1b4f54	<M-O> T																													
+1b4f55	<M-O> U																													
+1b4f56	<M-O> V																													
+1b5b56	<none>																													
+1b4f57	<M-O> W																													
+1b5b57	<none>																													
+1b4f58	=																													
+1b5b58	<none>																													
+1b4f59	<M-O> Y																													
+1b5b59	<none>																													
+1b4f5a	<S-Tab>																													
+1b4f5b	<M-O> [																													
+1b5b5b	<none>																													
+1b4f5c	<M-O> \																													
+1b5b5c	<none>																													
+1b4f5d	<M-O> ]																													
+1b5b5d	<none>																													
+1b4f5e	<M-O> ^																													
+1b5b5e	<none>																													
+1b4f5f	<M-O> _																													
+1b5b5f	<none>																													
+1b4f60	<M-O> `																													
+1b5b60	<none>																													
+1b4f62	<M-O> b																													
+1b4f65	<M-O> e																													
+1b5b65	<none>																													
+1b4f66	<M-O> f																													
+1b5b66	<none>																													
+1b4f67	<M-O> g																													
+1b5b67	<none>																													
+1b4f68	<M-O> h																													
+1b5b68	<none>																													
+1b4f69	<M-O> i																													
+1b5b69	<none>																													
+1b4f6a	*																													
+1b5b6a	<none>																													
+1b4f6b	+																													
+1b5b6b	<none>																													
+1b4f6c	,																													
+1b5b6c	<none>																													
+1b4f6d	-																													
+1b5b6d	<none>																													
+1b4f6e	<kDel>																													
+1b5b6e	<none>																													
+1b4f6f	/																													
+1b5b6f	<none>																													
+1b4f70	<kInsert>																													
+1b5b70	<none>																													
+1b4f71	<kEnd>																													
+1b5b71	<none>																													
+1b4f72	<Down>																													
+1b5b72	<none>																													
+1b4f73	<kPageDown>																													
+1b5b73	<none>																													
+1b4f74	<Left>																													
+1b5b74	<none>																													
+1b4f75	<kOrigin>																													
+1b5b75	<C-Space>																													
+1b4f76	<Right>																													
+1b5b76	<none>																													
+1b4f77	<kHome>																													
+1b5b77	<none>																													
+1b4f78	<Up>																													
+1b5b78	<none>																													
+1b4f79	<kPageUp>																													
+1b5b79	<none>																													
+1b4f7a	<M-O> z																													
+1b5b7a	<none>																													
+1b4f7b	<M-O> {																													
+1b5b7b	<none>																													
+1b4f7c	<M-O> |																													
+1b5b7c	<none>																													
+1b4f7d	<M-O> }																													
+1b5b7d	<none>																													
+1b4f7e	<M-O> ~																													
+1b5b7e	<none>																													
+1b5b307e	<none>																													
+1b5b303b327e	<none>																													
+1b5b303b357e	<none>																													
+1b5b3024	<M-[> 0 $																													
+1b5b305e	<none>																													
+1b5b3040	<none>																													
+1b5b313b357e	<C-Find>																													
+1b5b315e	<none>																													
+1b5b3140	<none>																													
+1b5b323b357e	<C-Insert>																													
+1b5b3240	<none>																													
+1b5b3340	<none>																													
+1b5b343b357e	<C-Select>																													
+1b5b3424	<M-[> 4 $																													
+1b5b345e	<none>																													
+1b5b3440	<none>																													
+1b5b353b327e	<S-PageUp>																													
+1b5b353b357e	<C-PageUp>																													
+1b5b3524	<M-[> 5 $																													
+1b5b355e	<none>																													
+1b5b3540	<none>																													
+1b5b363b327e	<S-PageDown>																													
+1b5b363b357e	<C-PageDown>																													
+1b5b3624	<M-[> 6 $																													
+1b5b365e	<none>																													
+1b5b3640	<none>																													
+1b5b373b327e	<S-Home>																													
+1b5b373b357e	<C-Home>																													
+1b5b383b327e	<S-End>																													
+1b5b383b357e	<C-End>																													
+1b5b3840	<none>																													
+1b5b397e	<none>																													
+1b5b393b327e	<none>																													
+1b5b393b357e	<none>																													
+1b5b3924	<M-[> 9 $																													
+1b5b395e	<none>																													
+1b5b3940	<none>																													
+1b5b31307e	<none>																													
+1b5b31303b327e	<none>																													
+1b5b31303b357e	<none>																													
+1b5b313024	<M-[> 1 0 $																													
+1b5b31305e	<none>																													
+1b5b313040	<none>																													
+1b5b31313b327e	<S-F1>																													
+1b5b31313b357e	<C-F1>																													
+1b5b313124	<M-[> 1 1 $																													
+1b5b313140	<none>																													
+1b5b31323b327e	<S-F2>																													
+1b5b31323b357e	<C-F2>																													
+1b5b313224	<M-[> 1 2 $																													
+1b5b313240	<none>																													
+1b5b313324	<M-[> 1 3 $																													
+1b5b313340	<none>																													
+1b5b31343b327e	<S-F4>																													
+1b5b31343b357e	<C-F4>																													
+1b5b313424	<M-[> 1 4 $																													
+1b5b313440	<none>																													
+1b5b313524	<M-[> 1 5 $																													
+1b5b313540	<none>																													
+1b5b31367e	<none>																													
+1b5b31363b327e	<none>																													
+1b5b31363b357e	<none>																													
+1b5b313624	<M-[> 1 6 $																													
+1b5b31365e	<none>																													
+1b5b313640	<none>																													
+1b5b313724	<M-[> 1 7 $																													
+1b5b313740	<none>																													
+1b5b313824	<M-[> 1 8 $																													
+1b5b313840	<none>																													
+1b5b313924	<M-[> 1 9 $																													
+1b5b313940	<none>																													
+1b5b323024	<M-[> 2 0 $																													
+1b5b323040	<none>																													
+1b5b323124	<M-[> 2 1 $																													
+1b5b323140	<none>																													
+1b5b32327e	<none>																													
+1b5b32323b327e	<none>																													
+1b5b32323b357e	<none>																													
+1b5b323224	<M-[> 2 2 $																													
+1b5b32325e	<none>																													
+1b5b323240	<none>																													
+1b5b32353b327e	<S-F13>																													
+1b5b32353b357e	<C-F13>																													
+1b5b323524	<M-[> 2 5 $																													
+1b5b323540	<none>																													
+1b5b32363b327e	<S-F14>																													
+1b5b32363b357e	<C-F14>																													
+1b5b323624	<M-[> 2 6 $																													
+1b5b323640	<none>																													
+1b5b32377e	<none>																													
+1b5b32373b327e	<none>																													
+1b5b32373b357e	<none>																													
+1b5b323724	<M-[> 2 7 $																													
+1b5b32375e	<none>																													
+1b5b323740	<none>																													
+1b5b32383b327e	<S-F15>																													
+1b5b32383b357e	<C-F15>																													
+1b5b323824	<M-[> 2 8 $																													
+1b5b323840	<none>																													
+1b5b32393b327e	<S-F16>																													
+1b5b32393b357e	<C-F16>																													
+1b5b323924	<M-[> 2 9 $																													
+1b5b323940	<none>																													
+1b5b33307e	<none>																													
+1b5b33303b327e	<none>																													
+1b5b33303b357e	<none>																													
+1b5b333024	<M-[> 3 0 $																													
+1b5b33305e	<none>																													
+1b5b333040	<none>																													
+1b5b33313b327e	<S-F17>																													
+1b5b33313b357e	<C-F17>																													
+1b5b333124	<M-[> 3 1 $																													
+1b5b333140	<none>																													
+1b5b33323b327e	<S-F18>																													
+1b5b33323b357e	<C-F18>																													
+1b5b333224	<M-[> 3 2 $																													
+1b5b333240	<none>																													
+1b5b33333b327e	<S-F19>																													
+1b5b33333b357e	<C-F19>																													
+1b5b333324	<M-[> 3 3 $																													
+1b5b333340	<none>																													
+1b5b33343b327e	<S-F20>																													
+1b5b33343b357e	<C-F20>																													
+1b5b333424	<M-[> 3 4 $																													
+1b5b333440	<none>																													
+1b08	<M-C-H>												<M-Del>										<M-Del>					<M-BS>	<M-BS>	<M-BS>
+1b1a	<M-C-Z>							<C-Z>	<C-Z>																					
+1b1b4f61	<M-O> a																													
+1b1b4f63	<M-O> c																													
+1b1b4f64	<M-O> d																													
+1b1b5b325e	<none>																													
+1b1b5b335e	<none>																													
+1b1b5b3740	<none>																													
+1b1b5b375e	<none>																													
+1b1b5b385e	<none>																													
+1b1b5b3b3252	<M-S-F3>																													
+1b1b5b45	<none>																													
+1b1b5b46	<M-End>																													
+1b1b5b47	<none>																													
+1b1b5b61	<none>																													
+1b1b5b62	<none>																													
+1b5e5a	<M-^> Z																				<C-Z>	<C-Z>					<C-Z>			
+1b7f	<M-BS>																												<M-Del>	<M-Del>
+1b1b4631	<M-F> 1												<M-F1>										<M-F1>						<M-F1>	<M-F1>
+1b1b4632	<M-F> 2												<M-F2>										<M-F2>						<M-F2>	<M-F2>
+1b1b4633	<M-F> 3												<M-F3>										<M-F3>						<M-F3>	<M-F3>
+1b1b4634	<M-F> 4												<M-F4>										<M-F4>						<M-F4>	<M-F4>
+1b1b4635	<M-F> 5												<M-F5>										<M-F5>						<M-F5>	<M-F5>
+1b1b4636	<M-F> 6												<M-F6>										<M-F6>						<M-F6>	<M-F6>
+1b1b4637	<M-F> 7												<M-F7>										<M-F7>						<M-F7>	<M-F7>
+1b1b4638	<M-F> 8												<M-F8>										<M-F8>						<M-F8>	<M-F8>
+1b1b4639	<M-F> 9												<M-F9>										<M-F9>						<M-F9>	<M-F9>
+1b1b4641	<M-F> A												<M-F10>										<M-F10>						<M-F10>	<M-F10>
+1b1b4642	<M-F> B												<M-F11>										<M-F11>						<M-F11>	<M-F11>
+1b1b4643	<M-F> C												<M-F12>										<M-F12>						<M-F12>	<M-F12>
+1b1b4644	<M-F> D												<M-F13>										<M-F13>						<M-F13>	<M-F13>
+1b1b4645	<M-F> E												<M-F14>										<M-F14>						<M-F14>	<M-F14>
+1b1b4646	<M-F> F												<M-F15>										<M-F15>						<M-F15>	<M-F15>
+1b1b4647	<M-F> G												<M-F16>										<M-F16>						<M-F16>	<M-F16>
+1b1b4648	<M-F> H												<M-F17>										<M-F17>						<M-F17>	<M-F17>
+1b1b4649	<M-F> I												<M-F18>										<M-F18>						<M-F18>	<M-F18>
+1b1b464a	<M-F> J												<M-F19>										<M-F19>						<M-F19>	<M-F19>
+1b1b464b	<M-F> K												<M-F20>										<M-F20>						<M-F20>	<M-F20>
+1b1b464c	<M-F> L												<M-F21>										<M-F21>						<M-F21>	<M-F21>
+1b1b464d	<M-F> M												<M-F22>										<M-F22>						<M-F22>	<M-F22>
+1b1b464e	<M-F> N												<M-F23>										<M-F23>						<M-F23>	<M-F23>
+1b1b464f	<M-F> O												<M-F24>										<M-F24>						<M-F24>	<M-F24>
+1b1b4650	<M-F> P												<M-F25>										<M-F25>						<M-F25>	<M-F25>
+1b1b4651	<M-F> Q												<M-F26>										<M-F26>						<M-F26>	<M-F26>
+1b1b4652	<M-F> R												<M-F27>										<M-F27>						<M-F27>	<M-F27>
+1b1b4653	<M-F> S												<M-F28>										<M-F28>						<M-F28>	<M-F28>
+1b1b4654	<M-F> T												<M-F29>										<M-F29>						<M-F29>	<M-F29>
+1b1b4655	<M-F> U												<M-F30>										<M-F30>						<M-F30>	<M-F30>
+1b1b4656	<M-F> V												<M-F31>										<M-F31>						<M-F31>	<M-F31>
+1b1b4657	<M-F> W												<M-F32>										<M-F32>						<M-F32>	<M-F32>
+1b1b4658	<M-F> X												<M-F33>										<M-F33>						<M-F33>	<M-F33>
+1b1b4659	<M-F> Y												<M-F34>										<M-F34>						<M-F34>	<M-F34>
+1b1b465a	<M-F> Z												<M-F35>										<M-F35>						<M-F35>	<M-F35>
+1b1b4661	<M-F> a												<M-F36>										<M-F36>						<M-F36>	<M-F36>
+1b1b4662	<M-F> b												<M-F37>										<M-F37>						<M-F37>	<M-F37>
+1b1b4663	<M-F> c												<M-F38>										<M-F38>						<M-F38>	<M-F38>
+1b1b4664	<M-F> d												<M-F39>										<M-F39>						<M-F39>	<M-F39>
+1b1b4665	<M-F> e												<M-F40>										<M-F40>						<M-F40>	<M-F40>
+1b1b4666	<M-F> f												<M-F41>										<M-F41>						<M-F41>	<M-F41>
+1b1b4667	<M-F> g												<M-F42>										<M-F42>						<M-F42>	<M-F42>
+1b1b4668	<M-F> h												<M-F43>										<M-F43>						<M-F43>	<M-F43>
+1b1b4669	<M-F> i												<M-F44>										<M-F44>						<M-F44>	<M-F44>
+1b1b466a	<M-F> j												<M-F45>										<M-F45>						<M-F45>	<M-F45>
+1b1b466b	<M-F> k												<M-F46>										<M-F46>						<M-F46>	<M-F46>
+1b1b466d	<M-F> m												<M-F47>										<M-F47>						<M-F47>	<M-F47>
+1b1b466e	<M-F> n												<M-F48>										<M-F48>						<M-F48>	<M-F48>
+1b1b466f	<M-F> o												<M-F49>										<M-F49>						<M-F49>	<M-F49>
+1b1b4670	<M-F> p												<M-F50>										<M-F50>						<M-F50>	<M-F50>
+1b1b4671	<M-F> q												<M-F51>										<M-F51>						<M-F51>	<M-F51>
+1b1b4672	<M-F> r												<M-F52>										<M-F52>						<M-F52>	<M-F52>
+1b1b4673	<M-F> s												<M-F53>										<M-F53>						<M-F53>	<M-F53>
+1b1b4674	<M-F> t												<M-F54>										<M-F54>						<M-F54>	<M-F54>
+1b1b4675	<M-F> u												<M-F55>										<M-F55>						<M-F55>	<M-F55>
+1b1b4676	<M-F> v												<M-F56>										<M-F56>						<M-F56>	<M-F56>
+1b1b4677	<M-F> w												<M-F57>										<M-F57>						<M-F57>	<M-F57>
+1b1b4678	<M-F> x												<M-F58>										<M-F58>						<M-F58>	<M-F58>
+1b1b4679	<M-F> y												<M-F59>										<M-F59>						<M-F59>	<M-F59>
+1b1b467a	<M-F> z												<M-F60>										<M-F60>						<M-F60>	<M-F60>
+1b1b4f50	<M-F1>																													
+1b1b4f51	<M-F2>																													
+1b1b4f52	<M-F3>																													
+1b1b4f53	<M-F4>																													
+1b1b5b31315e	<none>						<M-F23>													<M-F23>										
+1b1b5b31317e	<M-F1>																													
+1b1b5b31325e	<none>						<M-F24>													<M-F24>										
+1b1b5b31327e	<M-F2>																													
+1b1b5b31333b327e	<M-S-F3>			<M-F15>																										
+1b1b5b31333b337e	<M-F3>			<M-F51>																										
+1b1b5b31333b347e	<M-S-F3>			<M-F63>																										
+1b1b5b31333b357e	<M-C-F3>			<M-F27>																										
+1b1b5b31333b367e	<M-C-S-F3>			<M-F39>																										
+1b1b5b31335e	<none>						<M-F25>													<M-F25>										
+1b1b5b31337e	<M-F3>																													
+1b1b5b31345e	<none>						<M-F26>													<M-F26>										
+1b1b5b31347e	<M-F4>																													
+1b1b5b31353b327e	<M-S-F5>	<M-F17>	<M-F17>	<M-F17>							<M-F17>	<M-F17>		<M-F17>	<M-F17>		<M-F17>	<M-F17>						<M-F17>	<M-F17>	<M-F17>		<M-F17>		
+1b1b5b31353b337e	<M-F5>	<M-F53>	<M-F53>	<M-F53>							<M-F53>	<M-F53>			<M-F53>		<M-F53>	<M-F53>							<M-F53>	<M-F53>		<M-F53>		
+1b1b5b31353b357e	<M-C-F5>	<M-F29>	<M-F29>	<M-F29>							<M-F29>	<M-F29>			<M-F29>		<M-F29>	<M-F29>							<M-F29>	<M-F29>		<M-F29>		
+1b1b5b31353b367e	<M-C-S-F5>	<M-F41>	<M-F41>	<M-F41>							<M-F41>	<M-F41>			<M-F41>		<M-F41>	<M-F41>							<M-F41>	<M-F41>		<M-F41>		
+1b1b5b31355e	<none>						<M-F27>													<M-F27>										
+1b1b5b31357e	<M-F5>																													
+1b1b5b31373b327e	<M-S-F6>	<M-F18>	<M-F18>	<M-F18>							<M-F18>	<M-F18>		<M-F18>	<M-F18>		<M-F18>	<M-F18>						<M-F18>	<M-F18>	<M-F18>		<M-F18>		
+1b1b5b31373b337e	<M-F6>	<M-F54>	<M-F54>	<M-F54>							<M-F54>	<M-F54>			<M-F54>		<M-F54>	<M-F54>							<M-F54>	<M-F54>		<M-F54>		
+1b1b5b31373b357e	<M-C-F6>	<M-F30>	<M-F30>	<M-F30>							<M-F30>	<M-F30>			<M-F30>		<M-F30>	<M-F30>							<M-F30>	<M-F30>		<M-F30>		
+1b1b5b31373b367e	<M-C-S-F6>	<M-F42>	<M-F42>	<M-F42>							<M-F42>	<M-F42>			<M-F42>		<M-F42>	<M-F42>							<M-F42>	<M-F42>		<M-F42>		
+1b1b5b31375e	<none>						<M-F28>													<M-F28>										
+1b1b5b31377e	<M-F6>																													
+1b1b5b31383b327e	<M-S-F7>	<M-F19>	<M-F19>	<M-F19>							<M-F19>	<M-F19>		<M-F19>	<M-F19>		<M-F19>	<M-F19>						<M-F19>	<M-F19>	<M-F19>		<M-F19>		
+1b1b5b31383b337e	<M-F7>	<M-F55>	<M-F55>	<M-F55>							<M-F55>	<M-F55>			<M-F55>		<M-F55>	<M-F55>							<M-F55>	<M-F55>		<M-F55>		
+1b1b5b31383b357e	<M-C-F7>	<M-F31>	<M-F31>	<M-F31>							<M-F31>	<M-F31>			<M-F31>		<M-F31>	<M-F31>							<M-F31>	<M-F31>		<M-F31>		
+1b1b5b31383b367e	<M-C-S-F7>	<M-F43>	<M-F43>	<M-F43>							<M-F43>	<M-F43>			<M-F43>		<M-F43>	<M-F43>							<M-F43>	<M-F43>		<M-F43>		
+1b1b5b31385e	<none>						<M-F29>													<M-F29>										
+1b1b5b31387e	<M-F7>																													
+1b1b5b31393b327e	<M-S-F8>	<M-F20>	<M-F20>	<M-F20>							<M-F20>	<M-F20>		<M-F20>	<M-F20>		<M-F20>	<M-F20>						<M-F20>	<M-F20>	<M-F20>		<M-F20>		
+1b1b5b31393b337e	<M-F8>	<M-F56>	<M-F56>	<M-F56>							<M-F56>	<M-F56>			<M-F56>		<M-F56>	<M-F56>							<M-F56>	<M-F56>		<M-F56>		
+1b1b5b31393b357e	<M-C-F8>	<M-F32>	<M-F32>	<M-F32>							<M-F32>	<M-F32>			<M-F32>		<M-F32>	<M-F32>							<M-F32>	<M-F32>		<M-F32>		
+1b1b5b31393b367e	<M-C-S-F8>	<M-F44>	<M-F44>	<M-F44>							<M-F44>	<M-F44>			<M-F44>		<M-F44>	<M-F44>							<M-F44>	<M-F44>		<M-F44>		
+1b1b5b31395e	<none>						<M-F30>													<M-F30>										
+1b1b5b31397e	<M-F8>																													
+1b1b5b313b3250	<M-S-F1>	<M-F13>	<M-F13>	<M-F13>							<M-F13>	<M-F13>		<M-F13>	<M-F13>		<M-F13>	<M-F13>						<M-F13>	<M-F13>	<M-F13>		<M-F13>		
+1b1b5b313b3251	<M-S-F2>	<M-F14>	<M-F14>	<M-F14>							<M-F14>	<M-F14>		<M-F14>	<M-F14>		<M-F14>	<M-F14>						<M-F14>	<M-F14>	<M-F14>		<M-F14>		
+1b1b5b313b3252	<M-S-F3>	<M-F15>	<M-F15>								<M-F15>	<M-F15>		<M-F15>	<M-F15>		<M-F15>	<M-F15>						<M-F15>	<M-F15>	<M-F15>		<M-F15>		
+1b1b5b313b3253	<M-S-F4>	<M-F16>	<M-F16>	<M-F16>							<M-F16>	<M-F16>		<M-F16>	<M-F16>		<M-F16>	<M-F16>						<M-F16>	<M-F16>	<M-F16>		<M-F16>		
+1b1b5b313b3350	<M-F1>	<M-F49>	<M-F49>	<M-F49>							<M-F49>	<M-F49>			<M-F49>		<M-F49>	<M-F49>							<M-F49>	<M-F49>		<M-F49>		
+1b1b5b313b3351	<M-F2>	<M-F50>	<M-F50>	<M-F50>							<M-F50>	<M-F50>			<M-F50>		<M-F50>	<M-F50>							<M-F50>	<M-F50>		<M-F50>		
+1b1b5b313b3352	<M-F3>	<M-F51>	<M-F51>								<M-F51>	<M-F51>			<M-F51>		<M-F51>	<M-F51>							<M-F51>	<M-F51>		<M-F51>		
+1b1b5b313b3353	<M-F4>	<M-F52>	<M-F52>	<M-F52>							<M-F52>	<M-F52>			<M-F52>		<M-F52>	<M-F52>							<M-F52>	<M-F52>		<M-F52>		
+1b1b5b313b3450	<M-S-F1>	<M-F61>	<M-F61>	<M-F61>							<M-F61>	<M-F61>			<M-F61>		<M-F61>	<M-F61>							<M-F61>	<M-F61>		<M-F61>		
+1b1b5b313b3451	<M-S-F2>	<M-F62>	<M-F62>	<M-F62>							<M-F62>	<M-F62>			<M-F62>		<M-F62>	<M-F62>							<M-F62>	<M-F62>		<M-F62>		
+1b1b5b313b3452	<M-S-F3>	<M-F63>	<M-F63>								<M-F63>	<M-F63>			<M-F63>		<M-F63>	<M-F63>							<M-F63>	<M-F63>		<M-F63>		
+1b1b5b313b3550	<M-C-F1>	<M-F25>	<M-F25>	<M-F25>							<M-F25>	<M-F25>			<M-F25>		<M-F25>	<M-F25>							<M-F25>	<M-F25>		<M-F25>		
+1b1b5b313b3551	<M-C-F2>	<M-F26>	<M-F26>	<M-F26>							<M-F26>	<M-F26>			<M-F26>		<M-F26>	<M-F26>							<M-F26>	<M-F26>		<M-F26>		
+1b1b5b313b3552	<M-C-F3>	<M-F27>	<M-F27>								<M-F27>	<M-F27>			<M-F27>		<M-F27>	<M-F27>							<M-F27>	<M-F27>		<M-F27>		
+1b1b5b313b3553	<M-C-F4>	<M-F28>	<M-F28>	<M-F28>							<M-F28>	<M-F28>			<M-F28>		<M-F28>	<M-F28>							<M-F28>	<M-F28>		<M-F28>		
+1b1b5b313b3650	<M-C-S-F1>	<M-F37>	<M-F37>	<M-F37>							<M-F37>	<M-F37>			<M-F37>		<M-F37>	<M-F37>							<M-F37>	<M-F37>		<M-F37>		
+1b1b5b313b3651	<M-C-S-F2>	<M-F38>	<M-F38>	<M-F38>							<M-F38>	<M-F38>			<M-F38>		<M-F38>	<M-F38>							<M-F38>	<M-F38>		<M-F38>		
+1b1b5b313b3652	<M-C-S-F3>	<M-F39>	<M-F39>								<M-F39>	<M-F39>			<M-F39>		<M-F39>	<M-F39>							<M-F39>	<M-F39>		<M-F39>		
+1b1b5b313b3653	<M-C-S-F4>	<M-F40>	<M-F40>	<M-F40>							<M-F40>	<M-F40>			<M-F40>		<M-F40>	<M-F40>							<M-F40>	<M-F40>		<M-F40>		
+1b1b5b32303b327e	<M-S-F9>	<M-F21>	<M-F21>	<M-F21>							<M-F21>	<M-F21>		<M-F21>	<M-F21>		<M-F21>	<M-F21>						<M-F21>	<M-F21>	<M-F21>		<M-F21>		
+1b1b5b32303b337e	<M-F9>	<M-F57>	<M-F57>	<M-F57>							<M-F57>	<M-F57>			<M-F57>		<M-F57>	<M-F57>							<M-F57>	<M-F57>		<M-F57>		
+1b1b5b32303b357e	<M-C-F9>	<M-F33>	<M-F33>	<M-F33>							<M-F33>	<M-F33>			<M-F33>		<M-F33>	<M-F33>							<M-F33>	<M-F33>		<M-F33>		
+1b1b5b32303b367e	<M-C-S-F9>	<M-F45>	<M-F45>	<M-F45>							<M-F45>	<M-F45>			<M-F45>		<M-F45>	<M-F45>							<M-F45>	<M-F45>		<M-F45>		
+1b1b5b32305e	<none>						<M-F31>													<M-F31>										
+1b1b5b32307e	<M-F9>																													
+1b1b5b32313b327e	<M-S-F10>	<M-F22>	<M-F22>	<M-F22>							<M-F22>	<M-F22>		<M-F22>	<M-F22>		<M-F22>	<M-F22>						<M-F22>	<M-F22>	<M-F22>		<M-F22>		
+1b1b5b32313b337e	<M-F10>	<M-F58>	<M-F58>	<M-F58>							<M-F58>	<M-F58>			<M-F58>		<M-F58>	<M-F58>							<M-F58>	<M-F58>		<M-F58>		
+1b1b5b32313b357e	<M-C-F10>	<M-F34>	<M-F34>	<M-F34>							<M-F34>	<M-F34>			<M-F34>		<M-F34>	<M-F34>							<M-F34>	<M-F34>		<M-F34>		
+1b1b5b32313b367e	<M-C-S-F10>	<M-F46>	<M-F46>	<M-F46>							<M-F46>	<M-F46>			<M-F46>		<M-F46>	<M-F46>							<M-F46>	<M-F46>		<M-F46>		
+1b1b5b32315e	<none>						<M-F32>													<M-F32>										
+1b1b5b32317e	<M-F10>																													
+1b1b5b323324	<M-[> 2 3 $						<M-F21>													<M-F21>										
+1b1b5b32333b327e	<M-S-F11>	<M-F23>	<M-F23>	<M-F23>							<M-F23>	<M-F23>		<M-F23>	<M-F23>		<M-F23>	<M-F23>						<M-F23>	<M-F23>	<M-F23>		<M-F23>		
+1b1b5b32333b337e	<M-F11>	<M-F59>	<M-F59>	<M-F59>							<M-F59>	<M-F59>			<M-F59>		<M-F59>	<M-F59>							<M-F59>	<M-F59>		<M-F59>		
+1b1b5b32333b357e	<M-C-F11>	<M-F35>	<M-F35>	<M-F35>							<M-F35>	<M-F35>			<M-F35>		<M-F35>	<M-F35>							<M-F35>	<M-F35>		<M-F35>		
+1b1b5b32333b367e	<M-C-S-F11>	<M-F47>	<M-F47>	<M-F47>							<M-F47>	<M-F47>			<M-F47>		<M-F47>	<M-F47>							<M-F47>	<M-F47>		<M-F47>		
+1b1b5b323340	<none>						<M-F43>													<M-F43>										
+1b1b5b32335e	<none>						<M-F33>													<M-F33>										
+1b1b5b32337e	<M-F11>																													
+1b1b5b323424	<M-[> 2 4 $						<M-F22>													<M-F22>										
+1b1b5b32343b327e	<M-S-F12>	<M-F24>	<M-F24>	<M-F24>							<M-F24>	<M-F24>		<M-F24>	<M-F24>		<M-F24>	<M-F24>						<M-F24>	<M-F24>	<M-F24>		<M-F24>		
+1b1b5b32343b337e	<M-F12>	<M-F60>	<M-F60>	<M-F60>							<M-F60>	<M-F60>			<M-F60>		<M-F60>	<M-F60>							<M-F60>	<M-F60>		<M-F60>		
+1b1b5b32343b357e	<M-C-F12>	<M-F36>	<M-F36>	<M-F36>							<M-F36>	<M-F36>			<M-F36>		<M-F36>	<M-F36>							<M-F36>	<M-F36>		<M-F36>		
+1b1b5b32343b367e	<M-C-S-F12>	<M-F48>	<M-F48>	<M-F48>							<M-F48>	<M-F48>			<M-F48>		<M-F48>	<M-F48>							<M-F48>	<M-F48>		<M-F48>		
+1b1b5b323440	<none>						<M-F44>													<M-F44>										
+1b1b5b32345e	<none>						<M-F34>													<M-F34>										
+1b1b5b32347e	<M-F12>																													
+1b1b5b32355e	<none>						<M-F35>													<M-F35>										
+1b1b5b32357e	<M-F13>																													
+1b1b5b32365e	<none>						<M-F36>													<M-F36>										
+1b1b5b32367e	<M-F14>																													
+1b1b5b32385e	<none>						<M-F37>													<M-F37>										
+1b1b5b32387e	<M-F15>																													
+1b1b5b32395e	<none>						<M-F38>													<M-F38>										
+1b1b5b32397e	<M-F16>																													
+1b1b5b33315e	<none>						<M-F39>													<M-F39>										
+1b1b5b33317e	<M-F17>																													
+1b1b5b33325e	<none>						<M-F40>													<M-F40>										
+1b1b5b33327e	<M-F18>																													
+1b1b5b33335e	<none>						<M-F41>													<M-F41>										
+1b1b5b33337e	<M-F19>																													
+1b1b5b33345e	<none>						<M-F42>													<M-F42>										
+1b1b5b33347e	<M-F20>																													
+1b1b5b5b41	A							<M-F1>														<M-F1>					<M-F1>			
+1b1b5b5b42	B							<M-F2>														<M-F2>					<M-F2>			
+1b1b5b5b43	C							<M-F3>														<M-F3>					<M-F3>			
+1b1b5b5b44	D							<M-F4>														<M-F4>					<M-F4>			
+1b1b5b5b45	E							<M-F5>														<M-F5>					<M-F5>			
+1b1b4f40	<M-O> @																													
+1b1b5b40	<none>																													
+1b1b4f41	<M-Up>																													
+1b1b5b41	<M-Up>																													
+1b1b4f42	<M-Down>																													
+1b1b5b42	<M-Down>																													
+1b1b4f47	<M-O> G																													
+1b1b4f49	<M-O> I																													
+1b1b5b49	<Esc>																													
+1b1b4f4a	<M-O> J																													
+1b1b5b4a	<none>																													
+1b1b4f4b	<M-O> K																													
+1b1b5b4b	<none>																													
+1b1b4f4c	<M-O> L																													
+1b1b4f4d	<M-CR>																													
+1b1b5b4d	<M-[> M																													
+1b1b4f4e	<M-O> N																													
+1b1b5b4e	<none>																													
+1b1b4f4f	<M-O> O																													
+1b1b5b4f	<Esc>																													
+1b1b5b50	<M-F1>																													
+1b1b5b51	<M-F2>																													
+1b1b5b52	<M-F3>																													
+1b1b4f54	<M-O> T																													
+1b1b4f55	<M-O> U																													
+1b1b4f56	<M-O> V																													
+1b1b5b56	<none>																													
+1b1b4f57	<M-O> W																													
+1b1b5b57	<none>																													
+1b1b4f58	<M-=>																													
+1b1b5b58	<none>																													
+1b1b4f59	<M-O> Y																													
+1b1b5b59	<none>																													
+1b1b4f5a	<M-S-Tab>																													
+1b1b4f5b	<M-O> [																													
+1b1b5b5b	<none>																													
+1b1b4f5c	<M-O> \																													
+1b1b5b5c	<none>																													
+1b1b4f5d	<M-O> ]																													
+1b1b5b5d	<none>																													
+1b1b4f5e	<M-O> ^																													
+1b1b5b5e	<none>																													
+1b1b4f5f	<M-O> _																													
+1b1b5b5f	<none>																													
+1b1b4f60	<M-O> `																													
+1b1b5b60	<none>																													
+1b1b4f62	<M-O> b																													
+1b1b4f65	<M-O> e																													
+1b1b5b65	<none>																													
+1b1b4f66	<M-O> f																													
+1b1b5b66	<none>																													
+1b1b4f67	<M-O> g																													
+1b1b5b67	<none>																													
+1b1b4f68	<M-O> h																													
+1b1b5b68	<none>																													
+1b1b4f69	<M-O> i																													
+1b1b5b69	<none>																													
+1b1b4f6a	<M-*>																													
+1b1b5b6a	<none>																													
+1b1b4f6b	<M-+>																													
+1b1b5b6b	<none>																													
+1b1b4f6c	<M-,>																													
+1b1b5b6c	<none>																													
+1b1b4f6d	<M-->																													
+1b1b5b6d	<none>																													
+1b1b4f6e	<M-kDel>																													
+1b1b5b6e	<none>																													
+1b1b4f6f	<M-/>																													
+1b1b5b6f	<none>																													
+1b1b4f70	<M-kInsert>																													
+1b1b5b70	<none>																													
+1b1b4f71	<M-kEnd>																													
+1b1b5b71	<none>																													
+1b1b4f72	<M-Down>																													
+1b1b5b72	<none>																													
+1b1b4f73	<M-kPageDown>																													
+1b1b5b73	<none>																													
+1b1b4f74	<M-Left>																													
+1b1b4f75	<M-kOrigin>																													
+1b1b4f76	<M-Right>																													
+1b1b5b76	<none>																													
+1b1b4f77	<M-kHome>																													
+1b1b5b77	<none>																													
+1b1b4f78	<M-Up>																													
+1b1b5b78	<none>																													
+1b1b4f79	<M-kPageUp>																													
+1b1b5b79	<none>																													
+1b1b4f7a	<M-O> z																													
+1b1b5b7a	<none>																													
+1b1b4f7b	<M-O> {																													
+1b1b5b7b	<none>																													
+1b1b4f7c	<M-O> |																													
+1b1b5b7c	<none>																													
+1b1b4f7d	<M-O> }																													
+1b1b5b7d	<none>																													
+1b1b4f7e	<M-O> ~																													
+1b1b5b7e	<none>																													
+1b1b5b307e	<none>																													
+1b1b5b303b327e	<none>																													
+1b1b5b303b357e	<none>																													
+1b1b5b3024	<M-[> 0 $																													
+1b1b5b305e	<none>																													
+1b1b5b3040	<none>																													
+1b1b5b313b357e	<M-C-Find>																													
+1b1b5b315e	<none>																													
+1b1b5b3140	<none>																													
+1b1b5b323b357e	<M-C-Insert>																													
+1b1b5b3240	<none>																													
+1b1b5b3340	<none>																													
+1b1b5b343b357e	<M-C-Select>																													
+1b1b5b3424	<M-[> 4 $																													
+1b1b5b345e	<none>																													
+1b1b5b3440	<none>																													
+1b1b5b353b327e	<M-S-PageUp>																													
+1b1b5b353b357e	<M-C-PageUp>																													
+1b1b5b3524	<M-[> 5 $																													
+1b1b5b355e	<none>																													
+1b1b5b3540	<none>																													
+1b1b5b363b327e	<M-S-PageDown>																													
+1b1b5b363b357e	<M-C-PageDown>																													
+1b1b5b3624	<M-[> 6 $																													
+1b1b5b365e	<none>																													
+1b1b5b3640	<none>																													
+1b1b5b373b327e	<M-S-Home>																													
+1b1b5b373b357e	<M-C-Home>																													
+1b1b5b383b327e	<M-S-End>																													
+1b1b5b383b357e	<M-C-End>																													
+1b1b5b3840	<none>																													
+1b1b5b397e	<none>																													
+1b1b5b393b327e	<none>																													
+1b1b5b393b357e	<none>																													
+1b1b5b3924	<M-[> 9 $																													
+1b1b5b395e	<none>																													
+1b1b5b3940	<none>																													
+1b1b5b31307e	<none>																													
+1b1b5b31303b327e	<none>																													
+1b1b5b31303b357e	<none>																													
+1b1b5b313024	<M-[> 1 0 $																													
+1b1b5b31305e	<none>																													
+1b1b5b313040	<none>																													
+1b1b5b31313b327e	<M-S-F1>																													
+1b1b5b31313b357e	<M-C-F1>																													
+1b1b5b313124	<M-[> 1 1 $																													
+1b1b5b313140	<none>																													
+1b1b5b31323b327e	<M-S-F2>																													
+1b1b5b31323b357e	<M-C-F2>																													
+1b1b5b313224	<M-[> 1 2 $																													
+1b1b5b313240	<none>																													
+1b1b5b313324	<M-[> 1 3 $																													
+1b1b5b313340	<none>																													
+1b1b5b31343b327e	<M-S-F4>																													
+1b1b5b31343b357e	<M-C-F4>																													
+1b1b5b313424	<M-[> 1 4 $																													
+1b1b5b313440	<none>																													
+1b1b5b313524	<M-[> 1 5 $																													
+1b1b5b313540	<none>																													
+1b1b5b31367e	<none>																													
+1b1b5b31363b327e	<none>																													
+1b1b5b31363b357e	<none>																													
+1b1b5b313624	<M-[> 1 6 $																													
+1b1b5b31365e	<none>																													
+1b1b5b313640	<none>																													
+1b1b5b313724	<M-[> 1 7 $																													
+1b1b5b313740	<none>																													
+1b1b5b313824	<M-[> 1 8 $																													
+1b1b5b313840	<none>																													
+1b1b5b313924	<M-[> 1 9 $																													
+1b1b5b313940	<none>																													
+1b1b5b323024	<M-[> 2 0 $																													
+1b1b5b323040	<none>																													
+1b1b5b323124	<M-[> 2 1 $																													
+1b1b5b323140	<none>																													
+1b1b5b32327e	<none>																													
+1b1b5b32323b327e	<none>																													
+1b1b5b32323b357e	<none>																													
+1b1b5b323224	<M-[> 2 2 $																													
+1b1b5b32325e	<none>																													
+1b1b5b323240	<none>																													
+1b1b5b32353b327e	<M-S-F13>																													
+1b1b5b32353b357e	<M-C-F13>																													
+1b1b5b323524	<M-[> 2 5 $																													
+1b1b5b323540	<none>																													
+1b1b5b32363b327e	<M-S-F14>																													
+1b1b5b32363b357e	<M-C-F14>																													
+1b1b5b323624	<M-[> 2 6 $																													
+1b1b5b323640	<none>																													
+1b1b5b32377e	<none>																													
+1b1b5b32373b327e	<none>																													
+1b1b5b32373b357e	<none>																													
+1b1b5b323724	<M-[> 2 7 $																													
+1b1b5b32375e	<none>																													
+1b1b5b323740	<none>																													
+1b1b5b32383b327e	<M-S-F15>																													
+1b1b5b32383b357e	<M-C-F15>																													
+1b1b5b323824	<M-[> 2 8 $																													
+1b1b5b323840	<none>																													
+1b1b5b32393b327e	<M-S-F16>																													
+1b1b5b32393b357e	<M-C-F16>																													
+1b1b5b323924	<M-[> 2 9 $																													
+1b1b5b323940	<none>																													
+1b1b5b33307e	<none>																													
+1b1b5b33303b327e	<none>																													
+1b1b5b33303b357e	<none>																													
+1b1b5b333024	<M-[> 3 0 $																													
+1b1b5b33305e	<none>																													
+1b1b5b333040	<none>																													
+1b1b5b33313b327e	<M-S-F17>																													
+1b1b5b33313b357e	<M-C-F17>																													
+1b1b5b333124	<M-[> 3 1 $																													
+1b1b5b333140	<none>																													
+1b1b5b33323b327e	<M-S-F18>																													
+1b1b5b33323b357e	<M-C-F18>																													
+1b1b5b333224	<M-[> 3 2 $																													
+1b1b5b333240	<none>																													
+1b1b5b33333b327e	<M-S-F19>																													
+1b1b5b33333b357e	<M-C-F19>																													
+1b1b5b333324	<M-[> 3 3 $																													
+1b1b5b333340	<none>																													
+1b1b5b33343b327e	<M-S-F20>																													
+1b1b5b33343b357e	<M-C-F20>																													
+1b1b5b333424	<M-[> 3 4 $																													
+1b1b5b333440	<none>																													

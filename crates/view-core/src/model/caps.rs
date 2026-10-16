@@ -28,6 +28,9 @@ pub struct TermCaps {
     /// cursor one cell past `╭`. A `unicode_boxes` resolved from the locale
     /// hint leaves this false.
     pub boxes_measured: bool,
+    /// Whether the terminal answered the kitty graphics protocol's query
+    /// with `OK`, so it can show pictures as pixels.
+    pub kitty_graphics: bool,
 }
 
 impl Default for TermCaps {
@@ -70,6 +73,7 @@ impl TermCaps {
             kitty_kbd,
             unicode_boxes: false,
             boxes_measured: false,
+            kitty_graphics: false,
         }
     }
 
@@ -86,6 +90,20 @@ impl TermCaps {
     pub fn with_unicode_boxes(self, unicode_boxes: bool) -> Self {
         Self {
             unicode_boxes,
+            ..self
+        }
+    }
+
+    /// The same capabilities with [`Self::kitty_graphics`] set to what the
+    /// graphics query answered.
+    ///
+    /// Set beside [`Self::from_probe`] because `tier` does not derive from
+    /// it: a terminal that draws pictures says nothing about its color
+    /// depth, synchronization or keyboard protocol.
+    #[must_use]
+    pub fn with_kitty_graphics(self, kitty_graphics: bool) -> Self {
+        Self {
+            kitty_graphics,
             ..self
         }
     }

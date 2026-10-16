@@ -14,10 +14,17 @@ use rmpv::Value;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use view_core::msg::ExitInfo;
 use view_core::sink::MsgSink;
+
+mod operands;
+mod remote;
+mod socket;
+pub use operands::{file_operands, first_file_modifiers, stdin_operands};
+use remote::remote_command_line;
+pub use socket::{SocketDir, REFUSAL_WAIT, REMOTE_SWEEP_BOUND, REMOTE_SWEEP_POLL};
 
 /// A remote target an engine spawn is routed to over the system `ssh`
 /// client, resolved from the CLI's remote flags into the arguments the
@@ -373,6 +380,27 @@ pub struct EngineConfig {
     remote: Option<RemoteSpec>,
 }
 
+/// How long a spawn waits for the child's handshake, unless the config
+/// says otherwise ([`EngineConfig::with_handshake_timeout`]).
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a stop waits for the child to exit before killing it, unless
+/// the config says otherwise ([`EngineConfig::with_shutdown_timeout`]).
+pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long a stop gives an editor that is leaving to exit. On its way out
+/// nvim asks its jobs to end, and on Unix kills their process groups 2 s
+/// later (`KILL_TIMEOUT_MS`). An editor killed before then leaves those jobs
+/// running with nothing left to end them.
+///
+/// A quit restores the terminal as soon as the editor has announced its
+/// exit, and view exits once the editor has, so the shell prompt comes back
+/// when the editor's jobs have ended, as it does after bare nvim. Under
+/// `--remote` the child is `ssh`, so the bound covers the far side's
+/// teardown plus the round trip, and a teardown longer than the bound exits
+/// view with 137.
+pub const JOB_KILL_GRACE: Duration = Duration::from_millis(2500);
+
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
@@ -380,8 +408,8 @@ impl Default for EngineConfig {
             extra_args: vec![],
             env: vec![],
             env_remove: vec![],
-            handshake_timeout: Duration::from_secs(5),
-            shutdown_timeout: Duration::from_millis(500),
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+            shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
             hermetic: false,
             late_attach: None,
             reopen: false,
@@ -1004,15 +1032,21 @@ pub struct ApiInfo {
 /// reaps; see [`shutdown`](Self::shutdown) for the same sequence with an
 /// observable exit status). The child itself is a private field: callers
 /// cannot block on it directly, only read its pid, attach the runtime
-/// loop's damage pump, or consume the `Engine` to shut it down explicitly.
+/// loop's damage pump, wait for its exit on another thread through a
+/// [`Reaper`](crate::reaper::Reaper), or consume the `Engine` to shut it
+/// down explicitly.
 pub struct Engine {
     /// The RPC client for issuing requests to the engine. `Clone` and
     /// `Send`, so requests can be issued from other threads while the
     /// runtime loop owns the [`DamagePump`] returned by
     /// [`start_pump`](Self::start_pump).
     pub handle: EngineHandle,
-    child: Child,
+    child: Arc<Mutex<Child>>,
     shutdown_timeout: Duration,
+    /// Whether a wait left an editor that announced its exit still ending
+    /// its jobs, so its exit status is [`finish_exit`](Self::finish_exit)'s
+    /// to read.
+    leaving: bool,
     /// The engine's API version and channel id, captured at handshake time.
     pub api_info: ApiInfo,
     /// Damage/request pump state, live from `spawn` so redraws and known
@@ -1030,6 +1064,9 @@ pub struct Engine {
     /// Whether the child is an ssh client rather than a local editor (see
     /// [`is_remote`](Self::is_remote)).
     remote: bool,
+    /// The directory a local editor's server socket lives in, removed once
+    /// the editor is reaped and again when this engine drops.
+    socket: Option<socket::SocketDir>,
 }
 
 // A comment saying the feature must never be shipped is not a mechanism, so
@@ -1083,12 +1120,14 @@ fn spawn_prober(prober: HeartbeatProber, handle: EngineHandle) {
     #[cfg(feature = "bench-no-heartbeat")]
     let _ = (prober, handle);
     #[cfg(not(feature = "bench-no-heartbeat"))]
-    std::thread::spawn(move || loop {
+    if let Err(e) = view_proc::spawn_thread("view-heartbeat", move || loop {
         std::thread::sleep(crate::heartbeat::HEARTBEAT_PROBE_INTERVAL);
         if prober.tick(&handle).is_err() {
             break;
         }
-    });
+    }) {
+        crate::diagnose(|| format!("no heartbeat prober: {e}"));
+    }
 }
 
 /// Owns a spawned child during [`Engine::spawn`] so every early-return path
@@ -1109,7 +1148,7 @@ impl Drop for ChildGuard {
             // its own before the guard dropped), so errors here are not
             // actionable and are discarded rather than propagated
             let _ = child.kill();
-            let _ = child.wait();
+            let _ = view_proc::wait(&mut child);
         }
     }
 }
@@ -1130,6 +1169,11 @@ enum SpawnAttempt {
     /// The child was killed by the kernel before it could answer, inside
     /// the window an exec-time kill lands in (see [`killed_at_spawn`]).
     KilledAtSpawn(EngineError),
+    /// The child exited because it could not bind the socket view handed
+    /// it: an `nvim_bin` that runs the editor as another user, or in a
+    /// sandbox that cannot reach view's directory, on this host or the far
+    /// side.
+    ListenRefused(EngineError),
 }
 
 impl SpawnAttempt {
@@ -1137,7 +1181,7 @@ impl SpawnAttempt {
     /// failure the caller would have seen without any retry at all.
     fn into_error(self) -> EngineError {
         match self {
-            Self::Fatal(err) | Self::KilledAtSpawn(err) => err,
+            Self::Fatal(err) | Self::KilledAtSpawn(err) | Self::ListenRefused(err) => err,
         }
     }
 }
@@ -1176,6 +1220,12 @@ impl Engine {
     /// reported. See [`killed_at_spawn`] for what separates that from a
     /// death worth reporting.
     ///
+    /// A local child listens in a [`SocketDir`], and a remote one in the far
+    /// side's equivalent. One that exits saying it cannot bind there is
+    /// started once more on its own default address. A child that cannot
+    /// bind its default address, or one its caller named, fails the spawn
+    /// with nvim's own words for the refusal.
+    ///
     /// A remote `cfg` returns `EngineError::Io` before anything is prepared
     /// or started when it carries a setting a remote spawn cannot honour (a
     /// stdin relay) or a destination that does not name a host (empty, or
@@ -1198,26 +1248,37 @@ impl Engine {
             crate::env::prepare_empty_search_path()?;
             crate::env::prepare_hermetic_home()?;
         }
+        let attempt_once = || match Self::spawn_once(&cfg, true) {
+            Err(SpawnAttempt::ListenRefused(_)) => Self::spawn_once(&cfg, false),
+            outcome => outcome,
+        };
         for attempt in 1..BUSY_TEXT_ATTEMPTS {
-            match Self::spawn_once(&cfg) {
+            match attempt_once() {
                 Err(SpawnAttempt::KilledAtSpawn(_)) => {
                     std::thread::sleep(BUSY_TEXT_BACKOFF * attempt);
                 }
                 outcome => return outcome.map_err(SpawnAttempt::into_error),
             }
         }
-        Self::spawn_once(&cfg).map_err(SpawnAttempt::into_error)
+        attempt_once().map_err(SpawnAttempt::into_error)
     }
 
     /// One spawn-and-handshake attempt, reporting whether the failure it
     /// returns is one a second attempt can get past (see
-    /// [`SpawnAttempt`]).
-    fn spawn_once(cfg: &EngineConfig) -> Result<Self, SpawnAttempt> {
+    /// [`SpawnAttempt`]). `listen` false starts the child on its own
+    /// default address.
+    fn spawn_once(cfg: &EngineConfig, listen: bool) -> Result<Self, SpawnAttempt> {
         let remote = cfg.remote.is_some();
-        // mutable only for the Windows stdin replacement below; every other
-        // platform hands the command straight on to the spawn
-        #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut command = build_command(cfg)?;
+        let placed = listen && !socket::listens_by_caller(cfg);
+        let socket = if !placed || remote {
+            None
+        } else {
+            socket::SocketDir::create()
+        };
+        let mut command = build_command(cfg, socket.as_ref(), placed)?;
+        // a remote child is its ssh client, whose standard error carries the
+        // far side's
+        command.stderr(Stdio::piped());
         // read back off the `Command` that is about to be spawned rather than
         // re-derived from `cfg`: a second derivation is free to drift from
         // what the child actually receives, and the whole point of exposing
@@ -1247,6 +1308,23 @@ impl Engine {
             .stdout
             .take()
             .ok_or_else(|| EngineError::Io(std::io::Error::other("stdout pipe not captured")))?;
+        let stderr = child
+            .stderr
+            .take()
+            .map(socket::EarlyStderr::read)
+            .transpose()?;
+        // a refusal of an address view placed is retried on the editor's own;
+        // any other one is the spawn's failure, in nvim's words
+        let placed_here = placed && (remote || socket.is_some());
+        let refused = |guard: &mut ChildGuard, err: EngineError| match stderr
+            .as_ref()
+            .zip(guard.0.as_mut())
+            .and_then(|(stderr, child)| stderr.refused(child))
+        {
+            Some(said) if placed_here => SpawnAttempt::ListenRefused(said),
+            Some(said) => SpawnAttempt::Fatal(said),
+            None => SpawnAttempt::Fatal(err),
+        };
         #[cfg(not(windows))]
         let stdin = child
             .stdin
@@ -1289,10 +1367,17 @@ impl Engine {
                     return Err(if killed {
                         SpawnAttempt::KilledAtSpawn(err)
                     } else {
-                        SpawnAttempt::Fatal(err)
+                        refused(&mut guard, err)
                     });
                 }
             };
+        // nvim answers the handshake before it binds, so a refused address
+        // shows up as the next request failing. The swap-off sends one only
+        // for `-n`, so this one is made whatever the arguments are.
+        let servername = vec![Value::from("servername")];
+        handle
+            .request_timeout("nvim_get_vvar", servername, cfg.handshake_timeout)
+            .map_err(|err| refused(&mut guard, err))?;
         crate::swap_off::follow_no_swap(&handle, &cfg.extra_args, cfg.handshake_timeout)
             .map_err(SpawnAttempt::Fatal)?;
         // handshake succeeded: disarm the guard and hand the child to the
@@ -1311,13 +1396,15 @@ impl Engine {
         spawn_prober(heartbeat.prober(), handle.clone());
         Ok(Self {
             handle,
-            child,
+            child: Arc::new(Mutex::new(child)),
             shutdown_timeout: cfg.shutdown_timeout,
+            leaving: false,
             api_info,
             pump,
             heartbeat,
             command_line,
             remote,
+            socket,
         })
     }
 
@@ -1417,7 +1504,7 @@ impl Engine {
         // wakeups it costs, so the watch that measures it stays paused and
         // the loop's wait stays unbounded (see `spawn_prober`).
         #[cfg(not(feature = "bench-no-heartbeat"))]
-        self.heartbeat.resume();
+        self.heartbeat.resume(Duration::ZERO);
         attached
     }
 
@@ -1444,9 +1531,11 @@ impl Engine {
         self.settled_report(exit)
     }
 
-    /// The same report, but only for a child that has *already* exited:
-    /// `None` means the child is still running, so whatever went wrong was
-    /// the caller's write and not the engine.
+    /// The same report, but only for a child that has *already* exited or
+    /// has announced its exit: `None` means the child is still running
+    /// unannounced, so whatever went wrong was the caller's write and not
+    /// the engine. An announced child still running reports `code: None`,
+    /// as [`wait_exit`](Self::wait_exit) does.
     ///
     /// The distinction is the whole point of the method. [`stop_report`]
     /// resolves a stop by *causing* one -- its `wait_exit` runs
@@ -1491,7 +1580,8 @@ impl Engine {
     /// [`stop_report`]: Self::stop_report
     #[must_use]
     pub fn stop_report_if_exited(&mut self) -> Option<(ExitInfo, bool)> {
-        if let Some(status) = self.child.try_wait().ok().flatten() {
+        let exited = view_proc::try_wait(&mut self.child()).ok().flatten();
+        if let Some(status) = exited {
             return Some(self.settled_report(exit_info_from_status(status)));
         }
         // the runtime loop is the thread inside this wait, and the answer
@@ -1501,13 +1591,17 @@ impl Engine {
             return None;
         }
         // the connection is gone, so the child is on its way out rather than
-        // merely unwritable: the reap is worth the same bounded wait the
-        // ordinary teardown gives it, and still no `qa!` -- there is nothing
-        // left to send one down
-        let status = wait_for_exit(&mut self.child, self.shutdown_timeout)
-            .ok()
-            .flatten()?;
-        Some(self.settled_report(exit_info_from_status(status)))
+        // merely unwritable, and still no `qa!` -- there is nothing left to
+        // send one down
+        let exit = match self.announced_wait() {
+            Some(exit) => exit,
+            None => exit_info_from_status(
+                wait_for_exit(&mut self.child(), self.shutdown_timeout)
+                    .ok()
+                    .flatten()?,
+            ),
+        };
+        Some(self.settled_report(exit))
     }
 
     /// Tears the child down for a replacement that is about to take its
@@ -1527,17 +1621,33 @@ impl Engine {
     /// Returns the underlying `std::io::Error` if `try_wait`, `kill` or
     /// `wait` on the child fails.
     pub fn kill_exit(&mut self) -> std::io::Result<ExitStatus> {
-        if let Some(status) = self.child.try_wait()? {
-            return Ok(status);
+        let status = (|| {
+            let mut child = self.child();
+            if let Some(status) = view_proc::try_wait(&mut child)? {
+                return Ok(status);
+            }
+            child.kill()?;
+            view_proc::wait(&mut child)
+        })();
+        self.release_socket_if_reaped();
+        status
+    }
+
+    /// Removes the socket directory once the child is reaped. A quit leaves
+    /// through `std::process::exit`, which runs no drop.
+    fn release_socket_if_reaped(&self) {
+        if let Some(socket) = &self.socket {
+            if matches!(view_proc::try_wait(&mut self.child()), Ok(Some(_))) {
+                socket.remove();
+            }
         }
-        self.child.kill()?;
-        self.child.wait()
     }
 
     /// Pairs a resolved exit status with the announcement that qualifies
     /// it, waiting out the reader's own publish first (see
     /// [`EngineHandle::wait_until_settled`](crate::handle::EngineHandle::wait_until_settled)).
     fn settled_report(&mut self, exit: ExitInfo) -> (ExitInfo, bool) {
+        self.release_socket_if_reaped();
         let settled = self.handle.wait_until_settled(Self::READER_SETTLE);
         let announced = self.handle.announced_exit();
         crate::diagnose(|| format!("stop resolved settled={settled} announced={announced}"));
@@ -1556,15 +1666,87 @@ impl Engine {
     /// exited). `code: None` means the exit status itself was unreadable
     /// (a `std::io::Error` from `try_wait`/`kill`/`wait`), which `update()`
     /// maps to exit code 1 rather than treating as success.
+    ///
+    /// An editor that announced its exit is not waited for: one that is
+    /// still running is ending its jobs, and is left running with its status
+    /// unread (`code: None`) for [`finish_exit`](Self::finish_exit) to
+    /// collect once the terminal is restored.
     #[must_use]
     pub fn wait_exit(&mut self) -> ExitInfo {
-        match graceful_kill(&self.handle, &mut self.child, self.shutdown_timeout) {
+        let exit = match self.announced_wait() {
+            Some(exit) => exit,
+            None => match graceful_kill(&self.handle, &mut self.child(), self.shutdown_timeout) {
+                Ok(outcome) => exit_info_from_status(outcome.status),
+                Err(_) => ExitInfo {
+                    code: None,
+                    by_signal: false,
+                },
+            },
+        };
+        self.release_socket_if_reaped();
+        exit
+    }
+
+    /// The exit of an editor that announced it, read with one `try_wait`,
+    /// and `None` for one that did not announce it. One still running is
+    /// marked leaving and reads `code: None`: nothing recovers an announced
+    /// stop, so a wait here would only hold the restore.
+    fn announced_wait(&mut self) -> Option<ExitInfo> {
+        if !self.handle.announced_exit() {
+            return None;
+        }
+        let status = view_proc::try_wait(&mut self.child());
+        Some(match status {
+            Ok(Some(status)) => exit_info_from_status(status),
+            Ok(None) => {
+                self.leaving = true;
+                ExitInfo {
+                    code: None,
+                    by_signal: false,
+                }
+            }
+            Err(_) => ExitInfo {
+                code: None,
+                by_signal: false,
+            },
+        })
+    }
+
+    /// Ends the engine for good: asks it to quit, waits up to
+    /// [`JOB_KILL_GRACE`] for it to exit, and kills it then. Returns the
+    /// exit [`wait_exit`](Self::wait_exit) or
+    /// [`stop_report_if_exited`](Self::stop_report_if_exited) left unread,
+    /// and `None` where neither left one.
+    #[must_use]
+    pub fn finish_exit(&mut self) -> Option<ExitInfo> {
+        let exit = match graceful_kill(&self.handle, &mut self.child(), JOB_KILL_GRACE) {
             Ok(outcome) => exit_info_from_status(outcome.status),
             Err(_) => ExitInfo {
                 code: None,
                 by_signal: false,
             },
-        }
+        };
+        self.release_socket_if_reaped();
+        std::mem::take(&mut self.leaving).then_some(exit)
+    }
+
+    /// How long a stop waits for the child to exit before killing it.
+    #[must_use]
+    pub fn shutdown_timeout(&self) -> Duration {
+        self.shutdown_timeout
+    }
+
+    /// A [`Reaper`](crate::reaper::Reaper) of this engine's child, which
+    /// waits for its exit on whichever thread holds it.
+    #[must_use]
+    pub fn reaper(&self) -> crate::reaper::Reaper {
+        crate::reaper::Reaper::new(Arc::clone(&self.child))
+    }
+
+    /// The child, also when a thread that held it panicked: its state is
+    /// the kernel's, which no panic leaves half-written.
+    fn child(&self) -> MutexGuard<'_, Child> {
+        self.child.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// This connection's generation: an id no other connection this process
@@ -1600,7 +1782,7 @@ impl Engine {
     /// that need to verify the process was actually reaped; does not block
     /// or observe exit status (see [`shutdown`](Self::shutdown) for that).
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        self.child().id()
     }
 
     /// Consumes the `Engine` and runs the same graceful-then-forced
@@ -1618,19 +1800,20 @@ impl Engine {
     ///
     /// Returns the underlying `std::io::Error` if `try_wait`, `kill`, or
     /// `wait` on the child process fails.
-    pub fn shutdown(mut self) -> std::io::Result<ShutdownOutcome> {
-        graceful_kill(&self.handle, &mut self.child, self.shutdown_timeout)
+    pub fn shutdown(self) -> std::io::Result<ShutdownOutcome> {
+        graceful_kill(&self.handle, &mut self.child(), self.shutdown_timeout)
     }
 }
 
 impl Drop for Engine {
-    /// Attempts a graceful shutdown (`qa!`, then a bounded wait) and falls
-    /// back to `SIGKILL` + reap on every drop path. Errors are discarded: a
-    /// `kill()` on an already-exited process (e.g. one whose exit status a
-    /// caller already collected via [`shutdown`](Self::shutdown)) is not
+    /// Attempts a graceful shutdown (`qa!`, then a wait of up to
+    /// [`JOB_KILL_GRACE`] so the editor ends its jobs) and falls back to
+    /// `SIGKILL` + reap on every drop path. Errors are discarded: a `kill()`
+    /// on an already-exited process (e.g. one whose exit status a caller
+    /// already collected via [`shutdown`](Self::shutdown)) is not
     /// actionable and must not panic or be surfaced from a `Drop` impl.
     fn drop(&mut self) {
-        let _ = graceful_kill(&self.handle, &mut self.child, self.shutdown_timeout);
+        let _ = graceful_kill(&self.handle, &mut self.child(), JOB_KILL_GRACE);
     }
 }
 
@@ -1773,7 +1956,8 @@ impl Drop for Engine {
 /// two apart: a startup that opened a window and one that got as far as
 /// reading a file are the same thing on the prompt path and different things
 /// on a [`RECOVERY_ARG`] spawn, whose window is open before nvim has done
-/// anything at all.
+/// anything at all. Its `BufReadPre` autocommand is deleted once `VimEnter`
+/// has run, so a file read later in the session runs none of view's.
 ///
 /// A swap met mid-session opens nothing. `VimEnter` is the only close there
 /// is and it cannot fire twice, so a window opened after it would stay open
@@ -1806,8 +1990,7 @@ const SWAP_RECOVERY_CMD: &str = "lua \
      local group = vim.api.nvim_create_augroup('view_swap_recovery', { clear = true }) \
      local window = false \
      local before = '' \
-     local reopen = false \
-     local reopening = false \
+     local reopen, reopening = false, false \
      local function fault(err) \
      local code = tonumber(err:match('^E(%d+):') or '') \
      return code == 295 or (code ~= nil and code >= 305 and code <= 312) \
@@ -1854,7 +2037,7 @@ const SWAP_RECOVERY_CMD: &str = "lua \
      if vim.v.vim_did_enter == 0 or reopening then open() end \
      end, \
      }) \
-     vim.api.nvim_create_autocmd('BufReadPre', { \
+     local mark = vim.api.nvim_create_autocmd('BufReadPre', { \
      group = group, \
      pattern = '*', \
      desc = 'Mark the startup that got as far as reading a file', \
@@ -1883,6 +2066,7 @@ const SWAP_RECOVERY_CMD: &str = "lua \
      local recovering = window \
      look() \
      window = false \
+     pcall(vim.api.nvim_del_autocmd, mark) \
      if recovering and grid_messages() then vim.cmd('redraw') end \
      end, \
      })";
@@ -2422,124 +2606,16 @@ fn swap_recovery_cmd(cfg: &EngineConfig) -> std::borrow::Cow<'static, str> {
     }
 }
 
-/// nvim options that take no value of their own, so an ordinary word
-/// following one of them is a file name rather than that option's argument.
-///
-/// The list is deliberately the *short* half of nvim's option set: an
-/// argument this build does not recognise is assumed to take a value, which
-/// is the reading that withholds [`RECOVERY_ARG`] (see [`file_operands`]).
-const OPTIONS_TAKING_NO_VALUE: [&str; 25] = [
-    "--clean",
-    "--embed",
-    "--headless",
-    "--api-info",
-    "--version",
-    "--help",
-    "--noplugin",
-    "-v",
-    "-h",
-    "-n",
-    "-N",
-    "-R",
-    "-d",
-    "-b",
-    "-m",
-    "-M",
-    "-Z",
-    "-e",
-    "-E",
-    "-es",
-    "-Es",
-    "-A",
-    "-o",
-    "-O",
-    "-p",
-];
-
-/// The positions in `args` at which nvim reads `-` as a file operand -- the
-/// buffer fed from piped stdin -- rather than as some option's own value.
-///
-/// `-c -` names no such operand: the dash there is the command `-c` carries.
-/// A scan for a bare `-` that does not track option arity arms a stdin relay
-/// for a session that reads no stdin, and drops a value the engine still
-/// needs when the same scan is used to strip the operand back out.
-#[must_use]
-pub fn stdin_operands(args: &[OsString]) -> Vec<usize> {
-    file_operands(args)
-        .into_iter()
-        .filter(|(_, arg)| *arg == "-")
-        .map(|(index, _)| index)
-        .collect()
-}
-
-/// Every token in `args` nvim opens as a file, paired with its position, an
-/// option's own value never mistaken for one.
-///
-/// Errs towards naming fewer in every case this build cannot read
-/// confidently, and each caller's use of the answer is what makes that the
-/// safe direction: a missed `-` leaves a stdin relay unarmed for a session
-/// that reads no stdin, while a value mistaken for one arms a relay against
-/// an argument the engine still needs.
-fn file_operands(args: &[OsString]) -> Vec<(usize, &OsStr)> {
-    let mut operands: Vec<(usize, &OsStr)> = Vec::new();
-    let mut expect_value = false;
-    for (index, arg) in args.iter().enumerate() {
-        let text = arg.to_string_lossy();
-        // nvim's own rule: only file names after this
-        if text == "--" {
-            operands.extend(
-                args[index + 1..]
-                    .iter()
-                    .enumerate()
-                    .map(|(offset, arg)| (index + 1 + offset, arg.as_os_str())),
-            );
-            return operands;
-        }
-        if expect_value {
-            expect_value = false;
-            continue;
-        }
-        // `-l <script> [args...]` hands everything that follows to a Lua
-        // script, so nothing after it is a file nvim opens
-        if text == "-l" {
-            return operands;
-        }
-        // nvim's `-` is an operand, not an option: it names the buffer fed
-        // from piped stdin. Reading it as an option would consume whatever
-        // followed it as that option's value, so `cmd | view - notes.md`
-        // would lose the real file too
-        if text == "-" || !(text.starts_with('-') || text.starts_with('+')) {
-            operands.push((index, arg.as_os_str()));
-            continue;
-        }
-        expect_value = !takes_no_value(&text);
-    }
-    operands
-}
-
-/// Whether `arg` is an option this build knows carries its own value, or
-/// none at all.
-fn takes_no_value(arg: &str) -> bool {
-    OPTIONS_TAKING_NO_VALUE.contains(&arg)
-        // `-V[N][file]`, `-o[N]`, `-O[N]`, `-p[N]`: the value, when there is
-        // one, is attached rather than separate
-        || arg.strip_prefix("-V").is_some_and(|rest| rest.chars().all(char::is_numeric) || !rest.is_empty())
-        || ["-o", "-O", "-p"]
-            .iter()
-            .any(|flag| arg.strip_prefix(flag).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
-        // `--name=value` carries its value inside the argument
-        || (arg.starts_with("--") && arg.contains('='))
-        // `+cmd` is a whole command in one argument
-        || arg.starts_with('+')
-}
-
 /// Builds the command `cfg` describes: the local `nvim --embed` child, or
 /// the `ssh` client that starts that same child on a remote host when
-/// [`EngineConfig::with_remote`] armed one.
+/// [`EngineConfig::with_remote`] armed one. A local child listens on
+/// `socket`, if any; `place` false starts a remote one without the far
+/// side's socket script, on its own default address.
 ///
 /// The stdio shape is one shape for both, set here rather than in either
 /// branch: two pipes and a discarded stderr, which is what the RPC channel
-/// needs and all it needs. An `ssh` client's own standard input and output
+/// needs. [`Engine::spawn`] pipes the stderr as well, to read a refused
+/// address off it. An `ssh` client's own standard input and output
 /// are the remote command's, so the branch that wraps one hands back a
 /// child indistinguishable from a local `nvim` to everything downstream.
 ///
@@ -2558,12 +2634,16 @@ fn takes_no_value(arg: &str) -> bool {
 /// # Errors
 ///
 /// Only the remote branch can fail, and only over a token it cannot forward
-/// without altering it (see [`token_bytes`]). The local branch is
+/// without altering it (see [`remote::token_bytes`]). The local branch is
 /// infallible: `Command` carries an `OsStr` to the child verbatim.
-fn build_command(cfg: &EngineConfig) -> Result<Command, EngineError> {
+fn build_command(
+    cfg: &EngineConfig,
+    socket: Option<&socket::SocketDir>,
+    place: bool,
+) -> Result<Command, EngineError> {
     let mut command = match &cfg.remote {
-        None => local_command(cfg),
-        Some(remote) => remote_command(remote, cfg)?,
+        None => local_command(cfg, socket),
+        Some(remote) => remote_command(remote, cfg, place)?,
     };
     command
         .stdin(Stdio::piped())
@@ -2641,7 +2721,7 @@ fn refuse_incoherent_remote(cfg: &EngineConfig) -> Result<(), EngineError> {
 /// with [`EngineConfig::env_plan`] applied entry by entry so the environment
 /// the child gets is the plan a caller can inspect, never a second
 /// derivation of it.
-fn local_command(cfg: &EngineConfig) -> Command {
+fn local_command(cfg: &EngineConfig, socket: Option<&socket::SocketDir>) -> Command {
     let mut command = Command::new(&cfg.nvim_bin);
     // ahead of `extra_args`, which is where a caller's file arguments live:
     // nvim runs `--cmd` commands before it opens any of them, and an
@@ -2656,6 +2736,9 @@ fn local_command(cfg: &EngineConfig) -> Command {
             command.arg("--headless");
         }
         command.arg("--cmd").arg(late_attach_cmd(width, height));
+    }
+    if let Some(socket) = socket {
+        command.arg("--listen").arg(socket.socket());
     }
     command.args(&cfg.extra_args);
     for (name, value) in cfg.env_plan() {
@@ -2683,178 +2766,17 @@ fn local_command(cfg: &EngineConfig) -> Command {
 /// documents `BatchMode=yes` and `-T` and is the one place either is
 /// spelled: a diagnostic connection opened after this one fails has to
 /// carry the same options to be describing the same connection at all.
-fn remote_command(remote: &RemoteSpec, cfg: &EngineConfig) -> Result<Command, EngineError> {
+fn remote_command(
+    remote: &RemoteSpec,
+    cfg: &EngineConfig,
+    place: bool,
+) -> Result<Command, EngineError> {
     let mut command = Command::new(&remote.ssh_bin);
     command.args(remote.connection_args());
     // the destination ends the client's own arguments; the single command
     // string the far side's shell re-parses follows it
-    command.arg(remote_command_line(remote, cfg)?);
+    command.arg(remote_command_line(remote, cfg, place)?);
     Ok(command)
-}
-
-/// Builds the single string `ssh` hands to the remote shell for re-parsing.
-///
-/// `ssh` does not preserve [`Command::arg`] boundaries across the wire:
-/// every argument trailing the destination is joined with spaces into one
-/// string before the remote side ever sees it, so the string is constructed
-/// here rather than left to an argv passthrough that does not exist. A
-/// value carrying a space would otherwise word-split into extra remote
-/// shell tokens, and one carrying `$`, a backtick or `;` would run as
-/// remote shell syntax. Path-shaped variables that plausibly contain spaces
-/// ([`crate::env::HOST_REDIRECT_VARS`]) are exactly what an engine forwards,
-/// so both are reachable rather than theoretical.
-///
-/// Every token is single-quote-escaped uniformly, not only the ones judged
-/// to need it: classifying which tokens are safe is the mistake that leaves
-/// the one space-, quote- or `$`-bearing value unescaped.
-///
-/// Both halves of the plan cross, whatever put them in it -- a caller's own
-/// overrides and removals, and a hermetic config's whole layer, which
-/// [`EngineConfig::env_plan`] shapes for a far-side child before it gets
-/// here. A `Some` entry becomes a `KEY=value`
-/// assignment; a `None` entry becomes `env -u KEY`. A removal names a
-/// variable that must be absent from the *child*, which is not the same
-/// claim as undoing this host's own export: a remote editor started over
-/// `ssh` inherits the remote user's login environment (sshd and PAM, then
-/// the login shell's non-interactive startup files), and a redirect
-/// variable set there reaches it exactly as one set here would.
-///
-/// # Errors
-///
-/// Off Unix, a token that is not valid Unicode has no byte view to forward
-/// and is refused by name rather than transcoded (see [`token_bytes`]).
-fn remote_command_line(remote: &RemoteSpec, cfg: &EngineConfig) -> Result<OsString, EngineError> {
-    let mut tokens: Vec<Vec<u8>> = vec![b"env".to_vec()];
-    let mut assignments: Vec<Vec<u8>> = Vec::new();
-    for (name, value) in cfg.env_plan() {
-        match value {
-            Some(value) => {
-                let mut assignment = token_bytes(&name)?;
-                assignment.push(b'=');
-                assignment.extend_from_slice(&token_bytes(&value)?);
-                assignments.push(assignment);
-            }
-            // ahead of the `--` below, because `-u` is one of `env`'s own
-            // options and `--` is what ends its option parsing
-            None => {
-                tokens.push(b"-u".to_vec());
-                tokens.push(token_bytes(&name)?);
-            }
-        }
-    }
-    // `--` ends `env`'s own option parsing, so a remote nvim path beginning
-    // with a dash is a program name rather than a flag. It goes here, ahead
-    // of the assignments, and not between them and the program: every `env`
-    // implementation measured (GNU, uutils, the BSD one macOS ships) reads
-    // an operand after the assignments as the utility to run, and rejects
-    // this one with `--: No such file or directory`.
-    tokens.push(b"--".to_vec());
-    tokens.append(&mut assignments);
-    tokens.push(remote.remote_nvim_bin.clone().into_bytes());
-    // same order and the same reason as the local half: the swap answer
-    // rides every spawn, ahead of the files it opens
-    tokens.push(b"--embed".to_vec());
-    tokens.push(b"--cmd".to_vec());
-    tokens.push(swap_recovery_cmd(cfg).as_bytes().to_vec());
-    // the same tokens the local half adds, in the same place: a remote
-    // editor that waited for its UI would spend the whole ssh round trip
-    // before sourcing anything
-    if let Some((width, height)) = cfg.late_attach {
-        if cfg.attaches_late() {
-            tokens.push(b"--headless".to_vec());
-        }
-        tokens.push(b"--cmd".to_vec());
-        tokens.push(late_attach_cmd(width, height).into_bytes());
-    }
-    for arg in &cfg.extra_args {
-        tokens.push(token_bytes(arg)?);
-    }
-    let mut line: Vec<u8> = Vec::new();
-    for token in &tokens {
-        if !line.is_empty() {
-            line.push(b' ');
-        }
-        line.extend_from_slice(&shell_quote(token));
-    }
-    line_into_os_string(line)
-}
-
-/// The bytes `token` contributes to a remote command line.
-///
-/// On Unix this is the `OsStr`'s own byte content, so a path or value the
-/// local child would receive byte for byte crosses to the remote one
-/// unchanged. Encoding is a property of the far side's filesystem and
-/// locale, and a byte sequence that is not valid UTF-8 is an ordinary
-/// filename there, not an error: decoding it lossily would silently point
-/// the remote editor at a *different* path than the caller named, and
-/// creating a file under that path on write is the same defect with a
-/// permanent result.
-///
-/// # Errors
-///
-/// Off Unix there is no byte view of an `OsStr` at all, so a token that is
-/// not valid Unicode is refused by name. A remote spawn from such a host is
-/// rejected rather than silently altered.
-fn token_bytes(token: &OsStr) -> Result<Vec<u8>, EngineError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Ok(token.as_bytes().to_vec())
-    }
-    #[cfg(not(unix))]
-    {
-        match token.to_str() {
-            Some(text) => Ok(text.as_bytes().to_vec()),
-            None => Err(EngineError::Io(std::io::Error::other(format!(
-                "a remote command line cannot carry {token:?}: it is not valid \
-                 Unicode, and this platform offers no byte view of it to \
-                 forward unchanged"
-            )))),
-        }
-    }
-}
-
-/// Wraps the assembled command line back up as the single argument `ssh`
-/// receives.
-///
-/// # Errors
-///
-/// Off Unix the bytes came from `str` and reassemble infallibly; the error
-/// arm exists so no platform reaches for a lossy conversion.
-fn line_into_os_string(line: Vec<u8>) -> Result<OsString, EngineError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        Ok(OsString::from_vec(line))
-    }
-    #[cfg(not(unix))]
-    {
-        String::from_utf8(line)
-            .map(OsString::from)
-            .map_err(|err| EngineError::Io(std::io::Error::other(err)))
-    }
-}
-
-/// POSIX single-quote escaping: wraps `token` in `'...'` and replaces every
-/// literal `'` inside it with `'\''` (close the quote, escape the quote,
-/// reopen), the standard rule for a string a POSIX shell parses back as
-/// exactly one word whatever its contents.
-///
-/// Byte-wise, never over `str`: single quoting is byte-transparent, and a
-/// token that is not valid UTF-8 must survive it unchanged rather than be
-/// decoded on the way through.
-fn shell_quote(token: &[u8]) -> Vec<u8> {
-    let mut quoted = Vec::with_capacity(token.len() + 2);
-    quoted.push(b'\'');
-    for byte in token {
-        if *byte == b'\'' {
-            quoted.extend_from_slice(br"'\''");
-        } else {
-            quoted.push(*byte);
-        }
-    }
-    quoted.push(b'\'');
-    quoted
 }
 
 /// Duplicates `source` onto the child's fd
@@ -2971,12 +2893,12 @@ fn spawn_past_busy_text(
 }
 
 /// How many spawns the installer race is given before its failure is
-/// reported as the program's own, and how long the wait between them grows
-/// by. Shared by both halves of the race, because it is one window: the
-/// exec Linux refuses ([`spawn_past_busy_text`]) and the image macOS kills
-/// ([`killed_at_spawn`]) are the same writer holding the same descriptor.
-const BUSY_TEXT_ATTEMPTS: u32 = 6;
-const BUSY_TEXT_BACKOFF: Duration = Duration::from_millis(10);
+/// reported as the program's own. Shared by both halves of the race,
+/// because it is one window: the exec Linux refuses and the image macOS
+/// kills are the same writer holding the same descriptor.
+pub const BUSY_TEXT_ATTEMPTS: u32 = 6;
+/// The growth of the wait between the spawns [`BUSY_TEXT_ATTEMPTS`] counts.
+pub const BUSY_TEXT_BACKOFF: Duration = Duration::from_millis(10);
 
 /// How long after an exec a death is still the kernel's own doing rather
 /// than something that happened to a running editor. Measured on macOS
@@ -2986,10 +2908,14 @@ const BUSY_TEXT_BACKOFF: Duration = Duration::from_millis(10);
 /// under a live process dies as promptly. Bounded rather than open-ended so
 /// a child `SIGKILL`ed late (an out-of-memory kill during a slow handshake,
 /// a session torn down by hand) is reported, not respawned six times.
-/// Unix-only with the reader it bounds: no other platform lets an exec of a
-/// file open for writing through, so the whole race is gated away there.
-#[cfg(unix)]
-const KILLED_AT_SPAWN_WINDOW: Duration = Duration::from_millis(500);
+/// Read on Unix alone, with the reader it bounds: no other platform lets an
+/// exec of a file open for writing through, so the whole race is gated away
+/// there.
+pub const KILLED_AT_SPAWN_WINDOW: Duration = Duration::from_millis(500);
+
+/// How long a spawn inside [`KILLED_AT_SPAWN_WINDOW`] whose handshake
+/// failed is waited on to report its death.
+pub const KILLED_AT_SPAWN_REAP_GRACE: Duration = Duration::from_millis(100);
 
 /// Whether `child` is a spawn the installer race killed: exec succeeded and
 /// the kernel killed the image before it could answer the handshake.
@@ -3016,10 +2942,9 @@ fn killed_at_spawn(child: &mut Child, spawned_at: Instant) -> bool {
     use std::os::unix::process::ExitStatusExt as _;
     // the raw number, not a libc constant: view-engine has no libc dependency
     const SIGKILL: i32 = 9;
-    const REAP_GRACE: Duration = Duration::from_millis(100);
     spawned_at.elapsed() < KILLED_AT_SPAWN_WINDOW
         && matches!(
-            wait_for_exit(child, REAP_GRACE),
+            wait_for_exit(child, KILLED_AT_SPAWN_REAP_GRACE),
             Ok(Some(status)) if status.signal() == Some(SIGKILL)
         )
 }
@@ -3036,17 +2961,22 @@ fn killed_at_spawn(_child: &mut Child, _spawned_at: Instant) -> bool {
 ///
 /// A poll rather than a blocking `wait`: every caller is bounded, because
 /// none of them may hold the loop thread on a child that has decided not to
-/// leave.
+/// leave, and std has no bounded wait. The poll starts at 1 ms and backs off
+/// to 10 ms, because an editor that has closed its connection exits about a
+/// millisecond later and every quit waits here.
 fn wait_for_exit(child: &mut Child, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
     let deadline = Instant::now() + timeout;
+    let mut pause = Duration::from_millis(1);
     loop {
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = view_proc::try_wait(child)? {
             return Ok(Some(status));
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             return Ok(None);
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(pause.min(deadline - now));
+        pause = (pause * 2).min(Duration::from_millis(10));
     }
 }
 
@@ -3081,7 +3011,7 @@ fn graceful_kill(
     child.kill()?;
     Ok(ShutdownOutcome {
         path: ShutdownPath::Forced,
-        status: child.wait()?,
+        status: view_proc::wait(child)?,
     })
 }
 
@@ -3309,6 +3239,7 @@ mod busy_text_kill_tests {
 #[cfg(test)]
 mod config_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::remote::shell_quote;
     use super::*;
 
     /// The `:View` command is defined by the startup `--cmd`, ahead of the
@@ -3368,7 +3299,7 @@ mod config_tests {
     /// plan is what the assertions below are about, and a plan that stopped
     /// reaching `Command` at all would satisfy every one of them.
     fn spawned_env(cfg: &EngineConfig) -> Vec<(OsString, Option<OsString>)> {
-        build_command(cfg)
+        build_command(cfg, None, true)
             .expect("a local config always builds a command")
             .get_envs()
             .map(|(name, value)| (name.to_os_string(), value.map(OsStr::to_os_string)))
@@ -3701,7 +3632,7 @@ mod config_tests {
     /// operating system, read back off the built `Command` for the same
     /// reason [`spawned_env`] reads the environment off it.
     fn built(cfg: &EngineConfig) -> (OsString, Vec<OsString>) {
-        let command = build_command(cfg).expect("this config must build a command");
+        let command = build_command(cfg, None, true).expect("this config must build a command");
         (
             command.get_program().to_os_string(),
             command.get_args().map(OsStr::to_os_string).collect(),
@@ -4021,7 +3952,7 @@ mod config_tests {
         let cfg = EngineConfig::default()
             .with_arg(lone)
             .with_remote(RemoteSpec::new("host"));
-        let refused = build_command(&cfg)
+        let refused = build_command(&cfg, None, true)
             .expect_err("a token with no byte view must be refused, not forwarded")
             .to_string();
         assert!(
@@ -4055,6 +3986,51 @@ mod config_tests {
             "an autocommand registered after the file it guards is already \
              open guards nothing; line {line}"
         );
+    }
+
+    /// A Windows editor serves on a named pipe, which leaves no file behind,
+    /// so its spawn names no socket.
+    #[cfg(not(unix))]
+    #[test]
+    fn a_spawn_on_a_named_pipe_platform_names_no_socket() {
+        let socket = socket::SocketDir::create();
+        assert!(
+            socket.is_none(),
+            "a socket directory was made for a named pipe"
+        );
+        let command = build_command(&EngineConfig::isolated(), socket.as_ref(), true).unwrap();
+        assert!(
+            !command.get_args().any(|arg| arg == "--listen"),
+            "the spawn names a socket: {:?}",
+            command.get_args().collect::<Vec<_>>()
+        );
+    }
+
+    /// The far side places its socket in view's own directory, unless the
+    /// caller hands the editor an address of its own, which `--listen` would
+    /// override.
+    #[test]
+    fn a_remote_spawn_places_its_socket_unless_the_caller_names_an_address() {
+        let script = quoted(socket::REMOTE_LISTEN_SCRIPT);
+        let cfg = EngineConfig::default().with_remote(RemoteSpec::new("host"));
+        let line = remote_line(&cfg);
+        let placed = line
+            .find(&format!("'sh' '-c' {script} 'sh' 'nvim' '--embed'"))
+            .expect("the far side must run the editor through the socket script");
+        assert!(
+            line.find("'--'").is_some_and(|end| end < placed),
+            "the script must run under the planned environment; line {line}"
+        );
+        let remote = || EngineConfig::default().with_remote(RemoteSpec::new("host"));
+        let addressed = remote().with_env("NVIM_LISTEN_ADDRESS", "/srv/nvim.sock");
+        let listening = remote().with_arg("--listen").with_arg("/srv/nvim.sock");
+        for cfg in [addressed, listening] {
+            let line = remote_line(&cfg);
+            assert!(
+                !line.contains(&script),
+                "a caller's own address was overridden by view's; line {line}"
+            );
+        }
     }
 
     #[test]
@@ -4354,6 +4330,7 @@ mod config_tests {
 #[cfg(all(test, unix))]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::remote::shell_quote;
     use super::*;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::ExitStatusExt;
@@ -4624,7 +4601,7 @@ mod tests {
         // half splits on the join rather than searching for the quoted flag,
         // because `SWAP_RECOVERY_CMD` carries `'-r'` in its own text
         let carries = |cfg: &EngineConfig| {
-            build_command(cfg)
+            build_command(cfg, None, true)
                 .expect("these configs all build a command")
                 .get_args()
                 .any(|arg| {
@@ -4753,7 +4730,7 @@ mod tests {
     /// autocommand must precede whatever the caller put in `extra_args`.
     #[test]
     fn every_spawn_carries_the_swap_answer_ahead_of_the_files_it_opens() {
-        let command = build_command(&EngineConfig::default().with_arg("notes.md"))
+        let command = build_command(&EngineConfig::default().with_arg("notes.md"), None, true)
             .expect("a local config always builds a command");
         let spawned: Vec<OsString> = command
             .get_args()
@@ -4781,7 +4758,7 @@ mod tests {
             ..EngineConfig::default()
         }
         .reopening(&["/w/a.md".to_string(), "/w/b.md".to_string()]);
-        let spawned: Vec<OsString> = build_command(&cfg)
+        let spawned: Vec<OsString> = build_command(&cfg, None, true)
             .expect("a local config always builds a command")
             .get_args()
             .map(std::ffi::OsStr::to_os_string)
@@ -4798,6 +4775,7 @@ mod tests {
         let line = remote_command_line(
             remote.remote.as_ref().expect("the remote was armed"),
             &remote,
+            true,
         )
         .expect("a UTF-8 remote config always builds a line");
         assert!(
@@ -4847,7 +4825,8 @@ mod tests {
     #[test]
     fn a_spawn_spends_exactly_one_cmd_argument() {
         let cfg = EngineConfig::isolated();
-        let command = build_command(&cfg).expect("a local config always builds a command");
+        let command =
+            build_command(&cfg, None, true).expect("a local config always builds a command");
         fn cmd_count<'a>(args: impl Iterator<Item = &'a std::ffi::OsStr>) -> usize {
             args.filter(|arg| *arg == std::ffi::OsStr::new("--cmd"))
                 .count()

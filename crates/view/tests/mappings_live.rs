@@ -150,7 +150,7 @@ impl Session {
     }
 
     fn report(&self) -> (Vec<MappingClaim>, bool) {
-        self.wait_for(ARRIVAL, |msg| match msg {
+        self.wait_for(view_test_support::host_deadline(ARRIVAL), |msg| match msg {
             Msg::MappingsClaimed {
                 claimed,
                 colon_mapped,
@@ -171,7 +171,7 @@ impl Session {
     /// than a poll: every step of the window-switch case moves the answer,
     /// so each one owes exactly one of these.
     fn next_colon_reading(&self) -> bool {
-        self.wait_for(ARRIVAL, |msg| match msg {
+        self.wait_for(view_test_support::host_deadline(ARRIVAL), |msg| match msg {
             Msg::ColonMappingRead { mapped } => Some(*mapped),
             _ => None,
         })
@@ -252,7 +252,7 @@ fn an_enabled_features_key_is_claimed_over_the_users_and_reported_with_its_off_s
 
     session.press(",ff");
     assert_eq!(
-        session.invoke(ARRIVAL),
+        session.invoke(view_test_support::host_deadline(ARRIVAL)),
         Some(("picker".to_string(), "files".to_string())),
         "pressing the claimed key must reach view as its own feature invoke"
     );
@@ -270,7 +270,7 @@ fn leader_leader_opens_the_palette() {
     session.claims();
     session.press(",,");
     assert_eq!(
-        session.invoke(ARRIVAL),
+        session.invoke(view_test_support::host_deadline(ARRIVAL)),
         Some(("palette".to_string(), "open".to_string())),
         "<leader><leader> must reach view as the palette's open verb"
     );
@@ -342,7 +342,7 @@ fn a_claim_names_its_verb_and_the_users_mapping_it_displaced() {
     let _ = session.register(&NativeConfig::all_enabled());
     // the reply routes the user's keys and whose they are ahead of the claims
     let owners = session
-        .wait_for(ARRIVAL, |msg| match msg {
+        .wait_for(view_test_support::host_deadline(ARRIVAL), |msg| match msg {
             Msg::UserMappingOwners { owners } => Some(owners.clone()),
             _ => None,
         })
@@ -483,7 +483,7 @@ fn a_disabled_feature_leaves_the_users_own_mapping_firing() {
         "the user's mapping must still be what the key runs"
     );
     assert_eq!(
-        session.invoke(SILENCE),
+        session.invoke(view_test_support::host_deadline(SILENCE)),
         None,
         "view must not hear about a key it never took"
     );
@@ -551,7 +551,7 @@ fn the_view_command_is_a_way_in_whatever_the_user_turned_off() {
     session.engine.handle.input(":View picker grep\r").unwrap();
     session.eval("1");
     assert_eq!(
-        session.invoke(ARRIVAL),
+        session.invoke(view_test_support::host_deadline(ARRIVAL)),
         Some(("picker".to_string(), "grep".to_string())),
         "the command must invoke the feature it names"
     );
@@ -932,7 +932,7 @@ fn a_callback_names_the_file_a_person_wrote_or_none() {
     );
     let _ = session.register(&NativeConfig::all_enabled());
     let owners = session
-        .wait_for(ARRIVAL, |msg| match msg {
+        .wait_for(view_test_support::host_deadline(ARRIVAL), |msg| match msg {
             Msg::UserMappingOwners { owners } => Some(owners.clone()),
             _ => None,
         })
@@ -974,7 +974,7 @@ fn a_callback_set_straight_to_a_runtime_function_names_no_file() {
     );
     let _ = session.register(&NativeConfig::all_enabled());
     let owners = session
-        .wait_for(ARRIVAL, |msg| match msg {
+        .wait_for(view_test_support::host_deadline(ARRIVAL), |msg| match msg {
             Msg::UserMappingOwners { owners } => Some(owners.clone()),
             _ => None,
         })
@@ -1135,22 +1135,36 @@ fn an_answer_to_an_earlier_key_arrives_ahead_of_views_invocation() {
     let mut spaced = 0;
     let mut far = 0;
     for press in 0..60 {
-        if answered_before_invoke(&session, Vec::new(), &[",", "f", "f"], ARRIVAL) {
+        if answered_before_invoke(
+            &session,
+            Vec::new(),
+            &[",", "f", "f"],
+            view_test_support::host_deadline(ARRIVAL),
+        ) {
             at_once.push(press);
         }
         settle(&session);
-        let _ = echoed(&session, ",", ARRIVAL);
-        let _ = echoed(&session, "f", ARRIVAL);
+        let _ = echoed(&session, ",", view_test_support::host_deadline(ARRIVAL));
+        let _ = echoed(&session, "f", view_test_support::host_deadline(ARRIVAL));
         spaced += usize::from(answered_before_invoke(
             &session,
             Vec::new(),
             &["f"],
-            ARRIVAL,
+            view_test_support::host_deadline(ARRIVAL),
         ));
         settle(&session);
-        let mut kept = echoed(&session, ",", ARRIVAL);
-        kept.extend(echoed(&session, "f", ARRIVAL));
-        far += usize::from(answered_before_invoke(&session, kept, &["f"], ARRIVAL));
+        let mut kept = echoed(&session, ",", view_test_support::host_deadline(ARRIVAL));
+        kept.extend(echoed(
+            &session,
+            "f",
+            view_test_support::host_deadline(ARRIVAL),
+        ));
+        far += usize::from(answered_before_invoke(
+            &session,
+            kept,
+            &["f"],
+            view_test_support::host_deadline(ARRIVAL),
+        ));
         settle(&session);
     }
     eprintln!(
@@ -1500,7 +1514,11 @@ fn views_key_typed_after_a_paste_behind_a_register_key_is_that_register() {
     assert!(!model.submit_hold.is_holding());
     assert_eq!(sent, ["\"", ",", "f", "f", "m", "a", "i", "n"]);
     let _ = session.eval("1");
-    assert_eq!(session.invoke(SILENCE), None, "view's key ran nothing");
+    assert_eq!(
+        session.invoke(view_test_support::host_deadline(SILENCE)),
+        None,
+        "view's key ran nothing"
+    );
     assert!(model.picker_mut().is_none());
 }
 
@@ -1542,7 +1560,11 @@ fn keys_held_behind_a_register_typed_with_a_paste_reach_nvim_in_order_after_the_
     );
     assert!(!model.submit_hold.is_holding());
     let _ = session.eval("1");
-    assert_eq!(session.invoke(SILENCE), None, "view's key ran nothing");
+    assert_eq!(
+        session.invoke(view_test_support::host_deadline(SILENCE)),
+        None,
+        "view's key ran nothing"
+    );
     assert!(model.picker_mut().is_none());
 }
 
@@ -1728,7 +1750,11 @@ fn keys_behind_a_view_line_nvim_refuses_reach_nvim_on_its_error() {
         );
         assert_eq!(session.eval("getline(1)"), "hello", "{name}");
         assert_eq!(session.eval("winnr('$')"), "1", "{name}: no window opened");
-        assert_eq!(session.invoke(SILENCE), None, "{name}: nothing was invoked");
+        assert_eq!(
+            session.invoke(view_test_support::host_deadline(SILENCE)),
+            None,
+            "{name}: nothing was invoked"
+        );
         if signs {
             keys_behind_a_wrapped_view_line_reach_what_it_opened(&session, &mut model);
         }
@@ -1794,7 +1820,7 @@ fn keys_behind_a_wrapped_view_line_reach_what_it_opened(session: &Session, model
     // the token ahead of the invocation is drained
     let arrived = std::cell::RefCell::new(Vec::new());
     session
-        .wait_for(ARRIVAL, |msg| {
+        .wait_for(view_test_support::host_deadline(ARRIVAL), |msg| {
             arrived.borrow_mut().push(msg.clone());
             matches!(msg, Msg::FeatureInvoke { .. }).then_some(())
         })
@@ -1905,7 +1931,7 @@ fn an_ftplugin_mapping_colon_in_a_later_buffer_closes_the_gate() {
     session.eval("execute('setfiletype lua')");
 
     let mapped = session
-        .wait_for(ARRIVAL, |msg| match msg {
+        .wait_for(view_test_support::host_deadline(ARRIVAL), |msg| match msg {
             Msg::ColonMappingRead { mapped } => Some(*mapped),
             _ => None,
         })

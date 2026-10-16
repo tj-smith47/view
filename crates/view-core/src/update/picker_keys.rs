@@ -2,12 +2,12 @@
 //! selected result, closing, and every character edited into the query.
 
 use crate::model::{Model, OverlayKind};
-use crate::msg::{Effect, OpenIn, RpcCall};
+use crate::msg::{Effect, OpenIn};
+use crate::native::open::OpenTarget;
 use crate::native::picker::Picked;
-use crate::native::submit_hold::hold_for_open;
 
+use super::open::{dispatch, open_chosen};
 use super::route::picker_query;
-use super::surfaces::picker_preview_request;
 
 /// What one picker key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,16 @@ pub(crate) const PICKER_KEYS: &[(&str, PickerAction, &str)] = &[
     ("<Esc>", PickerAction::Close, "close the picker"),
 ];
 
+/// The preview pane's one line for audio or video, which only the player
+/// shows, naming the key [`PICKER_KEYS`] opens a result with.
+pub(super) fn media_preview() -> String {
+    let open = PICKER_KEYS
+        .iter()
+        .find(|(_, action, _)| *action == PickerAction::Open(OpenIn::Current))
+        .map_or("<CR>", |(key, ..)| *key);
+    format!("{open} plays it")
+}
+
 /// Answers `notation` for the picker holding the focus. A key that is in
 /// [`PICKER_KEYS`] does what the table says, a key that types a character
 /// edits the query, and any other key does nothing.
@@ -88,9 +98,8 @@ pub(super) fn picker_key(model: &mut Model, notation: &str) -> Vec<Effect> {
                 return Vec::new();
             }
             p.keep_in_view(rows);
-            let effects = picker_preview_request(p);
             model.dirty = true;
-            effects
+            super::image::picker_preview(model)
         }
         Some(PickerAction::Close) => {
             model.pop_focused_overlay();
@@ -105,32 +114,17 @@ pub(super) fn picker_key(model: &mut Model, notation: &str) -> Vec<Effect> {
             };
             model.pop_focused_overlay();
             model.dirty = true;
-            let mut effects = open_chosen(model, target, how);
+            let mut effects = match target {
+                Picked::File { path, line } => {
+                    let path = path.into();
+                    dispatch(model, vec![OpenTarget { path, line }], how)
+                }
+                buffer => open_chosen(model, buffer, how),
+            };
             effects.push(Effect::PickerClose);
             effects
         }
     }
-}
-
-/// Opens `target` in the window `how` names, holding the keys typed behind
-/// it until nvim answers. The windows view claims go with the open, so a
-/// choice made with the cursor in a sidebar never opens inside one.
-pub(super) fn open_chosen(model: &mut Model, target: Picked, how: OpenIn) -> Vec<Effect> {
-    let claimed = model
-        .engine
-        .grids()
-        .native_window_claims()
-        .into_iter()
-        .map(|(win, _)| win)
-        .collect();
-    let (generation, mut effects) = hold_for_open(model);
-    effects.push(Effect::Rpc(RpcCall::OpenPicked {
-        target,
-        how,
-        claimed,
-        generation,
-    }));
-    effects
 }
 
 /// How many result rows the focused picker's list shows: its frame less

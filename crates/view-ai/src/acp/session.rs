@@ -77,11 +77,9 @@ pub(crate) fn signal_stop(child: &mut AgentChild) {
 #[cfg(unix)]
 pub(crate) fn signal_and_collect(mut child: AgentChild) {
     signal_stop(&mut child);
-    let _ = std::thread::Builder::new()
-        .name(String::from("view-ai-reap"))
-        .spawn(move || {
-            let _ = child.wait();
-        });
+    let _ = view_proc::spawn_thread("view-ai-reap", move || {
+        let _ = view_proc::wait(&mut child);
+    });
 }
 
 /// [`signal_and_collect`] where dropping the child's own handle is the
@@ -100,7 +98,7 @@ pub(crate) async fn reap(child: AgentChild) -> std::io::Result<std::process::Exi
     #[cfg(unix)]
     {
         let mut child = child;
-        tokio::task::spawn_blocking(move || child.wait())
+        tokio::task::spawn_blocking(move || view_proc::wait(&mut child))
             .await
             .map_err(std::io::Error::other)?
     }

@@ -93,6 +93,16 @@ impl OutboxStallWatch {
         self.observe_with(handle, Instant::now)
     }
 
+    /// Takes `unobserved` off the stall the watch is timing, and nothing
+    /// more: a stall already past the threshold before that time still is.
+    ///
+    /// For a time in which nobody was observing, such as a session stopped
+    /// by its shell: the writer could not deliver while the whole process
+    /// was stopped, and that time is not the peer's.
+    pub fn forgive(&mut self, unobserved: Duration) {
+        self.since = self.since.and_then(|since| since.checked_add(unobserved));
+    }
+
     /// [`observe`](Self::observe) with the clock supplied as a source rather
     /// than taken here, so a test can prove which observations reach for it.
     fn observe_with(&mut self, handle: &EngineHandle, clock: impl FnOnce() -> Instant) -> bool {
@@ -398,6 +408,32 @@ mod tests {
         assert!(w.deadline_at(t0).is_some());
         assert!(!w.fold(0, 1, t0 + THRESHOLD / 2));
         assert_eq!(w.deadline_at(t0 + THRESHOLD / 2), None);
+    }
+
+    #[test]
+    fn a_forgiven_stall_keeps_the_time_before_the_unobserved_one() {
+        let mut w = watch();
+        let t0 = Instant::now();
+        assert!(!w.fold(1, 0, t0));
+        assert!(!w.fold(1, 0, t0 + THRESHOLD / 2));
+        w.forgive(THRESHOLD * 5);
+        assert!(
+            !w.fold(1, 0, t0 + THRESHOLD * 5),
+            "the time the session was stopped read as the writer's stall"
+        );
+        assert!(
+            w.fold(1, 0, t0 + THRESHOLD * 6),
+            "the stall before the session stopped was forgiven with it"
+        );
+
+        let mut w = watch();
+        assert!(!w.fold(1, 0, t0));
+        assert!(w.fold(1, 0, t0 + THRESHOLD * 2));
+        w.forgive(THRESHOLD * 5);
+        assert!(
+            w.fold(1, 0, t0 + THRESHOLD * 7),
+            "a stall past the threshold before the session stopped was forgiven"
+        );
     }
 
     #[test]

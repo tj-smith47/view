@@ -133,10 +133,14 @@ fn the_agent_word_leaves_its_row_while_the_row_and_the_tiles_hold_still() {
     let resume = paths.isolated_home.join("resume");
     let mut session = launch(&paths, &work, &resume, &[]);
     open_and_trust(&mut session);
+    // the prompt below is typed once the panel holds the keys, which its
+    // `Esc returns` hint says
     assert!(
         session.wait_for_screen(BUDGET, |screen| pill_row_up(screen)
-            && tiles_top(screen).is_some()),
-        "the open panel put no row up before any turn; screen:\n{}",
+            && tiles_top(screen).is_some()
+            && every_row(screen).contains(": Esc returns")),
+        "the open panel put no row up or never took the keys before any \
+         turn; screen:\n{}",
         session.screen()
     );
     let top = tiles_top(session.screen_raw());

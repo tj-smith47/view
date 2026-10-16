@@ -266,6 +266,9 @@ pub enum UiEvent {
     /// actually reach the terminal is decided by
     /// [`crate::update`]'s own forwarding policy, not here.
     UiSend { content: String },
+    /// nvim asks its UI to stop the process the way a shell's `<C-z>` would
+    /// (`:suspend`, `:stop`, the `<C-z>` key). No fields on the wire.
+    Suspend,
     /// An event name this decoder does not yet model.
     Unknown { name: String },
 }

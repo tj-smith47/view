@@ -1,11 +1,16 @@
 //! Live-nvim proof of `MOVE_WINDOW_TO_TABPAGE_CHUNK`'s choreography: what a
 //! pure `update()` test cannot see, since the whole point of the chunk is
 //! state a round trip through nvim decides (a window's own handle after a
-//! close, `tabpagenr('$')` after one auto-closes, where the cursor and the
+//! move, `tabpagenr('$')` after one auto-closes, where the cursor and the
 //! scrolled-to line actually land).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
+use view_core::msg::{Msg, TabpageDestination, WinSplit};
+use view_core::native::geometry::NativeSurface;
 use view_engine::process::{Engine, EngineConfig};
+use view_engine::ui_events::UiEvent;
 
 fn spawn_attached() -> Engine {
     let engine = Engine::spawn(EngineConfig::isolated()).unwrap();
@@ -59,7 +64,9 @@ fn to_tabpage_from_a_lone_window_closes_its_tabpage_and_keeps_its_view() {
         .unwrap();
     assert_eq!(want_line, 40, "the fixture must land the cursor on line 40");
 
-    handle.move_window_to_tabpage(win, 3).unwrap();
+    handle
+        .move_window_to_tabpage(win, TabpageDestination::Tabpage(3))
+        .unwrap();
     // a fire-and-forget notify on the same channel is ordered ahead of the
     // request below, so this is the barrier that waits for it to finish
     let _ = handle.eval_str("1").unwrap();
@@ -75,6 +82,11 @@ fn to_tabpage_from_a_lone_window_closes_its_tabpage_and_keeps_its_view() {
             .unwrap(),
         "1",
         "the buffer must be showing in exactly the one window it moved to"
+    );
+    assert_eq!(
+        handle.eval_str(&format!("win_findbuf({buf})[0]")).unwrap(),
+        win.to_string(),
+        "the window itself must have moved, keeping its handle"
     );
     assert_eq!(
         handle
@@ -152,7 +164,9 @@ fn to_tabpage_moves_the_window_and_keeps_its_view() {
         .unwrap();
     assert_eq!(want_line, 40, "the fixture must land the cursor on line 40");
 
-    handle.move_window_to_tabpage(win, 2).unwrap();
+    handle
+        .move_window_to_tabpage(win, TabpageDestination::Tabpage(2))
+        .unwrap();
     let _ = handle.eval_str("1").unwrap();
 
     assert_eq!(
@@ -178,6 +192,11 @@ fn to_tabpage_moves_the_window_and_keeps_its_view() {
             .unwrap(),
         "1",
         "the buffer must be showing in exactly the one window it moved to"
+    );
+    assert_eq!(
+        handle.eval_str(&format!("win_findbuf({buf})[0]")).unwrap(),
+        win.to_string(),
+        "the window itself must have moved, keeping its handle"
     );
     let moved = format!("win_findbuf({buf})[0]");
     assert_eq!(
@@ -230,7 +249,9 @@ fn to_tabpage_past_the_last_tabpage_creates_one() {
     let win: u64 = handle.eval_str("win_getid()").unwrap().parse().unwrap();
     let buf: u64 = handle.eval_str("bufnr('%')").unwrap().parse().unwrap();
 
-    handle.move_window_to_tabpage(win, 5).unwrap();
+    handle
+        .move_window_to_tabpage(win, TabpageDestination::Tabpage(5))
+        .unwrap();
     let _ = handle.eval_str("1").unwrap();
 
     // tab 1 had two windows before the move (the original was split by
@@ -250,4 +271,103 @@ fn to_tabpage_past_the_last_tabpage_creates_one() {
         "1",
         "the buffer must be showing in exactly the one window the new tabpage opened for it"
     );
+    assert_eq!(
+        handle.eval_str(&format!("win_findbuf({buf})[0]")).unwrap(),
+        win.to_string(),
+        "the window itself must have moved, keeping its handle"
+    );
+    assert_eq!(
+        handle.eval_str("tabpagewinnr(2, '$')").unwrap(),
+        "1",
+        "the window must stand alone on the new tabpage, as <C-w>T leaves it"
+    );
+}
+
+/// A new tabpage opens where nvim's own `<C-w>T` opens it: after the
+/// current tabpage with no count, and before tabpage N with count N. Each
+/// move starts from three tabpages and the first of them holding two
+/// windows, so no tabpage closes and nothing renumbers behind the move.
+#[test]
+fn a_new_tabpage_opens_after_the_current_one_or_before_the_counted_one() {
+    for (destination, landed) in [
+        (TabpageDestination::NewAfterCurrent, "2"),
+        (TabpageDestination::NewBefore(3), "3"),
+        (TabpageDestination::NewBefore(1), "1"),
+        (TabpageDestination::NewBefore(9), "4"),
+    ] {
+        let engine = spawn_attached();
+        let handle = &engine.handle;
+        handle.command(":vnew").unwrap();
+        handle.command(":tabnew").unwrap();
+        handle.command(":tabnew").unwrap();
+        handle.command(":tabfirst").unwrap();
+        let win: u64 = handle.eval_str("win_getid()").unwrap().parse().unwrap();
+        handle.move_window_to_tabpage(win, destination).unwrap();
+        let _ = handle.eval_str("1").unwrap();
+        assert_eq!(
+            handle.eval_str("tabpagenr('$')").unwrap(),
+            "4",
+            "{destination:?}: one tabpage opened and none closed"
+        );
+        assert_eq!(
+            handle
+                .eval_str(&format!("win_id2tabwin({win})[0]"))
+                .unwrap(),
+            landed,
+            "{destination:?}: the window's new tabpage is not where nvim opens it"
+        );
+        assert_eq!(
+            handle
+                .eval_str(&format!("tabpagewinnr(win_id2tabwin({win})[0], '$')"))
+                .unwrap(),
+            "1",
+            "{destination:?}: the window stands alone on its new tabpage"
+        );
+    }
+}
+
+/// A surface's window moved to a tabpage of its own names that tabpage
+/// after the surface: nvim labels a tabpage with its window's buffer, and
+/// the surface's scratch buffer carries the name the pill reads as the
+/// surface's title.
+#[test]
+fn a_surface_moved_to_its_own_tabpage_names_it_after_the_surface() {
+    let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(256);
+    let (pump, _cutover) = engine.start_pump(tx);
+    let handle = &engine.handle;
+    handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    handle.set_ui_ext("ext_tabline", true).unwrap();
+    let win = handle
+        .open_native_window_sync(NativeSurface::Tree, WinSplit::Right, 30, true)
+        .unwrap()
+        .expect("the tree's window opens");
+    handle
+        .move_window_to_tabpage(win.0, TabpageDestination::NewAfterCurrent)
+        .unwrap();
+    let deadline = common::rpc_poll_deadline();
+    let mut last = None;
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(Msg::RedrawReady) => {}
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+        for event in pump.take_damage() {
+            if let UiEvent::TablineUpdate { current, tabs } = event {
+                let name = tabs
+                    .iter()
+                    .find(|tab| tab.tab == current)
+                    .map(|tab| tab.name.clone());
+                let tree = name.as_deref().and_then(NativeSurface::from_scratch_name);
+                if tabs.len() == 2 && tree == Some(NativeSurface::Tree) {
+                    return;
+                }
+                last = Some(tabs);
+            }
+        }
+    }
+    panic!("the tree's tabpage was never named after the tree: last {last:?}");
 }

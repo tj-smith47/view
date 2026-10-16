@@ -13,6 +13,8 @@ use std::sync::mpsc;
 use view_core::msg::{Effect, Msg, RpcCall};
 use view_engine::nvim_api::BufWriteOutcome;
 
+mod timer;
+
 /// What the runtime loop does after one effect crosses [`Executor::run`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
@@ -32,6 +34,79 @@ pub enum Flow {
     /// deliberate choice made about a connection that may still be open --
     /// and the recovery each is owed differs accordingly.
     RestartEngine,
+}
+
+/// One purpose's picture decodes: the generation of its latest request,
+/// and the queue of the one thread that decodes them.
+#[derive(Default)]
+struct ImageSlot {
+    latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    queue: std::sync::Mutex<Option<mpsc::Sender<(u64, std::path::PathBuf)>>>,
+}
+
+/// Held by the running picture decode, whatever its purpose, so the
+/// process holds one decode's memory at a time.
+static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Held by a test that runs picture decodes, since [`DECODING`] is the
+/// process's and a test that counts waits on it sees every other one.
+#[cfg(test)]
+pub(super) static DECODE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The hooks a picture decode runs: `pace` before each of its cancel
+/// checks, `waited` when it finds another purpose's decode running.
+struct DecodeHooks<P, W> {
+    pace: P,
+    waited: W,
+}
+
+/// Decodes each request off `requests` for `purpose`, newest first, until
+/// the executor that feeds it is gone, answering from `cache` a picture
+/// whose file is unchanged since it was decoded.
+///
+/// A newer request of the same purpose stops the running decode at its next
+/// cancel check. A request of another purpose waits on [`DECODING`].
+fn decode_pictures(
+    requests: &mpsc::Receiver<(u64, std::path::PathBuf)>,
+    latest: &std::sync::atomic::AtomicU64,
+    purpose: view_core::msg::ImageUse,
+    cache: &std::sync::Mutex<view_native::image::PictureCache>,
+    tx: &crate::wake::LoopSender,
+    hooks: &DecodeHooks<impl Fn(), impl Fn()>,
+) {
+    use std::sync::atomic::Ordering;
+    while let Ok(mut request) = requests.recv() {
+        while let Ok(newer) = requests.try_recv() {
+            request = newer;
+        }
+        let (generation, path) = request;
+        let superseded = || latest.load(Ordering::Relaxed) != generation;
+        if superseded() {
+            continue;
+        }
+        let exclusive = || match DECODING.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                (hooks.waited)();
+                DECODING
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            }
+        };
+        let image = view_native::image::decode_cached(&path, cache, exclusive, || {
+            (hooks.pace)();
+            superseded()
+        });
+        if superseded() {
+            continue;
+        }
+        let _ = tx.send(Msg::ImageDecoded {
+            generation,
+            purpose,
+            image: image.map_err(|e| e.to_string()),
+        });
+    }
 }
 
 /// Carries out [`Effect`]s against an [`EngineOps`] connection. Never
@@ -60,9 +135,9 @@ pub struct Executor<E: EngineOps> {
     /// loop on the thread that owns `Term` (see `Effect::Osc52Copy`'s doc
     /// for why this cannot be a write from the clipboard worker thread).
     osc52: Option<mpsc::Sender<Osc52Job>>,
-    /// The loop's own message channel, cloned into every one-shot toast
-    /// timer thread `Effect::ScheduleToastExpiry` spawns (see `run`'s match
-    /// arm below). `None` degrades a scheduled expiry to a silent no-op --
+    /// The loop's own message channel, handed to the timer thread every
+    /// scheduled message such as `Effect::ScheduleToastExpiry` waits on (see
+    /// `run`'s match arm below). `None` degrades a scheduled expiry to a silent no-op --
     /// the toast then simply outlives its intended timeout instead of the
     /// executor panicking or blocking, matching every other unwired-channel
     /// degrade in this type. A [`crate::wake::LoopSender`] rather than a
@@ -101,6 +176,24 @@ pub struct Executor<E: EngineOps> {
     /// only: a release read passes `|| {}`, which compiles to nothing.
     #[cfg(test)]
     preview_pace: std::sync::Arc<dyn Fn() + Send + Sync>,
+    /// The picture decodes for the viewer, the picker preview and the tree
+    /// hover, each its own.
+    viewer_image: std::sync::Arc<ImageSlot>,
+    picker_image: std::sync::Arc<ImageSlot>,
+    hover_image: std::sync::Arc<ImageSlot>,
+    /// The pictures the decode workers answer again without decoding,
+    /// shared by every purpose.
+    pictures: std::sync::Arc<std::sync::Mutex<view_native::image::PictureCache>>,
+    /// The thread every [`Self::one_shot`] message waits on.
+    timer: timer::Timer,
+    /// Run by a picture decode before each of its cancel checks, so a test
+    /// can hold it there. Test builds only.
+    #[cfg(test)]
+    image_pace: std::sync::Arc<dyn Fn() + Send + Sync>,
+    /// Run by a picture decode that finds another purpose's decode running,
+    /// before it waits. Test builds only.
+    #[cfg(test)]
+    image_waited: std::sync::Arc<dyn Fn() + Send + Sync>,
     /// The project's agent session worker, or `None` when `[ai]` is
     /// disabled -- the one degrade in this type that is never reachable in
     /// practice rather than merely untested: `update()`'s own
@@ -121,6 +214,9 @@ pub struct Executor<E: EngineOps> {
     /// no-op the same way `PickerQuery` does, not the must-answer-the-token
     /// shape `ClipboardRead`/`Write` need.
     ai_context: Option<mpsc::Sender<crate::ai_context_worker::AiContextJob>>,
+    /// The loop's terminal-loan channel, drained on the thread that owns
+    /// `Term`. `None` drops a loan, which leaves the terminal where it is.
+    loans: Option<mpsc::Sender<view_core::msg::TerminalLoan>>,
 }
 
 /// What the user is told when the confirming second look at `path`
@@ -156,9 +252,19 @@ impl<E: EngineOps> Executor<E> {
             preview_latest: std::sync::Arc::default(),
             #[cfg(test)]
             preview_pace: std::sync::Arc::new(|| {}),
+            viewer_image: std::sync::Arc::default(),
+            picker_image: std::sync::Arc::default(),
+            hover_image: std::sync::Arc::default(),
+            pictures: std::sync::Arc::default(),
+            timer: timer::Timer::default(),
+            #[cfg(test)]
+            image_pace: std::sync::Arc::new(|| {}),
+            #[cfg(test)]
+            image_waited: std::sync::Arc::new(|| {}),
             loop_msgs: crate::loop_msgs::LoopMsgOutbox::default(),
             ai: None,
             ai_context: None,
+            loans: None,
         }
     }
 
@@ -184,19 +290,16 @@ impl<E: EngineOps> Executor<E> {
         self.loop_msgs.flush(self.toast_timer.as_ref());
     }
 
-    /// Sends `msg` to the loop's own channel after `after`, from a thread
-    /// that owns that one send. The loop has no clock of its own, so this
-    /// thread is what wakes an idle editor. Answers whether the timer was
-    /// armed: false when no channel is wired or the thread was refused.
-    fn one_shot(&self, name: &'static str, after: std::time::Duration, msg: Msg) -> bool {
+    /// Sends `msg` to the loop's own channel after `after`, from the one
+    /// timer thread every scheduled message shares. The loop has no clock
+    /// of its own, so that thread is what wakes an idle editor. Answers
+    /// whether the timer was armed: false when no channel is wired or the
+    /// thread was refused.
+    fn one_shot(&self, after: std::time::Duration, msg: Msg) -> bool {
         let Some(tx) = &self.toast_timer else {
             return false;
         };
-        let tx = tx.clone();
-        spawn_or_log(name, move || {
-            std::thread::sleep(after);
-            let _ = tx.send(msg);
-        })
+        self.timer.schedule(tx, after, msg)
     }
 
     /// Wires the clipboard worker's job channel; `ClipboardRead`/
@@ -224,8 +327,7 @@ impl<E: EngineOps> Executor<E> {
     }
 
     /// Wires the loop's own message channel; `ScheduleToastExpiry` effects
-    /// spawn a one-shot timer thread against it instead of silently
-    /// no-oping.
+    /// arm the timer thread against it instead of silently no-oping.
     #[must_use]
     pub fn with_toast_timer(mut self, tx: crate::wake::LoopSender) -> Self {
         self.toast_timer = Some(tx);
@@ -237,6 +339,22 @@ impl<E: EngineOps> Executor<E> {
     #[must_use]
     pub fn with_preview_pace(mut self, pace: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
         self.preview_pace = pace;
+        self
+    }
+
+    /// Holds every picture decode on `pace` ahead of its cancel checks.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_image_pace(mut self, pace: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.image_pace = pace;
+        self
+    }
+
+    /// Runs `waited` whenever a picture decode waits on another purpose's.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_image_waited(mut self, waited: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.image_waited = waited;
         self
     }
 
@@ -267,6 +385,14 @@ impl<E: EngineOps> Executor<E> {
         tx: mpsc::Sender<crate::ai_context_worker::AiContextJob>,
     ) -> Self {
         self.ai_context = Some(tx);
+        self
+    }
+
+    /// Wires the loop's terminal-loan channel; `LendTerminal` effects
+    /// forward to it, and are dropped while it is unwired.
+    #[must_use]
+    pub(crate) fn with_loans(mut self, tx: mpsc::Sender<view_core::msg::TerminalLoan>) -> Self {
+        self.loans = Some(tx);
         self
     }
 
@@ -383,12 +509,18 @@ impl<E: EngineOps> Executor<E> {
                         self.ops.register_mappings(&specs, channel_id)
                     }
                     RpcCall::RegisterBridge { channel_id } => self.ops.register_bridge(channel_id),
+                    RpcCall::RegisterOpenHandoff { image, media } => {
+                        self.ops.register_open_handoff(image, media)
+                    }
                     RpcCall::RestoreLineReport { armed } => self.ops.restore_line_report(armed),
                     RpcCall::RegisterClipboard { channel_id } => {
                         self.ops.register_clipboard(channel_id)
                     }
                     RpcCall::ListBuffers { generation } => self.ops.list_buffers(generation),
-                    RpcCall::FlushReplay { generation } => self.ops.flush_replay(generation),
+                    RpcCall::FlushReplay { generation, settle } => {
+                        self.ops.flush_replay(generation, settle)
+                    }
+                    RpcCall::ReplayBlocking { generation } => self.ops.replay_blocking(generation),
                     RpcCall::OpenNativeWindow {
                         surface,
                         split,
@@ -399,10 +531,29 @@ impl<E: EngineOps> Executor<E> {
                         .ops
                         .open_native_window(surface, split, size, generation, enter),
                     RpcCall::CloseNativeWindow { win } => self.ops.close_native_window(win),
-                    RpcCall::SetWindowSize { win, width, height } => {
-                        self.ops.set_window_size(win, width, height)
+                    RpcCall::SetWindowSize {
+                        win,
+                        width,
+                        height,
+                        generation,
+                    } => self.ops.set_window_size(generation, win, width, height),
+                    RpcCall::SpreadWindowSize {
+                        win,
+                        width,
+                        height,
+                        generation,
+                    } => self.ops.spread_window_size(generation, win, width, height),
+                    RpcCall::ZoomWindow {
+                        generation,
+                        restore,
+                        sizes,
+                    } => self.ops.zoom_window(generation, restore, &sizes),
+                    RpcCall::EvenOutZoom { generation, sizes } => {
+                        self.ops.even_out_zoom(generation, &sizes)
                     }
+                    RpcCall::ForgetZoom { win } => self.ops.forget_zoom(win),
                     RpcCall::FocusPreviousWindow => self.ops.focus_previous_window(),
+                    RpcCall::ConfirmWindowLeave => self.ops.confirm_window_leave(),
                     RpcCall::MoveWindowToTabpage { win, destination } => {
                         self.ops.move_window_to_tabpage(win, destination)
                     }
@@ -630,21 +781,28 @@ impl<E: EngineOps> Executor<E> {
                 }
                 Flow::Continue
             }
+            // only the loop owns `Term`, so the loan is handed to it
+            Effect::LendTerminal(loan) => {
+                if let Some(tx) = &self.loans {
+                    let _ = tx.send(loan);
+                }
+                Flow::Continue
+            }
             Effect::Quit { exit_code } => Flow::Quit(exit_code),
             // handed straight back to the loop: the engine's lifetime
             // belongs to whoever owns the `Engine` value, and this executor
             // holds only a clone of its RPC handle
             Effect::RestartEngine => Flow::RestartEngine,
-            // one-shot: a background thread that owns exactly one send, never
-            // a persistent multi-deadline scheduler. The loop has no
+            // one timer thread holds every scheduled deadline, so arming one
+            // costs a channel send and no thread spawn. The loop has no
             // free-running clock of its own (see this module's own doc), so
-            // this thread -- not a paint-time check -- is what wakes it back
+            // that thread -- not a paint-time check -- is what wakes it back
             // up on an otherwise-idle editor.
             Effect::ScheduleToastExpiry { id, after } => {
-                self.one_shot("toast-expiry", after, Msg::ToastExpired { id });
+                self.one_shot(after, Msg::ToastExpired { id });
                 Flow::Continue
             }
-            // the same one-shot thread again, and one live at a time by
+            // the same timer thread again, and one live at a time by
             // construction: `update` returns this only while a motion is
             // running and only once per frame, so the chain is at most the
             // frames one dismissal is quantized into and stops on its own.
@@ -657,53 +815,49 @@ impl<E: EngineOps> Executor<E> {
             // paints it. The unwired half of the same degrade is `dispatch`'s
             // to fold, there being no channel here to carry it.
             Effect::ScheduleAnimTick { after } => {
-                if !self.one_shot("toast-motion", after, Msg::AnimTick) {
+                if !self.one_shot(after, Msg::AnimTick) {
                     if let Some(tx) = &self.toast_timer {
                         let _ = tx.send(Msg::AnimDropped);
                     }
                 }
                 Flow::Continue
             }
-            // the same one-shot thread, and the same degrade: an unwired
+            // the same timer thread, and the same degrade: an unwired
             // channel leaves the hold to be resolved by the probe's answer
             // or the first keypress, both of which arrive on paths that do
             // not need a clock
             Effect::ScheduleStartupHold { after, generation } => {
-                self.one_shot(
-                    "startup-hold",
-                    after,
-                    Msg::StartupHoldExpired { generation },
-                );
+                self.one_shot(after, Msg::StartupHoldExpired { generation });
                 Flow::Continue
             }
-            // the same one-shot thread, and the degrade `msg.rs` states
+            // the same timer thread, and the degrade `msg.rs` states
             Effect::ScheduleLayoutHold { after, generation } => {
-                self.one_shot("layout-hold", after, Msg::LayoutHoldExpired { generation });
+                self.one_shot(after, Msg::LayoutHoldExpired { generation });
                 Flow::Continue
             }
-            // the same one-shot thread, and the degrade `msg.rs` states
+            // the same timer thread, and the degrade `msg.rs` states
             Effect::ScheduleChordHold { after, generation } => {
-                self.one_shot("chord-hold", after, Msg::ChordHoldExpired { generation });
+                self.one_shot(after, Msg::ChordHoldExpired { generation });
+                Flow::Continue
+            }
+            Effect::ScheduleTreeHover { after, generation } => {
+                self.one_shot(after, Msg::TreeHoverDue { generation });
                 Flow::Continue
             }
             Effect::ScheduleSubmitHold { after, generation } => {
-                self.one_shot("submit-hold", after, Msg::SubmitHoldExpired { generation });
+                self.one_shot(after, Msg::SubmitHoldExpired { generation });
                 Flow::Continue
             }
             Effect::ScheduleSubmitSettle { after, generation } => {
-                self.one_shot("submit-settle", after, Msg::SubmitHoldSettle { generation });
+                self.one_shot(after, Msg::SubmitHoldSettle { generation });
                 Flow::Continue
             }
             Effect::ScheduleSequenceExpiry { after, generation } => {
-                self.one_shot(
-                    "sequence-expiry",
-                    after,
-                    Msg::SequenceExpired { generation },
-                );
+                self.one_shot(after, Msg::SequenceExpired { generation });
                 Flow::Continue
             }
             Effect::ScheduleReplayBound { after, generation } => {
-                self.one_shot("replay-bound", after, Msg::ReplayUnanswered { generation });
+                self.one_shot(after, Msg::ReplayUnanswered { generation });
                 Flow::Continue
             }
             // `dispatch` hands this to the native session's record writer
@@ -711,18 +865,14 @@ impl<E: EngineOps> Executor<E> {
             // path; one that arrives anyway costs a repeated notice next
             // launch
             Effect::RecordAnnounced { .. } => Flow::Continue,
-            // the same one-shot thread again, and the degrade `msg.rs`
+            // the same timer thread again, and the degrade `msg.rs`
             // states: an unwired channel leaves the grace open, which is a
             // take-down bounded by the complaint signature alone
             Effect::ScheduleComplaintGrace { after, generation } => {
-                self.one_shot(
-                    "complaint-grace",
-                    after,
-                    Msg::ComplaintGraceExpired { generation },
-                );
+                self.one_shot(after, Msg::ComplaintGraceExpired { generation });
                 Flow::Continue
             }
-            // the same one-shot thread `ScheduleToastExpiry` uses, and the
+            // the same timer thread `ScheduleToastExpiry` uses, and the
             // same reason for it: `update()` has no clock, so a reply that
             // said a path could not be read waits out this delay for a
             // second look before it settles. What goes back names the
@@ -741,7 +891,6 @@ impl<E: EngineOps> Executor<E> {
             Effect::ReprobeExternalWrite { path } => {
                 let reason = reprobe_unscheduled(&path);
                 let armed = self.one_shot(
-                    "external-write-reprobe",
                     view_ai::FILE_GONE_GRACE,
                     Msg::ConfirmExternalRemoval { path },
                 );
@@ -824,6 +973,61 @@ impl<E: EngineOps> Executor<E> {
                         );
                         let _ = tx.send(Msg::PickerPreviewFile { generation, lines });
                     });
+                }
+                Flow::Continue
+            }
+            // one decode thread per purpose, fed through its queue; see
+            // `decode_pictures` for how requests supersede and wait
+            Effect::DecodeImage {
+                generation,
+                path,
+                purpose,
+            } => {
+                let slot = match purpose {
+                    view_core::msg::ImageUse::Viewer => &self.viewer_image,
+                    view_core::msg::ImageUse::PickerPreview => &self.picker_image,
+                    view_core::msg::ImageUse::TreeHover => &self.hover_image,
+                };
+                slot.latest
+                    .store(generation, std::sync::atomic::Ordering::Relaxed);
+                if let Some(tx) = &self.toast_timer {
+                    let mut queue = slot
+                        .queue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // a worker that is gone (a panic, or a host that refused
+                    // its thread) hands the request back for a new one
+                    let request = match queue.as_ref() {
+                        Some(worker) => worker.send((generation, path)).err().map(|e| e.0),
+                        None => Some((generation, path)),
+                    };
+                    if let Some(request) = request {
+                        let (requests_tx, requests) = mpsc::channel();
+                        let _ = requests_tx.send(request);
+                        let latest = std::sync::Arc::clone(&slot.latest);
+                        let tx = tx.clone();
+                        #[cfg(test)]
+                        let hooks = {
+                            let (pace, waited) = (
+                                std::sync::Arc::clone(&self.image_pace),
+                                std::sync::Arc::clone(&self.image_waited),
+                            );
+                            DecodeHooks {
+                                pace: move || pace(),
+                                waited: move || waited(),
+                            }
+                        };
+                        #[cfg(not(test))]
+                        let hooks = DecodeHooks {
+                            pace: || {},
+                            waited: || {},
+                        };
+                        let cache = std::sync::Arc::clone(&self.pictures);
+                        let started = spawn_or_log("image-decode", move || {
+                            decode_pictures(&requests, &latest, purpose, &cache, &tx, &hooks);
+                        });
+                        *queue = started.then_some(requests_tx);
+                    }
                 }
                 Flow::Continue
             }
@@ -1058,19 +1262,18 @@ mod tests {
         assert_eq!(*ops.calls.borrow(), vec!["release_option(laststatus)"]);
     }
 
-    /// Every timer arm arms through `one_shot`, so a change to how a timer
-    /// thread degrades is made once.
+    /// Every timer arm waits on the one timer thread, so arming a timer
+    /// costs a channel send and never a thread of its own.
     ///
     /// Disconfirm: restoring one arm's own `spawn_or_log` block with its
-    /// `sleep` makes the count two.
+    /// `sleep` makes the count one.
     #[test]
-    fn every_timer_sleeps_in_the_one_shot_helper() {
+    fn every_timer_waits_on_the_one_timer_thread() {
         let source = include_str!("executor.rs");
         let production = source
             .split("#[cfg(test)]\nmod tests")
             .next()
             .unwrap_or(source);
-        // a sleep outside the helper is a timer the degrade path cannot see
         let calls = production
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -1078,7 +1281,7 @@ mod tests {
             .filter(|token| matches!(*token, "sleep" | "sleep_ms" | "sleep_until"))
             .count();
         assert_eq!(
-            calls, 1,
+            calls, 0,
             "a timer arm sleeps on a thread of its own; route it through one_shot"
         );
     }
@@ -1089,6 +1292,76 @@ mod tests {
     fn an_unwired_one_shot_reports_it_armed_nothing() {
         let ops = FakeOps::default();
         let executor = Executor::new(&ops);
-        assert!(!executor.one_shot("test", std::time::Duration::ZERO, Msg::AnimTick));
+        assert!(!executor.one_shot(std::time::Duration::ZERO, Msg::AnimTick));
+    }
+
+    /// A picture decoded for one place is handed to the next place that
+    /// asks for the unchanged file as the same pixels, decoded once.
+    #[test]
+    fn every_purpose_shares_one_decode_of_an_unchanged_picture() {
+        let _serial = DECODE_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _watchdog = view_test_support::watchdog();
+        let ops = FakeOps::default();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(tx));
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../view-native/tests/fixtures/image/rgba.png");
+        let deadline = view_test_support::host_deadline(std::time::Duration::from_secs(5));
+        let mut decoded = Vec::new();
+        for purpose in [
+            view_core::msg::ImageUse::Viewer,
+            view_core::msg::ImageUse::PickerPreview,
+            view_core::msg::ImageUse::TreeHover,
+        ] {
+            let _ = executor.run(Effect::DecodeImage {
+                generation: 1,
+                path: path.clone(),
+                purpose,
+            });
+            match rx.recv_timeout(deadline) {
+                Ok(Msg::ImageDecoded {
+                    image: Ok(image), ..
+                }) => decoded.push(image),
+                other => panic!("expected the picture decoded, got {other:?}"),
+            }
+        }
+        assert!(
+            decoded
+                .windows(2)
+                .all(|pair| std::sync::Arc::ptr_eq(&pair[0], &pair[1])),
+            "a place decoded the unchanged picture again"
+        );
+    }
+
+    /// A decode worker that has gone takes the request back, and a new
+    /// worker decodes it.
+    #[test]
+    fn a_decode_for_a_worker_that_has_gone_starts_a_new_one() {
+        let _serial = DECODE_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _watchdog = view_test_support::watchdog();
+        let ops = FakeOps::default();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(tx));
+        let (gone, _) = mpsc::channel();
+        *executor.viewer_image.queue.lock().unwrap() = Some(gone);
+        let _ = executor.run(Effect::DecodeImage {
+            generation: 1,
+            path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../view-native/tests/fixtures/image/rgba.png"),
+            purpose: view_core::msg::ImageUse::Viewer,
+        });
+        let deadline = view_test_support::host_deadline(std::time::Duration::from_secs(5));
+        match rx.recv_timeout(deadline) {
+            Ok(Msg::ImageDecoded {
+                generation: 1,
+                image: Ok(image),
+                ..
+            }) => assert_eq!((image.width, image.height), (4, 3)),
+            other => panic!("expected the picture decoded, got {other:?}"),
+        }
     }
 }

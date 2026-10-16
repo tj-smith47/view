@@ -90,15 +90,18 @@ if [ "$MODE" = keys ]; then
   exit 0
 fi
 
-# The batch view writes at startup (crates/view-tui/src/tiers.rs), with the
-# box-glyph CPR probe inserted ahead of the DA1 fence so the capture shows
-# whether the fence still answers last.
+# The batch view writes at startup (crates/view-tui/src/tiers.rs), in its
+# order: the version query, the graphics query and the box-glyph CPR probe all
+# go ahead of the DA1 fence, so the capture shows whether the fence still
+# answers last.
 emit "== sent"
-emit '  escaped: \x1b[?2026$p\x1b[?u\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m\r\xe2\x95\xad\x1b[6n\r\x1b[K\x1b[c'
+emit '  escaped: \x1b[?2026$p\x1b[?u\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m\x1b[>0q\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\r\xe2\x95\xad\x1b[6n\r\x1b[K\x1b[c'
 arm_raw 10
 printf '\033[?2026$p'
 printf '\033[?u'
 printf '\033[48;2;1;2;3m\033P$qm\033\\\033[0m'
+printf '\033[>0q'
+printf '\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\'
 printf '\r\342\225\255\033[6n\r\033[K'
 printf '\033[c'
 

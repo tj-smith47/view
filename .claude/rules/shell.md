@@ -430,6 +430,20 @@ both of which carry the caller verdict exactly as the line-start spelling does.
 Write it `if [ -d docs ]; then ... fi` anyway, because which of the positions a
 reader is looking at depends on what follows the line.
 
+## A failing acceptance script keeps its evidence under one root
+
+An acceptance script keeps what a failure leaves (pane dumps, the view log, a
+copy of the state it read) in the directory `dump_dir` in
+`scripts/acceptance/artifacts.sh` makes for it, under
+`${CLAUDE_JOB_DIR:-$HOME/.cache}/view-acceptance/<script>/`. CI uploads that
+directory on a failure, and an upload naming any other path uploads nothing
+with a warning nobody reads. `every_evidence_upload_reads_the_dump_directory`
+in `view-oracle`'s shell guards fails when an `upload-artifact` path in
+`ci.yml` is not `${{ env.VIEW_EVIDENCE }}/<script>/` for a script that calls
+`dump_dir`, when a job uploading evidence does not set `VIEW_EVIDENCE` to that
+root in a step of its own ahead of the upload, and when `dump_dir` writes
+anywhere else.
+
 ## A symbolic link a script makes is written `ln -sn`
 
 `ln -s` whose destination already exists as a symlink to a directory does not

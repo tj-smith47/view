@@ -599,6 +599,7 @@ failure, not a review note.
 | `truecolor` | DECRQSS SGR readback: set a known 24-bit color, read `ESC P $ q m ESC \` back, reply preserves the RGB triple | `COLORTERM=truecolor\|24bit` (decides when the probe is silent; corroborates otherwise) | the `COLORTERM` hint decides | tier, color derivation |
 | `kitty_kbd` | Kitty keyboard progressive-enhancement query (`ESC [ ? u`) | — | `false` | key encoding |
 | `unicode_boxes` | Cursor-position readback (CPR) after writing one box-drawing glyph: advanced exactly one column ⇒ the terminal treats the sequence as one cell (a terminal that is not decoding UTF-8 advances further) | `LANG`/`LC_ALL` naming UTF-8 (decides when the probe is silent; corroborates otherwise) | the locale hint decides | border charset (§7.1) |
+| `kitty_graphics` | Kitty graphics query action (`ESC _ G i=31,s=1,v=1,a=q,t=d,f=24;AAAA ESC \`); reply `ESC _ G i=31;OK ESC \` | — | `false` | image pixels (half-block cells when `false`); mpv `--vo=kitty` vs `--vo=tct` |
 
 A probe answers the question it can actually ask. The `unicode_boxes`
 readback proves the terminal's cell accounting, not the font's coverage:
@@ -607,7 +608,7 @@ tofu. That is the best evidence obtainable from the wire, it is strictly
 better than an environment variable, and the honest reading is "this
 terminal treats a box glyph as one cell" — not "this glyph is legible".
 
-All four ride the one batched startup probe, fenced by DA1 (`ESC [ c`) —
+All five ride the one batched startup probe, fenced by DA1 (`ESC [ c`) —
 one write, replies read until the fence answers or the probe deadline
 expires, never repeated and never on the key-dispatch path. The probe's
 cost is inside the §3.1 `shell_visible_ms` budget, which is where a
@@ -618,7 +619,8 @@ amended 2026-08-21 (C1), superseding "a tier governs what is *probed and
 assumed* … border charset, animation". Tier is coarse UX vocabulary for
 the experience table above; behavior gates on the individual capability
 (`sync` for BSU/ESU, `unicode_boxes` for the border charset (§7.1),
-`kitty_kbd` for key encoding, `truecolor` for color derivation). A
+`kitty_kbd` for key encoding, `truecolor` for color derivation,
+`kitty_graphics` for image pixels and the player's video output). A
 capability that a tier merely correlates with is not a probe for it. The
 one thing a tier decides by itself is presentation: animation runs on the
 `full` tier only (§7.1 motion).
@@ -804,8 +806,8 @@ separate processes with view interposed on every keystroke and frame.
 | Remote editing | Engine spawned over SSH, paint and input local, speculative echo hides link latency (§5.6); clipboard already identical local/remote via OSC52 (§5.3) |
 | Session DVR | Opt-in (`[dvr] enabled`). Scrub back through the painted frames held in a bounded ring, branch a fresh engine from any frame by replaying the recorded input, export the frames and input as a versioned clip file and play it back in view |
 | Key introspector | `:View keys`: which mapping fired, whose it was, what it displaced — live, over the key-claim reporting layer (§5.3) |
-| Image viewing | kitty graphics protocol on the `full` tier (§7), half-block cell fallback below, painted as a native overlay; extends to picker preview and tree hover; the engine keeps the buffer, view supersedes only the paint |
-| Media playback (ruled 2026-08-07; open-dispatch ruled 2026-08-08) | `view file.mp4` / audio: seamless full-terminal handoff to a detected system `mpv` (terminal video output, audio native to mpv; doctor-guided when absent, never bundled), view resumes on exit. Not CLI-only: every open path (CLI arg, tree select, picker accept) runs one shared open-dispatch — the same type detection routing to buffer, image overlay, or media handoff — so selecting a video in the tree plays it (plan 2026-08-09-p5_5-media.md owns the mechanism); composited in-pane playback arrives with the workspace arc (§15.1) |
+| Image viewing | Opening an image from the command line, the tree or the picker shows it in the image surface (overlay by default, a window by config); nvim never loads the image bytes, and a windowed image is a native scratch window the engine lays out like the tree's. Pixels use kitty Unicode placeholders when `kitty_graphics` is true and half-block cells otherwise; the same pixels show in the picker preview and on tree hover. Engine-side opens (`:e pic.png`, any plugin that ends in `:edit`) reach the same dispatch. |
+| Media playback (ruled 2026-08-07; open-dispatch ruled 2026-08-08) | `view file.mp4` / audio: full-terminal handoff to `mpv`. The four entry points (a command-line argument, a tree select, a picker accept, and an engine-side open such as `:e clip.mp4` or any plugin that ends in `:edit`) run one shared open-dispatch, the same type detection that routes a path to a buffer, the image surface or the media handoff, so selecting a video in the tree plays it. `[media] player` is resolved on PATH and never bundled, with doctor guidance when it is absent; mpv runs with `--vo=kitty` when `kitty_graphics` is true and `--vo=tct` otherwise, and its audio is mpv's own. view loans mpv the terminal and reclaims it when mpv exits. Plan 2026-10-03-s5-media-image.md owns the mechanism; composited in-pane playback arrives with the workspace arc (§15.1) |
 
 `ext_messages` routing — owning messages means owning *dialogs* (it forces
 `cmdheight=0`; the engine's message area ceases to exist):
@@ -1221,6 +1223,9 @@ copyable ones (polish).
 | Browser pane engine (§15.1) | CDP-driven system Chromium via `chromiumoxide`: screencast frames through the native graphics substrate; view owns bindings, hints, theme; browser detected, never bundled | Carbonyl/Carboxyl child process: stalled-upstream Chromium fork, supply-chain risk, UX never view's. Servo embedding: watched as the long-term in-process fit — API unstable and open-web compat incomplete as of 2026-08. Handrolled engine: never |
 | C2 fleet source (2026-10-03) | ACP sessions in this process; the list is a mode of the agent window | A fifth NativeSurface: about 250 sites to touch. Cross-process sources: wait on C1 attach |
 | Session DVR (2026-10) | Records painted frames and the input beside them; a branch replays the input into a replacement engine on the session's own transport; no registry row (exempt `dvr`). Limits: replay reproduces input and never time, so timers, LSP or async replies and `timeoutlen` chords can diverge; a command a timer or autocmd runs with a recorded verb's name during a replay is absorbed as that verb; a replacement engine that has not taken over within 3 s gets the rest of the replay as plain keys, so a replayed picker query can reach the buffer once; frames painted while scrubbing are not recorded; a clip is watchable and is not branchable in another session | Recording redraw batches and replaying them from 0: O(session) per scrub step and a second model of the engine. Freezing a model snapshot at open: scrub reads frames, so there is no model state to freeze |
+| Picture capability (2026-10-11) | `kitty_graphics` is a fifth register row, answered by the kitty graphics query action in the one startup batch; an error reply or silence is `false`, and there is no hint | Reading `TERM`/`TERM_PROGRAM`: an environment variable names the emulator someone configured, and the register takes no variable as the sole oracle. Captures K and O in `docs/terminal-probe-wire-capture.md` show tmux sending nothing for the query, so a session inside tmux shows half-block pictures |
+| Picture opens (2026-10-12) | An image opens in view's own image surface, overlay or window, and nvim never loads its bytes; engine-side opens reach the same dispatch | The engine keeping a buffer for the image and view replacing only its paint: a binary buffer nvim cannot show, and a plugin reading it gets bytes, never a picture |
+| Media opens (2026-10-12) | The command line, the tree and the picker share one open-dispatch, and mpv takes the loaned terminal with `--vo=kitty` or `--vo=tct` from `kitty_graphics` | A CLI-only handoff: a video selected in the tree or the picker would open as text |
 
 ## 19. Risks
 

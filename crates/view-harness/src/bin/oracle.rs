@@ -288,6 +288,7 @@ impl Command {
 }
 
 fn main() -> Result<()> {
+    view_proc::prepare_to_tie_children();
     let cli = Cli::parse();
     let routes = routes_for(cli.command.as_ref(), cli.route)?;
     match cli.command {

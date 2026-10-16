@@ -257,10 +257,30 @@ fn apply_rpc(handle: &view_engine::handle::EngineHandle, effects: &[Effect]) -> 
                     });
                 }),
             RpcCall::CloseNativeWindow { win } => handle.close_native_window(*win),
-            RpcCall::SetWindowSize { win, width, height } => {
-                handle.set_window_size(*win, *width, *height)
-            }
+            RpcCall::SetWindowSize {
+                win,
+                width,
+                height,
+                generation,
+            } => handle.set_window_size(*generation, *win, *width, *height),
+            RpcCall::SpreadWindowSize {
+                win,
+                width,
+                height,
+                generation,
+            } => handle.spread_window_size(*generation, *win, *width, *height),
+            RpcCall::ZoomWindow {
+                generation,
+                restore,
+                sizes,
+            } => handle.zoom_window(*generation, *restore, sizes),
+            RpcCall::EvenOutZoom { generation, sizes } => handle.even_out_zoom(*generation, sizes),
+            RpcCall::ForgetZoom { win } => handle.forget_zoom(*win),
             RpcCall::FocusPreviousWindow => handle.focus_previous_window(),
+            // blocking for the reason `OpenNativeWindow`'s arm states
+            RpcCall::ConfirmWindowLeave => handle
+                .confirm_window_leave_sync()
+                .map(|win| follow_ups.push(Msg::WindowLeft { win })),
             RpcCall::MoveWindowToTabpage { win, destination } => {
                 handle.move_window_to_tabpage(*win, *destination)
             }
@@ -497,6 +517,20 @@ pub struct EngineSession {
     /// The engine's own messages -- a bridge event an autocommand sent,
     /// a `Msg::RedrawReady` token -- as the pump's sink hands them over.
     msgs: std::sync::mpsc::Receiver<Msg>,
+    /// Where view's bridge stands in this session's engine.
+    bridge: Bridge,
+}
+
+/// Where view's bridge stands in an [`EngineSession`]'s engine.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bridge {
+    /// To be registered before the session next drives one of view's
+    /// surfaces.
+    Owed,
+    /// Sent to the engine.
+    Registered,
+    /// Left out ([`EngineSession::without_bridge`]).
+    Off,
 }
 
 impl EngineSession {
@@ -632,6 +666,7 @@ impl EngineSession {
             markers: settle::QuiesceMarkers::default(),
             cache: view_surface::SurfaceCache::new(),
             msgs,
+            bridge: Bridge::Owed,
         })
     }
 
@@ -650,6 +685,7 @@ impl EngineSession {
     /// the connection, or [`OracleError::PumpUnsettled`] if the effect loop
     /// keeps producing follow-ups.
     pub fn set_panes(&mut self, mode: &str) -> Result<(), OracleError> {
+        self.settle_bridge()?;
         let effects = update(
             &mut self.model,
             Msg::FeatureInvoke {
@@ -670,6 +706,7 @@ impl EngineSession {
     /// Returns [`OracleError::Engine`] if the call cannot be written to the
     /// connection.
     pub fn set_fit_active(&mut self, on: bool) -> Result<(), OracleError> {
+        self.settle_bridge()?;
         self.model.fit_active = on;
         let call = self
             .model
@@ -716,6 +753,7 @@ impl EngineSession {
     ///
     /// Answers the first error an effect's RPC returned.
     pub fn feed(&mut self, msg: Msg) -> Result<(), OracleError> {
+        self.settle_bridge()?;
         let effects = update(&mut self.model, msg);
         self.apply_effects(effects)
     }
@@ -801,27 +839,11 @@ impl EngineSession {
         self.model.palette_enabled = true;
     }
 
-    /// Puts the listed-buffer set and what the pill names with it into this
-    /// session's model, through the same `update()` arm the bridge's
-    /// `buffers` notification takes.
-    ///
-    /// The driver registers no autocommands of view's own, so the trigger
-    /// that sends that notification in a real session never fires here.
-    /// This is the front door it leaves. The arm's effects are applied,
-    /// because a buffer list that brings the top row in resizes the grid.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`OracleError::PumpUnsettled`] if the effects it pumps are
-    /// still producing follow-ups after the bounded number of rounds.
-    pub fn seed_pill_buffers(
-        &mut self,
-        shows: view_core::native::pill::TablineShows,
-        buffers: Vec<view_core::model::BufferEntry>,
-    ) -> Result<(), OracleError> {
+    /// Makes view's top row name buffers or tabpages, the way
+    /// `[ui] tabline_shows` does in a config file. The buffers it names are
+    /// the ones the bridge reports.
+    pub fn set_tabline_shows(&mut self, shows: view_core::native::pill::TablineShows) {
         self.model.tabline_shows = shows;
-        let effects = update(&mut self.model, Msg::BufferList { buffers });
-        self.apply_effects(effects)
     }
 
     /// Queues the next quiesce marker's arm command and `notation` into
@@ -1054,6 +1076,45 @@ impl EngineSession {
     /// the expression, or the reply times out.
     pub fn eval_str(&mut self, expr: &str) -> Result<String, OracleError> {
         self.engine.handle.eval_str(expr).map_err(Into::into)
+    }
+
+    /// Registers view's bridge autocommands on this session's channel, the
+    /// registration a real session makes before it attaches. A session
+    /// registers them itself the first time [`Self::set_panes`],
+    /// [`Self::set_fit_active`] or [`Self::feed`] drives one of view's
+    /// surfaces, so a call here only moves the registration earlier.
+    /// Registering twice sends nothing the second time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OracleError::Engine`] if the registration cannot be sent.
+    pub fn register_bridge(&mut self) -> Result<(), OracleError> {
+        if self.bridge == Bridge::Off {
+            self.bridge = Bridge::Owed;
+        }
+        self.settle_bridge()
+    }
+
+    /// Leaves view's bridge out of this session, for a driver comparing
+    /// against bare nvim: no autocommand of view's runs in its engine. Takes
+    /// effect when called before the session first drives one of view's
+    /// surfaces.
+    pub fn without_bridge(&mut self) {
+        if self.bridge == Bridge::Owed {
+            self.bridge = Bridge::Off;
+        }
+    }
+
+    /// Registers the bridge when it is still owed.
+    fn settle_bridge(&mut self) -> Result<(), OracleError> {
+        if self.bridge != Bridge::Owed {
+            return Ok(());
+        }
+        self.bridge = Bridge::Registered;
+        self.engine
+            .handle
+            .register_bridge(self.engine.api_info.channel_id)
+            .map_err(Into::into)
     }
 
     /// Reads nvim's current mode name and blocked flag via the fast

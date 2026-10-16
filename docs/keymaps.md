@@ -47,31 +47,34 @@ notices still arrive, and `<leader>fd` still takes the newest one down.
 ## `<leader>ai` reads the panel before it acts
 
 The AI panel is non-modal: `<Esc>` steps out of it and leaves it on screen
-beside your buffer. So `<leader>ai` (`:View ai toggle`) is one verb over the
-three states that gives you:
+beside your buffer. So `<leader>ai` (`:View ai toggle`) reads the panel and
+its placement before it acts:
 
 | the panel is | `<leader>ai` |
 | --- | --- |
 | closed | opens it and puts the cursor in the composer |
 | open, and you are in it | closes it |
-| open, and you are not in it | puts you back in it |
+| floating, and you are not in it | puts you back in it |
+| in a window of its own, and you are not in it | closes it |
 
-A panel you are not in, one you escaped out of or one an agent's own
-permission request opened beside you, is one press from being yours.
+A floating panel you are not in, one you escaped out of or one an agent's own
+permission request opened beside you, is one press from being yours. A panel
+in a window of its own is reached with `:View ai focus` or nvim's window keys.
 Closing it, whichever way you get there, leaves the agent session running,
 and reopening it brings the transcript back where you left it.
 
-## `<leader>e` reads the tree the same way
+## `<leader>e` opens and closes the tree
 
 With `placement = "windowed"` under `[ui.surfaces.tree]` the file tree takes
-a window of its own beside your buffers, and `<leader>e` reads it over the
-same three states:
+a window of its own beside your buffers. In either placement `<leader>e`
+opens a closed tree and closes an open one:
 
 | the tree is | `<leader>e` |
 | --- | --- |
 | closed | opens it and puts the cursor in it |
-| open, and you are in it | closes it |
-| open, and you are not in it | puts you back in it |
+| open | closes it |
+
+`:View tree focus` puts you back in an open tree.
 
 Close the tree while its window is the only window of the only tab and the
 window stays, holding the file you were last in. On any other tab the window
@@ -124,6 +127,39 @@ adds it to the query.
 A file opens the file, a search result opens its file on the matching line,
 and a buffer switches to that buffer. The picker closes as the result opens.
 With no results, `<CR>` does nothing.
+
+## The picture viewer
+
+A picture you open from the command line, the file tree or the picker shows
+in the picture viewer. When one open names several pictures, the viewer
+steps through them in the order they were named. `:e` on a picture opens it
+the same way, and so does a plugin that opens a file with `:edit`. A split or
+a tab opened for the picture closes as the viewer opens. A plugin of your
+config that shows pictures itself keeps them.
+
+| key | does |
+| --- | --- |
+| `n` | show the next picture |
+| `p` | show the previous picture |
+| `q` | close the viewer |
+| `<Esc>` | close the viewer, or in a window of its own go back to the window you came from |
+
+The viewer is a float by default. Under `[ui.surfaces.image]`,
+`placement = "windowed"` opens it in a window of its own, and the resize
+keys under [Resizing the sidebars](#resizing-the-sidebars) work there too.
+With `[image] enabled = false` a picture opens as text in the editor.
+
+## Ctrl-Z
+
+`<C-z>` puts view in the background from anywhere: a buffer, the tree, the
+picker, the agent panel, the message history, the key log, the picture
+viewer, a prompt and the screen rewind. `fg` brings view back to where you
+left it, as it was.
+
+In a buffer and on nvim's command line the key reaches nvim, and your own
+`<C-z>` mapping runs. In the tree, the picker, the picture viewer, a prompt
+and view's other surfaces, a view action you bind to `<C-z>` in `[keys]` runs
+and view stays in front.
 
 ## Your own keys reach nvim under nvim's names
 
@@ -581,7 +617,7 @@ protocol already on.
 
 | the probe's kitty keyboard answer | what view sends |
 | --- | --- |
-| yes | `CSI > 1 u` once the alternate screen is up, `CSI < u` before leaving it |
+| yes | `CSI > 5 u` once the alternate screen is up, `CSI < u` before leaving it |
 | no | `CSI < u` on the way out and nothing else. A pop nothing pushed is ignored |
 
 `--tier full` asserts all three capabilities, so view sends the sequence
@@ -689,6 +725,18 @@ The percent it moved to is what the session remembers, so the next
 `placement = "overlay"` there is no window to resize, so the keys still
 step `tree_width`/`panel_width`, and a reopened float honours the new
 number.
+
+In a window of view's own (a windowed sidebar or panel, the message stream,
+the picture viewer) a `<C-w>` command that would open a second window on it
+does nothing: `<C-w>s`, `<C-w>v`, `<C-w>n`, `<C-w>^`, and the splits onto a
+tag, a file or an include. A count typed after `<C-w>` goes with the
+command, so `<C-w>3s` does nothing and `<C-w>3j` moves three windows down.
+A count reaches view's own keys too: `<C-w>3>` widens the window three steps
+and `<C-w>3m` enters resize mode. `<C-w>T` moves the window to a new tabpage
+after the current one, and `<C-w>3T` to a new tabpage before tabpage 3. The
+pill and the window's frame name the window (`Tree`, `Agent`, `Pictures`).
+`<C-w><C-z>` suspends view, as `<C-z>` does. Every other `<C-w>` command
+reaches nvim.
 
 Two windowed surfaces pinned to the same edge are stacked in one nvim
 column or row. Widening a stacked agent panel and the notification stream
@@ -921,24 +969,54 @@ to the bar, ahead of the keys. These keys move through the frames:
 | `b` | the editor replaced by one brought to this frame, after a confirm |
 | `e` | the recording written to a clip file, then live |
 
-`b` starts the editor again from the frame on screen. A fresh editor opens
-the files view was started with, and every key, paste, click and resize
-recorded before that frame is played into it. The confirm names the
-buffers with unsaved changes, which are lost, and the files changed on
-disk since recording began, which the fresh editor reads as they are now.
-Replay brings back what you typed. A timer, a language server reply or a
-key that waited on `timeoutlen` can land differently the second time. The
-frames after the branch point stay in the recording and cannot be branched
-from. `b` is refused while view reads piped input. Keys you press while the
-fresh editor starts are typed after the replay. Review and recording
-commands do nothing until the replay has finished. The first one says so,
-and you press it again after. If the editor has not said the replay
-finished a few seconds after its last key, view says so once and keeps
-waiting. The wait ends when the editor answers or is restarted. If the fresh
-editor cannot start, view restarts the editor and offers the unsaved text
-back from its swap files, and a notice says when view could not keep one. If
-view quits during a branch, the next view you start puts the swap files
-back. Under `--remote` the swap files are on the other machine, so the
+`b` starts the editor again from the frame on screen. A fresh editor opens the
+files view was started with, and every key, paste, click and resize recorded
+before that frame is played into it. The confirm names the buffers with unsaved
+changes, which are lost, and the files changed on disk since recording began,
+which the fresh editor reads as they are now. Replay brings back what you typed.
+A timer, a language server reply or a key that waited on `timeoutlen` can land
+differently the second time. The frames after the branch point stay in the
+recording and cannot be branched from. `b` is refused while view reads piped
+input. The replay starts once the fresh editor has finished starting, has run
+the startup work your config queued and the language servers of the files on
+screen are initialized. Work begun after that is not waited for. The limit on
+that wait is three times your own launch's wait, at least three seconds and at
+most ten, counted from the end of the fresh editor's own startup. A language
+server is waited for up to half of it. A launch that stopped waiting on its own
+language server leaves the limit at three seconds. Past the limit, view says
+the fresh editor is slow to start, and the replay still waits for it. If the
+fresh editor is still not ready ten limits after view connected to it, which is
+100 seconds at most, view says the branch could not be replayed and leaves the
+editor as it started. If the fresh editor dies before the replay, view restarts
+it and replays into that one, within the same ten limits. If the fresh editor
+stops at a question while starting (an `input()`, a confirm such as the trust
+question for a changed `.nvim.lua`, or a hit-enter prompt) and your launch did
+not stop at the same kind, view drops the replay and names the question in a
+notice. The question stays on screen for you to answer, and keys you pressed
+before the notice are not sent to it. When your launch stopped at the same kind
+of question, the replay answers it the way you did. Keys you press after `y`
+are typed after the replay, or into the editor as it started when the replay is
+dropped. `<C-c>` while the fresh editor starts drops the replay, and the keys
+pressed before it go to the editor as it started, in order. Review and
+recording commands do nothing until the replay has finished. The first one says
+so, and you press it again after. If the editor has not said the replay
+finished a few seconds after it ran the last replayed key, or it stops at a
+prompt before then, view says so once and keeps waiting. An editor still busy
+with the replayed keys gets up to ten times as long before view says so, and 33
+seconds at most from the start of the replay. The wait ends when the editor
+answers or is restarted. The frame stays on screen until the replay has
+finished. Six seconds after `y`, the bar under the frame says what the branch
+waits for, starting the editor or replaying the recorded input, and how many
+keys are queued. When the replay is dropped, the bar says so until the fresh
+editor draws its first screen. A branch takes at most 164.65 seconds from `y`
+to the end of its replay: up to 10 seconds to keep the unsaved text, 2.5
+seconds to stop the editor, 19.15 seconds to start the fresh one and connect to
+it, the 100 seconds the fresh editor has to be ready, and the 33 seconds the
+replay has to finish. The screen keeps drawing and `<C-c>` acts the whole time.
+If the fresh editor cannot start, view restarts the editor and offers the
+unsaved text back from its swap files, and a notice says when view could not
+keep one. If view quits during a branch, the next view you start puts the swap
+files back. Under `--remote` the swap files are on the other machine, so the
 confirm says the unsaved text is lost if the branch fails.
 
 Once the input log reaches its share of `[dvr] max_mb`, view says so once,
@@ -1010,6 +1088,7 @@ Forms with no default key:
 | `:View ai focus` | the same as `:View ai open` |
 | `:View ai close` | closes the agent panel; the agent session keeps running |
 | `:View ai dismiss` | takes down the agent's crash banner |
+| `:View tree focus` | opens the file tree when it is closed, and puts your keys in it |
 | `:View ui panes` | says which panes look is on, and whose the top row is |
 | `:View ui panes tiles` | gives every window a frame of its own |
 | `:View ui panes nvim` | keeps the shape nvim draws, with its separator column |

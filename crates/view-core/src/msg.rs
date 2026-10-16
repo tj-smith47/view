@@ -31,6 +31,9 @@ use crate::native::ai_event::{AiCommand, AiEvent};
 use crate::native::mappings::{MappingClaim, MappingSpec};
 use crate::native::picker::{PickerItem, Source};
 
+mod takeover;
+pub use takeover::TakeoverStep;
+
 /// Every input `update()` can react to.
 #[non_exhaustive]
 #[derive(Debug, Clone)]
@@ -134,6 +137,10 @@ pub enum Msg {
     /// repaint -- is the frontend's, and follows `Model::caps` on that
     /// repaint rather than needing a seam of its own.
     CapsUpgraded(crate::model::TermCaps),
+    /// The terminal an [`Effect::LendTerminal`] lent is back, and how the
+    /// loan ended. The frame on screen is whatever the borrower left, so
+    /// the fold repaints.
+    TerminalReturned(LoanOutcome),
     /// How long the terminal reader may wait for the rest of a key code
     /// before reading what it has as the Escape key and the literal bytes
     /// behind it: nvim's own effective `ttimeoutlen`, relayed by the
@@ -221,9 +228,40 @@ pub enum Msg {
     ReplayFlushed {
         generation: u64,
     },
-    /// The bound on the answer to [`RpcCall::FlushReplay`] `generation`
-    /// elapsed ([`Effect::ScheduleReplayBound`]). A newer flush armed its
-    /// own bound, so this one ends nothing.
+    /// nvim started the callback of [`RpcCall::FlushReplay`] `generation`,
+    /// every input sent ahead of it having run.
+    ReplayRan {
+        generation: u64,
+    },
+    /// nvim started running the settle ([`RpcCall::FlushReplay`])
+    /// `generation`, its startup having run.
+    SettleStarted {
+        generation: u64,
+    },
+    /// The startup of the engine asked for settle ([`RpcCall::FlushReplay`])
+    /// `generation` stopped at a prompt, of the `kind` named: `input`,
+    /// `confirm`, `hit-enter`, `more` or `getchar`. Said once per settle.
+    StartupPrompt {
+        generation: u64,
+        kind: String,
+    },
+    /// The engine answered a settle ([`RpcCall::FlushReplay`]) `after` it
+    /// started running, `capped` when its wait on a language server
+    /// reached the cap, with the `kind` of prompt its startup stopped at
+    /// first ([`Msg::StartupPrompt`]), if any.
+    EngineSettled {
+        after: Duration,
+        capped: bool,
+        prompted: Option<String>,
+    },
+    /// Whether nvim was blocked on a prompt when asked about the flush
+    /// `generation` ([`RpcCall::ReplayBlocking`]).
+    ReplayBlocking {
+        generation: u64,
+        blocking: bool,
+    },
+    /// Bound `generation` on an answer to [`RpcCall::FlushReplay`] elapsed
+    /// ([`Effect::ScheduleReplayBound`]). A newer bound ends nothing here.
     ReplayUnanswered {
         generation: u64,
     },
@@ -500,16 +538,11 @@ pub enum Msg {
     ShowTablineChanged {
         value: u8,
     },
-    /// The bridge relayed nvim's own `winminwidth`/`winminheight`: its
-    /// reading at registration, and every `OptionSet` on either after it.
-    ///
-    /// `update::surfaces::tile_is_zoomed` reads a sibling squeezed to this
-    /// floor as "already maximized". nvim's default of `1` is no answer,
-    /// since a user's own config is free to raise it.
-    MinPaneSizeChanged {
-        width: u16,
-        height: u16,
-    },
+    /// nvim reported the tiled windows of its current tabpage: on a resize
+    /// it made there, or as the answer to a request of view's that changes
+    /// a window's size. Where each zoom the `window zoom` verb made stands,
+    /// and which placements answer a size view asked for, are read from it.
+    LayoutReported(crate::native::placement::LayoutReport),
     /// The bridge's float watcher saw a floating window, or saw one it had
     /// already reported move: geometry, anchor and whatever identity the
     /// window carries, in the grid's own cells.
@@ -603,6 +636,12 @@ pub enum Msg {
     /// for a replaced engine must not release the hold its replacement
     /// armed.
     ChordHoldExpired {
+        generation: u64,
+    },
+    /// The tree's selection rested on a picture for as long as
+    /// [`Effect::ScheduleTreeHover`] asked. Previews it when `generation` is
+    /// still the selection's rest.
+    TreeHoverDue {
         generation: u64,
     },
     /// The bound on input held behind a submitted `:View` elapsed
@@ -836,6 +875,12 @@ pub enum Msg {
         generation: u64,
         items: Vec<PickerItem>,
     },
+    /// The matcher failed on the query `generation` names and dropped its
+    /// matching state, so no results will follow for it. Generation-gated
+    /// on the same terms as `PickerResults`.
+    PickerFailed {
+        generation: u64,
+    },
     /// The decoded answer to one `RpcCall::ListBuffers`, resolving
     /// `Source::Buffers`'s corpus; see
     /// `docs/picker-buffer-list-wire-capture.md`. `buffers` is each listed
@@ -859,6 +904,15 @@ pub enum Msg {
         surface: crate::native::geometry::NativeSurface,
         /// The window, as nvim addresses it.
         win: crate::events::WinHandle,
+    },
+    /// The window nvim's cursor stood in when it answered one
+    /// `RpcCall::ConfirmWindowLeave`, or `None` for an answer view could
+    /// not read. It tells a move out of a native window that happened from
+    /// one that moved nothing, which nvim's redraw cannot: an unmoved
+    /// cursor sends no `grid_cursor_goto`, or re-sends the one it had.
+    WindowLeft {
+        /// The window, as nvim addresses it.
+        win: Option<crate::events::WinHandle>,
     },
     /// `RpcCall::OpenNativeWindow` came back an error, so no
     /// `NativeWindowOpened` will ever answer this `generation`. Without a
@@ -915,6 +969,17 @@ pub enum Msg {
     PickerPreviewFile {
         generation: u64,
         lines: Option<Vec<String>>,
+    },
+    /// The answer to one `Effect::DecodeImage`, echoing its `generation`
+    /// and `purpose`. `image` is the decoded picture, shared with the decode
+    /// worker's cache, or the reason it could not be decoded in words a
+    /// person reads. The executor drops most answers a newer request of the
+    /// same purpose superseded, though one can still arrive, so the receiver
+    /// compares `generation` against the latest it asked for that purpose.
+    ImageDecoded {
+        generation: u64,
+        purpose: ImageUse,
+        image: Result<std::sync::Arc<crate::model::DecodedImage>, String>,
     },
     /// The `ignore`-walked filesystem scan's answer for one
     /// `Effect::TreeScan`, tagged `generation`
@@ -1028,6 +1093,26 @@ pub enum Msg {
         trusted: bool,
         verb: String,
     },
+    /// The paths the command line named, opened in order before the first
+    /// key is read.
+    OpenPaths {
+        paths: Vec<std::path::PathBuf>,
+    },
+    /// The picture or video nvim was asked to edit and handed over
+    /// ([`RpcCall::RegisterOpenHandoff`]). A path view sorts as text is
+    /// dropped, since an edit of it would be handed straight back.
+    OpenHandedOver {
+        path: std::path::PathBuf,
+    },
+    /// A pattern of another group's autocmd that the hand-off
+    /// ([`RpcCall::RegisterOpenHandoff`]) cannot compile, and so leaves out
+    /// of the plugins that keep a picture or a video in nvim. Sent once per
+    /// event, pattern and group, for the log.
+    OpenPatternSkipped {
+        event: String,
+        pattern: String,
+        group: String,
+    },
     /// An out-of-band write to `path`, observed by the trusted-session fs
     /// watcher (`view_ai::watch`) over the trusted project root -- a write
     /// view itself did not route through ACP or any `RpcCall`, most notably
@@ -1104,6 +1189,18 @@ pub enum Msg {
     /// OSC 52 escape both still carry it, which is what the notice's own
     /// wording tells the user.
     ClipboardUnavailable,
+    /// A thread of view's other than the loop's own panicked and ended.
+    /// `thread` is its name and `log` the file the panic was written to,
+    /// `None` where no such file could be written. Raised as a notice, so a
+    /// feature that stops answering says why.
+    BackgroundTaskFailed {
+        thread: String,
+        log: Option<std::path::PathBuf>,
+    },
+    /// The thread reading the keyboard ended while the loop still listened.
+    /// No key reaches view after it, so the session ends with the terminal
+    /// handed back and the reason printed.
+    InputLost,
     /// The AI agent this session needs is not on the machine yet, and the
     /// download and install that fetch it are starting. Raised only for the
     /// first-run case that actually waits -- a session starting from a
@@ -1498,6 +1595,9 @@ pub enum Effect {
     TermWrite {
         bytes: Vec<u8>,
     },
+    /// Hands the terminal to another program until it gives it back, which
+    /// [`Msg::TerminalReturned`] reports.
+    LendTerminal(TerminalLoan),
     /// Mirrors into view's own clipboard state a copy nvim's OSC 52
     /// provider has already performed, the second half of the same
     /// `ui_send` payload [`TermWrite`](Self::TermWrite) carries out.
@@ -1558,20 +1658,19 @@ pub enum Effect {
     RestartEngine,
     /// Arms the idle-expiry timer for one `Route::Transient` toast: after
     /// `after` elapses with no other effect having cancelled it, the timer
-    /// worker sends `Msg::ToastExpired { id }` back into the loop. One-shot
-    /// per toast (a background thread that owns exactly one send), not a
-    /// persistent multi-deadline scheduler. Chosen over evaluating expiry at paint
-    /// time (shape B in the design note) because the runtime loop has no
-    /// free-running clock: nothing else causes a repaint on an idle editor,
-    /// so a paint-time check would never re-run and the toast would never
-    /// expire.
+    /// worker sends `Msg::ToastExpired { id }` back into the loop, from the
+    /// one timer thread every scheduled message shares. Chosen over
+    /// evaluating expiry at paint time (shape B in the design note) because
+    /// the runtime loop has no free-running clock: nothing else causes a
+    /// repaint on an idle editor, so a paint-time check would never re-run
+    /// and the toast would never expire.
     ScheduleToastExpiry {
         id: MessageId,
         after: Duration,
     },
     /// Wakes the loop for the next frame of a live toast motion, on
     /// [`Effect::ScheduleToastExpiry`]'s shape and served by the same
-    /// one-shot thread.
+    /// timer thread.
     ///
     /// Returned only while a motion is actually live, which is the whole
     /// damage-driven property: an idle stack -- the overwhelmingly common
@@ -1590,7 +1689,7 @@ pub enum Effect {
     /// Arms the startup hold's deadline: after `after` elapses the timer
     /// worker sends [`Msg::StartupHoldExpired`] into the loop. Exactly
     /// [`Effect::ScheduleToastExpiry`]'s shape and served by the same
-    /// one-shot thread, because it is the same thing -- a wakeup on a loop
+    /// timer thread, because it is the same thing -- a wakeup on a loop
     /// with no free-running clock.
     ///
     /// The degrade when a runtime or harness drops this effect is stated
@@ -1607,7 +1706,7 @@ pub enum Effect {
     },
     /// Arms the bound on a restart's held layout: after `after` the timer
     /// worker sends [`Msg::LayoutHoldExpired`] carrying `generation`. The
-    /// same one-shot thread as [`Effect::ScheduleStartupHold`]. Dropped, the
+    /// same timer thread as [`Effect::ScheduleStartupHold`]. Dropped, the
     /// layout is held until the replacement's own windows settle.
     ScheduleLayoutHold {
         after: Duration,
@@ -1616,7 +1715,7 @@ pub enum Effect {
     /// Arms the bound on input held because it could begin a key not yet
     /// registered: after `after`
     /// elapses the timer worker sends [`Msg::ChordHoldExpired`] into the
-    /// loop. The same one-shot thread and the same shape as
+    /// loop. The same timer thread and the same shape as
     /// [`Effect::ScheduleStartupHold`].
     ///
     /// The degrade when a runtime or harness drops this effect: the hold
@@ -1626,9 +1725,16 @@ pub enum Effect {
         after: Duration,
         generation: u64,
     },
+    /// Arms the tree's picture preview: after `after` the timer worker sends
+    /// [`Msg::TreeHoverDue`] carrying `generation`. The same timer thread
+    /// as [`Effect::ScheduleChordHold`]. Dropped, the tree previews nothing.
+    ScheduleTreeHover {
+        after: Duration,
+        generation: u64,
+    },
     /// Arms the bound on input held behind a submitted `:View`: after
     /// `after` elapses the timer worker sends [`Msg::SubmitHoldExpired`]
-    /// into the loop. The same one-shot thread as
+    /// into the loop. The same timer thread as
     /// [`Effect::ScheduleStartupHold`].
     ///
     /// The degrade when a runtime or harness drops this effect: a `:View`
@@ -1641,7 +1747,7 @@ pub enum Effect {
     /// Arms the wake on input held behind a `:View` line nvim had not shown
     /// open by its `<CR>`: after `after`, the slowest recent round trip,
     /// the timer worker sends [`Msg::SubmitHoldSettle`] into the loop. The
-    /// same one-shot thread as [`Effect::ScheduleSubmitHold`].
+    /// same timer thread as [`Effect::ScheduleSubmitHold`].
     ///
     /// The degrade when a runtime or harness drops this effect: a `:` nvim
     /// read as text in one batch keeps the keys behind it held until the
@@ -1652,7 +1758,7 @@ pub enum Effect {
     },
     /// Arms the bound on keys a surface holds while they spell the start
     /// of a mapped sequence: after `after` elapses the timer worker sends
-    /// [`Msg::SequenceExpired`] into the loop. The same one-shot thread as
+    /// [`Msg::SequenceExpired`] into the loop. The same timer thread as
     /// [`Effect::ScheduleSubmitHold`].
     ///
     /// The degrade when a runtime or harness drops this effect: the held
@@ -1661,9 +1767,9 @@ pub enum Effect {
         after: Duration,
         generation: u64,
     },
-    /// Arms the bound on the answer to a branch replay's flush: after
-    /// `after` elapses the timer worker sends [`Msg::ReplayUnanswered`]
-    /// into the loop. The same one-shot thread as
+    /// Arms the bound on the answer to a branch replay's flush or settle:
+    /// after `after` elapses the timer worker sends
+    /// [`Msg::ReplayUnanswered`] into the loop. The same timer thread as
     /// [`Effect::ScheduleSequenceExpiry`].
     ///
     /// The degrade when a runtime or harness drops this effect: a flush
@@ -1675,7 +1781,7 @@ pub enum Effect {
     },
     /// Arms the complaint grace's deadline: after `after` elapses
     /// the timer worker sends [`Msg::ComplaintGraceExpired`] into the loop.
-    /// The same one-shot thread and the same shape as
+    /// The same timer thread and the same shape as
     /// [`Effect::ScheduleStartupHold`], for the same reason -- `update()`
     /// has no clock.
     ///
@@ -1787,6 +1893,17 @@ pub enum Effect {
         first_line: u64,
         line_count: u64,
     },
+    /// Decodes the picture at `path` off the paint loop and answers
+    /// `Msg::ImageDecoded` with the same `generation` and `purpose`. A newer
+    /// request of the same purpose stops this one before its own decode
+    /// starts, so one decode runs per purpose; a stopped decode's answer is
+    /// usually dropped, and the receiver compares `generation` for the one
+    /// that is not.
+    DecodeImage {
+        generation: u64,
+        path: std::path::PathBuf,
+        purpose: ImageUse,
+    },
     /// Hands an `ignore`-walked filesystem scan of `root` to a worker off
     /// the loop thread; the worker, not this arm, owns streaming back
     /// `Msg::TreeScanResult`. Issued once when a tree overlay opens and
@@ -1854,7 +1971,7 @@ pub enum Effect {
     /// awaits RPC" states for [`Rpc`](Self::Rpc), extended to agent traffic.
     Ai(AiCommand),
     /// Persists the user's answer to the per-project AI trust gate
-    /// (`update/mod.rs`'s `Msg::FeatureInvoke` arm) through
+    /// (`update/invoke.rs`'s `feature_invoke`) through
     /// `view_ai::TrustStore::set_trusted`, the one crossing point plain data
     /// takes instead of a call: `view-core` cannot depend on `view-ai` (see
     /// `scripts/audit-deps.sh`), so the write itself happens in the bin's
@@ -2014,6 +2131,58 @@ pub enum ReviewOpenTarget {
     Split,
 }
 
+/// What a picture is decoded for. Each purpose supersedes only its own
+/// earlier requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageUse {
+    /// The picture viewer.
+    Viewer,
+    /// The picker's preview pane.
+    PickerPreview,
+    /// The file tree's hover preview.
+    TreeHover,
+}
+
+/// Who the terminal is lent to.
+///
+/// Exhaustive, so every site that carries a loan out answers a new
+/// borrower at compile time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalLoan {
+    /// The shell view was started from, until its `fg` (nvim's `suspend`,
+    /// the `<C-z>` key).
+    Shell,
+    /// The media player, until it exits: every path in one run.
+    Media {
+        /// `[media] player`.
+        player: std::path::PathBuf,
+        /// The files it plays, in the order they were opened.
+        paths: Vec<std::path::PathBuf>,
+        /// Whether the terminal shows pictures, which picks the player's
+        /// video output.
+        kitty_graphics: bool,
+    },
+}
+
+/// How a loan of the terminal ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoanOutcome {
+    /// The borrower is done and the session goes on.
+    Resumed,
+    /// The player was not found, and the terminal was never lent.
+    PlayerMissing {
+        /// The player as `[media] player` names it.
+        player: std::path::PathBuf,
+    },
+    /// The player was found and could not be started.
+    PlayerFailed(String),
+    /// The player ran and exited, with its exit code when it has one.
+    PlayerExited {
+        /// `None` when a signal ended it.
+        code: Option<i32>,
+    },
+}
+
 /// The window a picker result opens in.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2084,6 +2253,18 @@ impl WinSplit {
             | crate::native::geometry::Anchor::BottomRight => Self::Left,
         }
     }
+}
+
+/// Where [`RpcCall::MoveWindowToTabpage`] takes a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabpageDestination {
+    /// Tabpage N, one-based in `tabpagenr('$')`'s own numbering. Past the
+    /// last tabpage a new one opens at the end.
+    Tabpage(u32),
+    /// A new tabpage after the current one, where `<C-w>T` opens it.
+    NewAfterCurrent,
+    /// A new tabpage before tabpage N, where `<C-w>{N}T` opens it.
+    NewBefore(u32),
 }
 
 /// A closed vocabulary of RPC calls instead of `(method, Vec<Value>)`: core
@@ -2343,6 +2524,20 @@ pub enum RpcCall {
     Colorscheme {
         name: String,
     },
+    /// Hands a picture or a video nvim is asked to edit to view's own open,
+    /// for each class `image` and `media` turn on. The window keeps the
+    /// buffer it had and the opened path arrives as [`Msg::OpenHandedOver`].
+    /// These are left to nvim: a path that is not a readable file, a name
+    /// that is only an extension, a background load, and a file the
+    /// config's own handlers or plugins claim. `OPEN_HANDOFF_CHUNK` in
+    /// `view-engine` states the full rule.
+    ///
+    /// Issued off nvim's own `VimEnter`, so every engine a session starts
+    /// carries it.
+    RegisterOpenHandoff {
+        image: bool,
+        media: bool,
+    },
     /// Reads what this engine recovered on the user's behalf while starting,
     /// and answers with the reading as [`Msg::SwapRecovered`], tagged with
     /// `generation`.
@@ -2486,10 +2681,25 @@ pub enum RpcCall {
         generation: u64,
     },
     /// A request nvim answers once it has run the input sent ahead of it
-    /// and every callback that input scheduled, behind a branch's replay.
-    /// The answer comes back as [`Msg::ReplayFlushed`] carrying
+    /// and every callback that input scheduled, behind a branch's replay,
+    /// saying [`Msg::ReplayRan`] as its callback starts. A `settle` runs
+    /// once the engine's startup has, saying [`Msg::SettleStarted`], and
+    /// [`Msg::StartupPrompt`] first if that startup stopped at a prompt. It
+    /// answers once every callback queued meanwhile has run and the
+    /// language servers of the shown buffers have initialized, waiting on
+    /// a server for half the time it carries at most, and says
+    /// [`Msg::EngineSettled`] first. Work started after that is not waited
+    /// for. The answer comes back as [`Msg::ReplayFlushed`] carrying
     /// `generation`, error or not.
     FlushReplay {
+        generation: u64,
+        settle: Option<Duration>,
+    },
+    /// Asks whether nvim is blocked on a prompt (`nvim_get_mode`, which
+    /// nvim answers even then), for a flush `generation` whose callback
+    /// has not started within its bound. Answered as
+    /// [`Msg::ReplayBlocking`].
+    ReplayBlocking {
         generation: u64,
     },
     /// Looks up `path`'s content through any loaded nvim buffer, for the
@@ -2621,10 +2831,67 @@ pub enum RpcCall {
         width: Option<u16>,
         /// Rows, or `None` to leave the height alone.
         height: Option<u16>,
+        /// The generation nvim reports back with the layout once it has
+        /// set the size.
+        generation: u64,
+    },
+    /// [`RpcCall::SetWindowSize`], with the cells the window gains or gives
+    /// up spread over the other windows of its row or column in
+    /// proportion to their sizes, where a bare set takes them all from
+    /// the window beside it.
+    SpreadWindowSize {
+        /// The window, as nvim addresses it.
+        win: u64,
+        /// Columns, or `None` to leave the width alone.
+        width: Option<u16>,
+        /// Rows, or `None` to leave the height alone.
+        height: Option<u16>,
+        /// The generation nvim reports back with the layout once it has
+        /// set the size.
+        generation: u64,
+    },
+    /// Zooms nvim's current window to fill its tabpage, or puts the
+    /// tabpage's windows back. The zoom saves the tabpage's layout first.
+    /// Putting it back restores that layout when the tabpage's windows
+    /// still stand in the same arrangement. Otherwise, and when the zoom
+    /// finds the layout already zoomed, the windows are evened out the way
+    /// `<C-w>=` does, with each window view opened for one of its own
+    /// surfaces set to the size `sizes` carries: the window, its columns,
+    /// and its rows, `None` to leave an axis alone.
+    ZoomWindow {
+        /// The generation nvim reports back with the layout once it has
+        /// answered the press.
+        generation: u64,
+        /// Whether this puts the layout back. `false` zooms.
+        restore: bool,
+        /// Each surface window and the size the equalize sets it to.
+        sizes: Vec<(u64, Option<u16>, Option<u16>)>,
+    },
+    /// Ends a [`RpcCall::ZoomWindow`] zoom that ended outside the press:
+    /// the windows are evened out the way `<C-w>=` does, each surface
+    /// window set to the size `sizes` carries and a window holding
+    /// `winfixwidth` or `winfixheight` back at the size the zoom saved.
+    /// The saved layout itself is never put back.
+    EvenOutZoom {
+        /// The generation nvim reports back with the layout once it has
+        /// evened it out.
+        generation: u64,
+        /// Each surface window and the size the equalize sets it to.
+        sizes: Vec<(u64, Option<u16>, Option<u16>)>,
+    },
+    /// Drops the layout a [`RpcCall::ZoomWindow`] zoom around `win` saved,
+    /// once that zoom has ended without the second press.
+    ForgetZoom {
+        /// The window the zoom was made around, as nvim addresses it.
+        win: u64,
     },
     /// Moves the cursor back to the window it was in before this one
     /// (`:wincmd p`), which is what leaving a windowed surface means.
     FocusPreviousWindow,
+    /// Asks nvim which window its cursor is in once everything sent ahead
+    /// of this has run, answered as [`Msg::WindowLeft`]. Sent behind every
+    /// request that may move the cursor out of a native window.
+    ConfirmWindowLeave,
     /// `:View window to_tabpage <N>`: moves `win` to tabpage `destination`,
     /// keeping its buffer, cursor and scroll view (see
     /// `view_engine::nvim_api::move_window_to_tabpage`'s own doc for the
@@ -2632,9 +2899,8 @@ pub enum RpcCall {
     MoveWindowToTabpage {
         /// The window, as nvim addresses it.
         win: u64,
-        /// One-based, `tabpagenr('$')`'s own numbering. Past the last
-        /// tabpage creates a new one at the end.
-        destination: u32,
+        /// The tabpage it goes to.
+        destination: TabpageDestination,
     },
     /// `:View window fit`: widens or narrows nvim's current window to the
     /// longest line it shows, measured and resized inside nvim, since a
@@ -2975,84 +3241,6 @@ pub enum RpcCall {
         paths: Vec<String>,
         force: bool,
     },
-}
-
-/// The calls a takeover can batch into one `nvim_exec_lua`
-/// ([`RpcCall::Takeover`]).
-///
-/// A second, narrower vocabulary rather than a `Vec<RpcCall>`, and
-/// deliberately not `#[non_exhaustive]`: what makes a call batchable is
-/// that `view-engine` has a lua chunk for it, and a variant added here
-/// without one must fail to compile in the mapper rather than travel as a
-/// step nobody runs. [`Self::from_call`] is the one way in, so a caller
-/// assembling `RpcCall`s keeps assembling them and the batch takes what it
-/// can carry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TakeoverStep {
-    /// [`RpcCall::HoldOption`].
-    HoldOption { name: String, value: OptionValue },
-    /// [`RpcCall::HoldWindowOption`].
-    HoldWindowOption { name: String, value: OptionValue },
-    /// [`RpcCall::HoldNotify`].
-    HoldNotify,
-    /// [`RpcCall::RegisterClipboard`].
-    RegisterClipboard { channel_id: u64 },
-    /// [`RpcCall::RegisterMappings`], the one step whose answer the reply
-    /// carries.
-    RegisterMappings {
-        specs: Vec<MappingSpec>,
-        channel_id: u64,
-    },
-}
-
-impl TakeoverStep {
-    /// `call` as a batchable step, or `None` for a call that has to travel
-    /// as its own message.
-    ///
-    /// The `None` answer is not a failure and is not silent: the caller
-    /// that batches flushes what it has and emits the call on its own, so
-    /// order across the whole takeover is what it was.
-    #[must_use]
-    pub fn from_call(call: &RpcCall) -> Option<Self> {
-        match call {
-            RpcCall::HoldOption { name, value } => Some(Self::HoldOption {
-                name: name.clone(),
-                value: value.clone(),
-            }),
-            RpcCall::HoldWindowOption { name, value } => Some(Self::HoldWindowOption {
-                name: name.clone(),
-                value: value.clone(),
-            }),
-            RpcCall::HoldNotify => Some(Self::HoldNotify),
-            RpcCall::RegisterClipboard { channel_id } => Some(Self::RegisterClipboard {
-                channel_id: *channel_id,
-            }),
-            RpcCall::RegisterMappings { specs, channel_id } => Some(Self::RegisterMappings {
-                specs: specs.clone(),
-                channel_id: *channel_id,
-            }),
-            _ => None,
-        }
-    }
-
-    /// The call this step stands for.
-    ///
-    /// The inverse of [`Self::from_call`], so a batch is a transport
-    /// decision and never a change of what the takeover performs: a test or
-    /// a recorder can read a batched takeover as the call sequence it was
-    /// assembled from.
-    #[must_use]
-    pub fn into_call(self) -> RpcCall {
-        match self {
-            Self::HoldOption { name, value } => RpcCall::HoldOption { name, value },
-            Self::HoldWindowOption { name, value } => RpcCall::HoldWindowOption { name, value },
-            Self::HoldNotify => RpcCall::HoldNotify,
-            Self::RegisterClipboard { channel_id } => RpcCall::RegisterClipboard { channel_id },
-            Self::RegisterMappings { specs, channel_id } => {
-                RpcCall::RegisterMappings { specs, channel_id }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

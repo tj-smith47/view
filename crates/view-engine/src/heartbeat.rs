@@ -571,28 +571,43 @@ impl HeartbeatWatch {
         self.probe.paused.store(true, Ordering::Relaxed);
     }
 
-    /// Arms the prober, forgiving every probe still outstanding.
+    /// Whether the prober is paused, so a caller that pauses it for a while
+    /// can leave a watch it found paused as it found it.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.probe.paused.load(Ordering::Relaxed)
+    }
+
+    /// Arms the prober, taking `unobserved` off every probe still
+    /// outstanding.
     ///
-    /// A pause is the observer's silence, never the engine's: time in which
-    /// nobody was folding answers cannot be charged to the side that may
-    /// well have been giving them. Forgiveness is what re-anchors the
-    /// window here, since the window is anchored on outstanding probes and
-    /// after this call there are none.
-    ///
-    /// Deliberately leaves the sent generation exactly where
-    /// [`pause`](Self::pause) found it, so the pair stays monotonic-forward
-    /// across the cycle: a late reply to a probe sent before the pause
-    /// raises the acknowledged generation to at most its pre-pause value,
-    /// strictly below any generation a post-resume tick produces, so it can
-    /// never satisfy a later wedge check and mask a genuine hang.
-    pub fn resume(&mut self) {
-        self.resume_at(Instant::now());
+    /// `unobserved` is the time in which nobody could fold an answer, such
+    /// as a session stopped by its shell, and it is the observer's silence
+    /// and never the engine's. A pause the observer kept watching through
+    /// passes zero. A probe that was outstanding for longer than the
+    /// threshold before that time still is after the resume, so a wedge
+    /// seen before a pause is still a wedge after it, and the probe's own
+    /// answer ends it.
+    pub fn resume(&mut self, unobserved: Duration) {
+        self.resume_at(Instant::now(), unobserved);
     }
 
     /// [`resume`](Self::resume) against an exact clock.
-    fn resume_at(&mut self, now: Instant) {
+    fn resume_at(&mut self, now: Instant, unobserved: Duration) {
         let sent = self.probe.sent_generation.load(Ordering::Acquire);
-        self.probe.acked_generation.store(sent, Ordering::Relaxed);
+        let acked = self.probe.acked_generation.load(Ordering::Relaxed);
+        if sent > acked {
+            let paused = u64::try_from(unobserved.as_nanos()).unwrap_or(u64::MAX);
+            // the anchor clamp keeps this range inside one lap of the log,
+            // so no slot is moved twice
+            for generation in Probe::anchor_generation(sent, acked)..=sent {
+                let slot = &self.probe.sent_at[Probe::slot(generation)];
+                slot.store(
+                    slot.load(Ordering::Relaxed).saturating_add(paused),
+                    Ordering::Relaxed,
+                );
+            }
+        }
         // the arming is itself a cadence event, and the only one there is
         // until the first tick lands: a probe is owed one interval from
         // here, so the window before that tick is dated rather than
@@ -600,9 +615,9 @@ impl HeartbeatWatch {
         self.probe
             .cadence_at
             .store(self.probe.stamp(now), Ordering::Release);
-        // released after the forgiveness above, so the first tick to see
-        // this connection armed also sees the acknowledgement that came
-        // with the arming rather than a run it should not reopen
+        // released after the slots above are moved, so the first tick to
+        // see this connection armed also sees every outstanding probe
+        // already shifted by the unobserved time
         self.probe.paused.store(false, Ordering::Release);
     }
 
@@ -742,7 +757,7 @@ mod tests {
         // the cadence anchor a deadline is dated from is `t0` exactly
         // rather than however long the spawn above took
         let origin = watch.probe.origin;
-        watch.resume_at(origin);
+        watch.resume_at(origin, Duration::ZERO);
         let prober = watch.prober();
         (watch, prober, handle, (keep_open, notifs))
     }
@@ -766,7 +781,7 @@ mod tests {
         assert!(matches!(err, EngineError::Closed), "{err:?}");
         let mut watch = HeartbeatWatch::new(THRESHOLD);
         let origin = watch.probe.origin;
-        watch.resume_at(origin);
+        watch.resume_at(origin, Duration::ZERO);
         let prober = watch.prober();
         (watch, prober, handle)
     }
@@ -957,7 +972,7 @@ mod tests {
     fn arming_anchors_the_window_before_the_first_tick_lands() {
         let (mut watch, _prober, _handle, _guards) = watched_connection();
         let armed = watch.probe.origin + THRESHOLD * 3;
-        watch.resume_at(armed);
+        watch.resume_at(armed, Duration::ZERO);
         assert_eq!(watch.deadline_at(armed), Some(INTERVAL + THRESHOLD));
         assert_eq!(watch.deadline_at(armed + INTERVAL), Some(THRESHOLD));
     }
@@ -1041,7 +1056,7 @@ mod tests {
             "a paused watch paid for a reading its answer cannot use"
         );
 
-        watch.resume_at(t0);
+        watch.resume_at(t0, Duration::ZERO);
         assert_eq!(watch.deadline_with(clock(t0)), Some(INTERVAL + THRESHOLD));
         assert_eq!(
             reads.get(),
@@ -1113,7 +1128,7 @@ mod tests {
         let _dpump = pump.attach_sink(tx);
 
         let mut watch = HeartbeatWatch::new(THRESHOLD);
-        watch.resume();
+        watch.resume(Duration::ZERO);
         watch.prober().tick(&handle).unwrap();
 
         let mut r = std::io::BufReader::new(peer_read);
@@ -1157,7 +1172,7 @@ mod tests {
             prober.tick(&handle).unwrap();
         }
         assert_eq!(watch.probe.sent_generation.load(Ordering::Relaxed), 1);
-        watch.resume();
+        watch.resume(Duration::ZERO);
         prober.tick(&handle).unwrap();
         assert_eq!(watch.probe.sent_generation.load(Ordering::Relaxed), 2);
     }
@@ -1188,7 +1203,7 @@ mod tests {
         prober.tick_at(&handle, t0).unwrap();
         watch.pause();
         let resumed = t0 + THRESHOLD * 3;
-        watch.resume();
+        watch.resume_at(resumed, THRESHOLD * 3);
 
         // the pre-pause probe's reply, arriving only now
         watch.record_ack(1);
@@ -1215,8 +1230,63 @@ mod tests {
         prober.tick_at(&handle, t0).unwrap();
         watch.pause();
         let resumed = t0 + THRESHOLD * 10;
-        watch.resume();
+        watch.resume_at(resumed, THRESHOLD * 10);
         assert_eq!(watch.observe_at(false, resumed), Liveness::Alive);
+    }
+
+    /// Only the pause is forgiven. A probe already past the threshold when
+    /// the pause began reads wedged the moment the watch resumes, and one
+    /// that had waited part of the threshold keeps that part.
+    #[test]
+    fn a_resume_forgives_the_pause_and_nothing_before_it() {
+        let (mut watch, prober, handle, _guards) = watched_connection();
+        let t0 = watch.probe.origin;
+        prober.tick_at(&handle, t0).unwrap();
+        let paused = t0 + THRESHOLD * 2;
+        assert_eq!(watch.observe_at(false, paused), Liveness::Wedged);
+        watch.pause();
+        let resumed = paused + THRESHOLD * 10;
+        watch.resume_at(resumed, THRESHOLD * 10);
+        assert_eq!(
+            watch.observe_at(false, resumed),
+            Liveness::Wedged,
+            "the wedge seen before the pause was forgiven with it"
+        );
+        watch.record_ack(1);
+        assert_eq!(watch.observe_at(false, resumed), Liveness::Alive);
+
+        prober.tick_at(&handle, resumed).unwrap();
+        let paused = resumed + THRESHOLD / 2;
+        watch.pause();
+        let resumed = paused + THRESHOLD * 10;
+        watch.resume_at(resumed, THRESHOLD * 10);
+        assert_eq!(watch.observe_at(false, resumed), Liveness::Alive);
+        assert_eq!(
+            watch.observe_at(false, resumed + THRESHOLD / 2),
+            Liveness::Wedged,
+            "the silence before the pause was dropped"
+        );
+    }
+
+    /// A pause the observer kept watching through forgives nothing: a wedge
+    /// raised while paused is still a wedge at the resume.
+    #[test]
+    fn a_watched_pause_keeps_the_wedge_raised_during_it() {
+        let (mut watch, prober, handle, _guards) = watched_connection();
+        let t0 = watch.probe.origin;
+        prober.tick_at(&handle, t0).unwrap();
+        watch.pause();
+        let resumed = t0 + THRESHOLD * 5;
+        assert_eq!(
+            watch.observe_at(false, t0 + THRESHOLD * 2),
+            Liveness::Wedged
+        );
+        watch.resume_at(resumed, Duration::ZERO);
+        assert_eq!(
+            watch.observe_at(false, resumed),
+            Liveness::Wedged,
+            "a resume with nothing unobserved forgave the wedge"
+        );
     }
 
     /// A silence outliving the send log still reads as one: the fallback

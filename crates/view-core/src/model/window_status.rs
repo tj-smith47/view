@@ -150,11 +150,11 @@ impl TileKind {
         }
     }
 
-    /// The title a tile of this kind carries on its frame, where `titles`
-    /// names a tile titled by its filetype.
+    /// The title a tile of this kind carries on its frame, for a buffer
+    /// named `name` and `modified` or not, where `titles` names a tile
+    /// titled by its filetype.
     #[must_use]
-    pub fn title_with(&self, status: &WindowStatus, titles: &TileTitles) -> Vec<Span> {
-        let name = status.name.as_str();
+    pub fn title_with(&self, name: &str, modified: bool, titles: &TileTitles) -> Vec<Span> {
         let mapped = |filetype: &str| titles.get(filetype).map_or("", String::as_str);
         let text = match self {
             Self::File => {
@@ -162,7 +162,7 @@ impl TileKind {
                     return Vec::new();
                 }
                 let mut spans = vec![Span::new(name, StyleRole::File)];
-                if status.modified {
+                if modified {
                     spans.push(Span::new(" [+]", StyleRole::Modified));
                 }
                 return spans;
@@ -179,8 +179,8 @@ impl TileKind {
             Self::Sidebar { filetype } | Self::Scratch { filetype } => {
                 first_of(&[mapped(filetype), filetype, name], "scratch")
             }
-            Self::Native(surface) if name.is_empty() => surface.id().to_owned(),
-            Self::Native(surface) => format!("{}: {name}", surface.id()),
+            Self::Native(surface) if name.is_empty() => surface.title().to_owned(),
+            Self::Native(surface) => format!("{}: {name}", surface.title()),
         };
         vec![Span::new(text, StyleRole::Title)]
     }
@@ -444,7 +444,7 @@ mod tests {
                 row.buftype, row.filetype, row.loclist, row.fixed_width
             );
             assert_eq!(kind, row.kind, "{at}");
-            let title = kind.title_with(&status, &untitled);
+            let title = kind.title_with(&status.name, status.modified, &untitled);
             assert_eq!(text(&title), row.title, "{at}");
             let file = kind == TileKind::File;
             assert!(
@@ -456,14 +456,15 @@ mod tests {
             assert_eq!(kind.segments(), row.segments, "{at}");
         }
         let native = [
-            (NativeSurface::Tree, "tree", BRANCH),
-            (NativeSurface::Agent, "agent", Segments::NONE),
-            (NativeSurface::Palette, "palette", Segments::NONE),
+            (NativeSurface::Tree, "Tree", BRANCH),
+            (NativeSurface::Agent, "Agent", Segments::NONE),
+            (NativeSurface::Palette, "Palette", Segments::NONE),
             (
                 NativeSurface::Notifications,
-                "notifications",
+                "Notifications",
                 Segments::NONE,
             ),
+            (NativeSurface::Image, "Pictures", Segments::NONE),
         ];
         assert_eq!(native.len(), NativeSurface::ALL.len());
         let unnamed = WindowStatus::default();
@@ -474,12 +475,12 @@ mod tests {
         for (surface, title, segments) in native {
             let kind = TileKind::Native(surface);
             assert_eq!(
-                text(&kind.title_with(&unnamed, &untitled)),
+                text(&kind.title_with(&unnamed.name, unnamed.modified, &untitled)),
                 title,
                 "{surface:?}"
             );
             assert_eq!(
-                text(&kind.title_with(&named, &untitled)),
+                text(&kind.title_with(&named.name, named.modified, &untitled)),
                 format!("{title}: Stub"),
                 "a named surface carries its name after its own: {surface:?}"
             );
@@ -505,7 +506,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                text(&kind.title_with(&status, &untitled)),
+                text(&kind.title_with(&status.name, status.modified, &untitled)),
                 title,
                 "{kind:?} unnamed"
             );
@@ -562,9 +563,13 @@ mod tests {
             ),
             (TileKind::File, "page.txt"),
             (TileKind::Help, "help: page"),
-            (TileKind::Native(NativeSurface::Tree), "tree: page.txt"),
+            (TileKind::Native(NativeSurface::Tree), "Tree: page.txt"),
         ] {
-            assert_eq!(text(&kind.title_with(&status, &titles)), title, "{kind:?}");
+            assert_eq!(
+                text(&kind.title_with(&status.name, status.modified, &titles)),
+                title,
+                "{kind:?}"
+            );
         }
     }
 }

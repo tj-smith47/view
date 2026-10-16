@@ -9,7 +9,7 @@ use crate::grid::registry::{GridEvent, GridId};
 use crate::grid::GridOp;
 use crate::hl::HlAttr;
 use crate::model::{CmdlineState, Model, OverlayKind, PopupmenuState, TablineState};
-use crate::msg::{Effect, RpcCall};
+use crate::msg::{Effect, RpcCall, TerminalLoan};
 use crate::native::geometry::NativeSurface;
 use crate::native::prompt::PromptState;
 use crate::native::statusline::SegmentUpdate;
@@ -253,7 +253,8 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
                 );
             }
             model.dirty = true;
-            model.surfaces.flushed();
+            let mut effects = super::window_verbs::follow_zooms(model);
+            model.dvr.note_engine_flush();
             // idempotent past the first Flush: view attaches after the
             // config has been sourced, so this one carries the settled
             // screen (see Model::takes_attach), and Model::chrome_painted
@@ -265,7 +266,8 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
             if model.engine.cmdline.is_none() && model.submit_hold.line_opened() {
                 model.submit_hold.forget_line();
             }
-            model.settle_held(true)
+            effects.extend(model.settle_held(true));
+            effects
         }
         UiEvent::ModeInfoSet {
             cursor_style_enabled,
@@ -488,6 +490,7 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
             Vec::new()
         }
         UiEvent::UiSend { content } => forward_ui_send(&content),
+        UiEvent::Suspend => vec![Effect::LendTerminal(TerminalLoan::Shell)],
         // the margin is what nvim adds on top of any inner height view
         // asks for, so the registry keeps it and spends it in the request
         UiEvent::WinViewportMargins {
@@ -534,10 +537,12 @@ fn cells(model: &mut Model, grid: u64, op: GridOp) -> Vec<Effect> {
 }
 
 /// Drops the status the bridge reported for the window `grid` was showing,
-/// before the event that takes the grid away makes the handle unreadable.
+/// and the cursor its viewport carried, before the event that takes the
+/// grid away makes the handle unreadable.
 fn forget_window_status(model: &mut Model, grid: GridId) {
     if let Some(win) = model.engine.grids().window_handle(grid) {
         model.window_status.remove(&win);
+        model.window_cursor.remove(&win);
     }
 }
 

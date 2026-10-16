@@ -17,9 +17,10 @@
 //! the classification ([`Reachability`]) is separate from the prose, and
 //! nothing here touches the terminal or the model.
 
+use crate::on_path::{resolve_program, Presence};
 use crate::startup::AttachFailure;
 use anyhow::Result;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -88,18 +89,6 @@ impl ClientPlatform {
             Self::Posix
         }
     }
-}
-
-/// Whether the client named by a spec can be found before anything is
-/// spawned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Presence {
-    /// A file exists at a resolved location.
-    Found,
-    /// Every location the search covers was checked, and none held it.
-    Absent,
-    /// The search could not be performed at all, so nothing is claimed.
-    Undetermined,
 }
 
 /// How a client was looked for, which decides what a message about not
@@ -176,7 +165,7 @@ enum Reachability {
 /// remediation.
 pub(crate) fn deny_absent_ssh(remote: &RemoteSpec) -> Result<()> {
     let path_var = std::env::var_os("PATH");
-    let presence = resolve_client(
+    let presence = resolve_program(
         &remote.ssh_bin,
         path_var.as_deref(),
         std::env::var_os("PATHEXT").as_deref(),
@@ -585,75 +574,11 @@ fn reorders_display(c: char) -> bool {
         || ('\u{2066}'..='\u{2069}').contains(&c)
 }
 
-/// Whether `program` resolves, searching `path_var` when it is a bare name
-/// and checking it directly when it carries any directory component at all.
-///
-/// `path_ext` is Windows' own list of extensions an unqualified program
-/// name may be spelled without; it is absent on every other platform, and
-/// passed in rather than read here so the Windows arm is exercisable from
-/// any host.
-fn resolve_client(program: &Path, path_var: Option<&OsStr>, path_ext: Option<&OsStr>) -> Presence {
-    if program.components().count() > 1 {
-        return if is_file(program) {
-            Presence::Found
-        } else {
-            // a named path that does not exist is still not claimed absent:
-            // the spawn's own error names the path and the reason, which is
-            // more than this check knows
-            Presence::Undetermined
-        };
-    }
-    // an unset PATH is not an empty one: a Unix `exec*p` falls back to a
-    // built-in default path when the variable is missing entirely, so a
-    // client can still resolve through a search this has no view of
-    let Some(path_var) = path_var else {
-        return Presence::Undetermined;
-    };
-    for dir in std::env::split_paths(path_var) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        for name in spellings(program, path_ext) {
-            if is_file(&dir.join(&name)) {
-                return Presence::Found;
-            }
-        }
-    }
-    Presence::Absent
-}
-
-/// Every filename `program` may be spelled as in a search directory: the
-/// name itself, plus one per `PATHEXT` entry where that list exists.
-fn spellings(program: &Path, path_ext: Option<&OsStr>) -> Vec<OsString> {
-    let bare = program.as_os_str().to_os_string();
-    let Some(path_ext) = path_ext else {
-        return vec![bare];
-    };
-    let mut names = vec![bare];
-    for ext in path_ext.to_string_lossy().split(';') {
-        let ext = ext.trim();
-        if ext.is_empty() {
-            continue;
-        }
-        let mut name = program.as_os_str().to_os_string();
-        name.push(ext);
-        names.push(name);
-    }
-    names
-}
-
-/// Whether a path names an existing file, following symlinks. Anything that
-/// cannot be stat'd is not one.
-fn is_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .map(|meta| meta.is_file())
-        .unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+    use std::ffi::OsString;
     use std::io::Write as _;
     use view_test_support::ScratchDir;
 
@@ -765,84 +690,6 @@ mod tests {
                 "{platform:?}: {message}"
             );
         }
-    }
-
-    #[test]
-    fn a_client_in_no_path_entry_is_absent() {
-        let scratch = scratch("empty-path");
-        let path = std::env::join_paths([scratch.to_path_buf()]).unwrap();
-        assert_eq!(
-            resolve_client(Path::new("ssh"), Some(&path), None),
-            Presence::Absent
-        );
-    }
-
-    #[test]
-    fn a_client_in_a_later_path_entry_is_found() {
-        let scratch = scratch("later-entry");
-        let empty = scratch.join("empty");
-        let holding = scratch.join("holding");
-        std::fs::create_dir_all(&empty).unwrap();
-        std::fs::create_dir_all(&holding).unwrap();
-        std::fs::write(holding.join("ssh"), b"").unwrap();
-        let path = std::env::join_paths([empty, holding]).unwrap();
-        assert_eq!(
-            resolve_client(Path::new("ssh"), Some(&path), None),
-            Presence::Found
-        );
-    }
-
-    /// The extension list is Windows' own, and the search that ignores it
-    /// would report every Windows host as having no client at all.
-    #[test]
-    fn a_client_spelled_with_a_pathext_extension_is_found() {
-        let scratch = scratch("pathext");
-        std::fs::write(scratch.join("ssh.EXE"), b"").unwrap();
-        let path = std::env::join_paths([scratch.to_path_buf()]).unwrap();
-        assert_eq!(
-            resolve_client(
-                Path::new("ssh"),
-                Some(&path),
-                Some(OsStr::new(".COM;.EXE;.BAT"))
-            ),
-            Presence::Found,
-            "an ssh.EXE in a PATH entry is the client a Windows host has"
-        );
-        assert_eq!(
-            resolve_client(Path::new("ssh"), Some(&path), None),
-            Presence::Absent,
-            "without the extension list there is nothing named plain `ssh` \
-             to find, which is what makes the arm above load-bearing"
-        );
-    }
-
-    /// Two cases this check declines to answer, each because a wrong
-    /// refusal costs a working session: a client named by path (the spawn's
-    /// own error names it better) and a PATH that is not set at all (a Unix
-    /// exec still falls back to a built-in default path).
-    #[test]
-    fn an_unsearchable_case_is_undetermined_rather_than_absent() {
-        let scratch = scratch("undetermined");
-        assert_eq!(
-            resolve_client(&scratch.join("nowhere/ssh"), None, None),
-            Presence::Undetermined,
-            "a client named by path is left to the spawn to report"
-        );
-        assert_eq!(
-            resolve_client(Path::new("ssh"), None, None),
-            Presence::Undetermined,
-            "an unset PATH is not an empty PATH"
-        );
-    }
-
-    /// A named path that does exist is still found, so the refusal never
-    /// fires on a spec that pins its own client.
-    #[test]
-    fn a_client_named_by_an_existing_path_is_found() {
-        assert_eq!(
-            resolve_client(&fixture("fake-ssh"), None, None),
-            Presence::Found
-        );
     }
 
     /// The absent-client message is the same message whether the check

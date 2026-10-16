@@ -669,16 +669,14 @@ fn run_install(npm: &Path, root: &Path) -> Result<(), String> {
     // only watched for exit would block the child on a full pipe until the
     // deadline stopped a job that had already done its work.
     let mut pipe = child.stderr.take();
-    let drain = std::thread::Builder::new()
-        .name("adapter-install".to_string())
-        .spawn(move || {
-            let mut text = String::new();
-            if let Some(pipe) = pipe.as_mut() {
-                let _ = std::io::Read::read_to_string(pipe, &mut text);
-            }
-            text
-        })
-        .map_err(|err| err.to_string())?;
+    let drain = view_proc::spawn_thread("adapter-install", move || {
+        let mut text = String::new();
+        if let Some(pipe) = pipe.as_mut() {
+            let _ = std::io::Read::read_to_string(pipe, &mut text);
+        }
+        text
+    })
+    .map_err(|err| err.to_string())?;
     let deadline = std::time::Instant::now() + INSTALL_TIMEOUT;
     let status = loop {
         match child.try_wait() {

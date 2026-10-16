@@ -552,6 +552,13 @@ struct Route {
     /// disk does not contain with nothing on screen saying where it came
     /// from, and the report nvim wrote about it still covering the buffer.
     deferred_swap_recovery: Option<Msg>,
+    /// The `Msg::WindowLeft` an attached-but-full sink refused, held for
+    /// the next routing attempt to retry.
+    ///
+    /// One slot: a later answer reads the cursor at a later point, so it
+    /// supersedes the one held. Dropping the last one would leave a native
+    /// window that nvim never left giving its keys to nvim.
+    deferred_window_left: Option<Msg>,
     /// Every `Msg::BufDetached` and agent filesystem answer an
     /// attached-but-full sink refused, held for the next routing attempt to
     /// retry.
@@ -594,6 +601,7 @@ enum Held {
     RenamePrompt,
     DeleteConfirm,
     SwapRecovery,
+    WindowLeft,
 }
 
 impl Route {
@@ -613,6 +621,7 @@ impl Route {
             Held::RenamePrompt => &mut self.deferred_rename_prompt,
             Held::DeleteConfirm => &mut self.deferred_delete_confirm,
             Held::SwapRecovery => &mut self.deferred_swap_recovery,
+            Held::WindowLeft => &mut self.deferred_window_left,
         }
     }
 
@@ -635,6 +644,7 @@ impl Route {
             Held::RenamePrompt,
             Held::DeleteConfirm,
             Held::SwapRecovery,
+            Held::WindowLeft,
         ] {
             let Some(msg) = self.slot(which).take() else {
                 continue;
@@ -849,10 +859,13 @@ impl PumpShared {
         self.route_queued(msg);
     }
 
-    /// Routes a `Msg::ReplayFlushed` on the never-drop, never-reorder
-    /// terms [`route_ai_fs`](Self::route_ai_fs) states: a dropped answer
-    /// leaves the drain open, and every review and DVR verb dropped, for
-    /// the rest of the session.
+    /// Routes a `Msg::ReplayFlushed`, `Msg::ReplayRan`,
+    /// `Msg::SettleStarted` or `Msg::StartupPrompt` on the never-drop,
+    /// never-reorder terms [`route_ai_fs`](Self::route_ai_fs) states: a
+    /// dropped answer leaves the drain open, and every review and DVR verb
+    /// dropped, for the rest of the session, a dropped start leaves the
+    /// drain bounded from its send, and a dropped settle start or startup
+    /// prompt leaves the replay to its ceiling.
     pub(crate) fn route_replay_flushed(&self, msg: Msg) {
         self.route_queued(msg);
     }
@@ -990,6 +1003,13 @@ impl PumpShared {
     /// -- the notice, and the redraw that takes nvim's report off the buffer.
     pub(crate) fn route_swap_recovery(&self, msg: Msg) {
         self.route_held(msg, Held::SwapRecovery);
+    }
+
+    /// Routes a `Msg::WindowLeft` without ever dropping it on a full sink,
+    /// and without blocking, on the same terms as
+    /// [`route_probe_reply`](Self::route_probe_reply).
+    pub(crate) fn route_window_left(&self, msg: Msg) {
+        self.route_held(msg, Held::WindowLeft);
     }
 
     /// Routes a `Msg::PickerPreviewReply` without ever dropping it on a full

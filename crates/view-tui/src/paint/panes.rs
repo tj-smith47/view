@@ -28,7 +28,9 @@ use view_core::theme::{ChromeGroup, Theme};
 use view_surface::overlay::BorderSet;
 use view_surface::{Layer, LayerKind, Rect};
 
-use super::{clip_to_frame, paint_grid, ratatui_style, set_border_cell, Damage, PaintScratch};
+use super::{
+    clip_to_frame, paint_blank, paint_grid, ratatui_style, set_border_cell, Damage, PaintScratch,
+};
 
 /// Paints every visible pane and the chrome between them.
 ///
@@ -78,9 +80,11 @@ pub(super) fn paint_panes(
         panes,
         styles,
         global,
+        names,
         ..
     } = scratch;
     let panes = &*panes;
+    let names = &*names;
     uncovered_global_damage(registry, panes, area, damage, global);
     let mut windows: Vec<TermRect> = Vec::new();
     let mut separated = false;
@@ -95,7 +99,7 @@ pub(super) fn paint_panes(
         if !separated && !pane.kind.is_window() {
             if tiled {
                 frames::paint_frames(
-                    model, panes, look, cursor, theme, borders, area, damage, buf,
+                    model, panes, look, cursor, theme, borders, area, names, damage, buf,
                 );
             } else {
                 paint_separators(&windows, theme, borders, damage, buf);
@@ -112,6 +116,14 @@ pub(super) fn paint_panes(
         }
         match pane.kind.native_surface() {
             Some(surface) => {
+                // a picture covers only its fitted box, and its margins
+                // take `Normal` wherever the cursor is, as its transparent
+                // pixels do: the window's own grid holds the scratch
+                // buffer's cells and never the picture's, and the global
+                // grid under the window what nvim drew before it covered it
+                if surface == NativeSurface::Image {
+                    paint_blank(pane_area, ratatui_style(theme.normal()), damage, buf);
+                }
                 paint_native_pane(model, surface, theme, borders, pane_area, damage, buf)
             }
             None => paint_grid(
@@ -135,7 +147,7 @@ pub(super) fn paint_panes(
     if !separated {
         if tiled {
             frames::paint_frames(
-                model, panes, look, cursor, theme, borders, area, damage, buf,
+                model, panes, look, cursor, theme, borders, area, names, damage, buf,
             );
         } else {
             paint_separators(&windows, theme, borders, damage, buf);
@@ -191,8 +203,9 @@ fn uncovered_global_damage(
     }
 }
 
-/// Every windowed surface's pane rect and what it draws there, in the order
-/// [`paint_panes`] paints them, for the engine-grid layer at `area`.
+/// Every windowed surface's pane rect, what it draws there and which surface
+/// it is, in the order [`paint_panes`] paints them, for the
+/// engine-grid layer at `area`.
 ///
 /// A surface's rows come from view's own state, so nvim sends no cell
 /// change when they move: comparing this list across frames is the only
@@ -201,7 +214,7 @@ pub(super) fn native_panes(
     model: &Model,
     panes: &[Pane],
     area: TermRect,
-) -> Vec<(TermRect, LayerKind)> {
+) -> Vec<(TermRect, LayerKind, NativeSurface)> {
     let registry = model.engine.painted_grids();
     if !registry.has_panes() {
         return Vec::new();
@@ -218,6 +231,7 @@ pub(super) fn native_panes(
             Some((
                 rect,
                 native_pane_content(model, surface, rect.height, rect.width)?,
+                surface,
             ))
         })
         .collect()
@@ -240,6 +254,23 @@ fn paint_native_pane(
     let Some(kind) = native_pane_content(model, surface, pane_area.height, pane_area.width) else {
         return;
     };
+    // a picture's window is a window, so it takes `Normal`'s background
+    // where a float takes `NormalFloat`'s: its margins are blanked in it,
+    // and its transparent pixels and the rows shown until it decodes take
+    // the same one
+    let window_theme;
+    let theme = if surface == NativeSurface::Image {
+        let mut windowed = *theme;
+        windowed.set_chrome(ChromeGroup::NormalFloat, theme.normal());
+        window_theme = windowed;
+        &window_theme
+    } else {
+        theme
+    };
+    if let LayerKind::Image(image) = &kind {
+        let area = super::image::windowed_area(image, pane_area);
+        return super::image::paint(image, model.caps, theme.normal().bg, area, damage, buf);
+    }
     let layer = Layer::new(
         Rect::new(pane_area.y, pane_area.x, pane_area.width, pane_area.height),
         kind,
@@ -317,6 +348,19 @@ fn native_pane_content(
             )),
             _ => None,
         }),
+        // the picture alone once decoded, with the tile's own frame around
+        // it; until then, or when it cannot be decoded, the stream's rows
+        // carry its name and the reason
+        NativeSurface::Image => model
+            .overlays()
+            .iter()
+            .find_map(|overlay| match &overlay.kind {
+                OverlayKind::Image(state) => Some(match state.image() {
+                    Some(image) => LayerKind::Image(std::sync::Arc::clone(image)),
+                    None => LayerKind::Stream(view_surface::picture_frame(&state.view())),
+                }),
+                _ => None,
+            }),
         // `NativeSurface` is `#[non_exhaustive]`: every variant this crate
         // knows about is matched above, so a future one paints nothing
         // until its own arm lands here.

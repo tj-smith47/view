@@ -413,3 +413,106 @@ fn fit_active_reads_a_zoom_past_views_own_sidebar() {
         "the tree beside the zoom read as an unzoomed layout"
     );
 }
+
+/// `[ui] fit_active` over a zoom the verb made beside a split holding a
+/// side-by-side pair, where the window above the pair keeps more than
+/// `winminwidth`: a float opened over the zoom and closed again moves the
+/// cursor back into the zoomed window, which keeps the size the zoom gave
+/// it.
+#[test]
+fn fit_active_leaves_a_nested_zoom_standing_past_a_float() {
+    let mut engine = session(true);
+    keys(
+        &mut engine,
+        "<C-w>l:split<CR><C-w>j:vsplit<CR>:1wincmd w<CR>",
+    );
+    ex(&mut engine, "setglobal nonumber tw=0 cc=");
+    set_lines(&mut engine, &[30]);
+    engine.set_fit_active(true).unwrap();
+    invoke(&mut engine, "window", "zoom");
+    settle(&mut engine, "zoom");
+    assert_eq!(engine.eval_str("exists('t:view_zoom')").unwrap(), "1");
+    let zoomed = widths(&mut engine);
+    assert!(
+        zoomed[1] > 1,
+        "the window above the pair is at the minimum: {zoomed:?}"
+    );
+
+    let float = ":lua vim.api.nvim_open_win(0, true, \
+                 { relative = 'editor', row = 2, col = 2, width = 20, height = 3 })<CR>\
+                 :close<CR>";
+    keys(&mut engine, float);
+    assert_eq!(
+        widths(&mut engine),
+        zoomed,
+        "the zoomed window was fitted to its text"
+    );
+}
+
+/// `a | b | c` under `[ui] fit_active`, with the verb's zoom of `b`: the
+/// cursor looks into `c` and comes back. With `terminal`, `c` is a terminal,
+/// which no fit touches, so `b` alone is read on the way back. Without it,
+/// `c` holds a buffer under `equalalways`, where a fit of `c` would even
+/// the whole tabpage out. The zoom stands through both moves, and the
+/// second press puts every window back.
+fn a_look_out_of_the_verbs_zoom_and_back_keeps_it(terminal: bool) {
+    let mut engine = session(true);
+    engine.register_bridge().unwrap();
+    keys(&mut engine, ":vsplit<CR>");
+    ex(&mut engine, "setglobal nonumber tw=0 cc=");
+    if terminal {
+        keys(&mut engine, ":3wincmd w<CR>:terminal true<CR>");
+        assert_eq!(engine.eval_str("&buftype").unwrap(), "terminal");
+    } else {
+        keys(&mut engine, ":3wincmd w<CR>");
+        set_lines(&mut engine, &[10]);
+    }
+    keys(&mut engine, ":2wincmd w<CR>");
+    set_lines(&mut engine, &[30]);
+    assert_eq!(engine.eval_str("&equalalways").unwrap(), "1");
+    let before = widths(&mut engine);
+    engine.set_fit_active(true).unwrap();
+    invoke(&mut engine, "window", "zoom");
+    settle(&mut engine, "zoom");
+    assert_eq!(engine.eval_str("exists('t:view_zoom')").unwrap(), "1");
+    let zoomed = widths(&mut engine);
+    assert!(
+        zoomed[0] <= 1 && zoomed[2] <= 1,
+        "the zoom squeezed neither side: {zoomed:?}"
+    );
+
+    keys(&mut engine, "<C-w>l");
+    let looked = widths(&mut engine);
+    assert!(
+        looked[0] <= 1,
+        "the look into the squeezed window evened the zoom out: {zoomed:?} -> {looked:?}"
+    );
+    keys(&mut engine, "<C-w>h");
+    assert_eq!(
+        widths(&mut engine),
+        looked,
+        "coming back fitted the zoomed window"
+    );
+    assert_eq!(engine.eval_str("exists('t:view_zoom')").unwrap(), "1");
+
+    invoke(&mut engine, "window", "zoom");
+    settle(&mut engine, "the second press");
+    assert_eq!(
+        widths(&mut engine),
+        before,
+        "the second press did not put the layout back"
+    );
+}
+
+/// [`a_look_out_of_the_verbs_zoom_and_back_keeps_it`] through a terminal.
+#[test]
+fn fit_active_keeps_the_verbs_zoom_through_a_look_into_a_terminal() {
+    a_look_out_of_the_verbs_zoom_and_back_keeps_it(true);
+}
+
+/// [`a_look_out_of_the_verbs_zoom_and_back_keeps_it`] through a buffer
+/// under `equalalways`.
+#[test]
+fn fit_active_keeps_the_verbs_zoom_through_a_look_into_a_squeezed_window() {
+    a_look_out_of_the_verbs_zoom_and_back_keeps_it(false);
+}

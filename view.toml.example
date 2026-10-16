@@ -175,6 +175,21 @@ auto_restart = true        # false: surface a dead engine and wait for the modal
 enabled = false   # true: record this session's painted frames and input for rewind
 max_mb = 64       # memory the recording may hold; oldest whole frames are dropped past it
 
+# [media] hands the terminal to a media player when you open audio or video,
+# from the command line, the file tree or the picker, and takes it back when
+# the player exits. A player not found on your PATH is reported in a notice.
+
+[media]
+enabled = true    # false: audio and video open as text in the editor
+player = "mpv"    # the player program, by name on your PATH or by path
+
+# [image] shows a picture you open from the command line, the file tree or
+# the picker in view's picture viewer. Where the viewer sits is
+# [ui.surfaces.image].
+
+[image]
+enabled = true    # false: pictures open as text in the editor
+
 # [engine] names the editor view runs and the profile it runs under, and
 # both are derived when the key is absent. A release ships a pinned nvim
 # beside the view binary and runs that one; a build with none beside it
@@ -313,6 +328,13 @@ anchor = "left"            # default: "left" -- the edge it opens at, the
 size = 30                  # default: 30 -- percent of the terminal width,
                            # on the same clamp-never-refuse terms as
                            # [native] tree_width, whose value this shares
+hover_preview_ms = 300     # default: 300 -- how long the selection rests on
+                           # a picture before it is previewed beside the
+                           # tree. 0 turns the preview off
+hover_preview_size = 70    # default: 70 -- percent of the terminal the
+                           # preview may take on each side, the picture
+                           # viewer's own size, clamped to 15..70 on the
+                           # same clamp-never-refuse terms as size
 
 [ui.surfaces.agent]
 placement = "overlay"      # default: "overlay" -- a float over your buffer.
@@ -348,6 +370,19 @@ anchor = "top-right"       # default: "top-right" under "overlay"; "right"
 size = 30                  # default: 30 -- percent of the terminal width
                            # (left/right) or height (top/bottom) the
                            # windowed stream or ticker opens at
+
+[ui.surfaces.image]
+placement = "overlay"      # default: "overlay" -- the picture viewer floats
+                           # over your buffer. "windowed" opens it as a
+                           # window of its own
+anchor = "center"          # default: "center" under "overlay"; "right"
+                           # under "windowed". overlay: center. windowed:
+                           # left | right | top | bottom
+# size = 70                # default: 70 under "overlay"; 50 under
+                           # "windowed". Percent of the terminal width and
+                           # height the viewer floats at, or of the width
+                           # (left/right) or height (top/bottom) its window
+                           # opens at
 
 # [ai] turns the agent panel and its ACP client on or off, and names which
 # agent view speaks to. "claude-code" is the one adapter this build knows

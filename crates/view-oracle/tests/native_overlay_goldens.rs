@@ -601,6 +601,68 @@ fn basic_palette() {
     );
 }
 
+/// The picture viewer: its titled frame, and the 2 by 2 quadrant picture
+/// fitted inside the border as a layer of its own.
+fn dump_picture_viewer(tier: Tier, unicode_boxes: bool) -> String {
+    use std::sync::Arc;
+    use view_core::model::{DecodedImage, OverlayKind};
+    use view_core::native::geometry::OverlayBox;
+    use view_core::native::image_view::ImageViewState;
+
+    let probed = match tier {
+        Tier::Full => TermCaps::from_probe(true, true, true),
+        Tier::Standard => TermCaps::from_probe(false, true, false),
+        _ => TermCaps::from_probe(false, false, false),
+    };
+    assert_eq!(probed.tier, tier, "fixture must land on the tier it names");
+    // the half-block picture is the one these goldens grade, whatever a
+    // later tier derivation says about the picture protocol
+    let caps = probed
+        .with_unicode_boxes(unicode_boxes)
+        .with_kitty_graphics(false);
+    let mut model = view_core::model::Model::with_term_size(30, 12);
+    model.caps = caps;
+    let mut state = ImageViewState::open(vec!["quadrants.png".into()]).unwrap();
+    let image = DecodedImage {
+        id: 1,
+        width: 2,
+        height: 2,
+        rgba: Arc::new(vec![255; 16]),
+    };
+    assert!(state.decoded(state.generation(), Ok(std::sync::Arc::new(image))));
+    model.push_overlay(OverlayBox::new(70, 70), OverlayKind::Image(state));
+    let viewer = view_surface::render(&model)
+        .layers
+        .into_iter()
+        .filter(|layer| matches!(layer.kind, LayerKind::Stream(_) | LayerKind::Image(_)))
+        .collect();
+    view_oracle::raster::screen_text(&Surface::from_layers(viewer), &Grid::new(), caps)
+}
+
+#[test]
+fn full_picture_viewer() {
+    assert_golden(
+        "full-picture-viewer",
+        &dump_picture_viewer(Tier::Full, DRAWS_BOX_GLYPHS),
+    );
+}
+
+#[test]
+fn standard_picture_viewer() {
+    assert_golden(
+        "standard-picture-viewer",
+        &dump_picture_viewer(Tier::Standard, DRAWS_BOX_GLYPHS),
+    );
+}
+
+#[test]
+fn basic_picture_viewer() {
+    assert_golden(
+        "basic-picture-viewer",
+        &dump_picture_viewer(Tier::Basic, NO_BOX_GLYPHS),
+    );
+}
+
 #[test]
 fn full_ai_panel() {
     assert_golden(

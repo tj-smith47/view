@@ -36,7 +36,7 @@ pub struct ConfigKey {
 
 /// Every key a user may set in `view.toml`, grouped by table:
 /// `[ui]`, `[ui.surfaces.<surface>]`, `[engine]`, `[native]`, `[keys]`,
-/// `[supervision]`, `[dvr]`, `[ai]`, `[ai.review]`.
+/// `[supervision]`, `[dvr]`, `[media]`, `[image]`, `[ai]`, `[ai.review]`.
 ///
 /// The scope is the shipped example's own: every key that file documents
 /// has a row here, and a row here is a key that file documents
@@ -145,6 +145,13 @@ pub fn keys() -> &'static [ConfigKey] {
                     derived: Some(size),
                 },
             ]
+            .into_iter()
+            .chain(
+                (surface == NativeSurface::Tree)
+                    .then(super::tree_hover::keys)
+                    .into_iter()
+                    .flatten(),
+            )
         }));
         rows.extend([
             ConfigKey {
@@ -292,6 +299,24 @@ pub fn keys() -> &'static [ConfigKey] {
                 derived: Some("64"),
             },
             ConfigKey {
+                table: "media",
+                key: "enabled",
+                flag: None,
+                derived: Some("true"),
+            },
+            ConfigKey {
+                table: "media",
+                key: "player",
+                flag: None,
+                derived: Some("mpv"),
+            },
+            ConfigKey {
+                table: "image",
+                key: "enabled",
+                flag: None,
+                derived: Some("true"),
+            },
+            ConfigKey {
                 table: "ai",
                 key: "enabled",
                 flag: None,
@@ -429,12 +454,15 @@ mod tests {
                 "ui.surfaces.agent",
                 "ui.surfaces.palette",
                 "ui.surfaces.notifications",
+                "ui.surfaces.image",
                 "engine",
                 "native",
                 "keys",
                 "keys.desktop",
                 "supervision",
                 "dvr",
+                "media",
+                "image",
                 "ai",
                 "ai.review"
             ],

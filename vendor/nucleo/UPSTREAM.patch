@@ -1,0 +1,156 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -256,6 +256,7 @@
+     // but this lets us avoid some unsafe
+     canceled: Arc<AtomicBool>,
+     should_notify: Arc<AtomicBool>,
++    failed: Arc<AtomicBool>,
+     worker: Arc<Mutex<Worker<T>>>,
+     pool: ThreadPool,
+     state: State,
+@@ -293,6 +294,7 @@
+         Self {
+             canceled: worker.canceled.clone(),
+             should_notify: worker.should_notify.clone(),
++            failed: Arc::new(AtomicBool::new(false)),
+             items: worker.items.clone(),
+             pool,
+             pattern: MultiPattern::new(columns as usize),
+@@ -308,6 +310,27 @@
+         }
+     }
+ 
++    /// Returns `true` once a matching job has panicked.
++    ///
++    /// The panic is caught on the worker threadpool and the partial results
++    /// of that job are discarded, so the [`Snapshot`] keeps the last
++    /// complete match. No further matching runs on this instance: later
++    /// ticks report `running: false` and leave the snapshot as it is, and a
++    /// caller that sees this should drop the matcher.
++    pub fn failed(&self) -> bool {
++        self.failed.load(atomic::Ordering::Acquire)
++    }
++
++    /// Makes the next matching job panic, whether it scores new items or
++    /// rescores the current matches.
++    #[cfg(feature = "fault-injection")]
++    pub fn fail_next_match(&mut self) {
++        self.worker
++            .lock()
++            .fail_next
++            .store(true, atomic::Ordering::Relaxed);
++    }
++
+     /// Returns the total number of active injectors
+     pub fn active_injectors(&self) -> usize {
+         Arc::strong_count(&self.items)
+@@ -389,7 +412,11 @@
+ 
+         let changed = inner.running;
+ 
+-        let running = canceled || self.items.count() > inner.item_count();
++        // a failed matcher runs no further job: the reset left it with no
++        // items matched, so another job would rescan everything only to be
++        // dropped by a caller that has seen the failure
++        let running = !self.failed.load(atomic::Ordering::Acquire)
++            && (canceled || self.items.count() > inner.item_count());
+         if inner.running {
+             inner.running = false;
+             if !inner.was_canceled && !self.state.canceled() {
+@@ -406,8 +433,23 @@
+             if cleared {
+                 inner.items = self.items.clone();
+             }
+-            self.pool
+-                .spawn(move || unsafe { inner.run(status, cleared) })
++            let failed = self.failed.clone();
++            self.pool.spawn(move || {
++                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
++                    inner.run(status, cleared)
++                }));
++                if let Err(payload) = run {
++                    inner.reset_after_panic();
++                    failed.store(true, atomic::Ordering::Release);
++                    // a payload whose own drop panics would otherwise unwind
++                    // out of the job, and rayon aborts the process on that
++                    let dropped =
++                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)));
++                    if let Err(nested) = dropped {
++                        std::mem::forget(nested);
++                    }
++                }
++            })
+         }
+         Status { changed, running }
+     }
+--- a/src/worker.rs
++++ b/src/worker.rs
+@@ -36,6 +36,8 @@
+     notify: Arc<(dyn Fn() + Sync + Send)>,
+     pub(crate) items: Arc<boxcar::Vec<T>>,
+     in_flight: Vec<u32>,
++    #[cfg(feature = "fault-injection")]
++    pub(crate) fail_next: AtomicBool,
+ }
+ 
+ impl<T: Sync + Send + 'static> Worker<T> {
+@@ -77,6 +79,8 @@
+             notify,
+             items: Arc::new(boxcar::Vec::with_capacity(2 * 1024, cols)),
+             in_flight: Vec::with_capacity(64),
++            #[cfg(feature = "fault-injection")]
++            fail_next: AtomicBool::new(false),
+         };
+         (pool, worker)
+     }
+@@ -110,6 +114,8 @@
+                 if self.canceled.load(atomic::Ordering::Relaxed) {
+                     return Match { score: 0, idx };
+                 }
++                #[cfg(feature = "fault-injection")]
++                fail_if_asked(&self.fail_next);
+                 let Some(score) = pattern.score(item.matcher_columns, matchers.get()) else {
+                     unmatched.fetch_add(1, atomic::Ordering::Relaxed);
+                     return Match {
+@@ -199,6 +205,8 @@
+                         match_.score = 0;
+                         match_.idx = u32::MAX;
+                     }
++                    #[cfg(feature = "fault-injection")]
++                    fail_if_asked(&self.fail_next);
+                 });
+         } else {
+             self.process_new_items(&unmatched);
+@@ -251,6 +259,16 @@
+         }
+     }
+ 
++    /// Discards whatever a panicked [`run`](Self::run) left behind. A run
++    /// cut short can leave `u32::MAX` placeholders and unsorted scores in
++    /// `matches` that only its final truncate and sort put right, and
++    /// publishing them would index past the items, so the next tick skips
++    /// the snapshot update. `was_canceled` is what keeps the partial run out
++    /// of the snapshot.
++    pub(crate) fn reset_after_panic(&mut self) {
++        self.was_canceled = true;
++    }
++
+     fn reset_matches(&mut self) {
+         self.matches.clear();
+         self.matches
+@@ -259,3 +277,15 @@
+         self.remove_in_flight_matches();
+     }
+ }
++
++/// Panics once after [`Nucleo::fail_next_match`](crate::Nucleo::fail_next_match)
++/// set `flag`. The rescoring loop calls it after writing an item, so the
++/// panic always leaves that write behind for the reset to discard.
++#[cfg(feature = "fault-injection")]
++fn fail_if_asked(flag: &AtomicBool) {
++    // a load first keeps the shared flag's cache line unwritten on the
++    // common path, where every pool thread reads it once per item
++    if flag.load(atomic::Ordering::Relaxed) && flag.swap(false, atomic::Ordering::Relaxed) {
++        panic!("injected matcher fault");
++    }
++}

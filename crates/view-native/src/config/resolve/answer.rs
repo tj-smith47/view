@@ -47,6 +47,14 @@ impl ResolvedConfig {
         &self.notices
     }
 
+    /// Whether each surface's `size` was set by the file or the
+    /// environment, indexed by [`NativeSurface::index`].
+    #[must_use]
+    pub fn sizes_written(&self) -> [bool; NativeSurface::COUNT] {
+        self.surfaces_source
+            .map(|source| source.get(2).is_some_and(|size| *size != Source::Derived))
+    }
+
     /// One key's rendered value and layer, or `None` for a key another
     /// crate answers.
     fn answer(&self, key: &ConfigKey) -> Option<(String, Source)> {
@@ -199,6 +207,13 @@ impl ResolvedConfig {
                 self.supervision,
             ),
             ("dvr", key) => return crate::config::dvr::report(key, &self.tables.dvr, self.dvr),
+            ("media", key) => {
+                return crate::config::media::report(key, &self.media, self.media_sources)
+            }
+            ("ui.surfaces.tree", key @ ("hover_preview_ms" | "hover_preview_size")) => {
+                return self.tree_hover_answer(key)
+            }
+            ("image", "enabled") => (self.image_enabled.to_string(), self.image_source),
             _ => return None,
         })
     }

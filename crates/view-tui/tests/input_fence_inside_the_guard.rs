@@ -1,14 +1,12 @@
 //! The fence arriving *inside* the guard, with a keypress still arriving
 //! behind it.
 //!
-//! The sibling of `input_fence_seen_guard_releases`, one read later: there
-//! the probe already had the fence and the guard was armed on the tail
-//! alone, here the fence lands while the guard owns the terminal. Both end
-//! the same way -- the fence is the probe's last question, so nothing it
-//! asked for can still be in flight -- but a fence is not a reason to hand
-//! back a half-arrived keypress. Decoded at the fence, an `ESC [` is
-//! dropped to nothing and its own final byte reaches the next read alone,
-//! typing an arrow's `A` into the buffer as a literal key.
+//! The sibling of `input_fence_seen_tail_resolves`, one read later: there
+//! the probe already had the fence, here the fence lands while the guard
+//! owns the terminal. A half-arrived keypress behind the fence waits for
+//! the read that finishes it. Decoded at the fence, an `ESC [` would be
+//! dropped to nothing and its own final byte would reach the next read
+//! alone, typing an arrow's `A` into the buffer as a literal key.
 //!
 //! Descriptor 0 is process state, so this file holds one test.
 //!
@@ -70,12 +68,6 @@ fn a_fence_reaching_the_guard_does_not_hand_back_the_keypress_behind_it() {
         "an introducer gets the read that finishes it, whatever arrived in \
          front of it"
     );
-    assert!(
-        input.still_listening(),
-        "the fence is answered and the guard is owed nothing more, but the \
-         run behind it is half a keypress: handing the terminal back here \
-         costs its introducer"
-    );
 
     write(ARROW_FINAL);
     assert_eq!(
@@ -85,10 +77,9 @@ fn a_fence_reaching_the_guard_does_not_hand_back_the_keypress_behind_it() {
          deliver the arrow rather than an `A`"
     );
     assert!(
-        !input.still_listening(),
-        "with the fence long answered and the tail resolved, the guard is \
-         owed nothing and must have handed the terminal back rather than \
-         holding the key path for the rest of the cap"
+        input.still_listening(),
+        "a fence can be answered on the terminal's behalf, so the guard \
+         listens to the cap"
     );
 
     drop(input);

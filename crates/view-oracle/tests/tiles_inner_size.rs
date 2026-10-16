@@ -54,6 +54,9 @@ struct Slot {
 /// where windows sit and how big their grids are.
 struct RawUi {
     child: Child,
+    /// Where the child's server socket lives, removed once the child is
+    /// reaped.
+    _socket: Option<view_engine::SocketDir>,
     handle: EngineHandle,
     notifications: Receiver<EngineNotification>,
     /// The last `grid_resize` per grid, as `(width, height)`.
@@ -86,8 +89,12 @@ impl RawUi {
         let cfg = EngineConfig::isolated();
         view_engine::env::prepare_empty_search_path().unwrap();
         view_engine::env::prepare_hermetic_home().unwrap();
+        let socket = view_engine::SocketDir::create();
         let mut command = Command::new(&cfg.nvim_bin);
         command.arg("--embed").args(&cfg.extra_args);
+        if let Some(socket) = &socket {
+            command.arg("--listen").arg(socket.socket());
+        }
         for (name, value) in cfg.env_plan() {
             match value {
                 Some(value) => command.env(name, value),
@@ -107,6 +114,7 @@ impl RawUi {
             .unwrap();
         let mut ui = Self {
             child,
+            _socket: socket,
             handle,
             notifications,
             sizes: BTreeMap::new(),

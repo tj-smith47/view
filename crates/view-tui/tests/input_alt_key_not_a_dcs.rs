@@ -3,10 +3,11 @@
 //! The guard only ever arms on a session whose probe never saw its fence,
 //! which is also a session where the kitty keyboard protocol was never
 //! pushed -- so Alt-prefixed keys arrive as `ESC <char>` and `Alt+Shift+P`
-//! is `ESC P`, byte for byte the opening of the batch's DCS answer. Reading
-//! it as an answer would hold it, and everything typed behind it, until the
-//! cap, then discard the lot. A string sequence is only a report once its
-//! terminator has arrived; until then those two bytes are the chord.
+//! is `ESC P`, byte for byte the opening of the batch's DCS answer. Ending a
+//! read, the two bytes wait for the next one, since a reply cut there would
+//! otherwise type its name. The byte that follows decides: one no DCS answer
+//! carries makes them the chord, typed ahead of it, and nothing typed behind
+//! them is held or lost.
 //!
 //! Descriptor 0 is process state, so this file holds one test.
 //!
@@ -58,16 +59,16 @@ fn an_alt_prefixed_p_is_typed_through_rather_than_read_as_the_probes_answer() {
     write(b"\x1bP");
     assert_eq!(
         drained(&mut input),
-        vec!["<M-P>"],
-        "two bytes are not the batch's DCS answer, which opens `ESC P 0/1 $ \
-         r`; what was typed is Alt+Shift+P"
+        Vec::<String>::new(),
+        "two bytes ending a read may still open the batch's DCS answer"
     );
 
     write(b"hello");
     assert_eq!(
         drained(&mut input),
-        vec!["h", "e", "l", "l", "o"],
-        "nothing may be held behind a keypress mistaken for an answer"
+        vec!["<M-P>", "h", "e", "l", "l", "o"],
+        "`h` is in no DCS answer, so what was typed is Alt+Shift+P and \
+         nothing behind it is held"
     );
 
     write(b"\x1b]11;rgb:0f0f/0f0f/0f0f\x07ok");

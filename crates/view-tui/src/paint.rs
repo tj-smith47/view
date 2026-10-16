@@ -8,12 +8,16 @@ use ratatui::style::{Color, Modifier, Style};
 use view_core::grid::{Grid, GridDamage};
 pub use view_core::hl::{HlAttr, HlTable};
 use view_core::model::{CmdlineState, Look, Model, Panes, PopupmenuState};
+use view_core::native::geometry::NativeSurface;
 use view_core::native::speculate::PredictedCell;
 use view_core::native::views::{Span, StyleRole};
 use view_core::theme::{ChromeGroup, ResolvedStyle, Theme};
 use view_surface::{overlay::BorderSet, Layer, LayerKind, Rect, Surface};
 
 mod emit;
+pub(crate) mod image;
+mod kitty_diacritics;
+mod layers;
 mod panes;
 mod pill;
 pub(crate) mod record;
@@ -22,6 +26,8 @@ mod shade;
 mod text;
 mod toast;
 
+pub use layers::composite_into;
+use layers::composite_layers;
 use scratch::{PaintScratch, StyleCache};
 use shade::{border_color, float_border_color, selection_style};
 use text::{cluster_width, clusters, role_fg, set_cluster, tint};
@@ -247,7 +253,10 @@ pub struct Shadow {
     overlays: OverlayShadow,
     /// Each windowed surface's pane rect and content as the terminal shows
     /// it, which answers which rows a surface's own state change repainted.
-    native_panes: Vec<(ratatui::layout::Rect, LayerKind)>,
+    native_panes: Vec<(ratatui::layout::Rect, LayerKind, NativeSurface)>,
+    /// The tile names `native_panes` was taken with, kept in place across
+    /// frames so a retitle is compared without a new string.
+    native_names: Vec<scratch::TileName>,
     scratch: PaintScratch,
     /// Whether the terminal's probe measured a box-drawing glyph one cell
     /// wide, which lets a border ride on the terminal's own advance (see
@@ -371,6 +380,7 @@ impl Shadow {
         // no rows for a terminal that is showing none of it
         self.overlays = OverlayShadow::default();
         self.native_panes.clear();
+        self.native_names.clear();
         true
     }
 
@@ -401,14 +411,24 @@ impl Shadow {
             });
         for index in 0..now.len().max(self.native_panes.len()) {
             let (was, is) = (self.native_panes.get(index), now.get(index));
-            if was == is {
+            // the edges either side carry the tile's title, repainted only
+            // when the name in it changed, which a picture whose pixels and
+            // place are those of the last one changes alone
+            let retitled = was
+                .map(|&(.., surface)| panes::frames::name_of(&self.native_names, surface))
+                != is.map(|&(.., surface)| panes::frames::name_of(&self.scratch.names, surface));
+            if was == is && !retitled {
                 continue;
             }
-            for (rect, _) in was.into_iter().chain(is) {
+            for (rect, ..) in was.into_iter().chain(is) {
                 rows.extend(rect.y..rect.y.saturating_add(rect.height));
+                if retitled {
+                    rows.extend([rect.y.saturating_sub(1), rect.y.saturating_add(rect.height)]);
+                }
             }
         }
         self.native_panes = now;
+        self.native_names.clone_from(&self.scratch.names);
     }
 
     /// Folds `surface`'s overlay stack in, returning the terminal-space rows
@@ -794,157 +814,6 @@ pub fn agent_panel_rows(surface: &Surface) -> Vec<u16> {
     rows
 }
 
-/// Paints every layer in `surface`, in order (z ascending), into `buf`,
-/// clipping the engine grid to `damage`'s rows. Later layers overwrite the
-/// cells of earlier ones within their own rect, which is the z-order
-/// compositing contract.
-///
-/// `buf` is persistent across frames (it holds the last frame's content),
-/// so a non-full `damage` repaints only its rows and leaves every other
-/// cell as the previous frame painted it -- the compositor's half of the
-/// terminal's own cell diff. A full `damage` repaints every cell, which is
-/// what a fresh buffer needs.
-///
-/// `model` supplies the engine grid and highlight table backing the
-/// [`LayerKind::EngineGrid`] layer: `Surface` describes where to paint and
-/// what kind of content goes there, not the grid's (potentially large)
-/// per-cell content itself, so painting reads that straight from `model`
-/// rather than cloning it into every frame's `Surface`.
-///
-/// `view-surface`'s `render()` chose each layer's placement per the two
-/// layout mechanisms nvim's full ext attach demands: the tabline reserves a
-/// real row (`view_core::model::Model::chrome_rows`) so it is never in the
-/// same rect as the `EngineGrid` layer, while cmdline/messages/popupmenu
-/// are transient overlays that intentionally paint over grid content only
-/// while their state is active, then vanish the frame it clears (their
-/// `LayerKind` variant is simply absent from `surface.layers` that frame,
-/// so the unconditional `EngineGrid` paint below is what restores the
-/// resting text underneath).
-pub fn composite_into(buf: &mut Buffer, model: &Model, surface: &Surface, damage: &Damage) {
-    let mut scratch = PaintScratch::default();
-    scratch.build_panes(model);
-    composite_layers(buf, model, surface, damage, None, &mut scratch);
-}
-
-/// [`composite_into`], optionally spending overlay layouts a caller already
-/// computed rather than laying the same layers out a second time.
-///
-/// `layouts` is only ever an optimisation: a layer it has no matching entry
-/// for is laid out here, which is what keeps the equality guard's
-/// from-scratch recomposite an independent answer.
-fn composite_layers(
-    buf: &mut Buffer,
-    model: &Model,
-    surface: &Surface,
-    damage: &Damage,
-    layouts: Option<&OverlayShadow>,
-    scratch: &mut PaintScratch,
-) {
-    let frame_area = buf.area;
-    // Clear the rows this frame repaints before any layer paints, so each
-    // layer writes over blank cells exactly as a full recomposite writes
-    // over a fresh buffer. Without this, `buf` is persistent: a cell whose
-    // new style leaves a field unset (grid text under a vanished overlay,
-    // whose resolved style has no explicit fg) keeps the previous frame's
-    // value, because `ratatui::buffer::Cell::set_style` *merges* rather than
-    // replaces. Resetting the damaged rows makes the clipped path
-    // byte-identical to the full path -- the property the equality test pins.
-    reset_damaged_rows(buf, damage);
-    // derived once per frame from the highlight table the screen is drawn
-    // with: a lookup over already-decoded fields with no RPC behind it, so
-    // re-deriving on every paint costs this struct copy alone
-    let theme = Theme::from_hl(model.engine.painted_hl());
-    let borders = BorderSet::for_caps(model.caps);
-    for (index, layer) in surface.layers.iter().enumerate() {
-        let area = clip_to_frame(layer.rect, frame_area);
-        if area.width == 0 || area.height == 0 {
-            continue;
-        }
-        // a layer with no damaged row under it draws what the buffer
-        // already holds there, so it is skipped before it is laid out --
-        // the grid painter clips itself, row by row, and is the one layer
-        // whose rows are named by something other than this test
-        if !matches!(layer.kind, LayerKind::EngineGrid) && !damage.covers_any(area) {
-            continue;
-        }
-        // Past this gate a layer covers at least one damaged row, never
-        // necessarily all of them, so every painter that can write more
-        // than one row clips row by row on its own -- the cmdline and the
-        // tabline are one row tall, which the gate above already names
-        // exactly. A painter repainting its whole rect writes rows this
-        // frame is not repainting, and a clipped layer above it never
-        // paints back over them: a toast border left sitting in the
-        // sidebar's top edge until something else damages that row.
-        match &layer.kind {
-            LayerKind::EngineGrid => {
-                panes::paint_panes(model, &theme, borders, area, damage, scratch, buf);
-            }
-            LayerKind::Cmdline(state) => paint_cmdline(state, &theme, area, buf),
-            LayerKind::Toast {
-                lines,
-                x_offset,
-                left_corner,
-                paused,
-                ..
-            } => {
-                let skip = if *left_corner { *x_offset } else { 0 };
-                toast::paint_toast(
-                    lines,
-                    toast::ToastFrame {
-                        skip,
-                        paused: *paused,
-                    },
-                    &theme,
-                    borders,
-                    area,
-                    damage,
-                    buf,
-                );
-            }
-            LayerKind::Pill(view) => pill::paint_pill(view, &theme, area, buf),
-            LayerKind::Popupmenu(state) => paint_popupmenu(state, &theme, area, damage, buf),
-            LayerKind::Shell => paint_shell(
-                &theme,
-                model.look,
-                model.statusline_rows(),
-                borders,
-                area,
-                damage,
-                buf,
-            ),
-            LayerKind::Speculated(cells) => {
-                paint_speculated(cells, view_surface::grid_origin(model), damage, buf);
-            }
-            LayerKind::Gutter => paint_gutter(area, damage, buf),
-            LayerKind::Palette(_) if model.palette_windowed_active() => {
-                panes::frames::paint_windowed_palette(
-                    layer,
-                    &theme,
-                    model.engine.painted_hl(),
-                    borders,
-                    area,
-                    damage,
-                    buf,
-                );
-            }
-            LayerKind::Picker(_)
-            | LayerKind::Tree(_)
-            | LayerKind::Statusline(_)
-            | LayerKind::Prompt(_)
-            | LayerKind::Palette(_)
-            | LayerKind::Stream(_)
-            | LayerKind::Ai(_) => {
-                let laid = layouts.and_then(|shadow| shadow.laid_for(index, layer));
-                let hl = model.engine.painted_hl();
-                paint_native_overlay(layer, laid, &theme, hl, area, damage, buf);
-            }
-            // LayerKind is #[non_exhaustive]: a future variant degrades to
-            // painting nothing rather than failing to compile here
-            _ => {}
-        }
-    }
-}
-
 /// The display columns a cell at buffer column `col` has before `buf`'s row
 /// ends, which is the width a symbol written there must not exceed.
 fn columns_left(buf: &Buffer, col: u16) -> u16 {
@@ -1012,15 +881,18 @@ fn reset_damaged_rows(buf: &mut Buffer, damage: &Damage) {
     }
 }
 
-/// Blanks `area` on this frame's damaged rows, as the cells between two
-/// gapped tiles are blank.
-fn paint_gutter(area: ratatui::layout::Rect, damage: &Damage, buf: &mut Buffer) {
+/// Blanks `area` in `style` on this frame's damaged rows: the cells between
+/// two gapped tiles in the default style, a picture window's margins in its
+/// background.
+fn paint_blank(area: ratatui::layout::Rect, style: Style, damage: &Damage, buf: &mut Buffer) {
     for row in 0..area.height {
         if !damage.covers_row_of(area, row) {
             continue;
         }
         for col in area.x..area.x.saturating_add(area.width) {
-            buf[(col, area.y + row)].reset();
+            let cell = &mut buf[(col, area.y + row)];
+            cell.reset();
+            cell.set_style(style);
         }
     }
 }
@@ -1388,64 +1260,76 @@ fn paint_native_overlay(
                 row,
                 buf,
             );
-        } else if laid.selected == Some(row) {
-            // the highlight styles the whole row; cells are placed per span
-            // because the layout measured each span on its own, and a span
-            // opening on a mark joins the cluster before it once the row is
-            // one string
-            let on_selection = |role: StyleRole| -> Style {
-                if !role.keeps_fg_on_selection() {
-                    return selected;
-                }
-                role_fg(theme, role).map_or(selected, |fg| keeps_fg_on.fg(rgb(fg)))
-            };
-            paint_span_row(line, on_selection, area, row, buf);
         } else {
-            // ordinary content rows resolve style per span -- this is what
-            // lets the statusline's diagnostic glyphs, mode text, git
-            // branch, etc. read in distinct colors instead of collapsing to
-            // one flat style; a `StyleRole::Plain` span, which most
-            // overlays' rows carry throughout, falls back to `interior`. A
-            // role's own background is honoured, but a role that names none
-            // (most of them: a colorscheme colors a diagnostic glyph, not
-            // the box behind it) keeps the overlay's, so a styled span never
-            // punches a hole in the surface it sits on.
-            //
-            // "Names none" is read by comparison rather than off an
-            // `Option`, because by here there is no `Option` left to read:
-            // see `Theme::float_chrome`, which every float in this
-            // module resolves its chrome through.
-            //
-            // A group's `reverse` is dropped on the roles that borrow a
-            // diff group, per `StyleRole::keeps_group_reverse`: what a
-            // reverse-video `DiffDelete` does to two cells of git chip is
-            // what it did to a whole reviewed row before the review
-            // derived groups of its own.
-            let resolve = |role: StyleRole| -> Style {
-                if let StyleRole::Highlight(id) = role {
-                    return style_for(theme, id, hl);
-                }
-                // the bar's mode is the one segment whose colorscheme group
-                // is usually the bar's own foreground, which leaves the
-                // word a user glances at to read their mode indistinct from
-                // the file path beside it; the accent the tile frames
-                // already carry is what marks it
-                if !is_float && role == StyleRole::Mode {
-                    return ratatui_style(ResolvedStyle {
-                        bg: base.bg,
-                        ..theme.accent()
-                    });
-                }
-                role.chrome_group()
-                    .map_or(tint(theme, role, interior), |group| {
-                        let style = theme.float_chrome(group, base.bg);
-                        ratatui_style(ResolvedStyle {
-                            reverse: style.reverse && role.keeps_group_reverse(),
-                            ..style
+            let selected_row = laid.selected == Some(row);
+            if !selected_row || laid.selection_width.is_some() {
+                // ordinary content rows resolve style per span -- this is what
+                // lets the statusline's diagnostic glyphs, mode text, git
+                // branch, etc. read in distinct colors instead of collapsing to
+                // one flat style; a `StyleRole::Plain` span, which most
+                // overlays' rows carry throughout, falls back to `interior`. A
+                // role's own background is honoured, but a role that names none
+                // (most of them: a colorscheme colors a diagnostic glyph, not
+                // the box behind it) keeps the overlay's, so a styled span never
+                // punches a hole in the surface it sits on.
+                //
+                // "Names none" is read by comparison rather than off an
+                // `Option`, because by here there is no `Option` left to read:
+                // see `Theme::float_chrome`, which every float in this
+                // module resolves its chrome through.
+                //
+                // A group's `reverse` is dropped on the roles that borrow a
+                // diff group, per `StyleRole::keeps_group_reverse`: what a
+                // reverse-video `DiffDelete` does to two cells of git chip is
+                // what it did to a whole reviewed row before the review
+                // derived groups of its own.
+                let resolve = |role: StyleRole| -> Style {
+                    if let StyleRole::Highlight(id) = role {
+                        return style_for(theme, id, hl);
+                    }
+                    // the bar's mode is the one segment whose colorscheme group
+                    // is usually the bar's own foreground, which leaves the
+                    // word a user glances at to read their mode indistinct from
+                    // the file path beside it; the accent the tile frames
+                    // already carry is what marks it
+                    if !is_float && role == StyleRole::Mode {
+                        return ratatui_style(ResolvedStyle {
+                            bg: base.bg,
+                            ..theme.accent()
+                        });
+                    }
+                    role.chrome_group()
+                        .map_or(tint(theme, role, interior), |group| {
+                            let style = theme.float_chrome(group, base.bg);
+                            ratatui_style(ResolvedStyle {
+                                reverse: style.reverse && role.keeps_group_reverse(),
+                                ..style
+                            })
                         })
-                    })
-            };
-            paint_span_row(line, resolve, area, row, buf);
+                };
+                paint_span_row(line, resolve, area, row, buf);
+            }
+            if selected_row {
+                // the highlight styles the whole row; cells are placed per span
+                // because the layout measured each span on its own, and a span
+                // opening on a mark joins the cluster before it once the row is
+                // one string
+                let on_selection = |role: StyleRole| -> Style {
+                    if !role.keeps_fg_on_selection() {
+                        return selected;
+                    }
+                    role_fg(theme, role).map_or(selected, |fg| keeps_fg_on.fg(rgb(fg)))
+                };
+                // a picker's preview pane shares the row and is no part of
+                // the selection, so the highlight stops at the list's edge
+                let lit = laid
+                    .selection_width
+                    .map_or(area, |width| ratatui::layout::Rect {
+                        width: width.min(area.width),
+                        ..area
+                    });
+                paint_span_row(line, on_selection, lit, row, buf);
+            }
         }
         if laid.framed && !edge_row {
             paint_frame_cells(
@@ -7029,6 +6913,54 @@ mod tests {
         }
     }
 
+    /// A picker's selection lights its list and stops at the separator: the
+    /// preview pane beside it, text or picture, shares the row and is no
+    /// part of what is selected.
+    #[test]
+    fn a_picker_selection_stops_at_the_preview_pane() {
+        let mut model = caps_model(true, true, true, DRAWS_BOX_GLYPHS);
+        model.engine.apply_grid(GridOp::Resize {
+            width: 50,
+            height: 10,
+        });
+        apply(
+            &mut model,
+            view_core::events::UiEvent::DefaultColorsSet {
+                fg: Some(0x00FF_FFFF),
+                bg: Some(0x0011_2233),
+                sp: None,
+            },
+        );
+        let kind = match native_picker() {
+            LayerKind::Picker(view) => {
+                LayerKind::Picker(view.with_preview(vec!["fn main() {}".to_string()]))
+            }
+            _ => unreachable!(),
+        };
+        let borders = view_surface::overlay::BorderSet::for_caps(model.caps);
+        let laid = view_surface::overlay::rows(40, 7, &kind, borders);
+        let row = 1 + laid.selected.expect("the picker has a selection");
+        let line = view_surface::overlay::line_text(&laid.lines[usize::from(row - 1)]);
+        let separator = u16::try_from(
+            line.chars()
+                .skip(1)
+                .position(|c| c == borders.vertical)
+                .expect("the row is split")
+                + 1,
+        )
+        .unwrap();
+        let layer = Layer::new(Rect::new(1, 0, 40, 7), kind, model.caps);
+        let buf = paint_layer_alone(&model, layer, 50, 10);
+        for col in 1..39_u16 {
+            let expected = if col < separator {
+                rgb(0x00FF_FFFF)
+            } else {
+                rgb(0x0011_2233)
+            };
+            assert_eq!(buf[(col, row)].bg, expected, "({col},{row})");
+        }
+    }
+
     /// A selected row takes the colorscheme's own selection background, not
     /// the reverse-video attribute: `ESC[7m` inverts whatever the terminal's
     /// ambient colors happen to be, which is how a full-width bar in a color
@@ -8594,7 +8526,7 @@ mod tests {
     /// cell, with the grounds that keep each off the cluster walk. Each one
     /// places a glyph the layout pass or the engine already decided, never
     /// a run of text view composed.
-    const CELL_WRITERS_THAT_ARE_NOT_TEXT: [(&str, &str); 5] = [
+    const CELL_WRITERS_THAT_ARE_NOT_TEXT: [(&str, &str); 7] = [
         (
             "restore",
             "a recorded cell, one grapheme cluster when it was painted",
@@ -8614,6 +8546,14 @@ mod tests {
         (
             "paint_speculated",
             "one ASCII predicted glyph, one column wide by its own contract",
+        ),
+        (
+            "paint_picture",
+            "a picture's upper and lower half blocks and its blank, each one column wide",
+        ),
+        (
+            "paint_placeholders",
+            "one kitty placeholder and its two numbering marks, one column wide by the protocol",
         ),
     ];
 

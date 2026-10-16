@@ -3,7 +3,7 @@
 //! permission gate and the Meta reading every one of them shares.
 
 use crate::model::{Focus, Model, OverlayKind};
-use crate::msg::{Effect, Msg, RpcCall};
+use crate::msg::{Effect, Msg, RpcCall, TerminalLoan};
 use crate::native::ai_panel::TranscriptScroll;
 use crate::native::geometry::NativeSurface;
 use crate::native::keys::{Action, Resolved};
@@ -141,6 +141,41 @@ fn ai_panel_size(model: &Model) -> (usize, usize) {
         })
 }
 
+/// The key a shell reads as "stop this job", which suspends view from
+/// wherever the keyboard is.
+pub(super) const SUSPEND_KEY: &str = "<C-z>";
+
+/// Whether [`SUSPEND_KEY`] is view's to answer: a surface of view's own
+/// holds the keyboard, a prompt nvim relays included, or the engine is not
+/// answering, and no view binding claims the key. In a buffer and on nvim's
+/// command line the key reaches a live nvim, whose `suspend` lends the
+/// terminal the same way; a wedged nvim would never act on it. The engine
+/// counts as not answering from its first wedged reading: while the banner
+/// alone is up, and under the busy modal after it.
+fn holds_the_keyboard(model: &Model) -> bool {
+    (model.supervision.wedge().is_some()
+        || !matches!(
+            model.focus(),
+            Focus::Engine | Focus::Pane(NativeSurface::Palette)
+        ))
+        && model
+            .key_bindings
+            .resolve(model.pending_chord.as_deref(), SUSPEND_KEY)
+            .is_none()
+}
+
+/// Lends the terminal to the shell for [`SUSPEND_KEY`], dropping any chord
+/// or sequence the surface was holding. The surface keeps the keyboard, so
+/// `fg` comes back to it. A recording replayed into a branch stops nothing.
+pub(super) fn suspend(model: &mut Model) -> Vec<Effect> {
+    model.pending_chord = None;
+    let _ = model.submit_hold.take_sequence();
+    if model.dvr.replaying() {
+        return Vec::new();
+    }
+    vec![Effect::LendTerminal(TerminalLoan::Shell)]
+}
+
 /// Routes one keypress to whatever currently owns the keyboard, after
 /// [`note_supervision_choice`](super::supervision::note_supervision_choice)
 /// has had its look at it.
@@ -179,6 +214,14 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
         model.pop_focused_overlay();
         let _ = model.engine.messages.dismiss_answered_prompt();
         model.dirty = true;
+    }
+    if notation == SUSPEND_KEY && holds_the_keyboard(model) {
+        return suspend(model);
+    }
+    if matches!(model.focus(), Focus::Pane(_)) {
+        if let Some(effects) = super::hand_off::held_window_key(model, &notation) {
+            return effects;
+        }
     }
     match model.focus() {
         // `native_pane_focus()` reads nvim's own cursor grid, and the
@@ -250,6 +293,9 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
             modal_was_open,
             surfaces::notifications_pane_key,
         ),
+        Focus::Pane(NativeSurface::Image) => {
+            sequence_key(model, notation, modal_was_open, super::image::viewer_key)
+        }
         Focus::Native(_) => match model.focused_overlay_mut().map(|ov| &mut ov.kind) {
             // an nvim-relayed prompt answers by feeding the engine a
             // keystroke -- the engine is blocked in its own input
@@ -300,12 +346,19 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
                 if let Some(at) = p.dvr_branch_at() {
                     let go = p.accepted_is_default(&notation);
                     model.pop_focused_overlay();
-                    model.dvr.close_scrub();
                     model.dirty = true;
-                    if go {
-                        model.dvr.confirm_branch(at);
+                    // a confirmed branch keeps the frame it branches from
+                    // on screen, saying so, until the replacement is up:
+                    // the live screen it abandons is never shown again
+                    if !go {
+                        model.dvr.close_scrub();
+                        return Vec::new();
                     }
-                    return Vec::new();
+                    let generation = model.dvr.confirm_branch(at);
+                    return vec![Effect::ScheduleReplayBound {
+                        after: crate::native::dvr::HOLD_BOUND,
+                        generation,
+                    }];
                 }
                 // recorded before the key leaves, so the `cmdline_hide` it
                 // causes can tell a resolution from the wire-identical
@@ -345,6 +398,9 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
             }
             Some(OverlayKind::KeyLog(_)) if notation != "<Esc>" => {
                 sequence_key(model, notation, modal_was_open, super::key_log::key)
+            }
+            Some(OverlayKind::Image(_)) => {
+                sequence_key(model, notation, modal_was_open, super::image::viewer_key)
             }
             // the key belongs to the overlay on top of the stack,
             // and no other overlay kind carries a key handler yet,
@@ -452,13 +508,10 @@ pub(super) fn route_unescaped(
                 *sent = notation;
                 return effects;
             }
-            // a windowed surface's `<Esc>` moves nvim's cursor, which
-            // `focus()` sees only once nvim redraws it there
-            let left_for_nvim = model.focus() == Focus::Engine
-                || effects
-                    .iter()
-                    .any(|effect| matches!(effect, Effect::Rpc(RpcCall::FocusPreviousWindow)));
-            if left_for_nvim {
+            // a windowed surface's `<Esc>` hands the keyboard to nvim
+            // ahead of the redraw that moves nvim's cursor out of it
+            super::hand_off::note_focus_hand_off(model, &mut effects);
+            if model.focus() == Focus::Engine {
                 effects.extend(engine_input(model, notation));
             } else {
                 effects.extend(route_key(model, key, modal_was_open));
@@ -515,10 +568,12 @@ fn sequence_answer(model: &Model) -> Option<Answer> {
     match model.focus() {
         Focus::Pane(NativeSurface::Tree) => Some(surfaces::tree_key),
         Focus::Pane(NativeSurface::Notifications) => Some(surfaces::notifications_pane_key),
+        Focus::Pane(NativeSurface::Image) => Some(super::image::viewer_key),
         Focus::Native(_) => match &model.focused_overlay()?.kind {
             OverlayKind::Tree(_) => Some(surfaces::tree_key),
             OverlayKind::MessageHistory(_) => Some(message_history_key),
             OverlayKind::KeyLog(_) => Some(super::key_log::key),
+            OverlayKind::Image(_) => Some(super::image::viewer_key),
             _ => None,
         },
         _ => None,
@@ -631,7 +686,10 @@ pub(super) fn expire_sequence(model: &mut Model, generation: u64) -> Vec<Effect>
 
 /// Sends `keys`, which spell a key sequence nvim maps, from a surface of
 /// view's own. A sequence invoking `feature` arms the typed-ahead hold
-/// behind it; a user's own mapping, `feature` `None`, arms nothing.
+/// behind it; a user's own mapping, `feature` `None`, arms nothing. What
+/// that mapping does is nvim's to know, so from a surface with a window of
+/// its own it hands the keyboard to nvim until nvim answers where the
+/// cursor is.
 ///
 /// From a surface with a window of its own the cursor stays in that
 /// window, so a verb acting on the focused tile acts on the surface. A
@@ -641,25 +699,32 @@ pub(super) fn expire_sequence(model: &mut Model, generation: u64) -> Vec<Effect>
 /// closes it, and a panel with a permission request waiting, whose
 /// `<Esc>` would cancel the request.
 ///
-/// A window-command prefix the tree or a panel was holding goes out ahead
-/// of the keys, as it does ahead of any other key those surfaces pass on.
+/// A window-command prefix the tree or a panel was holding, with its count
+/// or `g`, is dropped: none of it reaches nvim, so the chord runs as its
+/// own mapping and no window leave is recorded.
 fn forward_invocation(
     model: &mut Model,
     keys: Vec<String>,
     feature: Option<&str>,
     modal_was_open: bool,
 ) -> Vec<Effect> {
-    let prefix = model.pending_chord.take();
+    // nvim reads the key after a pending CTRL-W as its follower with
+    // mappings off and the modifier dropped (`<C-w><M-q>` closes a window),
+    // and a forwarded `<C-w>` reads as a window leave, so the prefix is
+    // dropped and never sent.
+    model.pending_chord = None;
     let mut effects = Vec::new();
-    if matches!(model.focus(), Focus::Pane(_)) {
-        if let Some(prefix) = prefix.filter(|prefix| prefix == "<C-w>") {
-            effects.extend(engine_input(model, prefix));
-        }
-    } else if focused_feature(model) != feature && !permission_owns_the_keys(model) {
+    if !matches!(model.focus(), Focus::Pane(_))
+        && focused_feature(model) != feature
+        && !permission_owns_the_keys(model)
+    {
         effects.extend(route_key(model, "<Esc>".to_string(), modal_was_open));
     }
     for key in keys {
         effects.extend(engine_input(model, key));
+    }
+    if feature.is_none() && matches!(model.focus(), Focus::Pane(_)) {
+        effects.push(Effect::Rpc(RpcCall::ConfirmWindowLeave));
     }
     effects
 }

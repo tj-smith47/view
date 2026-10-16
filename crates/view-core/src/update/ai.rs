@@ -88,7 +88,7 @@ pub(super) fn on_ai_event(model: &mut Model, event: AiEvent) -> Vec<Effect> {
             // uses; `open_ai_panel` already never takes focus and no-ops
             // when already open, so there is nothing here that needs its
             // own focus-free variant
-            return super::open_ai_panel(model);
+            return super::surfaces::open_ai_panel(model);
         }
         AiEvent::MessageChunk {
             message_id,

@@ -647,6 +647,102 @@ fn every_tape_records_against_a_copy_of_the_state_directory() {
     );
 }
 
+/// The root `dump_dir` keeps a failing acceptance script's evidence under,
+/// one directory per script.
+const EVIDENCE_ROOT: &str = "${CLAUDE_JOB_DIR:-$HOME/.cache}/view-acceptance/";
+
+/// [`EVIDENCE_ROOT`] as CI names it, where `CLAUDE_JOB_DIR` is unset.
+const CI_EVIDENCE: &str = "VIEW_EVIDENCE=$HOME/.cache/view-acceptance\"";
+
+/// Every evidence upload in CI reads the directory `dump_dir` writes for a
+/// script that calls it, from a root its own job sets ahead of it, so a
+/// script renamed, a root moved or a step put in the wrong job or after the
+/// upload fails here before a failing run uploads nothing.
+#[test]
+fn every_evidence_upload_reads_the_dump_directory() {
+    let root = repo_root();
+    let helper = std::fs::read_to_string(root.join(SHARED_HELPER)).unwrap();
+    assert!(
+        helper.contains(&format!("parent={EVIDENCE_ROOT}$(basename \"$0\" .sh)")),
+        "dump_dir no longer writes under {EVIDENCE_ROOT}<script>"
+    );
+    let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let mut uploads = 0;
+    for (job, text) in ci_jobs(&ci) {
+        let evidence = text.find(CI_EVIDENCE);
+        for (at, path) in upload_paths(text) {
+            uploads += 1;
+            assert!(
+                evidence.is_some_and(|set| set < at),
+                "job {job}: the upload of {path:?} has no step setting {CI_EVIDENCE} ahead of it"
+            );
+            let script = path
+                .strip_prefix("${{ env.VIEW_EVIDENCE }}/")
+                .and_then(|rest| rest.strip_suffix('/'))
+                .unwrap_or_else(|| panic!("{path:?} is not under the evidence root"));
+            let text =
+                std::fs::read_to_string(root.join(format!("scripts/acceptance/{script}.sh")))
+                    .unwrap_or_else(|_| panic!("{path:?} names no acceptance script"));
+            assert!(
+                text.contains("dump_dir "),
+                "{path:?}: {script}.sh keeps no evidence there"
+            );
+        }
+    }
+    assert!(uploads > 0, "the walk found no upload in ci.yml");
+}
+
+/// Each job under `jobs:` in `ci`, by its key, with its text up to the next
+/// job's key.
+fn ci_jobs(ci: &str) -> Vec<(&str, &str)> {
+    let Some(jobs) = ci.find("\njobs:\n").map(|at| at + "\njobs:\n".len()) else {
+        return Vec::new();
+    };
+    let mut starts: Vec<usize> = Vec::new();
+    let mut at = jobs;
+    for line in ci[jobs..].split_inclusive('\n') {
+        let key = line
+            .strip_prefix("  ")
+            .filter(|rest| !rest.starts_with([' ', '#']) && rest.trim_end().ends_with(':'));
+        if key.is_some() {
+            starts.push(at);
+        }
+        at += line.len();
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(n, &start)| {
+            let text = &ci[start..starts.get(n + 1).copied().unwrap_or(ci.len())];
+            let name = text.trim_start().split(':').next().unwrap_or_default();
+            (name, text)
+        })
+        .collect()
+}
+
+/// The offset and `path` of every `actions/upload-artifact` step in `ci`,
+/// the path empty for one that names none.
+fn upload_paths(ci: &str) -> Vec<(usize, String)> {
+    let mut paths = Vec::new();
+    let mut lines = ci.split_inclusive('\n');
+    let mut at = 0;
+    while let Some(line) = lines.next() {
+        let start = at;
+        at += line.len();
+        if !line.trim().starts_with("uses: actions/upload-artifact") {
+            continue;
+        }
+        let path = lines
+            .by_ref()
+            .inspect(|line| at += line.len())
+            .take_while(|line| !line.trim_start().starts_with("- "))
+            .find_map(|line| line.trim().strip_prefix("path:"))
+            .map_or_else(String::new, |path| path.trim().to_string());
+        paths.push((start, path));
+    }
+    paths
+}
+
 /// Every `.sh` file under `dir`, recursively.
 fn shell_scripts(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

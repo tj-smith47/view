@@ -22,9 +22,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use super::devicons::{self, Devicon};
 use super::views::{GitIcons, GitMark, TreeRow, TreeView};
+use crate::model::DecodedImage;
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -164,6 +166,11 @@ pub struct TreeState {
     /// pending refresh loses nothing a second or third flag would have
     /// bought.
     git_refresh_pending: bool,
+    /// The picture previewed beside the selection after it rested there.
+    hover: Option<Arc<DecodedImage>>,
+    /// The selection's latest rest, echoed by the timer and the decode a
+    /// preview waits on so an answer for a row since left is dropped.
+    hover_generation: u64,
 }
 
 impl TreeState {
@@ -184,6 +191,8 @@ impl TreeState {
             git_status: HashMap::new(),
             git_refresh_in_flight: false,
             git_refresh_pending: false,
+            hover: None,
+            hover_generation: next_generation(),
         }
     }
 
@@ -239,15 +248,20 @@ impl TreeState {
     /// Accepts a filesystem scan reply for `generation`, replacing the
     /// entry list. A reply for any other generation is stale and dropped --
     /// the tree was rescanned or closed and reopened before this one
-    /// finished.
+    /// finished. A picture preview closes when the selection's row now
+    /// holds another path.
     pub fn apply_scan(&mut self, generation: u64, entries: Vec<TreeEntry>) {
         if generation != self.generation {
             return;
         }
+        let before = self.selected_path();
         self.entries = entries;
         let visible = self.visible_indices().len();
         if self.selected >= visible {
             self.selected = visible.saturating_sub(1);
+        }
+        if self.selected_path() != before {
+            self.close_hover();
         }
     }
 
@@ -300,16 +314,49 @@ impl TreeState {
     }
 
     /// Moves the cursor row by `delta` visible rows, clamped to the
-    /// currently visible range.
-    pub fn move_selection(&mut self, delta: isize) {
+    /// currently visible range, and answers whether the row changed.
+    pub fn move_selection(&mut self, delta: isize) -> bool {
         let len = self.visible_indices().len();
         if len == 0 {
             self.selected = 0;
-            return;
+            return false;
         }
         let current = self.selected.min(len - 1) as isize;
-        let next = (current + delta).clamp(0, len as isize - 1);
-        self.selected = next as usize;
+        let next = (current + delta).clamp(0, len as isize - 1) as usize;
+        if next == self.selected {
+            return false;
+        }
+        self.selected = next;
+        self.close_hover();
+        true
+    }
+
+    /// The selection's latest rest, which a picture preview answers to.
+    #[must_use]
+    pub fn hover_generation(&self) -> u64 {
+        self.hover_generation
+    }
+
+    /// The picture previewed beside the selection, if one is shown.
+    #[must_use]
+    pub fn hover(&self) -> Option<&Arc<DecodedImage>> {
+        self.hover.as_ref()
+    }
+
+    /// Shows `image` beside the selection when `generation` is still its
+    /// rest, and answers whether it was taken.
+    pub fn show_hover(&mut self, generation: u64, image: Arc<DecodedImage>) -> bool {
+        let current = generation == self.hover_generation;
+        if current {
+            self.hover = Some(image);
+        }
+        current
+    }
+
+    /// Closes the picture preview, and drops any answer still owed to it.
+    pub fn close_hover(&mut self) {
+        self.hover = None;
+        self.hover_generation = next_generation();
     }
 
     /// The entry under the cursor, or `None` for an empty tree.

@@ -433,12 +433,11 @@ pub fn wait_for_log_line(path: &Path, needle: &str) -> std::time::Instant {
 /// A `crates/*/tests/**/*.rs` or `crates/*/benches/**/*.rs` file is test
 /// code outright -- a bench harness is compiled by `cargo` and runs on this
 /// host under the same rules, so a scratch directory it leaks leaks the
-/// same way. A `src` file is
-/// test code only from its first `#[cfg(test)]` onwards -- the convention
-/// this tree follows without exception, and the conservative reading either
-/// way: the walk can miss a test written above the module, and can never
-/// flag a production line for comparing an elapsed time to a literal, which
-/// is a thing production code is entitled to do.
+/// same way. A `src` file is test code only inside its inline
+/// `#[cfg(test)]` modules ([`test_region`]): the walk can miss a test
+/// helper written outside a module, and can never flag a production line
+/// for comparing an elapsed time to a literal, which is a thing production
+/// code is entitled to do.
 pub fn workspace_test_sources() -> Vec<(String, String)> {
     let crates = crates_root();
     let mut found = Vec::new();
@@ -541,18 +540,98 @@ fn named(crates: &Path, source: &Path, test_region_only: bool) -> (String, Strin
     (name, test_region(&text))
 }
 
-/// `text` from its first `#[cfg(test)]` onwards, with the elided prefix
-/// replaced by blank lines so reported line numbers stay real.
+/// The test code of `text`, with every other byte but a newline turned into
+/// a space, so reported line numbers and columns stay real.
 ///
-/// Counted in newlines rather than in lines: an indented `#[cfg(test)]`
-/// leaves its own indentation as a last partial line, which `lines()`
-/// counts as a whole one and every site in the module is then reported one
-/// line below where a reader will find it.
+/// Test code is what [`view_test_support::rust_source::without_test_modules`]
+/// blanks, a module gated on `#[cfg(all(test, ...))]` read as one marked
+/// `#[cfg(test)]`, and each item or statement a `#[cfg(test)]` stands on
+/// outside a module: up to its `;`, its `,` or the end of its block. So a
+/// `#[cfg(test)] use` at the top of a file is one line of test code, and the
+/// production code after it stays out of the region. An item whose header
+/// carries a comma outside brackets (`impl<A, B>`, a `where` clause) is read
+/// only up to that comma.
 pub fn test_region(text: &str) -> String {
-    let Some(at) = text.find("#[cfg(test)]") else {
-        return String::new();
-    };
-    "\n".repeat(text[..at].matches('\n').count()) + &text[at..]
+    let marked = compound_test_cfgs_marked(text);
+    let production = view_test_support::rust_source::without_test_modules(&marked);
+    let mut test: Vec<bool> = marked
+        .bytes()
+        .zip(production.bytes())
+        .map(|(mark, left)| mark != left)
+        .collect();
+    let code = view_test_support::rust_source::blank_non_code(&marked);
+    for (from, to) in test_gated_items(&code) {
+        if let Some(span) = test.get_mut(from..to) {
+            span.fill(true);
+        }
+    }
+    let kept: Vec<u8> = text
+        .bytes()
+        .zip(test)
+        .map(|(byte, test)| if test || byte == b'\n' { byte } else { b' ' })
+        .collect();
+    String::from_utf8(kept).unwrap_or_default()
+}
+
+/// The spans of blanked `code` that a `#[cfg(test)]` stands on, each from the
+/// attribute to the `;` or `,` that ends its item at its own depth, the end
+/// of the block it opens, or the brace closing the block it sits in.
+fn test_gated_items(code: &str) -> Vec<(usize, usize)> {
+    const MARK: &str = "#[cfg(test)]";
+    let bytes = code.as_bytes();
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some(at) = code.get(from..).and_then(|rest| rest.find(MARK)) {
+        let at = from + at;
+        from = at + MARK.len();
+        let mut depth = 0usize;
+        let mut end = code.len();
+        for (offset, byte) in bytes.iter().enumerate().skip(from) {
+            match byte {
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth = depth.saturating_sub(1),
+                b'{' if depth == 0 => {
+                    end = view_test_support::rust_source::closing(code, offset)
+                        .map_or(code.len(), |close| close + 1);
+                    break;
+                }
+                b'{' => depth += 1,
+                b'}' if depth == 0 => {
+                    end = offset;
+                    break;
+                }
+                b'}' => depth -= 1,
+                b';' | b',' if depth == 0 => {
+                    end = offset + 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        spans.push((at, end));
+    }
+    spans
+}
+
+/// `text` with each `#[cfg(all(test, ...))]` written as `#[cfg(test)]`
+/// padded to the same length, so every offset still names the same place.
+fn compound_test_cfgs_marked(text: &str) -> String {
+    const COMPOUND: &str = "#[cfg(all(test,";
+    let code = view_test_support::rust_source::blank_non_code(text);
+    let mut out = text.to_string();
+    let mut from = 0;
+    while let Some(at) = code.get(from..).and_then(|rest| rest.find(COMPOUND)) {
+        let at = from + at;
+        let Some(close) = view_test_support::rust_source::closing(&code, at + 1) else {
+            break;
+        };
+        out.replace_range(
+            at..=close,
+            &format!("{:<1$}", "#[cfg(test)]", close + 1 - at),
+        );
+        from = close + 1;
+    }
+    out
 }
 
 /// Whether `needle` stands on `screen`, read through the rows a box wraps

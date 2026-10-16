@@ -63,36 +63,74 @@ pub use executor::{Executor, Flow};
 /// immediate, and one site covers every dispatch call the loop makes
 /// (resize, supervision, and the main queue) instead of one per call site.
 /// On the loop thread, same as `draw_surface` -- see [`run`]'s doc for the
-/// latency that costs.
+/// latency that costs. While `lent`, the terminal writes stay queued.
 fn drain_pass_handoffs<S: Osc52Sink, E: EngineOps>(
     osc52_rx: &mpsc::Receiver<Osc52Job>,
     sink: &mut S,
     executor: &Executor<E>,
+    lent: bool,
 ) {
-    drain_osc52(osc52_rx, sink);
+    // a lent terminal shows another program, so the writes wait in their
+    // channel for the pass that takes it back
+    if !lent {
+        drain_osc52(osc52_rx, sink);
+    }
     executor.flush_loop_msgs();
 }
 
-/// Spawns `f` on its own thread, logging rather than panicking if the OS
-/// refuses to create one. `std::thread::spawn` panics on that failure
-/// internally (it is `Builder::new().spawn(f).expect(...)`), which would
-/// crash the whole editor over a resource-exhaustion condition every
-/// caller below already treats as an ordinary, recoverable degrade when
-/// the reply channel itself is unwired (see each `Effect` arm's own doc).
-/// Returns whether the thread was actually spawned, for the one caller
-/// (`Effect::TreeGitScan`) whose reply, unlike every other one here,
+/// Spawns `f` on its own thread named `label`, logging rather than
+/// panicking if the OS refuses to create one. `std::thread::spawn` panics on
+/// that failure internally (it is `Builder::new().spawn(f).expect(...)`),
+/// which would crash the whole editor over a resource-exhaustion condition
+/// every caller below already treats as an ordinary, recoverable degrade
+/// when the reply channel itself is unwired (see each `Effect` arm's own
+/// doc). A panic inside `f` ends that thread alone and is logged under
+/// `label`. Returns whether the thread was actually spawned, for the one
+/// caller (`Effect::TreeGitScan`) whose reply, unlike every other one here,
 /// clears a state machine flag with no other clearer.
 pub(crate) fn spawn_or_log<F>(label: &'static str, f: F) -> bool
 where
     F: FnOnce() + Send + 'static,
 {
-    match std::thread::Builder::new().spawn(f) {
+    spawn_or_log_with(label, f, |label, message| {
+        crate::vlog::log_with(label, || {
+            format!("the thread panicked and ended: {message}")
+        });
+    })
+}
+
+/// [`spawn_or_log`], answering a panic inside `f` with `on_panic`, handed
+/// the thread's label and the panic's message.
+pub(crate) fn spawn_or_log_with<F>(
+    label: &'static str,
+    f: F,
+    on_panic: impl FnOnce(&'static str, &str) + Send + 'static,
+) -> bool
+where
+    F: FnOnce() + Send + 'static,
+{
+    let worker = move || {
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            on_panic(label, &panic_message(payload.as_ref()));
+        }
+    };
+    match view_proc::spawn_thread(label, worker) {
         Ok(_) => true,
         Err(err) => {
             crate::vlog::log_with(label, || format!("thread spawn failed: {err}"));
             false
         }
     }
+}
+
+/// The text a panic was raised with, or a placeholder for a payload that
+/// carries none.
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".to_string())
 }
 
 /// The session-scoped reactors [`dispatch`] drives after `update()`'s own
@@ -556,7 +594,7 @@ fn watch_deadline(wakeups: Wakeups<'_>) -> Option<std::time::Duration> {
     let supervised = sooner(watches, wakeups.supervision.readout_deadline());
     let scheduled = sooner(sooner(supervised, wakeups.speculation), wakeups.reconnect);
     let animated = sooner(sooner(scheduled, wakeups.spinner), wakeups.attach_wait);
-    sooner(animated, wakeups.input)
+    sooner(sooner(animated, wakeups.pictures), wakeups.input)
 }
 
 /// The nearer of two deadlines, where `None` is "as long as you like" and
@@ -601,6 +639,11 @@ struct Wakeups<'a> {
     /// traffic would never attach and so would hold its shell frame for the
     /// whole session.
     attach_wait: Option<std::time::Duration>,
+    /// When the terminal is owed a render after the frame that gave it its
+    /// first picture ([`view_tui::terminal::Term::pictures_due`]): kitty draws
+    /// none on the render that places it, and a frame nothing follows would
+    /// leave it blank.
+    pictures: Option<std::time::Duration>,
     /// What is left of nvim's `ttimeoutlen` for a key code the terminal has
     /// only half delivered
     /// ([`view_tui::input::InputSource::next_deadline`]). The terminal
@@ -726,14 +769,27 @@ pub type TermInput<'a> = &'a mut view_tui::input::InputSource;
 #[cfg(not(unix))]
 pub type TermInput<'a> = &'a mut ();
 
-/// The two input-side handles [`run`] owns alongside the message channel:
-/// the resize cell every frame consults and the platform's terminal-input
-/// handle. One parameter rather than two because they are two views of the
-/// same terminal input stream, and passing them together keeps `run`'s
-/// signature at the arity the caller can still read.
+/// What [`run`] takes from the input side alongside the message channel:
+/// the resize cell every frame consults, the platform's terminal-input
+/// handle, and the paths the command line named for view to open itself.
+/// One parameter keeps `run`'s signature at the arity the caller can still
+/// read.
 pub struct InputHandles<'a> {
     pub term_size: view_tui::terminal::TermSizeCell,
     pub input: TermInput<'a>,
+    /// The pictures and media the command line named, opened ahead of the
+    /// first key.
+    pub opens: Vec<std::path::PathBuf>,
+}
+
+/// The loop's first messages: the command line's own opens, when it named
+/// any, so they fold before the first wait for input.
+fn seeded_with(opens: Vec<std::path::PathBuf>) -> std::collections::VecDeque<Msg> {
+    let mut pending = std::collections::VecDeque::new();
+    if !opens.is_empty() {
+        pending.push_back(Msg::OpenPaths { paths: opens });
+    }
+    pending
 }
 
 /// [`wait_for_msg`]'s unix counterpart: sleeps in the fd readiness poll
@@ -864,12 +920,27 @@ fn wait_for_msg_unified(
 /// A named function rather than a closure spelled out at each of `run`'s
 /// dispatch sites: three copies of "what counts as a stop" is exactly the
 /// drift `step` exists to prevent.
-fn engine_stop(engine: &mut Engine) -> Option<crate::recovery::EngineStop> {
+pub(crate) fn engine_stop(engine: &mut Engine) -> Option<crate::recovery::EngineStop> {
     let (exit, announced_exit) = engine.stop_report_if_exited()?;
     Some(crate::recovery::EngineStop {
         exit,
         announced_exit,
     })
+}
+
+/// Whether `received` is the stop of the engine a branch stopped on
+/// purpose, which the branch accounts for: the replacement takes over,
+/// or the restart after a failed one does.
+pub(crate) fn stopped_by_branch(
+    received: &Result<Msg, mpsc::RecvError>,
+    state: &LoopState,
+) -> bool {
+    let stopped = matches!(received, Ok(Msg::EngineStopped { generation, .. })
+        if state.branch_stopped == Some(*generation));
+    if stopped {
+        crate::vlog::log("engine", "dropped the stop of the engine a branch replaced");
+    }
+    stopped
 }
 
 fn intake(
@@ -926,10 +997,12 @@ fn intake(
             return None;
         }
         Ok(Msg::EngineStopped { generation, reason }) => {
-            // Same bounded (up to `shutdown_timeout`) block as the
-            // `Flow::EngineLost` arm in `run`, but the reader thread's
-            // stream has already ended by the time this fires, so the
-            // `qa!` send is a harmless no-op and the first `try_wait`
+            // An editor that announced its exit is read with one
+            // `try_wait` and left to end its jobs after the restore. Any
+            // other gets the same bounded (up to `shutdown_timeout`) block
+            // as the `Flow::EngineLost` arm in `run`, but the reader
+            // thread's stream has already ended by the time this fires, so
+            // the `qa!` send is a harmless no-op and the first `try_wait`
             // typically finds the child already exited.
             let exit = engine.wait_exit();
             let announced = engine.handle.announced_exit();
@@ -977,6 +1050,12 @@ fn intake(
 pub struct MsgChannel {
     pub tx: crate::wake::LoopSender,
     pub rx: mpsc::Receiver<Msg>,
+    /// The terminal-loan channel's send half, which the startup executor
+    /// already holds a clone of, and the receive half the loop drains.
+    pub loans: (
+        mpsc::Sender<view_core::msg::TerminalLoan>,
+        mpsc::Receiver<view_core::msg::TerminalLoan>,
+    ),
 }
 
 /// Which of the three startup lines the loop's paint site has already
@@ -1020,7 +1099,7 @@ struct StartupMilestones {
 /// than tight on purpose: a value near a normal startup would attach
 /// mid-`init.lua` on any loaded host, which is the cost the late attach
 /// exists to avoid.
-const ATTACH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const ATTACH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long the loop may go on deferring a frame to input it has already
 /// decoded.
@@ -1122,7 +1201,10 @@ fn attach_wait_left(model: &Model, started: Instant, now: Instant) -> Option<std
 /// [`SPECULATION_MAX_AGE`]: view_core::native::speculate::SPECULATION_MAX_AGE
 ///
 /// Returns the model, the exit code and the session recorder, whose clip in
-/// flight is waited for once the terminal is restored.
+/// flight is waited for once the terminal is restored. The engine, and the
+/// branch replacing it, stay the caller's on every return, `Err` included,
+/// so the caller restores the terminal and then ends them
+/// ([`Engine::finish_exit`], [`crate::dvr::branch::end_unused`]).
 ///
 /// # Errors
 ///
@@ -1140,15 +1222,21 @@ pub fn run(
     ai_agent: view_ai::AgentSpec,
 ) -> anyhow::Result<(Model, i32, Option<crate::dvr::DvrLoop>)> {
     let EngineSession {
-        mut engine,
+        engine,
         mut pump,
         respawn,
+        flight,
     } = session;
     let MsgChannel {
         tx: msg_tx,
         rx: msg_rx,
+        loans: (loans_tx, loans_rx),
     } = msg_channel;
-    let InputHandles { term_size, input } = inputs;
+    let InputHandles {
+        term_size,
+        input,
+        opens,
+    } = inputs;
     // taken before `msg_tx` moves into the executor: the wait below rearms
     // this exact waker, and a loop polling fds with no waker wired would
     // sleep through every channel send
@@ -1156,7 +1244,7 @@ pub fn run(
     let waker = msg_tx.waker().cloned().ok_or_else(|| {
         anyhow::anyhow!("the unix runtime loop requires a wake-wired message sender")
     })?;
-    let mut pending = std::collections::VecDeque::new();
+    let mut pending = seeded_with(opens);
     // when the last frame reached the terminal, which is what bounds the
     // frames a drained batch defers (see `FRAME`)
     let mut last_paint = Instant::now();
@@ -1181,7 +1269,7 @@ pub fn run(
     // kept alive for the process's duration, the same shape as
     // `_clipboard_worker` above: the matcher worker exits once `picker_tx`
     // drops at the end of this function
-    let _picker_worker = view_native::picker::matcher::spawn(picker_rx, msg_tx.clone());
+    let _picker_worker = view_native::picker::matcher::spawn(picker_rx, msg_tx.clone())?;
     // built from the model's own cwd, resolved once at startup
     // (`main.rs`'s `Model::with_cwd`) and never reassigned afterward, so an
     // engine restart's fresh `Executor` re-wiring this same worker (below)
@@ -1208,6 +1296,7 @@ pub fn run(
         osc52: osc52_tx,
         picker: picker_tx,
         ai_context: ai_context_tx,
+        loans: loans_tx,
         msg: msg_tx,
         ai,
     };
@@ -1233,6 +1322,11 @@ pub fn run(
     // through their own full render)
     let mut surface_cache = view_surface::SurfaceCache::new();
     let mut dvr = crate::dvr::DvrLoop::start(&model, channels.msg.clone());
+    // dropped on every way out of this function, ahead of the terminal's
+    // restore, so a session ending mid-video stops the player first
+    let mut playing: Option<crate::media::Playing> = None;
+    // the opens asked for while a player runs, played as one run after it
+    let mut held: Option<view_core::msg::TerminalLoan> = None;
 
     loop {
         // ahead of everything else in the pass: every reading below, and
@@ -1246,32 +1340,53 @@ pub fn run(
             // retry would spin the ssh client against a host that is still
             // coming back (see `ReconnectSchedule`)
             reconnect.request(
-                reconnects(&engine, state.connection_lost),
+                reconnects(engine, state.connection_lost),
                 std::time::Instant::now(),
             );
         }
+        if let Some(plan) = dvr.as_mut().and_then(crate::dvr::DvrLoop::take_branch) {
+            state.branching = true;
+            state.branch_stopped = Some(engine.generation());
+            *flight = Some(crate::dvr::branch::begin(
+                engine,
+                plan,
+                &mut swap_copies,
+                &channels.msg,
+            ));
+        }
+        let bound = (&clipboard_route, &ai_context_route, &executor);
+        let landed = flight.as_mut().and_then(|flight| {
+            crate::dvr::branch::advance(
+                flight,
+                engine,
+                respawn,
+                &mut model,
+                &channels,
+                bound,
+                &mut swap_copies,
+            )
+        });
+        let branching = landed.is_some();
+        if branching {
+            *flight = None;
+            state.branching = false;
+        }
         // the clock behind `armed`, never in front of it: a session with
         // nothing scheduled -- every pass of a healthy one -- costs the bool
-        let branch = dvr.as_mut().and_then(crate::dvr::DvrLoop::take_branch);
-        let branching = branch.is_some();
-        if branching || (reconnect.armed() && reconnect.take_due(std::time::Instant::now())) {
-            let bound = (&clipboard_route, &ai_context_route, &executor);
-            let outcome = match branch {
-                Some(plan) => crate::dvr::branch::replace(
-                    &mut engine,
-                    respawn,
-                    &mut model,
-                    &channels,
-                    bound,
-                    plan,
-                    &mut swap_copies,
-                ),
-                None => restart_engine(&mut engine, respawn, &mut model, &channels, bound),
-            };
+        let outcome = landed.or_else(|| {
+            let due = flight.is_none()
+                && reconnect.armed()
+                && reconnect.take_due(std::time::Instant::now());
+            due.then(|| restart_engine(engine, respawn, &mut model, &channels, bound))
+        });
+        if let Some(outcome) = outcome {
             match outcome {
                 Ok(fresh) => {
                     reconnect.clear();
-                    engine = fresh.engine;
+                    *engine = fresh.engine;
+                    if let Some(player) = playing.as_mut() {
+                        crate::media::engine_replaced(player, &engine.heartbeat);
+                    }
                     pump = fresh.pump;
                     executor = fresh.executor;
                     // the fresh connection answers on its own channel and
@@ -1306,7 +1421,12 @@ pub fn run(
                 // the connection it still holds
                 // the branch stopped the engine it replaced, so a failed
                 // one is followed by the restart a dead engine gets
-                Err(_) if branching => state.restart_requested = true,
+                // ahead of anything else this pass sends: the held input and
+                // every write wait for the restarted engine
+                Err(_) if branching => {
+                    state.restart_requested = true;
+                    continue;
+                }
                 Err(_) if reconnect.note_failure(std::time::Instant::now()) => {}
                 // no second engine and no way to ask for one: the modal
                 // that offered the restart is gone with the engine it
@@ -1355,13 +1475,43 @@ pub fn run(
                 &executor,
                 follow_ups,
                 &mut state,
-                || engine_stop(&mut engine),
+                || engine_stop(engine),
                 Msg::AttachDeadline,
             ) {
                 return Ok((model, code, dvr));
             }
         }
-        drain_pass_handoffs(&osc52_rx, term, &executor);
+        drain_pass_handoffs(&osc52_rx, term, &executor, view_tui::input::is_lent());
+        // on this thread, the one that owns `Term`. One player at a time:
+        // the opens asked for while one plays are held as one batch
+        loop {
+            if playing.is_some() {
+                while let Ok(loan) = loans_rx.try_recv() {
+                    crate::media::hold(&mut held, loan);
+                }
+                break;
+            }
+            let Some(loan) = held.take().or_else(|| loans_rx.try_recv().ok()) else {
+                break;
+            };
+            let (msg, unobserved) =
+                match crate::media::begin(loan, term, engine, input, &term_size, &channels.msg) {
+                    crate::media::Began::Over(msg, unobserved) => (msg, unobserved),
+                    crate::media::Began::Playing(player) => {
+                        playing = Some(player);
+                        continue;
+                    }
+                    crate::media::Began::Ignored => continue,
+                };
+            // a suspend stopped the loop, so the write side forgives that
+            // time as the heartbeat does, and the episode on screen keeps
+            // its clock
+            write_stall.forgive(unobserved);
+            let stop = || engine_stop(engine);
+            if let Some(code) = step(&mut model, &executor, follow_ups, &mut state, stop, msg) {
+                return Ok((model, code, dvr));
+            }
+        }
         // a resize the input reader has already seen describes the terminal
         // as it is now, whatever traffic is still queued ahead of its
         // Msg::Resized: folding it in here means no frame is ever painted
@@ -1373,14 +1523,14 @@ pub fn run(
                 &executor,
                 follow_ups,
                 &mut state,
-                || engine_stop(&mut engine),
+                || engine_stop(engine),
                 Msg::Resized { width, height },
             ) {
                 return Ok((model, code, dvr));
             }
         }
         for msg in crate::dvr::branch::due_replay(&mut model, follow_ups.native) {
-            let stop = || engine_stop(&mut engine);
+            let stop = || engine_stop(engine);
             if let Some(code) = step(&mut model, &executor, follow_ups, &mut state, stop, msg) {
                 return Ok((model, code, dvr));
             }
@@ -1389,20 +1539,26 @@ pub fn run(
         // what they found: an engine that has stopped reading view's output
         // -- or stopped answering it -- also sends no redraws, so nothing
         // else in this loop can notice
-        if let Some(msg) = note_supervision(
-            &mut supervision,
-            &mut write_stall,
-            &engine.heartbeat,
-            &engine.handle,
-            state.connection_lost,
-            state.write_lost,
-        ) {
+        // a branch stopped the engine on purpose and owns the replacement
+        let supervised = if state.branching {
+            None
+        } else {
+            note_supervision(
+                &mut supervision,
+                &mut write_stall,
+                &engine.heartbeat,
+                &engine.handle,
+                state.connection_lost,
+                state.write_lost,
+            )
+        };
+        if let Some(msg) = supervised {
             if let Some(code) = step(
                 &mut model,
                 &executor,
                 follow_ups,
                 &mut state,
-                || engine_stop(&mut engine),
+                || engine_stop(engine),
                 msg,
             ) {
                 return Ok((model, code, dvr));
@@ -1443,7 +1599,14 @@ pub fn run(
             let refused = dvr.poll(&mut model);
             run_in_wire_order(&executor, refused, false);
         }
-        if model.dirty && !backlog {
+        // a lent terminal shows another program's screen, and a branch's
+        // replay shows the person nothing until nvim has run all of it
+        let held = view_tui::input::is_lent() || model.dvr.holds_paint();
+        term.owe_built_pictures(&mut model);
+        if let Some(why) = term.take_picture_failure() {
+            crate::vlog::log("picture", &why);
+        }
+        if model.dirty && !backlog && !held {
             let live = |term: &mut Term, model: &mut Model| {
                 // the three startup milestones a timeline needs and only this
                 // point holds: the first pass with anything to draw at all,
@@ -1502,8 +1665,9 @@ pub fn run(
         // its frame decided nothing: the key is still owed the frame the
         // emptied queue paints, and closing it here would write every key
         // of a paste up as answered by no frame at all
-        if !backlog {
+        if !backlog && !held {
             felt.note_pass(&model, flushed);
+            term.settle_pictures(Instant::now())?;
         }
         // resolved here rather than inside the wait because it is the one
         // deadline read off the model, which the wait does not hold
@@ -1514,6 +1678,7 @@ pub fn run(
             .flatten();
         let spinner = crate::spinner::next_frame(spinner_due, Instant::now());
         let attach_wait = attach_wait_left(&model, attach_started, Instant::now());
+        let pictures = term.pictures_due(Instant::now());
         #[cfg(unix)]
         let received = wait_for_msg_unified(
             &msg_rx,
@@ -1525,6 +1690,7 @@ pub fn run(
                 spinner,
                 reconnect: due,
                 attach_wait,
+                pictures,
                 input: None,
             },
             input,
@@ -1544,6 +1710,7 @@ pub fn run(
                 spinner,
                 reconnect: due,
                 attach_wait,
+                pictures,
                 input: None,
             },
             &mut pending,
@@ -1558,7 +1725,10 @@ pub fn run(
         if received.is_ok() {
             view_tui::tap::tap(view_tui::tap::TAG_LOOP_WAKE);
         }
-        let Some(msg) = intake(received, &mut engine, &pump, &mut model) else {
+        if stopped_by_branch(&received, &state) {
+            continue;
+        }
+        let Some(msg) = intake(received, engine, &pump, &mut model) else {
             // nothing to dispatch: the intake dropped a message addressed
             // to a connection this session no longer runs
             continue;
@@ -1570,6 +1740,14 @@ pub fn run(
         if let Msg::EscapeTimeout(within) = msg {
             input.set_escape_timeout(within);
             continue;
+        }
+        if let Msg::TerminalReturned(outcome) = &msg {
+            crate::vlog::log_with("loan", || format!("returned {outcome:?}"));
+            if let Some(player) = playing.take() {
+                // the loop kept observing the engine while the player held
+                // the terminal, so the write side forgives nothing
+                crate::media::end(player, term, engine, input, &term_size);
+            }
         }
         // the intake resolved a stop it judged a death rather than the
         // session ending: from here the supervision fold owns this
@@ -1593,12 +1771,16 @@ pub fn run(
                 &executor,
                 follow_ups,
                 &mut state,
-                || engine_stop(&mut engine),
+                || engine_stop(engine),
                 msg,
             ) {
                 return Ok((model, code, dvr));
             }
             felt.note_dispatched(dispatched, &model);
+            #[cfg(unix)]
+            if let Some(keys) = follow_ups.native.take_registered_keys() {
+                input.set_registered_keys(keys);
+            }
             // the rest of this batch was addressed to an engine that is
             // being replaced, and the replacement happens at the top of the
             // next pass; the residue drain below is what keeps the damage
@@ -1702,6 +1884,50 @@ mod tests {
         );
     }
 
+    /// The keys a registration holds reach the terminal reader behind the
+    /// message that registered them, so the next read decodes against
+    /// them. `run()` needs a real terminal, so the walk is over the source.
+    #[test]
+    fn a_registration_reaches_the_reader_behind_each_dispatch() {
+        let source = include_str!("runtime.rs");
+        let dispatched = source
+            .find("felt.note_dispatched(dispatched, &model);")
+            .expect("the dispatch this follows");
+        let restart = source[dispatched..]
+            .find("if state.restart_requested")
+            .expect("the restart check behind the dispatch");
+        let between = &source[dispatched..dispatched + restart];
+        assert!(
+            between.contains(
+                "if let Some(keys) = follow_ups.native.take_registered_keys() {\n                input.set_registered_keys(keys);"
+            ),
+            "the registered keys never reach the reader: {between}"
+        );
+    }
+
+    /// A branch whose replacement could not start goes straight to the
+    /// restart, ahead of anything else the pass would send to the editor
+    /// the branch stopped. `run()` needs a real terminal, so the walk is over
+    /// the source.
+    #[test]
+    fn a_failed_branch_restarts_before_the_pass_goes_on() {
+        let source = include_str!("runtime.rs");
+        let (_, rest) = source
+            .split_once("pub fn run(")
+            .expect("the loop this walk is about");
+        let (body, _) = rest.split_once("\n}").expect("the loop's own end");
+        let arm = body
+            .split_once("Err(_) if branching => {")
+            .map(|(_, arm)| arm)
+            .expect("the failed branch's arm");
+        let (arm, _) = arm.split_once('}').expect("the arm's end");
+        assert!(
+            arm.contains("state.restart_requested = true;") && arm.contains("continue;"),
+            "the pass goes on after a failed branch, sending the held keys \
+             and its writes to the editor the branch stopped"
+        );
+    }
+
     /// The loop's per-pass age check reaches the loop. Deleting the call
     /// compiles and leaves every unit test green, because `run()` needs a real
     /// terminal, engine session and channels, so the walk is over the source.
@@ -1716,6 +1942,102 @@ mod tests {
             body.contains("expire_speculation(&mut model"),
             "the loop no longer takes back a guess nothing refuted, so a \
              palette nvim never opened stays on screen until the session ends"
+        );
+    }
+
+    /// The loop paints and writes nothing while the terminal is lent or a
+    /// branch's replay drains, carries out every loan it is handed, keeps consuming its channel
+    /// while a player runs, and takes the terminal back when the player's
+    /// exit arrives. `run()` needs a real terminal, so the walk is over the
+    /// source.
+    #[test]
+    fn the_paint_gate_holds_while_lent() {
+        let source = include_str!("runtime.rs");
+        let (_, rest) = source
+            .split_once("pub fn run(")
+            .expect("the loop this walk is about");
+        let (body, _) = rest.split_once("\n}").expect("the loop's own end");
+        assert!(
+            body.contains("let held = view_tui::input::is_lent() || model.dvr.holds_paint();")
+                && body.contains("if model.dirty && !backlog && !held {"),
+            "the loop paints over the screen of the program the terminal is \
+             lent to, or over a branch's replay before nvim has run it"
+        );
+        assert!(
+            body.contains("if !backlog && !held {\n            felt.note_pass("),
+            "a key typed while paint is held is closed by a pass that wrote \
+             no frame for it"
+        );
+        assert!(
+            body.contains(
+                "drain_pass_handoffs(&osc52_rx, term, &executor, view_tui::input::is_lent());"
+            ),
+            "the loop writes to the terminal while another program has it"
+        );
+        let (before_loop, in_loop) = body.split_once("\n    loop {").expect("the loop");
+        assert!(
+            before_loop.contains("let mut playing: Option<crate::media::Playing> = None;"),
+            "a player outlives the loop that started it, so a session ending \
+             mid-video leaves it drawing over the restored terminal"
+        );
+        let (_, after_loan) = in_loop
+            .split_once("if playing.is_some() {")
+            .expect("one player at a time");
+        assert!(
+            after_loan.contains("crate::media::hold(&mut held, loan);")
+                && after_loan.contains("held.take().or_else(|| loans_rx.try_recv().ok())"),
+            "opens asked for during playback are not held for the player's exit"
+        );
+        let (loan, _) = after_loan
+            .split_once("if let Some(code) = step(")
+            .expect("the loan's message dispatched");
+        assert!(
+            loan.contains("crate::media::begin(")
+                && loan.contains("crate::media::Began::Playing(player) => {"),
+            "a loan the executor handed over is never carried out"
+        );
+        assert!(
+            loan.contains("crate::media::Began::Over(msg, unobserved) => (msg, unobserved),")
+                && loan.contains("write_stall.forgive(unobserved);"),
+            "the time a suspend took reads as the engine's silence on the first pass after it"
+        );
+        // the loop's own fold in any spelling that reads or replaces it,
+        // and never `model.supervision`, which is another object
+        let touches_the_fold = |block: &str| {
+            block.contains("SupervisionFold")
+                || ["supervision.", "supervision =", "&mut supervision"]
+                    .iter()
+                    .any(|spelling| {
+                        block
+                            .match_indices(spelling)
+                            .any(|(at, _)| !block[..at].ends_with('.'))
+                    })
+        };
+        assert!(
+            !touches_the_fold(loan),
+            "a loan resets the supervision episode, which takes the busy screen down \
+             under a wedge"
+        );
+        assert!(
+            in_loop.contains(
+                "engine = fresh.engine;\n                    if let Some(player) = playing.as_mut() {\n                        crate::media::engine_replaced(player, &engine.heartbeat);"
+            ),
+            "a restart during playback leaves the new engine's heartbeat to the old one's state"
+        );
+        let (_, returned) = in_loop
+            .split_once("if let Msg::TerminalReturned(outcome) = &msg {")
+            .expect("the player's exit taken back");
+        let (returned, _) = returned
+            .split_once("pump.admit(msg)")
+            .expect("ahead of the dispatch");
+        assert!(
+            returned.contains("crate::media::end(player, term, engine, input, &term_size);"),
+            "the player's exit leaves the terminal lent"
+        );
+        assert!(
+            !returned.contains(".forgive(") && !touches_the_fold(returned),
+            "the player's exit forgives a stall the loop watched through playback, or \
+             resets the supervision episode"
         );
     }
 
@@ -2414,6 +2736,21 @@ mod tests {
     }
 
     #[test]
+    fn register_open_handoff_effect_maps_to_engine_ops() {
+        let ops = FakeOps::default();
+        let executor = Executor::new(&ops);
+        let flow = executor.run(Effect::Rpc(RpcCall::RegisterOpenHandoff {
+            image: true,
+            media: false,
+        }));
+        assert!(matches!(flow, Flow::Continue));
+        assert_eq!(
+            *ops.calls.borrow(),
+            vec!["register_open_handoff(true,false)".to_string()]
+        );
+    }
+
+    #[test]
     fn register_bridge_write_failure_returns_engine_lost() {
         let ops = FakeOps::default();
         *ops.fail_next.borrow_mut() = true;
@@ -2849,6 +3186,31 @@ mod tests {
         ));
     }
 
+    /// Nothing reaches the terminal while it is lent: the clipboard and
+    /// passthrough writes wait in their channel, and the first pass after
+    /// the terminal comes back writes them in the order they were queued.
+    #[test]
+    fn a_lent_terminal_gets_no_write_until_it_is_back() {
+        let executor = Executor::new(FakeOps::default());
+        let (osc52_tx, osc52_rx) = mpsc::channel();
+        osc52_tx
+            .send(Osc52Job::Passthrough(b"\x1b]52;c;eA==\x07".to_vec()))
+            .unwrap();
+        osc52_tx
+            .send(Osc52Job::Copy {
+                register: '+',
+                lines: vec!["y".into()],
+                regtype: view_core::msg::RegisterType::Charwise,
+            })
+            .unwrap();
+        let mut sink = FakeOsc52Sink::default();
+        drain_pass_handoffs(&osc52_rx, &mut sink, &executor, true);
+        assert!(sink.raw.is_empty() && sink.writes.is_empty());
+        drain_pass_handoffs(&osc52_rx, &mut sink, &executor, false);
+        assert_eq!(sink.raw, [b"\x1b]52;c;eA==\x07".to_vec()]);
+        assert_eq!(sink.writes, [('+', "y".to_owned())]);
+    }
+
     /// The delivery guarantee is the loop's, not the executor's: a parked
     /// outcome reaches the review only because every pass performs its
     /// handoffs before it can paint or sleep. Driven through that step --
@@ -2889,7 +3251,7 @@ mod tests {
 
         let (_osc52_tx, osc52_rx) = mpsc::channel();
         let mut sink = FakeOsc52Sink::default();
-        drain_pass_handoffs(&osc52_rx, &mut sink, &executor);
+        drain_pass_handoffs(&osc52_rx, &mut sink, &executor, false);
 
         let msg = msg_rx.try_recv().ok();
         assert!(
@@ -3441,6 +3803,195 @@ mod tests {
             }
             other => panic!("expected PickerPreviewFile, got {other:?}"),
         }
+    }
+
+    /// One `Msg::ImageDecoded`: its generation, its purpose and the decoded
+    /// size, `None` for a decode that failed.
+    type Decoded = (u64, view_core::msg::ImageUse, Option<(u32, u32)>);
+
+    /// Decodes a picture for `first` at generation 1 and holds it at its
+    /// first cancel check, then decodes a file that fails for `second` at
+    /// generation 2: a missing one for the same purpose, a truncated one for
+    /// another, since a file that cannot be opened has nothing to wait to
+    /// decode. A decode of another purpose waits for the held one, so
+    /// the first is let go once the second has reported that wait; one of the
+    /// same purpose stops the held one, which is let go at once. Answers
+    /// every `ImageDecoded` the executor sent, in arrival order, as the
+    /// generation, the purpose and the decoded size, once both decode
+    /// threads are gone, beside the cancel checks the decodes made after the
+    /// first was let go and the number of waits reported.
+    fn decodes_around(
+        first: view_core::msg::ImageUse,
+        second: view_core::msg::ImageUse,
+    ) -> (Vec<Decoded>, usize, usize) {
+        // the decode lock is the process's, so no two of these overlap
+        let _serial = executor::DECODE_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _watchdog = view_test_support::watchdog();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../view-native/tests/fixtures/image");
+        let ops = FakeOps::default();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let (gate, pace) = view_test_support::ScanGate::new(1);
+        let (waited_tx, waited) = mpsc::channel();
+        let waited_tx = std::sync::Mutex::new(waited_tx);
+        let executor = Executor::new(&ops)
+            .with_toast_timer(crate::wake::LoopSender::new(tx))
+            .with_image_pace(pace)
+            .with_image_waited(std::sync::Arc::new(move || {
+                let _ = waited_tx
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .send(());
+            }));
+        let _ = executor.run(Effect::DecodeImage {
+            generation: 1,
+            path: fixtures.join("rgba.png"),
+            purpose: first,
+        });
+        gate.wait_until_parked();
+        // the same purpose supersedes the parked decode, which a missing
+        // file shows without waiting on the decode lock; another purpose
+        // has to wait on that lock, which a missing file never reaches,
+        // since it fails at open, so that case decodes a truncated picture
+        let failing = if first == second {
+            "missing.png"
+        } else {
+            "truncated.png"
+        };
+        let _ = executor.run(Effect::DecodeImage {
+            generation: 2,
+            path: fixtures.join(failing),
+            purpose: second,
+        });
+        let deadline = view_test_support::host_deadline(std::time::Duration::from_secs(5));
+        if first != second {
+            waited
+                .recv_timeout(deadline)
+                .expect("the second decode waits for the first");
+        }
+        gate.release();
+        // the loop's sender goes with the executor, so the channel closes
+        // once both decode threads have ended
+        drop(executor);
+        let mut got = Vec::new();
+        loop {
+            match rx.recv_timeout(deadline) {
+                Ok(msg) => got.push(msg),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("a decode thread never ended"),
+            }
+        }
+        let mut decoded: Vec<_> = got
+            .into_iter()
+            .map(|msg| match msg {
+                Msg::ImageDecoded {
+                    generation,
+                    purpose,
+                    image,
+                } => (
+                    generation,
+                    purpose,
+                    image.ok().map(|image| (image.width, image.height)),
+                ),
+                other => panic!("expected ImageDecoded, got {other:?}"),
+            })
+            .collect();
+        // results for different purposes arrive in either order
+        decoded.sort_by_key(|(generation, _, _)| *generation);
+        (
+            decoded,
+            gate.steps_after_release(),
+            waited.try_iter().count() + usize::from(first != second),
+        )
+    }
+
+    /// A newer decode for the same purpose stops the one in flight at its
+    /// next cancel check, and the stopped one sends nothing at all.
+    #[test]
+    fn a_superseded_decode_never_reaches_the_model() {
+        use view_core::msg::ImageUse;
+        for purpose in [
+            ImageUse::Viewer,
+            ImageUse::PickerPreview,
+            ImageUse::TreeHover,
+        ] {
+            let (decoded, steps, waits) = decodes_around(purpose, purpose);
+            assert_eq!(decoded, [(2, purpose, None)]);
+            assert_eq!(steps, 0, "the superseded decode checked again");
+            assert_eq!(waits, 0, "a decode waited on its own purpose");
+        }
+    }
+
+    /// A decode for one purpose waits for a decode of another to finish, so
+    /// one decode holds memory at a time and neither is stopped.
+    #[test]
+    fn a_decode_for_another_purpose_waits_and_supersedes_nothing() {
+        use view_core::msg::ImageUse;
+        for (first, second) in [
+            (ImageUse::Viewer, ImageUse::PickerPreview),
+            (ImageUse::PickerPreview, ImageUse::TreeHover),
+            (ImageUse::TreeHover, ImageUse::Viewer),
+        ] {
+            let (decoded, _, waits) = decodes_around(first, second);
+            assert_eq!(decoded, [(1, first, Some((4, 3))), (2, second, None)]);
+            assert_eq!(waits, 1, "the second decode never waited");
+        }
+    }
+
+    /// A worker thread's panic ends that worker alone. The terminal stays
+    /// with the loop, and the loop goes on spawning workers and hearing
+    /// from them; a panic on the loop's own thread still restores it.
+    #[test]
+    fn a_worker_panic_neither_restores_the_terminal_nor_stops_the_loop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let _watchdog = view_test_support::watchdog();
+        let restored = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&restored);
+        view_tui::terminal::restore_on_panic(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let deadline = view_test_support::host_deadline(std::time::Duration::from_secs(5));
+
+        let (named, name) = mpsc::channel();
+        let (reported, report) = mpsc::channel();
+        assert!(spawn_or_log_with(
+            "test-panicking-worker",
+            move || {
+                let _ = named.send(std::thread::current().name().map(str::to_owned));
+                panic!("a worker fails");
+            },
+            move |label, message| {
+                let _ = reported.send((label, message.to_owned()));
+            },
+        ));
+        assert_eq!(
+            name.recv_timeout(deadline),
+            Ok(Some("test-panicking-worker".to_owned()))
+        );
+        assert_eq!(
+            report.recv_timeout(deadline),
+            Ok(("test-panicking-worker", "a worker fails".to_owned()))
+        );
+        assert_eq!(
+            restored.load(Ordering::SeqCst),
+            0,
+            "a worker restored the terminal"
+        );
+
+        let (reply, replies) = mpsc::channel();
+        assert!(spawn_or_log("test-next-worker", move || {
+            let _ = reply.send(7);
+        }));
+        assert_eq!(replies.recv_timeout(deadline), Ok(7));
+
+        assert!(std::panic::catch_unwind(|| panic!("the loop fails")).is_err());
+        assert_eq!(
+            restored.load(Ordering::SeqCst),
+            1,
+            "the loop's panic left the terminal"
+        );
     }
 
     /// A buffer read requested after a fallback read started stops that
@@ -5352,7 +5903,7 @@ mod tests {
         let mut watch = OutboxStallWatch::new(TEST_STALL_THRESHOLD);
         let mut fold = SupervisionFold::default();
         let mut heartbeat = HeartbeatWatch::new(TEST_STALL_THRESHOLD);
-        heartbeat.resume();
+        heartbeat.resume(std::time::Duration::ZERO);
         let prober = heartbeat.prober();
 
         peer.handle.input("a").unwrap();
@@ -5447,6 +5998,124 @@ mod tests {
         assert_eq!(fold.readout_deadline(), Some(READOUT_RESOLUTION));
         let _ = fold.note(None);
         assert_eq!(fold.readout_deadline(), None);
+    }
+
+    /// A loan taken under the busy modal, through the same `lend` and
+    /// `finish` the suspend runs and the same forgive the loop applies
+    /// after it, leaves the wedge, its clock and the modal up while the
+    /// engine stays wedged. The engine's answer takes them down on the next
+    /// pass.
+    #[test]
+    fn a_loan_under_the_busy_modal_keeps_it_up_while_the_engine_stays_wedged() {
+        use view_core::native::supervision::ENGINE_BUSY_MODAL_THRESHOLD;
+        let (source, _reader) = view_engine::test_peer::IdleSource::new();
+        let (handle, _notifications) = EngineHandle::start(source, std::io::sink());
+        let mut model = Model::with_term_size(80, 24);
+        let mut write = OutboxStallWatch::new(TEST_STALL_THRESHOLD);
+        let mut fold = SupervisionFold::default();
+        let mut heartbeat = HeartbeatWatch::new(TEST_STALL_THRESHOLD);
+        heartbeat.resume(std::time::Duration::ZERO);
+        heartbeat.prober().tick(&handle).unwrap();
+        std::thread::sleep(TEST_STALL_THRESHOLD * 2);
+        assert!(note_supervision_pass(
+            &mut model, &mut fold, &mut write, &heartbeat, &handle
+        ));
+        assert_eq!(fold.wedge, Some(WedgeKind::ReadSide));
+        let opened = std::time::Instant::now()
+            .checked_sub(ENGINE_BUSY_MODAL_THRESHOLD)
+            .unwrap();
+        fold.since = Some(opened);
+        let _ = note_supervision_pass(&mut model, &mut fold, &mut write, &heartbeat, &handle);
+        assert!(model.engine_busy().is_some(), "the modal was not raised");
+
+        let lent = crate::media::lend_stopped(&heartbeat);
+        std::thread::sleep(TEST_STALL_THRESHOLD * 4);
+        write.forgive(crate::media::finish(
+            &mut heartbeat,
+            lent,
+            &view_tui::terminal::TermSizeCell::default(),
+        ));
+
+        let Some(msg) = note_supervision(&mut fold, &mut write, &heartbeat, &handle, false, false)
+        else {
+            panic!("the pass after the loan said nothing about the wedge");
+        };
+        let Msg::EngineLiveness { wedge, .. } = msg else {
+            panic!("expected EngineLiveness, got {msg:?}");
+        };
+        assert_eq!(
+            wedge,
+            Some(WedgeKind::ReadSide),
+            "the loan forgave the wedge it began under"
+        );
+        assert_eq!(
+            fold.since,
+            Some(opened),
+            "the loan restarted the episode's clock"
+        );
+        let _ = update(&mut model, msg);
+        assert!(
+            model.engine_busy().is_some(),
+            "the modal went down with the engine still wedged"
+        );
+
+        heartbeat.record_ack(1);
+        assert!(note_supervision_pass(
+            &mut model, &mut fold, &mut write, &heartbeat, &handle
+        ));
+        assert_eq!(fold.since, None);
+        assert!(
+            model.engine_busy().is_none(),
+            "the modal outlived the wedge"
+        );
+        assert!(
+            visible_texts(&model).is_empty(),
+            "the banner outlived the wedge: {:?}",
+            visible_texts(&model)
+        );
+    }
+
+    /// A player's loan forgives nothing, since the loop keeps observing the
+    /// engine through playback: a write stall and a heartbeat wedge, each
+    /// seen during playback, both stand when the player returns.
+    #[test]
+    fn a_players_loan_forgives_nothing_the_loop_watched() {
+        use view_engine::heartbeat::Liveness;
+        let size = view_tui::terminal::TermSizeCell::default();
+
+        let peer = WedgedPeer::new();
+        let mut write = OutboxStallWatch::new(TEST_STALL_THRESHOLD);
+        let mut paused = HeartbeatWatch::new(TEST_STALL_THRESHOLD);
+        peer.handle.input("a").unwrap();
+        peer.await_parked_write();
+        peer.handle.input("b").unwrap();
+        assert!(!write.observe(&peer.handle));
+        let lent = crate::media::lend(&paused);
+        std::thread::sleep(TEST_STALL_THRESHOLD * 3);
+        assert!(
+            write.observe(&peer.handle),
+            "the stall was never observed during playback"
+        );
+        write.forgive(crate::media::finish(&mut paused, lent, &size));
+        assert!(
+            write.observe(&peer.handle),
+            "the player's loan forgave a stall the loop observed"
+        );
+
+        let (source, _reader) = view_engine::test_peer::IdleSource::new();
+        let (handle, _notifications) = EngineHandle::start(source, std::io::sink());
+        let mut heartbeat = HeartbeatWatch::new(TEST_STALL_THRESHOLD);
+        heartbeat.resume(std::time::Duration::ZERO);
+        heartbeat.prober().tick(&handle).unwrap();
+        let lent = crate::media::lend(&heartbeat);
+        std::thread::sleep(TEST_STALL_THRESHOLD * 2);
+        assert_eq!(heartbeat.observe(false), Liveness::Wedged);
+        let _ = crate::media::finish(&mut heartbeat, lent, &size);
+        assert_eq!(
+            heartbeat.observe(false),
+            Liveness::Wedged,
+            "the wedge raised during playback was forgiven at the player's exit"
+        );
     }
 
     #[test]
@@ -5544,6 +6213,7 @@ mod tests {
                         speculation: None,
                         spinner: None,
                         attach_wait: None,
+                        pictures: None,
                         input: None,
                         reconnect: None,
                     },
@@ -5632,6 +6302,7 @@ mod tests {
             speculation: None,
             spinner: None,
             attach_wait: Some(hold),
+            pictures: None,
             input: None,
             reconnect: None,
         })
@@ -5652,7 +6323,7 @@ mod tests {
         // between one answered probe and the next tick, which is where a
         // wedge that nobody is typing at begins
         let mut heartbeat = HeartbeatWatch::new(TEST_STALL_THRESHOLD);
-        heartbeat.resume();
+        heartbeat.resume(std::time::Duration::ZERO);
 
         peer.handle.input("a").unwrap();
         wait_until("the writer drains its backlog", || {
@@ -5677,6 +6348,7 @@ mod tests {
             speculation: None,
             spinner: None,
             attach_wait: None,
+            pictures: None,
             input: None,
             reconnect: None,
         })
@@ -5704,6 +6376,7 @@ mod tests {
                 speculation: None,
                 spinner: None,
                 attach_wait: None,
+                pictures: None,
                 input: None,
                 reconnect: None,
             },
@@ -5738,6 +6411,7 @@ mod tests {
             speculation: None,
             spinner: None,
             attach_wait: None,
+            pictures: None,
             input: None,
             reconnect: None,
         };
@@ -5772,6 +6446,41 @@ mod tests {
                  against it is owed for longer than one drained batch"
             );
         }
+    }
+
+    /// The command line's opens are in the loop's queue before it first
+    /// waits, so they fold ahead of anything already on the channel, and a
+    /// command line that named none seeds nothing.
+    #[test]
+    fn cli_opens_are_seeded_before_the_first_wait() {
+        assert!(seeded_with(Vec::new()).is_empty());
+        let watch = OutboxStallWatch::new(TEST_STALL_THRESHOLD);
+        let fold = SupervisionFold::default();
+        let heartbeat = HeartbeatWatch::new(TEST_STALL_THRESHOLD);
+        let wakeups = Wakeups {
+            write: &watch,
+            read: &heartbeat,
+            supervision: &fold,
+            speculation: None,
+            spinner: None,
+            attach_wait: None,
+            pictures: None,
+            input: None,
+            reconnect: None,
+        };
+        let (msg_tx, msg_rx) = mpsc::sync_channel::<Msg>(crate::startup::MSG_CHANNEL_CAPACITY);
+        msg_tx.send(Msg::RedrawReady).unwrap();
+        let mut pending = seeded_with(vec![std::path::PathBuf::from("a.mp4")]);
+        let first = wait_for_msg_drained(&msg_rx, wakeups, &mut pending);
+        assert!(
+            matches!(&first, Some(Ok(Msg::OpenPaths { paths })) if paths == &[std::path::PathBuf::from("a.mp4")]),
+            "the first message folded was not the command line's opens: {first:?}"
+        );
+        let source = include_str!("runtime.rs");
+        let body = &source[source.find("pub fn run(").unwrap()..];
+        let seeded = body.find("seeded_with(opens)").unwrap();
+        let waited = body.find("wait_for_msg").unwrap();
+        assert!(seeded < waited, "`run` waits before it seeds the opens");
     }
 
     /// The same silent session, with one prediction painted over the grid:
@@ -5809,6 +6518,7 @@ mod tests {
                 speculation: None,
                 spinner: None,
                 attach_wait: None,
+                pictures: None,
                 input: None,
                 reconnect: None,
             }),
@@ -5838,6 +6548,7 @@ mod tests {
             speculation: None,
             spinner: None,
             attach_wait: None,
+            pictures: None,
             input: Some(std::time::Duration::from_millis(7)),
             reconnect: None,
         })
@@ -5865,6 +6576,7 @@ mod tests {
             speculation,
             spinner: None,
             attach_wait: None,
+            pictures: None,
             input: None,
             reconnect: None,
         })
@@ -5891,6 +6603,7 @@ mod tests {
                     speculation,
                     spinner: None,
                     attach_wait: None,
+                    pictures: None,
                     input: None,
                     reconnect: None,
                 },
@@ -5936,7 +6649,7 @@ mod tests {
         let mut watch = OutboxStallWatch::new(TEST_STALL_THRESHOLD);
         let mut fold = SupervisionFold::default();
         let mut heartbeat = HeartbeatWatch::new(TEST_STALL_THRESHOLD);
-        heartbeat.resume();
+        heartbeat.resume(std::time::Duration::ZERO);
 
         heartbeat.prober().tick(&peer.handle).unwrap();
         wait_until("the writer drains the probe", || {
@@ -5971,6 +6684,7 @@ mod tests {
                     speculation: None,
                     spinner: None,
                     attach_wait: None,
+                    pictures: None,
                     input: None,
                     reconnect: None,
                 },
@@ -6106,12 +6820,18 @@ mod tests {
         // wedges this wait to its full bound -- so the short bound IS the
         // discriminator: a stop that arrives at all arrived because the
         // announcement was answered
-        let stopped = await_engine_stopped(&rx, std::time::Duration::from_secs(5));
+        let stopped = await_engine_stopped(
+            &rx,
+            view_test_support::host_deadline(std::time::Duration::from_secs(5)),
+        );
         let resolved = intake(Ok(stopped), &mut engine, &pump, &mut model)
             .expect("a stop from the engine this session runs is never dropped");
         let Msg::EngineDown(exit) = resolved else {
             unreachable!("a quit engine must resolve to EngineDown, got {resolved:?}");
         };
+        // an editor still running at the stop is ending its jobs, and its
+        // status is read once they have ended, as `main` reads it
+        let exit = engine.finish_exit().unwrap_or(exit);
         assert_eq!(
             exit.code,
             Some(0),
@@ -6328,7 +7048,10 @@ mod tests {
             .expect("kill must run for an out-of-band crash to be simulable");
         assert!(killed.success(), "kill -KILL failed: {killed:?}");
 
-        let stopped = await_engine_stopped(&rx, std::time::Duration::from_secs(30));
+        let stopped = await_engine_stopped(
+            &rx,
+            view_test_support::host_deadline(std::time::Duration::from_secs(30)),
+        );
         let resolved = intake(Ok(stopped), &mut engine, &pump, &mut model)
             .expect("a stop from the engine this session runs is never dropped");
         assert!(

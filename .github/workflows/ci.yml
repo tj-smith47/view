@@ -280,13 +280,18 @@ jobs:
           ENGINE_PIN=$(cat .engine-pin)
           nvim --version | head -1 | grep -F "${ENGINE_PIN#v}"
 
+      - name: Name the evidence directory
+        # dump_dir's root with CLAUDE_JOB_DIR unset, named here because an
+        # expression has no HOME of the runner to read
+        run: echo "VIEW_EVIDENCE=$HOME/.cache/view-acceptance" >> "$GITHUB_ENV"
+
       - name: Run overlay-chrome visual sweep
         run: task acceptance:visual
 
       # a failing sweep keeps its pane dumps, the VIEW_LOG of the leg that
       # failed and a copy of the theme state it was reading under the
-      # runner's own /tmp, which goes away with the job -- without this the
-      # only evidence of a failure is its one-line message.
+      # runner's own ~/.cache, which goes away with the job -- without this
+      # the only evidence of a failure is its one-line message.
       # One path, not two: the sweep's `cleanup` removes every root it made,
       # the state home included, on every exit -- so the dump directory
       # `fail` copies the state into is the only tree that still exists when
@@ -297,7 +302,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: visual-evidence
-          path: /tmp/view-visual-sweep-*
+          path: ${{ env.VIEW_EVIDENCE }}/visual-sweep/
           if-no-files-found: warn
 
   # The ACP conformance legs the local stub agent drives. Its own job rather
@@ -348,18 +353,23 @@ jobs:
           ENGINE_PIN=$(cat .engine-pin)
           nvim --version | head -1 | grep -F "${ENGINE_PIN#v}"
 
+      - name: Name the evidence directory
+        # dump_dir's root with CLAUDE_JOB_DIR unset, named here because an
+        # expression has no HOME of the runner to read
+        run: echo "VIEW_EVIDENCE=$HOME/.cache/view-acceptance" >> "$GITHUB_ENV"
+
       - name: Run stub-driven ACP conformance legs
         run: task acceptance:acp
 
       # same reason as the visual job's: the legs' pane dumps and view logs
-      # live under the runner's /tmp and are the only way to read a failure
+      # live under the runner's ~/.cache and are the only way to read a failure
       # that did not reproduce locally
       - name: Upload ACP conformance evidence
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: acp-evidence
-          path: /tmp/view-ai-conformance-*
+          path: ${{ env.VIEW_EVIDENCE }}/ai-conformance/
           if-no-files-found: warn
 
   # The differential oracle corpus is merge-blocking on both tier-1

@@ -1,7 +1,7 @@
 //! Live-nvim proof that the bridge relays nvim's own `showtabline`: the
 //! value in force when the registration runs, and every change after it.
 //!
-//! Only a live nvim runs the chunk. `nvim_api.rs` greps its text and
+//! Only a live nvim runs the chunk. `nvim_api/bridge.rs` greps its text and
 //! `handle::decode`'s tests pin the wire shape, and an option name
 //! misspelled in the Lua, or a payload nvim answers as something other
 //! than a number, passes both.

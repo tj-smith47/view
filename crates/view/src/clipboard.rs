@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc;
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 
 use view_core::msg::{Msg, RegisterType, ReplyToken, ReplyValue};
 use view_core::sink::MsgSink;
@@ -349,9 +349,9 @@ pub fn spawn<E: EngineOps + Send + 'static, S: MsgSink + Send + 'static>(
     jobs: mpsc::Receiver<ClipboardJob>,
     msgs: S,
 ) -> std::io::Result<JoinHandle<()>> {
-    thread::Builder::new()
-        .name("view-clipboard".to_owned())
-        .spawn(move || run(&route, &jobs, &msgs, || arboard::Clipboard::new().ok()))
+    view_proc::spawn_thread("view-clipboard", move || {
+        run(&route, &jobs, &msgs, || arboard::Clipboard::new().ok())
+    })
 }
 
 /// The worker's body: one register-keyed shadow map, one lazily-created
@@ -565,17 +565,15 @@ fn read_text<C: ClipboardBackend + Send + 'static>(
         return from_shadow();
     };
     let (tx, rx) = mpsc::channel();
-    if thread::Builder::new()
-        .name("view-clipboard-read".to_owned())
-        .spawn(move || {
-            let read = backend.get_text();
-            // the backend rides back with its answer so an in-budget read
-            // keeps the one connection alive: reopening per read can erase
-            // an X11 selection this worker itself just wrote (see
-            // `ensure_clip`)
-            let _ = tx.send((backend, read));
-        })
-        .is_err()
+    if view_proc::spawn_thread("view-clipboard-read", move || {
+        let read = backend.get_text();
+        // the backend rides back with its answer so an in-budget read
+        // keeps the one connection alive: reopening per read can erase
+        // an X11 selection this worker itself just wrote (see
+        // `ensure_clip`)
+        let _ = tx.send((backend, read));
+    })
+    .is_err()
     {
         crate::vlog::log("clipboard", "could not start a read thread");
         return from_shadow();
@@ -672,7 +670,7 @@ mod tests {
 
     impl ClipboardBackend for FakeClipboard {
         fn get_text(&mut self) -> Result<String, String> {
-            thread::sleep(self.get_delay);
+            std::thread::sleep(self.get_delay);
             if self.fail_get {
                 Err("fake read failure".to_owned())
             } else {
@@ -942,6 +940,13 @@ mod tests {
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn register_open_handoff(
+            &self,
+            _image: bool,
+            _media: bool,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn restore_line_report(&self, _armed: u64) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
@@ -963,7 +968,17 @@ mod tests {
         fn list_buffers(&self, _generation: u64) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
-        fn flush_replay(&self, _generation: u64) -> Result<(), view_engine::handle::EngineError> {
+        fn flush_replay(
+            &self,
+            _generation: u64,
+            _settle: Option<std::time::Duration>,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn replay_blocking(
+            &self,
+            _generation: u64,
+        ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
         fn open_native_window(
@@ -981,19 +996,50 @@ mod tests {
         }
         fn set_window_size(
             &self,
+            _generation: u64,
             _win: u64,
             _width: Option<u16>,
             _height: Option<u16>,
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn spread_window_size(
+            &self,
+            _generation: u64,
+            _win: u64,
+            _width: Option<u16>,
+            _height: Option<u16>,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn even_out_zoom(
+            &self,
+            _generation: u64,
+            _sizes: &[(u64, Option<u16>, Option<u16>)],
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn zoom_window(
+            &self,
+            _generation: u64,
+            _restore: bool,
+            _sizes: &[(u64, Option<u16>, Option<u16>)],
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn forget_zoom(&self, _win: u64) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn focus_previous_window(&self) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn confirm_window_leave(&self) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
         fn move_window_to_tabpage(
             &self,
             _win: u64,
-            _destination: u32,
+            _destination: view_core::msg::TabpageDestination,
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
@@ -1299,7 +1345,7 @@ mod tests {
     ) -> (JoinHandle<()>, mpsc::Receiver<Msg>) {
         let (msgs, notices) = mpsc::sync_channel::<Msg>(8);
         (
-            thread::spawn(move || run(&route, &jobs, &msgs, connect)),
+            std::thread::spawn(move || run(&route, &jobs, &msgs, connect)),
             notices,
         )
     }

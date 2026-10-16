@@ -284,7 +284,7 @@ fn unspeculated_equivalent_ms(honest_view_p99_ms: f64, rtt_ms: u64) -> f64 {
     honest_view_p99_ms + 2.0 * rtt_ms as f64
 }
 
-pub fn main() -> Result<()> {
+pub fn run() -> Result<()> {
     let cli = Cli::parse();
 
     let taps_view_bin = cli

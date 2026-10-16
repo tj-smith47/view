@@ -13,12 +13,35 @@
 //! them may depend on this.
 //!
 //! [`writer`] lives here for the same reach, so any crate may hand its file
-//! writes to a thread of their own.
+//! writes to a thread of their own, and so does [`spawn_thread`], the door
+//! every thread those crates start goes through.
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod writer;
 
 use std::process::{Child, Command};
+
+/// Starts `f` on a thread named `name`. A panic inside `f` ends that thread
+/// alone, and its join answers `T::default()`.
+///
+/// The process's panic hook has written the panic down by the time the
+/// thread ends, so a caller reads a panicked worker the way it reads one
+/// that found nothing.
+///
+/// # Errors
+///
+/// Returns the error the host refused the thread with.
+pub fn spawn_thread<T, F>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<T>>
+where
+    T: Default + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_default()
+        })
+}
 
 /// Where a refused tie is written down, or nowhere until a process says.
 static REPORT: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
@@ -220,7 +243,21 @@ pub fn spawn_tied_with(
 /// never fires. Made from `main` there is no second thread in existence to
 /// fork; made on a thread it would run beside whatever `main` does next,
 /// and what `main` does next is fork (the ssh probe, the clipboard helper).
+///
+/// On unix it also restores the default action for `SIGCHLD`, which the
+/// process that started this one may have left ignored, since `exec` keeps
+/// an ignored signal ignored. With `SIGCHLD` ignored the kernel reaps every
+/// child as it exits, a wait on one fails, and its pid is free for another
+/// process while the `Child` still names it.
 pub fn prepare_to_tie_children() {
+    #[cfg(unix)]
+    // SAFETY: `signal` with `SIG_DFL` installs no handler, so no code of
+    // this process runs in signal context because of it, and `SIGCHLD` is
+    // a valid signal number on every unix.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+    }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
         let _ = WATCHER_IN.get_or_init(|| start_watcher(fork_on_a_thread));
@@ -286,6 +323,67 @@ pub fn pid_running(_pid: u32) -> bool {
     true
 }
 
+/// Whether `child` has exited, leaving it unreaped: until a later wait on
+/// `child` reaps it, its pid, and the process group it leads on unix, name
+/// it and no other process. A signal sent to either after this answers
+/// `true` reaches no process that took the pid over.
+///
+/// On Windows a [`Child`] holds its process handle until it is dropped, and
+/// the pid is not reused while a handle is open, so the ordinary
+/// [`Child::try_wait`] answers.
+///
+/// # Errors
+///
+/// Whatever the wait reports.
+pub fn exited_unreaped(child: &mut Child) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
+
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        waitid(WaitId::Pid(Pid::from_child(child)), options)
+            .map(|status| status.is_some())
+            .map_err(std::io::Error::from)
+    }
+    #[cfg(not(unix))]
+    {
+        child.try_wait().map(|status| status.is_some())
+    }
+}
+
+/// [`Child::wait`], for a child spawned tied: once the child is reaped, the
+/// tie forgets it.
+///
+/// Off Linux the tie is a watcher process that keeps a record of every
+/// tied child it saw running. A record is dropped only when its child is
+/// reaped through here or [`try_wait`], so a session that reaps a tied
+/// child any other way leaves that record with the watcher until it ends.
+/// Any other child may be waited on through here too: a pid the watcher
+/// holds no record of is no change to it.
+///
+/// # Errors
+///
+/// Whatever the wait reports.
+pub fn wait(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
+    let status = child.wait()?;
+    forget_reaped(child.id());
+    Ok(status)
+}
+
+/// [`Child::try_wait`], for a child spawned tied: once the child is reaped,
+/// the tie forgets it, as [`wait`] does.
+///
+/// # Errors
+///
+/// Whatever the wait reports.
+pub fn try_wait(child: &mut Child) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let status = child.try_wait()?;
+    if status.is_some() {
+        forget_reaped(child.id());
+    }
+    Ok(status)
+}
+
 /// Puts an already-running child in the job object that ends what it holds
 /// when this process ends, for a caller whose child cannot go through
 /// [`spawn_tied_to_this_process`] -- a `tokio::process` spawn, which builds
@@ -302,11 +400,12 @@ pub fn pid_running(_pid: u32) -> bool {
 ///
 /// Windows has no stable way to hand a job to a child at creation on this
 /// toolchain -- `CommandExt::raw_attribute`, which carries
-/// `PROC_THREAD_ATTRIBUTE_JOB_LIST`, is unstable, and `CREATE_SUSPENDED`
-/// needs the initial thread handle `std` does not return -- so the child is
+/// `PROC_THREAD_ATTRIBUTE_JOB_LIST`, is unstable -- so the child is
 /// assigned once it is running. What that leaves open is the window the
 /// unix arms leave too: a kill landing between the spawn and the tie leaves
-/// this one child loose.
+/// this one child loose, and a process the child starts inside that window
+/// is outside the job. [`spawn_tied_in_own_job`] closes the second half by
+/// spawning suspended.
 ///
 /// The refusal is written down through [`record_refusals_with`] here rather
 /// than at the call site: a caller of this function is a crate that spawns,
@@ -378,15 +477,13 @@ fn anchor() -> Option<&'static std::sync::mpsc::SyncSender<Fork>> {
     ANCHOR
         .get_or_init(|| {
             let (tx, rx) = std::sync::mpsc::sync_channel::<Fork>(0);
-            std::thread::Builder::new()
-                .name(String::from("view-proc-fork"))
-                .spawn(move || {
-                    while let Ok((mut command, spawn, reply)) = rx.recv() {
-                        let _ = reply.send(spawn(&mut command));
-                    }
-                })
-                .ok()
-                .map(|_| tx)
+            spawn_thread("view-proc-fork", move || {
+                while let Ok((mut command, spawn, reply)) = rx.recv() {
+                    let _ = reply.send(spawn(&mut command));
+                }
+            })
+            .ok()
+            .map(|_| tx)
         })
         .as_ref()
 }
@@ -459,6 +556,16 @@ fn arm_parent_death(expected: rustix::process::RawPid) -> std::io::Result<()> {
 /// one did. Reaching it takes a reaped child, a full turn of the pid space
 /// and a one-second collision, in that order.
 ///
+/// A line `-<pid>` says this process has reaped that pid, and the record
+/// for it is dropped, so the records held stay as many as the tied children
+/// still running. The record goes only where the process table no longer
+/// shows the start time it holds: a second forget for a reaped pid can
+/// arrive after the pid has gone to another tied child, and that child's
+/// own record stays.
+///
+/// After each line it writes the line and the number of records it holds
+/// to its standard output. The tie points that at `/dev/null`.
+///
 /// It ignores the signals a terminal sends its foreground group: a Ctrl-C
 /// reaches this process and the editor above it at once, and a watcher that
 /// died of it would leave the rest of that session untied.
@@ -466,18 +573,46 @@ fn arm_parent_death(expected: rustix::process::RawPid) -> std::io::Result<()> {
 const WATCHER: &str = r#"
 trap '' INT TERM HUP QUIT
 count=0
-while IFS= read -r pid; do
-  case $pid in
-    (''|*[!0-9]*) continue ;;
-  esac
-  set -- $(ps -o ppid=,lstart= -p "$pid" 2>/dev/null)
-  [ "$#" -gt 1 ] || continue
-  if [ "$1" != "$PPID" ] && kill -0 "$PPID" 2>/dev/null; then
-    continue
+record() {
+  set -- "$1" $(ps -o ppid=,lstart= -p "$1" 2>/dev/null)
+  [ "$#" -gt 2 ] || return 0
+  if [ "$2" != "$PPID" ] && kill -0 "$PPID" 2>/dev/null; then
+    return 0
   fi
-  shift
   count=$((count + 1))
-  eval "pid$count=\$pid; started$count=\"\$*\""
+  eval "pid$count=\$1"
+  shift 2
+  eval "started$count=\"\$*\""
+}
+forget() {
+  gone=$1
+  looked=
+  i=1
+  while [ "$i" -le "$count" ]; do
+    eval "p=\$pid$i; s=\$started$i"
+    if [ "$p" = "$gone" ]; then
+      if [ -z "$looked" ]; then
+        set -- $(ps -o lstart= -p "$gone" 2>/dev/null)
+        now="$*"
+        looked=1
+      fi
+      if [ "$s" != "$now" ]; then
+        eval "pid$i=\$pid$count; started$i=\$started$count"
+        count=$((count - 1))
+        continue
+      fi
+    fi
+    i=$((i + 1))
+  done
+}
+while IFS= read -r line; do
+  case $line in
+    (-*[!0-9]*|-) ;;
+    (-*) forget "${line#-}" ;;
+    (''|*[!0-9]*) ;;
+    (*) record "$line" ;;
+  esac
+  printf '%s %s\n' "$line" "$count"
 done
 seen=0
 while [ "$seen" -lt "$count" ]; do
@@ -518,6 +653,23 @@ fn watch_for_this_process_ending(pid: u32) {
             "pid {pid} runs untied: the watcher is gone from the other end of its pipe"
         ));
     }
+}
+
+/// Tells the watcher, where one runs, that `pid` has been reaped. A
+/// watcher that is not there, or a pipe it no longer reads, leaves a record
+/// it would have dropped, which costs it one look at the process table
+/// when this process ends.
+fn forget_reaped(pid: u32) {
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::io::Write;
+
+        if let Some(Ok(mut pipe)) = WATCHER_IN.get().and_then(Option::as_ref).map(|p| p.lock()) {
+            let _ = writeln!(pipe, "-{pid}");
+        }
+    }
+    #[cfg(not(all(unix, not(target_os = "linux"))))]
+    let _ = pid;
 }
 
 /// The pipe the watcher reads, kept for the life of the process.
@@ -592,9 +744,7 @@ fn fork_here(reader: std::io::PipeReader) {
 /// whatever the caller does next rather than inside the first tied spawn.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn fork_on_a_thread(reader: std::io::PipeReader) {
-    let started = std::thread::Builder::new()
-        .name(String::from("view-proc-watcher"))
-        .spawn(move || fork_here(reader));
+    let started = spawn_thread("view-proc-watcher", move || fork_here(reader));
     if started.is_err() {
         refused("no watcher: this process could not start the thread that forks it");
     }
@@ -670,6 +820,181 @@ fn create_killing_job() -> Option<usize> {
         }
         Some(job.expose_provenance())
     }
+}
+
+/// A job object holding one child and every process that child starts, so
+/// the child can be ended whole: the Windows counterpart of signalling a
+/// process group.
+///
+/// The child keeps its place in this process's own job, which the new job
+/// nests under, so it still ends when this process does. The job does not
+/// allow breakaway, so what the child starts stays in both.
+#[cfg(windows)]
+pub struct ChildJob(usize);
+
+#[cfg(windows)]
+impl ChildJob {
+    /// Puts `child` in a job of its own. `None` where the job could not be
+    /// made or the child could not be put in it, which is written down
+    /// through [`record_refusals_with`] and leaves the child alone.
+    ///
+    /// A child already running can have started a process before this call,
+    /// and that process is outside the job. [`spawn_tied_in_own_job`]
+    /// assigns before the child runs anything.
+    #[must_use]
+    pub fn holding(child: &Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+
+        // SAFETY: the job handle is checked before use and closed on the
+        // path that does not keep it, and the process handle is the
+        // `Child`'s own, open for as long as the borrow lasts.
+        #[allow(unsafe_code)]
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                refused(&format!(
+                    "pid {} cannot be ended whole: no job object",
+                    child.id()
+                ));
+                return None;
+            }
+            if AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
+                CloseHandle(job);
+                refused(&format!(
+                    "pid {} cannot be ended whole: the job object refused it",
+                    child.id()
+                ));
+                return None;
+            }
+            Some(Self(job.expose_provenance()))
+        }
+    }
+
+    /// Ends every process in the job with exit code 1, the code
+    /// [`Child::kill`] leaves. `false` where the job refused.
+    #[must_use]
+    pub fn terminate(&self) -> bool {
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+
+        // SAFETY: the handle is this value's own and is closed only by its
+        // drop.
+        #[allow(unsafe_code)]
+        unsafe {
+            TerminateJobObject(std::ptr::with_exposed_provenance_mut(self.0), 1) != 0
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ChildJob {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+
+        // SAFETY: the handle is this value's own and nothing uses it after
+        // this.
+        #[allow(unsafe_code)]
+        unsafe {
+            CloseHandle(std::ptr::with_exposed_provenance_mut(self.0));
+        }
+    }
+}
+
+/// [`spawn_tied_to_this_process`] for a child that is ended whole: the child
+/// is put in this process's killing job and then in a [`ChildJob`] of its
+/// own before it runs a single instruction, so every process it ever starts
+/// is in both.
+///
+/// The child is created suspended and resumed once both assignments are
+/// made. A refused assignment is written down and the child still runs,
+/// with `None` in place of the job, as every tie here trades.
+///
+/// The creation flags are this function's: whatever `command` carried is
+/// replaced.
+///
+/// # Errors
+///
+/// Whatever the spawn reports, or the reason the child could not be
+/// resumed, in which case it has been terminated and reaped.
+#[cfg(windows)]
+pub fn spawn_tied_in_own_job(mut command: Command) -> std::io::Result<(Child, Option<ChildJob>)> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+
+    command.creation_flags(CREATE_SUSPENDED);
+    let mut child = command.spawn()?;
+    // the killing job first: a job nests only under the one its member is
+    // already in, so the order is what makes the player's job a child of it
+    let _tied = tie_spawned_child(child.id());
+    let job = ChildJob::holding(&child);
+    if let Err(err) = resume_threads_of(child.id()) {
+        // a child left suspended never exits, and whatever waits on it
+        // waits forever
+        let _ = child.kill();
+        let _ = wait(&mut child);
+        return Err(err);
+    }
+    Ok((child, job))
+}
+
+/// Resumes every thread `pid` owns. A process created suspended owns one;
+/// any other was put there from outside (a debugger, a scanner), and
+/// resuming a thread that is not suspended does nothing.
+///
+/// `Err` where the threads could not be listed, none was found, or one
+/// could not be opened or resumed.
+#[cfg(windows)]
+fn resume_threads_of(pid: u32) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    let size = u32::try_from(size_of::<THREADENTRY32>()).map_err(std::io::Error::other)?;
+    let mut resumed = 0_usize;
+    // SAFETY: the snapshot handle is checked before use and closed on the
+    // one path that opened it; `entry` is a zeroed structure carrying its
+    // own size, as the two walk calls require; each thread handle is
+    // checked before use and closed right after the resume.
+    #[allow(unsafe_code)]
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = size;
+        let mut failed = None;
+        let mut more = Thread32First(snapshot, &raw mut entry) != 0;
+        while more && failed.is_none() {
+            if entry.th32OwnerProcessID == pid {
+                let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                if thread.is_null() {
+                    failed = Some(std::io::Error::last_os_error());
+                } else {
+                    if ResumeThread(thread) == u32::MAX {
+                        failed = Some(std::io::Error::last_os_error());
+                    } else {
+                        resumed += 1;
+                    }
+                    CloseHandle(thread);
+                }
+            }
+            more = Thread32Next(snapshot, &raw mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        if let Some(err) = failed {
+            return Err(err);
+        }
+    }
+    if resumed == 0 {
+        return Err(std::io::Error::other(format!(
+            "pid {pid} has no thread to resume"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -769,5 +1094,91 @@ mod tests {
             PENDING_CAP + 2,
             "a refusal raised after the writer was installed did not reach it"
         );
+    }
+}
+
+#[cfg(test)]
+#[cfg(all(unix, not(target_os = "linux")))]
+mod watcher_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{ChildStdout, Stdio};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    /// What the watcher this binary runs writes after each line it reads.
+    static ACKS: OnceLock<Mutex<BufReader<ChildStdout>>> = OnceLock::new();
+
+    /// [`fork_here`], with the watcher's standard output kept for a test.
+    // the watcher ends when this binary does, which closes its pipe, and is
+    // reaped by whatever reaps this binary's orphans, as view's own is
+    #[allow(clippy::zombie_processes)]
+    fn fork_reporting(reader: std::io::PipeReader) {
+        let mut watcher = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(WATCHER)
+            .stdin(Stdio::from(reader))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _ = ACKS.set(Mutex::new(BufReader::new(watcher.stdout.take().unwrap())));
+    }
+
+    /// The records the watcher holds once it has read every line written
+    /// so far, asked with a forget for pid 0, which names no record.
+    fn held() -> usize {
+        let pipe = WATCHER_IN.get().and_then(Option::as_ref).unwrap();
+        writeln!(pipe.lock().unwrap(), "-0").unwrap();
+        let mut acks = ACKS.get().unwrap().lock().unwrap();
+        loop {
+            let mut line = String::new();
+            assert!(acks.read_line(&mut line).unwrap() > 0, "the watcher ended");
+            if let Some(held) = line.trim_end().strip_prefix("-0 ") {
+                return held.parse().unwrap();
+            }
+        }
+    }
+
+    /// A session that spawns and reaps short tied children, as a git read
+    /// on every write does, leaves the watcher holding none of them.
+    #[test]
+    fn the_watcher_holds_only_the_tied_children_still_running() {
+        assert!(
+            WATCHER_IN.get().is_none(),
+            "another test in this binary started the watcher first, so its \
+             acknowledgements go to /dev/null and this test reads none"
+        );
+        WATCHER_IN.get_or_init(|| start_watcher(fork_reporting));
+        for round in 0..40 {
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", "read line"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null());
+            let mut child = spawn_tied_to_this_process(command).unwrap();
+            assert_eq!(held(), 1, "round {round}: the running child is held");
+            // the pid of a reaped child that has gone to this running one:
+            // the forget names a pid whose start time still matches
+            forget_reaped(child.id());
+            assert_eq!(
+                held(),
+                1,
+                "round {round}: a forget for a recycled pid dropped the running child"
+            );
+
+            drop(child.stdin.take());
+            if round % 2 == 0 {
+                wait(&mut child).unwrap();
+            } else {
+                while try_wait(&mut child).unwrap().is_none() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+
+            assert_eq!(held(), 0, "round {round}: the reaped child is held");
+        }
     }
 }

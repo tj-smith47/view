@@ -201,9 +201,10 @@ static FOLDED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// dispatch seam: theme events nested in a `Redraw` batch (`view-core` is
 /// pure and cannot log these itself -- see the module docs), the async
 /// `nvim_get_hl` default-colors probe's reply, an engine-down transition,
-/// a native feature invocation, the mappings the engine claimed, what the
-/// launch said before its UI existed, which sink its notices go to, and
-/// every AI event, plus the toast stack's own clock (an expiry and each frame of
+/// a native feature invocation, a path the engine handed over, a hand-off
+/// pattern it skipped, the mappings the engine claimed, what the launch
+/// said before its UI existed, which sink its notices go to, and every AI
+/// event, plus the toast stack's own clock (an expiry and each frame of
 /// the motion it starts), which is what a read of this log answers "did
 /// anything wake the loop while the editor was idle" from. Every other
 /// `Msg` variant (`Key`, `Paste`, `Mouse`, `Resized`, loop plumbing)
@@ -254,6 +255,33 @@ pub fn log_msg(msg: &view_core::msg::Msg) {
         }
         Msg::FeatureInvoke { feature, verb, .. } => {
             log_with("native", || format!("invoke feature={feature} verb={verb}"));
+        }
+        // every hand-off as it arrives, the ones view then drops as text
+        // included: a dropped path is otherwise seen only as an edit that
+        // opened nothing
+        Msg::OpenHandedOver { path } => {
+            log_with("native", || {
+                format!("open-handed-over path={}", path.display())
+            });
+        }
+        // a plugin whose pattern the hand-off cannot read loses its pictures
+        // to view with nothing on screen to say why
+        Msg::OpenPatternSkipped {
+            event,
+            pattern,
+            group,
+        } => {
+            log_with("native", || {
+                format!("open-pattern-skipped event={event} pattern={pattern} group={group}")
+            });
+        }
+        // which window had the keys after a leave is otherwise visible only
+        // as where a later key went
+        Msg::WindowLeft { win } => {
+            log_with("native", || match win {
+                Some(win) => format!("leave-answer win={}", win.0),
+                None => "leave-answer win=none".to_string(),
+            });
         }
         // The payload, not a kind label: an AI triage question is almost
         // always about one (which path a proposal named, which stop reason
@@ -476,6 +504,7 @@ fn event_kind(ev: &view_core::events::UiEvent) -> &'static str {
         UiEvent::MouseOn => "mouse_on",
         UiEvent::MouseOff => "mouse_off",
         UiEvent::UiSend { .. } => "ui_send",
+        UiEvent::Suspend => "suspend",
         UiEvent::Unknown { .. } => "unknown",
     }
 }
@@ -2534,7 +2563,7 @@ mod tests {
                     name: "chdir".to_string(),
                 },
                 UiEvent::Unknown {
-                    name: "suspend".to_string(),
+                    name: "set_title".to_string(),
                 },
                 UiEvent::Unknown {
                     name: "z".repeat(PAYLOAD_CAP + 40),
@@ -2546,7 +2575,7 @@ mod tests {
         let long = format!("unknown({})=1", capped(&"z".repeat(PAYLOAD_CAP + 40)));
         assert!(
             census.ends_with(&format!(
-                "events=5 kinds=unknown(\"chdir\")=2,unknown(\"suspend\")=1,{long},flush=1"
+                "events=5 kinds=unknown(\"chdir\")=2,unknown(\"set_title\")=1,{long},flush=1"
             )),
             "the census throws away the names the wire carried, or writes one \
              the wire chose the length of: {census}"

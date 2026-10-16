@@ -5,13 +5,12 @@
 //! raises instead of opening anything. One family, split out of `update`
 //! so the router keeps to routing.
 
-use crate::grid::registry::{Pane, PaneKind};
 use crate::model::{Focus, Model, OverlayKind};
 use crate::msg::{Effect, OpenIn, RegisterType, RpcCall, WinSplit};
 use crate::native::geometry::{Anchor, NativeSurface, OverlayBox};
 use crate::native::keys::{Action, Resolved};
+use crate::native::open::OpenTarget;
 use crate::native::palette::MessageHistoryState;
-use crate::native::picker::Picked;
 
 use super::path_to_wire;
 use super::route::take_binding;
@@ -171,146 +170,6 @@ pub(crate) fn cycle_placements(model: &mut Model) -> Vec<Effect> {
     effects
 }
 
-/// Every ordinary buffer window nvim's own window tree lays out, never a
-/// float, the message area (both outside that tree), or a window view
-/// opened for one of view's own surfaces (`PaneKind::Native`, the tree
-/// sidebar under `[ui] panes = "tiles"`): the four `window` verbs below
-/// read rects off this list, and a sidebar counted as a tile makes `new`
-/// and `zoom` act on it when the cursor happens to sit there and makes
-/// `flip` treat a sidebar-plus-one-buffer layout as the two-pane pair it
-/// answers to, when the pair it means is two buffers.
-fn tiled_panes(model: &Model) -> Vec<Pane> {
-    model
-        .engine
-        .grids()
-        .panes_in_z_order()
-        .into_iter()
-        // the global grid always sorts first in `panes_in_z_order` and
-        // always carries `PaneKind::Window`, standing for the chrome under
-        // every real window and owning no tile -- the desktop
-        // chords and the `window` verbs both need `ext_multigrid` for the
-        // rects they read regardless, so its absence here costs nothing a
-        // session without multigrid could have used
-        .filter(|pane| {
-            pane.id != crate::grid::registry::GLOBAL_GRID && pane.kind == PaneKind::Window
-        })
-        .collect()
-}
-
-/// The focused tile's own rect, `None` while the cursor sits somewhere
-/// [`tiled_panes`] does not cover (a float, the message area).
-fn focused_tile_rect(model: &Model) -> Option<(u16, u16, u16, u16)> {
-    let grid = model.engine.grids().cursor_grid()?;
-    tiled_panes(model)
-        .into_iter()
-        .find(|pane| pane.id == grid)
-        .map(|pane| pane.slot)
-}
-
-/// Whether the tiled pane holding `cursor` is already zoomed: `<C-w>_<C-w>|`
-/// leaves every other tiled pane squeezed to its layout minimum
-/// (`model.native_min_pane_size`, the bridge's own reading of
-/// `winminwidth`/`winminheight`, plus the one-cell separator a real vsplit
-/// still draws), so a sibling at or under that floor is nvim's own answer
-/// to "already maximized", never the focused rect matching some computed
-/// outer bound nvim's real geometry rarely produces exactly (a sibling
-/// keeps its own separator column/row, so the focused window is never
-/// quite the full tiled area). A lone tile counts as zoomed too,
-/// vacuously, where `<C-w>=` is already a no-op.
-fn tile_is_zoomed(model: &Model, cursor: crate::grid::registry::GridId) -> bool {
-    let (min_width, min_height) = model.native_min_pane_size;
-    tiled_panes(model)
-        .into_iter()
-        .filter(|pane| pane.id != cursor)
-        .all(|pane| pane.slot.2 <= min_width || pane.slot.3 <= min_height)
-}
-
-/// The notice a `window` verb raises when it has nothing to act on: no
-/// tiled pane holds the cursor, or (`flip`) the layout is not the
-/// two-pane shape the verb answers to.
-fn no_target_notice(model: &mut Model, verb: &str) -> Vec<Effect> {
-    model.dirty = true;
-    model
-        .engine
-        .record_native_notice(format!("view: window {verb} has nothing to act on"), false)
-}
-
-/// `Msg::FeatureInvoke { feature: "window", verb: "new" }`: splits the
-/// focused tile along its longer side -- a wide tile beside itself
-/// (`<C-w>v`), a tall one below (`<C-w>s`) -- read off the rect
-/// [`GridRegistry`](crate::grid::registry::GridRegistry) already holds, so
-/// this costs no round trip to ask nvim which way its own window already
-/// is.
-pub(crate) fn window_new(model: &mut Model) -> Vec<Effect> {
-    let Some((_, _, width, height)) = focused_tile_rect(model) else {
-        return no_target_notice(model, "new");
-    };
-    let notation = if width >= height { "<C-w>v" } else { "<C-w>s" };
-    vec![Effect::Rpc(RpcCall::Input {
-        notation: notation.to_string(),
-    })]
-}
-
-/// `Msg::FeatureInvoke { feature: "window", verb: "zoom" }`: a window
-/// already [`tile_is_zoomed`] equalizes back (`<C-w>=`); any other window
-/// fills the tiled area (`<C-w>_<C-w>|`). No flag is held between presses
-/// -- "back" is reading the layout the second press lands on, the same way
-/// the first press read the one before it.
-pub(crate) fn window_zoom(model: &mut Model) -> Vec<Effect> {
-    let Some(cursor) = model.engine.grids().cursor_grid() else {
-        return no_target_notice(model, "zoom");
-    };
-    if focused_tile_rect(model).is_none() {
-        return no_target_notice(model, "zoom");
-    }
-    let notation = if tile_is_zoomed(model, cursor) {
-        "<C-w>="
-    } else {
-        "<C-w>_<C-w>|"
-    };
-    vec![Effect::Rpc(RpcCall::Input {
-        notation: notation.to_string(),
-    })]
-}
-
-/// `Msg::FeatureInvoke { feature: "window", verb: "fit" }`: sizes the
-/// focused tile to the longest line it shows. nvim measures and resizes
-/// ([`RpcCall::FitWindow`]), because a line wider than the window reaches
-/// view already wrapped. No zoom flag is read or cleared: a fitted tile
-/// leaves its siblings above their floor, so the next zoom press reads the
-/// layout as unzoomed and zooms again.
-pub(crate) fn window_fit(model: &mut Model) -> Vec<Effect> {
-    if focused_tile_rect(model).is_none() {
-        return no_target_notice(model, "fit");
-    }
-    vec![Effect::Rpc(RpcCall::FitWindow {
-        inset_cols: model.look.inset().1,
-    })]
-}
-
-/// `Msg::FeatureInvoke { feature: "window", verb: "flip" }`: turns a
-/// side-by-side pair into a stacked one and back, read off the two tiled
-/// panes' own rects -- sharing a row is side by side, sharing a column is
-/// stacked. `<C-w>t` first so the move always runs from the same one of
-/// the pair regardless of which tile is focused. Answers with
-/// [`no_target_notice`] for any layout other than exactly two tiled panes,
-/// since neither spelling below means anything for one window or four.
-pub(crate) fn window_flip(model: &mut Model) -> Vec<Effect> {
-    let panes = tiled_panes(model);
-    let [a, b] = panes.as_slice() else {
-        return no_target_notice(model, "flip");
-    };
-    let side_by_side = a.slot.0 == b.slot.0;
-    let notation = if side_by_side {
-        "<C-w>t<C-w>K"
-    } else {
-        "<C-w>t<C-w>H"
-    };
-    vec![Effect::Rpc(RpcCall::Input {
-        notation: notation.to_string(),
-    })]
-}
-
 /// `Msg::FeatureInvoke { feature: "window", verb: "float" }`: flips
 /// whichever of view's own surfaces the cursor sits in between
 /// [`SurfacePlacement::Windowed`](crate::native::geometry::SurfacePlacement::Windowed)
@@ -322,7 +181,7 @@ pub(crate) fn window_flip(model: &mut Model) -> Vec<Effect> {
 /// three along with a press that never named them.
 pub(crate) fn window_float(model: &mut Model) -> Vec<Effect> {
     let Some(surface) = model.engine.grids().native_pane_focus() else {
-        return no_target_notice(model, "float");
+        return super::window_verbs::no_target_notice(model, "float");
     };
     let (target, changed) = model.surfaces.toggle_placement(surface);
     if !changed {
@@ -338,14 +197,17 @@ pub(crate) fn window_float(model: &mut Model) -> Vec<Effect> {
 /// actual choreography -- capturing the buffer, cursor and view is
 /// nvim-side work no pure `update()` can do without a round trip, so this
 /// arm only resolves which window and issues the call.
-pub(crate) fn window_to_tabpage(model: &mut Model, destination: u32) -> Vec<Effect> {
+pub(crate) fn window_to_tabpage(
+    model: &mut Model,
+    destination: crate::msg::TabpageDestination,
+) -> Vec<Effect> {
     let Some(win) = model
         .engine
         .grids()
-        .cursor_grid()
+        .focused_window_grid()
         .and_then(|grid| model.engine.grids().window_handle(grid))
     else {
-        return no_target_notice(model, "to_tabpage");
+        return super::window_verbs::no_target_notice(model, "to_tabpage");
     };
     vec![Effect::Rpc(RpcCall::MoveWindowToTabpage {
         win: win.0,
@@ -368,6 +230,7 @@ fn surface_is_open(model: &Model, surface: NativeSurface) -> bool {
         // the palette's own overlay is nvim's cmdline, never a thing on
         // `model.overlays()` -- see `open_native_window`'s doc
         NativeSurface::Palette => model.engine.cmdline.is_some(),
+        NativeSurface::Image => super::image::viewer(model).is_some(),
     }
 }
 
@@ -415,6 +278,8 @@ fn retile_open_surface(
     }
 }
 
+/// `:View tree toggle`: an open tree closes in either placement, whatever
+/// holds the keyboard, and a closed one opens and is entered.
 pub(super) fn toggle_tree_sidebar(model: &mut Model) -> Vec<Effect> {
     if model.tree_is_windowed() {
         return toggle_windowed_tree(model);
@@ -430,26 +295,43 @@ pub(super) fn toggle_tree_sidebar(model: &mut Model) -> Vec<Effect> {
     open_tree_state(model, prompt_is_topmost)
 }
 
-/// The tree's key while it takes a window of its own: closed from inside
-/// it, opened or entered from anywhere else.
+/// The tree's key while it takes a window of its own: an open tree closes,
+/// whatever holds the keyboard, and a closed one opens and is entered.
+fn toggle_windowed_tree(model: &mut Model) -> Vec<Effect> {
+    if model.tree_mut().is_some() {
+        return close_windowed_tree(model);
+    }
+    focus_tree(model)
+}
+
+/// `:View tree focus`: opens the tree when it is closed, and puts the
+/// keyboard in it either way.
 ///
 /// Entering a standing window is the same call as opening one, because the
 /// engine answers a surface it has a live window for by going to it. One
 /// message, so a key pressed twice quickly cannot leave two windows.
-fn toggle_windowed_tree(model: &mut Model) -> Vec<Effect> {
-    if model.focus() == Focus::Pane(NativeSurface::Tree) {
-        return close_windowed_tree(model);
+pub(super) fn focus_tree(model: &mut Model) -> Vec<Effect> {
+    if !model.tree_is_windowed() {
+        if model.raise_tree() {
+            model.dirty = true;
+            return Vec::new();
+        }
+        let prompt_is_topmost = matches!(
+            model.overlays().last().map(|overlay| &overlay.kind),
+            Some(OverlayKind::Prompt(_))
+        );
+        return open_tree_state(model, prompt_is_topmost);
     }
     let mut effects = if model.tree_mut().is_some() {
         Vec::new()
     } else {
         open_tree_state(model, false)
     };
-    effects.append(&mut vec![Effect::Rpc(open_native_window(
+    effects.push(Effect::Rpc(open_native_window(
         model,
         NativeSurface::Tree,
         true,
-    ))]);
+    )));
     effects
 }
 
@@ -481,28 +363,23 @@ pub(super) fn agent_pane_key(model: &mut Model, notation: &str) -> Vec<Effect> {
     {
         // `take_binding` re-arms `pending_chord` for a follower that
         // completes nothing (nvim's own doubled `<C-w>` among them, see
-        // `tree_key`'s matching arm), but the pair below is forwarded to
-        // nvim as its own chord here, so nothing is left waiting for a
-        // second follower that already went out.
-        model.pending_chord = None;
-        return vec![
-            Effect::Rpc(RpcCall::Input {
-                notation: "<C-w>".to_string(),
-            }),
-            Effect::Rpc(RpcCall::Input {
-                notation: notation.to_string(),
-            }),
-        ];
+        // `tree_key`'s matching arm), and the window command clears it
+        return super::hand_off::window_command(model, notation);
     }
     super::ai::ai_panel_key(model, notation, binding)
 }
 
-/// The agent panel's key while it takes a window of its own, opened or
-/// entered from anywhere else. Mirrors [`toggle_windowed_tree`]: the same
-/// window is opened or entered by one message, so a doubled keypress cannot
-/// open two windows.
+/// The agent panel's key while it takes a window of its own: an open or
+/// opening window closes, whatever holds the keyboard, and a closed one opens
+/// and is entered. Mirrors [`toggle_windowed_tree`].
 pub(super) fn toggle_windowed_agent(model: &mut Model) -> Vec<Effect> {
-    if model.focus() == Focus::Pane(NativeSurface::Agent) {
+    let open = model
+        .engine
+        .grids()
+        .native_window(NativeSurface::Agent)
+        .is_some()
+        || model.surfaces.pending_open(NativeSurface::Agent);
+    if open {
         return close_windowed_agent(model);
     }
     open_windowed_agent(model)
@@ -588,6 +465,10 @@ fn close_windowed_state(model: &mut Model, surface: NativeSurface) -> Vec<Effect
             model.close_message_history();
             Vec::new()
         }
+        NativeSurface::Image => {
+            model.close_image_viewer();
+            Vec::new()
+        }
         // the palette's window is a paint target for state nvim owns
         // (`Model::engine.cmdline`), never a thing view opened or closed on
         // the user's behalf -- releasing the claim above is the whole of
@@ -638,7 +519,11 @@ pub(super) fn forget_native_windows(model: &mut Model) -> Vec<Effect> {
         if let Some((win, _)) = claim {
             model.engine.grids_mut().release_native_window(*win);
         }
-        effects.extend(close_windowed_state(model, surface));
+        // the viewer's pictures are view's own, so they wait out the
+        // restart for the window to open again
+        if surface != NativeSurface::Image {
+            effects.extend(close_windowed_state(model, surface));
+        }
     }
     effects
 }
@@ -648,14 +533,14 @@ pub(super) fn forget_native_windows(model: &mut Model) -> Vec<Effect> {
 pub(super) fn reopen_after_restart(model: &mut Model) -> Vec<Effect> {
     let mut effects = Vec::new();
     for surface in model.surfaces.take_reopen() {
-        if surface_is_open(model, surface) {
-            continue;
-        }
+        let open = surface_is_open(model, surface);
         effects.extend(match surface {
+            NativeSurface::Image if open => Vec::new(),
+            _ if open => continue,
             NativeSurface::Tree => open_tree_state(model, false),
             NativeSurface::Agent => open_ai_panel(model),
             NativeSurface::Notifications => open_message_history(model),
-            NativeSurface::Palette => continue,
+            NativeSurface::Palette | NativeSurface::Image => continue,
         });
         if model.surfaces.windowed(surface) {
             effects.push(Effect::Rpc(open_native_window(model, surface, false)));
@@ -704,7 +589,7 @@ pub(super) fn sync_stacked_siblings(
         match surface {
             NativeSurface::Tree => model.tree_width_pct = size,
             NativeSurface::Agent => model.ai_panel_width_pct = size,
-            NativeSurface::Notifications | NativeSurface::Palette => {}
+            NativeSurface::Notifications | NativeSurface::Palette | NativeSurface::Image => {}
         }
     }
 }
@@ -731,39 +616,81 @@ pub(super) fn resize_windowed_tree(model: &mut Model) -> Vec<Effect> {
     if !model.tree_is_windowed() {
         return Vec::new();
     }
-    window_size_call(model, NativeSurface::Tree, stepped)
+    window_size_call(model, NativeSurface::Tree, stepped, false)
         .into_iter()
         .collect()
 }
 
+/// `surface`'s window and the size `pct` of the grid nvim lays its windows
+/// in comes to, as `(win, width, height)`, along the axis its anchor sizes:
+/// columns for a left or right edge, rows for a top or bottom one, the
+/// other axis `None`. `None` while it has no window.
+pub(super) fn share_size(
+    model: &Model,
+    surface: NativeSurface,
+    pct: u16,
+) -> Option<(u64, Option<u16>, Option<u16>)> {
+    share_size_in(model, surface, pct, model.engine.grids().global().size())
+}
+
+/// [`share_size`] of a grid of `(columns, rows)`, such as the one view has
+/// asked nvim to resize to and nvim has not drawn yet.
+pub(super) fn share_size_in(
+    model: &Model,
+    surface: NativeSurface,
+    pct: u16,
+    (columns, rows): (u16, u16),
+) -> Option<(u64, Option<u16>, Option<u16>)> {
+    let win = model.engine.grids().native_window(surface)?;
+    let vertical = WinSplit::for_anchor(model.surfaces.layout(surface).anchor).is_vertical();
+    let cells = crate::native::geometry::share(if vertical { columns } else { rows }, pct).max(1);
+    Some((
+        win.0,
+        vertical.then_some(cells),
+        (!vertical).then_some(cells),
+    ))
+}
+
 /// The call that sizes `surface`'s window to `pct` of the grid nvim lays
-/// its windows in, along the axis its anchor sizes: columns for a left or
-/// right edge, rows for a top or bottom one. `None` while it has no
-/// window. Every windowed surface stacked on that edge shares the column
-/// or row the call sizes, so each one awaits the size.
+/// its windows in ([`share_size`]). `None` while it has no window. Every
+/// windowed surface stacked on that edge shares the column or row the call
+/// sizes, so each one awaits the size. With `spread`, the cells the window
+/// gains or gives up come from every other window on its row or column in
+/// proportion to its size ([`RpcCall::SpreadWindowSize`]); otherwise from
+/// the window beside it, as a dragged separator moves them.
 pub(super) fn window_size_call(
     model: &mut Model,
     surface: NativeSurface,
     pct: u16,
+    spread: bool,
 ) -> Option<Effect> {
-    let win = model.engine.grids().native_window(surface)?;
+    let (win, width, height) = share_size(model, surface, pct)?;
+    let cells = width.or(height)?;
     let anchor = model.surfaces.layout(surface).anchor;
-    let vertical = WinSplit::for_anchor(anchor).is_vertical();
-    let (columns, rows) = model.engine.grids().global().size();
-    let cells = crate::native::geometry::share(if vertical { columns } else { rows }, pct).max(1);
+    let generation = model.surfaces.next_layout_generation();
     for stacked in NativeSurface::ALL {
         if stacked == surface
             || (model.surfaces.windowed(stacked)
                 && model.surfaces.layout(stacked).anchor == anchor
                 && model.engine.grids().native_window(stacked).is_some())
         {
-            model.surfaces.ask_size(stacked, cells);
+            model.surfaces.ask_size(stacked, cells, generation);
         }
     }
-    Some(Effect::Rpc(RpcCall::SetWindowSize {
-        win: win.0,
-        width: vertical.then_some(cells),
-        height: (!vertical).then_some(cells),
+    Some(Effect::Rpc(if spread {
+        RpcCall::SpreadWindowSize {
+            win,
+            width,
+            height,
+            generation,
+        }
+    } else {
+        RpcCall::SetWindowSize {
+            win,
+            width,
+            height,
+            generation,
+        }
     }))
 }
 
@@ -783,51 +710,57 @@ pub(super) fn resize_windowed_agent(model: &mut Model) -> Vec<Effect> {
     if !model.agent_is_windowed() {
         return Vec::new();
     }
-    window_size_call(model, NativeSurface::Agent, stepped)
+    window_size_call(model, NativeSurface::Agent, stepped, false)
         .into_iter()
         .collect()
 }
 
-/// [`resize_windowed_tree`]/[`resize_windowed_agent`], for the notification
-/// stream and ticker: steps `layout.size` one notch and carries it to the
+/// [`resize_windowed_tree`]/[`resize_windowed_agent`], for a surface whose
+/// layout is the only copy of its share (the notification stream and the
+/// picture viewer): steps `layout.size` one notch and carries it to the
 /// window nvim already opened for it.
 ///
 /// The tree and the agent panel each keep a second copy of their share
 /// (`tree_width_pct`/`ai_panel_width_pct`) because the same number also
-/// sizes their floating placement's `OverlayBox`. The stream's floating
-/// placement never reads `layout.size` at all -- `open_message_history`
-/// opens the history overlay at a fixed `OverlayBox::new(70, 60)`, the same
-/// box on every open -- so `model.surfaces`'s own layout is the only copy
-/// of this surface's share there is, and this steps it directly.
+/// sizes their floating placement's `OverlayBox`. The stream's floating box
+/// is fixed, and the viewer's is the layout's own share, so
+/// `model.surfaces`'s own layout is the only copy there is, and this steps
+/// it directly.
 ///
 /// The axis follows the anchor: a left or right tile resizes in columns,
 /// top or bottom in rows, per [`crate::native::geometry::SurfaceLayout`]'s
 /// own doc for what `size` percent means at each edge.
-pub(super) fn resize_windowed_stream(model: &mut Model, widen: bool) -> Vec<Effect> {
-    let size = model.surfaces.layout(NativeSurface::Notifications).size;
-    resize_windowed_stream_to(
-        model,
-        crate::native::geometry::step_panel_width(size, widen),
-    )
+pub(super) fn resize_windowed_step(
+    model: &mut Model,
+    surface: NativeSurface,
+    widen: bool,
+) -> Vec<Effect> {
+    let size = model.surfaces.layout(surface).size;
+    let stepped = crate::native::geometry::step_panel_width(size, widen);
+    resize_windowed_share(model, surface, stepped)
 }
 
-/// [`resize_windowed_stream`], to a share already chosen: clamped to the
+/// [`resize_windowed_step`], to a share already chosen: clamped to the
 /// sidebar range, and nothing sent when it leaves the share where it was.
-pub(super) fn resize_windowed_stream_to(model: &mut Model, pct: u16) -> Vec<Effect> {
-    if !model.notifications_is_windowed() {
+pub(super) fn resize_windowed_share(
+    model: &mut Model,
+    surface: NativeSurface,
+    pct: u16,
+) -> Vec<Effect> {
+    if !model.surfaces.windowed(surface) {
         return Vec::new();
     }
-    let layout = model.surfaces.layout(NativeSurface::Notifications);
+    let layout = model.surfaces.layout(surface);
     let stepped = crate::native::geometry::clamp_panel_width(i64::from(pct));
     if stepped == layout.size {
         return Vec::new();
     }
     model.surfaces.set_layout(
-        NativeSurface::Notifications,
+        surface,
         crate::native::geometry::SurfaceLayout::new(layout.placement, layout.anchor, stepped),
     );
-    sync_stacked_siblings(model, NativeSurface::Notifications, layout.anchor, stepped);
-    window_size_call(model, NativeSurface::Notifications, stepped)
+    sync_stacked_siblings(model, surface, layout.anchor, stepped);
+    window_size_call(model, surface, stepped, false)
         .into_iter()
         .collect()
 }
@@ -899,6 +832,9 @@ pub(super) fn open_native_window(
     });
     if occupied {
         sync_stacked_siblings(model, surface, layout.anchor, layout.size);
+    }
+    if enter {
+        model.submit_hold.note_entering(surface);
     }
     RpcCall::OpenNativeWindow {
         surface,
@@ -1025,6 +961,8 @@ pub(super) fn native_window_open_failed(
     if generation == model.surfaces.generation(surface) {
         model.surfaces.clear_pending(surface);
     }
+    let now_in = model.engine.grids().native_pane_focus();
+    model.submit_hold.note_entry_failed(surface, now_in);
     Vec::new()
 }
 
@@ -1075,11 +1013,13 @@ pub(super) fn open_ai_panel(model: &mut Model) -> Vec<Effect> {
     Vec::new()
 }
 
-/// One verb over three states: closed opens and enters, open-and-entered
-/// closes, open-but-left re-enters. The middle state is the one the panel
-/// alone has -- it is non-modal, so `<Esc>` un-enters it without closing it
-/// (see `AiPanelState::focused`'s own doc), and a toggle that read that as
-/// "open, therefore close" left the visible panel with no key back into it.
+/// `:View ai toggle`. A panel in a window of its own goes to
+/// [`toggle_windowed_agent`], which closes it whenever it is open. A floating
+/// panel is one verb over three states: closed opens and enters,
+/// open-and-entered closes, open-but-left re-enters. The floating panel is
+/// non-modal, so `<Esc>` un-enters it without closing it (see
+/// `AiPanelState::focused`'s own doc), and a toggle that read that as "open,
+/// therefore close" left the visible panel with no key back into it.
 ///
 /// Closing never tears down a live session, for the same reason opening
 /// never starts one (see [`open_ai_panel`]'s doc): a session already
@@ -1159,35 +1099,24 @@ pub(super) fn notifications_pane_key(model: &mut Model, notation: &str) -> Optio
     let armed_before = model.pending_chord.as_deref() == Some("<C-w>");
     match take_binding(model, notation) {
         Some(Resolved::Act(Action::Resize(direction))) => {
-            return Some(resize_windowed_stream(model, direction.widens()));
+            return Some(resize_windowed_step(
+                model,
+                NativeSurface::Notifications,
+                direction.widens(),
+            ));
         }
         Some(Resolved::Act(Action::ResizeMode)) => return Some(super::resize::enter(model)),
         // See `tree_key`'s matching arm: a follower that re-arms an
         // already-armed prefix is nvim's own doubled `<C-w>`, unarmed
         // and forwarded as the pair.
         Some(Resolved::Pending) if armed_before => {
-            model.pending_chord = None;
-            return Some(vec![
-                Effect::Rpc(RpcCall::Input {
-                    notation: "<C-w>".to_string(),
-                }),
-                Effect::Rpc(RpcCall::Input {
-                    notation: "<C-w>".to_string(),
-                }),
-            ]);
+            return Some(super::hand_off::window_command(model, notation));
         }
         Some(Resolved::Pending) => return Some(Vec::new()),
         _ => {}
     }
     if armed_before {
-        return Some(vec![
-            Effect::Rpc(RpcCall::Input {
-                notation: "<C-w>".to_string(),
-            }),
-            Effect::Rpc(RpcCall::Input {
-                notation: notation.to_string(),
-            }),
-        ]);
+        return Some(super::hand_off::window_command(model, notation));
     }
     message_history_key(model, notation)
 }
@@ -1311,28 +1240,13 @@ pub(super) fn tree_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>>
         // for either tap to step, so the pair is unarmed and forwarded as
         // nvim's own chord.
         Some(Resolved::Pending) if armed_before => {
-            model.pending_chord = None;
-            return Some(vec![
-                Effect::Rpc(RpcCall::Input {
-                    notation: "<C-w>".to_string(),
-                }),
-                Effect::Rpc(RpcCall::Input {
-                    notation: "<C-w>".to_string(),
-                }),
-            ]);
+            return Some(super::hand_off::window_command(model, notation));
         }
         Some(Resolved::Pending) => return Some(Vec::new()),
         None => {}
     }
     if armed_before {
-        return Some(vec![
-            Effect::Rpc(RpcCall::Input {
-                notation: "<C-w>".to_string(),
-            }),
-            Effect::Rpc(RpcCall::Input {
-                notation: notation.to_string(),
-            }),
-        ]);
+        return Some(super::hand_off::window_command(model, notation));
     }
     Some(match notation {
         // leaving a windowed tree is leaving its window, and the tile
@@ -1347,20 +1261,8 @@ pub(super) fn tree_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>>
             model.dirty = true;
             vec![Effect::TreeClose]
         }
-        "<Down>" => {
-            if let Some(t) = model.tree_mut() {
-                t.move_selection(1);
-            }
-            model.dirty = true;
-            Vec::new()
-        }
-        "<Up>" => {
-            if let Some(t) = model.tree_mut() {
-                t.move_selection(-1);
-            }
-            model.dirty = true;
-            Vec::new()
-        }
+        "<Down>" => super::image::tree_step(model, 1),
+        "<Up>" => super::image::tree_step(model, -1),
         // a directory toggles in place; a leaf's path is
         // opened through RPC, since nvim owns the buffer
         // this creates. A floating sidebar closes on the
@@ -1386,11 +1288,8 @@ pub(super) fn tree_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>>
             if !model.tree_is_windowed() {
                 model.pop_focused_overlay();
             }
-            let target = Picked::File {
-                path: path_to_wire(&path),
-                line: None,
-            };
-            super::picker_keys::open_chosen(model, target, OpenIn::Current)
+            let target = OpenTarget { path, line: None };
+            super::open::dispatch(model, vec![target], OpenIn::Current)
         }
         // opens the blocked-engine Prompt overlay through
         // the entry's own RpcCall (`vim.fn.input` primed

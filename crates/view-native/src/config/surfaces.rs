@@ -61,6 +61,12 @@ pub(super) const fn default_anchor(surface: NativeSurface, placement: SurfacePla
     }
 }
 
+/// The size `surface` takes under `placement` with no `size` key written,
+/// read the way [`default_anchor`] reads the anchor.
+pub(super) const fn default_size(surface: NativeSurface, placement: SurfacePlacement) -> u16 {
+    SurfaceLayout::default_size_at(surface, placement)
+}
+
 /// Every surface's placement, anchor and size, with a line for each value
 /// this build could not read appended to `notices`.
 ///
@@ -69,14 +75,17 @@ pub(super) const fn default_anchor(surface: NativeSurface, placement: SurfacePla
 /// only the older one is answered by it. Either way the user is told, once,
 /// which key the two share.
 #[must_use]
-pub fn surfaces(file: &ViewConfig, notices: &mut Vec<String>) -> [SurfaceLayout; 4] {
+pub fn surfaces(
+    file: &ViewConfig,
+    notices: &mut Vec<String>,
+) -> [SurfaceLayout; NativeSurface::COUNT] {
     let mut layouts = SurfaceLayout::defaults();
     for surface in NativeSurface::ALL {
         let table = file.ui.surfaces.get(surface);
         let Some(layout) = layouts.get_mut(surface.index()) else {
             continue;
         };
-        *layout = read(surface, table, notices);
+        *layout = read(surface, &table, notices);
     }
     alias(file, &mut layouts, notices);
     layouts
@@ -129,16 +138,20 @@ fn read(surface: NativeSurface, table: &SurfaceTable, notices: &mut Vec<String>)
         }
         Some(SurfaceSize::Other(written)) => {
             notices.push(discarded_file(written, SIZE_EXPECTED, name, "size"));
-            SurfaceLayout::default_for(surface).size
+            default_size(surface, placement)
         }
-        None => SurfaceLayout::default_for(surface).size,
+        None => default_size(surface, placement),
     };
     SurfaceLayout::new(placement, anchor, size)
 }
 
 /// `[native] tree_width` folded into the tree's size, and the line that
 /// tells the user the two keys are one.
-fn alias(file: &ViewConfig, layouts: &mut [SurfaceLayout; 4], notices: &mut Vec<String>) {
+fn alias(
+    file: &ViewConfig,
+    layouts: &mut [SurfaceLayout; NativeSurface::COUNT],
+    notices: &mut Vec<String>,
+) {
     if !file.spells("native", TREE_WIDTH_KEY) {
         return;
     }
@@ -161,7 +174,7 @@ mod tests {
     use super::*;
 
     /// The layouts a document resolves to, with the notices it raised.
-    fn read_toml(document: &str) -> ([SurfaceLayout; 4], Vec<String>) {
+    fn read_toml(document: &str) -> ([SurfaceLayout; NativeSurface::COUNT], Vec<String>) {
         let cfg = ViewConfig::from_toml_str(document).expect("the document must parse");
         let mut notices = Vec::new();
         let layouts = surfaces(&cfg, &mut notices);

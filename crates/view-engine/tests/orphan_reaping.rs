@@ -57,9 +57,9 @@ fn the_intermediate_parent() {
         .handle
         .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
         .unwrap();
-    // an ordinary spawn, deliberately not view-proc's: an editor runs a git,
-    // a clipboard helper and a language server this way, and none of them is
-    // the child the tie was given
+    // an ordinary spawn, deliberately not view-proc's: an editor runs a
+    // clipboard helper and a language server this way, and neither is the
+    // child the tie was given
     #[allow(clippy::zombie_processes)]
     let untied = long_running().spawn().unwrap();
     // nothing waits on this child by design -- it has to outlive the process
@@ -160,8 +160,8 @@ fn a_wedged_engine_is_ended_by(end: fn(&mut std::process::Child), ending: &str) 
         untied_alive,
         "a child the parent spawned without a tie went with it ({ending}): \
          the tie reaches the one child it was given, and a mechanism that \
-         takes the whole process instead takes every git, clipboard helper \
-         and language server the editor ever ran"
+         takes the whole process instead takes every clipboard helper and \
+         language server the editor ever ran"
     );
 }
 

@@ -87,6 +87,7 @@ fn decode_event(name: &str, tuple: &Value) -> UiEvent {
         "mouse_on" => UiEvent::MouseOn,
         "mouse_off" => UiEvent::MouseOff,
         "ui_send" => decode_ui_send(args).unwrap_or_else(unknown),
+        "suspend" => UiEvent::Suspend,
         _ => unknown(),
     }
 }
@@ -688,6 +689,12 @@ mod tests {
         ])];
         let evs = decode_redraw(&params);
         assert!(matches!(&evs[0], UiEvent::UiSend { content } if content == escape));
+    }
+
+    #[test]
+    fn suspend_ui_event_decodes() {
+        let params = vec![arr(vec![Value::from("suspend"), arr(vec![])])];
+        assert_eq!(decode_redraw(&params), vec![UiEvent::Suspend]);
     }
 
     #[test]

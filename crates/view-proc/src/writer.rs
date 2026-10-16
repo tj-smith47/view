@@ -74,18 +74,16 @@ impl<T: Send + 'static, E: Send + 'static> BackgroundWriter<T, E> {
     ) -> std::io::Result<Self> {
         let (queue, items) = mpsc::sync_channel::<T>(capacity);
         let (ended, done) = mpsc::channel();
-        std::thread::Builder::new()
-            .name(name.to_string())
-            .spawn(move || {
-                let mut failed = None;
-                for item in items {
-                    if let Err(e) = apply(item) {
-                        failed = Some(e);
-                        break;
-                    }
+        crate::spawn_thread(name, move || {
+            let mut failed = None;
+            for item in items {
+                if let Err(e) = apply(item) {
+                    failed = Some(e);
+                    break;
                 }
-                let _ = ended.send(failed);
-            })?;
+            }
+            let _ = ended.send(failed);
+        })?;
         Ok(Self {
             queue: Some(queue),
             done: Some(done),

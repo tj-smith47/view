@@ -62,10 +62,14 @@ impl Session {
     /// The first `Msg::PickerPreviewReply` the pump delivers, within
     /// `ARRIVAL`.
     fn wait_for_reply(&self) -> Option<Msg> {
-        common::drain_until(&self.rx, ARRIVAL, |msg| match msg {
-            Msg::PickerPreviewReply { .. } => Some(msg.clone()),
-            _ => None,
-        })
+        common::drain_until(
+            &self.rx,
+            view_test_support::host_deadline(ARRIVAL),
+            |msg| match msg {
+                Msg::PickerPreviewReply { .. } => Some(msg.clone()),
+                _ => None,
+            },
+        )
     }
 }
 

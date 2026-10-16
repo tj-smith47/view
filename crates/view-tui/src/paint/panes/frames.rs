@@ -22,6 +22,7 @@ use view_core::native::views::{Span, StyleRole};
 use view_core::theme::{ChromeGroup, ResolvedStyle, Theme};
 use view_surface::overlay::BorderSet;
 
+use super::super::scratch::TileName;
 use super::super::text::{cluster_width, clusters, group_width, set_cluster};
 use super::super::{border_color, ratatui_style, rgb, set_border_cell, Damage};
 
@@ -69,6 +70,7 @@ pub(crate) fn paint_frames(
     theme: &Theme,
     borders: BorderSet,
     area: Rect,
+    names: &[TileName],
     damage: &Damage,
     buf: &mut Buffer,
 ) {
@@ -105,7 +107,7 @@ pub(crate) fn paint_frames(
         );
     }
     paint_edges(
-        model, panes, look, &joins, active, theme, area, foot, damage, buf,
+        model, panes, look, &joins, active, theme, area, foot, names, damage, buf,
     );
 }
 
@@ -168,6 +170,7 @@ fn paint_edges(
     theme: &Theme,
     area: Rect,
     foot: u16,
+    names: &[TileName],
     damage: &Damage,
     buf: &mut Buffer,
 ) {
@@ -188,23 +191,14 @@ fn paint_edges(
         };
         // a native surface's window holds a scratch buffer nvim reports as
         // any other, so the surface is what names the kind, and the name is
-        // what the surface holds: the agent panel's agent, and nothing for
-        // a surface holding no one thing
-        let status = match pane.kind.native_surface() {
-            Some(surface) => {
-                let mut native = status.clone();
-                native.kind = TileKind::Native(surface);
-                native.name = match surface {
-                    NativeSurface::Agent => model.ai_panel().name().unwrap_or_default().to_owned(),
-                    _ => String::new(),
-                };
-                std::borrow::Cow::Owned(native)
-            }
-            None => std::borrow::Cow::Borrowed(status),
+        // what the surface holds, borrowed from the frame's names
+        let (native, name) = match pane.kind.native_surface() {
+            Some(surface) => (Some(TileKind::Native(surface)), name_of(names, surface)),
+            None => (None, status.name.as_str()),
         };
-        let status = &*status;
+        let kind = native.as_ref().unwrap_or(&status.kind);
         let is_active = active == Some(pane.id);
-        let title = || status.kind.title_with(status, &model.tile_titles);
+        let title = || kind.title_with(name, status.modified, &model.tile_titles);
         if look.gaps {
             if !framed(pane) {
                 continue;
@@ -214,13 +208,48 @@ fn paint_edges(
                 paint_name(title(), is_active, theme, edge, buf);
             }
             if let Some(edge) = bottom.filter(|edge| damage.covers(edge.y)) {
-                paint_segments(status, None, is_active, state, theme, edge, buf);
+                paint_segments(kind, status, None, is_active, state, theme, edge, buf);
             }
         } else if let Some(edge) =
             gapless_edge(pane, joins, area, foot, buf.area).filter(|edge| damage.covers(edge.y))
         {
-            paint_segments(status, Some(title()), is_active, state, theme, edge, buf);
+            paint_segments(
+                kind,
+                status,
+                Some(title()),
+                is_active,
+                state,
+                theme,
+                edge,
+                buf,
+            );
         }
+    }
+}
+
+/// The name `names` holds for `surface`, empty when it holds none.
+pub(in crate::paint) fn name_of(names: &[TileName], surface: NativeSurface) -> &str {
+    names
+        .iter()
+        .find(|named| named.surface == surface)
+        .map_or("", |named| named.name.as_str())
+}
+
+/// Appends the name a native surface's tile edge carries to `out`: the
+/// agent panel's agent, the picture the viewer shows, and nothing for a
+/// surface holding no one thing.
+pub(in crate::paint) fn write_native_name(model: &Model, surface: NativeSurface, out: &mut String) {
+    match surface {
+        NativeSurface::Agent => out.push_str(model.ai_panel().name().unwrap_or_default()),
+        NativeSurface::Image => {
+            if let Some(viewer) = model.overlays().iter().find_map(|open| match &open.kind {
+                view_core::model::OverlayKind::Image(viewer) => Some(viewer),
+                _ => None,
+            }) {
+                viewer.write_title(out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -306,7 +335,9 @@ pub(crate) fn paint_name(
 /// A gapless tile has one edge row and no top run of its own, so its title
 /// leads the segments there; a gapped tile's title is already in the top
 /// edge and passes none.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_segments(
+    kind: &TileKind,
     status: &WindowStatus,
     title: Option<Vec<Span>>,
     active: bool,
@@ -316,7 +347,7 @@ pub(crate) fn paint_segments(
     buf: &mut Buffer,
 ) {
     let mut groups: Vec<Vec<Span>> = title.into_iter().collect();
-    groups.extend(state.tile_segments(status, active));
+    groups.extend(state.tile_segments(kind, status, active));
     write_edge(&groups, edge_style(active, theme), theme, edge, buf);
 }
 

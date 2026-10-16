@@ -4,6 +4,7 @@
 use ratatui::style::Style;
 use view_core::grid::registry::Pane;
 use view_core::model::Model;
+use view_core::native::geometry::NativeSurface;
 use view_core::theme::Theme;
 
 use super::{style_for, Damage, HlTable};
@@ -16,6 +17,9 @@ pub(super) struct PaintScratch {
     /// The engine's panes in z order, built once per frame and read by both
     /// the damage pass and the compositor.
     pub(super) panes: Vec<Pane>,
+    /// The tile name of each native surface among [`Self::panes`], built with
+    /// them so the damage pass and the frame edges share one read per frame.
+    pub(super) names: Vec<TileName>,
     /// Whether [`Self::panes`] was built for the frame being composed.
     pub(super) panes_fresh: bool,
     pub(super) styles: StyleCache,
@@ -30,7 +34,52 @@ impl PaintScratch {
             .engine
             .painted_grids()
             .panes_in_z_order_into(&mut self.panes);
+        // each slot's buffer is written in place, so a frame whose names
+        // fit the buffers the last one grew allocates nothing here
+        let mut count = 0;
+        for surface in self
+            .panes
+            .iter()
+            .filter_map(|pane| pane.kind.native_surface())
+        {
+            if count == self.names.len() {
+                self.names.push(TileName {
+                    surface,
+                    name: String::new(),
+                });
+            }
+            if let Some(slot) = self.names.get_mut(count) {
+                slot.surface = surface;
+                slot.name.clear();
+                super::panes::frames::write_native_name(model, surface, &mut slot.name);
+            }
+            count += 1;
+        }
+        self.names.truncate(count);
         self.panes_fresh = true;
+    }
+}
+
+/// The name a native surface's tile edge carries.
+#[derive(Debug)]
+pub(super) struct TileName {
+    pub(super) surface: NativeSurface,
+    pub(super) name: String,
+}
+
+impl Clone for TileName {
+    fn clone(&self) -> Self {
+        Self {
+            surface: self.surface,
+            name: self.name.clone(),
+        }
+    }
+
+    // `Vec::clone_from` copies element by element through this, so the
+    // name's buffer is reused where the derive would allocate a new one
+    fn clone_from(&mut self, source: &Self) {
+        self.surface = source.surface;
+        self.name.clone_from(&source.name);
     }
 }
 

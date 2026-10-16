@@ -1,26 +1,25 @@
 use crate::damage::PumpShared;
-use crate::hidden_buffers::{decode_load_hidden_reply, resolve_hidden_hold, Created, HiddenHold};
+use crate::hidden_buffers::HiddenHold;
 use crate::rpc::{RpcError, RpcMessage};
 use crate::ui_events::decode_redraw;
+use ends::{ReaderEnd, WriterEnd};
 use rmpv::Value;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
-use view_core::msg::{DeleteConfirmOutcome, EngineRequest, Msg, ReplyToken, ReplyValue};
+use view_core::msg::{EngineRequest, Msg, ReplyToken, ReplyValue};
 
 mod decode;
+mod ends;
 mod failures;
+mod reply;
 
 pub(crate) use decode::saturate_u32;
 use decode::{
-    decode_accent_probe_reply, decode_bridge_event, decode_buf_lines_event,
-    decode_buffer_list_reply, decode_clipboard_get, decode_clipboard_set,
-    decode_delete_confirm_reply, decode_feature_invoke, decode_float_rows_reply,
-    decode_hl_probe_reply, decode_leader, decode_mapping_report, decode_preview_reply,
-    decode_prompt_reply, decode_rename_reply, decode_swap_recovery_reply, decode_takeover_reply,
-    reply_value_to_wire, takeover_error_text, SwapRecoveryReading, TakeoverReading,
+    decode_bridge_event, decode_buf_lines_event, decode_clipboard_get, decode_clipboard_set,
+    decode_feature_invoke, decode_leader, reply_value_to_wire,
 };
 
 /// Errors produced by [`EngineHandle`] operations.
@@ -155,6 +154,10 @@ pub(crate) enum Waiter {
         generation: u64,
         surface: view_core::native::geometry::NativeSurface,
     },
+    /// The window nvim's cursor is in once a leave sent ahead of the
+    /// request has run (see [`EngineHandle::confirm_window_leave`]), routed
+    /// to `pump` as `Msg::WindowLeft`.
+    WindowLeft,
     /// A `RpcCall::LoadHidden` reply: the real buffer handle nvim holds
     /// `path` under, routed to the pump as `Msg::HiddenBufferLoaded` tagged
     /// with `generation` so a review superseded while its resolve was in
@@ -247,6 +250,9 @@ pub(crate) enum Waiter {
     /// A flush behind a branch's replay, answered as `Msg::ReplayFlushed`
     /// by the bridge event it schedules, or by an error reply.
     ReplayFlush { generation: u64 },
+    /// Whether nvim is blocked on a prompt while flush `generation` waits,
+    /// answered as `Msg::ReplayBlocking`.
+    ReplayBlocking { generation: u64 },
 }
 
 /// The set of in-flight request waiters plus a `closed` flag, guarded by a
@@ -558,18 +564,19 @@ impl EngineHandle {
             pipe,
         ));
 
-        let writer_pending = Arc::clone(&pending);
-        let writer_settled = Arc::clone(&settled);
-        let writer_outbox = Arc::clone(&outbox);
-        std::thread::spawn(move || {
+        let writer_end = WriterEnd(Arc::clone(&pending), Arc::clone(&settled));
+        // weak, since the outbox holds this queue's sender: a strong one
+        // would keep the queue open, and with it this thread and the pipe,
+        // after every handle is gone
+        let writer_outbox = Arc::downgrade(&outbox);
+        let _ = view_proc::spawn_thread("view-rpc-writer", move || {
+            let _end = writer_end;
             while let Ok(bytes) = write_rx.recv() {
-                if !writer_outbox.write_from_thread(&bytes) {
-                    // the pipe is broken (peer gone, or wedged past
-                    // recovery): fail every pending waiter instead of
-                    // leaving them to hang on a response that can never
-                    // arrive, and reject every future request up front
+                let Some(outbox) = writer_outbox.upgrade() else {
+                    break;
+                };
+                if !outbox.write_from_thread(&bytes) {
                     crate::diagnose(|| "closed by the writer: the pipe is gone".to_string());
-                    close_and_drain(&writer_pending, &writer_settled);
                     break;
                 }
             }
@@ -579,11 +586,16 @@ impl EngineHandle {
         let reader_outbox = Arc::clone(&outbox);
         let reader_attached_bufs = Arc::clone(&attached_bufs);
         let reader_hidden_bufs = Arc::clone(&hidden_bufs);
+        let mut reader_end = ReaderEnd {
+            pending: Arc::clone(&pending),
+            settled: Arc::clone(&settled),
+            done: Arc::clone(&reader_done),
+            pump: pump.clone(),
+            reason: Some("view's reader of the editor connection failed".to_string()),
+        };
         let reader_pump = pump;
         let reader_announced_exit = Arc::clone(&announced_exit);
-        let reader_done_flag = Arc::clone(&reader_done);
-        let reader_settled = Arc::clone(&settled);
-        std::thread::spawn(move || {
+        let _ = view_proc::spawn_thread("view-rpc-reader", move || {
             let mut r = std::io::BufReader::new(reader);
             let mut fatal_reason: Option<String> = None;
             let mut failures = failures::FailureLog::default();
@@ -605,451 +617,14 @@ impl EngineHandle {
                                 format!("async request failed: {waiter:?}: {error}")
                             });
                         }
-                        match waiter {
-                            Some(Waiter::Reply(tx)) => {
-                                let outcome = if error == Value::Nil {
-                                    Ok(result)
-                                } else {
-                                    Err(EngineError::Remote(error))
-                                };
-                                let _ = tx.send(outcome);
-                            }
-                            Some(Waiter::HlProbe { generation }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply (e.g. a malformed probe
-                                    // params shape) degrades to "confirmed
-                                    // unset" rather than leaving this
-                                    // generation permanently unresolved: the
-                                    // safe default is the terminal's own
-                                    // background showing through, not a
-                                    // stuck-forever ambiguous state
-                                    let (fg, bg) = if error == Value::Nil {
-                                        decode_hl_probe_reply(&result)
-                                    } else {
-                                        (None, None)
-                                    };
-                                    pump.route_probe_reply(Msg::HlProbeReply {
-                                        generation,
-                                        fg,
-                                        bg,
-                                    });
-                                }
-                            }
-                            Some(Waiter::AccentProbe { generation }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to "this
-                                    // colorscheme sets neither", which is
-                                    // the fallback the theme already has an
-                                    // answer for; leaving the generation
-                                    // unresolved would keep the frame
-                                    // marked accent-less forever
-                                    let (function_fg, statement_fg, levels, syntax) =
-                                        if error == Value::Nil {
-                                            decode_accent_probe_reply(&result)
-                                        } else {
-                                            Default::default()
-                                        };
-                                    pump.route_probe_reply(Msg::AccentProbeReply {
-                                        generation,
-                                        function_fg,
-                                        statement_fg,
-                                        levels,
-                                        syntax,
-                                    });
-                                }
-                            }
-                            Some(Waiter::Heartbeat { generation }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply still answers the only
-                                    // question this probe asks -- the engine
-                                    // was reachable enough to reply -- so it
-                                    // acknowledges the generation exactly as
-                                    // a successful one does rather than
-                                    // leaving the watch to time it out as
-                                    // silence
-                                    pump.route_heartbeat(Msg::HeartbeatReply { generation });
-                                }
-                            }
-                            Some(Waiter::MappingClaims) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to "claimed
-                                    // nothing" rather than leaving the report
-                                    // permanently unanswered: the chunk is
-                                    // constant and its arguments are static
-                                    // table data, so the only way here is a
-                                    // registration that did not happen, and a
-                                    // registration that did not happen took
-                                    // no key it could name
-                                    let report = if error == Value::Nil {
-                                        decode_mapping_report(&result)
-                                    } else {
-                                        Default::default()
-                                    };
-                                    for msg in report.user_keys.into_msgs() {
-                                        pump.route_claims(msg);
-                                    }
-                                    pump.route_claims(Msg::MappingsClaimed {
-                                        claimed: report.claimed,
-                                        colon_mapped: report.colon_mapped,
-                                        generation: pump.generation(),
-                                    });
-                                }
-                            }
-                            Some(Waiter::Takeover) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to "claimed
-                                    // nothing", on the same terms the
-                                    // mapping reply beside it does, and
-                                    // says so: a takeover whose own batch
-                                    // raised is a diagnostic about this
-                                    // launch, and the history the standing
-                                    // notice points at is where a launch's
-                                    // diagnostics already land. Swallowed,
-                                    // it left a session quietly placing its
-                                    // notices on the wrong surface with
-                                    // nothing to read afterwards
-                                    let reading = if error == Value::Nil {
-                                        decode_takeover_reply(&result)
-                                    } else {
-                                        TakeoverReading {
-                                            messages: takeover_error_text(&error),
-                                            ..TakeoverReading::default()
-                                        }
-                                    };
-                                    if !reading.messages.is_empty() {
-                                        pump.route_startup_messages(Msg::StartupMessages {
-                                            text: reading.messages,
-                                        });
-                                    }
-                                    pump.route_notify_sink(Msg::NotifySinkRead {
-                                        foreign: reading.foreign_notifier,
-                                    });
-                                    for msg in reading.user_keys.into_msgs() {
-                                        pump.route_claims(msg);
-                                    }
-                                    pump.route_claims(Msg::MappingsClaimed {
-                                        claimed: reading.claimed,
-                                        colon_mapped: reading.colon_mapped,
-                                        generation: pump.generation(),
-                                    });
-                                }
-                            }
-                            Some(Waiter::NotifySinkProbe) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to "nvim's own
-                                    // echo": the chunk never armed, so no
-                                    // reading will ever come, and view holds
-                                    // floats off the screen until this
-                                    // question is answered -- an unanswered
-                                    // arming would leave a window withheld
-                                    // for the life of the engine. A success
-                                    // reply carries nothing the
-                                    // notifications do not
-                                    if error != Value::Nil {
-                                        pump.route_notify_sink(Msg::NotifySinkRead {
-                                            foreign: false,
-                                        });
-                                    }
-                                }
-                            }
-                            Some(Waiter::SwapRecovery { generation }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to "recovered
-                                    // nothing, reported nothing, failed at
-                                    // nothing", the same safe default every
-                                    // decode beside this one takes: the
-                                    // expression is constant, so the only way
-                                    // here is an engine that could not answer
-                                    // at all, and announcing a recovery,
-                                    // redrawing over a report or naming a
-                                    // failure would each be a claim about a
-                                    // session nobody read
-                                    let reading = if error == Value::Nil {
-                                        decode_swap_recovery_reply(&result)
-                                    } else {
-                                        SwapRecoveryReading::default()
-                                    };
-                                    pump.route_swap_recovery(Msg::SwapRecovered {
-                                        generation,
-                                        recovered: reading.recovered,
-                                        reported: reading.reported,
-                                        failure: reading.failure,
-                                        empty: reading.empty,
-                                        swap_off: reading.swap_off,
-                                        entered: reading.entered,
-                                    });
-                                }
-                            }
-                            Some(Waiter::NativeWindow {
-                                generation,
-                                surface,
-                            }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to no
-                                    // handle, the same safe default
-                                    // decode_buffer_list_reply takes: the
-                                    // surface draws nothing and binds no
-                                    // pane to a window that may not exist
-                                    let win = if error == Value::Nil {
-                                        crate::nvim_api::native_window::decode_native_window_reply(
-                                            &result,
-                                        )
-                                    } else {
-                                        None
-                                    };
-                                    match win {
-                                        Some(win) => {
-                                            pump.route_native_window(Msg::NativeWindowOpened {
-                                                generation,
-                                                surface,
-                                                win,
-                                            });
-                                        }
-                                        // an error reply, or a nil one
-                                        // `decode_native_window_reply`
-                                        // could not read as a handle,
-                                        // still has to clear the
-                                        // surface's `pending_open` flag --
-                                        // dropping this arm silently left
-                                        // that flag stuck once the call
-                                        // failed, refusing every later
-                                        // open of the surface
-                                        None => {
-                                            pump.route_native_window(Msg::NativeWindowOpenFailed {
-                                                generation,
-                                                surface,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                            Some(Waiter::BufferList { generation }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to an empty
-                                    // buffer list, the same "safe default
-                                    // over a stuck generation" precedent
-                                    // decode_hl_probe_reply and
-                                    // decode_mapping_report already follow
-                                    // -- see
-                                    // docs/picker-buffer-list-wire-capture.md
-                                    let buffers = if error == Value::Nil {
-                                        decode_buffer_list_reply(&result)
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    pump.route_buffer_list(Msg::PickerBuffers {
-                                        generation,
-                                        buffers,
-                                    });
-                                }
-                            }
-                            Some(Waiter::LoadHidden { generation, path }) => {
-                                // an error reply degrades to "no handle",
-                                // the same "safe default over a stuck
-                                // generation" precedent decode_buffer_list_reply
-                                // and decode_hl_probe_reply already follow.
-                                // The review surfaces it as a review that
-                                // cannot bind rather than one that silently
-                                // offers an accept with nowhere to write.
-                                let (buf, created, changedtick) = if error == Value::Nil {
-                                    decode_load_hidden_reply(&result)
-                                } else {
-                                    (None, Created::No, 0)
-                                };
-                                // path's hold already exists -- load_hidden
-                                // takes it at issue time, not here -- so this
-                                // only ever fills it in. A Some return means
-                                // a release_hidden call already brought the
-                                // count to zero while this reply was still in
-                                // flight, and nothing else is left to issue
-                                // the delete this connection itself created
-                                // the buffer for, so this thread does it.
-                                if let Some(to_delete) = resolve_hidden_hold(
-                                    &reader_hidden_bufs,
-                                    &path,
-                                    buf,
-                                    matches!(created, Created::Yes),
-                                ) {
-                                    if let Ok(bytes) = encode_message(&RpcMessage::Notification {
-                                        method: "nvim_exec_lua".to_owned(),
-                                        params: vec![
-                                            Value::from(crate::nvim_api::RELEASE_HIDDEN_CHUNK),
-                                            Value::Array(vec![Value::from(to_delete.0)]),
-                                        ],
-                                    }) {
-                                        let _ = reader_outbox.send(bytes);
-                                    }
-                                }
-                                if let Some(pump) = &reader_pump {
-                                    pump.route_hidden_buffer_loaded(Msg::HiddenBufferLoaded {
-                                        generation,
-                                        buf,
-                                        created: matches!(created, Created::Yes),
-                                        changedtick,
-                                    });
-                                }
-                            }
-                            Some(Waiter::AiFs { request_id, write }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // no degrade-to-default here, unlike
-                                    // every generation-gated reply beside
-                                    // it: an unanswered agent request
-                                    // blocks the agent forever, so an
-                                    // error reply becomes an answered
-                                    // refusal instead
-                                    pump.route_ai_fs(crate::nvim_api::decode_ai_fs_reply(
-                                        request_id, write, &error, &result,
-                                    ));
-                                }
-                            }
-                            Some(Waiter::Checktime(call)) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to "no
-                                    // buffer" for a probe, the same "safe
-                                    // default" every generation-gated reply
-                                    // above follows: a probe that could not
-                                    // even ask raises no conflict rather
-                                    // than one that reads as a real answer.
-                                    // A forced reload degrades the other
-                                    // way, to "the reload failed" -- see
-                                    // decode_checktime_reply's own doc.
-                                    pump.route_checktime(crate::nvim_api::decode_checktime_reply(
-                                        call, &error, &result,
-                                    ));
-                                }
-                            }
-                            Some(Waiter::Preview { generation, path }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to "no buffer
-                                    // loaded" (loaded: false), the same
-                                    // "safe default over a stuck generation"
-                                    // precedent decode_buffer_list_reply and
-                                    // decode_hl_probe_reply already follow --
-                                    // see docs/picker-preview-wire-capture.md
-                                    let (loaded, lines) = if error == Value::Nil {
-                                        decode_preview_reply(&result)
-                                    } else {
-                                        (false, Vec::new())
-                                    };
-                                    pump.route_preview(Msg::PickerPreviewReply {
-                                        generation,
-                                        path,
-                                        loaded,
-                                        lines,
-                                    });
-                                }
-                            }
-                            Some(Waiter::FloatRows { win }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to "no
-                                    // rows", the same "safe default"
-                                    // precedent every async reply here
-                                    // follows -- and the safe direction for
-                                    // this one specifically: a float whose
-                                    // rows view could not read is given back
-                                    // to the screen rather than held off it
-                                    let lines = if error == Value::Nil {
-                                        decode_float_rows_reply(&result)
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    pump.route_float_rows(Msg::FloatRows { win, lines });
-                                }
-                            }
-                            Some(Waiter::Rename { generation }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply (including the chunk's
-                                    // own explicit refusal to overwrite an
-                                    // existing destination -- see
-                                    // docs/tree-rename-wire-capture.md)
-                                    // degrades to ok: false, the same "safe
-                                    // default over a stuck generation"
-                                    // precedent every other async reply here
-                                    // follows; either way the file and its
-                                    // buffer, if any, are exactly where they
-                                    // were before this rename was issued
-                                    let ok = error == Value::Nil && decode_rename_reply(&result);
-                                    pump.route_rename(Msg::TreeRenameReply { generation, ok });
-                                }
-                            }
-                            Some(Waiter::CreatePrompt { generation }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply (including the user
-                                    // cancelling the prompt, which nvim
-                                    // reports as an empty-string result, not
-                                    // an error) degrades to `None` the same
-                                    // way; either reading means "no file was
-                                    // named" and the executor must not create
-                                    // one
-                                    let name = if error == Value::Nil {
-                                        decode_prompt_reply(&result)
-                                    } else {
-                                        None
-                                    };
-                                    pump.route_create_prompt(Msg::TreeCreatePromptReply {
-                                        generation,
-                                        name,
-                                    });
-                                }
-                            }
-                            Some(Waiter::RenamePrompt {
-                                generation,
-                                old_path,
-                            }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // same degrade as `CreatePrompt`: an
-                                    // error or a cancelled prompt both mean
-                                    // "no new name was given", so the rename
-                                    // this would otherwise issue must not
-                                    // happen
-                                    let name = if error == Value::Nil {
-                                        decode_prompt_reply(&result)
-                                    } else {
-                                        None
-                                    };
-                                    pump.route_rename_prompt(Msg::TreeRenamePromptReply {
-                                        generation,
-                                        old_path,
-                                        name,
-                                    });
-                                }
-                            }
-                            Some(Waiter::DeleteConfirm { generation, path }) => {
-                                if let Some(pump) = &reader_pump {
-                                    // an error reply degrades to Declined,
-                                    // the same safe-default precedent every
-                                    // other async reply here follows: a
-                                    // delete this decoder cannot confirm the
-                                    // user chose must not happen
-                                    let outcome = if error == Value::Nil {
-                                        decode_delete_confirm_reply(&result)
-                                    } else {
-                                        DeleteConfirmOutcome::Declined
-                                    };
-                                    pump.route_delete_confirm(Msg::TreeDeleteConfirmReply {
-                                        generation,
-                                        path,
-                                        outcome,
-                                    });
-                                }
-                            }
-                            Some(Waiter::Opened { generation }) => {
-                                if let Some(pump) = &reader_pump {
-                                    let window =
-                                        crate::nvim_api::decode_open_reply(&error, &result);
-                                    let _ =
-                                        pump.route_msg(Msg::PickedOpened { generation, window });
-                                }
-                            }
-                            // a chunk that ran schedules its answer as a
-                            // bridge event, and one nvim refused never will
-                            Some(Waiter::ReplayFlush { generation }) => {
-                                if let (Some(pump), false) = (&reader_pump, error == Value::Nil) {
-                                    pump.route_replay_flushed(Msg::ReplayFlushed { generation });
-                                }
-                            }
-                            None => {}
-                        }
+                        reply::resolve(
+                            waiter,
+                            error,
+                            result,
+                            &reader_pump,
+                            &reader_hidden_bufs,
+                            &reader_outbox,
+                        );
                     }
                     Ok(RpcMessage::Notification { method, params }) => {
                         if let Some(pump) = &reader_pump {
@@ -1091,9 +666,12 @@ impl EngineHandle {
                                     Some(msg @ Msg::NotifySinkRead { .. }) => {
                                         pump.route_notify_sink(msg);
                                     }
-                                    Some(msg @ Msg::ReplayFlushed { .. }) => {
-                                        pump.route_replay_flushed(msg);
-                                    }
+                                    Some(
+                                        msg @ (Msg::ReplayFlushed { .. }
+                                        | Msg::ReplayRan { .. }
+                                        | Msg::SettleStarted { .. }
+                                        | Msg::StartupPrompt { .. }),
+                                    ) => pump.route_replay_flushed(msg),
                                     // sent only when they moved, on the
                                     // same terms
                                     Some(
@@ -1239,9 +817,9 @@ impl EngineHandle {
                                 result: Value::Nil,
                             };
                             // a reply that fails to encode is dropped, and
-                            // nvim then waits inside `VimLeavePre` until this
-                            // thread's own stop routes through
-                            // `graceful_kill`'s 500ms backstop -- bounded,
+                            // nvim then waits inside `VimLeavePre` until view
+                            // ends the connection, whose teardown kills an
+                            // editor still running at its bound -- bounded,
                             // never wedged
                             if let Ok(bytes) = encode_message(&resp) {
                                 let _ = reader_outbox.send(bytes);
@@ -1309,22 +887,8 @@ impl EngineHandle {
                     }
                 }
             }
-            // published before the stop is routed and before the drain
-            // below: every finding this thread had to make is made by here,
-            // and the route is a blocking send whose channel a stalled loop
-            // can leave full -- a waiter held behind that would be waiting
-            // on the loop rather than on the reader
-            publish_reader_done(&reader_pending, &reader_settled, &reader_done_flag);
-            if let Some(pump) = &reader_pump {
-                // blocking send: the reader is already exiting either way,
-                // and a dropped EngineStopped is unrecoverable, not merely
-                // best-effort (see damage.rs module docs' bounded channel
-                // contract)
-                pump.route_engine_stopped(fatal_reason);
-            }
-            // engine is gone: fail every in-flight request instead of hanging
-            crate::diagnose(|| "closed by the reader: the stream ended".to_string());
-            close_and_drain(&reader_pending, &reader_settled);
+            reader_end.reason = fatal_reason;
+            drop(reader_end);
         });
         Self {
             channel_id: 0,
@@ -2087,55 +1651,6 @@ impl EngineHandle {
     }
 }
 
-/// Publishes that the reader thread is done with the stream and wakes
-/// everyone waiting on that fact.
-///
-/// The flag is stored under the same lock a waiter holds while it tests
-/// the predicate, so a waiter that has just found it unset is either still
-/// inside that critical section -- and so has not begun waiting yet -- or
-/// already parked on the condvar and reached by the notification below. A
-/// store outside the lock can land between those two moments, and the
-/// waiter then sleeps out its whole timeout on a condition that already
-/// holds.
-fn publish_reader_done(pending: &Pending, settled: &Condvar, done: &AtomicBool) {
-    let guard = pending.lock().unwrap_or_else(PoisonError::into_inner);
-    done.store(true, Ordering::Release);
-    drop(guard);
-    settled.notify_all();
-}
-
-/// Marks the connection closed and drains every pending waiter with
-/// [`EngineError::Closed`] in one critical section, so a `send_request`
-/// racing this call either lands before that section (and gets drained
-/// here) or observes `closed == true` and never inserts at all. An
-/// `HlProbe` waiter has nothing to send a `Closed` error to (nothing is
-/// blocked on it), so it is dropped silently -- its `Msg::HlProbeReply`
-/// simply never arrives, which `update()` already treats identically to any
-/// other reply that never lands (the pre-probe fallback in
-/// `Theme::from_hl`).
-fn close_and_drain(pending: &Pending, settled: &Condvar) {
-    let mut p = pending.lock().unwrap_or_else(PoisonError::into_inner);
-    let doomed: Vec<Waiter> = p.waiters.drain().map(|(_, waiter)| waiter).collect();
-    // flipped between taking the waiters out of the map and failing them,
-    // with a release paired against [`EngineHandle::is_closed`]'s acquire,
-    // so both readings of the flag hold: nothing is left waiting on a reply
-    // once an observer can see `true`, and a caller handed `Closed` can
-    // never look at the flag and be told the connection is fine. Ordering
-    // the two the other way round makes one of those false whichever way it
-    // is written, and both are load-bearing -- the first for an observer
-    // deciding the connection is gone, the second for the test that pins
-    // it. Still one critical section, so the insert-versus-drain race the
-    // shared lock exists to close is unaffected.
-    p.closed.store(true, Ordering::Release);
-    for waiter in doomed {
-        if let Waiter::Reply(tx) = waiter {
-            let _ = tx.send(Err(EngineError::Closed));
-        }
-    }
-    drop(p);
-    settled.notify_all();
-}
-
 fn encode_message(msg: &RpcMessage) -> Result<Vec<u8>, EngineError> {
     let mut buf = Vec::new();
     rmpv::encode::write_value(&mut buf, &msg.to_value())
@@ -2145,8 +1660,13 @@ fn encode_message(msg: &RpcMessage) -> Result<Vec<u8>, EngineError> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::decode::{
+        decode_accent_probe_reply, decode_float_rows_reply, decode_hl_probe_reply,
+        decode_preview_reply,
+    };
     use super::*;
+    use crate::hidden_buffers::{decode_load_hidden_reply, Created};
     use crate::rpc::RpcMessage;
     use rmpv::Value;
     use view_core::msg::RegisterType;
@@ -2444,6 +1964,79 @@ mod tests {
             reason.contains("view_vim_enter"),
             "fatal reason must name the method that could not be routed: {reason}"
         );
+    }
+
+    /// A stream that panics on its first read, once `go` is signalled.
+    struct PanicsOnRead(mpsc::Receiver<()>);
+
+    impl Read for PanicsOnRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.0.recv();
+            panic!("the stream fails");
+        }
+    }
+
+    /// A pipe that panics on every write.
+    struct PanicsOnWrite;
+
+    impl Write for PanicsOnWrite {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            panic!("the pipe fails");
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A panic in the reader ends the connection the way the stream ending
+    /// does: the loop hears the engine stopped, with a reason, and the
+    /// handle reads closed.
+    #[test]
+    fn a_reader_that_panics_stops_the_engine_and_closes_the_handle() {
+        let _watchdog = view_test_support::watchdog();
+        let (go, wait) = mpsc::channel();
+        let pump = PumpShared::new();
+        let (tx, rx) = mpsc::sync_channel::<Msg>(4);
+        let _dpump = pump.attach_sink(tx);
+        let h = EngineHandle::start_pumped(
+            PanicsOnRead(wait),
+            std::io::sink(),
+            Arc::clone(&pump),
+            #[cfg(any(unix, windows))]
+            None,
+        );
+        go.send(()).unwrap();
+        let stopped = rx
+            .recv_timeout(view_test_support::host_deadline(Duration::from_secs(2)))
+            .expect("the reader's panic stops the engine");
+        assert!(
+            matches!(
+                &stopped,
+                Msg::EngineStopped { reason: Some(reason), .. }
+                    if reason == "view's reader of the editor connection failed"
+            ),
+            "{stopped:?}"
+        );
+        assert!(matches!(
+            h.request("nvim_get_mode", vec![]),
+            Err(EngineError::Closed)
+        ));
+        assert!(h.is_closed());
+    }
+
+    /// A panic in the writer fails the request it was writing and closes
+    /// the handle.
+    #[test]
+    fn a_writer_that_panics_fails_its_request_and_closes_the_handle() {
+        let _watchdog = view_test_support::watchdog();
+        let (our_read, _peer_write) = std::io::pipe().unwrap();
+        let (h, _n) = EngineHandle::start(our_read, PanicsOnWrite);
+        assert!(matches!(
+            h.request("nvim_get_mode", vec![]),
+            Err(EngineError::Closed)
+        ));
+        assert!(h.is_closed());
     }
 
     #[test]
@@ -4234,6 +3827,56 @@ mod tests {
         );
     }
 
+    /// The notification the shipped hand-off chunk sent a real nvim 0.12.4
+    /// for `:edit pic.png` (`docs/open-handoff-wire-capture.md`), as the
+    /// bytes read off the channel.
+    #[test]
+    fn a_captured_bridge_open_event_decodes_to_the_path_it_names() {
+        const CAPTURED: &str = "9302ab766965775f62726964676592a46f70656ed9302f726f6f742f2e\
+            636c617564652f746d702f7335622f7431352f776972652f726f6f742d564761762f7069632e706e67";
+        let bytes: Vec<u8> = (0..CAPTURED.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&CAPTURED[at..at + 2], 16).unwrap())
+            .collect();
+        let notification = rmpv::decode::read_value(&mut bytes.as_slice()).unwrap();
+        let [kind, method, params] = notification.as_array().unwrap().as_slice() else {
+            unreachable!("got {notification:?}");
+        };
+        assert_eq!(
+            (kind.as_u64(), method.as_str()),
+            (Some(2), Some("view_bridge"))
+        );
+        let decoded = decode_bridge_event(params.as_array().unwrap());
+        assert!(
+            matches!(
+                &decoded,
+                Some(Msg::OpenHandedOver { path })
+                    if path == std::path::Path::new(
+                        "/root/.claude/tmp/s5b/t15/wire/root-VGav/pic.png"
+                    )
+            ),
+            "got {decoded:?}"
+        );
+    }
+
+    #[test]
+    fn a_bridge_open_pattern_skipped_event_decodes_its_autocmd() {
+        let decoded = decode_bridge_event(&[
+            Value::from("open_pattern_skipped"),
+            Value::from("BufWinEnter"),
+            Value::from("["),
+            Value::from("broken"),
+        ]);
+        assert!(
+            matches!(
+                &decoded,
+                Some(Msg::OpenPatternSkipped { event, pattern, group })
+                    if event == "BufWinEnter" && pattern == "[" && group == "broken"
+            ),
+            "got {decoded:?}"
+        );
+    }
+
     #[test]
     fn a_bridge_git_event_decodes_the_branch_name() {
         let decoded = decode_bridge_event(&[Value::from("git"), Value::from("main")]);
@@ -4346,6 +3989,48 @@ mod tests {
         );
     }
 
+    /// The start of a flush's callback and of a settle carry their
+    /// generation, and a settle carries its milliseconds and whether it
+    /// reached its cap.
+    #[test]
+    fn a_bridge_replay_start_and_settle_time_decode() {
+        let ran = decode_bridge_event(&[Value::from("replay_ran"), Value::from(8)]);
+        assert!(
+            matches!(ran, Some(Msg::ReplayRan { generation: 8 })),
+            "got {ran:?}"
+        );
+        let started = decode_bridge_event(&[Value::from("settle_started"), Value::from(9)]);
+        assert!(
+            matches!(started, Some(Msg::SettleStarted { generation: 9 })),
+            "got {started:?}"
+        );
+        let settled =
+            decode_bridge_event(&[Value::from("settled"), Value::from(1250), Value::from(true)]);
+        assert!(
+            matches!(settled, Some(Msg::EngineSettled { after, capped: true, prompted: None }) if after.as_millis() == 1250),
+            "got {settled:?}"
+        );
+        let prompted = decode_bridge_event(&[
+            Value::from("settled"),
+            Value::from(40),
+            Value::from(false),
+            Value::from("confirm"),
+        ]);
+        assert!(
+            matches!(&prompted, Some(Msg::EngineSettled { prompted: Some(kind), .. }) if kind == "confirm"),
+            "got {prompted:?}"
+        );
+        let prompt = decode_bridge_event(&[
+            Value::from("startup_prompt"),
+            Value::from(9),
+            Value::from("input"),
+        ]);
+        assert!(
+            matches!(&prompt, Some(Msg::StartupPrompt { generation: 9, kind }) if kind == "input"),
+            "got {prompt:?}"
+        );
+    }
+
     /// The escape timing, whose payload is a string because the chunk
     /// resolves nvim's own two sentinels into it and the wire carries only
     /// the resolved count. Zero is the answer both of them resolve to, and
@@ -4374,25 +4059,71 @@ mod tests {
         }
     }
 
-    /// `window zoom`'s own floor, off the same two-argument shape `buffer`
-    /// and `diagnostics` use: a sibling reader takes width before height,
-    /// the order `relay_min_pane_size` sends them in.
+    /// A `layout` report in the order `layout_report_lua!` sends it: the
+    /// tabpage, the generation, the zoomed window, the current window,
+    /// `winwidth` before `winheight`, and each window's id, columns, rows
+    /// and squeeze.
     #[test]
-    fn a_bridge_min_pane_size_event_decodes_width_then_height() {
+    fn a_bridge_layout_event_decodes_in_the_order_it_is_sent() {
         let decoded = decode_bridge_event(&[
-            Value::from("min_pane_size"),
-            Value::from(5u64),
-            Value::from(2u64),
+            Value::from("layout"),
+            Value::from(1u64),
+            Value::from(7u64),
+            Value::from(1000u64),
+            Value::from(1001u64),
+            Value::from(20u64),
+            Value::from(3u64),
+            Value::Array(vec![
+                Value::Array(vec![
+                    Value::from(1000u64),
+                    Value::from(78u64),
+                    Value::from(24u64),
+                    Value::from(0u64),
+                    Value::from(0u64),
+                    Value::from(false),
+                    Value::from(true),
+                ]),
+                Value::Array(vec![
+                    Value::from(1001u64),
+                    Value::from(1u64),
+                    Value::from(70_000u64),
+                    Value::from(2u64),
+                    Value::from(79u64),
+                    Value::from(true),
+                    Value::from(false),
+                ]),
+            ]),
         ]);
-        assert!(
-            matches!(
-                decoded,
-                Some(Msg::MinPaneSizeChanged {
-                    width: 5,
-                    height: 2
-                })
-            ),
-            "got {decoded:?}"
+        let Some(Msg::LayoutReported(report)) = decoded else {
+            panic!("got {decoded:?}");
+        };
+        assert_eq!(
+            (report.tab, report.generation, report.zoom, report.current),
+            (1, 7, 1000, 1001)
+        );
+        assert_eq!(report.focus, (20, 3));
+        let windows: Vec<_> = report
+            .windows
+            .iter()
+            .map(|w| {
+                (
+                    w.win,
+                    w.width,
+                    w.height,
+                    w.row,
+                    w.col,
+                    w.narrowest,
+                    w.shortest,
+                )
+            })
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                (1000, 78, 24, 0, 0, false, true),
+                (1001, 1, u16::MAX, 2, 79, true, false)
+            ],
+            "a size past u16 is clamped"
         );
     }
 

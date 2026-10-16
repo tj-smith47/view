@@ -213,7 +213,7 @@ fn announce(landed: &Replicate, at: Progress, class: &str, max_load: f64) {
 /// checked out again.
 fn measured_commit() -> Option<String> {
     let out = std::process::Command::new("git")
-        .args(["describe", "--always", "--dirty"])
+        .args(["--no-optional-locks", "describe", "--always", "--dirty"])
         .current_dir(workspace_root())
         .output()
         .ok()?;

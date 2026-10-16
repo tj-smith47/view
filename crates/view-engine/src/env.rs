@@ -28,10 +28,12 @@
 //!   resolving credentials and configuration out of the operator's home is
 //!   exactly the channel being closed. [`HERMETIC_HOME_VAR`] records where
 //!   a hermetic child's `HOME` points instead.
-//! - `XDG_RUNTIME_DIR`: names where the child writes its server socket, not
-//!   where it reads configuration or code from, and a private replacement
-//!   deep inside a scratch tree risks overflowing the 104-byte limit on a
-//!   Unix socket path, turning a hygiene measure into a spawn failure.
+//! - `XDG_RUNTIME_DIR`: names where server sockets go, the engine's own in a
+//!   `view/` directory under it and those of the editors the child starts in
+//!   its terminals, not where it reads configuration or code from. A private
+//!   replacement deep inside a scratch tree risks overflowing the 104-byte
+//!   limit on a Unix socket path, turning a hygiene measure into a spawn
+//!   failure.
 //! - `LUA_INIT` and `LUA_PATH_5_1`: LuaJIT honours neither inside Neovim
 //!   (confirmed against the pinned binary: an `LUA_INIT` print never runs,
 //!   and a module reachable only through `LUA_PATH_5_1` fails to resolve),
@@ -408,7 +410,7 @@ pub const CLIENT_FORWARDED_VARS: &[&str] = &[
 /// - `TERM`, `COLORTERM`: what the child derives its capability tier from,
 ///   which a measurement pins deliberately.
 /// - `TMPDIR`, `XDG_RUNTIME_DIR` and the Windows temp variables: where the
-///   child writes scratch files and its server socket. Replacing
+///   child writes scratch files and server sockets. Replacing
 ///   `XDG_RUNTIME_DIR` risks overflowing the 104-byte Unix socket path
 ///   limit, turning a hygiene measure into a spawn failure.
 /// - `LANG`, `LANGUAGE` and the `LC_` prefix: the locale reaches the child

@@ -107,6 +107,7 @@ impl SubmitHold {
         self.evicted = 0;
         self.armed_line.clear();
         self.armed_unshown = false;
+        self.entering = None;
     }
 
     /// Whether `line` is the report of a timed-out line by its text.

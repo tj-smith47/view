@@ -1,0 +1,17 @@
+#!/bin/sh
+# A stand-in for a git whose own child outlives it holding stdout: a
+# submodule's status or a filter still running when git is killed, or after
+# git has exited on its own. For the deadline on a status refresh, which a
+# read that waits for the pipe to close would overrun.
+#
+# The child's pid goes in grandchild.pid in the working directory, so the
+# test can end it. With exit-now in the working directory this script exits
+# at once; otherwise it waits to be killed.
+set -eu
+
+sleep 30 &
+echo "$!" > grandchild.pid
+if [ -e exit-now ]; then
+  exit 0
+fi
+exec sleep 30

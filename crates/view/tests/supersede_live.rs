@@ -328,13 +328,17 @@ const REPORT_BUDGET: Duration = Duration::from_secs(10);
 /// once as a window, once as a buffer entering it -- so the holder a case
 /// is about is not always the first one reported for the window.
 fn reported_holding(rx: &std::sync::mpsc::Receiver<Msg>, channel: &str, holder: &str) -> bool {
-    common::drain_until(rx, REPORT_BUDGET, |msg| match msg {
-        Msg::ChannelHeld {
-            channel: name,
-            holder: found,
-        } if name == channel && found == holder => Some(()),
-        _ => None,
-    })
+    common::drain_until(
+        rx,
+        view_test_support::host_deadline(REPORT_BUDGET),
+        |msg| match msg {
+            Msg::ChannelHeld {
+                channel: name,
+                holder: found,
+            } if name == channel && found == holder => Some(()),
+            _ => None,
+        },
+    )
     .is_some()
 }
 
@@ -711,10 +715,14 @@ fn a_hold_that_finds_nvims_own_value_names_nobody() {
             channels::ChannelValue::Int(0),
         );
     }
-    let stray = common::drain_until(&rx, Duration::from_secs(2), |msg| match msg {
-        Msg::ChannelHeld { channel, holder } => Some(format!("{channel} = {holder}")),
-        _ => None,
-    });
+    let stray = common::drain_until(
+        &rx,
+        view_test_support::host_deadline(Duration::from_secs(2)),
+        |msg| match msg {
+            Msg::ChannelHeld { channel, holder } => Some(format!("{channel} = {holder}")),
+            _ => None,
+        },
+    );
     assert!(
         stray.is_none(),
         "a hold of an untouched config found a holder to name: {stray:?}"
@@ -738,10 +746,14 @@ fn a_re_hold_over_its_own_earlier_value_reports_nothing_but_a_third_partys_still
         Scope::Global,
         channels::ChannelValue::Int(0),
     );
-    common::drain_until(&rx, Duration::from_secs(2), |msg| match msg {
-        Msg::ChannelHeld { .. } => Some(()),
-        _ => None,
-    });
+    common::drain_until(
+        &rx,
+        view_test_support::host_deadline(Duration::from_secs(2)),
+        |msg| match msg {
+            Msg::ChannelHeld { .. } => Some(()),
+            _ => None,
+        },
+    );
 
     hold(
         &engine.handle,
@@ -749,10 +761,14 @@ fn a_re_hold_over_its_own_earlier_value_reports_nothing_but_a_third_partys_still
         Scope::Global,
         channels::ChannelValue::Int(2),
     );
-    let self_targeted = common::drain_until(&rx, Duration::from_secs(2), |msg| match msg {
-        Msg::ChannelHeld { channel, holder } => Some(format!("{channel} = {holder}")),
-        _ => None,
-    });
+    let self_targeted = common::drain_until(
+        &rx,
+        view_test_support::host_deadline(Duration::from_secs(2)),
+        |msg| match msg {
+            Msg::ChannelHeld { channel, holder } => Some(format!("{channel} = {holder}")),
+            _ => None,
+        },
+    );
     assert!(
         self_targeted.is_none(),
         "a re-hold reported the value its own earlier hold left there: {self_targeted:?}"

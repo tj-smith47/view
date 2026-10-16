@@ -767,6 +767,8 @@ impl ReferenceSession {
             // session does not have (it attaches without `stdout_tty`, so
             // nvim never sends one here in the first place)
             | UiEvent::UiSend { .. }
+            // asks the UI to stop its own process, which moves no cell
+            | UiEvent::Suspend
             // the placement vocabulary: where a grid sits on screen, which
             // only a compositor needs. This applier holds grids, never a
             // picture built out of them, and the comparison a multigrid

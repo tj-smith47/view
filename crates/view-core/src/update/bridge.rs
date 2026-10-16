@@ -82,14 +82,6 @@ pub(super) fn on_showtabline(model: &mut Model, value: u8) -> Vec<Effect> {
     Vec::new()
 }
 
-/// Nothing paints on this one: `window zoom` reads
-/// [`Model::native_min_pane_size`] the next time it runs, with no repaint
-/// involved, so a reading that only moves the floor changes no cell.
-pub(super) fn on_min_pane_size(model: &mut Model, width: u16, height: u16) -> Vec<Effect> {
-    model.native_min_pane_size = (width, height);
-    Vec::new()
-}
-
 /// One window's own status, which is what its tile's frame edge reads.
 ///
 /// Compared before it is stored, since a report that left the fields where
@@ -97,8 +89,15 @@ pub(super) fn on_min_pane_size(model: &mut Model, width: u16, height: u16) -> Ve
 pub(super) fn on_window_status(
     model: &mut Model,
     win: WinHandle,
-    status: WindowStatus,
+    mut status: WindowStatus,
 ) -> Vec<Effect> {
+    if let Some(&(row, col, lines)) = model.window_cursor.get(&win) {
+        status.row = row;
+        status.col = col;
+        if let Some(lines) = lines {
+            status.lines = lines;
+        }
+    }
     if model.window_status.get(&win) == Some(&status) {
         return Vec::new();
     }
@@ -111,8 +110,8 @@ pub(super) fn on_window_status(
 
 /// The cursor position `win_viewport` carries, folded into the window's
 /// status so its tile's ruler follows every motion with no report from the
-/// bridge. A window the bridge has not reported yet is left alone: its
-/// first report reads the cursor itself.
+/// bridge. It is kept for a window the bridge has not reported yet as well,
+/// and its first report takes it in place of the cursor that report read.
 ///
 /// `curline` and `curcol` are 0-based, `curcol` in bytes, which is what the
 /// report's `nvim_win_get_cursor` reads too, so both put the same number on
@@ -129,12 +128,14 @@ pub(super) fn on_window_cursor(
     curcol: u64,
     line_count: Option<u64>,
 ) {
+    let row = saturate_u32(curline.saturating_add(1));
+    let col = saturate_u32(curcol.saturating_add(1));
+    let counted = line_count.map(saturate_u32);
+    model.window_cursor.insert(win, (row, col, counted));
     let Some(status) = model.window_status.get_mut(&win) else {
         return;
     };
-    let row = saturate_u32(curline.saturating_add(1));
-    let col = saturate_u32(curcol.saturating_add(1));
-    let lines = line_count.map_or(status.lines, saturate_u32);
+    let lines = counted.unwrap_or(status.lines);
     let shown = status.kind.segments();
     // a column that moved under a tile showing only the line count, or a
     // count that moved under one showing only the position, changes no cell

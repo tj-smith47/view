@@ -1,0 +1,30 @@
+#!/bin/sh
+# A stand-in for an editor that fails at start, the way VIEW_REFUSING names:
+#   refused   says it cannot listen, and exits
+#   other     says something else, and exits
+#   lingering says it cannot listen, and keeps running
+# Each start appends `listen` or `default` to VIEW_REFUSING_LOG.
+set -eu
+
+listen=default
+for a do
+  if [ "$a" = --listen ]; then
+    listen=listen
+  fi
+done
+echo "$listen" >>"$VIEW_REFUSING_LOG"
+case "$VIEW_REFUSING" in
+  (refused)
+    echo 'nvim: Failed to --listen: permission denied' >&2
+    exit 1
+    ;;
+  (other)
+    echo 'E5: some other startup error' >&2
+    exit 1
+    ;;
+  (lingering)
+    echo 'nvim: Failed to --listen: permission denied' >&2
+    exec sleep 10
+    ;;
+esac
+exit 2

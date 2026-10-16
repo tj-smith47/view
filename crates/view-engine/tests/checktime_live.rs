@@ -75,7 +75,7 @@ impl Drop for Scratch {
     }
 }
 
-/// A listener bound at a short path under the system temp dir, with the
+/// A listener bound at a short path ([`ScratchDir::for_sockets`]), with the
 /// asked-for path symlinked to it. `sun_path` caps a bindable socket path
 /// near 104 bytes and the scratch root's nonce alone puts a path under it
 /// at that edge on CI runners, so the bind never happens at the scratch
@@ -90,7 +90,7 @@ impl Drop for Scratch {
 fn socket_at(path: &std::path::Path) -> (std::os::unix::net::UnixListener, ScratchDir) {
     static NONCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = ScratchDir::new(&format!("ct-sock-{n}")).expect("a directory for the socket");
+    let dir = ScratchDir::for_sockets(&format!("ct-sock-{n}")).expect("a directory for the socket");
     let short = dir.join("s.sock");
     let listener =
         std::os::unix::net::UnixListener::bind(&short).expect("bind a socket at a short path");

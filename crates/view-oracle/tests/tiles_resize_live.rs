@@ -13,7 +13,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use view_oracle::{PtySession, QueryPolicy};
 use view_test_support::host_deadline;
@@ -39,7 +39,9 @@ const POLICY: QueryPolicy = QueryPolicy::AnswerFullTier;
 /// has moved the cursor a column right on the first line as its last act,
 /// so the frame that carries it is the last one the resize paints. The
 /// first line's first columns stay on screen at every size, so the move
-/// scrolls nothing.
+/// scrolls nothing. `resized_mark(0)` stands once nvim has run
+/// [`mark_resizes`]: nvim takes a resize ahead of the keys still queued,
+/// so a resize sent before then fires no handler.
 fn resized_mark(count: u32) -> impl Fn(&vt100::Screen) -> bool {
     let mark = mark_text(count);
     move |screen| screen.contents().contains(&mark)
@@ -47,14 +49,16 @@ fn resized_mark(count: u32) -> impl Fn(&vt100::Screen) -> bool {
 
 /// The status row's text [`resized_mark`] looks for.
 fn mark_text(count: u32) -> String {
-    format!(" 1:{} ", count + 1)
+    format!(" 1:{} ", count + 2)
 }
 
 /// The command that counts resizes into [`resized_mark`], after `first`.
+/// It starts the cursor a column off the one a file opens on, so the mark
+/// says the command has run.
 fn mark_resizes(first: &str) -> String {
     format!(
-        "\x1b:let g:resizes = 0 | autocmd VimResized * {first}let g:resizes += 1 \
-         | call cursor(1, g:resizes + 1)\r"
+        "\x1b:let g:resizes = 0 | call cursor(1, 2) | autocmd VimResized * \
+         {first}let g:resizes += 1 | call cursor(1, g:resizes + 2)\r"
     )
 }
 
@@ -234,19 +238,54 @@ fn stub_agent(paths: &common::ScratchPaths) -> String {
     )
 }
 
-/// Dismisses launch notices until `settled` reads the screen. A launch
-/// notice is a frame of its own standing over a tile.
+/// Waits up to [`BUDGET`] for `settled` to read the screen, dismissing each
+/// launch notice that stands in its way. A notice is only dismissed while
+/// one is on screen, so the keys that dismiss it never reach anything else.
 fn settle(session: &mut PtySession, what: &str, mut settled: impl FnMut(&vt100::Screen) -> bool) {
-    let mut dismissed = 0;
-    while !session.wait_for_screen(host_deadline(Duration::from_millis(500)), &mut settled) {
+    let deadline = Instant::now() + host_deadline(BUDGET);
+    loop {
+        let mut shown = 0;
         assert!(
-            dismissed < 8,
+            session.wait_for_screen(
+                deadline.saturating_duration_since(Instant::now()),
+                |screen| {
+                    shown = if settled(screen) { 0 } else { notices(screen) };
+                    shown > 0 || settled(screen)
+                }
+            ),
             "{what} never settled; screen:\n{}",
             session.screen()
         );
+        if shown == 0 {
+            return;
+        }
         session.send(b"\x1b:View notifications dismiss\r").unwrap();
-        dismissed += 1;
+        assert!(
+            session.wait_for_screen(
+                deadline.saturating_duration_since(Instant::now()),
+                |screen| { settled(screen) || notices(screen) < shown }
+            ),
+            "{what}: the dismissed notice stayed up; screen:\n{}",
+            session.screen()
+        );
     }
+}
+
+/// How many notices are on screen. A notice is an untitled frame of its own
+/// standing over a tile; the command palette over a tile carries a title.
+fn notices(screen: &vt100::Screen) -> usize {
+    let all = frames(screen, COLS, ROWS);
+    all.iter()
+        .filter(|inner| {
+            (inner.left + 1..inner.right).all(|col| glyph(screen, inner.top, col) == "─")
+                && all.iter().any(|outer| {
+                    outer.top < inner.top
+                        && outer.left < inner.left
+                        && outer.bottom > inner.bottom
+                        && outer.right > inner.right
+                })
+        })
+        .count()
 }
 
 /// Blocks until the recording ends where a painted frame ends, so a replay
@@ -401,10 +440,11 @@ fn resize_under(gaps: bool) {
     // left in the global grid
     let handler = format!("wincmd = | sleep {}m | ", HANDLER.as_millis());
     session.send(mark_resizes(&handler).as_bytes()).unwrap();
+    let marked = resized_mark(0);
     settle(
         &mut session,
         &format!("{look}: the two tiles before the resize"),
-        |screen| mismatch(screen, COLS, ROWS).is_none(),
+        |screen| mismatch(screen, COLS, ROWS).is_none() && marked(screen),
     );
     let before = session.with_screen(|screen| frames(screen, COLS, ROWS));
 
@@ -534,10 +574,9 @@ fn panel_beside_the_tiles(gaps: bool) {
     session.send(b"y").unwrap();
     assert!(
         session.wait_for_screen(BUDGET, |screen| {
-            let contents = screen.contents();
-            !contents.contains("Trust ") && contents.contains("view-ai-stub-agent")
+            composing(screen) && screen.contents().contains("view-ai-stub-agent")
         }),
-        "{look} panel: the panel never opened; screen:\n{}",
+        "{look} panel: the panel never took the keys; screen:\n{}",
         session.screen()
     );
     let digits: String = (0..400).map(wrapped_digit).collect();
@@ -605,6 +644,28 @@ fn sidebar_frame(sidebar: Sidebar, screen: &vt100::Screen, cols: u16, rows: u16)
     }
 }
 
+/// Whether the caret stands on the agent panel's composer row, the first
+/// glyph inside its frame on that row being the prompt's `>`. view puts the
+/// caret there exactly while the panel holds the keys. The trust prompt
+/// goes in the fold that answers it, and the panel takes the keys only once
+/// the open that answer starts has run, so a key typed between the two
+/// reaches nvim.
+fn composing(screen: &vt100::Screen) -> bool {
+    let (row, col) = screen.cursor_position();
+    !screen.contents().contains("Trust ")
+        && sidebar_frame(Sidebar::Agent, screen, COLS, ROWS).is_some_and(|f| {
+            row > f.top
+                && row < f.bottom
+                && col > f.left
+                && col < f.right
+                && (f.left + 1..f.right)
+                    .map(|c| glyph(screen, row, c))
+                    .find(|g| !g.trim().is_empty())
+                    .as_deref()
+                    == Some(">")
+        })
+}
+
 /// The columns `frame` spans, its edges included.
 fn span(frame: Frame) -> u16 {
     frame.right - frame.left + 1
@@ -638,10 +699,9 @@ fn windowed_sidebar_keeps_its_share(sidebar: Sidebar) {
             session.screen()
         );
         session.send(b"y").unwrap();
-        let trusted = |screen: &vt100::Screen| !screen.contents().contains("Trust ");
         assert!(
-            session.wait_for_screen(BUDGET, trusted),
-            "windowed agent: the trust prompt stayed up; screen:\n{}",
+            session.wait_for_screen(BUDGET, composing),
+            "windowed agent: the composer never took the keys; screen:\n{}",
             session.screen()
         );
         session.send(b"hi").unwrap();
@@ -665,7 +725,7 @@ fn windowed_sidebar_keeps_its_share(sidebar: Sidebar) {
     // command
     if sidebar == Sidebar::Agent {
         assert!(
-            session.wait_for("agent: Stub", BUDGET),
+            session.wait_for("Agent: Stub", BUDGET),
             "windowed agent: the tile kept its first title after the agent \
              named itself; screen:\n{}",
             session.screen()
@@ -917,6 +977,7 @@ fn wrapped_text_stays_inside_its_frame(gaps: bool) {
     session.send(mark_resizes(&handler).as_bytes()).unwrap();
     // the command line is a frame of its own too; the split has landed once
     // two frames stand side by side
+    let marked = resized_mark(0);
     settle(
         &mut session,
         &format!("{look} wrap: the two tiles before the resize"),
@@ -924,6 +985,7 @@ fn wrapped_text_stays_inside_its_frame(gaps: bool) {
             let frames = frames(screen, COLS, ROWS);
             matches!(frames.as_slice(), [a, b] if a.top == b.top && a.bottom == b.bottom)
                 && strays(screen, COLS, ROWS).is_none()
+                && marked(screen)
         },
     );
     // the replay starts at the session's first byte, so a cell no frame

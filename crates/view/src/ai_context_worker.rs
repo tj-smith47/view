@@ -24,7 +24,7 @@
 //! instead of a live nvim connection.
 
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 
 use view_core::native::ai_context::EngineReadSnapshot;
 use view_core::native::ai_event::AiCommand;
@@ -136,9 +136,7 @@ pub fn spawn<E: EngineOps + Clone + Send + 'static>(
     ai: AiWorker,
     jobs: mpsc::Receiver<AiContextJob>,
 ) -> std::io::Result<JoinHandle<()>> {
-    thread::Builder::new()
-        .name("view-ai-context".to_owned())
-        .spawn(move || run(&route, &ai, &jobs))
+    view_proc::spawn_thread("view-ai-context", move || run(&route, &ai, &jobs))
 }
 
 fn run<E: EngineOps + Clone>(

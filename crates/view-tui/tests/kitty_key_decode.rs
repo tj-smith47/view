@@ -1,15 +1,15 @@
 //! The keys the kitty keyboard protocol makes reachable, decoded end to end
 //! from terminal bytes to nvim input notation.
 //!
-//! `TerminalGuard::push_keyboard_protocol` sending `CSI > 1 u` is only half
+//! `TerminalGuard::push_keyboard_protocol` sending `CSI > 5 u` is only half
 //! the contract:
 //! the other half is that what a terminal sends back under that flag
-//! survives crossterm's parser and view's encoder as a distinct key. In
+//! survives view's parser and encoder as a distinct key. In
 //! legacy mode a shifted and a plain `<CR>` are the same byte and `<C-i>`
 //! is `<Tab>`, so a default binding on `<S-CR>` is unreachable until both
 //! hold. This is the second half, driven through a real pty on descriptor 0
-//! rather than a hand-built `KeyEvent`, so crossterm's own `CSI u` parse is
-//! part of what is proven.
+//! rather than a hand-built `KeyEvent`, so the input drain's own `CSI u`
+//! parse is part of what is proven.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

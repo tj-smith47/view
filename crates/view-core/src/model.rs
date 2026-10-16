@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// otherwise tell about it.
 pub const STARTUP_MESSAGE_KIND: &str = "startup";
 
-use crate::events::{ModeInfo, PmItem, TabEntry, TabHandle};
+use crate::events::ModeInfo;
 use crate::grid::registry::{self, GridEvent, GridId, GridRegistry};
 use crate::grid::{Grid, GridOp};
 use crate::hl::{HlAttr, HlTable, ProbedDefaults};
@@ -178,6 +178,13 @@ pub struct Model {
     /// (`update::ui_event`), so a session that opens and closes splits all
     /// day holds one record per window on screen and no more.
     pub window_status: std::collections::HashMap<crate::events::WinHandle, WindowStatus>,
+    /// The cursor each window's last `win_viewport` carried: its 1-based
+    /// line and column, and the line count where nvim sent one. nvim sends
+    /// one on every motion, so it is never older than the cursor a `window`
+    /// report read, which the report's scheduled callback can read before
+    /// keys already queued behind it move the cursor. Dropped with the
+    /// window's status.
+    pub window_cursor: std::collections::HashMap<crate::events::WinHandle, (u32, u32, Option<u32>)>,
     /// The corner the last `update` stacked notices from and the column it
     /// placed them in, or `None` while nothing is on the stack. A message
     /// reads it to find the armed toast's slot without placing the column
@@ -245,6 +252,8 @@ pub struct Model {
     /// pill's left edge: three windows open on three machines look alike
     /// until one of them says which machine it is.
     pub remote: Option<String>,
+    /// Which classes an opened path may sort into besides text.
+    pub open: crate::native::open::OpenConfig,
     /// Every listed buffer, as the bridge's `buffers` trigger last
     /// reported them. Empty until the first report, and replaced whole by
     /// each one after it.
@@ -267,16 +276,6 @@ pub struct Model {
     /// session that reserved no row and read the option late would shift
     /// every window down a frame later.
     pub showtabline: u8,
-    /// nvim's own `winminwidth`/`winminheight`, as the bridge last relayed
-    /// them: the floor `<C-w>_<C-w>|` squeezes a tiled sibling to, which
-    /// `update::surfaces::tile_is_zoomed` reads a sibling against. nvim's
-    /// own default is `1`.
-    ///
-    /// Holds nvim's default until the bridge's first reading arrives, the
-    /// same way [`Self::showtabline`] does: `window zoom` reads real
-    /// layout from the first press on, so the floor it compares against
-    /// has to be real from the first press too.
-    pub native_min_pane_size: (u16, u16),
     /// Whether `[native] tabline` is still the value the look derived, so
     /// a later `:View ui panes` flip derives it again.
     ///
@@ -476,6 +475,7 @@ impl Model {
             look: Look::default(),
             detected_look: Detected::default(),
             window_status: std::collections::HashMap::new(),
+            window_cursor: std::collections::HashMap::new(),
             notice_held: None,
             tile_titles: TileTitles::new(),
             palette_enabled: false,
@@ -485,12 +485,12 @@ impl Model {
             cmdline_floats: crate::native::palette::CmdlineFloats::default(),
             cwd: PathBuf::new(),
             remote: None,
+            open: crate::native::open::OpenConfig::default(),
             buffers: Vec::new(),
             tabline_shows: crate::native::pill::TablineShows::default(),
             pill_caps: None,
             tree_icons: None,
             showtabline: crate::native::pill::DEFAULT_SHOWTABLINE,
-            native_min_pane_size: (1, 1),
             tabline_follows_look: true,
             fit_active: false,
             colorscheme: None,
@@ -1143,6 +1143,26 @@ impl Model {
         true
     }
 
+    /// Moves an open tree to the top of the overlay stack, beneath a
+    /// prompt standing there, and answers whether a tree was open.
+    pub fn raise_tree(&mut self) -> bool {
+        let Some(pos) = self
+            .overlays
+            .iter()
+            .position(|overlay| matches!(overlay.kind, OverlayKind::Tree(_)))
+        else {
+            return false;
+        };
+        let tree = self.overlays.remove(pos);
+        let beneath_prompt = matches!(
+            self.overlays.last().map(|overlay| &overlay.kind),
+            Some(OverlayKind::Prompt(_))
+        );
+        let at = self.overlays.len() - usize::from(beneath_prompt);
+        self.overlays.insert(at, tree);
+        true
+    }
+
     /// The agent session's persistent state: transcript, pending
     /// permission, pending edits, stats. Always present -- session lifetime
     /// is model lifetime, not overlay lifetime (see [`Model::ai_panel`]'s
@@ -1565,9 +1585,9 @@ impl EngineModel {
         &self.grids
     }
 
-    /// Every grid and pane, for the two callers that change the window
-    /// look: nothing else may hand the registry a whole replacement, for
-    /// the reason the field's own doc gives.
+    /// Every grid and pane, to change in place: a placement, a claim, the
+    /// window look, a hand-off. The registry itself is never replaced
+    /// through it, for the reason the field's own doc gives.
     #[inline]
     pub(crate) fn grids_mut(&mut self) -> &mut GridRegistry {
         &mut self.grids
@@ -2214,227 +2234,29 @@ mod buffers;
 mod caps;
 mod focus;
 pub(crate) mod held;
+mod image;
 mod key_log;
 mod look;
 mod messages;
 pub(crate) mod notice;
+mod overlay;
 mod resize;
 mod rows;
 mod window_status;
 
 pub use buffers::{reopen_order, unsaved_files, unsaved_without_swap, BufferEntry};
 pub use caps::{TermCaps, Tier};
+pub use image::DecodedImage;
 pub use look::{Detected, Joined, Look, Panes, MIN_FRAMED_SLOT};
 use messages::is_standing_native_notice;
 pub use messages::{format_at, wrap_toast, MessageEntry, MessageId, Messages};
 pub use notice::{NoticeColumn, NOTICE_COLUMN_MAX};
+pub use overlay::{
+    Focus, MouseCapture, Overlay, OverlayId, OverlayKind, PopupmenuState, TablineState,
+};
 pub use resize::{BorderGrip, ResizeMode, Resized};
 pub use rows::{grid_room_for, grid_target_for, ENGINE_MIN_SIZE, SIZE_FLOOR};
 pub use window_status::{Segments, TileKind, TileTitles, WindowStatus};
-
-/// The open tabs, present once nvim has sent at least one `tabline_update`.
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TablineState {
-    pub current: TabHandle,
-    pub tabs: Vec<TabEntry>,
-}
-
-/// The completion popup menu's current items and selection, present only
-/// while it is open (`popupmenu_show`..`popupmenu_hide`).
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
-pub struct PopupmenuState {
-    pub items: Vec<PmItem>,
-    pub selected: i64,
-    pub row: u64,
-    pub col: u64,
-    pub grid: i64,
-}
-
-impl PopupmenuState {
-    /// Whether this popup is cmdline-sourced (its completion candidates
-    /// come from the command line, e.g. `:set nu<Tab>`) rather than
-    /// buffer-anchored (e.g. insert-mode keyword completion). `grid` is the
-    /// wire's own distinguishing field, captured live in
-    /// `docs/palette-popupmenu-source-wire-capture.md`: `-1` is not a grid
-    /// handle nvim ever assigns to a window, so a cmdline-sourced popup
-    /// sends it as a sentinel; every buffer-anchored popup carries a real,
-    /// non-negative grid handle instead. The command palette renders a
-    /// cmdline-sourced popup's items inline as its own completion rows and
-    /// must never also let it reach the plain `Popupmenu` layer, or the
-    /// same candidates would paint twice in two different places.
-    #[must_use]
-    pub fn is_cmdline_sourced(&self) -> bool {
-        self.grid < 0
-    }
-}
-
-/// Which surface currently owns input focus. Read from
-/// [`Model::focus`]; never stored.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    /// The embedded nvim engine's grid: keys, paste, and mouse route to
-    /// `RpcCall`s.
-    Engine,
-    /// The native overlay identified by `OverlayId` owns the keyboard: keys
-    /// and paste are consumed by that overlay instead of reaching the
-    /// engine. Closing it is overlay-kind-specific rather than a generic
-    /// `<Esc>` rule: a `Prompt` overlay forwards a key it accepts (its
-    /// choice letters, `<CR>`, `<Esc>`) to the engine instead of closing
-    /// itself, since the engine, not view, owns resolving it, and retires
-    /// on the `cmdline_hide` that key comes back as -- the event, not a
-    /// later keystroke, so a cancelled question leaves the screen the
-    /// moment it is cancelled. A prompt nvim's own Lua answered, with no
-    /// key of view's forwarded to it, has no such event to be told apart
-    /// from a re-arm and still closes lazily on the next key. Mouse input
-    /// is the exception, routing by position through [`Model::overlay_at`]
-    /// rather than by focus.
-    Native(OverlayId),
-    /// A windowed surface owns the keyboard: the cursor sits in the window
-    /// view opened for it, so keys route to that surface's own view. It is
-    /// derived from the cursor's own grid, which nvim moves with every
-    /// window command, so a `<C-w>h` into the tree and a click on it reach
-    /// the same answer with nothing of view's involved.
-    Pane(crate::native::geometry::NativeSurface),
-}
-
-/// One open native overlay: which overlay it is, how much of the terminal
-/// it covers, and the feature state it paints and routes from.
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
-pub struct Overlay {
-    /// Identity, stable for as long as the overlay stays open, so an input
-    /// routed to an overlay can be checked against the one that was on top
-    /// when the frame was painted.
-    pub id: OverlayId,
-    /// The share of the terminal it covers; resolved to cells by
-    /// [`Model::overlay_rect`].
-    pub geometry: OverlayBox,
-    /// Which feature this overlay belongs to, and its state.
-    pub kind: OverlayKind,
-}
-
-/// Which native feature an overlay belongs to, carrying that feature's own
-/// state.
-///
-/// **Feature state lives here, inside the stack element, and never in a
-/// parallel `Option` field on [`Model`].** A `Model { picker:
-/// Option<PickerState> }` beside the stack is two facts (open-ness and
-/// presence) that must agree with nothing making them agree, which is the
-/// defect deriving focus from the stack exists to remove. Holding the state
-/// in the element makes an overlay that is open with no state, or holds
-/// state while closed, unrepresentable.
-///
-/// `id` and `geometry` are struct fields rather than per-variant payloads
-/// for the matching reason: no variant can forget them, and
-/// [`Model::focus`] and [`Model::overlay_at`] stay total without a
-/// per-feature arm.
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
-pub enum OverlayKind {
-    /// A modal confirm-class prompt -- nvim blocked in its own input loop,
-    /// waiting for an answer. See [`crate::native::prompt::PromptState`].
-    Prompt(crate::native::prompt::PromptState),
-    /// A fuzzy picker over files, buffers, or a live grep. Unlike a prompt,
-    /// a picker never blocks nvim, so it can sit under a prompt on the
-    /// stack: opening a confirm dialog while a picker is open pushes the
-    /// prompt on top without closing the picker underneath, and
-    /// [`Model::focus`] resolves to the prompt until it closes. The same
-    /// rule holds from the other direction too: a `FeatureInvoke` opening a
-    /// picker while a blocked-engine `Prompt` is already topmost inserts it
-    /// beneath the prompt instead of stealing focus (via
-    /// [`Model::insert_overlay_beneath_top`]), rather than pushing on top
-    /// of it. See [`crate::native::picker::PickerState`].
-    Picker(crate::native::picker::PickerState),
-    /// The file tree sidebar, anchored flush left and full height rather
-    /// than centered like a picker or prompt (see
-    /// [`crate::native::geometry::Anchor::Left`]). Pushed on top like a
-    /// picker, with the identical beneath-a-blocked-prompt fallback: `view`
-    /// has no simultaneous multi-pane focus model, only a single topmost
-    /// focus target, so a tree open beside an active engine buffer is one
-    /// stack entry the same way a picker is, not a second pane. Opening a
-    /// file from the tree issues `RpcCall::OpenPicked` and pops this overlay,
-    /// the same "acting on a row closes the picker" shape a picker's own
-    /// selection has. See [`crate::native::tree::TreeState`].
-    Tree(crate::native::tree::TreeState),
-    /// A `:messages`-style browse of `ToastHistory`'s ring, snapshotted at
-    /// open time. Centered like a picker; navigable over that snapshot
-    /// (`j`/`k`/`<C-d>`/`<C-u>`/`gg`/`G`), with `y` copying the selected
-    /// line verbatim and `d` retracting the standing notice of its family
-    /// (`crate::update::surfaces::message_history_key`). `<Esc>` is
-    /// deliberately not among them: it falls to the `Focus::Native`
-    /// match's generic fallback, which closes exactly this one overlay the
-    /// same way it closes any other. See
-    /// [`crate::native::palette::MessageHistoryState`].
-    MessageHistory(crate::native::palette::MessageHistoryState),
-    /// The key log, live: every mapping that fired, newest first. Opens
-    /// without the keyboard so the keys a person watches fire still reach
-    /// the editor; `:View keys focus` enters it. See
-    /// [`crate::native::key_log::KeyLogView`].
-    KeyLog(crate::native::key_log::KeyLogView),
-    /// The interrupt/restart modal a wedged or lost engine escalates into,
-    /// carrying which wedge opened it and how long that wedge has lasted.
-    /// Pushed on top of whatever is already open, including a blocked-engine
-    /// `Prompt`: an engine that has stopped answering cannot resolve that
-    /// prompt either, so the recovery offer outranks it. See
-    /// [`crate::native::supervision::EngineBusyState`].
-    EngineBusy(crate::native::supervision::EngineBusyState),
-    /// The agent panel, anchored flush right and full height -- the mirror
-    /// of [`OverlayKind::Tree`]'s left-anchored sidebar, sitting beside an
-    /// active buffer rather than centered over it. Pushed like a picker or
-    /// tree, with the identical beneath-a-blocked-prompt fallback. Unlike
-    /// every other overlay here it does not take focus merely by being open
-    /// (see [`Model::takes_focus`]): a running agent session and the engine
-    /// the user is editing in are two peers the user works with at once,
-    /// not a question blocking one or the other, so an engine keystroke
-    /// while the panel is only visible still reaches the engine.
-    ///
-    /// It does take focus, the same as any other overlay here, once the
-    /// user has deliberately entered it (`open`/`focus`/`toggle`, see
-    /// [`crate::native::ai_panel::AiPanelState::focused`]) -- consulted by
-    /// [`Model::takes_focus_now`], not by this static form. A permission
-    /// request blocking the issuing agent's own turn answers through that
-    /// real focus (`route_key`'s `Focus::Native(OverlayKind::Ai)` arm),
-    /// never through a side channel ahead of the ordinary routing that
-    /// every other focus-taking overlay already goes through.
-    ///
-    /// A unit marker, not a payload: the session state it renders lives in
-    /// [`Model::ai_panel`] instead, so that closing this overlay (and
-    /// dropping this variant) never drops the transcript, pending
-    /// permission, or pending edits underneath it. See
-    /// [`crate::native::ai_panel::AiPanelState`].
-    Ai,
-}
-
-/// Opaque identifier for an open native overlay, handed out by
-/// [`Model::push_overlay`]. Unique among open overlays by construction, and
-/// never reused, so a token outliving its overlay names nothing rather than
-/// aliasing a later one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OverlayId(pub u64);
-
-/// Who owns the mouse gesture in flight; see [`Model::mouse_capture`].
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseCapture {
-    /// The named grid's pane received the press, so the rest of the gesture
-    /// is forwarded to that grid wherever the pointer travels -- including
-    /// off the pane entirely, which is why the grid is recorded here rather
-    /// than resolved again per event.
-    Engine(crate::grid::registry::GridId),
-    /// The named overlay received the press.
-    Overlay(OverlayId),
-    /// The command palette received the press: it carries no [`OverlayId`]
-    /// of its own (it paints straight off `engine.cmdline` in either
-    /// placement, never through the overlay stack), so its capture is its
-    /// own variant, which needs no overlay id.
-    Palette,
-    /// A border between two windows, or a sidebar's edge, received the
-    /// press, so the drags that follow move it.
-    Border(BorderGrip),
-}
 
 #[cfg(test)]
 mod tests {

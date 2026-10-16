@@ -287,6 +287,9 @@ fn classify_terminal_revents(
 /// terminal whose input has been read but never delivered -- and nothing
 /// short of a further, unrelated keystroke would end it.
 ///
+/// A lent terminal ([`view_tui::input::set_lent`]) keeps its fds out of
+/// the set too: its bytes are the borrower's.
+///
 /// A terminal handle already marked dead keeps its fds out of the set
 /// (a hung-up descriptor reports ready forever); the wake pipe alone then
 /// still delivers every channel wakeup. `EINTR` retries internally rather
@@ -333,7 +336,9 @@ pub fn poll_readiness(
     // terminal that has gone away is exactly when a SIGHUP arrives, and the
     // classification below reads only the fds after these two
     fds.push(PollFd::from_borrowed_fd(input.fatal_fd(), PollFlags::IN));
-    if !input.is_dead() {
+    // a lent terminal's bytes are the borrower's, and a readable fd nothing
+    // drains would wake this poll in a spin
+    if !input.is_dead() && !view_tui::input::is_lent() {
         fds.push(PollFd::from_borrowed_fd(input.tty_fd(), PollFlags::IN));
         fds.push(PollFd::from_borrowed_fd(input.winch_fd(), PollFlags::IN));
     }

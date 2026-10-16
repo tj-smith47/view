@@ -1,12 +1,9 @@
-//! The guard armed on a tail alone hands the terminal back when that tail
-//! resolves, rather than idling out the cap.
+//! A run the settle cut in half behind a fence the probe already had is
+//! held for the read that finishes it.
 //!
-//! A terminal that answered out of order leaves a half-delivered run behind
-//! a fence that already arrived, and the run has to be held for the read
-//! that finishes it. Nothing else is owed, though: the fence is the probe's
-//! last question. Once the run resolves, keeping the guard would route
-//! every keystroke for the rest of `PROBE_HARD_CAP` through the residue
-//! decoder in exchange for a reply that cannot come.
+//! The guard keeps listening after that run resolves, to the cap, because
+//! a fence can be answered on the terminal's behalf and its own answers
+//! then arrive behind it.
 //!
 //! Descriptor 0 is process state, so this file holds one test.
 #![cfg(unix)]
@@ -28,7 +25,7 @@ const FENCE_THEN_INTRODUCER: &[u8] = b"\x1b[?1;2c\x1b[";
 const ARROW_FINAL: &[u8] = b"A";
 
 #[test]
-fn a_guard_armed_on_a_tail_alone_releases_when_that_tail_resolves() {
+fn a_tail_behind_a_fence_the_probe_had_resolves_to_the_key_it_is() {
     use std::os::fd::AsFd;
 
     // this test's failure mode is a block, not a wrong answer
@@ -82,10 +79,9 @@ fn a_guard_armed_on_a_tail_alone_releases_when_that_tail_resolves() {
     );
 
     assert!(
-        !input.still_listening(),
-        "with its fence long answered and its tail resolved, the guard is \
-         owed nothing and must have handed the terminal back rather than \
-         holding the key path for the rest of the cap"
+        input.still_listening(),
+        "a fence can be answered on the terminal's behalf, so the guard \
+         listens to the cap"
     );
 
     drop(input);

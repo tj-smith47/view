@@ -60,14 +60,17 @@ The agent's plan reads the same way, one row per task: `·` not started,
 The panel is non-modal: `<Esc>` steps out of the composer and leaves the
 panel on screen beside your buffer, and while you are out of it every key
 reaches the editor exactly as it did before. When the panel is open but not
-focused it says so and names the way in (`:View ai focus`), and `<leader>ai`
-puts you back in it. The same key reads the panel before it acts:
+focused it says so and names the way in (`:View ai focus`). `<leader>ai`
+reads the panel and its placement before it acts:
 
 | the panel is | `<leader>ai` |
 | --- | --- |
 | closed | opens it and puts the cursor in the composer |
 | open, and you are in it | closes it |
-| open, and you are not in it | puts you back in it |
+| floating, and you are not in it | puts you back in it |
+| in a window of its own, and you are not in it | closes it |
+
+nvim's window keys reach a panel in a window of its own as well.
 
 Closing it, whichever way you get there, leaves the agent session running,
 and reopening it brings the transcript back where you left it.

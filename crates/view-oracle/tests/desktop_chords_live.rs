@@ -138,6 +138,58 @@ fn wait_for_focus_side(session: &mut PtySession, want_left: bool, timeout: Durat
     })
 }
 
+/// Whether nvim holds a normal-mode mapping for `lhs`, read once every key
+/// sent before it has run. The answer is written over the current buffer's
+/// first line by a command typed behind those keys, which raises no
+/// message. The typed command carries a quote between the tag and the
+/// word, so only the written answer shows them together, and `n` tells one
+/// probe's answer from the last one's.
+fn mapped(session: &mut PtySession, lhs: &str, n: &mut u32) -> bool {
+    *n += 1;
+    let tag = format!("probe{n}:");
+    session
+        .send(
+            format!(
+                "\x1b:call setline(1, '{tag}' . (empty(maparg('{lhs}', 'n')) ? 'unmapped' : 'mapped'))\r"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let (unmapped, mapped) = (format!("{tag}unmapped"), format!("{tag}mapped"));
+    let mut answer = None;
+    assert!(
+        session.wait_for_screen(BUDGET, |screen| {
+            let text = screen.contents();
+            answer = if text.contains(&unmapped) {
+                Some(false)
+            } else if text.contains(&mapped) {
+                Some(true)
+            } else {
+                None
+            };
+            answer.is_some()
+        }),
+        "nvim never answered whether {lhs} is mapped; screen:\n{}",
+        session.screen()
+    );
+    answer.unwrap_or_default()
+}
+
+/// Blocks until nvim's mapping for `lhs` is `want`, which is when a live
+/// profile flip's reissue has landed: nothing on screen changes when it
+/// does.
+fn wait_mapped(session: &mut PtySession, lhs: &str, want: bool, n: &mut u32) {
+    let deadline = std::time::Instant::now() + view_test_support::host_deadline(BUDGET);
+    while mapped(session, lhs, n) != want {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{lhs} never became {}; screen:\n{}",
+            if want { "mapped" } else { "unmapped" },
+            session.screen()
+        );
+    }
+}
+
 /// `Super`+`Left` moves focus left under the kitty keyboard protocol, and
 /// `Alt`+`Left` moves it under the legacy fallback a session with no
 /// protocol builds -- the same chord, the two spellings `chord_plan`
@@ -201,20 +253,16 @@ fn a_profile_flip_stops_the_chord_while_ctrl_w_h_still_moves_focus() {
         session.screen()
     );
 
+    let mut probes = 0;
     session.send(b"\x1b:View keys profile editor\r").unwrap();
-    // the reissue is an asynchronous RegisterMappings call, and nothing on
-    // screen changes when it lands (focus never moved to begin with), so
-    // there is no predicate to wait on -- a fixed pause stands in for the
-    // round trip before the negative assertion below relies on it having
-    // landed.
-    std::thread::sleep(view_test_support::host_deadline(Duration::from_millis(800)));
+    wait_mapped(&mut session, "<D-Left>", false, &mut probes);
 
     session.send(SUPER_LEFT).unwrap();
-    // a negative wait: give the (now unregistered) chord a real chance to
-    // fire before concluding it did not
-    std::thread::sleep(view_test_support::host_deadline(Duration::from_millis(500)));
+    // the probe runs behind the chord, so a chord that still moved focus
+    // has moved it by the time the probe answers
+    mapped(&mut session, "<D-Left>", &mut probes);
     assert!(
-        !wait_for_focus_side(&mut session, true, Duration::from_millis(200)),
+        wait_for_focus_side(&mut session, false, Duration::ZERO),
         "the chord must not move focus once the editor profile is live; screen:\n{}",
         session.screen()
     );
@@ -288,10 +336,11 @@ fn an_invoke_chord_reaches_its_verb_end_to_end() {
         session.screen()
     );
 
+    let mut probes = 0;
     session.send(ALT_COMMA).unwrap();
-    // a negative wait: give the (unregistered, under editor) chord a real
-    // chance to fire before concluding it did not
-    std::thread::sleep(view_test_support::host_deadline(Duration::from_millis(500)));
+    // the probe runs behind the chord, so a chord that still reached its
+    // verb has dismissed the toast by the time the probe answers
+    mapped(&mut session, "<M-,>", &mut probes);
     assert!(
         session.screen().contains("chordinvoketoken"),
         "the toast must still stand under the editor profile, where no \
@@ -300,11 +349,7 @@ fn an_invoke_chord_reaches_its_verb_end_to_end() {
     );
 
     session.send(b"\x1b:View keys profile desktop\r").unwrap();
-    // the reissue is an asynchronous RegisterMappings call, and nothing on
-    // screen changes when it lands, so there is no predicate to wait on --
-    // a fixed pause stands in for the round trip before the chord below
-    // relies on it having landed.
-    std::thread::sleep(view_test_support::host_deadline(Duration::from_millis(800)));
+    wait_mapped(&mut session, "<M-,>", true, &mut probes);
 
     session.send(ALT_COMMA).unwrap();
     assert!(

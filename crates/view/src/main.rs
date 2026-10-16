@@ -11,8 +11,12 @@ mod dvr;
 mod engine_ops;
 mod localtime;
 mod loop_msgs;
+mod media;
 mod native;
+mod on_path;
+mod open_args;
 mod osc52;
+mod panic_report;
 mod recovery;
 mod remote_guard;
 mod runtime;
@@ -1113,6 +1117,7 @@ fn main() -> Result<()> {
     // work the design spec's 50ms target is meant to cover
     let process_start = Instant::now();
     vlog::init(process_start);
+    panic_report::install(panic_report::log_path());
     if let Err(e) = view_engine::redraw_log::init() {
         eprintln!("view: {e}");
     }
@@ -1125,12 +1130,11 @@ fn main() -> Result<()> {
     // the body allows: off Linux the tie is a watcher process, and this is
     // what keeps forking it out of the spawn the startup budget measures
     view_proc::prepare_to_tie_children();
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     if let Some(register) = cli.print_clipboard {
         return print_clipboard(register);
     }
     deny_incoherent_remote(&cli)?;
-    deny_unsupported_stdin_relay(&cli.passthrough)?;
     // read and resolved ahead of the spawn, not after it: the editor the
     // child runs is one of the keys the chain answers, so every layer has
     // to be in hand before there is a child. One file read of a few
@@ -1140,6 +1144,13 @@ fn main() -> Result<()> {
     let config_path = resolve_config_path(&cli);
     let (file, config_error) = load_view_config(config_path.as_deref());
     let resolved = resolve_session_config(&cli, &file);
+    // the one value the operand split and the model both read, so a path
+    // the split leaves to nvim is never one the model would open itself
+    let open = resolved.open();
+    // out of the passthrough before anything reads it, so neither the spawn
+    // nor a restart's replay hands nvim a file view opens itself
+    let opens = open_args::take_opens(&mut cli.passthrough, cli.remote.is_some(), &open);
+    deny_unsupported_stdin_relay(&cli.passthrough)?;
     // ahead of every step below that exists to run an editing session: the
     // report reads the terminal alone, and running the engine spawn and the
     // shell frame around it only to throw both away was the flash and the
@@ -1269,7 +1280,18 @@ fn main() -> Result<()> {
     let cfg = cfg.with_late_attach(spawn_size.0, spawn_size.1);
     let stdin_relay = cfg.stdin_relay_requested();
     let attaches_late = cfg.attaches_late();
+    let engine_bin = cfg.nvim_bin.clone();
     let mut attach = startup::attach_in_background(cfg);
+    // a key is named by the terminfo entry the editor itself would read, and
+    // which directories it reads is fixed when that editor was built
+    if remote.is_none() {
+        let path_var = std::env::var_os("PATH");
+        let path_ext = std::env::var_os("PATHEXT");
+        if let Some(engine) = on_path::locate(&engine_bin, path_var.as_deref(), path_ext.as_deref())
+        {
+            view_tui::search_terminfo_as(&engine);
+        }
+    }
 
     let (raw_tx, msg_rx) = mpsc::sync_channel(startup::MSG_CHANNEL_CAPACITY);
     let term_size = view_tui::terminal::TermSizeCell::default();
@@ -1280,6 +1302,7 @@ fn main() -> Result<()> {
     );
     #[cfg(not(unix))]
     let msg_tx = wake::LoopSender::new(raw_tx.clone());
+    panic_report::notify_through(msg_tx.clone());
     // the spawn's own geometry, never the terminal's reading: the one child
     // this releases an attach for is the one `spawn_and_attach` attaches
     // itself (a relayed stdin, a swap recovery), and `nvim_ui_attach` is
@@ -1294,7 +1317,8 @@ fn main() -> Result<()> {
     // after the terminal is in raw mode, unlike the unix path above, which
     // only builds a wake pipe: this thread reads the console itself
     #[cfg(not(unix))]
-    view_tui::terminal::spawn_input_thread(raw_tx, term_size.clone());
+    view_tui::terminal::spawn_input_thread(raw_tx, term_size.clone())
+        .context("failed to start the input thread")?;
 
     // the cwd is resolved once at startup, before any picker ever opens:
     // `Source::Files` with no root override searches from here
@@ -1312,6 +1336,7 @@ fn main() -> Result<()> {
         .with_pill_caps(resolved.ui.pill_caps.value)
         .with_tree_icons(resolved.ui.tree_icons.value)
         .with_tile_titles(resolved.ui.tile_titles.value.clone());
+    model.open = open;
     if resolved.tables.dvr.enabled {
         model
             .dvr
@@ -1370,7 +1395,9 @@ fn main() -> Result<()> {
     }
     // read here: the placements come off the resolved `[ui.surfaces]`
     // tables, and `NativeSession::load` is handed the file's own tables
-    model.surfaces.set_layouts(resolved.surfaces);
+    model
+        .surfaces
+        .set_layouts(resolved.surfaces, resolved.sizes_written());
     // the on-screen half of the geometry report above, raised here for the
     // same reason: the clamp was decided before the spawn, where the
     // terminal was not yet view's to write on. Both readings are named
@@ -1397,7 +1424,8 @@ fn main() -> Result<()> {
         // a child that had to be attached before it could read its piped
         // stdin is attached already (`startup::spawn_and_attach`), and its
         // `VimEnter` must not send a second one
-        let _ = model.takes_attach();
+        let (_, settle) = crate::startup::attached_early(&mut model);
+        pre_executor_effects.extend(settle);
     }
 
     // seeded here, once, before the engine exists: `update()` has no
@@ -1493,9 +1521,11 @@ fn main() -> Result<()> {
     attach.send_residue(std::mem::take(&mut probe.residue));
     model.caps = probe.caps;
     // `fence_seen` is on the line because the tier on it is not necessarily
-    // final: false means the terminal still owes replies, and a later
-    // `caps tier=` line supersedes this one. Without it a reader tailing
-    // `VIEW_LOG` takes the first verdict for the session's.
+    // final: false means the terminal still owes replies. Either way an
+    // answer read later, including one a ConPTY lets through behind its
+    // own fence, writes a `caps tier=` line that supersedes this one.
+    // Without it a reader tailing `VIEW_LOG` takes the first verdict for
+    // the session's.
     vlog::log_with("startup", || {
         format!(
             "version={} caps tier={:?} {} fence_seen={} source={} \
@@ -1622,7 +1652,10 @@ fn main() -> Result<()> {
     // need a real toast-expiry timer the moment they run, which is here --
     // strictly before `runtime::run`'s loop -- not deferred any further than
     // "the first executor that exists."
-    let executor = runtime::Executor::new(engine.handle.clone()).with_toast_timer(msg_tx.clone());
+    let (loans_tx, loans_rx) = std::sync::mpsc::channel();
+    let executor = runtime::Executor::new(engine.handle.clone())
+        .with_toast_timer(msg_tx.clone())
+        .with_loans(loans_tx.clone());
     for eff in pre_executor_effects
         .into_iter()
         .chain(drained.toast_effects)
@@ -1670,14 +1703,12 @@ fn main() -> Result<()> {
     );
     if let startup::CutoverOutcome::Quit(code) = outcome {
         vlog::log_with("engine", || format!("exit code={code}"));
-        // nvim already reported its own exit (a presink Msg::EngineStopped,
-        // translated by run_cutover): drop explicitly so Engine's Drop
-        // graceful-shutdown sequence still runs, since process::exit below
-        // would otherwise skip every destructor on this stack
-        drop(engine);
-        vlog::log("exit", "children stopped");
-        term.restore_now();
-        vlog::log("exit", "terminal restored");
+        let code = end_session(
+            || term.restore_now(),
+            &mut engine,
+            crate::dvr::branch::FlightSlot::default(),
+            code,
+        );
         follow_ups.native.finish_record();
         finish_redraw_log();
         // after restore_now, not before: persist_theme's own diagnostic (on
@@ -1694,40 +1725,44 @@ fn main() -> Result<()> {
     // built fresh per restart rather than stored once: `EngineConfig` is
     // consumed by the spawn it describes
     let respawn = |open: &[String]| respawn_config_for(&cli, &resolved.engine, open);
-    let (model, exit_code, dvr) = runtime::run(
+    let mut flight = crate::dvr::branch::FlightSlot::default();
+    let outcome = runtime::run(
         model,
         recovery::EngineSession {
-            engine,
+            engine: &mut engine,
             pump,
             respawn: &respawn,
+            flight: &mut flight.0,
         },
         runtime::MsgChannel {
             tx: msg_tx.clone(),
             rx: msg_rx,
+            loans: (loans_tx, loans_rx),
         },
         runtime::InputHandles {
             term_size,
             input: &mut input_source,
+            opens,
         },
         &mut follow_ups,
         &mut term,
         ai_agent,
-    )?;
+    );
+    // the terminal is restored before the engine is ended on an error out
+    // of the loop as well, so a paint failure also gives the screen back
+    // while the editor ends its jobs. std::process::exit bypasses
+    // destructors, so the restore is explicit; persist_theme runs after it
+    // because its own diagnostic (on a cache-write failure) is a plain
+    // stderr write, valid only once the terminal is no longer
+    // raw-mode/alternate-screen owned.
+    let exit_code = end_session(
+        || term.restore_now(),
+        &mut engine,
+        flight,
+        outcome.as_ref().map_or(1, |(_, code, _)| *code),
+    );
+    let (model, _, dvr) = outcome?;
     vlog::log_with("engine", || format!("exit code={exit_code}"));
-    // every child `run` owned -- the engine and the agent session -- was
-    // signalled by its frame's teardown before this line; a log that goes
-    // silent between the engine's exit and the process's own leaves a user
-    // handing in VIEW_LOG after a stranded terminal unable to say whether
-    // the teardown ran or the process was killed one instruction later
-    vlog::log("exit", "children stopped");
-    // std::process::exit bypasses destructors, so the terminal must be
-    // restored explicitly first; every other return path (an error
-    // propagated via `?` above) is covered by `Drop` on `term`. Also why
-    // persist_theme runs after this line and not before: its own
-    // diagnostic (on a cache-write failure) is a plain stderr write, valid
-    // only once the terminal is no longer raw-mode/alternate-screen owned.
-    term.restore_now();
-    vlog::log("exit", "terminal restored");
     // after the restore, so a stalled disk holds a restored terminal for
     // at most the writer's bound
     follow_ups.native.finish_record();
@@ -1739,6 +1774,45 @@ fn main() -> Result<()> {
     report_fatal_reason(&model);
     vlog::log_with("exit", || format!("leaving code={exit_code}"));
     std::process::exit(exit_code);
+}
+
+/// Restores the terminal with `restore`, then ends the engine and the
+/// replacement a branch in `flight` spawned and never installed, and
+/// returns the code view exits with ([`end_engine`]).
+///
+/// The engine, the replacement and the agent session `run` owned are all
+/// stopped once this returns, and the log says so: a log that goes silent
+/// between the engine's exit and the process's own leaves a user handing in
+/// `VIEW_LOG` after a stranded terminal unable to say whether the teardown
+/// ran or the process was killed one instruction later.
+fn end_session(
+    restore: impl FnOnce(),
+    engine: &mut view_engine::process::Engine,
+    flight: crate::dvr::branch::FlightSlot,
+    code: i32,
+) -> i32 {
+    restore();
+    vlog::log("exit", "terminal restored");
+    let code = end_engine(engine, code);
+    drop(flight);
+    vlog::log("exit", "children stopped");
+    code
+}
+
+/// Ends the engine once the terminal is restored, and returns the code view
+/// exits with: the editor's own where the loop quit before it could be read,
+/// and `code` otherwise.
+///
+/// An editor that is leaving ends its jobs first, for up to
+/// [`JOB_KILL_GRACE`](view_engine::process::JOB_KILL_GRACE). view exiting
+/// before it would end the editor through the parent-death tie and leave
+/// those jobs running, and the wait comes after the restore so the screen is
+/// back meanwhile. The prompt comes back once the editor has exited, as it
+/// does after bare nvim.
+fn end_engine(engine: &mut view_engine::process::Engine, code: i32) -> i32 {
+    engine
+        .finish_exit()
+        .map_or(code, |exit| exit.code.unwrap_or(1))
 }
 
 /// Persists `model`'s current theme to `config_path`'s cache slot, on
@@ -2293,12 +2367,21 @@ mod tests {
     /// from the terminal alone and exits the process before `engine_config`
     /// even runs, so there is no startup for it to be ahead of.
     ///
+    /// `panic_report::install` stands beside `vlog::init` and costs one
+    /// environment read and a hook: a panic on any thread from here on is
+    /// written to the panic log, and the attach thread the spawn starts is
+    /// one of those threads.
+    ///
     /// `view_engine::redraw_log::init` stands beside `vlog::init` and costs
     /// one environment read, and one open and one writer thread when
     /// `VIEW_REDRAW_LOG` is set. That thread spawns no process, so it runs
     /// ahead of `prepare_to_tie_children` safely. It runs here so a path
     /// that cannot be opened is reported on stderr before the terminal is
     /// taken.
+    ///
+    /// The last `clone` copies the editor's path out of the config the spawn
+    /// consumes and reads nothing. The search for that editor, which names
+    /// the terminfo directories keys are read from, runs below the spawn.
     #[test]
     fn only_the_config_prologue_runs_before_the_engine_spawn() {
         assert_eq!(
@@ -2306,6 +2389,8 @@ mod tests {
             vec![
                 "Instant::now",
                 "vlog::init",
+                "panic_report::install",
+                "panic_report::log_path",
                 "Err",
                 "view_engine::redraw_log::init",
                 "view_proc::record_refusals_with",
@@ -2314,11 +2399,14 @@ mod tests {
                 "Some",
                 "print_clipboard",
                 "deny_incoherent_remote",
-                "deny_unsupported_stdin_relay",
                 "resolve_config_path",
                 "load_view_config",
                 "as_deref",
                 "resolve_session_config",
+                "open",
+                "open_args::take_opens",
+                "is_some",
+                "deny_unsupported_stdin_relay",
                 "print_caps_and_exit",
                 "engine_config",
                 "remote",
@@ -2346,6 +2434,7 @@ mod tests {
                 "with_late_attach",
                 "stdin_relay_requested",
                 "attaches_late",
+                "clone",
             ],
             "a call added before the engine spawn prepends its own latency \
              to nvim's whole startup: move it below the spawn, or state \
@@ -2507,6 +2596,63 @@ mod tests {
         assert!(
             help.contains("before the first argument meant for nvim"),
             "the rendered --help must state the ordering rule, got:\n{help}"
+        );
+    }
+
+    /// The pictures and media the command line named leave the passthrough
+    /// before any step reads it, so neither the spawn nor a restart's replay
+    /// hands nvim a file view opens itself, and a remote session's operands
+    /// are never sorted at all.
+    #[test]
+    fn media_operands_never_reach_the_respawn_config() {
+        let body = startup_body();
+        let taken = body
+            .find("open_args::take_opens(")
+            .expect("fn main no longer takes the command line's opens");
+        let call = &body[taken..];
+        let call = call.split_once(';').map_or(call, |(call, _)| call);
+        assert!(call.contains("cli.remote.is_some()"), "{call}");
+        for reader in [
+            "deny_unsupported_stdin_relay(",
+            "engine_config(&cli",
+            "maybe_relay_stdin(",
+        ] {
+            let read = body.find(reader).expect(reader);
+            assert!(taken < read, "`{reader}` reads the passthrough first");
+        }
+        let mut cli = Cli::parse_from(["view", "a.mp4", "b.md"]);
+        let cfg = view_core::native::open::OpenConfig {
+            media: true,
+            ..Default::default()
+        };
+        let opens = open_args::take_opens(&mut cli.passthrough, false, &cfg);
+        assert_eq!(opens, [std::path::PathBuf::from("a.mp4")]);
+        assert_eq!(respawn_config(&cli).extra_args, [OsString::from("b.md")]);
+    }
+
+    /// The operand split and the model read one open setting, so a path the
+    /// split takes from nvim is a path the model opens as a picture or
+    /// media, and a path it leaves is one nvim opens.
+    #[test]
+    fn the_operand_split_and_the_model_read_one_open_setting() {
+        let body = startup_body();
+        assert_eq!(body.matches("let open =").count(), 1, "one binding");
+        assert!(
+            body.contains("let open = resolved.open();"),
+            "the open setting does not come from the resolved config"
+        );
+        assert!(
+            !body.contains("OpenConfig::default"),
+            "the open setting ignores the user's [media] table"
+        );
+        let (_, call) = body
+            .split_once("open_args::take_opens(")
+            .expect("fn main no longer takes the command line's opens");
+        let call = call.split_once(';').map_or(call, |(call, _)| call);
+        assert!(call.contains("&open)"), "the split reads `{call}`");
+        assert!(
+            body.contains("model.open = open;"),
+            "the model is not seeded with the value the split read"
         );
     }
 

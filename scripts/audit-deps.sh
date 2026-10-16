@@ -66,7 +66,9 @@ done
 # crates/view-ai/src/provision.rs -- are confined to view-ai the same way
 # arboard is confined to the bin above: nothing else in the workspace
 # fetches, verifies, or unpacks a downloaded adapter, so none of the four
-# has any business appearing anywhere else.
+# has any business appearing anywhere else as a declared dependency.
+# view-native reaches flate2 transitively through png, for a picture's
+# zlib streams, and never unpacks an adapter with it (see its reach row).
 for crate in view-core view-engine view-surface view-native view-tui view-oracle view-bench view view-harness view-test-support view-proc; do
   check_absent "$crate" ureq
   check_absent "$crate" sha2
@@ -103,6 +105,16 @@ done
 # same build output the picker does. Every other lib crate stays free of it.
 for crate in view-core view-engine view-surface view-tui view-oracle view-bench view view-harness; do
   check_absent "$crate" ignore
+done
+# png, zune-jpeg, gif and image-webp decode pictures for the viewer and the
+# previews (crates/view-native/src/image.rs), off the paint loop. Confined to
+# view-native on the same terms as nucleo above: the decoded RGBA is all any
+# other crate sees.
+for crate in view-core view-engine view-surface view-ai view-tui view-oracle view-bench view view-harness view-test-support view-proc; do
+  check_absent "$crate" png
+  check_absent "$crate" zune-jpeg
+  check_absent "$crate" gif
+  check_absent "$crate" image-webp
 done
 # serde + toml exist for the theme cache file, the corpus loader, and the
 # [native] table of view.toml, confined to the crates that own a file
@@ -171,8 +183,9 @@ for dep in view view-core view-engine view-surface view-native view-ai view-tui 
 done
 # and the crates that spawn no process must not reach it either: view-core
 # is pure by spec, and a paint or model crate taking a spawn primitive is
-# the purity claim breaking silently rather than at this line.
-for crate in view-core view-surface view-native view-tui; do
+# the purity claim breaking silently rather than at this line. view-native
+# runs `git status`, tied and in its own job, through it.
+for crate in view-core view-surface view-tui; do
   check_absent "$crate" view-proc
 done
 
@@ -273,7 +286,14 @@ check_transitive_reach tokio view view-ai
 check_transitive_reach ureq   view-ai view
 check_transitive_reach sha2   view-ai view
 check_transitive_reach tar    view-ai view
-check_transitive_reach flate2 view-ai view
+# png reaches flate2 for its zlib streams, so the picture decoder in
+# view-native reaches it too; view-native still declares no edge to it.
+check_transitive_reach flate2 view-ai view-native view
+# the picture decoders, reached by view through its view-native edge
+check_transitive_reach png        view-native view
+check_transitive_reach zune-jpeg  view-native view
+check_transitive_reach gif        view-native view
+check_transitive_reach image-webp view-native view
 check_transitive_reach async-std
 check_transitive_reach smol
 exit $fail

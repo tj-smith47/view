@@ -251,11 +251,25 @@ fn paint_layer<'a>(
         LayerKind::Cmdline(state) => paint_cmdline(canvas, layer, state),
         LayerKind::Toast { lines, paused, .. } => paint_toast(canvas, layer, lines, *paused, caps),
         LayerKind::Popupmenu(state) => paint_popupmenu(canvas, layer, state),
+        // a picture is colour alone, so its text is the half block every
+        // cell of it is drawn with
+        LayerKind::Image(_) => {
+            let row_text = "\u{2580}".repeat(usize::from(layer.rect.width));
+            for row in 0..layer.rect.height {
+                paint_text(
+                    canvas,
+                    layer.rect.row.saturating_add(row),
+                    layer.rect.col,
+                    &row_text,
+                );
+            }
+        }
         LayerKind::Picker(_)
         | LayerKind::Tree(_)
         | LayerKind::Statusline(_)
         | LayerKind::Prompt(_)
         | LayerKind::Palette(_)
+        | LayerKind::Stream(_)
         | LayerKind::Ai(_) => paint_native_overlay(canvas, layer),
         // LayerKind is #[non_exhaustive]: a future variant paints nothing
         // here until this raster gains explicit support for it, rather

@@ -116,6 +116,31 @@ const BOX_GLYPH_ONE_CELL_COLUMN: u32 = 2;
 /// typed into the buffer.
 const BOX_GLYPH_ANSWERED_COLUMNS: std::ops::RangeInclusive<u32> = 2..=3;
 
+/// The kitty graphics protocol's query action: a one-pixel RGB image sent
+/// inline under image id 31 that the terminal checks and never stores or
+/// draws. A terminal that can show it answers `ESC _ G i=31;OK ESC \`, one
+/// that cannot answers an error under the same id, and one that does not
+/// speak the protocol swallows the APC and says nothing.
+const QUERY_KITTY_GRAPHICS: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+
+/// What every reply to [`QUERY_KITTY_GRAPHICS`] opens with: the APC
+/// introducer, the graphics command letter and the query's own image id.
+const GRAPHICS_REPLY_HEAD: &[u8] = b"\x1b_Gi=31";
+
+/// The DA1 parameters a Windows ConPTY answers the fence with itself.
+const CONPTY_DA1_PARAMS: &[u8] = b"61;6;7;21;22;23;24;28;32;42";
+
+/// The heads the batch's two DCS answers open with, XTVERSION's and both of
+/// DECRQSS's, each up to the byte that makes a run the terminal's.
+const DCS_ANSWER_HEADS: [&[u8]; 3] = [b"\x1bP>|", b"\x1bP0$r", b"\x1bP1$r"];
+
+/// XTVERSION: the terminal's own name and version. Answered
+/// `ESC P > | name ESC \` by the terminal on the far end of an ssh login,
+/// which forwards no `TERM_PROGRAM`, and by tmux in place of the terminal
+/// outside it. Captured in `docs/terminal-probe-wire-capture.md`, sections
+/// P to Y.
+const QUERY_XTVERSION: &[u8] = b"\x1b[>0q";
+
 const QUERY_DA1_FENCE: &[u8] = b"\x1b[c";
 
 /// The SGR parameters [`QUERY_TRUECOLOR`] sets, as the DECRQSS reply must
@@ -235,10 +260,21 @@ const UNICODE_BOXES: CapabilityRow = CapabilityRow {
     },
 };
 
+/// Pictures as pixels, from the answer to [`QUERY_KITTY_GRAPHICS`]: `OK`
+/// under its image id means the terminal draws them, an error under the
+/// same id means it does not. Captured in
+/// `docs/terminal-probe-wire-capture.md`, sections J to O.
+const KITTY_GRAPHICS: CapabilityRow = CapabilityRow {
+    capability: "kitty_graphics",
+    query: QUERY_KITTY_GRAPHICS,
+    read: |caps| caps.kitty_graphics,
+    fallback: Fallback::Unanswered,
+};
+
 /// Every capability view consumes, as data rather than as a `match`, so the
 /// set is enumerable: the drift check that every probed [`TermCaps`] field
 /// still has a row has something to walk, and the resolution path and the
-/// user-facing listing read the same four rows rather than each keeping a
+/// user-facing listing read the same rows rather than each keeping a
 /// list of their own.
 ///
 /// A capability with no row here does not exist, which is what makes one
@@ -249,7 +285,7 @@ const UNICODE_BOXES: CapabilityRow = CapabilityRow {
 ///
 /// Ordered as the spec's register table lists them, which is also the order
 /// every listing of these bits has printed since before this table existed.
-static REGISTER: [CapabilityRow; 4] = [SYNC, TRUECOLOR, KITTY_KBD, UNICODE_BOXES];
+static REGISTER: [CapabilityRow; 5] = [SYNC, TRUECOLOR, KITTY_KBD, UNICODE_BOXES, KITTY_GRAPHICS];
 
 /// Every capability row -- see [`REGISTER`].
 #[must_use]
@@ -293,6 +329,10 @@ pub struct EnvHints {
     /// `LC_ALL`, `LC_CTYPE` or `LANG` in the precedence POSIX gives them.
     /// The `unicode_boxes` hint.
     pub locale: Option<String>,
+    /// `TERM_PROGRAM`, the name a terminal gives itself. A graphics `OK`
+    /// from a terminal named here as one that draws no placeholder cells
+    /// shows no pictures.
+    pub term_program: Option<String>,
 }
 
 impl EnvHints {
@@ -304,6 +344,7 @@ impl EnvHints {
             locale: ["LC_ALL", "LC_CTYPE", "LANG"]
                 .into_iter()
                 .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty())),
+            term_program: std::env::var("TERM_PROGRAM").ok(),
         }
     }
 }
@@ -326,8 +367,8 @@ impl<S: ReplySource + ?Sized> ReplySource for &mut S {
 
 /// Everything one finished capability probe hands its caller.
 ///
-/// `Default` is the shape of a caller that ran no probe at all: nothing
-/// answered, nothing read, and every question still open.
+/// `Default` is the shape of a probe that heard nothing: nothing answered,
+/// nothing read, and every question still open.
 #[derive(Default)]
 pub struct ProbeOutcome {
     /// The capabilities every reply that arrived resolves to.
@@ -336,9 +377,11 @@ pub struct ProbeOutcome {
     /// see [`Probe::finish`].
     pub residue: Vec<u8>,
     /// Whether the DA1 fence arrived. False means the terminal is still
-    /// owed replies the probe stopped waiting for, and the caller must keep
-    /// them off the input path (see
-    /// [`InputSource::open_after_probe`](crate::input::InputSource::open_after_probe)).
+    /// owed replies the probe stopped waiting for. True does not mean
+    /// nothing follows: a fence answered by something between view and the
+    /// terminal leaves the terminal's own answers behind it, and
+    /// [`InputSource::open_after_probe`](crate::input::InputSource::open_after_probe)
+    /// keeps those off the input path either way.
     pub fence_seen: bool,
     /// Whether the box-glyph question has been answered, and so must not be
     /// asked of anything that arrives later.
@@ -372,6 +415,18 @@ pub struct ProbeOutcome {
     /// goes to the key decoder, what is provably the terminal's own is
     /// dropped rather than typed into the buffer.
     pub partial_reply: Vec<u8>,
+    /// Whether the terminal named itself as one that answers the graphics
+    /// query `OK` and draws no placeholder cells, so a graphics `OK`
+    /// arriving after the probe shows no pictures either. The name is the
+    /// one in its XTVERSION answer, and `TERM_PROGRAM` where no answer
+    /// came.
+    pub pictures_refused: bool,
+    /// Whether no query batch was written, so nothing the terminal sends
+    /// later can be an answer.
+    pub unprobed: bool,
+    /// Whether the fence was answered by a Windows ConPTY, which passes the
+    /// queries it does not answer on to the terminal in front of it.
+    pub fence_from_conpty: bool,
 }
 
 /// A capability probe in flight: the query batch is written, the first
@@ -413,6 +468,12 @@ impl<'a> Probe<'a> {
         writer.write_all(QUERY_SYNC)?;
         writer.write_all(QUERY_KITTY)?;
         writer.write_all(QUERY_TRUECOLOR)?;
+        // ahead of the graphics query, so the name that decides whether its
+        // `OK` shows pictures arrives before that `OK` does
+        writer.write_all(QUERY_XTVERSION)?;
+        // ahead of the glyph, whose `\r ESC [ K` erases the line: a terminal
+        // that prints an APC it does not parse has that text cleared with it
+        writer.write_all(QUERY_KITTY_GRAPHICS)?;
         // behind the truecolor readback's own `ESC [ 0 m`, so the glyph it
         // prints is drawn in the terminal's default colors rather than the
         // 24-bit background that query just set
@@ -439,8 +500,7 @@ impl<'a> Probe<'a> {
         self.caps_from(&scan_replies(&self.buf, true))
     }
 
-    /// Whether the DA1 fence has arrived, i.e. whether the terminal still
-    /// owes this probe anything.
+    /// Whether the DA1 fence has arrived, which ends the probe's own wait.
     #[must_use]
     pub fn fence_seen(&self) -> bool {
         scan_replies(&self.buf, true).da1
@@ -464,12 +524,16 @@ impl<'a> Probe<'a> {
         // from the beginning and the "one match" bound holds inside it
         let replies = scan_replies(&self.buf, true);
         let partial_reply = self.buf.split_off(replies.consumed);
+        let pictures_refused = replies.pictures_refused(self.env_refuses_pictures());
         ProbeOutcome {
             caps: self.caps_from(&replies),
             fence_seen: replies.da1,
             cpr_seen: replies.unicode_boxes.is_some(),
             residue: replies.residue,
             partial_reply,
+            pictures_refused,
+            unprobed: false,
+            fence_from_conpty: replies.da1_conpty,
         }
     }
 
@@ -486,6 +550,18 @@ impl<'a> Probe<'a> {
         TermCaps::from_probe(replies.sync, truecolor, replies.kitty)
             .with_unicode_boxes(unicode_boxes)
             .with_boxes_measured(replies.unicode_boxes == Some(true))
+            .with_kitty_graphics(
+                replies.kitty_graphics && !replies.pictures_refused(self.env_refuses_pictures()),
+            )
+    }
+
+    /// Whether `TERM_PROGRAM` names a terminal that draws no placeholder
+    /// cells. Consulted only where the terminal gave no name of its own.
+    fn env_refuses_pictures(&self) -> bool {
+        self.hints
+            .term_program
+            .as_deref()
+            .is_some_and(|name| !placeholders_drawn_under(name.as_bytes()))
     }
 
     fn read_until(&mut self, deadline: Duration) {
@@ -529,7 +605,7 @@ pub fn detect<S: ReplySource>(
 
 /// Derives capabilities from a `--tier` override: deterministic, not
 /// half-probed, so the booleans are picked directly rather than partially
-/// trusting a probe. `full` sets every boolean, `standard` sets
+/// trusting a probe. `full` sets every capability, `standard` sets
 /// `truecolor` and `unicode_boxes`, `basic` sets none.
 ///
 /// An override is a claim about the terminal, and both Unicode tiers claim
@@ -538,7 +614,9 @@ pub fn detect<S: ReplySource>(
 #[must_use]
 pub fn caps_for_override(tier: Tier) -> TermCaps {
     match tier {
-        Tier::Full => TermCaps::from_probe(true, true, true).with_unicode_boxes(true),
+        Tier::Full => TermCaps::from_probe(true, true, true)
+            .with_unicode_boxes(true)
+            .with_kitty_graphics(true),
         Tier::Standard => TermCaps::from_probe(false, true, false).with_unicode_boxes(true),
         Tier::Basic => TermCaps::from_probe(false, false, false),
         // `Tier` is `#[non_exhaustive]`; an override the caller passed a
@@ -625,24 +703,49 @@ fn truecolor_from_decrqss(body: &[u8]) -> Option<bool> {
     Some(legacy || with_colour_space_id)
 }
 
-/// Splits a DCS at its string terminator, returning the body before it and
-/// the offset just past it.
+/// Where a string reply (DCS or APC) ends, from the byte after its
+/// introducer.
+enum StringEnd<'a> {
+    /// Closed by a terminator: the body before it and the offset just past
+    /// it.
+    Terminated { body: &'a [u8], past: usize },
+    /// Cut off by an `ESC` that opens something other than `ESC \` at
+    /// `at`. The string carries no answer, and the sequence at `at` is read
+    /// on its own.
+    Aborted { at: usize },
+    /// Neither has arrived yet.
+    Open,
+}
+
+/// Splits a string reply at whichever of its possible ends comes first.
 ///
-/// Both terminators terminals use in practice are accepted: the spec's
-/// `ESC \` and the `BEL` many emulators also honor. Whichever appears first
-/// ends the string, so a `BEL` inside a reply already closed by `ESC \`
-/// cannot swallow the bytes that follow it.
-fn dcs_body(after_intro: &[u8]) -> Option<(&[u8], usize)> {
-    let st = after_intro
-        .windows(2)
-        .position(|w| w == b"\x1b\\")
-        .map(|at| (at, at + 2));
-    let bel = after_intro
-        .iter()
-        .position(|&b| b == 0x07)
-        .map(|at| (at, at + 1));
-    let (end, past) = [st, bel].into_iter().flatten().min_by_key(|(at, _)| *at)?;
-    Some((&after_intro[..end], past))
+/// Every terminator a terminal may send is accepted: the spec's `ESC \`,
+/// its 8-bit form `0x9c`, and the `BEL` many emulators also honor, so a
+/// `BEL` inside a reply already closed by `ESC \` cannot swallow the bytes
+/// that follow it.
+/// Any other `ESC` cancels the string the way a terminal's own parser
+/// cancels it, so a reply sent without its terminator does not hide the
+/// DA1 fence behind it until the deadline.
+fn string_end(after_intro: &[u8]) -> StringEnd<'_> {
+    for (at, &byte) in after_intro.iter().enumerate() {
+        match (byte, after_intro.get(at + 1)) {
+            (0x07 | 0x9c, _) => {
+                return StringEnd::Terminated {
+                    body: &after_intro[..at],
+                    past: at + 1,
+                }
+            }
+            (0x1b, Some(b'\\')) => {
+                return StringEnd::Terminated {
+                    body: &after_intro[..at],
+                    past: at + 2,
+                }
+            }
+            (0x1b, Some(_)) => return StringEnd::Aborted { at },
+            _ => {}
+        }
+    }
+    StringEnd::Open
 }
 
 /// What one scan of the probe's read buffer found.
@@ -650,6 +753,8 @@ pub(crate) struct Replies {
     sync: bool,
     kitty: bool,
     pub(crate) da1: bool,
+    /// Whether the fence carried ConPTY's own parameters.
+    pub(crate) da1_conpty: bool,
     /// The terminal's own answer about 24-bit color, independent of
     /// `COLORTERM`. `None` where it gave none: "did not answer" and
     /// "answered no" are different facts, and only the first defers to a
@@ -658,6 +763,13 @@ pub(crate) struct Replies {
     /// The terminal's own answer about box-glyph cell accounting, `None`
     /// where it gave none, on the same terms as `truecolor`.
     pub(crate) unicode_boxes: Option<bool>,
+    /// Whether the terminal answered the graphics query with `OK`. An
+    /// error reply and no reply both leave this false, and neither has a
+    /// hint to fall back to.
+    kitty_graphics: bool,
+    /// Whether the name the terminal gave in its XTVERSION answer draws
+    /// placeholder cells, `None` where it gave no name.
+    placeholders: Option<bool>,
     pub(crate) residue: Vec<u8>,
     /// How many leading bytes of the buffer this scan accounted for.
     /// Everything past it is a reply the terminal has only half delivered,
@@ -674,8 +786,12 @@ impl Replies {
     /// late answer of "no" therefore cannot demote a session mid-flight --
     /// what it can do is arrive as an upgrade, which is the whole reason
     /// the probe may hand the terminal over before the fence.
+    ///
+    /// A graphics `OK` upgrades nothing where the terminal is refused
+    /// pictures (see [`Replies::pictures_refused`]).
     #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) fn upgraded(&self, known: TermCaps) -> TermCaps {
+    pub(crate) fn upgraded(&self, known: TermCaps, pictures_refused: bool) -> TermCaps {
+        let pictures_refused = self.pictures_refused(pictures_refused);
         TermCaps::from_probe(
             known.sync || self.sync,
             known.truecolor || self.truecolor == Some(true),
@@ -683,6 +799,14 @@ impl Replies {
         )
         .with_unicode_boxes(known.unicode_boxes || self.unicode_boxes == Some(true))
         .with_boxes_measured(known.boxes_measured || self.unicode_boxes == Some(true))
+        .with_kitty_graphics(known.kitty_graphics || (self.kitty_graphics && !pictures_refused))
+    }
+
+    /// Whether a graphics `OK` shows no pictures: decided by the name in
+    /// this scan's XTVERSION answer, and by `otherwise` where it carries
+    /// none.
+    pub(crate) fn pictures_refused(&self, otherwise: bool) -> bool {
+        self.placeholders.map_or(otherwise, |drawn| !drawn)
     }
 }
 
@@ -690,10 +814,12 @@ impl Replies {
 /// terminal's own half-delivered answer.
 ///
 /// True for a run that is still a live prefix of an answer grammar and that
-/// no keyboard can produce: `ESC [ ?` and the five bytes the batch's DCS
-/// answer opens with. A bare `ESC [` is equally the opening of every arrow
-/// and function key, so that one reports false even though the scan is
-/// still waiting on it.
+/// no keyboard can produce: `ESC [ ?`, XTVERSION's four-byte head
+/// `ESC P > |` and DECRQSS's five-byte `ESC P 0/1 $ r` with anything after
+/// them, and the graphics reply's whole head. A shorter run of either DCS
+/// head, and a bare `ESC [`, is equally the opening of a keypress (`ESC P`
+/// is Alt+Shift+P, `ESC [` every arrow), so those report false even though
+/// the scan is still waiting on them.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn is_terminal_only_remainder(buf: &[u8]) -> bool {
     matches!(
@@ -709,13 +835,22 @@ enum AnswerKind {
     /// A DECRPM reply, and whether it reports synchronized output usable.
     Decrpm(bool),
     Kitty,
-    Da1,
+    /// Whether the parameters are the ones a Windows ConPTY answers with
+    /// itself (captures H, X to AA).
+    Da1(bool),
     /// A DECRQSS readback, and what it says about the 24-bit background --
     /// `None` where it declined the request rather than answering it.
     Decrqss(Option<bool>),
     /// A cursor-position report, and whether the column it names is the one
     /// a box glyph occupying a single cell leaves the cursor in.
     Cpr(bool),
+    /// A kitty graphics reply under the query's image id, and whether it
+    /// says `OK`.
+    Graphics(bool),
+    /// An XTVERSION reply, and whether the name in it draws placeholder
+    /// cells. `None` where another escape sequence cut it off before its
+    /// terminator.
+    Version(Option<bool>),
 }
 
 /// How the head of a byte run stands against the probe's answer grammars.
@@ -737,7 +872,7 @@ enum AnswerHead {
     NotAnAnswer { terminal_prefix: usize },
 }
 
-/// Matches the head of `buf` against the five shapes the probe's batch can
+/// Matches the head of `buf` against the seven shapes the probe's batch can
 /// be answered with, and only those:
 ///
 /// | Answer | Grammar |
@@ -745,10 +880,12 @@ enum AnswerHead {
 /// | DECRPM (`QUERY_SYNC`) | `ESC [ ? Ps ; Pm $ y`, `Ps` digits, `Pm` 0..=4 |
 /// | kitty flags (`QUERY_KITTY`) | `ESC [ ? flags u`, `flags` a five-bit field |
 /// | DA1 fence (`QUERY_DA1_FENCE`) | `ESC [ ? class ; ... c`, digits and `;`, `class` <= 65 |
-/// | DECRQSS (`QUERY_TRUECOLOR`) | `ESC P 0/1 $ r ... ESC \` (or `BEL`) |
+/// | DECRQSS (`QUERY_TRUECOLOR`) | `ESC P 0/1 $ r ... ESC \` (or `0x9c`, `BEL`) |
 /// | CPR (`QUERY_BOX_GLYPH`) | `ESC [ row ; col R`, and only while `cpr_wanted` |
+/// | graphics (`QUERY_KITTY_GRAPHICS`) | `ESC _ G i=31 ... ; message ESC \` (or `0x9c`, `BEL`) |
+/// | XTVERSION (`QUERY_XTVERSION`) | `ESC P > \| name ... ESC \` (or `0x9c`, `BEL`) |
 ///
-/// One acceptor for all five, because every rule that guessed from a
+/// One acceptor for all seven, because every rule that guessed from a
 /// shorter prefix has been wrong about some keypress: `ESC P` is
 /// Alt+Shift+P, a `c` behind a stalled `?2026` is a change operator rather
 /// than a DA1 fence, and a `u` behind the same stall is not a kitty
@@ -780,16 +917,97 @@ fn answer_head(buf: &[u8], cpr_wanted: bool) -> AnswerHead {
         // `ESC [` alone is where an answer and an arrow key are the same
         // two bytes; the read after it decides which
         [0x1b, b'[', params @ ..] => cpr_head(params, cpr_wanted),
-        [0x1b, b'P', b'0' | b'1', b'$', b'r', ..] => match dcs_body(&buf[2..]) {
-            Some((body, past)) => AnswerHead::Complete {
+        [0x1b, b'P', b'0' | b'1', b'$', b'r', ..] => match string_end(&buf[2..]) {
+            StringEnd::Terminated { body, past } => AnswerHead::Complete {
                 len: 2 + past,
                 kind: AnswerKind::Decrqss(truecolor_from_decrqss(body)),
             },
-            None => AnswerHead::Partial {
+            StringEnd::Aborted { at } => AnswerHead::Complete {
+                len: 2 + at,
+                kind: AnswerKind::Decrqss(None),
+            },
+            StringEnd::Open => AnswerHead::Partial {
                 keyboard_possible: false,
             },
         },
+        [0x1b, b'P', b'>', b'|', ..] => match string_end(&buf[2..]) {
+            StringEnd::Terminated { body, past } => AnswerHead::Complete {
+                len: 2 + past,
+                kind: AnswerKind::Version(Some(placeholders_drawn_under(version_name(
+                    body.strip_prefix(b">|").unwrap_or(body),
+                )))),
+            },
+            StringEnd::Aborted { at } => AnswerHead::Complete {
+                len: 2 + at,
+                kind: AnswerKind::Version(None),
+            },
+            StringEnd::Open => AnswerHead::Partial {
+                keyboard_possible: false,
+            },
+        },
+        [0x1b, b'_', ..] => graphics_head(buf),
+        // a read can end inside a DCS head, and the bytes so far are also
+        // Escape or an Alt chord: held for the read that decides, and
+        // typed as the keypress they spell if no read does
+        _ if !buf.is_empty()
+            && DCS_ANSWER_HEADS
+                .iter()
+                .any(|head| head.len() > buf.len() && head.starts_with(buf)) =>
+        {
+            AnswerHead::Partial {
+                keyboard_possible: true,
+            }
+        }
         _ => AnswerHead::NotAnAnswer { terminal_prefix: 0 },
+    }
+}
+
+/// The name in an XTVERSION answer's text: what comes before the version,
+/// which kitty writes in parentheses (`kitty(0.45.0)`) and WezTerm and tmux
+/// after a space (`WezTerm 20240203-110809-5046fc22`, `tmux 3.7c`).
+fn version_name(text: &[u8]) -> &[u8] {
+    let end = text
+        .iter()
+        .position(|&b| b == b' ' || b == b'(')
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+/// The kitty graphics reply grammar, from the APC introducer on.
+///
+/// A run shorter than [`GRAPHICS_REPLY_HEAD`] that is still a prefix of it
+/// is held as one a keypress can also produce, because `ESC _` is
+/// Alt+underscore. Once the whole head has arrived the run is the
+/// terminal's: it waits for its string terminator, and the message after
+/// the first `;` decides the answer.
+fn graphics_head(buf: &[u8]) -> AnswerHead {
+    let Some(rest) = buf.strip_prefix(GRAPHICS_REPLY_HEAD) else {
+        return if GRAPHICS_REPLY_HEAD.starts_with(buf) {
+            AnswerHead::Partial {
+                keyboard_possible: true,
+            }
+        } else {
+            AnswerHead::NotAnAnswer { terminal_prefix: 0 }
+        };
+    };
+    // `i=310` is another image's reply, and not one this probe asked for
+    if !matches!(rest.first(), None | Some(b';' | b',')) {
+        return AnswerHead::NotAnAnswer { terminal_prefix: 0 };
+    }
+    match string_end(rest) {
+        StringEnd::Terminated { body, past } => AnswerHead::Complete {
+            len: GRAPHICS_REPLY_HEAD.len() + past,
+            kind: AnswerKind::Graphics(
+                body.splitn(2, |&b| b == b';').nth(1) == Some(b"OK".as_slice()),
+            ),
+        },
+        StringEnd::Aborted { at } => AnswerHead::Complete {
+            len: GRAPHICS_REPLY_HEAD.len() + at,
+            kind: AnswerKind::Graphics(false),
+        },
+        StringEnd::Open => AnswerHead::Partial {
+            keyboard_possible: false,
+        },
     }
 }
 
@@ -846,7 +1064,7 @@ fn private_csi_head(params: &[u8]) -> AnswerHead {
             let kind = match byte {
                 b'y' if is_decrpm_params(seen) => AnswerKind::Decrpm(is_sync_supported(seen)),
                 b'u' if is_kitty_flags(seen) => AnswerKind::Kitty,
-                b'c' if is_da1_class(seen) => AnswerKind::Da1,
+                b'c' if is_da1_class(seen) => AnswerKind::Da1(seen == CONPTY_DA1_PARAMS),
                 _ => {
                     return AnswerHead::NotAnAnswer {
                         terminal_prefix: INTRODUCER + at,
@@ -922,8 +1140,11 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
     let mut sync = false;
     let mut kitty = false;
     let mut da1 = false;
+    let mut da1_conpty = false;
     let mut truecolor = None;
     let mut unicode_boxes = None;
+    let mut kitty_graphics = false;
+    let mut placeholders = None;
     let mut cpr_wanted = cpr_wanted;
     let mut residue = Vec::new();
     let mut i = 0;
@@ -933,7 +1154,10 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
                 match kind {
                     AnswerKind::Decrpm(supported) => sync |= supported,
                     AnswerKind::Kitty => kitty = true,
-                    AnswerKind::Da1 => da1 = true,
+                    AnswerKind::Da1(conpty) => {
+                        da1 = true;
+                        da1_conpty |= conpty;
+                    }
                     // first answer wins, for both: a terminal answers each
                     // query in the batch once, and a second run of the same
                     // shape is something else that looks like it
@@ -942,6 +1166,8 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
                         unicode_boxes = Some(one_cell);
                         cpr_wanted = false;
                     }
+                    AnswerKind::Graphics(ok) => kitty_graphics |= ok,
+                    AnswerKind::Version(drawn) => placeholders = placeholders.or(drawn),
                 }
                 i += len;
             }
@@ -957,11 +1183,24 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
         sync,
         kitty,
         da1,
+        da1_conpty,
         truecolor,
         unicode_boxes,
+        kitty_graphics,
+        placeholders,
         residue,
         consumed: i,
     }
+}
+
+/// Whether a terminal that names itself `name`, in its XTVERSION answer or
+/// in `TERM_PROGRAM`, draws the placeholder cells a picture is shown
+/// through. False under a terminal that answers the graphics query `OK` and
+/// has no placeholders, where a placement lands at the cursor as a picture
+/// of its own. WezTerm 20240203 answers the graphics query `OK` (captures N
+/// and S in `docs/terminal-probe-wire-capture.md`) and reads no `U` key.
+fn placeholders_drawn_under(name: &[u8]) -> bool {
+    name != b"WezTerm"
 }
 
 /// `params` is a DECRPM reply's parameter bytes between `?` and the final
@@ -1114,12 +1353,11 @@ const PROBE_SOURCE: CapsSource = CapsSource::Assumed;
 /// Writes nothing anywhere: a line about capabilities is a diagnostic, and
 /// this crate owns no diagnostic channel. What the caller needs to write
 /// one is returned instead -- the capabilities, and the [`CapsSource`] that
-/// says how they were reached. Whether the answer is final is a separate
-/// question the caller already has the answer to, since the probe returned
-/// here is what settles it: `fence_seen` false means the terminal still
-/// owes replies, and the `caps tier=` line a later
-/// [`Term::settle_probe`](crate::terminal::Term::settle_probe) produces
-/// supersedes the first.
+/// says how they were reached. These capabilities are a floor: the probe
+/// returned here, through
+/// [`Term::settle_probe`](crate::terminal::Term::settle_probe), reports
+/// whether the terminal still owes replies, and any answer the input path
+/// reads later, owed or not, upgrades them.
 ///
 /// Returns the capabilities the first window resolved alongside the probe
 /// still in flight, if one is. The caller runs [`Probe::finish`] on it once
@@ -1222,6 +1460,7 @@ mod tests {
         EnvHints {
             colorterm: Some(value.to_owned()),
             locale: None,
+            term_program: None,
         }
     }
 
@@ -1230,6 +1469,7 @@ mod tests {
         EnvHints {
             colorterm: None,
             locale: Some("en_US.UTF-8".to_owned()),
+            term_program: None,
         }
     }
 
@@ -1346,6 +1586,7 @@ mod tests {
             let hints = EnvHints {
                 colorterm: case.colorterm.map(str::to_owned),
                 locale: None,
+                term_program: None,
             };
             let (caps, _residue) = detect(&mut source, &mut sink, PROBE_DEADLINE, &hints)
                 .expect("detect should not error against an in-memory writer");
@@ -1388,22 +1629,11 @@ mod tests {
         assert!(caps.truecolor);
     }
 
-    /// The batch `docs/terminal-probe-wire-capture.md` records on its
-    /// `sent:` line, unescaped out of the document rather than copied into
-    /// this file.
-    ///
-    /// Every `received:` line in that document is some terminal's answer to
-    /// exactly these bytes, so a batch that drifts from it is reading
-    /// answers to a question nobody asked -- and a copy sitting here would
-    /// let the two drift apart silently, which is the whole failure this
-    /// reads the doc to prevent.
-    fn captured_batch() -> Vec<u8> {
-        const DOC: &str = include_str!("../../../docs/terminal-probe-wire-capture.md");
-        let line = DOC
-            .lines()
-            .find_map(|line| line.strip_prefix("sent:"))
-            .expect("the capture doc must record the batch it sent")
-            .trim();
+    const CAPTURE_DOC: &str = include_str!("../../../docs/terminal-probe-wire-capture.md");
+
+    /// A line of the capture doc, its `\r`, `\\` and `\xHH` escapes turned
+    /// back into the bytes they stand for.
+    fn unescape_capture(line: &str) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut chars = line.chars();
         while let Some(ch) = chars.next() {
@@ -1418,13 +1648,71 @@ mod tests {
                 Some('x') => {
                     let hex: String = chars.by_ref().take(2).collect();
                     let byte = u8::from_str_radix(&hex, 16)
-                        .expect("the doc's `sent:` line must escape bytes as two hex digits");
+                        .expect("the capture doc must escape bytes as two hex digits");
                     bytes.push(byte);
                 }
-                other => panic!("unknown escape in the capture doc's `sent:` line: {other:?}"),
+                other => panic!("unknown escape in the capture doc: {other:?}"),
             }
         }
         bytes
+    }
+
+    /// The batch `docs/terminal-probe-wire-capture.md` records on its
+    /// `sent:` line, unescaped out of the document rather than copied into
+    /// this file.
+    ///
+    /// Every `received:` line in that document is some terminal's answer to
+    /// exactly these bytes, so a batch that drifts from it is reading
+    /// answers to a question nobody asked -- and a copy sitting here would
+    /// let the two drift apart silently, which is the whole failure this
+    /// reads the doc to prevent.
+    fn captured_batch() -> Vec<u8> {
+        let line = CAPTURE_DOC
+            .lines()
+            .find_map(|line| line.strip_prefix("sent:"))
+            .expect("the capture doc must record the batch it sent")
+            .trim();
+        unescape_capture(line)
+    }
+
+    /// The bytes the capture doc's `## <heading>` section records on its
+    /// `received:` line.
+    ///
+    /// Where the section also records a `hex:` dump, the two have to agree,
+    /// so a hand edit to either one fails here.
+    fn captured_reply(heading: &str) -> Vec<u8> {
+        let section: Vec<&str> = CAPTURE_DOC
+            .lines()
+            .skip_while(|line| line.strip_prefix("## ") != Some(heading))
+            .skip(1)
+            .take_while(|line| !line.starts_with("## "))
+            .collect();
+        let received = section
+            .iter()
+            .find_map(|line| line.strip_prefix("received:"))
+            .unwrap_or_else(|| panic!("`## {heading}` must record a `received:` line"));
+        let replies = unescape_capture(received.trim());
+        if let Some(at) = section.iter().position(|line| line.starts_with("hex:")) {
+            let mut dump = vec![section[at].trim_start_matches("hex:")];
+            dump.extend(
+                section[at + 1..]
+                    .iter()
+                    .take_while(|line| line.starts_with(' ')),
+            );
+            let hex: Vec<u8> = dump
+                .iter()
+                .flat_map(|line| line.split_whitespace())
+                .map(|pair| {
+                    u8::from_str_radix(pair, 16)
+                        .unwrap_or_else(|_| panic!("`## {heading}`: bad hex pair {pair:?}"))
+                })
+                .collect();
+            assert_eq!(
+                hex, replies,
+                "`## {heading}`: `hex:` and `received:` disagree"
+            );
+        }
+        replies
     }
 
     #[test]
@@ -1459,6 +1747,196 @@ mod tests {
         // an override is a claim about the terminal, and both Unicode tiers
         // claim glyphs; `basic` is the one that claims none
         assert!(full.unicode_boxes && standard.unicode_boxes && !basic.unicode_boxes);
+        // `full` is every capability, pictures included
+        assert!(full.kitty_graphics && !standard.kitty_graphics && !basic.kitty_graphics);
+    }
+
+    #[test]
+    fn wezterm_is_refused_pictures_for_want_of_placeholders() {
+        assert!(!placeholders_drawn_under(b"WezTerm"));
+        for other in [&b"ghostty"[..], b"iTerm.app", b"tmux", b"kitty", b""] {
+            assert!(
+                placeholders_drawn_under(other),
+                "{}",
+                String::from_utf8_lossy(other)
+            );
+        }
+    }
+
+    /// Capture S's answer to the version query.
+    const WEZTERM_VERSION: &[u8] = b"\x1bP>|WezTerm 20240203-110809-5046fc22\x1b\\";
+
+    #[test]
+    fn a_terminal_that_names_itself_wezterm_shows_no_pictures_whatever_the_environment_says() {
+        let mut reply = WEZTERM_VERSION.to_vec();
+        reply.extend_from_slice(b"\x1b_Gi=31;OK\x1b\\\x1b[?65;4;6;18;22c");
+        // `TERM_PROGRAM` unset, as over ssh (capture V), and set to a
+        // terminal that shows pictures: the name in the answer decides both
+        for term_program in [None, Some("kitty")] {
+            let hints = EnvHints {
+                term_program: term_program.map(str::to_owned),
+                ..EnvHints::default()
+            };
+            // split inside the name, the way a network segment cuts it
+            let (head, tail) = reply.split_at(12);
+            let mut source = ScriptedSource::new(vec![Some(head), Some(tail)]);
+            let outcome = Probe::start(&mut source, &mut Vec::new(), PROBE_DEADLINE, &hints)
+                .unwrap()
+                .finish(PROBE_DEADLINE);
+            assert!(!outcome.caps.kitty_graphics, "{term_program:?}");
+            assert!(outcome.pictures_refused, "{term_program:?}");
+            assert!(outcome.residue.is_empty(), "{:?}", outcome.residue);
+            assert!(
+                !scan_replies(&reply, true)
+                    .upgraded(TermCaps::default(), false)
+                    .kitty_graphics,
+                "{term_program:?}: a late OK behind the name"
+            );
+        }
+        // the name kitty answers with outranks a `TERM_PROGRAM` of WezTerm
+        let kitty = b"\x1bP>|kitty(0.45.0)\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[?62;52;c";
+        let hints = EnvHints {
+            term_program: Some("WezTerm".to_owned()),
+            ..EnvHints::default()
+        };
+        let mut source = ScriptedSource::new(vec![Some(&kitty[..])]);
+        let outcome = Probe::start(&mut source, &mut Vec::new(), PROBE_DEADLINE, &hints)
+            .unwrap()
+            .finish(PROBE_DEADLINE);
+        assert!(outcome.caps.kitty_graphics);
+        assert!(!outcome.pictures_refused);
+    }
+
+    #[test]
+    fn term_program_decides_only_where_no_version_answer_came() {
+        let hints = EnvHints {
+            term_program: Some("WezTerm".to_owned()),
+            ..EnvHints::default()
+        };
+        let mut source =
+            ScriptedSource::new(vec![Some(b"\x1b_Gi=31;OK\x1b\\\x1b[?62c".as_slice())]);
+        let outcome = Probe::start(&mut source, &mut Vec::new(), PROBE_DEADLINE, &hints)
+            .unwrap()
+            .finish(PROBE_DEADLINE);
+        assert!(!outcome.caps.kitty_graphics);
+        assert!(outcome.pictures_refused);
+        assert!(
+            scan_replies(WEZTERM_VERSION, true).pictures_refused(false),
+            "a late name decides for the guard"
+        );
+        assert!(
+            !scan_replies(b"\x1b[?62c", true).pictures_refused(false),
+            "no name leaves the guard's own answer standing"
+        );
+    }
+
+    #[test]
+    fn scan_replies_reads_a_kitty_graphics_ok() {
+        let replies = scan_replies(b"\x1b_Gi=31;OK\x1b\\\x1b[?62c", true);
+        assert!(replies.kitty_graphics);
+        assert!(replies.da1);
+        assert!(replies.residue.is_empty(), "{:?}", replies.residue);
+        assert!(
+            replies.upgraded(TermCaps::default(), false).kitty_graphics,
+            "a late OK reaches the guard's upgrade"
+        );
+    }
+
+    #[test]
+    fn a_graphics_ok_from_a_terminal_named_wezterm_shows_no_pictures() {
+        let reply = b"\x1b_Gi=31;OK\x1b\\\x1b[?62c";
+        for (name, shown) in [
+            (Some("WezTerm"), false),
+            (Some("kitty"), true),
+            (None, true),
+        ] {
+            let hints = EnvHints {
+                term_program: name.map(str::to_owned),
+                ..EnvHints::default()
+            };
+            let mut source = ScriptedSource::new(vec![Some(&reply[..])]);
+            let outcome = Probe::start(&mut source, &mut Vec::new(), PROBE_DEADLINE, &hints)
+                .unwrap()
+                .finish(PROBE_DEADLINE);
+            assert_eq!(outcome.caps.kitty_graphics, shown, "{name:?}");
+            assert_eq!(outcome.pictures_refused, !shown, "{name:?}");
+            let late = scan_replies(reply, true);
+            assert_eq!(
+                late.upgraded(TermCaps::default(), outcome.pictures_refused)
+                    .kitty_graphics,
+                shown,
+                "{name:?}: a late OK"
+            );
+        }
+    }
+
+    #[test]
+    fn a_graphics_error_reply_reads_false() {
+        for reply in [
+            b"\x1b_Gi=31;ENOTSUPPORTED:no graphics here\x1b\\\x1b[?62c".as_slice(),
+            b"\x1b_Gi=31;EINVAL:bad data\x07\x1b[?62c".as_slice(),
+        ] {
+            let replies = scan_replies(reply, true);
+            assert!(!replies.kitty_graphics, "{reply:?}");
+            assert!(replies.da1, "{reply:?}");
+            assert!(
+                replies.residue.is_empty(),
+                "an error reply is the terminal's and is never typed: {:?}",
+                replies.residue
+            );
+        }
+        // another image's OK answers nothing this probe asked
+        let other = scan_replies(b"\x1b_Gi=310;OK\x1b\\", true);
+        assert!(!other.kitty_graphics);
+    }
+
+    #[test]
+    fn a_half_arrived_graphics_reply_waits_for_its_tail() {
+        // `ESC _` is Alt+underscore, so a run short of the reply's head may
+        // still be a keypress; the whole head is the terminal's alone
+        assert!(!is_terminal_only_remainder(b"\x1b_G"));
+        assert!(is_terminal_only_remainder(b"\x1b_Gi=31;O"));
+        let split = scan_replies(b"\x1b_Gi=3", true);
+        assert_eq!(split.consumed, 0);
+        assert!(split.residue.is_empty());
+        // Alt+underscore followed by an ordinary key is the user's
+        let typed = scan_replies(b"\x1b_x", true);
+        assert_eq!(typed.residue, b"\x1b_x");
+    }
+
+    #[test]
+    fn a_graphics_reply_missing_its_terminator_does_not_hide_the_fence() {
+        let buf = b"\x1b_Gi=31;OK\x1b[?62c";
+        let replies = scan_replies(buf, true);
+        assert!(
+            replies.da1,
+            "the fence settles the probe without the deadline"
+        );
+        assert!(!replies.kitty_graphics, "a cut-off reply answers nothing");
+        assert_eq!(replies.consumed, buf.len());
+        assert!(replies.residue.is_empty(), "{:?}", replies.residue);
+        // an `ESC` that may still be the first half of `ESC \` waits
+        assert!(is_terminal_only_remainder(b"\x1b_Gi=31;OK\x1b"));
+    }
+
+    #[test]
+    fn the_graphics_query_precedes_the_da1_fence() {
+        let mut source = ScriptedSource::new(vec![Some(b"\x1b[?62c".as_slice())]);
+        let mut sink = Vec::new();
+        detect(&mut source, &mut sink, PROBE_DEADLINE, &EnvHints::default()).unwrap();
+        let at = |query: &[u8]| {
+            sink.windows(query.len())
+                .position(|w| w == query)
+                .unwrap_or_else(|| panic!("{query:?} is not in the batch"))
+        };
+        assert!(at(QUERY_KITTY_GRAPHICS) < at(QUERY_DA1_FENCE));
+        // and ahead of the glyph probe, whose erase clears whatever a
+        // terminal that prints an unparsed APC left on the line
+        assert!(at(QUERY_KITTY_GRAPHICS) < at(QUERY_BOX_GLYPH));
+        // the name is asked before the graphics query whose `OK` it decides,
+        // and both before the fence
+        assert!(at(QUERY_XTVERSION) < at(QUERY_KITTY_GRAPHICS));
+        assert!(at(QUERY_XTVERSION) < at(QUERY_DA1_FENCE));
     }
 
     #[test]
@@ -1547,15 +2025,94 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_trailing_escape_is_still_forwarded_as_typed_input() {
-        // the boundary of the rule above: a bare `ESC` is what the Escape
-        // key produces, so dropping it would eat a keystroke. Only a
-        // confirmed CSI introducer is treated as an in-flight reply
+    fn a_lone_trailing_escape_is_held_for_the_guard_to_type() {
+        // a bare `ESC` is the Escape key and the first byte of every answer,
+        // so the probe hands it to the guard, whose cap types it as Escape
+        // if no answer follows
         let mut source = ScriptedSource::new(vec![Some(b"\x1b".as_slice()), None]);
-        let mut sink = Vec::new();
-        let (_caps, residue) =
-            detect(&mut source, &mut sink, PROBE_DEADLINE, &EnvHints::default()).unwrap();
-        assert_eq!(residue, b"\x1b", "a typed Escape must survive the probe");
+        let outcome = Probe::start(
+            &mut source,
+            &mut Vec::new(),
+            PROBE_DEADLINE,
+            &EnvHints::default(),
+        )
+        .unwrap()
+        .finish(PROBE_DEADLINE);
+        assert!(outcome.residue.is_empty(), "{:?}", outcome.residue);
+        assert_eq!(outcome.partial_reply, b"\x1b");
+        assert!(
+            !is_terminal_only_remainder(&outcome.partial_reply),
+            "a typed Escape must survive the guard's cap"
+        );
+    }
+
+    #[test]
+    fn a_read_cut_inside_a_dcs_answers_first_bytes_types_nothing() {
+        let decrqss = b"\x1bP1$r48;2;1;2;3m\x1b\\\x1b[?62c";
+        let mut xtversion = WEZTERM_VERSION.to_vec();
+        xtversion.extend_from_slice(b"\x1b_Gi=31;OK\x1b\\\x1b[?62c");
+        for (reply, cuts) in [(&decrqss[..], 1..=4), (&xtversion[..], 1..=3)] {
+            for cut in cuts {
+                let (head, tail) = reply.split_at(cut);
+                let scanned = scan_replies(head, true);
+                assert_eq!(scanned.consumed, 0, "{head:?}");
+                assert!(scanned.residue.is_empty(), "{head:?}");
+                assert!(
+                    !is_terminal_only_remainder(head),
+                    "{head:?} is also a keypress, and the cap types it"
+                );
+                let mut source = ScriptedSource::new(vec![Some(head), Some(tail)]);
+                let outcome = Probe::start(
+                    &mut source,
+                    &mut Vec::new(),
+                    PROBE_DEADLINE,
+                    &EnvHints::default(),
+                )
+                .unwrap()
+                .finish(PROBE_DEADLINE);
+                assert!(
+                    outcome.residue.is_empty(),
+                    "{head:?}: {:?}",
+                    outcome.residue
+                );
+                assert!(outcome.partial_reply.is_empty(), "{head:?}");
+                assert!(outcome.fence_seen, "{head:?}");
+                if reply == decrqss {
+                    assert!(outcome.caps.truecolor, "{head:?}");
+                } else {
+                    assert!(outcome.pictures_refused, "{head:?}: the name decides");
+                    assert!(!outcome.caps.kitty_graphics, "{head:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_8_bit_string_terminator_ends_each_string_answer() {
+        let xtversion = scan_replies(b"\x1bP>|WezTerm 1\x9c\x1b[?62c", true);
+        assert_eq!(xtversion.placeholders, Some(false));
+        assert!(xtversion.da1, "the fence behind the reply is read");
+        assert!(xtversion.residue.is_empty(), "{:?}", xtversion.residue);
+        let decrqss = scan_replies(b"\x1bP1$r48;2;1;2;3m\x9c\x1b[?62c", true);
+        assert_eq!(decrqss.truecolor, Some(true));
+        assert!(decrqss.da1);
+        assert!(decrqss.residue.is_empty(), "{:?}", decrqss.residue);
+        let graphics = scan_replies(b"\x1b_Gi=31;OK\x9c\x1b[?62c", true);
+        assert!(graphics.kitty_graphics);
+        assert!(graphics.da1);
+        assert!(graphics.residue.is_empty(), "{:?}", graphics.residue);
+    }
+
+    #[test]
+    fn a_0x9c_inside_a_typed_character_ends_only_a_string_already_open() {
+        // `\u{2713}` is E2 9C 93: behind a bare `ESC P` no answer head is
+        // complete, so nothing is a string yet and every byte is typed
+        let alt_p = scan_replies(b"\x1bP\xe2\x9c\x93x", true);
+        assert_eq!(alt_p.residue, b"\x1bP\xe2\x9c\x93x");
+        // inside an open XTVERSION string the 0x9c ends it, and only the
+        // continuation byte and the key behind it are left
+        let open = scan_replies(b"\x1bP>|WezTerm 1\xe2\x9c\x93x", true);
+        assert_eq!(open.residue, b"\x93x");
     }
 
     #[test]
@@ -1746,36 +2303,35 @@ mod tests {
     /// against, as the bytes it put on the wire and the environment the
     /// session that read them had.
     ///
-    /// Copied from the capture doc's `received:` lines rather than written
-    /// here, section by section, so the detection path is pinned to what
-    /// terminals were observed to say and not to what a plan expected them
-    /// to say.
+    /// The replies are read out of the doc's `received:` line under the
+    /// `## <section>` heading ([`captured_reply`]), so the detection path is
+    /// held to what terminals were observed to say, and a capture edited in
+    /// the doc is a capture this test reads.
     struct Capture {
         section: &'static str,
-        replies: &'static [u8],
         hints: fn() -> EnvHints,
         expect_tier: &'static str,
         expect_sync: bool,
         expect_truecolor: bool,
         expect_kitty: bool,
         expect_boxes: bool,
+        expect_graphics: bool,
     }
 
-    fn live_captures() -> [Capture; 8] {
+    fn live_captures() -> [Capture; 25] {
         [
             Capture {
                 section: "A. kitty 0.45.0, dev-linux",
-                replies: b"\x1b[?2026;2$y\x1b[?0u\x1bP1$r0;48:2:1:2:3m\x1b\\\x1b[1;2R\x1b[?62;52;c",
                 hints: || colorterm("truecolor"),
                 expect_tier: "full",
                 expect_sync: true,
                 expect_truecolor: true,
                 expect_kitty: true,
                 expect_boxes: true,
+                expect_graphics: false,
             },
             Capture {
-                section: "B. tmux 3.6 inside kitty, dev-linux",
-                replies: b"\x1bP0$r\x1b\\\x1b[1;2R\x1b[?1;2;4c",
+                section: "B and C. tmux 3.6 inside kitty, dev-linux",
                 hints: || colorterm("truecolor"),
                 expect_tier: "standard",
                 expect_sync: false,
@@ -1784,66 +2340,55 @@ mod tests {
                 expect_truecolor: true,
                 expect_kitty: false,
                 expect_boxes: true,
+                expect_graphics: false,
             },
             Capture {
-                section: "C. tmux with terminal-features RGB, dev-linux",
-                replies: b"\x1bP0$r\x1b\\\x1b[1;2R\x1b[?1;2;4c",
+                section: "D. GNU screen 4.09.01 inside kitty, UTF-8",
                 hints: || colorterm("truecolor"),
                 expect_tier: "standard",
                 expect_sync: false,
                 expect_truecolor: true,
                 expect_kitty: false,
                 expect_boxes: true,
-            },
-            Capture {
-                section: "D. GNU screen inside kitty, UTF-8",
-                replies: b"\x1b[1;2R\x1b[?1;2c",
-                hints: || colorterm("truecolor"),
-                expect_tier: "standard",
-                expect_sync: false,
-                expect_truecolor: true,
-                expect_kitty: false,
-                expect_boxes: true,
+                expect_graphics: false,
             },
             Capture {
                 // the whole discrimination the box-glyph probe exists for:
                 // identical to D in TERM, COLORTERM and every other reply
-                section: "E. GNU screen, defutf8 off, LANG=C",
-                replies: b"\x1b[1;3R\x1b[?1;2c",
+                section: "E. GNU screen, `defutf8 off`, `LANG=C`",
                 hints: || colorterm("truecolor"),
                 expect_tier: "standard",
                 expect_sync: false,
                 expect_truecolor: true,
                 expect_kitty: false,
                 expect_boxes: false,
+                expect_graphics: false,
             },
             Capture {
                 // the observed defect the readback answers: ssh does
                 // not forward COLORTERM, and the readback is the only thing
                 // on this login that knows the terminal renders 24-bit
-                section: "F. mbp over ssh, COLORTERM unset",
-                replies: b"\x1b[?2026;2$y\x1b[?0u\x1bP1$r0;48:2:1:2:3m\x1b\\\x1b[1;2R\x1b[?62;52;c",
+                section: "F. mbp over ssh, terminal is kitty on dev-linux",
                 hints: EnvHints::default,
                 expect_tier: "full",
                 expect_sync: true,
                 expect_truecolor: true,
                 expect_kitty: true,
                 expect_boxes: true,
+                expect_graphics: false,
             },
             Capture {
                 section: "G. tmux 3.6a on macOS inside F",
-                replies: b"\x1bP0$r\x1b\\\x1b[1;2R\x1b[?1;2;4c",
                 hints: || colorterm("truecolor"),
                 expect_tier: "standard",
                 expect_sync: false,
                 expect_truecolor: true,
                 expect_kitty: false,
                 expect_boxes: true,
+                expect_graphics: false,
             },
             Capture {
-                section: "H. Windows ConPTY over OpenSSH",
-                replies: b"\x1b[?2026;0$y\x1bP1$r0;48:2::1:2:3m\x1b\\\x1b[7;2R\
-                           \x1b[?61;6;7;21;22;23;24;28;32;42c",
+                section: "H. Windows ConPTY over OpenSSH, winserver",
                 hints: EnvHints::default,
                 expect_tier: "standard",
                 // Pm=0 is an answer, not a silence: the mode is not
@@ -1853,6 +2398,195 @@ mod tests {
                 expect_truecolor: true,
                 expect_kitty: false,
                 expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                section: "J. kitty 0.45.0, dev-linux, with the graphics query",
+                hints: || colorterm("truecolor"),
+                expect_tier: "full",
+                expect_sync: true,
+                expect_truecolor: true,
+                expect_kitty: true,
+                expect_boxes: true,
+                expect_graphics: true,
+            },
+            Capture {
+                section: "K. tmux 3.7c inside J",
+                hints: || colorterm("truecolor"),
+                expect_tier: "standard",
+                expect_sync: true,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                section: "L. GNU screen 4.09.01 inside J, UTF-8",
+                hints: || colorterm("truecolor"),
+                expect_tier: "standard",
+                expect_sync: false,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                section: "M. kitty 0.26.5 on the mbp",
+                hints: || colorterm("truecolor"),
+                expect_tier: "full",
+                expect_sync: true,
+                expect_truecolor: true,
+                expect_kitty: true,
+                expect_boxes: true,
+                expect_graphics: true,
+            },
+            Capture {
+                section: "N. WezTerm 20240203-110809-5046fc22 on the mbp",
+                hints: || colorterm("truecolor"),
+                expect_tier: "standard",
+                expect_sync: true,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: true,
+            },
+            Capture {
+                section: "O. tmux 3.6a inside M",
+                hints: || colorterm("truecolor"),
+                expect_tier: "standard",
+                expect_sync: false,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                section: "P. kitty 0.45.0, dev-linux, with the version query",
+                hints: || colorterm("truecolor"),
+                expect_tier: "full",
+                expect_sync: true,
+                expect_truecolor: true,
+                expect_kitty: true,
+                expect_boxes: true,
+                expect_graphics: true,
+            },
+            Capture {
+                section: "Q. tmux 3.7c inside P",
+                hints: || colorterm("truecolor"),
+                expect_tier: "standard",
+                expect_sync: true,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                section: "R. GNU screen 4.09.01 inside P, UTF-8",
+                hints: || colorterm("truecolor"),
+                expect_tier: "standard",
+                expect_sync: false,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                // the hints carry no `TERM_PROGRAM`: the name in the answer
+                // is what refuses the `OK`
+                section: "S. WezTerm 20240203-110809-5046fc22 on the mbp, with the version query",
+                hints: || colorterm("truecolor"),
+                expect_tier: "standard",
+                expect_sync: true,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                section: "T. kitty 0.26.5 on the mbp, with the version query",
+                hints: || colorterm("truecolor"),
+                expect_tier: "full",
+                expect_sync: true,
+                expect_truecolor: true,
+                expect_kitty: true,
+                expect_boxes: true,
+                expect_graphics: true,
+            },
+            Capture {
+                section: "U. tmux 3.6a inside T",
+                hints: || colorterm("truecolor"),
+                expect_tier: "standard",
+                expect_sync: false,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                // over ssh: no `TERM_PROGRAM` and no `COLORTERM`, and the
+                // readback declined, so nothing establishes truecolor
+                section: "V. WezTerm on the mbp, ssh to dev-linux",
+                hints: EnvHints::default,
+                expect_tier: "basic",
+                expect_sync: true,
+                expect_truecolor: false,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                section: "W. tmux 3.6a inside S",
+                hints: || colorterm("truecolor"),
+                expect_tier: "standard",
+                expect_sync: false,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                section: "X. Windows ConPTY over OpenSSH, winserver, with the version query",
+                hints: EnvHints::default,
+                expect_tier: "standard",
+                expect_sync: false,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                section: "Z. dev-linux over ssh from a Windows ssh client",
+                hints: EnvHints::default,
+                expect_tier: "standard",
+                expect_sync: false,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                // read in one chunk, the keyboard flags behind ConPTY's
+                // fence are in the same scan as the fence
+                section: "AA. Z with the kitty of P in front",
+                hints: EnvHints::default,
+                expect_tier: "standard",
+                expect_sync: false,
+                expect_truecolor: true,
+                expect_kitty: true,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
+            Capture {
+                // `mosh-server` answers CPR and the fence and nothing else,
+                // and `COLORTERM` does not cross it
+                section: "AB. mosh from the kitty of T to dev-linux",
+                hints: EnvHints::default,
+                expect_tier: "basic",
+                expect_sync: false,
+                expect_truecolor: false,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
             },
         ]
     }
@@ -1860,7 +2594,8 @@ mod tests {
     #[test]
     fn every_live_capture_resolves_to_what_the_doc_reads_it_as() {
         for case in live_captures() {
-            let mut source = ScriptedSource::new(vec![Some(case.replies)]);
+            let replies = captured_reply(case.section);
+            let mut source = ScriptedSource::new(vec![Some(&replies)]);
             let mut sink = Vec::new();
             let (caps, residue) = detect(&mut source, &mut sink, PROBE_DEADLINE, &(case.hints)())
                 .expect("detect should not error against an in-memory writer");
@@ -1881,6 +2616,11 @@ mod tests {
                 case.section
             );
             assert_eq!(
+                caps.kitty_graphics, case.expect_graphics,
+                "{}: kitty_graphics",
+                case.section
+            );
+            assert_eq!(
                 tier_name(caps.tier),
                 case.expect_tier,
                 "{}: tier",
@@ -1891,11 +2631,7 @@ mod tests {
                 "{}: a reply is not typed input: {residue:?}",
                 case.section
             );
-            assert!(
-                scan_replies(case.replies, true).da1,
-                "{}: fence",
-                case.section
-            );
+            assert!(scan_replies(&replies, true).da1, "{}: fence", case.section);
         }
     }
 
@@ -1904,8 +2640,8 @@ mod tests {
         // capture F, the regression test of record: the same terminal as A,
         // reached from another machine whose ssh client forwards no
         // COLORTERM at all
-        let capture = &live_captures()[5];
-        let mut source = ScriptedSource::new(vec![Some(capture.replies)]);
+        let replies = captured_reply("F. mbp over ssh, terminal is kitty on dev-linux");
+        let mut source = ScriptedSource::new(vec![Some(&replies)]);
         let mut sink = Vec::new();
         let (caps, _residue) =
             detect(&mut source, &mut sink, PROBE_DEADLINE, &EnvHints::default()).unwrap();
@@ -1985,6 +2721,7 @@ mod tests {
                 EnvHints {
                     colorterm: None,
                     locale: Some("C".to_owned()),
+                    term_program: None,
                 },
                 false,
                 "the C locale",
@@ -2085,6 +2822,7 @@ mod tests {
             (b"\x1b[?62;4c".as_slice(), "DA1"),
             (b"\x1bP1$r0;48;2;1;2;3m\x1b\\".as_slice(), "DECRQSS"),
             (b"\x1b[1;2R".as_slice(), "CPR"),
+            (b"\x1bP>|tmux 3.7c\x1b\\".as_slice(), "XTVERSION"),
         ] {
             let replies = scan_replies(answer, true);
             assert!(
@@ -2101,6 +2839,10 @@ mod tests {
             Some(true)
         );
         assert_eq!(scan_replies(b"\x1b[1;2R", true).unicode_boxes, Some(true));
+        assert_eq!(
+            scan_replies(b"\x1bP>|tmux 3.7c\x1b\\", true).placeholders,
+            Some(true)
+        );
     }
 
     #[test]
@@ -2120,10 +2862,13 @@ mod tests {
     fn only_the_shapes_no_keyboard_emits_are_held_as_the_terminals_own() {
         assert!(is_terminal_only_remainder(b"\x1b[?2026"));
         assert!(is_terminal_only_remainder(b"\x1bP1$r0;48"));
+        assert!(is_terminal_only_remainder(b"\x1bP>|WezT"));
         // equally the opening of every arrow key, so the flush hands it to
         // the decoder rather than discarding it as an answer
         assert!(!is_terminal_only_remainder(b"\x1b["));
         assert!(!is_terminal_only_remainder(b"\x1bP"));
+        assert!(!is_terminal_only_remainder(b"\x1bP>"));
+        assert!(!is_terminal_only_remainder(b"\x1bP1$"));
         assert!(!is_terminal_only_remainder(b"\x1b"));
         assert!(!is_terminal_only_remainder(b""));
     }
@@ -2149,6 +2894,19 @@ mod tests {
             detect(&mut source, &mut sink, PROBE_DEADLINE, &EnvHints::default()).unwrap();
         assert!(!caps.truecolor, "half an answer answers nothing");
         assert!(residue.is_empty(), "residue should be empty: {residue:?}");
+    }
+
+    #[test]
+    fn a_decrqss_reply_missing_its_terminator_does_not_hide_the_fence() {
+        let buf = b"\x1bP1$r48;2;1;2;3m\x1b[?62c";
+        let replies = scan_replies(buf, true);
+        assert!(
+            replies.da1,
+            "the fence settles the probe without the deadline"
+        );
+        assert_eq!(replies.truecolor, None, "a cut-off reply answers nothing");
+        assert_eq!(replies.consumed, buf.len());
+        assert!(replies.residue.is_empty(), "{:?}", replies.residue);
     }
 
     #[test]

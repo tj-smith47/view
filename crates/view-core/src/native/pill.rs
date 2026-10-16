@@ -8,6 +8,7 @@
 
 use super::ai_panel::AiPanelState;
 use super::ai_registry::SessionState;
+use super::geometry::NativeSurface;
 use super::text::text_width;
 use crate::model::{BufferEntry, Model, Panes, TablineState};
 
@@ -410,7 +411,8 @@ fn entries(
         .iter()
         .map(|tab| PillEntry {
             id: tab.tab.0,
-            label: tab.name.clone(),
+            label: NativeSurface::from_scratch_name(&tab.name)
+                .map_or_else(|| tab.name.clone(), |surface| surface.title().to_string()),
             current: tab.tab == state.current,
         })
         .collect();

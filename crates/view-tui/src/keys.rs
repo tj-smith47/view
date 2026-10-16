@@ -4,6 +4,9 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use view_core::msg::{Key, Msg};
+use view_core::native::keys::canonical_keys;
+
+use crate::fkeys::{FunctionKeys, Lookup, Sym};
 
 /// Encodes a crossterm [`KeyEvent`] as an nvim `nvim_input` notation string.
 ///
@@ -54,6 +57,12 @@ use view_core::msg::{Key, Msg};
 /// forwards, undetected by either crate's own tests.
 #[must_use]
 pub(crate) fn encode_key(ev: &KeyEvent) -> Option<String> {
+    spell_key(ev, false)
+}
+
+/// [`encode_key`], with the `Shift` on a plain character spelled out when
+/// `keep_shift` is set.
+fn spell_key(ev: &KeyEvent, keep_shift: bool) -> Option<String> {
     if ev.kind == KeyEventKind::Release {
         return None;
     }
@@ -75,21 +84,12 @@ pub(crate) fn encode_key(ev: &KeyEvent) -> Option<String> {
     // Shift bit needs spelling out here even for a plain character.
     let super_held = ev.modifiers.contains(KeyModifiers::SUPER);
 
-    let mut prefix = String::new();
-    if ev.modifiers.contains(KeyModifiers::CONTROL) {
-        prefix.push_str("C-");
-    }
-    if shift_baked_in
-        || ((!is_plain_char || super_held) && ev.modifiers.contains(KeyModifiers::SHIFT))
-    {
-        prefix.push_str("S-");
-    }
-    if ev.modifiers.contains(KeyModifiers::ALT) {
-        prefix.push_str("M-");
-    }
-    if super_held {
-        prefix.push_str("D-");
-    }
+    let prefix = modifier_prefix(
+        ev.modifiers,
+        shift_baked_in
+            || ((!is_plain_char || super_held || keep_shift)
+                && ev.modifiers.contains(KeyModifiers::SHIFT)),
+    );
 
     let wrap = always_bracketed || !prefix.is_empty();
     // Space has no dedicated KeyCode; it arrives as Char(' '). Unmodified it
@@ -105,6 +105,20 @@ pub(crate) fn encode_key(ev: &KeyEvent) -> Option<String> {
     } else {
         bare
     })
+}
+
+/// The `C-S-M-D-` part of a key's name, in nvim's order, with the Shift
+/// spelled only where `shift` says so.
+fn modifier_prefix(mods: KeyModifiers, shift: bool) -> String {
+    [
+        (mods.contains(KeyModifiers::CONTROL), "C-"),
+        (shift, "S-"),
+        (mods.contains(KeyModifiers::ALT), "M-"),
+        (mods.contains(KeyModifiers::SUPER), "D-"),
+    ]
+    .into_iter()
+    .filter_map(|(held, part)| held.then_some(part))
+    .collect()
 }
 
 /// Translates raw bytes read during the startup capability probe (before
@@ -165,9 +179,13 @@ pub(crate) fn encode_key(ev: &KeyEvent) -> Option<String> {
 /// whole sequence as much as for a single byte, so `ESC ESC` is `<M-Esc>`
 /// and `ESC ESC [ A` is `<M-Up>`. A lone trailing `ESC` is the Escape key,
 /// which is what it becomes once nothing can arrive behind it.
+///
+/// `registered` is the keys the session registers in nvim, as
+/// [`registered_keys`] writes them, which a kitty report may reach by its
+/// base-layout key (see [`kitty_notation`]).
 #[must_use]
-pub fn encode_residue_bytes(residue: &[u8]) -> Vec<String> {
-    decode_residue_forced(residue)
+pub fn encode_residue_bytes(residue: &[u8], registered: &[String]) -> Vec<String> {
+    decode_residue_forced(residue, registered)
         .into_iter()
         .filter_map(|msg| match msg {
             Msg::Key(key) => Some(key.notation),
@@ -201,14 +219,25 @@ pub(crate) struct ResidueDecode {
 
 /// [`encode_residue_bytes`]'s decode, in full: the messages and the tail
 /// that only the bytes still in flight can resolve.
-pub(crate) fn decode_residue(residue: &[u8]) -> ResidueDecode {
+// read by the unix descriptor loop alone
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn decode_residue(residue: &[u8], registered: &[String]) -> ResidueDecode {
+    decode_residue_under(residue, registered, crate::fkeys::installed())
+}
+
+/// [`decode_residue`] with the function keys of a given terminal type.
+pub(crate) fn decode_residue_under(
+    residue: &[u8],
+    registered: &[String],
+    fkeys: &FunctionKeys,
+) -> ResidueDecode {
     let mut msgs = Vec::new();
     let mut i = 0;
     while i < residue.len() {
         match residue[i] {
             0x1b => {
                 let run = &residue[i..];
-                match escape_run(run, KeyModifiers::NONE) {
+                match escape_run(run, KeyModifiers::NONE, registered, fkeys) {
                     Escape::Decoded { len, msg } => {
                         msgs.extend(msg);
                         i += len;
@@ -236,8 +265,8 @@ pub(crate) fn decode_residue(residue: &[u8]) -> ResidueDecode {
                 Utf8::Invalid => i += 1,
             },
             byte => {
-                if let Some((code, mods)) = plain_key(byte) {
-                    msgs.extend(encode_key(&KeyEvent::new(code, mods)).map(key_msg));
+                if let Escape::Decoded { msg, .. } = control_byte(byte, KeyModifiers::NONE, fkeys) {
+                    msgs.extend(msg);
                 }
                 i += 1;
             }
@@ -269,11 +298,31 @@ pub(crate) fn decode_residue(residue: &[u8]) -> ResidueDecode {
 /// own forced pass eats the fragment the same way and emits its invalid
 /// codepoint for it; dropping it is what this decoder does with every
 /// byte run no character encodes ([`Utf8::Invalid`]).
-pub(crate) fn decode_residue_forced(residue: &[u8]) -> Vec<Msg> {
-    let decoded = decode_residue(residue);
+pub(crate) fn decode_residue_forced(residue: &[u8], registered: &[String]) -> Vec<Msg> {
+    decode_residue_forced_under(residue, registered, crate::fkeys::installed())
+}
+
+/// [`decode_residue_forced`] with the function keys of a given terminal
+/// type.
+pub(crate) fn decode_residue_forced_under(
+    residue: &[u8],
+    registered: &[String],
+    fkeys: &FunctionKeys,
+) -> Vec<Msg> {
+    let decoded = decode_residue_under(residue, registered, fkeys);
     let mut msgs = decoded.msgs;
     let held = &residue[residue.len() - decoded.unfinished..];
     if !forceable(held) {
+        return msgs;
+    }
+    // termkey's terminfo driver gives way on a forced read to the drivers
+    // behind it, so a run the table holds as part of a longer key string
+    // is read as though the table had none (`ESC [ [` under `linux`)
+    let untabled = decode_residue_under(held, registered, &FunctionKeys::default());
+    if untabled.unfinished < held.len() {
+        msgs.extend(untabled.msgs);
+        let rest = &held[held.len() - untabled.unfinished..];
+        msgs.extend(decode_residue_forced_under(rest, registered, fkeys));
         return msgs;
     }
     // every leading `ESC` but the last is Alt over what follows, which is
@@ -292,7 +341,7 @@ pub(crate) fn decode_residue_forced(residue: &[u8]) -> Vec<Msg> {
                 KeyCode::Char(char::from(byte)),
                 KeyModifiers::ALT,
             ));
-            msgs.extend(decode_residue(&held[opened + 1..]).msgs);
+            msgs.extend(decode_residue_under(&held[opened + 1..], registered, fkeys).msgs);
         }
         // nothing behind the escapes, or a character the read cut in half:
         // `char::from(u8)` is Latin-1, so forcing the lead byte of a
@@ -358,31 +407,45 @@ enum Escape {
 /// `held` is how an Alt chord composes: the terminal writes one for every
 /// key it can, and `ESC` in front of any of those runs is Alt held over
 /// whatever the rest of it decodes to.
-fn escape_run(run: &[u8], held: KeyModifiers) -> Escape {
+///
+/// A run the terminal type names a function key comes first, as nvim's
+/// terminfo driver comes before its CSI one.
+fn escape_run(
+    run: &[u8],
+    held: KeyModifiers,
+    registered: &[String],
+    fkeys: &FunctionKeys,
+) -> Escape {
     if let Some(len) = string_sequence_len(run) {
-        Escape::Unknown { len }
-    } else if matches!(run.get(1), Some(&b'[') | Some(&b'O')) {
-        escape_sequence(run, held)
-    } else {
-        alt_key(run, held)
+        return Escape::Unknown { len };
+    }
+    match fkeys.lookup(run) {
+        Some(Lookup::Key { len, key }) => term_key(len, key.sym, key.mods | held),
+        Some(Lookup::Partial) => Escape::Unfinished,
+        None if matches!(run.get(1), Some(&b'[') | Some(&b'O')) => {
+            escape_sequence(run, held, registered)
+        }
+        None => alt_key(run, held, registered, fkeys),
     }
 }
 
-fn escape_sequence(run: &[u8], held: KeyModifiers) -> Escape {
+fn escape_sequence(run: &[u8], held: KeyModifiers, registered: &[String]) -> Escape {
     if run.get(1) == Some(&b'O') {
         // SS3 is exactly three bytes: introducer and one final
         let Some(&final_byte) = run.get(2) else {
             return Escape::Unfinished;
         };
-        return match cursor_key(final_byte) {
-            Some(code) => decoded(3, code, held),
-            None => Escape::Unknown { len: 3 },
+        return match ss3_key(final_byte) {
+            Some(sym) => term_key(3, sym, held),
+            // termkey reads an SS3 it has no key for as Alt+O, and the
+            // byte behind it as a key of its own
+            None => decoded(2, KeyCode::Char('O'), held | KeyModifiers::ALT),
         };
     }
-    csi_sequence(run, held)
+    csi_sequence(run, held, registered)
 }
 
-fn csi_sequence(run: &[u8], held: KeyModifiers) -> Escape {
+fn csi_sequence(run: &[u8], held: KeyModifiers, registered: &[String]) -> Escape {
     let mut at = ESCAPE_INTRODUCER_LEN;
     // parameter and intermediate bytes both precede the final byte, and
     // neither can be mistaken for it: the ranges do not overlap
@@ -401,6 +464,17 @@ fn csi_sequence(run: &[u8], held: KeyModifiers) -> Escape {
     let modifier = modifiers(field(&fields, 1)) | held;
     let unnamed = Escape::Unknown { len };
     match final_byte {
+        // termkey's names for the VT220's Find and Select keys, which an
+        // entry that names Home and End `CSI 1 ~` and `CSI 4 ~` has
+        // already taken above
+        b'~' if matches!(field(&fields, 0), Some(1 | 4)) && fields.len() <= 2 => {
+            let name = if field(&fields, 0) == Some(1) {
+                "Find"
+            } else {
+                "Select"
+            };
+            term_key(len, Sym::Named(name), modifier)
+        }
         b'~' => match tilde_key(&fields) {
             Some((code, mods)) => decoded(len, code, mods | held),
             None => unnamed,
@@ -409,41 +483,47 @@ fn csi_sequence(run: &[u8], held: KeyModifiers) -> Escape {
         // speaking for as long as some earlier process left it pushed. Its
         // modifier field carries the event type as a sub-parameter, and a
         // release is not a keypress
-        b'u' => match kitty_key(&fields) {
-            Some((code, mods)) => Escape::Decoded {
+        // a codepoint of 0, which nvim reads as Ctrl+Space
+        b'u' if fields.is_empty() => decoded(len, KeyCode::Char(' '), held | KeyModifiers::CONTROL),
+        b'u' => match kitty_notation(&fields, held, registered) {
+            Some(notation) => Escape::Decoded {
                 len,
-                msg: encode_key(&KeyEvent::new_with_kind(
-                    code,
-                    mods | held,
-                    event_kind(&fields),
-                ))
-                .map(key_msg),
+                msg: notation.map(key_msg),
             },
             None => unnamed,
-        },
-        // the Linux console's F1-F5: a second introducer and then the
-        // letter, with nothing between them
-        b'[' if fields.is_empty() => match run.get(len) {
-            None => Escape::Unfinished,
-            Some(&letter @ b'A'..=b'E') => decoded(len + 1, KeyCode::F(1 + letter - b'A'), held),
-            Some(_) => Escape::Unknown { len: len + 1 },
         },
         // a focus report, which `event_to_msg` also drops for crossterm's
         // own events -- and which typed through would insert at the line
         // start or open a line above
+        // read under an `ESC` in front of it, nvim types that `ESC` as the
+        // Escape key and drops the report all the same
+        b'I' | b'O' if fields.is_empty() && held.contains(KeyModifiers::ALT) => {
+            escape_key(len, held.difference(KeyModifiers::ALT))
+        }
         b'I' | b'O' if fields.is_empty() => Escape::Decoded { len, msg: None },
         // `CSI R` is a cursor-position report in every form a terminal
         // sends one unasked, and crossterm names none of those a key: bare
         // it is an error there, typing nothing, and with a row and column
-        // it is the report. The one spelling that is F3 is the modifier
-        // form `CSI ; m R`, whose first parameter no position report
-        // leaves empty -- crossterm routes it by that leading `;` through
-        // `parse_csi_modifier_key_code` and so does this. Read off the
-        // bytes rather than the parsed fields: a field that is missing and
-        // a field that is a literal `0` both parse to 0, and `CSI 0 R` is
-        // a report crossterm types nothing from
+        // it is the report. Two spellings are F3. One is the modifier form
+        // `CSI ; m R`, whose first parameter no position report leaves
+        // empty. Read off the bytes rather than the parsed fields: a field
+        // that is missing and a field that is a literal `0` both parse to
+        // 0, and `CSI 0 R` is a report crossterm types nothing from. The
+        // other is xterm's and tmux's `CSI 1 ; m R`, the same bytes as a
+        // report from row 1: view asks for a position only inside the
+        // capability probe, which consumes its own answer, so behind it
+        // these are keys
         b'R' if params.starts_with(b";") => decoded(len, KeyCode::F(3), modifier),
+        b'R' if params.starts_with(b"1;")
+            && fields.len() == 2
+            && matches!(field(&fields, 1), Some(2..=16)) =>
+        {
+            decoded(len, KeyCode::F(3), modifier)
+        }
         b'R' => Escape::Decoded { len, msg: None },
+        // X10 reports press and release alike with `M`, so a bare `CSI m`
+        // is no report, and termkey types nothing for it
+        b'm' if params.is_empty() => Escape::Decoded { len, msg: None },
         b'M' | b'm' => mouse_report(run, params, final_byte, len),
         _ => match cursor_key(final_byte) {
             Some(code) => decoded(len, code, modifier),
@@ -577,25 +657,172 @@ fn saturate_u16(value: u32) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX)
 }
 
-/// The kitty protocol's `base:shifted` alternate-key pair: with `Shift`
-/// held a terminal reports both what the key is and what it typed, and
-/// the one that reaches the buffer is the second. Crossterm resolves the
-/// pair the same way, dropping the modifier the terminal has already
-/// applied so `Shift`+`a` does not arrive as `<S-a>`.
+/// The kitty protocol's `key:shifted:base` alternate keys, which the
+/// "report alternate keys" flag adds to every key the terminal encodes:
+/// with `Shift` held a terminal reports both what the key is and what it
+/// typed, and the one that reaches the buffer is the second, so Alt+Shift+2
+/// is `<M-@>`. The Shift the terminal has already applied is dropped, so
+/// `Shift`+`a` does not arrive as `<S-a>`. The base-layout key and an empty
+/// shifted field (`key::base`) name no other key, and the key code stands,
+/// with the Shift held over it (see [`spell_kitty`]).
 fn kitty_key(fields: &[Vec<u32>]) -> Option<(KeyCode, KeyModifiers)> {
     let mods = modifiers(field(fields, 1));
     match fields.first()?.get(1) {
-        // While Super is held, a desktop chord's own Shift is part of the
-        // chord's spelling (`<S-D-f>`), which the base:shifted pair must
-        // not fold away -- so the base key and the Shift bit both
-        // survive for `encode_key` to spell explicitly.
+        // Under Super a desktop chord's own Shift is part of its spelling
+        // (`<S-D-f>`), and under Ctrl nvim keeps the Shift apart from the
+        // key (`<C-S-a>`), so both keep the key code and the Shift bit.
         Some(&shifted)
-            if mods.contains(KeyModifiers::SHIFT) && !mods.contains(KeyModifiers::SUPER) =>
+            if shifted != 0
+                && mods.contains(KeyModifiers::SHIFT)
+                && !mods.intersects(KeyModifiers::SUPER | KeyModifiers::CONTROL) =>
         {
             Some((char_key(shifted)?, mods.difference(KeyModifiers::SHIFT)))
         }
         _ => Some((char_key(field(fields, 0)?)?, mods)),
     }
+}
+
+/// A key `kitty_key` read, spelled with the Shift it still carries where
+/// nvim's own reader keeps it apart from the key: under Super, on a letter
+/// under Ctrl (`<C-S-a>`), and under Alt without Ctrl (`<S-M-2>`). A
+/// letter under Alt alone is its capital, as nvim folds `<S-M-a>` into
+/// `<M-A>`. Ctrl on any other character drops the Shift, so Ctrl+Shift+6
+/// stays the `<C-^>` a legacy terminal sends.
+fn spell_kitty(code: KeyCode, mods: KeyModifiers, kind: KeyEventKind) -> Option<String> {
+    let letter = matches!(code, KeyCode::Char(c) if c.is_ascii_alphabetic());
+    let ctrl = mods.contains(KeyModifiers::CONTROL);
+    let (code, mods) = match code {
+        KeyCode::Char(c)
+            if letter
+                && !ctrl
+                && !mods.contains(KeyModifiers::SUPER)
+                && mods.contains(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+        {
+            (
+                KeyCode::Char(c.to_ascii_uppercase()),
+                mods.difference(KeyModifiers::SHIFT),
+            )
+        }
+        code => (code, mods),
+    };
+    let keep_shift = (ctrl && letter) || (!ctrl && mods.contains(KeyModifiers::ALT));
+    spell_key(&KeyEvent::new_with_kind(code, mods, kind), keep_shift)
+}
+
+/// The character Shift types on `base` on a US keyboard, the layout the
+/// desktop chords are spelled on.
+fn us_shifted(base: char) -> Option<char> {
+    const SHIFTED: [(char, char); 21] = [
+        ('1', '!'),
+        ('2', '@'),
+        ('3', '#'),
+        ('4', '$'),
+        ('5', '%'),
+        ('6', '^'),
+        ('7', '&'),
+        ('8', '*'),
+        ('9', '('),
+        ('0', ')'),
+        ('-', '_'),
+        ('=', '+'),
+        ('[', '{'),
+        (']', '}'),
+        ('\\', '|'),
+        (';', ':'),
+        ('\'', '"'),
+        (',', '<'),
+        ('.', '>'),
+        ('/', '?'),
+        ('`', '~'),
+    ];
+    if base.is_ascii_lowercase() {
+        return Some(base.to_ascii_uppercase());
+    }
+    SHIFTED
+        .iter()
+        .find(|(key, _)| *key == base)
+        .map(|&(_, shifted)| shifted)
+}
+
+/// The Unicode blocks of the Latin script whose keys a layout types as
+/// letters of their own: Basic Latin through Latin Extended-B, Latin
+/// Extended Additional, and Latin Extended-C, -D and -E.
+const LATIN: [std::ops::RangeInclusive<char>; 5] = [
+    '\0'..='\u{024F}',
+    '\u{1E00}'..='\u{1EFF}',
+    '\u{2C60}'..='\u{2C7F}',
+    '\u{A720}'..='\u{A7FF}',
+    '\u{AB30}'..='\u{AB6F}',
+];
+
+/// One kitty report as the key nvim is sent, `None` inside for a release,
+/// or `None` for a report that names no key.
+///
+/// The key typed is the key sent, with two exceptions that reach a key the
+/// session registers, a desktop chord among them. A key outside the Latin
+/// alphabet (Cyrillic, Greek) reaches a chord held with Alt, Ctrl or Super
+/// by the key in the same place on a US keyboard, the base-layout key the
+/// report carries; a Latin letter with a diacritic (AZERTY é, Czech ě,
+/// Welsh ẃ) is sent as typed. And Alt+Shift on a terminal that reports no
+/// shifted key sends the key code and the Shift bit, which the US Shift
+/// table reads, so Alt+Shift+2 is `<M-@>` under either flag set.
+fn kitty_notation(
+    fields: &[Vec<u32>],
+    held: KeyModifiers,
+    registered: &[String],
+) -> Option<Option<String>> {
+    let kind = event_kind(fields);
+    let (code, mods) = kitty_key(fields)?;
+    let typed = spell_kitty(code, mods | held, kind);
+    let mods = modifiers(field(fields, 1)) | held;
+    if !mods.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER) {
+        return Some(typed);
+    }
+    let key = fields.first()?;
+    let ascii = |code: &u32| char::from_u32(*code).filter(char::is_ascii_graphic);
+    let shift = mods.contains(KeyModifiers::SHIFT)
+        && !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER);
+    let unshifted = key.get(1).is_none_or(|&shifted| shifted == 0);
+    let chord_key = match key.first().and_then(|&code| char::from_u32(code)) {
+        Some(typed_key) if typed_key.is_ascii_graphic() => {
+            (shift && unshifted).then_some(typed_key)
+        }
+        Some(typed_key) if LATIN.iter().any(|block| block.contains(&typed_key)) => None,
+        _ => key.get(2).and_then(ascii),
+    };
+    let chord = chord_key.and_then(|chord_key| {
+        if shift {
+            spell_kitty(
+                KeyCode::Char(us_shifted(chord_key)?),
+                mods.difference(KeyModifiers::SHIFT),
+                kind,
+            )
+        } else {
+            spell_kitty(KeyCode::Char(chord_key), mods, kind)
+        }
+    });
+    Some(match chord {
+        Some(chord) if Some(&chord) != typed.as_ref() && is_registered(&chord, registered) => {
+            Some(chord)
+        }
+        _ => typed,
+    })
+}
+
+/// The single keys among the left-hand sides `lhs`, each in the one
+/// spelling [`canonical_keys`] gives every spelling nvim reads as that key,
+/// so `<A-f>`, `<m-f>` and `<M-f>` are one registered key.
+#[must_use]
+pub fn registered_keys<'a>(lhs: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    lhs.into_iter()
+        .filter_map(|lhs| <[String; 1]>::try_from(canonical_keys(lhs)).ok())
+        .map(|[key]| key)
+        .collect()
+}
+
+/// Whether the one key `chord` spells is among `registered`.
+fn is_registered(chord: &str, registered: &[String]) -> bool {
+    matches!(canonical_keys(chord).as_slice(), [key] if registered.contains(key))
 }
 
 /// The string sequences a terminal reports with -- DCS, OSC, SOS, PM, APC
@@ -647,12 +874,12 @@ fn string_sequence_len(run: &[u8]) -> Option<usize> {
 /// waits `ttimeoutlen` for it before reading the `ESC` alone
 /// ([`decode_residue_forced`]). A character cut short by the end of the
 /// read is unfinished for the same reason.
-fn alt_key(run: &[u8], held: KeyModifiers) -> Escape {
+fn alt_key(run: &[u8], held: KeyModifiers, registered: &[String], fkeys: &FunctionKeys) -> Escape {
     let alt = held | KeyModifiers::ALT;
     match run.get(1) {
         None => Escape::Unfinished,
         Some(&0x1b) if run[1..].starts_with(PASTE_OPEN) => escape_key(1, held),
-        Some(&0x1b) => match escape_run(&run[1..], alt) {
+        Some(&0x1b) => match escape_run(&run[1..], alt, registered, fkeys) {
             Escape::Decoded { len, msg } => Escape::Decoded { len: len + 1, msg },
             Escape::Unknown { len } => Escape::Unknown { len: len + 1 },
             Escape::Unfinished => Escape::Unfinished,
@@ -666,9 +893,9 @@ fn alt_key(run: &[u8], held: KeyModifiers) -> Escape {
             // escapes in front of this one already spelled
             Utf8::Invalid => escape_key(1, held),
         },
-        Some(&byte) => match plain_key(byte) {
-            Some((code, mods)) => decoded(2, code, mods | alt),
-            None => escape_key(1, held),
+        Some(&byte) => match control_byte(byte, alt, fkeys) {
+            Escape::Decoded { len, msg } => Escape::Decoded { len: len + 1, msg },
+            _ => escape_key(1, held),
         },
     }
 }
@@ -755,6 +982,36 @@ fn plain_key(byte: u8) -> Option<(KeyCode, KeyModifiers)> {
         _ => return None,
     };
     Some((code, KeyModifiers::NONE))
+}
+
+/// One byte outside an escape run: the key the terminal type names it
+/// (the stty erase character is Backspace, Interix's DEL is Delete), else
+/// the chord [`plain_key`] reads.
+fn control_byte(byte: u8, held: KeyModifiers, fkeys: &FunctionKeys) -> Escape {
+    if let Some(Lookup::Key { len: 1, key }) = fkeys.lookup(&[byte]) {
+        return term_key(1, key.sym, key.mods | held);
+    }
+    match plain_key(byte) {
+        Some((code, mods)) => decoded(1, code, mods | held),
+        None => Escape::Unknown { len: 1 },
+    }
+}
+
+/// A key termkey names, as nvim types it.
+fn term_key(len: usize, sym: Sym, mods: KeyModifiers) -> Escape {
+    match sym {
+        Sym::Code(code) => decoded(len, code, mods),
+        Sym::Named(name) => Escape::Decoded {
+            len,
+            msg: Some(key_msg(format!(
+                "<{}{name}>",
+                modifier_prefix(mods, mods.contains(KeyModifiers::SHIFT))
+            ))),
+        },
+        // nvim's input layer types Suspend as Ctrl+Z whatever is held
+        Sym::Suspend => decoded(len, KeyCode::Char('z'), KeyModifiers::CONTROL),
+        Sym::Unnamed => Escape::Decoded { len, msg: None },
+    }
 }
 
 fn decoded(len: usize, code: KeyCode, mods: KeyModifiers) -> Escape {
@@ -879,19 +1136,51 @@ fn tilde_key(fields: &[Vec<u32>]) -> Option<(KeyCode, KeyModifiers)> {
     Some((code, modifiers(field(fields, 1))))
 }
 
+/// The keys an SS3 final names in termkey: the cursor keys, and the
+/// keypad in application mode, whose keys nvim names apart from the main
+/// block's where it has a name for them.
+fn ss3_key(final_byte: u8) -> Option<Sym> {
+    let named = |name| Some(Sym::Named(name));
+    let char = |typed| Some(Sym::Code(KeyCode::Char(typed)));
+    match final_byte {
+        b'E' => Some(Sym::Unnamed),
+        b'M' => Some(Sym::Code(KeyCode::Enter)),
+        b'X' => char('='),
+        b'j' => char('*'),
+        b'k' => char('+'),
+        b'l' => char(','),
+        b'm' => char('-'),
+        b'o' => char('/'),
+        b'n' => named("kDel"),
+        b'p' => named("kInsert"),
+        b'q' => named("kEnd"),
+        b's' => named("kPageDown"),
+        b'u' => named("kOrigin"),
+        b'w' => named("kHome"),
+        b'y' => named("kPageUp"),
+        b'r' => Some(Sym::Code(KeyCode::Down)),
+        b't' => Some(Sym::Code(KeyCode::Left)),
+        b'v' => Some(Sym::Code(KeyCode::Right)),
+        b'x' => Some(Sym::Code(KeyCode::Up)),
+        _ => cursor_key(final_byte).map(Sym::Code),
+    }
+}
+
 fn keypad_key(code: u32) -> Option<KeyCode> {
     Some(match code {
-        1 | 7 => KeyCode::Home,
+        7 => KeyCode::Home,
         2 => KeyCode::Insert,
         3 => KeyCode::Delete,
-        4 | 8 => KeyCode::End,
+        8 => KeyCode::End,
         5 => KeyCode::PageUp,
         6 => KeyCode::PageDown,
         11..=15 => KeyCode::F(u8::try_from(code - 10).ok()?),
         17..=21 => KeyCode::F(u8::try_from(code - 11).ok()?),
         23..=26 => KeyCode::F(u8::try_from(code - 12).ok()?),
-        28..=29 => KeyCode::F(u8::try_from(code - 15).ok()?),
-        31..=34 => KeyCode::F(u8::try_from(code - 17).ok()?),
+        // F15 and F16 are 28 and 29, F17 to F20 are 31 to 34, as nvim's
+        // own CSI driver numbers them
+        28..=29 => KeyCode::F(u8::try_from(code - 13).ok()?),
+        31..=34 => KeyCode::F(u8::try_from(code - 14).ok()?),
         _ => return None,
     })
 }
@@ -1003,6 +1292,79 @@ const CROSSTERM_DIGIT_CHORDS: [(char, char); 4] = [('4', '\\'), ('5', ']'), ('6'
 
 /// The nvim name for a key crossterm's own parser read off the terminal.
 ///
+/// The name nvim gives `ev` where the terminal's entry names the bytes the
+/// Windows console sends nvim for it: `Some(None)` for a key nvim types
+/// nothing for, `None` where the entry names no key there. The console
+/// hands view the key and its modifiers and hands nvim xterm's bytes, so
+/// a `TERM` whose entry lists `\x1b[1;2P` as `kf13` makes Shift+F1 nvim's
+/// `<F13>`.
+#[cfg(any(not(unix), test))]
+pub(crate) fn console_key(ev: &KeyEvent, fkeys: &FunctionKeys) -> Option<Option<String>> {
+    if ev.kind == KeyEventKind::Release {
+        return None;
+    }
+    let bytes = console_bytes(ev)?;
+    let Some(Lookup::Key { len, key }) = fkeys.lookup(&bytes) else {
+        return None;
+    };
+    match term_key(len, key.sym, key.mods) {
+        Escape::Decoded { len, msg } if len == bytes.len() => Some(msg.and_then(|msg| match msg {
+            Msg::Key(key) => Some(key.notation),
+            _ => None,
+        })),
+        _ => None,
+    }
+}
+
+/// The xterm bytes the Windows console sends a program reading VT input
+/// for a key a terminfo entry can name, the modifier written as
+/// `1 + Shift + 2 Alt + 4 Ctrl`.
+#[cfg(any(not(unix), test))]
+fn console_bytes(ev: &KeyEvent) -> Option<Vec<u8>> {
+    let held = ev.modifiers;
+    if !(KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL).contains(held) {
+        return None;
+    }
+    let m = 1
+        + u8::from(held.contains(KeyModifiers::SHIFT))
+        + 2 * u8::from(held.contains(KeyModifiers::ALT))
+        + 4 * u8::from(held.contains(KeyModifiers::CONTROL));
+    let letter = |last: char| match m {
+        1 => format!("\x1b[{last}"),
+        m => format!("\x1b[1;{m}{last}"),
+    };
+    let tilde = |code: u8| match m {
+        1 => format!("\x1b[{code}~"),
+        m => format!("\x1b[{code};{m}~"),
+    };
+    let sequence = match ev.code {
+        KeyCode::F(number @ 1..=4) => {
+            let last = char::from(b'P' + number - 1);
+            if m == 1 {
+                format!("\x1bO{last}")
+            } else {
+                letter(last)
+            }
+        }
+        KeyCode::F(number @ 5..=12) => {
+            tilde([15, 17, 18, 19, 20, 21, 23, 24][usize::from(number - 5)])
+        }
+        KeyCode::Up => letter('A'),
+        KeyCode::Down => letter('B'),
+        KeyCode::Right => letter('C'),
+        KeyCode::Left => letter('D'),
+        KeyCode::Home => letter('H'),
+        KeyCode::End => letter('F'),
+        KeyCode::Insert => tilde(2),
+        KeyCode::Delete => tilde(3),
+        KeyCode::PageUp => tilde(5),
+        KeyCode::PageDown => tilde(6),
+        KeyCode::BackTab if m <= 2 => String::from("\x1b[Z"),
+        _ => return None,
+    };
+    Some(sequence.into_bytes())
+}
+
 /// [`encode_key`] names the key the event says it is; this repairs the one
 /// place crossterm's legacy-byte table disagrees with nvim's before it
 /// does. A terminal with no keyboard protocol in force spells `<C-\>`,
@@ -1194,7 +1556,7 @@ mod tests {
     #[test]
     fn residue_printable_ascii_passes_through_as_literal_chars() {
         assert_eq!(
-            encode_residue_bytes(b"itypeahead-marker"),
+            encode_residue_bytes(b"itypeahead-marker", &[]),
             vec![
                 "i", "t", "y", "p", "e", "a", "h", "e", "a", "d", "-", "m", "a", "r", "k", "e", "r"
             ]
@@ -1203,36 +1565,36 @@ mod tests {
 
     #[test]
     fn residue_lt_byte_is_escaped_like_encode_key_does() {
-        assert_eq!(encode_residue_bytes(b"<"), vec!["<lt>"]);
+        assert_eq!(encode_residue_bytes(b"<", &[]), vec!["<lt>"]);
     }
 
     #[test]
     fn residue_cr_lf_tab_backspace_map_to_named_tokens() {
-        assert_eq!(encode_residue_bytes(b"\r"), vec!["<CR>"]);
+        assert_eq!(encode_residue_bytes(b"\r", &[]), vec!["<CR>"]);
         // raw mode: `Enter` is `\r`, and `\n` is the chord that sends it
-        assert_eq!(encode_residue_bytes(b"\n"), vec!["<C-j>"]);
-        assert_eq!(encode_residue_bytes(b"\t"), vec!["<Tab>"]);
-        assert_eq!(encode_residue_bytes(b"\x7f"), vec!["<BS>"]);
+        assert_eq!(encode_residue_bytes(b"\n", &[]), vec!["<C-j>"]);
+        assert_eq!(encode_residue_bytes(b"\t", &[]), vec!["<Tab>"]);
+        assert_eq!(encode_residue_bytes(b"\x7f", &[]), vec!["<BS>"]);
     }
 
     #[test]
     fn residue_control_bytes_are_the_chords_they_spell() {
         // dropped, every `<C-...>` mapping a user has is dead for the
         // window; typed as their bytes they are not keys at all
-        assert_eq!(encode_residue_bytes(b"\x17"), vec!["<C-w>"]);
-        assert_eq!(encode_residue_bytes(b"\x04"), vec!["<C-d>"]);
-        assert_eq!(encode_residue_bytes(b"\x12"), vec!["<C-r>"]);
+        assert_eq!(encode_residue_bytes(b"\x17", &[]), vec!["<C-w>"]);
+        assert_eq!(encode_residue_bytes(b"\x04", &[]), vec!["<C-d>"]);
+        assert_eq!(encode_residue_bytes(b"\x12", &[]), vec!["<C-r>"]);
         // `Ctrl`+`h` and `Backspace` are different keys and different
         // bytes, as crossterm also reports them
-        assert_eq!(encode_residue_bytes(b"\x08"), vec!["<C-h>"]);
-        assert_eq!(encode_residue_bytes(b"\x00"), vec!["<C-Space>"]);
+        assert_eq!(encode_residue_bytes(b"\x08", &[]), vec!["<C-h>"]);
+        assert_eq!(encode_residue_bytes(b"\x00", &[]), vec!["<C-Space>"]);
         // the four nvim names after punctuation and crossterm after
         // digits: `<C-\><C-n>` is the documented way out of terminal mode
         // and `<C-4>` is a key no vim user has ever bound
-        assert_eq!(encode_residue_bytes(b"\x1c"), vec!["<C-\\>"]);
-        assert_eq!(encode_residue_bytes(b"\x1f"), vec!["<C-_>"]);
+        assert_eq!(encode_residue_bytes(b"\x1c", &[]), vec!["<C-\\>"]);
+        assert_eq!(encode_residue_bytes(b"\x1f", &[]), vec!["<C-_>"]);
         // and with `ESC` in front, the same chord with Alt held
-        assert_eq!(encode_residue_bytes(b"\x1b\x17"), vec!["<C-M-w>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b\x17", &[]), vec!["<C-M-w>"]);
     }
 
     /// Every byte a terminal with no keyboard protocol in force can send
@@ -1294,7 +1656,7 @@ mod tests {
             );
             let name = row.unwrap().1;
             assert_eq!(
-                encode_residue_bytes(&[byte]),
+                encode_residue_bytes(&[byte], &[]),
                 vec![name.to_string()],
                 "byte 0x{byte:02x}"
             );
@@ -1355,7 +1717,7 @@ mod tests {
             (b"\x1b[53;5u", "<C-5>"),
             (b"\x1b[55;5u", "<C-7>"),
         ] {
-            assert_eq!(encode_residue_bytes(report), vec![nvim.to_string()]);
+            assert_eq!(encode_residue_bytes(report, &[]), vec![nvim.to_string()]);
         }
     }
 
@@ -1371,7 +1733,7 @@ mod tests {
             (b"\x1b[125;5u", "<C-]>"),
             (b"\x1b[126;5u", "<C-^>"),
         ] {
-            assert_eq!(encode_residue_bytes(report), vec![nvim.to_string()]);
+            assert_eq!(encode_residue_bytes(report, &[]), vec![nvim.to_string()]);
         }
     }
 
@@ -1381,28 +1743,250 @@ mod tests {
     #[test]
     fn a_super_chord_decodes_with_its_modifier() {
         assert_eq!(
-            encode_residue_bytes(b"\x1b[102;9u"),
+            encode_residue_bytes(b"\x1b[102;9u", &[]),
             vec!["<D-f>".to_string()]
         );
     }
 
-    /// Under `Shift`, `kitty_key` folds a `base:shifted` pair into the
-    /// shifted character alone; while `Super` is held that fold stops (a
-    /// desktop chord's own Shift is part of its own spelling), so the base
-    /// key survives and the two spellings for a chord differ only by their
-    /// `S-`.
+    /// Alt+Shift+2 under the pushed flags reports the shifted key beside the
+    /// key code, and reads as the `@` it typed. An empty shifted field
+    /// beside a base-layout key names no other key. Under the first flag
+    /// alone the Shift bit still arrives and is kept: `<S-M-2>`, which is no
+    /// `<M-2>`, and on a letter the capital.
     #[test]
-    fn a_shifted_super_chord_keeps_its_base_key() {
-        for (report, unshifted, shifted) in [
-            (&b"\x1b[102:70"[..], "<D-f>", "<S-D-f>"),
-            (b"\x1b[49:33", "<D-1>", "<S-D-1>"),
-            (b"\x1b[45:95", "<D-->", "<S-D-->"),
+    fn an_alt_shift_digit_reads_as_the_symbol_it_types() {
+        assert_eq!(encode_residue_bytes(b"\x1b[50:64;4u", &[]), vec!["<M-@>"]);
+        assert_eq!(
+            encode_residue_bytes(b"\x1b[50:64:50;4u", &[]),
+            vec!["<M-@>"]
+        );
+        assert_eq!(
+            encode_residue_bytes(b"\x1b[1092::97;3u", &[]),
+            vec!["<M-ф>"]
+        );
+        assert_eq!(encode_residue_bytes(b"\x1b[50;4u", &[]), vec!["<S-M-2>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[97;4u", &[]), vec!["<M-A>"]);
+    }
+
+    /// Ctrl+Shift on a letter keeps the Shift, as nvim's own reader does, so
+    /// a `<C-S-a>` mapping fires and Ctrl+Shift+a is no `<C-a>`; under
+    /// either flag set, and on a named key. Ctrl+Shift+6 stays `<C-^>`.
+    #[test]
+    fn ctrl_shift_keeps_its_shift_on_a_letter() {
+        for (report, nvim) in [
+            (&b"\x1b[97:65;6u"[..], "<C-S-a>"),
+            (b"\x1b[97;6u", "<C-S-a>"),
+            (b"\x1b[97;5u", "<C-a>"),
+            (b"\x1b[9;6u", "<C-S-Tab>"),
+            (b"\x1b[54:94;6u", "<C-^>"),
         ] {
-            let base = [report, b";9u"].concat();
-            let with_shift = [report, b";10u"].concat();
-            assert_eq!(encode_residue_bytes(&base), vec![unshifted.to_string()]);
-            assert_eq!(encode_residue_bytes(&with_shift), vec![shifted.to_string()]);
+            assert_eq!(
+                encode_residue_bytes(report, &[]),
+                vec![nvim.to_string()],
+                "{}",
+                String::from_utf8_lossy(report)
+            );
         }
+    }
+
+    /// One kitty report decoded with `registered` as the keys the session
+    /// registers.
+    fn decode_registered(report: &[u8], registered: &[&str]) -> Vec<String> {
+        encode_residue_bytes(report, &registered_keys(registered.iter().copied()))
+    }
+
+    /// The key typed is the key sent on every Latin layout: AZERTY's Alt+A
+    /// and Super+A, Dvorak's Alt+, and Alt+U and German Alt+Shift+2 keep
+    /// what they typed though the US key in the same place is a chord. A
+    /// layout typing other letters reaches a chord by the US key in the
+    /// same place where that key is registered (Cyrillic Alt+ф is `<M-a>`,
+    /// Alt+ц `<M-w>`, and Alt+ы stays `<M-ы>`), and so does
+    /// Alt+Shift on a terminal that reports no shifted key, through the US
+    /// Shift table (`50;4u` is `<M-@>`). A Latin letter with a diacritic
+    /// keeps what it typed though the US key under it is a chord (AZERTY
+    /// Alt+é is `<M-é>`, Czech Alt+ě `<M-ě>`, Welsh Alt+ẃ `<M-ẃ>`). With
+    /// nothing registered every report keeps what it typed.
+    #[test]
+    fn the_key_typed_is_the_key_sent_on_every_layout() {
+        let mut chords: Vec<&str> = view_core::native::chords::desktop_chords()
+            .iter()
+            .flat_map(|chord| [chord.with_super, chord.with_alt])
+            .collect();
+        chords.push("<M-a>");
+        for (layout, report, typed, sent) in [
+            ("US", &b"\x1b[50:64;4u"[..], "<M-@>", "<M-@>"),
+            ("US, no alternates", b"\x1b[50;4u", "<S-M-2>", "<M-@>"),
+            ("AZERTY", b"\x1b[97::113;3u", "<M-a>", "<M-a>"),
+            ("AZERTY", b"\x1b[97::113;9u", "<D-a>", "<D-a>"),
+            ("AZERTY", b"\x1b[113::97;7u", "<C-M-q>", "<C-M-q>"),
+            ("AZERTY", b"\x1b[38:49:49;10u", "<S-D-&>", "<S-D-&>"),
+            ("Dvorak", b"\x1b[44::119;3u", "<M-,>", "<M-,>"),
+            ("Dvorak", b"\x1b[117::102;3u", "<M-u>", "<M-u>"),
+            ("German", b"\x1b[50:34:50;4u", "<M-\">", "<M-\">"),
+            ("Cyrillic", b"\x1b[1092::97;3u", "<M-\u{444}>", "<M-a>"),
+            ("Cyrillic", b"\x1b[1094::119;3u", "<M-\u{446}>", "<M-w>"),
+            (
+                "Cyrillic",
+                b"\x1b[1099::115;3u",
+                "<M-\u{44b}>",
+                "<M-\u{44b}>",
+            ),
+            ("AZERTY", b"\x1b[233::50;3u", "<M-\u{e9}>", "<M-\u{e9}>"),
+            ("AZERTY", b"\x1b[232::55;3u", "<M-\u{e8}>", "<M-\u{e8}>"),
+            ("Czech", b"\x1b[283::50;3u", "<M-\u{11b}>", "<M-\u{11b}>"),
+            (
+                "Welsh",
+                b"\x1b[7811::119;3u",
+                "<M-\u{1e83}>",
+                "<M-\u{1e83}>",
+            ),
+        ] {
+            let name = format!("{layout} {}", String::from_utf8_lossy(report));
+            assert_eq!(decode_registered(report, &[]), [typed], "{name}");
+            assert_eq!(decode_registered(report, &chords), [sent], "{name}");
+        }
+    }
+
+    /// A key registered in any spelling nvim reads as that key is reached by
+    /// the base-layout key: Cyrillic Alt+а, in the place of `f`, is `<M-f>`
+    /// whether the config wrote `<M-f>`, `<A-f>` or `<m-f>`, Ctrl+Alt+а
+    /// reaches `<M-C-f>` and `<c-a-f>`, and Super+Shift+а reaches `<D-F>`
+    /// and `<D-S-f>`, which the decode spells `<S-D-f>`.
+    #[test]
+    fn a_registered_key_is_reached_in_every_spelling() {
+        for (spelling, report, sent) in [
+            ("<M-f>", &b"\x1b[1072::102;3u"[..], "<M-f>"),
+            ("<A-f>", b"\x1b[1072::102;3u", "<M-f>"),
+            ("<m-f>", b"\x1b[1072::102;3u", "<M-f>"),
+            ("<M-C-f>", b"\x1b[1072::102;7u", "<C-M-f>"),
+            ("<c-a-f>", b"\x1b[1072::102;7u", "<C-M-f>"),
+            ("<D-F>", b"\x1b[1072:1040:102;10u", "<S-D-f>"),
+            ("<D-S-f>", b"\x1b[1072:1040:102;10u", "<S-D-f>"),
+        ] {
+            assert_eq!(decode_registered(report, &[spelling]), [sent], "{spelling}");
+        }
+    }
+
+    /// What a US-layout kitty terminal reports for `spelling` with the
+    /// first flag alone (`alternates` false) or with the alternate-key flag
+    /// too, and whether the spelling needs the shifted key to be named.
+    fn kitty_report(spelling: &str, alternates: bool) -> (Vec<u8>, bool) {
+        const SHIFTED: [(char, char); 13] = [
+            ('!', '1'),
+            ('@', '2'),
+            ('#', '3'),
+            ('$', '4'),
+            ('%', '5'),
+            ('^', '6'),
+            ('&', '7'),
+            ('*', '8'),
+            ('(', '9'),
+            (')', '0'),
+            ('_', '-'),
+            ('+', '='),
+            ('<', ','),
+        ];
+        let mut rest = spelling
+            .strip_prefix('<')
+            .and_then(|inner| inner.strip_suffix('>'))
+            .expect("a chord is spelled in angle brackets");
+        let mut bits = 0_u32;
+        while rest.len() > 1 {
+            let bit = match rest.get(..2) {
+                Some("S-") => 1,
+                Some("M-") => 2,
+                Some("C-") => 4,
+                Some("D-") => 8,
+                _ => break,
+            };
+            bits |= bit;
+            rest = &rest[2..];
+        }
+        let named = |code: &str, end: char| {
+            let report = if end == 'u' {
+                format!("\x1b[{code};{}u", bits + 1)
+            } else {
+                format!("\x1b[1;{}{end}", bits + 1)
+            };
+            (report.into_bytes(), false)
+        };
+        match rest {
+            "Left" => return named("", 'D'),
+            "Right" => return named("", 'C'),
+            "Up" => return named("", 'A'),
+            "Down" => return named("", 'B'),
+            "Home" => return named("", 'H'),
+            "CR" => return named("13", 'u'),
+            "Tab" => return named("9", 'u'),
+            "Space" => return named("32", 'u'),
+            "BS" => return named("127", 'u'),
+            _ => {}
+        }
+        let mut chars = rest.chars();
+        let typed = chars.next().expect("a key");
+        assert!(chars.next().is_none(), "{spelling}: an unknown key name");
+        let (base, needs_shift) = match SHIFTED.iter().find(|(symbol, _)| *symbol == typed) {
+            Some(&(_, base)) => (base, true),
+            None if typed.is_ascii_uppercase() => (typed.to_ascii_lowercase(), true),
+            None => (typed, false),
+        };
+        if needs_shift {
+            bits |= 1;
+        }
+        let shifted = SHIFTED
+            .iter()
+            .find(|(_, unshifted)| *unshifted == base)
+            .map_or(base.to_ascii_uppercase(), |&(symbol, _)| symbol);
+        let code = if alternates && bits & 1 != 0 && shifted != base {
+            format!("{}:{}", u32::from(base), u32::from(shifted))
+        } else {
+            u32::from(base).to_string()
+        };
+        let folds = needs_shift && bits & (4 | 8) == 0;
+        (format!("\x1b[{code};{}u", bits + 1).into_bytes(), folds)
+    }
+
+    /// Every desktop chord, in both its Super and its Alt spelling, decodes
+    /// to that spelling from the bytes a kitty-protocol terminal sends under
+    /// the flags view pushes, and under the first flag alone, which loses
+    /// the shifted key: the Shift bit and the key code read through the US
+    /// layout give the chord back (`<M-@>` from Alt+Shift+2), where the
+    /// spelling the decode reaches alone would be `<S-M-2>`.
+    #[test]
+    fn every_desktop_chord_decodes_under_both_flag_sets() {
+        let chords = view_core::native::chords::desktop_chords();
+        let registered: Vec<&str> = chords
+            .iter()
+            .flat_map(|chord| [chord.with_super, chord.with_alt])
+            .collect();
+        let mut through_the_layout = Vec::new();
+        for chord in chords {
+            for spelling in [chord.with_super, chord.with_alt] {
+                for alternates in [true, false] {
+                    let (report, folds) = kitty_report(spelling, alternates);
+                    assert_eq!(
+                        decode_registered(&report, &registered),
+                        [spelling],
+                        "{}: {spelling} from {:?}",
+                        chord.id,
+                        String::from_utf8_lossy(&report)
+                    );
+                    let alone = decode_registered(&report, &[]);
+                    if alone != [spelling] {
+                        assert!(folds && !alternates, "{spelling}: {alone:?}");
+                        through_the_layout.push(spelling);
+                    }
+                }
+            }
+        }
+        through_the_layout.sort_unstable();
+        assert_eq!(
+            through_the_layout,
+            [
+                "<M-!>", "<M-#>", "<M-$>", "<M-%>", "<M-&>", "<M-(>", "<M-*>", "<M-+>", "<M-@>",
+                "<M-^>", "<M-_>"
+            ]
+        );
     }
 
     /// The existing behaviour a `Super`-free shifted pair keeps: the
@@ -1412,7 +1996,7 @@ mod tests {
     #[test]
     fn a_shifted_key_with_no_super_still_folds() {
         assert_eq!(
-            encode_residue_bytes(b"\x1b[102:70;2u"),
+            encode_residue_bytes(b"\x1b[102:70;2u", &[]),
             vec!["F".to_string()]
         );
     }
@@ -1426,7 +2010,7 @@ mod tests {
     fn a_super_chord_on_a_terminal_with_no_protocol_never_arrives() {
         for byte in 0x20u8..=0x7e {
             let run = [0x1b, byte];
-            for notation in encode_residue_bytes(&run) {
+            for notation in encode_residue_bytes(&run, &[]) {
                 assert!(
                     !notation.contains("D-"),
                     "legacy Alt+{} decoded as {notation}",
@@ -1556,7 +2140,7 @@ mod tests {
     fn every_alt_spelling_is_one_the_legacy_path_delivers() {
         for chord in view_core::native::chords::desktop_chords() {
             assert_eq!(
-                encode_residue_bytes(&legacy_bytes_for(chord.with_alt)),
+                encode_residue_bytes(&legacy_bytes_for(chord.with_alt), &[]),
                 vec![chord.with_alt.to_string()],
                 "chord {} with_alt {}",
                 chord.id,
@@ -1573,33 +2157,36 @@ mod tests {
     /// unmapped doubled `ESC` still opens as two Escape keys.
     #[test]
     fn residue_an_escape_in_front_of_a_key_is_that_key_with_alt() {
-        assert_eq!(encode_residue_bytes(b"\x1b"), vec!["<Esc>"]);
-        assert_eq!(encode_residue_bytes(b"\x1bx"), vec!["<M-x>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b\r"), vec!["<M-CR>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b<"), vec!["<M-lt>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b", &[]), vec!["<Esc>"]);
+        assert_eq!(encode_residue_bytes(b"\x1bx", &[]), vec!["<M-x>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b\r", &[]), vec!["<M-CR>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b<", &[]), vec!["<M-lt>"]);
         // Alt holds over a multi-byte character as much as an ASCII one:
         // crossterm's parser recurses on the bytes behind the `ESC` and
         // ors the modifier into whatever they decode to
         assert_eq!(
-            encode_residue_bytes("\x1b\u{e9}".as_bytes()),
+            encode_residue_bytes("\x1b\u{e9}".as_bytes(), &[]),
             vec!["<M-\u{e9}>"]
         );
         // two `ESC`s in one run are the Escape key with Alt held, and the
         // sequence behind a doubled `ESC` is that sequence with Alt held
-        assert_eq!(encode_residue_bytes(b"\x1b\x1b"), vec!["<M-Esc>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b\x1b[A"), vec!["<M-Up>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b\x1b", &[]), vec!["<M-Esc>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b\x1b[A", &[]), vec!["<M-Up>"]);
         // Alt is held, not accumulated: a run of escapes is one chord over
         // the key at the end of it, however many of them the terminal sent
-        assert_eq!(encode_residue_bytes(b"\x1b\x1bx"), vec!["<M-x>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b\x1b\x1b"), vec!["<M-Esc>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b\x1bx", &[]), vec!["<M-x>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b\x1b\x1b", &[]), vec!["<M-Esc>"]);
         // noise behind a doubled `ESC` leaves the escape the user pressed
         // carrying the Alt the outer one spelled: only this level's is
         // dropped with the bytes no character encodes
-        assert_eq!(encode_residue_bytes(b"\x1b\x1b\x80"), vec!["<M-Esc>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b\x80"), vec!["<Esc>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b\x1b\x80", &[]), vec!["<M-Esc>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b\x80", &[]), vec!["<Esc>"]);
         // and the `ESC` that ends a run is the Escape key: this entry
         // point has no later read to make a chord out of it
-        assert_eq!(encode_residue_bytes(b"ok\x1b"), vec!["o", "k", "<Esc>"]);
+        assert_eq!(
+            encode_residue_bytes(b"ok\x1b", &[]),
+            vec!["o", "k", "<Esc>"]
+        );
     }
 
     #[test]
@@ -1609,73 +2196,235 @@ mod tests {
         // cursor -- and dropping the buffer from the `ESC` costs every key
         // typed behind it
         assert_eq!(
-            encode_residue_bytes(b"ok\x1b[Aon"),
+            encode_residue_bytes(b"ok\x1b[Aon", &[]),
             vec!["o", "k", "<Up>", "o", "n"]
         );
         assert_eq!(
-            encode_residue_bytes(b"ok\x1bOAon"),
+            encode_residue_bytes(b"ok\x1bOAon", &[]),
             vec!["o", "k", "<Up>", "o", "n"]
         );
     }
 
     #[test]
     fn residue_an_escape_run_no_table_names_is_consumed_whole() {
-        // `ESC [ h` is a valid CSI (set mode) and equally an `<Esc>`, a `[`
-        // and the first letter of typing. Crossterm reads it as the
-        // sequence, types none of it, and reads on from the byte after --
-        // so this does too, inside the window and outside it alike
+        // `ESC [ h` is a valid CSI (set mode), read as the sequence and
+        // typed as nothing. An SS3 final no key has is nvim's `<M-O>` and
+        // the byte after it
         assert_eq!(
-            encode_residue_bytes(b"\x1b[hello"),
+            encode_residue_bytes(b"\x1b[hello", &[]),
             vec!["e", "l", "l", "o"]
         );
         assert_eq!(
-            encode_residue_bytes(b"\x1bOhello"),
-            vec!["e", "l", "l", "o"]
+            encode_residue_bytes(b"\x1bOhello", &[]),
+            vec!["<M-O>", "h", "e", "l", "l", "o"]
         );
     }
 
     #[test]
     fn residue_the_linux_consoles_own_function_keys_decode_as_function_keys() {
-        // `CSI [ A`..`CSI [ E`: a second introducer where a parameter
-        // would be, which is how the Linux console spells F1-F5
-        assert_eq!(encode_residue_bytes(b"\x1b[[A"), vec!["<F1>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b[[Eok"), vec!["<F5>", "o", "k"]);
-        // one byte short of the letter is a tail to wait for
-        assert_eq!(decode_residue(b"\x1b[[").unfinished, 3);
-        // and a letter no key has is the sequence it still is
-        assert!(encode_residue_bytes(b"\x1b[[Z").is_empty());
+        // `CSI [ A`..`CSI [ E` are F1-F5 where the entry lists them, and
+        // an unknown sequence ending in its letter where it does not
+        let linux = crate::fkeys::FunctionKeys::builtin(Some("linux"));
+        let names = |run: &[u8]| -> Vec<String> {
+            decode_residue_forced_under(run, &[], &linux)
+                .into_iter()
+                .filter_map(|msg| match msg {
+                    Msg::Key(key) => Some(key.notation),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(names(b"\x1b[[A"), vec!["<F1>"]);
+        assert_eq!(names(b"\x1b[[Eok"), vec!["<F5>", "o", "k"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[[A", &[]), vec!["A"]);
     }
 
     #[test]
     fn residue_modified_and_keypad_sequences_carry_their_modifiers() {
-        assert_eq!(encode_residue_bytes(b"\x1b[1;5A"), vec!["<C-Up>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b[3~"), vec!["<Del>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b[6;2~"), vec!["<S-PageDown>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b[Z"), vec!["<S-Tab>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[1;5A", &[]), vec!["<C-Up>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[3~", &[]), vec!["<Del>"]);
+        assert_eq!(
+            encode_residue_bytes(b"\x1b[6;2~", &[]),
+            vec!["<S-PageDown>"]
+        );
+        assert_eq!(encode_residue_bytes(b"\x1b[Z", &[]), vec!["<S-Tab>"]);
     }
 
     #[test]
     fn residue_keyboard_protocol_forms_decode_like_crossterms_own_parser() {
         // the same bytes `kitty_key_decode`'s pty test drives through
         // crossterm: one terminal, two readers, one answer
-        assert_eq!(encode_residue_bytes(b"\x1b[13;2u"), vec!["<S-CR>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b[105;5u"), vec!["<C-i>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b[27u"), vec!["<Esc>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[13;2u", &[]), vec!["<S-CR>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[105;5u", &[]), vec!["<C-i>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[27u", &[]), vec!["<Esc>"]);
         // and the run is finished: an Escape the terminal spelled in full
         // must never sit in the pending tail waiting out an escape timeout
         // whose whole job is to resolve a run that stopped short
-        assert_eq!(decode_residue(b"\x1b[27u").unfinished, 0);
+        assert_eq!(decode_residue(b"\x1b[27u", &[]).unfinished, 0);
         // xterm's modifyOtherKeys spelling of the same kind of key
-        assert_eq!(encode_residue_bytes(b"\x1b[27;5;13~"), vec!["<C-CR>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[27;5;13~", &[]), vec!["<C-CR>"]);
         // an alternate-key pair reports both the key and what it typed,
         // and the buffer gets what it typed
-        assert_eq!(encode_residue_bytes(b"\x1b[97:65;2u"), vec!["A"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[97:65;2u", &[]), vec!["A"]);
         // a release is not a keypress, and its event type says so
-        assert!(encode_residue_bytes(b"\x1b[97;5:3u").is_empty());
-        assert_eq!(encode_residue_bytes(b"\x1b[97;5:1u"), vec!["<C-a>"]);
-        // the function-key rows above F12, which the same terminals send
-        assert_eq!(encode_residue_bytes(b"\x1b[28~"), vec!["<F13>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b[34~"), vec!["<F17>"]);
+        assert!(encode_residue_bytes(b"\x1b[97;5:3u", &[]).is_empty());
+        assert_eq!(encode_residue_bytes(b"\x1b[97;5:1u", &[]), vec!["<C-a>"]);
+        // the function-key rows above F12, which the same terminals send,
+        // numbered as nvim numbers them
+        assert_eq!(encode_residue_bytes(b"\x1b[28~", &[]), vec!["<F15>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[34~", &[]), vec!["<F20>"]);
+    }
+
+    /// One key name with its modifiers in a fixed order: nvim writes
+    /// `<M-C-F1>` where this encoder writes `<C-M-F1>`, and `nvim_input`
+    /// reads both as one key.
+    fn same_key(notation: &str) -> String {
+        let Some(inner) = notation.strip_prefix('<').and_then(|n| n.strip_suffix('>')) else {
+            return notation.to_string();
+        };
+        let mut parts: Vec<&str> = inner.split('-').collect();
+        let key = parts.pop().unwrap_or_default();
+        parts.sort_unstable();
+        parts.push(key);
+        format!("<{}>", parts.join("-"))
+    }
+
+    /// Bare nvim v0.12.4 under a pty, each sequence read through
+    /// `keytrans(getcharstr())` (`nvim -u NONE -i NONE -n`), one row per
+    /// xterm modifier parameter from 2 to 16, F1 to F12 across.
+    /// `tmux-256color`, `xterm-256color` (their database entries) and
+    /// `xterm-ghostty` (the host had none, so nvim's built-in entry) named
+    /// every sequence alike, and `screen-256color`, whose entry stops at
+    /// `kf12`, the way an unknown `TERM` does.
+    const NVIM_XTERM_LAYOUT: [&str; 15] = [
+        "<F13> <F14> <F15> <F16> <F17> <F18> <F19> <F20> <F21> <F22> <F23> <F24>",
+        "<F49> <F50> <F51> <F52> <F53> <F54> <F55> <F56> <F57> <F58> <F59> <F60>",
+        "<F61> <F62> <F63> <M-S-F4> <M-S-F5> <M-S-F6> <M-S-F7> <M-S-F8> <M-S-F9> <M-S-F10> <M-S-F11> <M-S-F12>",
+        "<F25> <F26> <F27> <F28> <F29> <F30> <F31> <F32> <F33> <F34> <F35> <F36>",
+        "<F37> <F38> <F39> <F40> <F41> <F42> <F43> <F44> <F45> <F46> <F47> <F48>",
+        "<M-C-F1> <M-C-F2> <M-C-F3> <M-C-F4> <M-C-F5> <M-C-F6> <M-C-F7> <M-C-F8> <M-C-F9> <M-C-F10> <M-C-F11> <M-C-F12>",
+        "<M-C-S-F1> <M-C-S-F2> <M-C-S-F3> <M-C-S-F4> <M-C-S-F5> <M-C-S-F6> <M-C-S-F7> <M-C-S-F8> <M-C-S-F9> <M-C-S-F10> <M-C-S-F11> <M-C-S-F12>",
+        "<D-F1> <D-F2> <D-F3> <D-F4> <D-F5> <D-F6> <D-F7> <D-F8> <D-F9> <D-F10> <D-F11> <D-F12>",
+        "<S-D-F1> <S-D-F2> <S-D-F3> <S-D-F4> <S-D-F5> <S-D-F6> <S-D-F7> <S-D-F8> <S-D-F9> <S-D-F10> <S-D-F11> <S-D-F12>",
+        "<M-D-F1> <M-D-F2> <M-D-F3> <M-D-F4> <M-D-F5> <M-D-F6> <M-D-F7> <M-D-F8> <M-D-F9> <M-D-F10> <M-D-F11> <M-D-F12>",
+        "<M-S-D-F1> <M-S-D-F2> <M-S-D-F3> <M-S-D-F4> <M-S-D-F5> <M-S-D-F6> <M-S-D-F7> <M-S-D-F8> <M-S-D-F9> <M-S-D-F10> <M-S-D-F11> <M-S-D-F12>",
+        "<C-D-F1> <C-D-F2> <C-D-F3> <C-D-F4> <C-D-F5> <C-D-F6> <C-D-F7> <C-D-F8> <C-D-F9> <C-D-F10> <C-D-F11> <C-D-F12>",
+        "<C-S-D-F1> <C-S-D-F2> <C-S-D-F3> <C-S-D-F4> <C-S-D-F5> <C-S-D-F6> <C-S-D-F7> <C-S-D-F8> <C-S-D-F9> <C-S-D-F10> <C-S-D-F11> <C-S-D-F12>",
+        "<M-C-D-F1> <M-C-D-F2> <M-C-D-F3> <M-C-D-F4> <M-C-D-F5> <M-C-D-F6> <M-C-D-F7> <M-C-D-F8> <M-C-D-F9> <M-C-D-F10> <M-C-D-F11> <M-C-D-F12>",
+        "<M-C-S-D-F1> <M-C-S-D-F2> <M-C-S-D-F3> <M-C-S-D-F4> <M-C-S-D-F5> <M-C-S-D-F6> <M-C-S-D-F7> <M-C-S-D-F8> <M-C-S-D-F9> <M-C-S-D-F10> <M-C-S-D-F11> <M-C-S-D-F12>",
+    ];
+    const NVIM_NO_KF: [&str; 15] = [
+        "<S-F1> <S-F2> <S-F3> <S-F4> <S-F5> <S-F6> <S-F7> <S-F8> <S-F9> <S-F10> <S-F11> <S-F12>",
+        "<M-F1> <M-F2> <M-F3> <M-F4> <M-F5> <M-F6> <M-F7> <M-F8> <M-F9> <M-F10> <M-F11> <M-F12>",
+        "<M-S-F1> <M-S-F2> <M-S-F3> <M-S-F4> <M-S-F5> <M-S-F6> <M-S-F7> <M-S-F8> <M-S-F9> <M-S-F10> <M-S-F11> <M-S-F12>",
+        "<C-F1> <C-F2> <C-F3> <C-F4> <C-F5> <C-F6> <C-F7> <C-F8> <C-F9> <C-F10> <C-F11> <C-F12>",
+        "<C-S-F1> <C-S-F2> <C-S-F3> <C-S-F4> <C-S-F5> <C-S-F6> <C-S-F7> <C-S-F8> <C-S-F9> <C-S-F10> <C-S-F11> <C-S-F12>",
+        "<M-C-F1> <M-C-F2> <M-C-F3> <M-C-F4> <M-C-F5> <M-C-F6> <M-C-F7> <M-C-F8> <M-C-F9> <M-C-F10> <M-C-F11> <M-C-F12>",
+        "<M-C-S-F1> <M-C-S-F2> <M-C-S-F3> <M-C-S-F4> <M-C-S-F5> <M-C-S-F6> <M-C-S-F7> <M-C-S-F8> <M-C-S-F9> <M-C-S-F10> <M-C-S-F11> <M-C-S-F12>",
+        "<D-F1> <D-F2> <D-F3> <D-F4> <D-F5> <D-F6> <D-F7> <D-F8> <D-F9> <D-F10> <D-F11> <D-F12>",
+        "<S-D-F1> <S-D-F2> <S-D-F3> <S-D-F4> <S-D-F5> <S-D-F6> <S-D-F7> <S-D-F8> <S-D-F9> <S-D-F10> <S-D-F11> <S-D-F12>",
+        "<M-D-F1> <M-D-F2> <M-D-F3> <M-D-F4> <M-D-F5> <M-D-F6> <M-D-F7> <M-D-F8> <M-D-F9> <M-D-F10> <M-D-F11> <M-D-F12>",
+        "<M-S-D-F1> <M-S-D-F2> <M-S-D-F3> <M-S-D-F4> <M-S-D-F5> <M-S-D-F6> <M-S-D-F7> <M-S-D-F8> <M-S-D-F9> <M-S-D-F10> <M-S-D-F11> <M-S-D-F12>",
+        "<C-D-F1> <C-D-F2> <C-D-F3> <C-D-F4> <C-D-F5> <C-D-F6> <C-D-F7> <C-D-F8> <C-D-F9> <C-D-F10> <C-D-F11> <C-D-F12>",
+        "<C-S-D-F1> <C-S-D-F2> <C-S-D-F3> <C-S-D-F4> <C-S-D-F5> <C-S-D-F6> <C-S-D-F7> <C-S-D-F8> <C-S-D-F9> <C-S-D-F10> <C-S-D-F11> <C-S-D-F12>",
+        "<M-C-D-F1> <M-C-D-F2> <M-C-D-F3> <M-C-D-F4> <M-C-D-F5> <M-C-D-F6> <M-C-D-F7> <M-C-D-F8> <M-C-D-F9> <M-C-D-F10> <M-C-D-F11> <M-C-D-F12>",
+        "<M-C-S-D-F1> <M-C-S-D-F2> <M-C-S-D-F3> <M-C-S-D-F4> <M-C-S-D-F5> <M-C-S-D-F6> <M-C-S-D-F7> <M-C-S-D-F8> <M-C-S-D-F9> <M-C-S-D-F10> <M-C-S-D-F11> <M-C-S-D-F12>",
+    ];
+    const NVIM_OTHER_SPELLINGS: [(&[u8], &str, &str); 15] = [
+        (b"\x1b[13~", "<F3>", "<F3>"),
+        (b"\x1b[13;2~", "<S-F3>", "<S-F3>"),
+        (b"\x1b[13;5~", "<C-F3>", "<C-F3>"),
+        (b"\x1b[25~", "<F13>", "<F13>"),
+        (b"\x1b[26~", "<F14>", "<F14>"),
+        (b"\x1b[28~", "<F15>", "<F15>"),
+        (b"\x1b[29~", "<F16>", "<F16>"),
+        (b"\x1b[31~", "<F17>", "<F17>"),
+        (b"\x1b[32~", "<F18>", "<F18>"),
+        (b"\x1b[33~", "<F19>", "<F19>"),
+        (b"\x1b[34~", "<F20>", "<F20>"),
+        (b"\x1bOP", "<F1>", "<F1>"),
+        (b"\x1bOQ", "<F2>", "<F2>"),
+        (b"\x1bOR", "<F3>", "<F3>"),
+        (b"\x1bOS", "<F4>", "<F4>"),
+    ];
+
+    /// xterm's encoding of F1 to F12 under modifier parameter `m`.
+    fn xterm_modified(n: usize, m: usize) -> Vec<u8> {
+        const TILDE: [u8; 8] = [15, 17, 18, 19, 20, 21, 23, 24];
+        if n < 4 {
+            format!("\x1b[1;{m}{}", char::from(b"PQRS"[n])).into_bytes()
+        } else {
+            format!("\x1b[{};{m}~", TILDE[n - 4]).into_bytes()
+        }
+    }
+
+    #[test]
+    fn residue_function_keys_are_named_as_nvim_names_them_under_the_same_term() {
+        for (term, nvim, spelled) in [
+            ("tmux-256color", NVIM_XTERM_LAYOUT, 1),
+            ("xterm-256color", NVIM_XTERM_LAYOUT, 1),
+            ("xterm-ghostty", NVIM_XTERM_LAYOUT, 1),
+            ("screen-256color", NVIM_NO_KF, 2),
+        ] {
+            let fkeys = FunctionKeys::builtin(Some(term));
+            let view = |bytes: &[u8]| -> Vec<String> {
+                decode_residue_forced_under(bytes, &[], &fkeys)
+                    .into_iter()
+                    .filter_map(|msg| match msg {
+                        Msg::Key(key) => Some(same_key(&key.notation)),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            for (row, names) in nvim.iter().enumerate() {
+                for (n, name) in names.split(' ').enumerate() {
+                    let bytes = xterm_modified(n, row + 2);
+                    assert_eq!(
+                        view(&bytes),
+                        vec![same_key(name)],
+                        "{term}: {:?}",
+                        String::from_utf8_lossy(&bytes)
+                    );
+                }
+            }
+            for (bytes, under_kf, under_none) in NVIM_OTHER_SPELLINGS {
+                let name = if spelled == 1 { under_kf } else { under_none };
+                assert_eq!(
+                    view(bytes),
+                    vec![same_key(name)],
+                    "{term}: {:?}",
+                    String::from_utf8_lossy(bytes)
+                );
+            }
+        }
+    }
+
+    /// The run a terminal type names a function key is read whole, ahead
+    /// of the CSI grammar that would end it early, and a cut one waits for
+    /// the read that finishes it.
+    #[test]
+    fn residue_a_function_key_the_term_names_outranks_the_csi_grammar() {
+        let rxvt = FunctionKeys::builtin(Some("rxvt"));
+        assert_eq!(
+            decode_residue_forced_under(b"\x1b[23$j", &[], &rxvt)
+                .into_iter()
+                .filter_map(|msg| match msg {
+                    Msg::Key(key) => Some(key.notation),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            ["<F21>", "j"]
+        );
+        let interix = FunctionKeys::builtin(Some("interix"));
+        assert_eq!(decode_residue_under(b"\x1bF", &[], &interix).unfinished, 2);
+        assert_eq!(
+            decode_residue_under(b"\x1bF", &[], &FunctionKeys::default()).unfinished,
+            0
+        );
+        assert!(matches!(
+            &decode_residue_under(b"\x1b\x1bFA", &[], &interix).msgs[..],
+            [Msg::Key(key)] if key.notation == "<M-F10>"
+        ));
     }
 
     /// The kitty protocol's other spelling of a functional key: a
@@ -1690,7 +2439,7 @@ mod tests {
         let named: [(u32, &[&str]); 15] = [
             (57358, &[]),        // CapsLock
             (57363, &[]),        // Menu
-            (57376, &["<F13>"]), // the row `CSI 28 ~` also spells
+            (57376, &["<F13>"]), // the row `CSI 25 ~` also spells
             (57398, &["<F35>"]), // the last one nvim can name
             (57399, &["0"]),     // the keypad digits, as the digits
             (57408, &["9"]),     // they type
@@ -1706,23 +2455,138 @@ mod tests {
         ];
         for (code, expected) in named {
             assert_eq!(
-                encode_residue_bytes(format!("\x1b[{code}u").as_bytes()),
+                encode_residue_bytes(format!("\x1b[{code}u").as_bytes(), &[]),
                 expected.to_vec(),
                 "CSI {code} u"
             );
         }
         // a modifier rides one exactly as it rides any other key
-        assert_eq!(encode_residue_bytes(b"\x1b[57376;5u"), vec!["<C-F13>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[57376;5u", &[]), vec!["<C-F13>"]);
         // and nothing in the block reaches the buffer as its glyph
         for code in FUNCTIONAL_FIRST..=FUNCTIONAL_LAST {
             let glyph = char::from_u32(code).map(|typed| typed.to_string());
             assert!(
-                !encode_residue_bytes(format!("\x1b[{code}u").as_bytes())
+                !encode_residue_bytes(format!("\x1b[{code}u").as_bytes(), &[])
                     .iter()
                     .any(|notation| Some(notation) == glyph.as_ref()),
                 "CSI {code} u types the private-use glyph nobody pressed"
             );
         }
+    }
+
+    /// The console keys a terminfo entry can name, by the name a row of
+    /// `console.tsv` gives them.
+    fn console_code(name: &str) -> KeyCode {
+        match name {
+            "Up" => KeyCode::Up,
+            "Down" => KeyCode::Down,
+            "Right" => KeyCode::Right,
+            "Left" => KeyCode::Left,
+            "Home" => KeyCode::Home,
+            "End" => KeyCode::End,
+            "Insert" => KeyCode::Insert,
+            "Delete" => KeyCode::Delete,
+            "PageUp" => KeyCode::PageUp,
+            "PageDown" => KeyCode::PageDown,
+            "BackTab" => KeyCode::BackTab,
+            function => KeyCode::F(function[1..].parse().unwrap()),
+        }
+    }
+
+    /// Each row of `console.tsv` as the event the console hands view.
+    fn console_events() -> Vec<(KeyEvent, Vec<&'static str>)> {
+        include_str!("../tests/fixtures/terminfo/console.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let fields: Vec<&str> = line.split('\t').collect();
+                let mut mods = KeyModifiers::NONE;
+                for (field, held) in fields[1..4].iter().zip([
+                    KeyModifiers::SHIFT,
+                    KeyModifiers::ALT,
+                    KeyModifiers::CONTROL,
+                ]) {
+                    if *field == "1" {
+                        mods |= held;
+                    }
+                }
+                (
+                    KeyEvent::new(console_code(fields[0]), mods),
+                    fields[4..].to_vec(),
+                )
+            })
+            .collect()
+    }
+
+    fn console_name(ev: &KeyEvent, fkeys: &FunctionKeys) -> Vec<String> {
+        console_key(ev, fkeys)
+            .unwrap_or_else(|| encode_terminal_key(ev, false))
+            .map_or_else(Vec::new, |name| canonical_keys(&name))
+    }
+
+    /// nvim 0.12.4 on Windows, under ConPTY, named each key with `TERM`
+    /// unset (the console's own `vtpcon` entry) and set to
+    /// `xterm-256color`.
+    #[test]
+    fn a_console_key_reaches_nvim_under_the_name_its_term_gives_it() {
+        let tables = [
+            FunctionKeys::builtin(Some("vtpcon")),
+            FunctionKeys::builtin(Some("xterm-256color")),
+        ];
+        let events = console_events();
+        assert_eq!(events.len(), 177);
+        for (ev, names) in &events {
+            for (table, name) in tables.iter().zip(names) {
+                assert_eq!(console_name(ev, table), canonical_keys(name), "{ev:?}");
+            }
+        }
+    }
+
+    /// The console route names a key as the byte decoder names the bytes
+    /// the console sends nvim for it, under every family's entry.
+    #[test]
+    fn a_console_key_is_named_as_its_bytes_are_under_every_entry() {
+        let families = [
+            "vtpcon",
+            "conemu",
+            "win32con",
+            "xterm-256color",
+            "tmux-256color",
+            "screen-256color",
+            "rxvt-unicode-256color",
+            "putty-256color",
+            "linux",
+            "interix",
+            "iterm2",
+            "xterm-ghostty",
+            "st-256color",
+            "vte-256color",
+            "cygwin",
+            "view-unknown-term",
+        ];
+        for term in families {
+            let table = FunctionKeys::builtin(Some(term));
+            for (ev, _) in console_events() {
+                let bytes = console_bytes(&ev).unwrap();
+                let decoded: Vec<String> = decode_residue_forced_under(&bytes, &[], &table)
+                    .into_iter()
+                    .filter_map(|msg| match msg {
+                        Msg::Key(key) => Some(key.notation),
+                        _ => None,
+                    })
+                    .flat_map(|name| canonical_keys(&name))
+                    .collect();
+                assert_eq!(console_name(&ev, &table), decoded, "{term} {ev:?}");
+            }
+        }
+        let release = KeyEvent {
+            kind: KeyEventKind::Release,
+            ..KeyEvent::new(KeyCode::F(1), KeyModifiers::SHIFT)
+        };
+        let xterm = FunctionKeys::builtin(Some("xterm-256color"));
+        assert_eq!(console_key(&release, &xterm), None);
+        let held = KeyEvent::new(KeyCode::F(1), KeyModifiers::SUPER | KeyModifiers::SHIFT);
+        assert_eq!(console_key(&held, &xterm), None);
     }
 
     #[test]
@@ -1731,21 +2595,28 @@ mod tests {
         // with F3. An empty first parameter is what tells the two apart:
         // a position report always names a row, the modifier form never
         // does
-        assert!(encode_residue_bytes(b"\x1b[1;40R").is_empty());
+        assert!(encode_residue_bytes(b"\x1b[1;40R", &[]).is_empty());
+        assert!(encode_residue_bytes(b"\x1b[2;5R", &[]).is_empty());
         // and a bare one is a report crossterm cannot parse and types
         // nothing from, rather than the F3 that final byte also spells
-        assert!(encode_residue_bytes(b"\x1b[R").is_empty());
+        assert!(encode_residue_bytes(b"\x1b[R", &[]).is_empty());
         // the one spelling that is the key: a leading `;`, which is the
         // modifier form and never a position
-        assert_eq!(encode_residue_bytes(b"\x1b[;5R"), vec!["<C-F3>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[;5R", &[]), vec!["<C-F3>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[;2R", &[]), vec!["<S-F3>"]);
         // a literal `0` where the modifier form has nothing is a numbered
         // report, which crossterm reads as a position and types nothing
         // from -- the two are one value once parsed, so only the bytes
         // tell them apart
-        assert!(encode_residue_bytes(b"\x1b[0R").is_empty());
-        assert!(encode_residue_bytes(b"\x1b[0;5R").is_empty());
+        assert!(encode_residue_bytes(b"\x1b[0R", &[]).is_empty());
+        assert!(encode_residue_bytes(b"\x1b[0;5R", &[]).is_empty());
+        // xterm's and tmux's modified F3 on row 1, which reaches this
+        // decoder only once the probe has consumed its own answer
+        assert_eq!(encode_residue_bytes(b"\x1b[1;2R", &[]), vec!["<S-F3>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[1;5R", &[]), vec!["<C-F3>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b[1;3R", &[]), vec!["<M-F3>"]);
         // SS3 keeps its own F3, which crossterm names too
-        assert_eq!(encode_residue_bytes(b"\x1bOR"), vec!["<F3>"]);
+        assert_eq!(encode_residue_bytes(b"\x1bOR", &[]), vec!["<F3>"]);
         for report in [
             // an SGR mouse press, which typed through is nine keystrokes
             b"\x1b[<0;24;10M".as_slice(),
@@ -1758,12 +2629,15 @@ mod tests {
             b"\x1b[3;2;9^".as_slice(),
         ] {
             assert!(
-                encode_residue_bytes(report).is_empty(),
+                encode_residue_bytes(report, &[]).is_empty(),
                 "{report:?} must not reach the buffer"
             );
         }
         // and the keys behind one still do
-        assert_eq!(encode_residue_bytes(b"\x1b[<0;24;10Mok"), vec!["o", "k"]);
+        assert_eq!(
+            encode_residue_bytes(b"\x1b[<0;24;10Mok", &[]),
+            vec!["o", "k"]
+        );
     }
 
     #[test]
@@ -1775,15 +2649,15 @@ mod tests {
             b"\x1b_Gi=1;OK\x1b\\ok".as_slice(),
         ] {
             assert_eq!(
-                encode_residue_bytes(report),
+                encode_residue_bytes(report, &[]),
                 vec!["o", "k"],
                 "{report:?} must be consumed whole"
             );
         }
         // without a terminator the same two bytes are the Alt chord they
         // also are
-        assert_eq!(encode_residue_bytes(b"\x1bP"), vec!["<M-P>"]);
-        assert_eq!(encode_residue_bytes(b"\x1b]"), vec!["<M-]>"]);
+        assert_eq!(encode_residue_bytes(b"\x1bP", &[]), vec!["<M-P>"]);
+        assert_eq!(encode_residue_bytes(b"\x1b]", &[]), vec!["<M-]>"]);
     }
 
     #[test]
@@ -1793,7 +2667,7 @@ mod tests {
         // the report. A terminal sending one unasked is ordinary; a
         // keyboard producing that run inside a single read is not, and
         // typing a report's body runs it as normal-mode commands
-        assert!(encode_residue_bytes(b"\x1b]12\x07").is_empty());
+        assert!(encode_residue_bytes(b"\x1b]12\x07", &[]).is_empty());
     }
 
     /// Every modifier combination a legacy terminal can spell, as the
@@ -1870,17 +2744,17 @@ mod tests {
             (b'F', KeyCode::End),
         ] {
             assert_eq!(
-                encode_residue_bytes(&[0x1b, b'[', final_byte]),
+                encode_residue_bytes(&[0x1b, b'[', final_byte], &[]),
                 expected(code, KeyModifiers::NONE)
             );
             assert_eq!(
-                encode_residue_bytes(&[0x1b, b'O', final_byte]),
+                encode_residue_bytes(&[0x1b, b'O', final_byte], &[]),
                 expected(code, KeyModifiers::NONE)
             );
             for (param, mods) in modifier_params() {
                 let run = format!("\x1b[1;{param}{}", char::from(final_byte));
                 assert_eq!(
-                    encode_residue_bytes(run.as_bytes()),
+                    encode_residue_bytes(run.as_bytes(), &[]),
                     expected(code, mods),
                     "{run:?}"
                 );
@@ -1907,12 +2781,12 @@ mod tests {
             (24, KeyCode::F(12)),
         ] {
             assert_eq!(
-                encode_residue_bytes(format!("\x1b[{param}~").as_bytes()),
+                encode_residue_bytes(format!("\x1b[{param}~").as_bytes(), &[]),
                 expected(code, KeyModifiers::NONE)
             );
             for (modifier, mods) in modifier_params() {
                 assert_eq!(
-                    encode_residue_bytes(format!("\x1b[{param};{modifier}~").as_bytes()),
+                    encode_residue_bytes(format!("\x1b[{param};{modifier}~").as_bytes(), &[]),
                     expected(code, mods),
                     "CSI {param};{modifier}~"
                 );
@@ -1926,7 +2800,7 @@ mod tests {
             (b'S', KeyCode::F(4)),
         ] {
             assert_eq!(
-                encode_residue_bytes(&[0x1b, b'O', final_byte]),
+                encode_residue_bytes(&[0x1b, b'O', final_byte], &[]),
                 expected(code, KeyModifiers::NONE)
             );
         }
@@ -1941,7 +2815,7 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                encode_residue_bytes(&[0x1b, byte]),
+                encode_residue_bytes(&[0x1b, byte], &[]),
                 expected(KeyCode::Char(typed), KeyModifiers::ALT),
                 "ESC {typed}"
             );
@@ -1949,7 +2823,7 @@ mod tests {
         // every C0 byte is one key and exactly one, whatever it is named
         for byte in 0x00..=0x1f_u8 {
             assert_eq!(
-                encode_residue_bytes(&[byte]).len(),
+                encode_residue_bytes(&[byte], &[]).len(),
                 1,
                 "the byte {byte:#04x} decodes to one key"
             );
@@ -1963,21 +2837,29 @@ mod tests {
             (97, KeyCode::Char('a')),
         ] {
             for (param, mods) in modifier_params() {
+                // crossterm drops a Shift held with Alt or Ctrl over a
+                // letter, which nvim's own reader keeps
+                let want = match (code, param) {
+                    (97, 4) => vec!["<M-A>".to_string()],
+                    (97, 6) => vec!["<C-S-a>".to_string()],
+                    (97, 8) => vec!["<C-S-M-a>".to_string()],
+                    _ => expected(key, mods),
+                };
                 assert_eq!(
-                    encode_residue_bytes(format!("\x1b[{code};{param}u").as_bytes()),
-                    expected(key, mods),
+                    encode_residue_bytes(format!("\x1b[{code};{param}u").as_bytes(), &[]),
+                    want,
                     "CSI {code};{param}u"
                 );
             }
         }
         // focus in and out reach no key at all, in either decoder: typed
         // through they would open a line or insert at the line start
-        assert!(encode_residue_bytes(b"\x1b[I").is_empty());
-        assert!(encode_residue_bytes(b"\x1b[O").is_empty());
+        assert!(encode_residue_bytes(b"\x1b[I", &[]).is_empty());
+        assert!(encode_residue_bytes(b"\x1b[O", &[]).is_empty());
         // a paste is one message however much of an escape sequence its
         // body spells
         assert_eq!(
-            rendered(decode_residue(b"\x1b[200~a\x1b[Ab\x1b[201~").msgs),
+            rendered(decode_residue(b"\x1b[200~a\x1b[Ab\x1b[201~", &[]).msgs),
             vec!["paste:a\x1b[Ab"]
         );
     }
@@ -2011,7 +2893,7 @@ mod tests {
             (b"\x1b[<28;10;5M".as_slice(), "mouse:left:press:C-S-M-:4:9"),
         ] {
             assert_eq!(
-                rendered(decode_residue(bytes).msgs),
+                rendered(decode_residue(bytes, &[]).msgs),
                 vec![expected.to_owned()],
                 "{bytes:?}"
             );
@@ -2020,22 +2902,22 @@ mod tests {
         // bytes behind the final rather than parameters -- and so the one
         // form of the three that a read boundary can cut in half
         assert_eq!(
-            rendered(decode_residue(b"\x1b[M\x20\x2a\x25").msgs),
+            rendered(decode_residue(b"\x1b[M\x20\x2a\x25", &[]).msgs),
             vec!["mouse:left:press::4:9"]
         );
-        assert_eq!(decode_residue(b"\x1b[M\x20\x2a").unfinished, 5);
+        assert_eq!(decode_residue(b"\x1b[M\x20\x2a", &[]).unfinished, 5);
         // rxvt's (`?1015h`), the same parameters without the `<` and with
         // the button carrying X10's bias
         assert_eq!(
-            rendered(decode_residue(b"\x1b[32;10;5M").msgs),
+            rendered(decode_residue(b"\x1b[32;10;5M", &[]).msgs),
             vec!["mouse:left:press::4:9"]
         );
         // a button this vocabulary does not name consumes its report
         // rather than typing it
-        assert!(decode_residue(b"\x1b[<200;10;5M").msgs.is_empty());
+        assert!(decode_residue(b"\x1b[<200;10;5M", &[]).msgs.is_empty());
         // and the keys behind a report are the keys they were
         assert_eq!(
-            rendered(decode_residue(b"\x1b[<0;10;5Mok").msgs),
+            rendered(decode_residue(b"\x1b[<0;10;5Mok", &[]).msgs),
             vec!["mouse:left:press::4:9", "o", "k"]
         );
     }
@@ -2048,7 +2930,7 @@ mod tests {
         // characters they are, so a user who presses Escape and nothing
         // else still gets a key rather than a decoder waiting forever
         let notations = |run: &[u8]| {
-            decode_residue_forced(run)
+            decode_residue_forced(run, &[])
                 .into_iter()
                 .filter_map(|msg| match msg {
                     Msg::Key(key) => Some(key.notation),
@@ -2091,13 +2973,16 @@ mod tests {
         assert!(!forceable(b""));
         // half a paste flushed anyway would type its body as normal-mode
         // commands, so the forced decode drops it rather than splitting it
-        assert!(decode_residue_forced(b"\x1b[200~rm -rf").is_empty());
+        assert!(decode_residue_forced(b"\x1b[200~rm -rf", &[]).is_empty());
         // the guard window forces with no wait at all, so a stray `ESC`
         // landing in the same read as an opener is where the body would
         // reach the buffer: the escape is a key and the paste is held
-        assert_eq!(encode_residue_bytes(b"\x1b\x1b[200~half"), vec!["<Esc>"]);
         assert_eq!(
-            encode_residue_bytes(b"\x1b\x1b[200~rm -rf\x1b[201~"),
+            encode_residue_bytes(b"\x1b\x1b[200~half", &[]),
+            vec!["<Esc>"]
+        );
+        assert_eq!(
+            encode_residue_bytes(b"\x1b\x1b[200~rm -rf\x1b[201~", &[]),
             vec!["<Esc>"]
         );
     }
@@ -2109,14 +2994,14 @@ mod tests {
         // the body to be typed as normal-mode commands
         assert!(
             matches!(
-                decode_residue(b"\x1b\x1b[200~two words\x1b[201~").msgs.as_slice(),
+                decode_residue(b"\x1b\x1b[200~two words\x1b[201~", &[]).msgs.as_slice(),
                 [Msg::Key(key), Msg::Paste(text)]
                     if key.notation == "<Esc>" && text == "two words"
             ),
             "{:?}",
-            decode_residue(b"\x1b\x1b[200~two words\x1b[201~").msgs
+            decode_residue(b"\x1b\x1b[200~two words\x1b[201~", &[]).msgs
         );
-        let decoded = decode_residue(b"\x1b[200~two words\x1b[201~a");
+        let decoded = decode_residue(b"\x1b[200~two words\x1b[201~a", &[]);
         assert_eq!(decoded.unfinished, 0);
         assert!(
             matches!(
@@ -2139,7 +3024,7 @@ mod tests {
             b"ok\x1b[1;5".as_slice(),
             b"ok\x1b[200~half".as_slice(),
         ] {
-            let decoded = decode_residue(run);
+            let decoded = decode_residue(run, &[]);
             assert_eq!(
                 decoded.unfinished,
                 run.len() - 2,
@@ -2149,26 +3034,35 @@ mod tests {
         // the guard's own entry point has no later read to wait for, so an
         // escape run it holds is forced rather than dropped -- a paste is
         // the one shape that is dropped instead
-        assert_eq!(encode_residue_bytes(b"ok\x1b["), vec!["o", "k", "<M-[>"]);
-        assert_eq!(encode_residue_bytes(b"ok\x1b[200~half"), vec!["o", "k"]);
+        assert_eq!(
+            encode_residue_bytes(b"ok\x1b[", &[]),
+            vec!["o", "k", "<M-[>"]
+        );
+        assert_eq!(
+            encode_residue_bytes(b"ok\x1b[200~half", &[]),
+            vec!["o", "k"]
+        );
         // half a multi-byte character is a tail too: its second byte is in
         // the read that has not happened yet, and dropped now it would
         // reach that read as bytes no character encodes to
         let split = &"ok\u{e9}".as_bytes()[..3];
-        assert_eq!(decode_residue(split).unfinished, 1);
-        assert_eq!(encode_residue_bytes(split), vec!["o", "k"]);
+        assert_eq!(decode_residue(split, &[]).unfinished, 1);
+        assert_eq!(encode_residue_bytes(split, &[]), vec!["o", "k"]);
         // including behind an `ESC`, where the whole chord is the tail
-        assert_eq!(decode_residue(&"\x1b\u{e9}".as_bytes()[..2]).unfinished, 2);
+        assert_eq!(
+            decode_residue(&"\x1b\u{e9}".as_bytes()[..2], &[]).unfinished,
+            2
+        );
         // a bare `ESC` is a tail too: the byte that would make it a chord
         // may be in the read that has not happened yet, which is the wait
         // `ttimeoutlen` bounds
-        assert_eq!(decode_residue(b"ok\x1b").unfinished, 1);
+        assert_eq!(decode_residue(b"ok\x1b", &[]).unfinished, 1);
     }
 
     #[test]
     fn residue_valid_utf8_multibyte_run_decodes_char_by_char() {
         assert_eq!(
-            encode_residue_bytes("caf\u{e9}".as_bytes()),
+            encode_residue_bytes("caf\u{e9}".as_bytes(), &[]),
             vec!["c", "a", "f", "\u{e9}"]
         );
     }
@@ -2180,20 +3074,20 @@ mod tests {
         // replacement character or panic
         let mut bytes = b"ok".to_vec();
         bytes.push(0x80);
-        assert_eq!(encode_residue_bytes(&bytes), vec!["o", "k"]);
+        assert_eq!(encode_residue_bytes(&bytes, &[]), vec!["o", "k"]);
     }
 
     #[test]
     fn residue_control_bytes_keep_their_place_among_the_letters() {
         assert_eq!(
-            encode_residue_bytes(b"a\x00b\x07c"),
+            encode_residue_bytes(b"a\x00b\x07c", &[]),
             vec!["a", "<C-Space>", "b", "<C-g>", "c"]
         );
     }
 
     #[test]
     fn residue_empty_input_yields_empty_output() {
-        assert!(encode_residue_bytes(b"").is_empty());
+        assert!(encode_residue_bytes(b"", &[]).is_empty());
     }
 
     /// The composer's default line break, welded to the encoder that has to

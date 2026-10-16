@@ -44,6 +44,8 @@ pub(super) fn on_vim_enter(model: &mut Model, token: ReplyToken) -> Vec<Effect> 
     // a replacement engine starts with no fit hook, so every `VimEnter`
     // hands it over again
     effects.extend(model.fit_active_call().map(Effect::Rpc));
+    // a replacement engine starts with no hand-off either
+    effects.extend(super::open::handoff_call(model));
     // a replacement engine's `VimEnter`: the surfaces the restart closed out
     // of the dead engine's windows. Empty on the first launch
     effects.extend(super::surfaces::reopen_after_restart(model));

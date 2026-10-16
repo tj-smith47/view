@@ -14,6 +14,9 @@ thiserror = "2.0.18"
 view-core = { version = "0.0.1", path = "../view-core" }
 view-engine = { version = "0.0.1", path = "../view-engine" }
 view-surface = { version = "0.0.1", path = "../view-surface" }
+# waits on a probe without reaping it, so its process group is ended while
+# the group id is still its own
+view-proc = { version = "0.0.1", path = "../view-proc" }
 vt100 = "0.16.2"
 
 # the load-scaled wall clocks this crate's timing tests hold a live
@@ -42,3 +45,8 @@ view-engine = { version = "0.0.1", path = "../view-engine", features = ["test-su
 # stdin/stdout/stderr to the same slave fd.
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["signal", "term", "fs"] }
+
+# "process" for `waitid`, which a test asks whether a probe is still
+# unreaped. rustix and not nix: nix offers `waitid` on Linux and not on macOS.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "process"] }

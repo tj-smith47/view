@@ -20,6 +20,7 @@ use view_ai::{AgentLaunch, AiSession};
 const READY: Duration = Duration::from_secs(10);
 
 fn main() {
+    view_proc::prepare_to_tie_children();
     let mut args = std::env::args().skip(1);
     let (Some(agent), Some(lock_path)) = (args.next(), args.next()) else {
         eprintln!("usage: drop_harness <agent-binary> <liveness-lock-path>");

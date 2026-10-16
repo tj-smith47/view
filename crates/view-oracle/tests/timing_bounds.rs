@@ -58,6 +58,12 @@ struct DeclaredAbsolute {
 
 const DECLARED_ABSOLUTES: &[DeclaredAbsolute] = &[
     DeclaredAbsolute {
+        file: "view-engine/tests/open_handoff_population.rs",
+        line: "match nvim.wait(id, TICK) {",
+        grounds: "it is the poll a request still unanswered is looked at \
+                  again on, and a tick with no answer fails nothing",
+    },
+    DeclaredAbsolute {
         file: "view-oracle/tests/osc52_user_provider_paste.rs",
         line: "elapsed < Duration::from_secs(2),",
         grounds: "it sits below nvim's own OSC 52 provider waiting out its first vim.wait(1000)",
@@ -160,6 +166,14 @@ const DECLARED_ABSOLUTES: &[DeclaredAbsolute] = &[
                   spent waiting rather than compared",
     },
     DeclaredAbsolute {
+        file: "view-engine/tests/shutdown.rs",
+        line: "took >= SLOW_CONFIG_SPIN,",
+        grounds: "it restates the spin the test writes into the config, \
+                  which runs before the spawn can return, so a slow host \
+                  can only overshoot the floor and the only reading that \
+                  fails is a spawn that never ran the config",
+    },
+    DeclaredAbsolute {
         file: "view-bench/tests/nvim_arm_startup.rs",
         line: "unanswered_took - answered_took >= ENGINE_BACKGROUND_WAIT.as_secs_f64() * 1_000.0 / 2.0,",
         grounds: "it is half the engine's own vim.wait(100, ...), which is \
@@ -239,14 +253,17 @@ fn the_probe_constant_copies_still_match_view_tuis_own() {
 #[test]
 fn no_timing_test_bounds_a_measured_span_with_an_undeclared_absolute() {
     let mut undeclared = Vec::new();
-    for (name, source) in common::workspace_test_sources() {
-        if name.ends_with(SELF_SOURCE) {
-            // this file quotes the very shapes it forbids, in
-            // DECLARED_ABSOLUTES and in the fixture below
-            continue;
-        }
-        for found in absolute_span_bounds(&source, &common::whole_source(&name)) {
-            if is_declared(&name, &found) {
+    let sources: Vec<(String, String)> = common::workspace_test_sources()
+        .into_iter()
+        .filter(|(name, _)| !name.ends_with(SELF_SOURCE))
+        .collect();
+    // this file quotes the very shapes it forbids, in DECLARED_ABSOLUTES and
+    // in the fixture below, so it is left out of the population
+    let shared = shared_waiting_helpers(&sources, &BLOCKING_WAITS);
+    for (name, source) in &sources {
+        let shared = shared_for(&shared, name);
+        for found in absolute_span_bounds(source, &common::whole_source(name), &shared) {
+            if is_declared(name, &found) {
                 continue;
             }
             undeclared.push(format!("{name}:{}: {}", found.number, found.line));
@@ -269,9 +286,12 @@ fn no_timing_test_bounds_a_measured_span_with_an_undeclared_absolute() {
 #[test]
 fn no_view_oracle_test_sleeps_an_undeclared_absolute() {
     let mut undeclared = Vec::new();
-    for (name, source) in view_oracle_test_sources() {
-        for found in sleep_bounds(&source, &common::whole_source(&name)) {
-            if is_declared(&name, &found) {
+    let sources = view_oracle_test_sources();
+    let shared = shared_waiting_helpers(&sources, &SLEEP_WAITS);
+    for (name, source) in &sources {
+        let shared = shared_for(&shared, name);
+        for found in sleep_bounds(source, &common::whole_source(name), &shared) {
+            if is_declared(name, &found) {
                 continue;
             }
             undeclared.push(format!("{name}:{}: {}", found.number, found.line));
@@ -357,6 +377,27 @@ mod tests {
         let (_held, timed_out) = cvar.wait_timeout(guard, INTERRUPTED).unwrap();
     }
 
+    fn quiet_for(rx: &Receiver<Msg>, quiet: Duration) {
+        let until = Instant::now() + quiet;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            let _ = rx.recv_timeout(left);
+        }
+    }
+
+    fn settled(&self, within: Duration) {
+        quiet_for(&self.rx, within);
+    }
+
+    fn scaled_inside(rx: &Receiver<Msg>, within: Duration) {
+        let _ = rx.recv_timeout(view_test_support::host_deadline(within));
+    }
+
+    #[test]
+    fn a_wait_handed_through_a_helper_spends_the_same_wall_clock() {
+        let seen = quiet_for(&rx, Duration::from_millis(300));
+        session.settled(INTERRUPTED);
+    }
+
     #[test]
     fn these_are_the_shapes_the_rule_asks_for() {
         assert!(
@@ -370,6 +411,8 @@ mod tests {
         let settle = Instant::now() + SETTLE;
         let answer = rx.recv_timeout(view_test_support::host_deadline(Duration::from_secs(2)));
         let held = cvar.wait_timeout(guard, SETTLE).unwrap();
+        let seen = quiet_for(&rx, view_test_support::host_deadline(Duration::from_millis(300)));
+        scaled_inside(&rx, Duration::from_secs(2));
     }
 
     #[test]
@@ -381,17 +424,19 @@ mod tests {
 
 #[test]
 fn the_walk_sees_every_shape_a_line_at_a_time_reader_missed() {
-    let found: Vec<usize> = absolute_span_bounds(ESCAPING_SHAPES, ESCAPING_SHAPES)
+    let found: Vec<usize> = absolute_span_bounds(ESCAPING_SHAPES, ESCAPING_SHAPES, &HashSet::new())
         .iter()
         .map(|found| found.number)
         .collect();
-    // the eleven deliberately wrong lines: the named constant, the
+    // the thirteen deliberately wrong lines: the named constant, the
     // let-bound duration, the rustfmt-wrapped comparison, the deadline
     // built from `now`, the inclusive bound, the same bound written
     // backwards, the floor with its sides swapped, the floor on a span
     // the list names beyond the two it started with, the one whose span
-    // is converted to a number first, and the two waits handed a wall
-    // clock they spend with no comparison.
+    // is converted to a number first, the two waits handed a wall clock
+    // they spend with no comparison, and the two helpers handed one they
+    // pass on to such a wait, one of them a method that reaches the wait
+    // through the other.
     //
     // The tail of the fixture is the other half of the pin: no line from
     // `these_are_the_shapes_the_rule_asks_for` or from the unlisted span
@@ -399,7 +444,7 @@ fn the_walk_sees_every_shape_a_line_at_a_time_reader_missed() {
     // walk reporting a shape the rule allows.
     assert_eq!(
         found,
-        vec![9, 15, 22, 29, 35, 40, 45, 50, 55, 60, 61],
+        vec![9, 15, 22, 29, 35, 40, 45, 50, 55, 60, 61, 81, 82],
         "the walk read {found:?} of the fixture. Every line it missed is a \
          shape the population can carry unnoticed; every extra line is a \
          shape the rule asks for being reported as a violation"
@@ -412,7 +457,7 @@ fn a_bound_named_from_a_constant_above_the_test_module_is_still_read() {
     // region the walk clips a `src` file to does not contain, standing as
     // the whole value of a bound inside that region
     let source = "pub const MOTION_SLOW: Duration = Duration::from_millis(120);\n#[cfg(test)]\nmod tests {\n    fn t() {\n        assert!(elapsed <= MOTION_SLOW);\n    }\n}\n";
-    let found = absolute_span_bounds(&common::test_region(source), source);
+    let found = absolute_span_bounds(&common::test_region(source), source, &HashSet::new());
     let at: Vec<usize> = found.iter().map(|found| found.number).collect();
     assert_eq!(
         at,
@@ -424,11 +469,42 @@ fn a_bound_named_from_a_constant_above_the_test_module_is_still_read() {
 }
 
 #[test]
+fn a_test_only_import_above_production_code_leaves_that_code_unread() {
+    // the shape: a `#[cfg(test)] use` at the top of a `src` file, which opens
+    // no module, above a production comparison of an elapsed time to a
+    // constant, which production code is entitled to make
+    let source = "#[cfg(test)]\nuse helper::quoted;\nconst WINDOW: Duration = Duration::from_millis(500);\nfn f() -> bool {\n    spawned_at.elapsed() < WINDOW\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        assert!(elapsed <= WINDOW);\n    }\n}\n";
+    let found = absolute_span_bounds(&common::test_region(source), source, &HashSet::new());
+    let at: Vec<usize> = found.iter().map(|found| found.number).collect();
+    assert_eq!(
+        at,
+        vec![10],
+        "line 5 is production code below a test-only import, and line 10 is \
+         the test module's own bound"
+    );
+}
+
+#[test]
+fn a_test_module_gated_with_another_condition_is_read() {
+    // the shape: `#[cfg(all(test, unix))]`, which is a test module as much
+    // as a plain `#[cfg(test)]` one, and a test-only helper outside a module
+    let source = "fn f() {}\n#[cfg(test)]\nfn helper() {\n    let got = rx.recv_timeout(Duration::from_secs(2));\n}\n#[cfg(all(test, unix))]\nmod tests {\n    fn t() {\n        let got = rx.recv_timeout(Duration::from_secs(2));\n    }\n}\n";
+    let found = absolute_span_bounds(&common::test_region(source), source, &HashSet::new());
+    let at: Vec<usize> = found.iter().map(|found| found.number).collect();
+    assert_eq!(
+        at,
+        vec![4, 9],
+        "a test-only helper and a compound-gated test module are both test \
+         code the walk reads"
+    );
+}
+
+#[test]
 fn an_indented_test_module_is_reported_at_the_lines_it_occupies() {
     // the shape: a `#[cfg(test)]` that is not in column one, which is what
     // a test module nested inside another module looks like
     let source = "fn f() {}\nmod outer {\n    #[cfg(test)]\n    mod tests {\n                          let got = rx.recv_timeout(Duration::from_secs(2));\n    }\n}\n";
-    let found = absolute_span_bounds(&common::test_region(source), source);
+    let found = absolute_span_bounds(&common::test_region(source), source, &HashSet::new());
     let at: Vec<usize> = found.iter().map(|found| found.number).collect();
     assert_eq!(
         at,
@@ -499,7 +575,10 @@ struct AbsoluteBound {
 /// moved. And a wall clock handed to a blocking wait (`recv_timeout`,
 /// `wait_timeout`), where the comparison happens inside the standard library
 /// and the failure it produces on a loaded host is a timed-out receive
-/// rather than a failed assertion. All three read through the statement
+/// rather than a failed assertion. A helper that hands one of its own
+/// parameters to such a wait is read as the wait itself, per
+/// [`waiting_helpers`], so a test passing it an absolute is reported at
+/// that call. All three read through the statement
 /// rather than the line, so wrapping hides none of them, and all three
 /// resolve a bare constant against `declarations` -- the whole file, not
 /// the test region `source` is clipped to, since a test's bound can name a
@@ -509,9 +588,14 @@ struct AbsoluteBound {
 /// Which side is the span is settled by what it is called, per
 /// [`MEASURED_SPANS`], which is where this rule stops: a bound on a span
 /// named outside that list is not read at all.
-fn absolute_span_bounds(source: &str, declarations: &str) -> Vec<AbsoluteBound> {
+fn absolute_span_bounds(
+    source: &str,
+    declarations: &str,
+    shared_helpers: &HashSet<String>,
+) -> Vec<AbsoluteBound> {
     let lines: Vec<&str> = source.lines().collect();
     let consts = absolute_constants(&statements(declarations));
+    let helpers = waiting_helpers(source, &BLOCKING_WAITS, shared_helpers);
     let statements = statements(source);
     let mut found = Vec::new();
     let mut push = |at: usize, statement: &Statement| {
@@ -546,6 +630,11 @@ fn absolute_span_bounds(source: &str, declarations: &str) -> Vec<AbsoluteBound> 
                 }
             }
         }
+        for open in helper_calls(&statement.text, &helpers) {
+            if is_absolute(call_arguments(&statement.text[open..]), &consts) {
+                push(open, statement);
+            }
+        }
     }
     found.sort_by_key(|bound| bound.number);
     found.dedup_by_key(|bound| bound.number);
@@ -564,9 +653,14 @@ fn view_oracle_test_sources() -> Vec<(String, String)> {
 /// Every [`SLEEP_WAITS`] call in `source` whose argument is an absolute
 /// duration, read the same way [`absolute_span_bounds`] reads
 /// [`BLOCKING_WAITS`].
-fn sleep_bounds(source: &str, declarations: &str) -> Vec<AbsoluteBound> {
+fn sleep_bounds(
+    source: &str,
+    declarations: &str,
+    shared_helpers: &HashSet<String>,
+) -> Vec<AbsoluteBound> {
     let lines: Vec<&str> = source.lines().collect();
     let consts = absolute_constants(&statements(declarations));
+    let helpers = waiting_helpers(source, &SLEEP_WAITS, shared_helpers);
     let statements = statements(source);
     let mut found = Vec::new();
     let mut push = |at: usize, statement: &Statement| {
@@ -587,9 +681,207 @@ fn sleep_bounds(source: &str, declarations: &str) -> Vec<AbsoluteBound> {
                 }
             }
         }
+        for open in helper_calls(&statement.text, &helpers) {
+            if is_absolute(call_arguments(&statement.text[open..]), &consts) {
+                push(open, statement);
+            }
+        }
     }
     found.sort_by_key(|bound| bound.number);
     found.dedup_by_key(|bound| bound.number);
+    found
+}
+
+/// The helpers every test file of a crate can call, keyed by the crate's
+/// `tests/` directory: those defined in a module under a subdirectory of
+/// it, which each test binary there pulls in with `mod`.
+///
+/// A helper in a test file of its own is visible to that file alone, so
+/// its name is resolved there and nowhere else: two files may each define
+/// a `wait_for` that mean different things.
+fn shared_waiting_helpers(
+    sources: &[(String, String)],
+    waits: &[&str],
+) -> Vec<(String, HashSet<String>)> {
+    let mut shared: Vec<(String, HashSet<String>)> = Vec::new();
+    for (name, source) in sources {
+        let Some((dir, rest)) = name.split_once("/tests/") else {
+            continue;
+        };
+        if !rest.contains('/') {
+            continue;
+        }
+        let found = waiting_helpers(source, waits, &HashSet::new());
+        match shared.iter_mut().find(|(key, _)| key == dir) {
+            Some((_, helpers)) => helpers.extend(found),
+            None => shared.push((dir.to_owned(), found)),
+        }
+    }
+    shared
+}
+
+/// The shared helpers visible to the file called `name`.
+fn shared_for(shared: &[(String, HashSet<String>)], name: &str) -> HashSet<String> {
+    name.split_once("/tests/")
+        .and_then(|(dir, _)| shared.iter().find(|(key, _)| key == dir))
+        .map(|(_, helpers)| helpers.clone())
+        .unwrap_or_default()
+}
+
+/// The names of every function in `source` that hands one of its own
+/// parameters to one of `waits`, or to a helper already known to, which
+/// makes each of them a wait by another name.
+///
+/// A parameter is followed through the `let` bindings computed from it, so
+/// `let until = Instant::now() + quiet;` and a `recv_timeout(left)` on what
+/// remains of `until` is still `quiet` being spent. A test that hands the
+/// helper an absolute spends the same wall clock it would spend calling the
+/// wait itself, and a walk that reads only the direct call misses it.
+fn waiting_helpers(source: &str, waits: &[&str], known: &HashSet<String>) -> HashSet<String> {
+    let code = view_test_support::rust_source::blank_non_code(source);
+    let functions = functions(&code);
+    let mut helpers = known.clone();
+    loop {
+        let before = helpers.len();
+        for (name, params, body) in &functions {
+            if helpers.contains(*name) {
+                continue;
+            }
+            let carried = carried_names(params, body);
+            let spends = |args: &str| {
+                !SCALERS.iter().any(|scaler| args.contains(scaler))
+                    && identifiers(args).any(|word| carried.contains(&word))
+            };
+            let statements = statements(body);
+            let hands_on = statements.iter().any(|statement| {
+                waits.iter().any(|waiter| {
+                    offsets_of(&statement.text, waiter)
+                        .into_iter()
+                        .any(|at| spends(call_arguments(&statement.text[at + waiter.len() - 1..])))
+                }) || helper_calls(&statement.text, &helpers)
+                    .into_iter()
+                    .any(|open| spends(call_arguments(&statement.text[open..])))
+            });
+            if hands_on {
+                helpers.insert((*name).to_owned());
+            }
+        }
+        if helpers.len() == before {
+            return helpers;
+        }
+    }
+}
+
+/// Every function item in blanked `code`, as (name, parameter list, body).
+fn functions(code: &str) -> Vec<(&str, &str, &str)> {
+    let mut found = Vec::new();
+    for at in offsets_of(code, "fn ") {
+        if code[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let rest = &code[at + 3..];
+        let name_len = rest
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        let name = &rest[..name_len];
+        let Some(open) = rest.find('(') else {
+            continue;
+        };
+        let params = call_arguments(&rest[open..]);
+        let after = &rest[open + params.len() + 2..];
+        let Some(brace) = after.find('{') else {
+            continue;
+        };
+        if after[..brace].contains(';') || name.is_empty() {
+            // a signature with no body: a trait's or an extern block's
+            continue;
+        }
+        let body = &after[brace..];
+        let mut depth = 0i32;
+        let end = body
+            .char_indices()
+            .find(|&(_, c)| {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map_or(body.len(), |(end, _)| end);
+        found.push((name, params, &body[..end]));
+    }
+    found
+}
+
+/// The names in `body` that carry one of `params`' values: each parameter,
+/// and each binding a `let` computes from a name already carried. A value
+/// handed to one of [`SCALERS`] is carried no further, since what leaves
+/// the scaler is no longer the absolute the caller passed.
+fn carried_names(params: &str, body: &str) -> HashSet<String> {
+    let mut carried: HashSet<String> = params
+        .split(',')
+        .filter_map(|param| param.split_once(':'))
+        .map(|(name, _)| name.trim().trim_start_matches("mut ").trim().to_owned())
+        .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .collect();
+    let bindings: Vec<(String, String)> = statements(body)
+        .into_iter()
+        .filter_map(|statement| {
+            let text = statement.text;
+            let at = offsets_of(&text, "let ").into_iter().next()?;
+            let rest = &text[at + 4..];
+            let eq = rest
+                .char_indices()
+                .find(|&(i, c)| {
+                    c == '='
+                        && !matches!(rest[..i].chars().next_back(), Some('=' | '!' | '<' | '>'))
+                        && !rest[i + 1..].starts_with('=')
+                })
+                .map(|(i, _)| i)?;
+            Some((rest[..eq].to_owned(), rest[eq + 1..].to_owned()))
+        })
+        .collect();
+    loop {
+        let before = carried.len();
+        for (pattern, value) in &bindings {
+            if !SCALERS.iter().any(|scaler| value.contains(scaler))
+                && identifiers(value).any(|word| carried.contains(&word))
+            {
+                carried.extend(identifiers(pattern).filter(|word| {
+                    !matches!(word.as_str(), "mut" | "ref" | "Some" | "Ok" | "Err")
+                }));
+            }
+        }
+        if carried.len() == before {
+            return carried;
+        }
+    }
+}
+
+/// The offset of the opening paren of every call in `text` to one of
+/// `helpers`, as a function by its bare or path-qualified name or as a
+/// method, and never the helper's own definition.
+fn helper_calls(text: &str, helpers: &HashSet<String>) -> Vec<usize> {
+    let mut found = Vec::new();
+    for helper in helpers {
+        let call = format!("{helper}(");
+        for at in offsets_of(text, &call) {
+            let joined = text[..at].chars().next_back();
+            let before = text[..at].trim_end();
+            if joined.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                || before == "fn"
+                || before.ends_with(" fn")
+            {
+                continue;
+            }
+            found.push(at + helper.len());
+        }
+    }
     found
 }
 

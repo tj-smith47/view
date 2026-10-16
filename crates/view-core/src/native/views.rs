@@ -358,6 +358,9 @@ pub struct PickerView {
     /// [`Self::preview_line`] is `None`: the line it showed last, kept while
     /// a window around the new line of the same file is read.
     pub preview_anchor: Option<usize>,
+    /// The selected candidate's picture, decoded, which the preview pane
+    /// shows in place of [`Self::preview`]'s lines.
+    pub picture: Option<Arc<crate::model::DecodedImage>>,
     /// The first candidate row the list shows when the selection stands
     /// among the rows from it; see [`shown_from`].
     pub top: usize,
@@ -446,6 +449,12 @@ impl PickerView {
             preview_anchor: index,
             ..self
         }
+    }
+
+    /// The same view with `picture` in the preview pane.
+    #[must_use]
+    pub fn with_picture(self, picture: Option<Arc<crate::model::DecodedImage>>) -> Self {
+        Self { picture, ..self }
     }
 
     /// The preview lines a pane `rows` tall shows from its top, and the

@@ -17,14 +17,19 @@ rustix = { version = "1", default-features = false, features = [
     # race, both raw syscalls a pre_exec closure may make, and kill(pid, 0)
     "process",
 ] }
+# `signal`, which restores the default `SIGCHLD` action. rustix exposes no
+# signal disposition outside its unstable runtime module.
+libc = "0.2"
 
 # The job object the children are tied by. Scoped to Windows for the reason
 # rustix is scoped to unix: no other target calls any of it.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
-    # CreateJobObjectW, SetInformationJobObject, AssignProcessToJobObject
+    # CreateJobObjectW, SetInformationJobObject, AssignProcessToJobObject,
+    # TerminateJobObject
     "Win32_System_JobObjects",
-    # OpenProcess and the two rights a job assignment needs, plus
+    # OpenProcess and the two rights a job assignment needs, OpenThread,
+    # ResumeThread and CREATE_SUSPENDED, plus
     # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, which windows-sys gates here,
     # and GetExitCodeProcess for `pid_running`
     "Win32_System_Threading",
@@ -34,4 +39,7 @@ windows-sys = { version = "0.61", features = [
     # SECURITY_ATTRIBUTES, which CreateJobObjectW takes a pointer to and
     # which this call passes as null
     "Win32_Security",
+    # CreateToolhelp32Snapshot and Thread32First/Next, which find the
+    # thread a child created suspended is resumed through
+    "Win32_System_Diagnostics_ToolHelp",
 ] }

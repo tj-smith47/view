@@ -78,6 +78,12 @@ rustix = { version = "1", default-features = false, features = [
     # fallback, which sets O_NONBLOCK through `fcntl_setfl` since macOS has
     # no `pipe_with`
     "fs",
+    # src/media.rs waits for the media player without reaping it, and stops
+    # it by its pid
+    "process",
+    # src/media.rs runs the media player as the terminal's foreground job
+    "termios",
+    "stdio",
 ] }
 # src/localtime.rs's `localtime_r`/`tm_gmtoff`: the host's UTC offset, with
 # no timezone crate's soundness caveats around env vars in a multithreaded
@@ -91,11 +97,24 @@ libc = "0.2"
 # dependency in this workspace (view-engine's named-pipe transport).
 # `TIME_ZONE_ID_DAYLIGHT` lives under SystemServices. src/dvr/io.rs's
 # `MoveFileExW` renames a clip into place in one step that refuses an
-# existing name.
+# existing name. src/media.rs holds a console handler that keeps a Ctrl-C
+# typed to the media player from ending view, and waits on the player's
+# process handle.
 windows-sys = { version = "0.61.2", features = [
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_SystemServices",
+    "Win32_System_Threading",
     "Win32_System_Time",
+] }
+
+# src/media.rs kills a player on a pty of its own and reads back the mode
+# and the bytes the kill leaves on it.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", default-features = false, features = [
+    "std",
+    "pty",
+    "termios",
 ] }
 
 [dev-dependencies]

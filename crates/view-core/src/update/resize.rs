@@ -6,6 +6,7 @@ use crate::grid::registry::BorderAxis;
 use crate::model::{BorderGrip, Focus, Model, MouseCapture, OverlayKind, ResizeMode, Resized};
 use crate::msg::{Effect, MouseInput, RpcCall};
 use crate::native::geometry::{clamp_panel_width, NativeSurface, PANEL_WIDTH_STEP_PCT};
+use crate::native::placement::LayoutReport;
 
 /// The share of the grid one resize-mode step moves a window by, in
 /// percent.
@@ -37,6 +38,7 @@ pub(super) fn drag(model: &mut Model, input: &MouseInput, grip: BorderGrip) -> V
             win: win.0,
             width: (grip.axis == BorderAxis::Columns).then_some(size),
             height: (grip.axis == BorderAxis::Rows).then_some(size),
+            generation: model.surfaces.next_layout_generation(),
         })],
         Resized::Sidebar(surface) => set_sidebar_share(model, surface, size),
     }
@@ -64,7 +66,9 @@ pub(super) fn set_sidebar_share(
             model.dirty = true;
             super::surfaces::resize_windowed_agent(model)
         }
-        NativeSurface::Notifications => super::surfaces::resize_windowed_stream_to(model, pct),
+        NativeSurface::Notifications | NativeSurface::Image => {
+            super::surfaces::resize_windowed_share(model, surface, pct)
+        }
         NativeSurface::Palette => Vec::new(),
     }
 }
@@ -73,7 +77,12 @@ pub(super) fn set_sidebar_share(
 /// just laid its windows in, for the sidebars whose axis changed from
 /// `before`, the grid's size ahead of the resize. nvim keeps a sidebar's
 /// window at its cells across a terminal resize, so a sidebar sized once
-/// kept them on every later size.
+/// kept them on every later size. The cells a sidebar takes back or gives
+/// up come from every other window on its row or column in proportion to
+/// its size. A sidebar a zoom the `window zoom` verb made squeezes stays
+/// squeezed, so the zoom stands. A sidebar on a tabpage nvim is not
+/// showing is sized once nvim reports that tabpage ([`reshare_shown`]):
+/// nvim lays a hidden tabpage out at the new size only when it is entered.
 pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -> Vec<Effect> {
     let after = model.engine.grids().global().size();
     let mut sized: Vec<crate::native::geometry::Anchor> = Vec::new();
@@ -82,6 +91,7 @@ pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -
         NativeSurface::Tree,
         NativeSurface::Agent,
         NativeSurface::Notifications,
+        NativeSurface::Image,
     ] {
         let layout = model.surfaces.layout(surface);
         let vertical = crate::msg::WinSplit::for_anchor(layout.anchor).is_vertical();
@@ -92,10 +102,24 @@ pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -
         };
         // sidebars stacked on one edge share one column or row, which one
         // request sizes
-        if !model.surfaces.windowed(surface) || from == to || sized.contains(&layout.anchor) {
+        if !model.surfaces.windowed(surface)
+            || from == to
+            || sized.contains(&layout.anchor)
+            || super::window_verbs::zoom_squeezes(model, surface)
+        {
             continue;
         }
-        if let Some(call) = super::surfaces::window_size_call(model, surface, layout.size) {
+        let grids = model.engine.grids();
+        if grids
+            .native_window(surface)
+            .is_some_and(|win| grids.window_slot(win).is_none())
+        {
+            if !model.surfaces.reshare.contains(&surface) {
+                model.surfaces.reshare.push(surface);
+            }
+            continue;
+        }
+        if let Some(call) = super::surfaces::window_size_call(model, surface, layout.size, true) {
             sized.push(layout.anchor);
             effects.push(call);
         }
@@ -103,12 +127,49 @@ pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -
     effects
 }
 
+/// Sizes from its share each surface a terminal resize found on a hidden
+/// tabpage, at the first layout nvim reports with its window in it, where
+/// the window stands off its share. The cells come from every other window
+/// on its row or column in proportion to its size before the resize.
+pub(super) fn reshare_shown(model: &mut Model, report: &LayoutReport) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    for surface in std::mem::take(&mut model.surfaces.reshare) {
+        let Some(win) = model.engine.grids().native_window(surface) else {
+            continue;
+        };
+        let Some(now) = report.windows.iter().find(|window| window.win == win.0) else {
+            model.surfaces.reshare.push(surface);
+            continue;
+        };
+        let size = model.surfaces.layout(surface).size;
+        let Some((_, width, height)) = super::surfaces::share_size(model, surface, size) else {
+            continue;
+        };
+        let off = width.is_some_and(|cells| cells != now.width)
+            || height.is_some_and(|cells| cells != now.height);
+        if !off
+            || !model.surfaces.windowed(surface)
+            || super::window_verbs::zoom_squeezes(model, surface)
+        {
+            continue;
+        }
+        effects.extend(super::surfaces::window_size_call(
+            model, surface, size, true,
+        ));
+    }
+    effects
+}
+
 /// Takes `cells`, where `surface`'s window stands along its axis, as its
 /// share of `extent`, the grid's size along that axis, where they are not
-/// the cells its share gives. Only nvim's side sizes a window to other
-/// cells (`:vertical resize`, `<C-w>|`, a plugin), and a size view asked
-/// for and has not seen answered yet is skipped.
-fn keep_size_set_in_nvim(model: &mut Model, surface: NativeSurface, cells: u16, extent: u16) {
+/// the cells its share gives. A size view asked for and has not seen
+/// answered yet is skipped.
+pub(super) fn keep_size_set_in_nvim(
+    model: &mut Model,
+    surface: NativeSurface,
+    cells: u16,
+    extent: u16,
+) {
     let layout = model.surfaces.layout(surface);
     if extent == 0
         || surface == NativeSurface::Palette
@@ -125,7 +186,7 @@ fn keep_size_set_in_nvim(model: &mut Model, surface: NativeSurface, cells: u16, 
         NativeSurface::Agent => {
             model.set_ai_panel_width(pct);
         }
-        NativeSurface::Notifications | NativeSurface::Palette => {}
+        NativeSurface::Notifications | NativeSurface::Palette | NativeSurface::Image => {}
     }
     model.surfaces.set_layout(
         surface,
@@ -152,8 +213,7 @@ fn pct_for_cells(cells: u16, extent: u16) -> u16 {
 }
 
 /// Notes the cells a placement of `grid`'s window reports, which answer a
-/// size view asked for, and keeps them as the sidebar's share when nvim's
-/// side set them.
+/// size view asked for.
 pub(super) fn note_sidebar_placed(model: &mut Model, grid: crate::grid::registry::GridId) {
     let Some(surface) = model.engine.grids().native_surface(grid) else {
         return;
@@ -170,10 +230,6 @@ pub(super) fn note_sidebar_placed(model: &mut Model, grid: crate::grid::registry
     };
     let cells = if vertical { width } else { height };
     model.surfaces.placed_at(surface, cells);
-    if model.surfaces.windowed(surface) {
-        let (columns, rows) = model.engine.grids().global().size();
-        keep_size_set_in_nvim(model, surface, cells, if vertical { columns } else { rows });
-    }
 }
 
 /// What resize mode resizes from where the keyboard is: `Some(None)` for
@@ -183,7 +239,10 @@ fn target(model: &Model) -> Option<Option<NativeSurface>> {
     match model.focus() {
         Focus::Engine => Some(None),
         Focus::Pane(
-            surface @ (NativeSurface::Tree | NativeSurface::Agent | NativeSurface::Notifications),
+            surface @ (NativeSurface::Tree
+            | NativeSurface::Agent
+            | NativeSurface::Notifications
+            | NativeSurface::Image),
         ) => Some(Some(surface)),
         Focus::Native(_) => match model.focused_overlay().map(|overlay| &overlay.kind) {
             Some(OverlayKind::Tree(_)) => Some(Some(NativeSurface::Tree)),
@@ -249,13 +308,24 @@ pub(super) fn key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
     Some(match mode.sidebar {
         None => window_step(model, axis, grow, steps),
         Some(surface) if model.sidebar_axis(surface) == axis => {
-            let step = i64::from(PANEL_WIDTH_STEP_PCT) * i64::from(steps);
-            let share = i64::from(model.sidebar_share(surface));
-            let pct = clamp_panel_width(if grow { share + step } else { share - step });
-            set_sidebar_share(model, surface, pct)
+            step_sidebar(model, surface, grow, steps)
         }
         Some(_) => Vec::new(),
     })
+}
+
+/// Steps `surface`'s share `steps` notches wider or narrower, clamped to
+/// the sidebar range, with the share stored and the window resized once.
+pub(super) fn step_sidebar(
+    model: &mut Model,
+    surface: NativeSurface,
+    grow: bool,
+    steps: u32,
+) -> Vec<Effect> {
+    let step = i64::from(PANEL_WIDTH_STEP_PCT) * i64::from(steps);
+    let share = i64::from(model.sidebar_share(surface));
+    let pct = clamp_panel_width(if grow { share + step } else { share - step });
+    set_sidebar_share(model, surface, pct)
 }
 
 /// nvim's own resize command for its current window, `steps` steps of

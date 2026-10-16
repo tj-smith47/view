@@ -85,10 +85,14 @@ fn watched(label: &str) -> Watched {
         .expect("attach ui");
     let name = path.to_string_lossy().into_owned();
     engine.handle.load_hidden(&name, 1).expect("issue the load");
-    common::drain_until(&engine_rx, ARRIVAL, |msg| match msg {
-        Msg::HiddenBufferLoaded { buf, .. } => Some(buf.expect("the path resolves").0),
-        _ => None,
-    })
+    common::drain_until(
+        &engine_rx,
+        view_test_support::host_deadline(ARRIVAL),
+        |msg| match msg {
+            Msg::HiddenBufferLoaded { buf, .. } => Some(buf.expect("the path resolves").0),
+            _ => None,
+        },
+    )
     .expect("the buffer must load before anything touches the file");
 
     let (watch_tx, watch_rx) = channel::<Msg>();
@@ -117,12 +121,16 @@ impl Watched {
     /// literally what the detection nominated.
     fn nominated(&self) -> Vec<String> {
         let want: &Path = &self.path;
-        common::drain_until(&self.watch_rx, ARRIVAL, |msg| match msg {
-            Msg::ExternalWritesDetected { paths } if paths.iter().any(|p| p == want) => {
-                Some(paths.clone())
-            }
-            _ => None,
-        })
+        common::drain_until(
+            &self.watch_rx,
+            view_test_support::host_deadline(ARRIVAL),
+            |msg| match msg {
+                Msg::ExternalWritesDetected { paths } if paths.iter().any(|p| p == want) => {
+                    Some(paths.clone())
+                }
+                _ => None,
+            },
+        )
         .expect("the change must reach a batch naming it")
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -158,10 +166,16 @@ impl Watched {
             .handle
             .checktime(request_id, names, false)
             .expect("issue the probe");
-        common::drain_until(&self.engine_rx, ARRIVAL, |msg| match msg {
-            Msg::CheckTimeReply { request_id: id, .. } if *id == request_id => Some(msg.clone()),
-            _ => None,
-        })
+        common::drain_until(
+            &self.engine_rx,
+            view_test_support::host_deadline(ARRIVAL),
+            |msg| match msg {
+                Msg::CheckTimeReply { request_id: id, .. } if *id == request_id => {
+                    Some(msg.clone())
+                }
+                _ => None,
+            },
+        )
         .expect("the probe must answer")
     }
 
@@ -200,13 +214,17 @@ impl Watched {
             .handle
             .preview_buffer_window(&name, 1, 1000, 1)
             .expect("issue the buffer read");
-        common::drain_until(&self.engine_rx, ARRIVAL, |msg| match msg {
-            Msg::PickerPreviewReply { loaded, lines, .. } => {
-                assert!(loaded, "the buffer this case loaded is still open");
-                Some(lines.clone())
-            }
-            _ => None,
-        })
+        common::drain_until(
+            &self.engine_rx,
+            view_test_support::host_deadline(ARRIVAL),
+            |msg| match msg {
+                Msg::PickerPreviewReply { loaded, lines, .. } => {
+                    assert!(loaded, "the buffer this case loaded is still open");
+                    Some(lines.clone())
+                }
+                _ => None,
+            },
+        )
         .expect("the read must answer")
     }
 }

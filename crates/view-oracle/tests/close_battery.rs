@@ -1020,23 +1020,10 @@ fn the_pill_row_comes_and_goes_with_its_tabpages_and_buffers() {
         );
     }
 
-    // the same row naming four buffers instead, one of them unsaved
-    engine.arm_and_input(":tabonly<CR>").unwrap();
-    assert!(engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap());
-    let listed: Vec<view_core::model::BufferEntry> = ["a.rs", "b.rs", "c.rs", "d.rs"]
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| {
-            view_core::model::BufferEntry::new(
-                index as u64 + 1,
-                name.to_string(),
-                index == 1,
-                index == 0,
-            )
-        })
-        .collect();
+    // the same row naming the listed buffers instead, one of them unsaved
+    engine.set_tabline_shows(view_core::native::pill::TablineShows::Buffers);
     engine
-        .seed_pill_buffers(view_core::native::pill::TablineShows::Buffers, listed)
+        .arm_and_input(":tabonly<CR>:e a.rs<CR>:e c.rs<CR>:e d.rs<CR>:e b.rs<CR>ix<Esc>")
         .unwrap();
     assert!(engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap());
     let row = engine.screen().rows[0].clone();
@@ -1144,14 +1131,14 @@ fn a_windowed_tree_keeps_its_tile_as_the_windows_of_a_split_close() {
         .feed(view_core::msg::Msg::FeatureInvoke {
             generation: None,
             feature: "tree".to_string(),
-            verb: "toggle".to_string(),
+            verb: "focus".to_string(),
         })
-        .expect("the toggle enters the standing window");
+        .expect("focus enters the standing window");
     assert!(engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap());
     assert_eq!(
         engine.focus(),
         view_core::model::Focus::Pane(view_core::native::geometry::NativeSurface::Tree),
-        "the toggle did not step back into the tree"
+        "focus did not step back into the tree"
     );
     engine.arm_and_input(":q<CR>").unwrap();
     assert!(engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap());

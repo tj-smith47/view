@@ -1,0 +1,48 @@
+#!/bin/sh
+# A stand-in for an editor that cannot bind the socket it is handed: the
+# runtime directory of a sandbox or another user. It runs the editor named
+# by VIEW_UNBINDABLE_NVIM with the value after --listen rewritten to a path
+# under /dev/null, where no user can make a directory, so the editor exits
+# saying it cannot listen there.
+#
+# VIEW_UNBINDABLE_ADDRESS changes what happens to the address instead:
+# `swept` keeps it and removes its directory first, the way another sweep
+# can between the directory being made and the editor binding in it, and
+# `kept` hands it on unchanged.
+#
+# With VIEW_UNBINDABLE_LOG set, each start appends `listen` or `default` to
+# that file. With VIEW_UNBINDABLE_NOISE set, a start given --listen first
+# writes that many bytes to standard error. With VIEW_UNBINDABLE_EVERYWHERE
+# set, the runtime and temporary directories are under /dev/null as well, so
+# the editor's own default address cannot be bound either, the way an editor
+# run as another user cannot use this user's runtime directory.
+set -eu
+
+next=
+listen=default
+for a do
+  shift
+  if [ -n "$next" ]; then
+    case "${VIEW_UNBINDABLE_ADDRESS:-}" in
+      (swept) rm -rf "$(dirname "$a")" ;;
+      (kept) ;;
+      (*) a=/dev/null/view-unbindable.sock ;;
+    esac
+    next=
+  fi
+  if [ "$a" = --listen ]; then
+    next=1
+    listen=listen
+  fi
+  set -- "$@" "$a"
+done
+if [ -n "${VIEW_UNBINDABLE_LOG:-}" ]; then
+  echo "$listen" >>"$VIEW_UNBINDABLE_LOG"
+fi
+if [ "$listen" = listen ] && [ -n "${VIEW_UNBINDABLE_NOISE:-}" ]; then
+  head -c "$VIEW_UNBINDABLE_NOISE" /dev/zero | tr '\0' x >&2
+fi
+if [ -n "${VIEW_UNBINDABLE_EVERYWHERE:-}" ]; then
+  export XDG_RUNTIME_DIR=/dev/null/view-unbindable TMPDIR=/dev/null/view-unbindable
+fi
+exec "$VIEW_UNBINDABLE_NVIM" "$@"

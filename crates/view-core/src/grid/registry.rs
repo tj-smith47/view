@@ -15,8 +15,11 @@ use crate::native::geometry::NativeSurface;
 
 mod border;
 mod relay;
+mod slot;
 
 pub use border::{Border, BorderAxis};
+pub(crate) use slot::closed;
+use slot::{filled, inner_origin, text};
 
 /// A grid's identity as nvim assigns it. The global grid keeps the id the
 /// engine gives it rather than a sentinel, so single-grid and multigrid
@@ -367,6 +370,13 @@ pub struct GridRegistry {
     /// `grid_line` against its own copy of the grid at that size, so a grid
     /// here of any other size paints cells nvim never sent.
     announced: std::collections::HashMap<GridId, (u16, u16)>,
+    /// Where the cursor stood when view asked nvim to leave a native
+    /// window, until nvim reports it anywhere else; see
+    /// [`Self::hand_off_focus`].
+    left: Option<(GridId, u16, u16)>,
+    /// The window grids the cursor last stood in, newest first: the second
+    /// is where nvim's `wincmd p` goes from the first.
+    windows: [Option<GridId>; 2],
 }
 
 /// A grid holding a size other than the one its last `grid_resize` named,
@@ -394,6 +404,8 @@ impl GridRegistry {
             placement_dirty: false,
             docks: Vec::new(),
             announced: std::collections::HashMap::new(),
+            left: None,
+            windows: [None; 2],
         }
     }
 
@@ -612,7 +624,12 @@ impl GridRegistry {
     /// [`Grid::apply`] the single-grid session always made.
     #[inline]
     pub(crate) fn apply_cells(&mut self, grid: GridId, op: GridOp) {
-        if let GridOp::CursorGoto { .. } = op {
+        if let GridOp::CursorGoto { row, col } = op {
+            // nvim re-sends an unmoved cursor whenever its window is laid
+            // out again, which says nothing about the hand-off
+            if self.left.is_some_and(|left| left != (grid, row, col)) {
+                self.left = None;
+            }
             // a cursor move between grids changes what every cell of both
             // panes and their frames paints even though neither grid's own
             // cells changed, and `placement_dirty` is the one signal that
@@ -622,6 +639,9 @@ impl GridRegistry {
             // standing.
             if self.cursor != Some(grid) {
                 self.placement_dirty = true;
+            }
+            if self.windows[0] != Some(grid) && self.window_handle(grid).is_some() {
+                self.windows = [Some(grid), self.windows[0]];
             }
             self.cursor = Some(grid);
         }
@@ -1059,6 +1079,8 @@ impl GridRegistry {
     pub(crate) fn forget_grids(&mut self) {
         self.slots.clear();
         self.cursor = None;
+        self.left = None;
+        self.windows = [None; 2];
         // window handles restart from 1000 in the replacement, so a claim
         // kept past the death would place the person's next split as a
         // surface pane and paint the surface over their buffer
@@ -1227,10 +1249,81 @@ impl GridRegistry {
     }
 
     /// The surface of the `PaneKind::Native` pane `cursor_grid()` names, or
-    /// `None` when the cursor sits in an ordinary window or grid 1.
+    /// `None` when the cursor sits in an ordinary window or grid 1, or in a
+    /// native window view has asked nvim to leave.
     #[must_use]
     pub fn native_pane_focus(&self) -> Option<NativeSurface> {
-        self.native_surface(self.cursor_grid()?)
+        let grid = self.cursor_grid()?;
+        if self.left.is_some_and(|(left, ..)| left == grid) {
+            return None;
+        }
+        self.native_surface(grid)
+    }
+
+    /// Records that view has asked nvim to move the cursor out of the
+    /// native window it is in, so [`Self::native_pane_focus`] answers
+    /// `None` from now on. Keys typed behind the request then reach nvim,
+    /// which reads them after the move, where the window would hold them
+    /// until nvim's redraw of the move arrives, a round trip later over a
+    /// remote link. The hand-off ends when nvim reports the cursor anywhere
+    /// other than where it stood, or at [`Self::cancel_hand_off`].
+    pub(crate) fn hand_off_focus(&mut self) {
+        self.left = self.cursor.and_then(|grid| {
+            let (row, col) = self.grid(grid)?.cursor();
+            Some((grid, row, col))
+        });
+    }
+
+    /// The grid of the window the keyboard is in: the cursor's, or while a
+    /// hand-off [`Self::hand_off_focus`] recorded stands, the window the
+    /// cursor stood in before the one it is leaving, which is where nvim
+    /// puts it. A hand-off with no such window on screen answers `None`, so
+    /// a hidden window is never a target: one on another tabpage, or a float
+    /// nvim hides on this one. The verbs reading this then show their
+    /// no-target notice, where nvim's own `wincmd p` would act on an earlier
+    /// window still on screen.
+    #[must_use]
+    pub fn focused_window_grid(&self) -> Option<GridId> {
+        let grid = self.cursor_grid()?;
+        if self.left.is_some_and(|(left, ..)| left == grid) {
+            // nvim's `wincmd p` is kept per tabpage, and nvim hides every
+            // window of a tabpage that stops being current, so a hidden
+            // earlier window was recorded on another tabpage
+            return self.windows[1].filter(|previous| {
+                self.windows[0] == Some(grid) && self.pane_origin(*previous).is_some()
+            });
+        }
+        Some(grid)
+    }
+
+    /// Ends a hand-off [`Self::hand_off_focus`] recorded, for a request
+    /// that puts the cursor back in the native window of `surface`. A
+    /// request entering another surface's window leaves it standing, so
+    /// the keys stay with nvim until that window takes them.
+    pub(crate) fn cancel_hand_off(&mut self, surface: NativeSurface) {
+        if self
+            .left
+            .is_some_and(|(grid, ..)| self.native_surface(grid) == Some(surface))
+        {
+            self.left = None;
+        }
+    }
+
+    /// Folds nvim's answer to a leave, the window its cursor is in, into
+    /// the hand-off: one still in the window left moved nothing, and the
+    /// window keeps the keys from now on. A move ends the hand-off at the
+    /// cursor report that follows it, because the answer can arrive ahead
+    /// of the redraw that moves the cursor grid.
+    pub(crate) fn settle_hand_off(&mut self, win: Option<WinHandle>) {
+        let moved = self.left.is_some_and(|(grid, ..)| {
+            win.is_some()
+                && self
+                    .window_handle(grid)
+                    .is_some_and(|left| Some(left) != win)
+        });
+        if !moved {
+            self.left = None;
+        }
     }
 
     /// The rect `surface`'s content is painted in, `(row, col, width,
@@ -1567,83 +1660,6 @@ impl GridRegistry {
         });
         self.slots.last_mut()
     }
-}
-
-/// Where a window grid's cell `(0, 0)` sits inside the slot nvim gave it.
-///
-/// A slot too small to frame is drawn bare, so its grid fills the slot and
-/// sits at its origin, which is also what gapless tiles and `"nvim"` mode
-/// answer.
-fn inner_origin(look: Look, slot: (u16, u16, u16, u16), margin_top: u16) -> (u16, u16) {
-    let (row, col, width, height) = slot;
-    if look.inner_request((width, height), margin_top) == (0, 0) {
-        return (row, col);
-    }
-    let (rows, cols) = look.inset();
-    (row.saturating_add(rows), col.saturating_add(cols))
-}
-
-/// `slot` closed short of every dock that covers part of it: a float
-/// docked right ends it before its column, one docked left starts it past
-/// its column. A slot a float covers whole, or not at all, is left as it
-/// stands.
-pub(crate) fn closed(slot: (u16, u16, u16, u16), docks: &[Dock]) -> (u16, u16, u16, u16) {
-    let (row, mut col, mut width, height) = slot;
-    for dock in docks {
-        let rows =
-            row < dock.row.saturating_add(dock.height) && dock.row < row.saturating_add(height);
-        let end = col.saturating_add(width);
-        if !rows {
-            continue;
-        }
-        if dock.right && col < dock.col && end > dock.col {
-            width = dock.col.saturating_sub(col);
-        } else if !dock.right && col <= dock.col && end > dock.col.saturating_add(1) {
-            col = dock.col.saturating_add(1);
-            width = end.saturating_sub(col);
-        }
-    }
-    (row, col, width, height)
-}
-
-/// The rows and columns of the ring a grid whose cell `(0, 0)` sits at
-/// `origin` inside `slot` leaves around it, as `(rows, cols)` counted on
-/// both sides together.
-fn ring(slot: (u16, u16, u16, u16), origin: (u16, u16)) -> (u16, u16) {
-    (
-        origin.0.saturating_sub(slot.0).saturating_mul(2),
-        origin.1.saturating_sub(slot.1).saturating_mul(2),
-    )
-}
-
-/// [`Pane::text`] for a grid of `size` whose cell `(0, 0)` sits at `origin`
-/// inside `slot`: the grid cut to the slot less its ring.
-fn text(slot: (u16, u16, u16, u16), origin: (u16, u16), size: (u16, u16)) -> (u16, u16, u16, u16) {
-    let (ring_rows, ring_cols) = ring(slot, origin);
-    (
-        origin.0,
-        origin.1,
-        size.0.min(slot.2.saturating_sub(ring_cols)),
-        size.1.min(slot.3.saturating_sub(ring_rows)),
-    )
-}
-
-/// [`Pane::filled`] for a window grid of `size` whose cell `(0, 0)` sits at
-/// `origin` inside `slot`: the slot cut down to the grid plus the same ring
-/// on the far sides as the origin leaves on the near ones.
-fn filled(
-    slot: (u16, u16, u16, u16),
-    origin: (u16, u16),
-    size: (u16, u16),
-) -> (u16, u16, u16, u16) {
-    let (row, col, width, height) = slot;
-    let (ring_rows, ring_cols) = ring(slot, origin);
-    (
-        row,
-        col,
-        width.min(size.0.saturating_add(ring_cols)),
-        height.min(size.1.saturating_add(ring_rows)),
-    )
 }
 
 impl Default for GridRegistry {

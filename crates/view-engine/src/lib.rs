@@ -10,6 +10,7 @@ mod hidden_buffers;
 pub mod nvim_api;
 mod outbox;
 pub mod process;
+pub mod reaper;
 pub mod redraw_log;
 pub mod rpc;
 pub mod stall;
@@ -44,7 +45,7 @@ pub use nvim_api::{
 };
 pub use process::{
     remote_reconnect_backoff, ApiInfo, Engine, EngineConfig, RemoteSpec, ShutdownOutcome,
-    ShutdownPath, REMOTE_RECONNECT_BACKOFF_BASE, REMOTE_RECONNECT_MAX_ATTEMPTS,
+    ShutdownPath, SocketDir, REMOTE_RECONNECT_BACKOFF_BASE, REMOTE_RECONNECT_MAX_ATTEMPTS,
 };
 pub use rpc::{RpcError, RpcMessage};
 pub use stall::{OutboxStallWatch, WRITER_STALL_THRESHOLD};

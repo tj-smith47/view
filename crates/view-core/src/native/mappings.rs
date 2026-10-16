@@ -393,7 +393,7 @@ pub struct CommandForm {
 /// [`REGISTRY_EXEMPT_FEATURES`] entry: both exist to report a key claim and
 /// to carry the off switch that gives the key back, and a form that claims
 /// no key has neither to answer for.
-static COMMAND_ONLY_FORMS: [CommandForm; 18] = [
+static COMMAND_ONLY_FORMS: [CommandForm; 19] = [
     CommandForm {
         feature: "ai",
         verb: "open",
@@ -409,6 +409,10 @@ static COMMAND_ONLY_FORMS: [CommandForm; 18] = [
     CommandForm {
         feature: "ai",
         verb: "dismiss",
+    },
+    CommandForm {
+        feature: "tree",
+        verb: "focus",
     },
     CommandForm {
         feature: "ui",
@@ -730,6 +734,17 @@ fn render_picker_keys() -> String {
     render_overlay_table(&keys)
 }
 
+/// The picture viewer's keys as a markdown table, pinned to the page for the
+/// reason [`render_history_table`] is.
+#[cfg(test)]
+fn render_image_view_keys() -> String {
+    let keys: Vec<(&str, &str)> = crate::update::image::IMAGE_VIEW_KEYS
+        .iter()
+        .map(|&(key, _, does)| (key, does))
+        .collect();
+    render_overlay_table(&keys)
+}
+
 /// A table of keys an overlay answers itself, one `(key, does)` row each.
 #[cfg(test)]
 fn render_overlay_table(keys: &[(&str, &str)]) -> String {
@@ -766,10 +781,16 @@ pub struct ExemptFeatureDesc {
 /// Features that reach a key in [`DEFAULT_MAPS`] without a
 /// [`registry::FeatureDesc`] row -- see [`is_reachable_feature`]'s doc on why
 /// a feature lands here.
-static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 5] = [
+static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 7] = [
     ExemptFeatureDesc {
         id: "ai",
         off_switch: "ai.enabled = false",
+    },
+    // the picture viewer has no key of its own; it is switched by its own
+    // `[image]` table
+    ExemptFeatureDesc {
+        id: "image",
+        off_switch: "image.enabled = false",
     },
     // the recording is switched by its own `[dvr]` table, so `[native]`
     // carries no switch for it
@@ -782,6 +803,12 @@ static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 5] = [
     ExemptFeatureDesc {
         id: "keys",
         off_switch: "keys.key_log in view.toml",
+    },
+    // media playback has no key of its own; it is switched by its own
+    // `[media]` table
+    ExemptFeatureDesc {
+        id: "media",
+        off_switch: "media.enabled = false",
     },
     // `ui` has no on/off switch of its own (see the `Msg::FeatureInvoke`
     // "ui" arm) -- its two `DEFAULT_MAPS` keys can only be rebound, so the
@@ -811,7 +838,8 @@ static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 5] = [
 /// "disabled" and drop the key from nvim registration, even though
 /// completion, usage, and the docs table (all read from [`default_maps`]
 /// directly) would still advertise it. A feature lands in this list in the
-/// same commit that gives it a mapping row, never a step ahead of it.
+/// same commit that gives it a mapping row, or, for a feature with no key of
+/// its own, the commit that gives it its off switch.
 #[must_use]
 pub fn is_reachable_feature(feature: &str) -> bool {
     crate::native::registry::is_feature(feature) || exempt_feature(feature).is_some()
@@ -854,6 +882,18 @@ mod tests {
     fn the_ai_exemption_carries_its_own_off_switch() {
         let exempt = exempt_feature("ai").expect("ai must be a registered exemption");
         assert_eq!(exempt.off_switch, "ai.enabled = false");
+    }
+
+    #[test]
+    fn the_media_feature_names_its_off_switch() {
+        let exempt = exempt_feature("media").expect("media must be a registered exemption");
+        assert_eq!(exempt.off_switch, "media.enabled = false");
+    }
+
+    #[test]
+    fn the_image_feature_names_its_off_switch() {
+        let exempt = exempt_feature("image").expect("image must be a registered exemption");
+        assert_eq!(exempt.off_switch, "image.enabled = false");
     }
 
     #[test]
@@ -1151,6 +1191,18 @@ mod tests {
     #[test]
     fn picker_keys_table_matches_the_docs() {
         let table = render_picker_keys();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keymaps.md");
+        let text = std::fs::read_to_string(&path).expect("docs/keymaps.md must be readable");
+        assert!(
+            text.contains(&table),
+            "docs/keymaps.md is stale, it must carry:\n{table}"
+        );
+    }
+
+    /// The picture viewer's table, pinned the same way as the picker's.
+    #[test]
+    fn image_view_keys_table_matches_the_docs() {
+        let table = render_image_view_keys();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keymaps.md");
         let text = std::fs::read_to_string(&path).expect("docs/keymaps.md must be readable");
         assert!(

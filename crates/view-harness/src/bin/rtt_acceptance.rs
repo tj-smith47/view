@@ -15,11 +15,13 @@ mod run;
 
 #[cfg(unix)]
 fn main() -> anyhow::Result<()> {
-    run::main()
+    view_proc::prepare_to_tie_children();
+    run::run()
 }
 
 #[cfg(not(unix))]
 fn main() {
+    view_proc::prepare_to_tie_children();
     eprintln!(
         "rtt-acceptance measures through the tap channel and the stub-ssh delay relay, \
          neither of which exists off unix; nothing to run here"

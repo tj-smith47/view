@@ -2970,6 +2970,1059 @@ fn a_windowed_trees_own_change_damages_its_pane_rows() {
     );
 }
 
+/// A tree selection step leaves the tile's title as it was, so the edge
+/// rows above and below the pane are not repainted for it.
+#[test]
+fn a_windowed_trees_selection_step_damages_no_edge_row() {
+    for gaps in [false, true] {
+        let mut model = tree_in_the_left_tile(gaps).model;
+        let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+        let mut shadow = Shadow::new();
+        assert!(shadow.resize(area));
+        let surface = view_surface::render(&model);
+        let _ = shadow.overlay_damage(&surface);
+        shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+        let _ = model.take_paint_damage();
+        shadow.compose(&model, &surface, &Damage::full());
+        shadow.commit();
+        let pane = shadow.native_panes.first().expect("the tree has a pane").0;
+
+        model
+            .tree_mut()
+            .expect("the tree is open")
+            .move_selection(1);
+        let surface = view_surface::render(&model);
+        let _ = shadow.overlay_damage(&surface);
+        let mut rows = Vec::new();
+        shadow.native_pane_damage(&model, &surface, area, &mut rows);
+        assert!(!rows.is_empty(), "the step damaged nothing (gaps {gaps})");
+        let edges = [pane.y.saturating_sub(1), pane.y + pane.height];
+        assert!(
+            rows.iter().all(|row| !edges.contains(row)),
+            "a step with no title change repainted an edge (gaps {gaps}): {rows:?}"
+        );
+        shadow.compose(&model, &surface, &Damage::full());
+        shadow.commit();
+    }
+}
+
+/// The viewer's decode answer for the one picture `effects` asks for.
+fn decode_answer(effects: &[view_core::msg::Effect], id: u32) -> Msg {
+    let generation = effects
+        .iter()
+        .find_map(|effect| match effect {
+            view_core::msg::Effect::DecodeImage { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .expect("a picture was asked for");
+    Msg::ImageDecoded {
+        generation,
+        purpose: view_core::msg::ImageUse::Viewer,
+        image: Ok(std::sync::Arc::new(view_core::model::DecodedImage {
+            id,
+            width: 2,
+            height: 2,
+            rgba: std::sync::Arc::new(vec![u8::try_from(id * 60).unwrap(); 16]),
+        })),
+    }
+}
+
+/// Stepping the windowed viewer to the next picture changes the tile's
+/// title as well as its pane, so the edge carrying the title repaints with
+/// the rows under it. The title names the viewer as the pill does.
+#[test]
+fn a_windowed_viewers_step_repaints_its_title() {
+    use view_core::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+
+    let tiles = tiled(true);
+    let (row, col, width, height) = tiles.slots[0];
+    let mut model = tiles.model;
+    model.caps = model.caps.with_kitty_graphics(false);
+    model.open.image = true;
+    model.surfaces.set_layout(
+        NativeSurface::Image,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 50),
+    );
+    let effects = update(
+        &mut model,
+        Msg::OpenPaths {
+            paths: vec!["a.png".into(), "b.png".into()],
+        },
+    );
+    let generation = effects
+        .iter()
+        .find_map(|effect| match effect {
+            view_core::msg::Effect::Rpc(view_core::msg::RpcCall::OpenNativeWindow {
+                generation,
+                ..
+            }) => Some(*generation),
+            _ => None,
+        })
+        .expect("a windowed viewer asks for its window");
+    let _ = update(&mut model, decode_answer(&effects, 1));
+    let _ = update(
+        &mut model,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Image,
+            win: WinHandle(1000),
+        },
+    );
+    drive(
+        &mut model,
+        vec![
+            UiEvent::WinPos {
+                grid: LEFT,
+                win: WinHandle(1000),
+                startrow: u64::from(row),
+                startcol: u64::from(col),
+                width: u64::from(width),
+                height: u64::from(height),
+            },
+            UiEvent::GridCursorGoto {
+                grid: LEFT,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ],
+    );
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let _ = model.take_paint_damage();
+    shadow.compose(&model, &surface, &Damage::full());
+    shadow.commit();
+    // a settled frame, so the full first paint's rows are not carried into
+    // the step's own
+    let surface = view_surface::render(&model);
+    let mut rows = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut rows);
+    let offset = view_surface::grid_origin(&model).0;
+    let damage = Damage::from_frame(&model.take_paint_damage(), offset, &rows, false);
+    shadow.compose(&model, &surface, &damage);
+    shadow.commit();
+
+    let effects = update(
+        &mut model,
+        Msg::Key(view_core::msg::Key {
+            notation: "n".to_string(),
+        }),
+    );
+    let _ = update(&mut model, decode_answer(&effects, 2));
+    let surface = view_surface::render(&model);
+    let mut rows = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut rows);
+    let offset = view_surface::grid_origin(&model).0;
+    let damage = Damage::from_frame(&model.take_paint_damage(), offset, &rows, false);
+    shadow.compose(&model, &surface, &damage);
+    shadow.commit();
+    let front: String = shadow
+        .front()
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
+    assert!(
+        front.contains("Pictures: b.png 2/2"),
+        "the title never named the step under the name the pill shows: {front:?}"
+    );
+    assert_eq!(
+        shadow.front(),
+        &tiled_frame(&model),
+        "the step left the old title on screen"
+    );
+}
+
+/// One frame the way the terminal loop draws it: damage pass, compose,
+/// commit. Answers everything the screen shows.
+fn shadow_frame(shadow: &mut Shadow, model: &mut Model) -> String {
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let surface = view_surface::render(model);
+    let mut rows = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(model, &surface, area, &mut rows);
+    let offset = view_surface::grid_origin(model).0;
+    let damage = Damage::from_frame(&model.take_paint_damage(), offset, &rows, false);
+    shadow.compose(model, &surface, &damage);
+    shadow.commit();
+    shadow
+        .front()
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect()
+}
+
+/// A windowed viewer's tile title is the current one on every frame of its
+/// life: absent before it opens, naming the first picture, naming the
+/// second after a step, and gone once it closes. The second picture decodes
+/// to other pixels and to the first's, where the title is all that changes.
+#[test]
+fn a_windowed_viewers_tile_title_follows_it_through_open_step_and_close() {
+    for second in [2, 1] {
+        title_through_open_step_and_close(second);
+    }
+}
+
+fn title_through_open_step_and_close(second: u32) {
+    use view_core::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+
+    let tiles = tiled(true);
+    let (row, col, width, height) = tiles.slots[0];
+    let mut model = tiles.model;
+    model.caps = model.caps.with_kitty_graphics(false);
+    model.open.image = true;
+    model.surfaces.set_layout(
+        NativeSurface::Image,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 50),
+    );
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let before = shadow_frame(&mut shadow, &mut model);
+    assert!(!before.contains(".png"), "a title before any viewer opened");
+
+    let effects = update(
+        &mut model,
+        Msg::OpenPaths {
+            paths: vec!["a.png".into(), "b.png".into()],
+        },
+    );
+    let generation = effects
+        .iter()
+        .find_map(|effect| match effect {
+            view_core::msg::Effect::Rpc(view_core::msg::RpcCall::OpenNativeWindow {
+                generation,
+                ..
+            }) => Some(*generation),
+            _ => None,
+        })
+        .expect("a windowed viewer asks for its window");
+    let _ = update(&mut model, decode_answer(&effects, 1));
+    let _ = update(
+        &mut model,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Image,
+            win: WinHandle(1000),
+        },
+    );
+    drive(
+        &mut model,
+        vec![
+            UiEvent::WinPos {
+                grid: LEFT,
+                win: WinHandle(1000),
+                startrow: u64::from(row),
+                startcol: u64::from(col),
+                width: u64::from(width),
+                height: u64::from(height),
+            },
+            UiEvent::Flush,
+        ],
+    );
+    let opened = shadow_frame(&mut shadow, &mut model);
+    assert!(opened.contains("a.png 1/2"), "the opening frame's title");
+    // a frame with nothing new, so the step's repaint is its own damage
+    // and none carried from the opening frame's full one
+    let _ = shadow_frame(&mut shadow, &mut model);
+
+    let effects = update(
+        &mut model,
+        Msg::Key(view_core::msg::Key {
+            notation: "n".to_string(),
+        }),
+    );
+    let _ = update(&mut model, decode_answer(&effects, second));
+    let stepped = shadow_frame(&mut shadow, &mut model);
+    assert!(
+        stepped.contains("b.png 2/2") && !stepped.contains("a.png"),
+        "the step frame's title, the second picture decoded as {second}"
+    );
+
+    let _ = update(
+        &mut model,
+        Msg::Key(view_core::msg::Key {
+            notation: "q".to_string(),
+        }),
+    );
+    let closed = shadow_frame(&mut shadow, &mut model);
+    assert!(!closed.contains(".png"), "the closed viewer's title stayed");
+}
+
+/// A windowed pane's tile name is written into the buffers the frame before
+/// it grew, both the one the frame paints from and the copy the next frame
+/// compares against, so a steady frame allocates no name.
+///
+/// Disconfirm: a fresh `String` per name, or a derived `Clone` under the
+/// cross-frame copy, drops the room the buffer was given.
+#[test]
+fn a_windowed_panes_name_reuses_its_buffers_across_frames() {
+    const ROOM: usize = 64;
+    let (mut model, _) =
+        viewer_in_the_left_tile(Some(0x10_20_30), true, view_core::model::Panes::Tiles);
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let _ = shadow_frame(&mut shadow, &mut model);
+    // room no fresh buffer for a five-byte name would have
+    shadow.scratch.names[0].name.reserve(ROOM);
+    shadow.native_names[0].name.reserve(ROOM);
+    let _ = shadow_frame(&mut shadow, &mut model);
+    let built = &shadow.scratch.names[0].name;
+    let kept = &shadow.native_names[0].name;
+    assert_eq!(built, "a.png");
+    assert!(
+        built.capacity() >= ROOM,
+        "the frame built its name into a new buffer"
+    );
+    assert!(
+        kept.capacity() >= ROOM,
+        "the copy kept for the next frame is a new buffer"
+    );
+}
+
+/// The left tile handed to the picture viewer, `NormalFloat` given a
+/// background of its own and `Normal` given `normal_bg`, with the decode
+/// answered by a 2 by 2 picture whose top-left pixel is transparent and
+/// the rest opaque red when `decoded`, under `panes`. Answers the model and
+/// the pane rect.
+fn viewer_in_the_left_tile(
+    normal_bg: Option<u32>,
+    decoded: bool,
+    panes: view_core::model::Panes,
+) -> (Model, ratatui::layout::Rect) {
+    viewer_in_a_drawn_left_tile(normal_bg, decoded, panes, Vec::new())
+}
+
+/// [`viewer_in_the_left_tile`], with `drawn` applied after the window opens
+/// and before view claims it: what nvim draws into the scratch buffer while
+/// the open's reply is on its way.
+fn viewer_in_a_drawn_left_tile(
+    normal_bg: Option<u32>,
+    decoded: bool,
+    panes: view_core::model::Panes,
+    drawn: Vec<UiEvent>,
+) -> (Model, ratatui::layout::Rect) {
+    use view_core::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+
+    let tiles = tiled(true);
+    let (row, col, width, height) = tiles.slots[0];
+    let mut model = tiles
+        .model
+        .with_look(view_core::model::Look::new(panes, true));
+    drive(
+        &mut model,
+        vec![
+            UiEvent::DefaultColorsSet {
+                fg: None,
+                bg: normal_bg,
+                sp: None,
+            },
+            UiEvent::HlAttrDefine {
+                id: 904,
+                fg: None,
+                bg: Some(0x40_50_60),
+                bold: false,
+                italic: false,
+                underline: false,
+                reverse: false,
+            },
+            UiEvent::HlGroupSet {
+                name: "NormalFloat".to_string(),
+                hl_id: 904,
+            },
+        ],
+    );
+    model.caps = model.caps.with_kitty_graphics(false);
+    model.open.image = true;
+    model.surfaces.set_layout(
+        NativeSurface::Image,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 50),
+    );
+    let effects = update(
+        &mut model,
+        Msg::OpenPaths {
+            paths: vec!["a.png".into()],
+        },
+    );
+    let generation = effects
+        .iter()
+        .find_map(|effect| match effect {
+            view_core::msg::Effect::Rpc(view_core::msg::RpcCall::OpenNativeWindow {
+                generation,
+                ..
+            }) => Some(*generation),
+            _ => None,
+        })
+        .expect("a windowed viewer asks for its window");
+    if decoded {
+        let decode = effects
+            .iter()
+            .find_map(|effect| match effect {
+                view_core::msg::Effect::DecodeImage { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("a picture was asked for");
+        let _ = update(
+            &mut model,
+            Msg::ImageDecoded {
+                generation: decode,
+                purpose: view_core::msg::ImageUse::Viewer,
+                image: Ok(std::sync::Arc::new(view_core::model::DecodedImage {
+                    id: 1,
+                    width: 2,
+                    height: 2,
+                    rgba: std::sync::Arc::new(vec![
+                        0, 0, 0, 0, 255, 0, 0, 255, //
+                        255, 0, 0, 255, 255, 0, 0, 255,
+                    ]),
+                })),
+            },
+        );
+    }
+    drive(&mut model, drawn);
+    let _ = update(
+        &mut model,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Image,
+            win: WinHandle(1000),
+        },
+    );
+    drive(
+        &mut model,
+        vec![
+            UiEvent::WinPos {
+                grid: LEFT,
+                win: WinHandle(1000),
+                startrow: u64::from(row),
+                startcol: u64::from(col),
+                width: u64::from(width),
+                height: u64::from(height),
+            },
+            UiEvent::Flush,
+        ],
+    );
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let pane = shadow
+        .native_panes
+        .first()
+        .expect("the viewer has a pane")
+        .0;
+    (model, pane)
+}
+
+/// The picture's top-left cell (the transparent pixel), its bottom-right
+/// cell (opaque red) and a margin cell beside it.
+fn picture_and_margin(model: &Model, pane: ratatui::layout::Rect) -> [ratatui::buffer::Cell; 3] {
+    let buf = tiled_frame(model);
+    let image = view_core::model::DecodedImage {
+        id: 1,
+        width: 2,
+        height: 2,
+        rgba: std::sync::Arc::new(Vec::new()),
+    };
+    let fitted = view_surface::fit_picture(
+        &image,
+        view_surface::Rect::new(pane.y, pane.x, pane.width, pane.height),
+    );
+    let margin = if fitted.col > pane.x {
+        (pane.x, fitted.row)
+    } else {
+        assert!(
+            fitted.row > pane.y,
+            "the picture left no margin: {fitted:?}"
+        );
+        (fitted.col, pane.y)
+    };
+    let last = (
+        fitted.col + fitted.width - 1,
+        fitted.row + fitted.height - 1,
+    );
+    [
+        buf[(fitted.col, fitted.row)].clone(),
+        buf[last].clone(),
+        buf[margin].clone(),
+    ]
+}
+
+/// A windowed picture sits on `Normal`'s background: its margins take it
+/// whether or not the cursor is in its window, its transparent pixels blend
+/// over it, and the rows shown until it decodes take it too.
+#[test]
+fn a_windowed_picture_sits_on_the_normal_background() {
+    let normal = ratatui::style::Color::Rgb(0x10, 0x20, 0x30);
+    let (model, pane) =
+        viewer_in_the_left_tile(Some(0x10_20_30), true, view_core::model::Panes::Tiles);
+    let [clear, red, margin] = picture_and_margin(&model, pane);
+    assert_eq!(margin.bg, normal, "the margin is not Normal's background");
+    assert_eq!(clear.symbol(), "\u{2580}");
+    assert_eq!(clear.fg, normal, "a transparent pixel missed Normal");
+    assert_eq!(clear.bg, normal, "a transparent pixel missed Normal");
+    assert_eq!(red.bg, ratatui::style::Color::Rgb(255, 0, 0));
+
+    let (model, pane) =
+        viewer_in_the_left_tile(Some(0x10_20_30), false, view_core::model::Panes::Tiles);
+    let buf = tiled_frame(&model);
+    let cell = &buf[(pane.x + pane.width / 2, pane.y + pane.height / 2)];
+    assert_eq!(cell.bg, normal, "the undecoded pane is not Normal's");
+
+    // the cursor in the other window, under a colorscheme that dims the
+    // windows it is not in, and the scratch buffer's `~` drawn into the
+    // picture window's grid before view claimed it
+    let height = tiled(true)
+        .model
+        .engine
+        .grids()
+        .grid(GridId(LEFT))
+        .expect("the left tile has a grid")
+        .size()
+        .1;
+    let mut drawn: Vec<UiEvent> = (0..height)
+        .map(|row| line(LEFT, u64::from(row), "~", 0))
+        .collect();
+    drawn.extend([
+        UiEvent::HlAttrDefine {
+            id: 906,
+            fg: None,
+            bg: Some(0x50_60_70),
+            bold: false,
+            italic: false,
+            underline: false,
+            reverse: false,
+        },
+        UiEvent::HlGroupSet {
+            name: "NormalNC".to_string(),
+            hl_id: 906,
+        },
+        UiEvent::GridCursorGoto {
+            grid: RIGHT,
+            row: 0,
+            col: 0,
+        },
+        UiEvent::Flush,
+    ]);
+    let (model, pane) = viewer_in_a_drawn_left_tile(
+        Some(0x10_20_30),
+        true,
+        view_core::model::Panes::Tiles,
+        drawn,
+    );
+    assert_eq!(
+        model.engine.grids().cursor_grid(),
+        Some(GridId(RIGHT)),
+        "the cursor is not in the other window"
+    );
+    let [_, _, margin] = picture_and_margin(&model, pane);
+    assert_eq!(
+        margin.bg, normal,
+        "an unfocused picture window's margin is not Normal's background"
+    );
+    assert_ne!(margin.symbol(), "~", "the margin shows its grid's cell");
+}
+
+/// Stepping from a wide picture to a tall one repaints the margins the wide
+/// one covered, so none of its cells stay on screen beside the new one.
+#[test]
+fn a_windowed_viewers_step_clears_the_last_pictures_cells_from_its_margins() {
+    for panes in [
+        view_core::model::Panes::Tiles,
+        view_core::model::Panes::Nvim,
+    ] {
+        step_to_a_tall_picture(panes);
+    }
+}
+
+fn step_to_a_tall_picture(panes: view_core::model::Panes) {
+    let (mut model, pane) = viewer_in_the_left_tile(Some(0x10_20_30), true, panes);
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let _ = model.take_paint_damage();
+    shadow.compose(&model, &surface, &Damage::full());
+    shadow.commit();
+
+    let effects = update(
+        &mut model,
+        Msg::OpenPaths {
+            paths: vec!["tall.png".into()],
+        },
+    );
+    let _ = update(
+        &mut model,
+        Msg::ImageDecoded {
+            generation: effects
+                .iter()
+                .find_map(|effect| match effect {
+                    view_core::msg::Effect::DecodeImage { generation, .. } => Some(*generation),
+                    _ => None,
+                })
+                .expect("a picture was asked for"),
+            purpose: view_core::msg::ImageUse::Viewer,
+            image: Ok(std::sync::Arc::new(view_core::model::DecodedImage {
+                id: 2,
+                width: 1,
+                height: 8,
+                rgba: std::sync::Arc::new([0, 0, 255, 255].repeat(8)),
+            })),
+        },
+    );
+    let surface = view_surface::render(&model);
+    let mut rows = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut rows);
+    let offset = view_surface::grid_origin(&model).0;
+    let damage = Damage::from_frame(&model.take_paint_damage(), offset, &rows, false);
+    shadow.compose(&model, &surface, &damage);
+    shadow.commit();
+    let red = ratatui::style::Color::Rgb(255, 0, 0);
+    let left = pane.x + 1;
+    let stale = (pane.y..pane.y + pane.height).find(|&row| {
+        let cell = &shadow.front()[(left, row)];
+        cell.fg == red || cell.bg == red
+    });
+    assert_eq!(
+        stale, None,
+        "the last picture stayed in the margin ({panes:?})"
+    );
+}
+
+/// A picture window that moves or changes size shows blank cells around the
+/// picture. The global grid under a window keeps whatever nvim drew there
+/// before the window covered it, a separator column of the old layout among
+/// it, and nvim never redraws those cells.
+#[test]
+fn a_moved_or_resized_picture_window_shows_no_old_cell_around_the_picture() {
+    for panes in [
+        view_core::model::Panes::Tiles,
+        view_core::model::Panes::Nvim,
+    ] {
+        for (shift, shrink) in [(0, 0), (3, 0), (0, 3), (2, 2)] {
+            picture_window_after_a_move(panes, shift, shrink);
+        }
+    }
+}
+
+fn picture_window_after_a_move(panes: view_core::model::Panes, shift: u16, shrink: u16) {
+    let tiles = tiled(true);
+    let (row, col, width, height) = tiles.slots[0];
+    let (mut model, _) = viewer_in_the_left_tile(Some(0x10_20_30), true, panes);
+    let (width, height) = (width - shift, height - shrink);
+    let mut events: Vec<UiEvent> = (0..row + tiles.slots[0].3)
+        .map(|r| UiEvent::GridLine {
+            grid: 1,
+            row: u64::from(r),
+            col_start: u64::from(col),
+            cells: vec![GridCell {
+                text: "X".to_string(),
+                hl_id: 0,
+                repeat: u64::from(tiles.slots[0].2),
+            }],
+        })
+        .collect();
+    events.extend([
+        UiEvent::GridResize {
+            grid: LEFT,
+            width: u64::from(width),
+            height: u64::from(height),
+        },
+        UiEvent::WinPos {
+            grid: LEFT,
+            win: WinHandle(1000),
+            startrow: u64::from(row),
+            startcol: u64::from(col + shift),
+            width: u64::from(width),
+            height: u64::from(height),
+        },
+        UiEvent::Flush,
+    ]);
+    drive(&mut model, events);
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let pane = shadow
+        .native_panes
+        .first()
+        .expect("the viewer has a pane")
+        .0;
+    let buf = tiled_frame(&model);
+    let stale: Vec<(u16, u16)> = (pane.y..pane.y + pane.height)
+        .flat_map(|r| (pane.x..pane.x + pane.width).map(move |c| (c, r)))
+        .filter(|&cell| buf[cell].symbol() == "X")
+        .collect();
+    assert_eq!(
+        stale,
+        Vec::new(),
+        "the picture window moved by {shift} and shrunk by {shrink} shows the \
+         global grid under it ({panes:?})"
+    );
+}
+
+/// A picture window's margins show nothing of the scratch buffer behind it.
+/// Before view claims the window, nvim draws `~` down the empty buffer's
+/// first column under the default `fillchars`, and a `cursorline` row across
+/// it, into the window's own grid.
+#[test]
+fn a_picture_windows_margins_show_none_of_its_grids_decorations() {
+    const CURSORLINE_HL: u64 = 905;
+    const CURSORLINE_BG: u32 = 0x70_80_90;
+    let (width, height) = tiled(true)
+        .model
+        .engine
+        .grids()
+        .grid(GridId(LEFT))
+        .expect("the left tile has a grid")
+        .size();
+    for panes in [
+        view_core::model::Panes::Tiles,
+        view_core::model::Panes::Nvim,
+    ] {
+        let mut drawn = vec![
+            UiEvent::HlAttrDefine {
+                id: CURSORLINE_HL,
+                fg: None,
+                bg: Some(CURSORLINE_BG),
+                bold: false,
+                italic: false,
+                underline: false,
+                reverse: false,
+            },
+            UiEvent::GridLine {
+                grid: LEFT,
+                row: 0,
+                col_start: 0,
+                cells: vec![GridCell {
+                    text: " ".to_string(),
+                    hl_id: CURSORLINE_HL,
+                    repeat: u64::from(width),
+                }],
+            },
+        ];
+        drawn.extend((1..height).map(|row| line(LEFT, u64::from(row), "~", 0)));
+        drawn.push(UiEvent::Flush);
+        let (model, pane) = viewer_in_a_drawn_left_tile(Some(0x10_20_30), true, panes, drawn);
+        let buf = tiled_frame(&model);
+        let shown: Vec<(u16, u16)> = (pane.y..pane.y + pane.height)
+            .flat_map(|r| (pane.x..pane.x + pane.width).map(move |c| (c, r)))
+            .filter(|&cell| buf[cell].symbol() == "~" || Some(buf[cell].bg) == rgb(CURSORLINE_BG))
+            .collect();
+        assert_eq!(
+            shown,
+            Vec::new(),
+            "the picture window's margins show its grid's `~` or cursorline ({panes:?})"
+        );
+    }
+}
+
+/// The tiles' model with the picture viewer open as a float over it,
+/// `Normal` given `normal_bg` and `NormalFloat` given `float_bg`, with the
+/// picture the viewer opens on decoded as `first`.
+fn float_viewer(
+    normal_bg: Option<u32>,
+    float_bg: Option<u32>,
+    first: view_core::model::DecodedImage,
+) -> Model {
+    let mut model = tiled(true).model;
+    let mut events = vec![UiEvent::DefaultColorsSet {
+        fg: None,
+        bg: normal_bg,
+        sp: None,
+    }];
+    if let Some(bg) = float_bg {
+        events.push(UiEvent::HlAttrDefine {
+            id: 904,
+            fg: None,
+            bg: Some(bg),
+            bold: false,
+            italic: false,
+            underline: false,
+            reverse: false,
+        });
+        events.push(UiEvent::HlGroupSet {
+            name: "NormalFloat".to_string(),
+            hl_id: 904,
+        });
+    }
+    drive(&mut model, events);
+    model.caps = model.caps.with_kitty_graphics(false);
+    model.open.image = true;
+    let effects = update(
+        &mut model,
+        Msg::OpenPaths {
+            paths: vec!["a.png".into()],
+        },
+    );
+    let _ = update(&mut model, decode_with(&effects, first));
+    model
+}
+
+fn decode_with(effects: &[view_core::msg::Effect], image: view_core::model::DecodedImage) -> Msg {
+    Msg::ImageDecoded {
+        generation: effects
+            .iter()
+            .find_map(|effect| match effect {
+                view_core::msg::Effect::DecodeImage { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("a picture was asked for"),
+        purpose: view_core::msg::ImageUse::Viewer,
+        image: Ok(std::sync::Arc::new(image)),
+    }
+}
+
+/// The picture layer's rect and the frame layer's interior, as terminal
+/// `Rect`s.
+fn float_picture_and_box(model: &Model) -> (ratatui::layout::Rect, ratatui::layout::Rect) {
+    let surface = view_surface::render(model);
+    let rect = |rect: view_surface::Rect| {
+        ratatui::layout::Rect::new(rect.col, rect.row, rect.width, rect.height)
+    };
+    let picture = surface
+        .layers
+        .iter()
+        .find(|layer| matches!(layer.kind, view_surface::LayerKind::Image(_)))
+        .expect("the viewer draws a picture");
+    let frame = surface
+        .layers
+        .iter()
+        .find(|layer| matches!(layer.kind, view_surface::LayerKind::Stream(_)))
+        .expect("the viewer draws a frame");
+    let frame = rect(frame.rect);
+    (
+        rect(picture.rect),
+        ratatui::layout::Rect::new(frame.x + 1, frame.y + 1, frame.width - 2, frame.height - 2),
+    )
+}
+
+/// A float picture's backdrop is the float body's colour, which is the
+/// colour the box interior around it is painted with: with `NormalFloat`
+/// stated, with it unset under a `Normal` background, and with neither.
+#[test]
+fn a_floating_pictures_backdrop_is_its_boxs_interior_colour() {
+    let square = || view_core::model::DecodedImage {
+        id: 1,
+        width: 2,
+        height: 2,
+        rgba: std::sync::Arc::new(vec![
+            0, 0, 0, 0, 255, 0, 0, 255, //
+            255, 0, 0, 255, 255, 0, 0, 255,
+        ]),
+    };
+    let rgb = |color: u32| Some(rgb(color).expect("an rgb colour"));
+    let cases = [
+        (Some(0x10_20_30), Some(0x40_50_60), rgb(0x40_50_60)),
+        (Some(0x10_20_30), None, rgb(0x10_20_30)),
+        (None, None, Some(ratatui::style::Color::Reset)),
+    ];
+    for (normal, float, expected) in cases {
+        let model = float_viewer(normal, float, square());
+        let (picture, inner) = float_picture_and_box(&model);
+        assert!(picture.x > inner.x, "the picture left no side margin");
+        let buf = tiled_frame(&model);
+        let margin = &buf[(picture.x - 1, picture.y)];
+        let clear = &buf[(picture.x, picture.y)];
+        assert_eq!(
+            Some(margin.bg),
+            expected,
+            "the box interior (Normal {normal:?}, NormalFloat {float:?})"
+        );
+        assert_eq!(
+            clear.bg, margin.bg,
+            "a transparent pixel left the box's colour (Normal {normal:?}, NormalFloat {float:?})"
+        );
+    }
+}
+
+/// Stepping the float from a wide picture to a tall one repaints the whole
+/// box: no cell of the wide picture stays beside the tall one, and the
+/// screen equals a frame composited from nothing.
+#[test]
+fn a_floating_viewers_step_to_a_tall_picture_leaves_no_cell_of_the_wide_one() {
+    let red = ratatui::style::Color::Rgb(255, 0, 0);
+    let wide = view_core::model::DecodedImage {
+        id: 1,
+        width: 16,
+        height: 2,
+        rgba: std::sync::Arc::new([255, 0, 0, 255].repeat(32)),
+    };
+    let mut model = float_viewer(Some(0x10_20_30), Some(0x40_50_60), wide);
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let _ = model.take_paint_damage();
+    shadow.compose(&model, &surface, &Damage::full());
+    shadow.commit();
+    // a settled frame, so the full first paint's rows are not carried into
+    // the step's own
+    let surface = view_surface::render(&model);
+    let mut rows = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut rows);
+    let offset = view_surface::grid_origin(&model).0;
+    let damage = Damage::from_frame(&model.take_paint_damage(), offset, &rows, false);
+    shadow.compose(&model, &surface, &damage);
+    shadow.commit();
+    let (wide_rect, _) = float_picture_and_box(&model);
+    assert!(
+        (wide_rect.x..wide_rect.x + wide_rect.width)
+            .any(|col| shadow.front()[(col, wide_rect.y)].fg == red),
+        "the wide picture never reached the screen"
+    );
+
+    let effects = update(
+        &mut model,
+        Msg::OpenPaths {
+            paths: vec!["tall.png".into()],
+        },
+    );
+    let tall = view_core::model::DecodedImage {
+        id: 2,
+        width: 1,
+        height: 8,
+        rgba: std::sync::Arc::new([0, 0, 255, 255].repeat(8)),
+    };
+    let _ = update(&mut model, decode_with(&effects, tall));
+    let surface = view_surface::render(&model);
+    let mut rows = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut rows);
+    let offset = view_surface::grid_origin(&model).0;
+    let damage = Damage::from_frame(&model.take_paint_damage(), offset, &rows, false);
+    shadow.compose(&model, &surface, &damage);
+    shadow.commit();
+
+    let (tall_rect, inner) = float_picture_and_box(&model);
+    assert!(tall_rect.width < wide_rect.width, "the step kept the shape");
+    let stale = (inner.y..inner.y + inner.height)
+        .flat_map(|row| (inner.x..inner.x + inner.width).map(move |col| (col, row)))
+        .find(|&at| {
+            let cell = &shadow.front()[at];
+            cell.fg == red || cell.bg == red
+        });
+    assert_eq!(stale, None, "a cell of the wide picture stayed in the box");
+    assert_eq!(
+        shadow.front(),
+        &tiled_frame(&model),
+        "the step left the screen unlike a frame painted from nothing"
+    );
+}
+
+/// With no `Normal` background the picture's margins and its transparent
+/// pixels show the terminal's own, and an opaque pixel keeps its colour.
+#[test]
+fn a_windowed_picture_with_no_background_shows_the_terminals_own() {
+    let (model, pane) = viewer_in_the_left_tile(None, true, view_core::model::Panes::Tiles);
+    let [clear, red, margin] = picture_and_margin(&model, pane);
+    assert_eq!(margin.bg, ratatui::style::Color::Reset);
+    assert_eq!(clear.symbol(), " ");
+    assert_eq!(clear.bg, ratatui::style::Color::Reset, "a clear pixel drew");
+    assert_eq!(red.symbol(), "\u{2580}");
+    assert_eq!(red.fg, ratatui::style::Color::Rgb(255, 0, 0));
+    assert_eq!(red.bg, ratatui::style::Color::Rgb(255, 0, 0));
+}
+
+/// `model` composited for a terminal that shows pictures: placeholder cells
+/// for picture 1 on `bg` across `picture`, and every other cell as the
+/// half-block frame paints it.
+fn assert_placeholders_beside_half_blocks(
+    mut model: Model,
+    picture: ratatui::layout::Rect,
+    bg: ratatui::style::Color,
+) {
+    let half = tiled_frame(&model);
+    model.caps = model.caps.with_kitty_graphics(true);
+    let kitty = tiled_frame(&model);
+    for row in 0..model.term_height {
+        for col in 0..model.term_width {
+            let (cell, inside) = (&kitty[(col, row)], picture.contains((col, row).into()));
+            if !inside {
+                assert_eq!(cell, &half[(col, row)], "({col},{row}) outside the picture");
+                continue;
+            }
+            assert!(
+                cell.symbol().starts_with('\u{10EEEE}'),
+                "({col},{row}) {:?}",
+                cell.symbol()
+            );
+            assert_eq!(
+                cell.fg,
+                ratatui::style::Color::Rgb(0, 0, 1),
+                "({col},{row})"
+            );
+            assert_eq!(cell.bg, bg, "({col},{row})");
+        }
+    }
+}
+
+/// On a terminal that shows pictures a windowed picture is placeholder
+/// cells on `Normal`'s background, and the pane around it is unchanged.
+#[test]
+fn a_windowed_picture_on_a_kitty_terminal_is_placeholder_cells() {
+    let (model, pane) =
+        viewer_in_the_left_tile(Some(0x10_20_30), true, view_core::model::Panes::Tiles);
+    let image = view_core::model::DecodedImage {
+        id: 1,
+        width: 2,
+        height: 2,
+        rgba: std::sync::Arc::new(Vec::new()),
+    };
+    let picture = super::super::image::windowed_area(&image, pane);
+    let normal = ratatui::style::Color::Rgb(0x10, 0x20, 0x30);
+    assert_placeholders_beside_half_blocks(model, picture, normal);
+}
+
+/// The engine's cursor stands in the window the windowed viewer covers, and
+/// no caret is placed over the picture while the viewer holds the keyboard.
+#[test]
+fn a_focused_windowed_picture_shows_no_caret() {
+    let (mut model, _) =
+        viewer_in_the_left_tile(Some(0x10_20_30), true, view_core::model::Panes::Tiles);
+    drive(
+        &mut model,
+        vec![UiEvent::GridCursorGoto {
+            grid: LEFT,
+            row: 0,
+            col: 0,
+        }],
+    );
+    assert_eq!(
+        model.focus(),
+        view_core::model::Focus::Pane(view_core::native::geometry::NativeSurface::Image)
+    );
+    assert_eq!(view_surface::render(&model).cursor, None);
+}
+
+/// On a terminal that shows pictures a floating picture is placeholder
+/// cells on the box's interior colour, and the box around it is unchanged.
+#[test]
+fn a_floating_picture_on_a_kitty_terminal_is_placeholder_cells() {
+    let square = view_core::model::DecodedImage {
+        id: 1,
+        width: 2,
+        height: 2,
+        rgba: std::sync::Arc::new([255, 0, 0, 255].repeat(4)),
+    };
+    let model = float_viewer(Some(0x10_20_30), Some(0x40_50_60), square);
+    let (picture, _) = float_picture_and_box(&model);
+    let float = ratatui::style::Color::Rgb(0x40, 0x50, 0x60);
+    assert_placeholders_beside_half_blocks(model, picture, float);
+}
+
 /// The windowed tree draws inside the rect nvim gave its window and
 /// nowhere else: its entries stand in the left tile's columns, and the
 /// right tile still carries the buffer text nvim painted there.
@@ -5007,7 +6060,7 @@ fn a_native_panes_frame_carries_its_surfaces_name() {
     };
     let top = run(top_row);
     assert!(
-        top.contains("tree"),
+        top.contains("Tree"),
         "the tree's frame did not name the surface: {top:?}"
     );
     assert!(
@@ -5041,7 +6094,7 @@ fn a_gapless_native_panes_edge_keeps_the_name_and_drops_the_segments() {
         .take(usize::from(width))
         .collect();
     assert!(
-        edge.contains("tree"),
+        edge.contains("Tree"),
         "the gapless edge lost the surface's name: {edge:?}"
     );
     assert!(

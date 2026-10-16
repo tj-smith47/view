@@ -505,3 +505,392 @@ fn a_killed_client_process_reads_as_a_dead_connection() {
         );
     }
 }
+
+/// A remote editor listens in a directory named for its own pid under the
+/// far side's `view/` directory, and the next remote spawn there removes the
+/// directory of an editor that is gone, since no process on this side can see
+/// the far side's.
+#[cfg(unix)]
+#[test]
+fn a_remote_editors_socket_directory_is_swept_by_the_next_remote_spawn() {
+    let first = Engine::spawn(remote_clean()).expect("a remote spawn must handshake");
+    let socket = first
+        .handle
+        .request_timeout(
+            "nvim_get_vvar",
+            vec![rmpv::Value::from("servername")],
+            common::rpc_deadline(),
+        )
+        .expect("v:servername must answer");
+    let socket = PathBuf::from(socket.as_str().expect("v:servername is a string"));
+    let dir = socket
+        .parent()
+        .expect("a socket path has a parent")
+        .to_path_buf();
+    let pid: u32 = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.parse().ok())
+        .expect("v:servername is not in a directory named by a pid");
+    assert!(
+        socket.ends_with("nvim.sock") && dir.parent().is_some_and(|views| views.ends_with("view")),
+        "v:servername {socket:?} is not in the far side's view directory"
+    );
+    assert!(
+        std::os::unix::net::UnixStream::connect(&socket).is_ok(),
+        "v:servername {socket:?} names no live socket"
+    );
+    drop(first);
+    let deadline = common::rpc_poll_deadline();
+    while common::pid_running(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "the remote editor {pid} outlived its client"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let second = Engine::spawn(remote_clean()).expect("a remote spawn must handshake");
+    let swept = !dir.exists();
+    drop(second);
+    assert!(
+        swept,
+        "the next remote spawn left the dead editor's {dir:?}"
+    );
+}
+
+/// A runtime directory for the far side, private and short enough for a
+/// socket path on every platform, removed with the guard.
+#[cfg(unix)]
+fn far_runtime(name: &str) -> (ScratchDir, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = ScratchDir::for_sockets(&format!("far-{name}")).unwrap();
+    let runtime = scratch.path().join("rt");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    (scratch, runtime)
+}
+
+/// The starts a stand-in logged, `listen` or `default` each.
+#[cfg(unix)]
+fn starts(log: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A far side's editor that cannot bind the socket view places for it is
+/// started once more on its own address, through the stand-in client and
+/// through the relay, whose process boundary is the real client's: it exits
+/// once the far side has, carrying the far side's standard error. Each also
+/// after 300 kB of that standard error, more than a pipe holds.
+#[cfg(unix)]
+#[test]
+fn a_far_side_editor_that_cannot_bind_its_socket_starts_on_its_own_address() {
+    for (spec, noise) in [
+        (stub_spec(), "0"),
+        (relay_spec(), "0"),
+        (stub_spec(), "300000"),
+        (relay_spec(), "300000"),
+    ] {
+        let (scratch, runtime) = far_runtime("unbindable");
+        let log = scratch.path().join("starts");
+        let cfg = EngineConfig::default()
+            .with_arg("--clean")
+            .with_remote(
+                spec.with_remote_nvim_bin(fixture("nvim-unbindable").display().to_string()),
+            )
+            .with_env("VIEW_UNBINDABLE_NVIM", EngineConfig::default().nvim_bin)
+            .with_env("VIEW_UNBINDABLE_LOG", &log)
+            .with_env("VIEW_UNBINDABLE_NOISE", noise)
+            .with_env("XDG_RUNTIME_DIR", &runtime)
+            .with_handshake_timeout(common::rpc_deadline_for(2));
+        let engine =
+            Engine::spawn(cfg).expect("a far side's editor refused its socket never started");
+        assert_eq!(
+            starts(&log),
+            ["listen", "default"],
+            "the far side's editor was not started once more on its own address"
+        );
+        engine
+            .handle
+            .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+            .expect("the editor started on its own address refused a UI");
+        let socket = engine
+            .handle
+            .request_timeout(
+                "nvim_get_vvar",
+                vec![rmpv::Value::from("servername")],
+                common::rpc_deadline(),
+            )
+            .expect("v:servername must answer");
+        let socket = PathBuf::from(socket.as_str().expect("v:servername is a string"));
+        assert!(
+            socket.starts_with(&runtime)
+                && std::os::unix::net::UnixStream::connect(&socket).is_ok(),
+            "v:servername {socket:?} is not a live socket on the far side's own address"
+        );
+    }
+}
+
+/// A far side's editor that cannot bind any address fails the spawn with
+/// nvim's own words, after the one retry on its own address.
+#[cfg(unix)]
+#[test]
+fn a_far_side_editor_that_never_listens_anywhere_fails_the_spawn_in_its_own_words() {
+    for spec in [stub_spec(), relay_spec()] {
+        let (scratch, runtime) = far_runtime("refusing");
+        let log = scratch.path().join("starts");
+        let cfg = EngineConfig::default()
+            .with_remote(spec.with_remote_nvim_bin(fixture("nvim-refusing").display().to_string()))
+            .with_env("VIEW_REFUSING", "refused")
+            .with_env("VIEW_REFUSING_LOG", &log)
+            .with_env("XDG_RUNTIME_DIR", &runtime)
+            .with_handshake_timeout(common::rpc_deadline_for(2));
+        let err = Engine::spawn(cfg)
+            .err()
+            .expect("a far side's editor that never started was reported started");
+        assert_eq!(starts(&log), ["listen", "default"]);
+        assert!(
+            err.to_string()
+                .ends_with("start: Failed to --listen: permission denied"),
+            "the spawn's error does not carry the refusal: {err}"
+        );
+    }
+}
+
+/// The far side's sweep removes a directory whose pid it cannot see only
+/// once its socket is missing or refuses a connection: an editor in another
+/// pid namespace answers on its socket under a pid that reads as gone.
+#[cfg(unix)]
+#[test]
+fn the_far_sides_sweep_keeps_a_directory_whose_socket_a_server_answers_on() {
+    let (_scratch, runtime) = far_runtime("sweep");
+    let views = runtime.join("view");
+    std::fs::create_dir(&views).unwrap();
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    gone.wait().unwrap();
+    let dead = gone.id();
+    let answering = views.join(dead.to_string());
+    let refused = views.join(format!("{dead}.1"));
+    let empty = views.join(format!("{dead}.2"));
+    let not_a_socket = views.join(format!("{dead}.3"));
+    for dir in [&answering, &refused, &empty, &not_a_socket] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let _server = std::os::unix::net::UnixListener::bind(answering.join("nvim.sock")).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(refused.join("nvim.sock")).unwrap());
+    std::fs::write(not_a_socket.join("nvim.sock"), b"").unwrap();
+
+    let engine = Engine::spawn(remote_clean().with_env("XDG_RUNTIME_DIR", &runtime))
+        .expect("a remote spawn must handshake");
+    drop(engine);
+    assert!(
+        answering.exists(),
+        "a directory whose socket a server answers on was swept"
+    );
+    assert!(
+        !refused.exists(),
+        "a directory whose socket refuses survived"
+    );
+    assert!(!empty.exists(), "a directory with no socket survived");
+    assert!(
+        !not_a_socket.exists(),
+        "a directory whose socket is a plain file survived"
+    );
+}
+
+/// A remote spawn whose far side finds `UNCHECKED` dead directories holding
+/// a refused socket and one holding none, with `nvim-hanging` in `mode`
+/// standing in for the far side's editor.
+#[cfg(unix)]
+struct HangingSweep {
+    /// The spawn's own wall clock.
+    took: Duration,
+    /// The far side's checking, on its own clock: from the first check's
+    /// start to the editor's.
+    checked_for: Duration,
+    /// The checks the editor was asked for.
+    checks: Vec<String>,
+    /// The refused directories the sweep removed.
+    swept: Vec<PathBuf>,
+    /// Whether the directory with no socket survived.
+    empty_kept: bool,
+}
+
+#[cfg(unix)]
+const UNCHECKED: usize = 8;
+
+#[cfg(unix)]
+fn hanging_config(runtime: &std::path::Path, log: &std::path::Path, mode: &str) -> EngineConfig {
+    EngineConfig::default()
+        .with_arg("--clean")
+        .with_arg("-n")
+        .with_remote(
+            stub_spec().with_remote_nvim_bin(fixture("nvim-hanging").display().to_string()),
+        )
+        .with_env("VIEW_HANGING_NVIM", EngineConfig::default().nvim_bin)
+        .with_env("VIEW_HANGING_LOG", log)
+        .with_env("VIEW_HANGING_MODE", mode)
+        .with_env("XDG_RUNTIME_DIR", runtime)
+        .with_handshake_timeout(common::rpc_deadline_for(2) + Duration::from_secs(2))
+}
+
+#[cfg(unix)]
+fn hanging_sweep(mode: &str) -> HangingSweep {
+    let (scratch, runtime) = far_runtime(&format!("hang-{mode}"));
+    let checks = scratch.path().join("checks");
+    let views = runtime.join("view");
+    std::fs::create_dir(&views).unwrap();
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    gone.wait().unwrap();
+    let dead = gone.id();
+    let refused: Vec<PathBuf> = (0..UNCHECKED)
+        .map(|n| views.join(format!("{dead}.{n}")))
+        .collect();
+    for dir in &refused {
+        std::fs::create_dir(dir).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(dir.join("nvim.sock")).unwrap());
+    }
+    let empty = views.join(format!("{dead}.{UNCHECKED}"));
+    std::fs::create_dir(&empty).unwrap();
+
+    let started = Instant::now();
+    let engine = Engine::spawn(hanging_config(&runtime, &checks, mode));
+    let took = started.elapsed();
+    assert!(
+        engine.is_ok(),
+        "the spawn failed after {took:?}: {:?}",
+        engine.as_ref().err()
+    );
+    drop(engine);
+    let stamp = |suffix: &str| {
+        let mut path = checks.clone().into_os_string();
+        path.push(suffix);
+        std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .expect("the stand-in leaves a stamp for each end of the checking")
+    };
+    let checked_for = stamp(".embed")
+        .duration_since(stamp(".first"))
+        .expect("the editor started before its first check");
+    HangingSweep {
+        took,
+        checked_for,
+        checks: starts(&checks),
+        swept: refused.into_iter().filter(|dir| !dir.exists()).collect(),
+        empty_kept: empty.exists(),
+    }
+}
+
+/// The far side's checking ended within one poll of the sweep's bound.
+///
+/// Read on the far side's own clock, since the spawn's wall clock carries
+/// the handshake and the host's load on top of it and so cannot tell one
+/// bound from two.
+#[cfg(unix)]
+fn assert_one_bound(sweep: &HangingSweep) {
+    let bound = view_test_support::HostBudget::new(
+        view_engine::process::REMOTE_SWEEP_BOUND + view_engine::process::REMOTE_SWEEP_POLL,
+        Duration::from_millis(200),
+    );
+    assert!(
+        sweep.checked_for < bound.total(),
+        "the far side checked for {:?} against a bound of {bound}",
+        sweep.checked_for
+    );
+}
+
+/// The far side's sweep gives its socket checks
+/// [`view_engine::process::REMOTE_SWEEP_BOUND`] in all. An editor whose
+/// headless start hangs is asked once and costs a spawn that bound once,
+/// however many directories wait on a check, and every directory it could
+/// not check is kept for a later start; a directory with no socket needs no
+/// check and is still removed.
+#[cfg(unix)]
+#[test]
+fn a_far_side_editor_whose_check_hangs_costs_the_spawn_one_bound_for_the_whole_sweep() {
+    let (control_scratch, control_runtime) = far_runtime("hang-control");
+    let started = Instant::now();
+    drop(
+        Engine::spawn(hanging_config(
+            &control_runtime,
+            &control_scratch.path().join("checks"),
+            "",
+        ))
+        .expect("a remote spawn must handshake"),
+    );
+    let control = started.elapsed();
+
+    let sweep = hanging_sweep("");
+    assert_one_bound(&sweep);
+    // a wedge guard only: a sweep that never ends fails here and not at the
+    // handshake timeout
+    assert!(
+        sweep.took
+            < control
+                + view_test_support::HostBudget::new(
+                    view_engine::process::REMOTE_SWEEP_BOUND,
+                    Duration::from_secs(3)
+                )
+                .total(),
+        "{UNCHECKED} hanging checks cost the spawn {:?} against {control:?} without them",
+        sweep.took
+    );
+    assert!(
+        sweep.swept.is_empty(),
+        "directories no check answered for were swept: {:?}",
+        sweep.swept
+    );
+    assert!(!sweep.empty_kept, "a directory with no socket survived");
+    assert_eq!(
+        sweep.checks,
+        ["check"],
+        "the sweep asked a hanging editor more than once"
+    );
+}
+
+/// A check started just before the sweep's bound is spent is killed within
+/// a poll of it: an editor whose first check answers late and whose later
+/// ones hang costs the spawn one bound, and the second check is not given a
+/// bound of its own.
+#[cfg(unix)]
+#[test]
+fn a_check_under_way_when_the_sweep_is_out_of_time_ends_with_it() {
+    let sweep = hanging_sweep("slowhang");
+    assert_one_bound(&sweep);
+    assert!(
+        sweep.swept.is_empty(),
+        "directories no check answered for were swept: {:?}",
+        sweep.swept
+    );
+    assert!(!sweep.empty_kept, "a directory with no socket survived");
+    assert_eq!(
+        sweep.checks,
+        ["check", "check"],
+        "the first check did not answer inside the bound, so no check was \
+         under way when it was spent"
+    );
+}
+
+/// A far-side check that dies of a signal before the sweep's bound is spent
+/// ends the checking as a killed one does: the editor is asked once, and
+/// every directory left unchecked is kept.
+#[cfg(unix)]
+#[test]
+fn a_check_killed_before_the_sweep_is_out_of_time_ends_the_checking() {
+    let sweep = hanging_sweep("selfkill");
+    assert!(
+        sweep.swept.is_empty(),
+        "directories no check answered for were swept: {:?}",
+        sweep.swept
+    );
+    assert!(!sweep.empty_kept, "a directory with no socket survived");
+    assert_eq!(
+        sweep.checks,
+        ["check"],
+        "a check killed before the bound was spent did not end the checking"
+    );
+}

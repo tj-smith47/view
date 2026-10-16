@@ -208,18 +208,27 @@ fn a_submitted_line_is_reported_after_the_invocations_it_made() {
     }
 }
 
+/// Sends `keys` with the damage before them drained, so every redraw they
+/// cause reaches [`arriving_within`] behind a `RedrawReady` of its own.
+fn typed(engine: &Engine, pump: &view_engine::damage::DamagePump, keys: &str) {
+    let _ = pump.take_damage();
+    engine.handle.input(keys).unwrap();
+}
+
 /// The invocations, finished command lines and shown prompts `rx` and
 /// `pump` deliver within `quiet`, in the order they arrive. A prompt is
 /// one [`shows_a_prompt`](view_core::native::submit_hold::shows_a_prompt)
 /// reads as one, which is what ends the hold on the keys behind a line.
+///
+/// The caller drains `pump` with [`typed`] before sending the keys this
+/// reads the answer to: the pump sends one `RedrawReady` per drain, so a
+/// drain here, after the keys, would throw away a prompt nvim had already
+/// drawn behind a token that is still queued.
 fn arriving_within(
     rx: &mpsc::Receiver<Msg>,
     pump: &view_engine::damage::DamagePump,
     quiet: Duration,
 ) -> Vec<String> {
-    // a RedrawReady arrives only once the damage before it is drained, and
-    // the helpers before this one leave it undrained
-    let _ = pump.take_damage();
     let until = std::time::Instant::now() + quiet;
     let mut seen = Vec::new();
     while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
@@ -300,13 +309,17 @@ fn a_line_waiting_for_a_key_is_reported_once_it_has_run() {
                 .collect();
             (shown, rest)
         };
-        engine.handle.input(line).unwrap();
+        typed(&engine, &pump, line);
         assert_eq!(
-            plain(arriving_within(&rx, &pump, Duration::from_millis(300))),
+            plain(arriving_within(
+                &rx,
+                &pump,
+                view_test_support::host_deadline(Duration::from_millis(300))
+            )),
             (prompted, waiting),
             "while waiting for a key: {line}"
         );
-        engine.handle.input(answer).unwrap();
+        typed(&engine, &pump, answer);
         let settled = view_test_support::host_deadline(TICK);
         assert_eq!(
             plain(arriving_within(&rx, &pump, settled)).1,
@@ -358,12 +371,13 @@ fn a_hit_enter_prompt_reports_its_line_under_a_ui_drawing_messages() {
     );
     engine.handle.input("<CR>").unwrap();
 
-    engine
-        .handle
-        .input(":call getchar() | View after getchar<CR>")
-        .unwrap();
+    typed(&engine, &pump, ":call getchar() | View after getchar<CR>");
     assert_eq!(
-        arriving_within(&rx, &pump, Duration::from_millis(300)),
+        arriving_within(
+            &rx,
+            &pump,
+            view_test_support::host_deadline(Duration::from_millis(300))
+        ),
         Vec::<String>::new(),
         "reported while waiting in getchar()"
     );
@@ -388,12 +402,13 @@ fn registering_the_command_again_restores_the_report() {
     let (engine, channel, rx, pump, _cutover) = spawn_attached();
     engine.handle.register_mappings(&[], channel).unwrap();
     let _ = next_claims(&rx);
-    engine
-        .handle
-        .input(":autocmd! view_line_ran<CR>:View one x<CR>")
-        .unwrap();
+    typed(&engine, &pump, ":autocmd! view_line_ran<CR>:View one x<CR>");
     assert_eq!(
-        arriving_within(&rx, &pump, Duration::from_millis(300)),
+        arriving_within(
+            &rx,
+            &pump,
+            view_test_support::host_deadline(Duration::from_millis(300))
+        ),
         vec!["invoke one x", "ran autocmd! view_line_ran"],
         "a line was reported with the group cleared"
     );

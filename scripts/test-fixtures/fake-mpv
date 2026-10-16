@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# A stand-in for mpv, for tests and captures that hand the terminal to the
+# media player without one installed. It records its arguments, says it is
+# playing, waits for `q` (one key of any kind off a terminal), and exits
+# with the code FAKE_MPV_EXIT names.
+set -eu
+
+if [ -n "${FAKE_MPV_ARGV:-}" ]; then
+  printf '%s\0' "$@" >"$FAKE_MPV_ARGV"
+fi
+# On a terminal the keys are read the way mpv reads them: `q` quits, any
+# other byte (a terminal's late reply to view's own queries among them) is
+# ignored, and the terminal still turns Ctrl-C into SIGINT for its
+# foreground job.
+saved=
+if saved=$(stty -g 2>/dev/null); then
+  trap 'stty "$saved"; exit 130' INT
+  stty -icanon -echo isig min 1
+fi
+# said only once the trap is set, so a Ctrl-C sent on seeing it is the trap's
+printf 'FAKE-MPV PLAYING\n'
+if [ -n "$saved" ]; then
+  # the builtin read, since a Ctrl-C landing as a subshell forks is lost to
+  # it and leaves the trap waiting on that subshell. The end of input ends
+  # the wait as `q` does
+  while IFS= read -r -n 1 key && [ "$key" != q ]; do :; done
+  stty "$saved"
+else
+  IFS= read -r -n 1 _ || true
+fi
+exit "${FAKE_MPV_EXIT:-0}"

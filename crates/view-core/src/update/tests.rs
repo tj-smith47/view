@@ -15,7 +15,9 @@ use crate::events::UiEvent;
 use crate::grid::registry::{GridId, GLOBAL_GRID};
 use crate::hl::HlAttr;
 use crate::model::{CmdlineState, MouseCapture, OverlayId, OverlayKind};
-use crate::msg::{BufferHandle, ExitInfo, MouseInput, RegisterType, ReplyToken, ReplyValue};
+use crate::msg::{
+    BufferHandle, ExitInfo, MouseInput, RegisterType, ReplyToken, ReplyValue, TabpageDestination,
+};
 use crate::native::ai_event::{
     AiCommand, PermissionOption, PermissionOptionKind, PermissionOutcome,
 };
@@ -2164,9 +2166,14 @@ fn window_widths(effects: &[Effect]) -> Vec<(u64, Option<u16>, Option<u16>)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            Effect::Rpc(RpcCall::SetWindowSize { win, width, height }) => {
-                Some((*win, *width, *height))
-            }
+            Effect::Rpc(
+                RpcCall::SetWindowSize {
+                    win, width, height, ..
+                }
+                | RpcCall::SpreadWindowSize {
+                    win, width, height, ..
+                },
+            ) => Some((*win, *width, *height)),
             _ => None,
         })
         .collect()
@@ -3687,6 +3694,27 @@ fn a_ui_send_clipboard_write_is_forwarded_verbatim_and_kept_for_the_next_paste()
         ),
         "expected the escape forwarded unaltered and its text kept, got {effects:?}"
     );
+}
+
+/// nvim's `suspend` (the `<C-z>` key) lends the terminal to the shell, and
+/// the session comes back from it repainting whatever the shell left.
+#[test]
+fn suspend_event_lends_the_shell() {
+    let mut m = model();
+    let effects = update(&mut m, Msg::Redraw(vec![UiEvent::Suspend]));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::LendTerminal(crate::msg::TerminalLoan::Shell))),
+        "{effects:?}"
+    );
+    m.dirty = false;
+    let effects = update(
+        &mut m,
+        Msg::TerminalReturned(crate::msg::LoanOutcome::Resumed),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(m.dirty, "the screen the shell left is not repainted");
 }
 
 /// A `"+p` through the user's own provider: nvim sends the read query and
@@ -7408,7 +7436,8 @@ fn an_unbound_meta_key_on_the_windowed_panel_leaves_its_window_whole() {
             [
                 Effect::Rpc(RpcCall::FocusPreviousWindow),
                 Effect::Rpc(RpcCall::Input { notation }),
-                ..
+                ..,
+                Effect::Rpc(RpcCall::ConfirmWindowLeave),
             ] if notation == "<M-:>"
         ),
         "{effects:?}"
@@ -7476,6 +7505,15 @@ fn a_view_chord_at_a_pending_permission_reaches_nvim_and_answers_nothing() {
             "{placement}: {effects:?}"
         );
         assert!(m.ai_panel().pending_permission.is_some(), "{placement}");
+        if let Some(win) = m
+            .engine
+            .grids()
+            .native_window(crate::native::geometry::NativeSurface::Agent)
+        {
+            // the tabpage chord leaves the window until nvim answers that
+            // it moved nothing, the one tabpage already being current
+            let _ = update(&mut m, Msg::WindowLeft { win: Some(win) });
+        }
         assert_ne!(m.focus(), Focus::Engine, "{placement}");
     }
 }
@@ -8261,26 +8299,61 @@ fn user_mappings(m: &mut Model, keys: &[&str], timeoutlen: Option<Duration>) {
 
 /// A user's own mapping typed in the windowed tree or the windowed message
 /// stream reaches nvim the way it does from a buffer tile, and arms no
-/// hold, since nothing of view's answers it. The floating tree keeps the
-/// keys its own.
+/// hold, since nothing of view's answers it. What it does is nvim's to
+/// know, so the keys go with it until nvim answers where the cursor is:
+/// back to the surface when the cursor stayed, with nvim when it moved.
+/// The floating tree keeps the keys its own.
 #[test]
 fn a_users_own_mapping_in_a_windowed_surface_reaches_nvim() {
     for (name, build) in [
         ("windowed tree", focused_windowed_tree as fn() -> Model),
         ("windowed stream", focused_windowed_notifications),
     ] {
-        let mut m = build();
-        m.engine.mode.current = "normal".to_string();
-        claim_invocations(&mut m, &LEADER_CLAIMS);
-        user_mappings(&mut m, &["<Space>fg"], Some(Duration::from_millis(1000)));
-        let effects = typed(&mut m, &[" ", "f", "g"]);
-        assert_eq!(
-            meta_inputs(&effects),
-            [" ", "f", "g"],
-            "{name}: {effects:?}"
-        );
-        assert!(!m.submit_hold.is_holding(), "{name}");
-        assert_ne!(m.focus(), Focus::Engine, "{name}");
+        for moved in [false, true] {
+            let mut m = build();
+            let Focus::Pane(surface) = m.focus() else {
+                panic!("{name}: the fixture focuses no surface");
+            };
+            let win = m
+                .engine
+                .grids()
+                .native_window(surface)
+                .expect("a windowed surface has its window");
+            m.engine.mode.current = "normal".to_string();
+            claim_invocations(&mut m, &LEADER_CLAIMS);
+            user_mappings(&mut m, &["<Space>fg"], Some(Duration::from_millis(1000)));
+            let effects = typed(&mut m, &[" ", "f", "g"]);
+            assert_eq!(
+                meta_inputs(&effects),
+                [" ", "f", "g"],
+                "{name}: {effects:?}"
+            );
+            assert!(
+                matches!(
+                    effects.last(),
+                    Some(Effect::Rpc(RpcCall::ConfirmWindowLeave))
+                ),
+                "{name}: nvim is not asked where the mapping left the cursor: {effects:?}"
+            );
+            assert!(!m.submit_hold.is_holding(), "{name}");
+            assert_eq!(
+                m.focus(),
+                Focus::Engine,
+                "{name}: the mapping's keys stayed"
+            );
+            let answer = if moved {
+                crate::events::WinHandle(1000)
+            } else {
+                win
+            };
+            let _ = update(&mut m, Msg::WindowLeft { win: Some(answer) });
+            let want = if moved {
+                Focus::Engine
+            } else {
+                Focus::Pane(surface)
+            };
+            assert_eq!(m.focus(), want, "{name}, moved {moved}");
+        }
     }
 
     let mut m = tree_sidebar_model();
@@ -8472,7 +8545,7 @@ fn a_replayed_key_held_in_a_sequence_drains_until_the_sequence_goes_out() {
         effects
             .iter()
             .filter_map(|e| match e {
-                Effect::Rpc(RpcCall::FlushReplay { generation }) => Some(*generation),
+                Effect::Rpc(RpcCall::FlushReplay { generation, .. }) => Some(*generation),
                 _ => None,
             })
             .collect()
@@ -8520,7 +8593,7 @@ fn replay_flushes(effects: &[Effect]) -> Vec<u64> {
     effects
         .iter()
         .filter_map(|e| match e {
-            Effect::Rpc(RpcCall::FlushReplay { generation }) => Some(*generation),
+            Effect::Rpc(RpcCall::FlushReplay { generation, .. }) => Some(*generation),
             _ => None,
         })
         .collect()
@@ -8677,6 +8750,7 @@ fn walked(kind: &OverlayKind) -> bool {
         | OverlayKind::Tree(_)
         | OverlayKind::MessageHistory(_)
         | OverlayKind::KeyLog(_)
+        | OverlayKind::Image(_)
         | OverlayKind::Ai => true,
         // nvim's own input loop reads every key
         // (`a_meta_key_at_a_relayed_prompt_reaches_nvim_whole`)
@@ -8684,6 +8758,78 @@ fn walked(kind: &OverlayKind) -> bool {
         // takes no keyboard
         OverlayKind::EngineBusy(_) => false,
     }
+}
+
+/// A model with the picture viewer open on one picture, in a window of its
+/// own when `windowed`.
+fn image_viewer(windowed: bool) -> Model {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let mut m = model();
+    m.open.image = true;
+    if windowed {
+        m.surfaces.set_layout(
+            NativeSurface::Image,
+            SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 40),
+        );
+    }
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 80,
+            height: 24,
+        },
+    );
+    let effects = update(
+        &mut m,
+        Msg::OpenPaths {
+            paths: vec!["a.png".into()],
+        },
+    );
+    if windowed {
+        let _ = update(
+            &mut m,
+            Msg::NativeWindowOpened {
+                generation: opened_generation(&effects),
+                surface: NativeSurface::Image,
+                win: IMAGE_WIN,
+            },
+        );
+    }
+    m
+}
+
+/// nvim's window for the picture viewer in the fixtures below.
+const IMAGE_WIN: crate::events::WinHandle = crate::events::WinHandle(7272);
+
+/// The picture viewer in a window of its own, placed, with the cursor in it.
+fn focused_windowed_image() -> Model {
+    const IMAGE_GRID: u64 = 12;
+    let mut m = image_viewer(true);
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: IMAGE_GRID,
+                width: 40,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: IMAGE_GRID,
+                win: IMAGE_WIN,
+                startrow: 0,
+                startcol: 40,
+                width: 40,
+                height: 24,
+            },
+            UiEvent::GridCursorGoto {
+                grid: IMAGE_GRID,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    m
 }
 
 /// Every surface of view's own that takes the keyboard, on each placement
@@ -8724,6 +8870,10 @@ fn keyboard_surfaces() -> Vec<(&'static str, Model, bool)> {
                     invoked("notifications", "history"),
                     false,
                 ));
+            }
+            NativeSurface::Image => {
+                surfaces.push(("windowed picture viewer", focused_windowed_image(), false));
+                surfaces.push(("picture viewer float", image_viewer(false), false));
             }
             // nvim's own command line under either placement: every key is
             // the engine's
@@ -8806,21 +8956,1213 @@ fn every_surface_passes_on_the_keys_it_does_not_answer() {
     }
 }
 
-/// A `<C-w>` the windowed tree was holding goes to nvim ahead of a chord
-/// passed on from it, and nothing is left armed for the tree's next key.
+/// Keys typed behind the `<Esc>` that leaves a windowed surface reach nvim
+/// as typed, on every surface that has a window of its own, though nvim's
+/// redraw of the cursor leaving the window has not arrived: a command line,
+/// read as one whatever mode nvim last reported, and normal-mode keys.
+/// Typed quickly, `<Esc>` and `:` arrive as `<M-:>`, which nvim reads as
+/// both. A floating surface answers its own `<Esc>`, closing or leaving
+/// itself on the spot, so nothing is handed off and nvim is never sent it.
 #[test]
-fn a_held_window_prefix_goes_out_ahead_of_a_chord() {
-    let mut m = focused_windowed_tree();
-    claim_invocations(&mut m, &[("window", "<M-t>")]);
-    let _ = update(&mut m, key("<C-w>"));
-    let effects = update(&mut m, key("<M-t>"));
-    assert_eq!(meta_inputs(&effects), ["<C-w>", "<M-t>"], "{effects:?}");
-    assert_eq!(m.pending_chord, None);
-    let effects = update(&mut m, key(">"));
-    assert!(
-        effects.is_empty(),
-        "the `>` after the chord resized the tree: {effects:?}"
+fn keys_typed_behind_leaving_a_windowed_surface_reach_nvim() {
+    let line = [
+        ":", "V", "i", "e", "w", " ", "t", "r", "e", "e", " ", "t", "o", "g", "g", "l", "e", "<CR>",
+    ];
+    let mut left = Vec::new();
+    for (index, (name, ..)) in keyboard_surfaces().into_iter().enumerate() {
+        for mode in ["normal", "replace"] {
+            for (first, rest) in [
+                ("<Esc>", &["j", "x", "d", "d"][..]),
+                ("<Esc>", &line[..]),
+                ("<M-:>", &line[1..]),
+            ] {
+                let mut m = keyboard_surfaces().swap_remove(index).1;
+                m.engine.mode.current = mode.to_string();
+                let windowed = matches!(m.focus(), Focus::Pane(_));
+                let mut effects = update(&mut m, key(first));
+                let handed_off = effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Rpc(RpcCall::FocusPreviousWindow)));
+                assert_eq!(handed_off, windowed, "{name}, {mode}, {first}: {effects:?}");
+                assert_eq!(
+                    effects
+                        .iter()
+                        .filter(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave)))
+                        .count(),
+                    usize::from(windowed),
+                    "{name}, {mode}, {first}: {effects:?}"
+                );
+                if !windowed {
+                    assert!(
+                        !meta_inputs(&effects).contains(&"<Esc>"),
+                        "{name}, {mode}: nvim was sent the <Esc> the surface answers: {effects:?}"
+                    );
+                    if first == "<Esc>" {
+                        assert_eq!(
+                            m.focus(),
+                            Focus::Engine,
+                            "{name}, {mode}: <Esc> kept the keys"
+                        );
+                    }
+                }
+                let mut expected = if first == "<Esc>" {
+                    Vec::new()
+                } else {
+                    vec![first]
+                };
+                expected.extend_from_slice(rest);
+                effects.extend(typed(&mut m, rest));
+                assert_eq!(
+                    meta_inputs(&effects),
+                    expected,
+                    "{name}, {mode}, behind {first}: {effects:?}"
+                );
+                assert_eq!(m.focus(), Focus::Engine, "{name}, {mode}, behind {first}");
+                if windowed {
+                    left.push(name);
+                }
+            }
+        }
+    }
+    left.dedup();
+    assert_eq!(
+        left,
+        [
+            "windowed tree",
+            "windowed agent panel",
+            "windowed message stream",
+            "windowed picture viewer"
+        ]
     );
+}
+
+/// Every follower `:help CTRL-W` lists, typed behind `<C-w>` in each
+/// surface's own window. `T` moves the window to a tabpage of its own the
+/// way `window to_tabpage` does, keeping it view's. A follower that opens a
+/// second window on the surface's scratch buffer (a split, a new window, a
+/// split onto a tag, a file or an include) does nothing, since view draws
+/// only the window it opened and the copy would show an empty buffer.
+/// A follower that only resizes windows (`=`, `_`, `|`, `+`, `-`) reaches
+/// nvim as one input with its count and keeps the keys. Every other
+/// follower reaches nvim as one input and hands the keys off.
+/// A count typed between `<C-w>` and the follower is held with the prefix
+/// and goes the follower's way: dropped with a refused one, sent ahead of a
+/// passed one. `<C-z>` is left out: view suspends on it wherever it is
+/// typed.
+#[test]
+fn every_window_command_from_a_view_window_is_moved_refused_or_passed_on() {
+    let refused = [
+        "s", "S", "<C-s>", "v", "<C-v>", "n", "<C-n>", "^", "<C-^>", "<C-6>", "]", "<C-]>", "f",
+        "<C-f>", "F", "i", "<C-i>", "<Tab>", "d", "<C-d>", "}", "g]", "g<C-]>", "g}", "3s", "12v",
+        "2g]",
+    ];
+    let passed = [
+        ":", "q", "<C-q>", "c", "<C-c>", "o", "<C-o>", "j", "<C-j>", "<Down>", "k", "<C-k>",
+        "<Up>", "h", "<C-h>", "<BS>", "<Left>", "l", "<C-l>", "<Right>", "w", "W", "t", "<C-t>",
+        "b", "<C-b>", "p", "<C-p>", "P", "x", "<C-x>", "r", "<C-r>", "R", "K", "J", "H", "L", "z",
+        "gf", "gF", "gt", "gT", "g<Tab>", "2w", "3j", "10l", "2gt",
+    ];
+    let resized = ["=", "-", "+", "_", "<C-_>", "|", "3_", "12|", "2=", "4-"];
+    // the count's digits, then the follower's keys, each its own keypress
+    let split = |follower: &'static str| -> Vec<&'static str> {
+        let digits = follower.len()
+            - follower
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .len();
+        let (count, follower) = follower.split_at(digits);
+        let mut keys: Vec<&str> = (0..count.len()).map(|at| &count[at..=at]).collect();
+        match follower.strip_prefix('g').filter(|rest| !rest.is_empty()) {
+            Some(rest) => keys.extend(["g", rest]),
+            None => keys.push(follower),
+        }
+        keys
+    };
+    let keys_of = |follower: &'static str| -> Vec<Msg> {
+        std::iter::once("<C-w>")
+            .chain(split(follower))
+            .map(key)
+            .collect()
+    };
+    let mut walked = Vec::new();
+    for (index, (name, ..)) in keyboard_surfaces().into_iter().enumerate() {
+        let fresh = || keyboard_surfaces().swap_remove(index).1;
+        let Focus::Pane(surface) = fresh().focus() else {
+            continue;
+        };
+        walked.push(name);
+        for follower in refused {
+            let mut m = fresh();
+            let effects: Vec<Effect> = keys_of(follower)
+                .into_iter()
+                .flat_map(|msg| update(&mut m, msg))
+                .collect();
+            assert!(
+                effects.is_empty(),
+                "{name}, <C-w>{follower} was not refused: {effects:?}"
+            );
+            assert_eq!(m.focus(), Focus::Pane(surface), "{name}, <C-w>{follower}");
+            assert_eq!(m.pending_chord, None, "{name}, <C-w>{follower}");
+        }
+        for follower in passed {
+            let mut m = fresh();
+            let effects: Vec<Effect> = keys_of(follower)
+                .into_iter()
+                .flat_map(|msg| update(&mut m, msg))
+                .collect();
+            assert_eq!(
+                meta_inputs(&effects),
+                [format!("<C-w>{}", split(follower).concat())],
+                "{name}, <C-w>{follower}: {effects:?}"
+            );
+            assert!(
+                matches!(
+                    effects.last(),
+                    Some(Effect::Rpc(RpcCall::ConfirmWindowLeave))
+                ),
+                "{name}, <C-w>{follower}: {effects:?}"
+            );
+            assert_eq!(m.focus(), Focus::Engine, "{name}, <C-w>{follower}");
+        }
+        for follower in resized {
+            let mut m = fresh();
+            let effects: Vec<Effect> = keys_of(follower)
+                .into_iter()
+                .flat_map(|msg| update(&mut m, msg))
+                .collect();
+            assert_eq!(
+                meta_inputs(&effects),
+                [format!("<C-w>{follower}")],
+                "{name}, <C-w>{follower}: {effects:?}"
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+                "{name}, <C-w>{follower} moves no cursor, so nvim is not asked where it went: \
+                 {effects:?}"
+            );
+            assert_eq!(m.focus(), Focus::Pane(surface), "{name}, <C-w>{follower}");
+            assert_eq!(
+                m.engine.grids().native_pane_focus(),
+                Some(surface),
+                "{name}, <C-w>{follower}"
+            );
+        }
+        // with the narrowing or widening resize unbound, the chord is
+        // nvim's
+        for (direction, follower) in [
+            (Direction::Narrower, "<lt>"),
+            (Direction::Narrower, "3<lt>"),
+            (Direction::Wider, ">"),
+            (Direction::Wider, "2>"),
+        ] {
+            let mut m = fresh();
+            assert!(m.key_bindings.rebind(Action::Resize(direction), &[]));
+            let effects: Vec<Effect> = keys_of(follower)
+                .into_iter()
+                .flat_map(|msg| update(&mut m, msg))
+                .collect();
+            assert_eq!(
+                meta_inputs(&effects),
+                [format!("<C-w>{follower}")],
+                "{name}, unbound <C-w>{follower}: {effects:?}"
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+                "{name}, unbound <C-w>{follower} moves no cursor: {effects:?}"
+            );
+            assert_eq!(
+                m.focus(),
+                Focus::Pane(surface),
+                "{name}, unbound <C-w>{follower}"
+            );
+        }
+        for (follower, want) in [
+            ("T", TabpageDestination::NewAfterCurrent),
+            ("3T", TabpageDestination::NewBefore(3)),
+        ] {
+            let mut m = fresh();
+            let win = m.engine.grids().native_window(surface);
+            let effects: Vec<Effect> = keys_of(follower)
+                .into_iter()
+                .flat_map(|msg| update(&mut m, msg))
+                .collect();
+            assert!(
+                effects.iter().any(|effect| matches!(
+                    effect,
+                    Effect::Rpc(RpcCall::MoveWindowToTabpage { win: moved, destination })
+                        if Some(*moved) == win.map(|win| win.0) && *destination == want
+                )),
+                "{name}, <C-w>{follower} moved no window to {want:?}: {effects:?}"
+            );
+            assert!(meta_inputs(&effects).is_empty(), "{name}: {effects:?}");
+        }
+    }
+    assert_eq!(
+        walked,
+        [
+            "windowed tree",
+            "windowed agent panel",
+            "windowed message stream",
+            "windowed picture viewer"
+        ]
+    );
+}
+
+/// The tabpage `<C-w>T` gives each surface's window is labelled with the
+/// surface's title in the pill row: nvim names the tabpage after the
+/// window's buffer, which the surface's scratch buffer carries.
+#[test]
+fn the_tabpage_a_view_window_moves_to_is_labelled_with_the_surface() {
+    use crate::events::{TabEntry, TabHandle};
+    let mut walked = Vec::new();
+    for (index, (name, ..)) in keyboard_surfaces().into_iter().enumerate() {
+        let mut m = keyboard_surfaces().swap_remove(index).1;
+        let Focus::Pane(surface) = m.focus() else {
+            continue;
+        };
+        walked.push(surface.title());
+        let effects: Vec<Effect> = [key("<C-w>"), key("T")]
+            .into_iter()
+            .flat_map(|msg| update(&mut m, msg))
+            .collect();
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Rpc(RpcCall::MoveWindowToTabpage { .. }))),
+            "{name}: {effects:?}"
+        );
+        let _ = update(
+            &mut m,
+            Msg::Redraw(vec![
+                UiEvent::TablineUpdate {
+                    current: TabHandle(2),
+                    tabs: vec![
+                        TabEntry {
+                            tab: TabHandle(1),
+                            name: "a.rs".into(),
+                        },
+                        TabEntry {
+                            tab: TabHandle(2),
+                            name: format!(
+                                "{}{}",
+                                crate::native::geometry::SCRATCH_NAME_PREFIX,
+                                surface.id()
+                            ),
+                        },
+                    ],
+                },
+                UiEvent::Flush,
+            ]),
+        );
+        let labels: Vec<String> = crate::native::pill::PillView::from_model(&m)
+            .entries
+            .into_iter()
+            .map(|entry| entry.label)
+            .collect();
+        assert_eq!(labels, ["a.rs", surface.title()], "{name}");
+    }
+    assert_eq!(walked, ["Tree", "Agent", "Notifications", "Pictures"]);
+}
+
+/// A window command typed in an editor window is nvim's own: it reaches
+/// nvim, asks nothing about where the cursor went, and leaves the window
+/// view acts on where it was.
+#[test]
+fn a_window_command_typed_in_the_editor_asks_nvim_nothing() {
+    let mut m = model();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let before = m.engine.grids().focused_window_grid();
+    for follower in ["s", "j", "T", "p"] {
+        let effects: Vec<Effect> = [key("<C-w>"), key(follower)]
+            .into_iter()
+            .flat_map(|msg| update(&mut m, msg))
+            .collect();
+        assert_eq!(meta_inputs(&effects), ["<C-w>", follower], "{effects:?}");
+        assert!(
+            effects
+                .iter()
+                .all(|effect| !matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+            "<C-w>{follower} in the editor asked nvim where the cursor went: {effects:?}"
+        );
+        assert_eq!(
+            m.engine.grids().focused_window_grid(),
+            before,
+            "<C-w>{follower}"
+        );
+    }
+}
+
+/// A press on the second tab of a two-tab pill row, or on the first of two
+/// listed buffers, set up on `m` the way the pill row tests set it up.
+fn pill_press(m: &mut Model, buffer: bool) -> Msg {
+    use crate::native::pill::TablineShows;
+    if !m.owns(crate::native::ext::Ext::Tabline) {
+        m.attach_surfaces(crate::native::ext::ALL_MULTIGRID.to_vec());
+    }
+    m.look = crate::model::Look::new(crate::model::Panes::Tiles, true);
+    let mut tabs = vec![crate::events::TabEntry {
+        tab: crate::events::TabHandle(1),
+        name: "work".into(),
+    }];
+    if buffer {
+        m.tabline_shows = TablineShows::Buffers;
+        m.buffers = vec![
+            crate::model::BufferEntry::new(7, "a.rs".into(), false, false),
+            crate::model::BufferEntry::new(8, "b.rs".into(), false, true),
+        ];
+    } else {
+        m.tabline_shows = TablineShows::Tabs;
+        tabs.push(crate::events::TabEntry {
+            tab: crate::events::TabHandle(2),
+            name: "docs".into(),
+        });
+    }
+    m.engine.tabline = Some(crate::model::TablineState {
+        current: crate::events::TabHandle(1),
+        tabs,
+    });
+    let slots = crate::native::pill::PillView::from_model(m).row_slots();
+    let slot = if buffer { &slots[0] } else { &slots[1] };
+    click(0, slot.col)
+}
+
+/// Every way out of a windowed surface through nvim hands the keyboard to
+/// nvim and asks nvim where its cursor went, on every surface with a window
+/// of its own: `<Esc>`, each window command passed on behind `<C-w>`, `<C-w>T`,
+/// a desktop chord nvim answers with window keys, `window to_tabpage`, a
+/// user's own mapping, a click in another window, a press on a tab in the
+/// pill row. An answer naming the window left gives it the
+/// keys back; one naming another window keeps them with nvim.
+#[test]
+fn every_way_out_of_a_windowed_surface_hands_off_until_nvim_answers() {
+    let followers = [
+        "h", "j", "k", "l", "w", "W", "p", "t", "b", "c", "q", "o", "x", "T",
+    ];
+    let mut exits: Vec<(String, Vec<Msg>)> = vec![("<Esc>".to_string(), vec![key("<Esc>")])];
+    for follower in followers {
+        exits.push((
+            format!("<C-w>{follower}"),
+            vec![key("<C-w>"), key(follower)],
+        ));
+    }
+    exits.push(("a user's own mapping".to_string(), Vec::new()));
+    exits.push(("a press on a pill tab".to_string(), Vec::new()));
+    // claimed as nvim reports them at startup, so each reaches nvim as the
+    // mapping it is
+    let chords: Vec<(&str, &str)> = crate::native::chords::desktop_chords()
+        .iter()
+        .filter(|chord| matches!(chord.rhs, crate::native::mappings::Rhs::Keys(_)))
+        .map(|chord| (chord.feature, chord.with_alt))
+        .collect();
+    for (_, chord) in &chords {
+        exits.push(((*chord).to_string(), vec![key(chord)]));
+    }
+    exits.push((
+        "window to_tabpage_2".to_string(),
+        vec![Msg::FeatureInvoke {
+            generation: None,
+            feature: "window".to_string(),
+            verb: "to_tabpage_2".to_string(),
+        }],
+    ));
+    exits.push(("a click in another window".to_string(), Vec::new()));
+    let mut walked = Vec::new();
+    for (index, (name, ..)) in keyboard_surfaces().into_iter().enumerate() {
+        let fresh = || {
+            let mut m = keyboard_surfaces().swap_remove(index).1;
+            claim_invocations(&mut m, &chords);
+            m
+        };
+        let Focus::Pane(surface) = fresh().focus() else {
+            continue;
+        };
+        walked.push(name);
+        for (exit, msgs) in &exits {
+            for moved in [false, true] {
+                let mut m = fresh();
+                let win = m
+                    .engine
+                    .grids()
+                    .native_window(surface)
+                    .expect("a windowed surface has its window");
+                let mut msgs = msgs.clone();
+                if exit == "a click in another window" {
+                    let (_, col, ..) = m
+                        .engine
+                        .grids()
+                        .native_pane_text(surface)
+                        .expect("the window is placed");
+                    let startcol = if col > 40 { 0 } else { 60 };
+                    let _ = update(
+                        &mut m,
+                        Msg::Redraw(vec![
+                            UiEvent::GridResize {
+                                grid: 99,
+                                width: 20,
+                                height: 24,
+                            },
+                            UiEvent::WinPos {
+                                grid: 99,
+                                win: crate::events::WinHandle(1001),
+                                startrow: 0,
+                                startcol,
+                                width: 20,
+                                height: 24,
+                            },
+                            UiEvent::Flush,
+                        ]),
+                    );
+                    msgs = vec![click(5, startcol as u16 + 5)];
+                }
+                if exit == "a user's own mapping" {
+                    if surface == crate::native::geometry::NativeSurface::Agent {
+                        // the composer types the keys of a mapping
+                        continue;
+                    }
+                    m.engine.mode.current = "normal".to_string();
+                    claim_invocations(&mut m, &LEADER_CLAIMS);
+                    user_mappings(&mut m, &["<Space>fg"], Some(Duration::from_millis(1000)));
+                    msgs = vec![key(" "), key("f"), key("g")];
+                }
+                if exit == "a press on a pill tab" {
+                    msgs = vec![pill_press(&mut m, false)];
+                }
+                let mut effects = Vec::new();
+                for msg in msgs {
+                    effects.extend(update(&mut m, msg));
+                }
+                assert!(
+                    matches!(
+                        effects.last(),
+                        Some(Effect::Rpc(RpcCall::ConfirmWindowLeave))
+                    ),
+                    "{name}, {exit}: nvim is not asked where the cursor went: {effects:?}"
+                );
+                assert_eq!(m.focus(), Focus::Engine, "{name}, {exit}: the keys stayed");
+                assert_eq!(
+                    meta_inputs(&update(&mut m, key("j"))),
+                    ["j"],
+                    "{name}, {exit}"
+                );
+                let answer = if moved {
+                    crate::events::WinHandle(1000)
+                } else {
+                    win
+                };
+                let _ = update(&mut m, Msg::WindowLeft { win: Some(answer) });
+                let want = if moved {
+                    Focus::Engine
+                } else {
+                    Focus::Pane(surface)
+                };
+                assert_eq!(m.focus(), want, "{name}, {exit}, moved {moved}");
+            }
+        }
+    }
+    assert_eq!(
+        walked,
+        [
+            "windowed tree",
+            "windowed agent panel",
+            "windowed message stream",
+            "windowed picture viewer"
+        ]
+    );
+}
+
+/// A press on a buffer in the pill row, from each surface's own window,
+/// opens the buffer the way the picker's Enter opens it: the windows view
+/// claims go with the open, and the keys typed behind it wait for nvim's
+/// answer and the cursor's move. From an editor window the press is the
+/// pill's own switch.
+#[test]
+fn a_buffer_picked_from_the_pill_in_a_view_window_opens_the_way_the_picker_does() {
+    let mut walked = Vec::new();
+    for (index, (name, ..)) in keyboard_surfaces().into_iter().enumerate() {
+        let mut m = keyboard_surfaces().swap_remove(index).1;
+        let Focus::Pane(surface) = m.focus() else {
+            continue;
+        };
+        walked.push(name);
+        let win = m
+            .engine
+            .grids()
+            .native_window(surface)
+            .expect("a windowed surface has its window");
+        let press = pill_press(&mut m, true);
+        let effects = update(&mut m, press);
+        let generation = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Rpc(RpcCall::OpenPicked {
+                    target: crate::native::picker::Picked::Buffer { handle: 7 },
+                    how: crate::msg::OpenIn::Current,
+                    claimed,
+                    generation,
+                }) if claimed.contains(&win) => Some(*generation),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name}: the press opened no picked buffer: {effects:?}"));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Rpc(RpcCall::SelectBuffer { .. }))),
+            "{name}: {effects:?}"
+        );
+        assert!(sent_inputs(&update(&mut m, key("j"))).is_empty(), "{name}");
+        let answered = update(&mut m, opened_in(generation, EDITOR_WIN));
+        assert!(sent_inputs(&answered).is_empty(), "{name}: {answered:?}");
+        let released = update(&mut m, cursor_to(2));
+        assert_eq!(sent_inputs(&released), ["j"], "{name}: {released:?}");
+    }
+    assert_eq!(
+        walked,
+        [
+            "windowed tree",
+            "windowed agent panel",
+            "windowed message stream",
+            "windowed picture viewer"
+        ]
+    );
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, cursor_to(2));
+    assert_eq!(m.focus(), Focus::Engine);
+    let press = pill_press(&mut m, true);
+    let effects = update(&mut m, press);
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::SelectBuffer { buf: 7 })]
+        ),
+        "the editor's press: {effects:?}"
+    );
+}
+
+/// A `wincmd p` with nowhere to go moves nothing and sends no cursor move:
+/// the tree alone in its tabpage, or the window it came from closed. nvim's
+/// answer naming the tree gives the tree its keys back, where the unmoved
+/// cursor nvim re-sends cannot; an answer view could not read does too.
+#[test]
+fn a_leave_that_moves_nothing_gives_the_window_its_keys_back() {
+    use crate::native::geometry::NativeSurface;
+    let unmoved = || {
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: TREE_GRID,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ])
+    };
+    for answer in [Some(TREE_WIN), None] {
+        let mut m = focused_windowed_tree();
+        let _ = update(&mut m, key("<Esc>"));
+        let _ = update(&mut m, unmoved());
+        assert_eq!(m.focus(), Focus::Engine);
+        let _ = update(&mut m, Msg::WindowLeft { win: answer });
+        assert_eq!(
+            m.focus(),
+            Focus::Pane(NativeSurface::Tree),
+            "{answer:?}: the tree nvim never left does not hold the keys"
+        );
+        let effects = update(&mut m, key("j"));
+        assert!(meta_inputs(&effects).is_empty(), "{answer:?}: {effects:?}");
+    }
+
+    // a move answered ahead of its redraw keeps the keys with nvim until
+    // the cursor report lands
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, key("<Esc>"));
+    let _ = update(
+        &mut m,
+        Msg::WindowLeft {
+            win: Some(crate::events::WinHandle(1000)),
+        },
+    );
+    assert_eq!(m.focus(), Focus::Engine);
+    assert_eq!(meta_inputs(&update(&mut m, key("j"))), ["j"]);
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(m.focus(), Focus::Engine);
+}
+
+/// Opening another surface's window right behind leaving the tree keeps the
+/// keys away from the tree: it is not entered again, and a key typed behind
+/// the open waits for the window being opened and reaches it once nvim
+/// puts the cursor there.
+#[test]
+fn opening_another_window_behind_a_leave_keeps_the_hand_off() {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let mut m = focused_windowed_tree();
+    m.ai_trusted = true;
+    m.surfaces.set_layout(
+        NativeSurface::Agent,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 30),
+    );
+    let _ = update(&mut m, key("<Esc>"));
+    let effects = update(&mut m, agent_toggle());
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::OpenNativeWindow {
+                surface: NativeSurface::Agent,
+                enter: true,
+                ..
+            })
+        )),
+        "{effects:?}"
+    );
+    assert_eq!(
+        m.focus(),
+        Focus::Engine,
+        "the agent panel's open gave the keys back to the tree"
+    );
+    let generation = opened_generation(&effects);
+    let effects = update(&mut m, key("j"));
+    assert!(
+        meta_inputs(&effects).is_empty(),
+        "a key typed behind the open reached nvim before the panel was placed: {effects:?}"
+    );
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Agent,
+            win: AGENT_WIN,
+        },
+    );
+    let _ = update(&mut m, agent_window_placed());
+    assert_eq!(m.focus(), Focus::Pane(NativeSurface::Agent));
+    assert_eq!(
+        m.ai_panel().input(),
+        "j",
+        "the key typed behind the open did not reach the panel"
+    );
+}
+
+/// Opening the agent panel from the windowed tree leaves the tree: the tree
+/// gives up the keys at once, and a `j` typed behind the open reaches the
+/// panel once nvim places its window.
+#[test]
+fn opening_the_agent_panel_from_the_tree_hands_its_keys_to_the_panel() {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let mut m = focused_windowed_tree();
+    m.ai_trusted = true;
+    m.surfaces.set_layout(
+        NativeSurface::Agent,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 30),
+    );
+    let effects = update(&mut m, agent_toggle());
+    let generation = opened_generation(&effects);
+    assert_eq!(
+        m.focus(),
+        Focus::Engine,
+        "the tree kept the keys behind the panel's open"
+    );
+    let effects = update(&mut m, key("j"));
+    assert!(meta_inputs(&effects).is_empty(), "{effects:?}");
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Agent,
+            win: AGENT_WIN,
+        },
+    );
+    let _ = update(&mut m, agent_window_placed());
+    assert_eq!(m.focus(), Focus::Pane(NativeSurface::Agent));
+    assert_eq!(m.ai_panel().input(), "j");
+}
+
+/// A key typed behind an open nvim refuses goes where the cursor still is,
+/// the editor here, at the refusal.
+#[test]
+fn a_key_held_behind_a_refused_open_reaches_where_the_cursor_stayed() {
+    let mut m = windowed_agent_model();
+    let effects = update(&mut m, agent_toggle());
+    let generation = opened_generation(&effects);
+    let effects = update(&mut m, key("x"));
+    assert!(meta_inputs(&effects).is_empty(), "{effects:?}");
+    let effects = update(
+        &mut m,
+        Msg::NativeWindowOpenFailed {
+            generation,
+            surface: crate::native::geometry::NativeSurface::Agent,
+        },
+    );
+    assert_eq!(meta_inputs(&effects), ["x"], "{effects:?}");
+    assert!(!m.submit_hold.is_holding());
+}
+
+/// A key typed right behind opening the agent panel from the editor lands
+/// in the panel's composer once nvim places the window.
+#[test]
+fn a_key_typed_behind_opening_the_agent_panel_lands_in_its_composer() {
+    use crate::native::geometry::NativeSurface;
+    let mut m = windowed_agent_model();
+    assert_eq!(m.focus(), Focus::Engine);
+    let effects = update(&mut m, agent_toggle());
+    let generation = opened_generation(&effects);
+    let effects = update(&mut m, key("x"));
+    assert!(meta_inputs(&effects).is_empty(), "{effects:?}");
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Agent,
+            win: AGENT_WIN,
+        },
+    );
+    let _ = update(&mut m, agent_window_placed());
+    assert_eq!(m.focus(), Focus::Pane(NativeSurface::Agent));
+    assert_eq!(m.ai_panel().input(), "x");
+}
+
+/// The hand-off `<Esc>` makes stands until nvim reports the cursor anywhere
+/// other than where it stood. An unmoved cursor, which nvim re-sends when
+/// it lays the window out again, keeps it; a cursor moved inside the
+/// window gives the keyboard back to the surface; one moved out and back
+/// in again finds the surface holding it.
+#[test]
+fn a_hand_off_ends_where_nvim_next_puts_the_cursor() {
+    use crate::native::geometry::NativeSurface;
+    let goto = |grid: u64, row: u64| {
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto { grid, row, col: 0 },
+            UiEvent::Flush,
+        ])
+    };
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, key("<Esc>"));
+    assert_eq!(m.focus(), Focus::Engine);
+    let _ = update(&mut m, goto(TREE_GRID, 0));
+    assert_eq!(m.focus(), Focus::Engine, "an unmoved cursor ended it");
+    let _ = update(&mut m, goto(TREE_GRID, 1));
+    assert_eq!(
+        m.focus(),
+        Focus::Pane(NativeSurface::Tree),
+        "a cursor moved inside the tree left the keys with nvim"
+    );
+
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, key("<Esc>"));
+    let _ = update(&mut m, goto(2, 0));
+    assert_eq!(m.focus(), Focus::Engine);
+    let _ = update(&mut m, goto(TREE_GRID, 0));
+    assert_eq!(
+        m.focus(),
+        Focus::Pane(NativeSurface::Tree),
+        "the tree entered again does not hold the keys"
+    );
+}
+
+/// A window view enters again after leaving it takes the keys back at once:
+/// `tree focus` from outside the tree enters it, ahead of nvim's redraw of
+/// the move out.
+#[test]
+fn entering_a_window_again_cancels_the_hand_off() {
+    use crate::native::geometry::NativeSurface;
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, key("<Esc>"));
+    assert_eq!(m.focus(), Focus::Engine);
+    let effects = update(&mut m, tree_focus());
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::OpenNativeWindow { enter: true, .. })
+        )),
+        "{effects:?}"
+    );
+    assert_eq!(
+        m.focus(),
+        Focus::Pane(NativeSurface::Tree),
+        "the tree entered again does not hold the keys"
+    );
+}
+
+/// Every surface of view's own that can hold the keyboard, with the
+/// prompts the walk above leaves to nvim, one of each origin and each
+/// named by [`PromptState::origin_name`](crate::native::prompt::PromptState::origin_name).
+fn suspending_surfaces() -> Vec<(&'static str, Model)> {
+    use crate::native::prompt::PromptState;
+    let mut surfaces: Vec<_> = keyboard_surfaces()
+        .into_iter()
+        .map(|(name, m, _)| (name, m))
+        .collect();
+    let mut relayed = model();
+    let _ = open_overlay(&mut relayed);
+    let mut prompts = vec![relayed];
+    for mut prompt in [
+        PromptState::ai_trust_prompt("/p".into(), String::new(), "Trust?".into()),
+        PromptState::external_write_conflict_prompt("/f".into(), "Reload?".into()),
+        PromptState::dvr_branch_prompt(3, &[], &[], 0, false),
+    ] {
+        let mut m = model();
+        prompt.note_shown();
+        let _ = m.push_overlay(OverlayBox::new(50, 50), OverlayKind::Prompt(prompt));
+        prompts.push(m);
+    }
+    let mut origins = Vec::new();
+    for m in prompts {
+        let Some(OverlayKind::Prompt(prompt)) = m.focused_overlay().map(|overlay| &overlay.kind)
+        else {
+            panic!("a prompt sample holds no prompt");
+        };
+        let origin = prompt.origin_name();
+        assert!(!origins.contains(&origin), "two samples of {origin}");
+        origins.push(origin);
+        surfaces.push((origin, m));
+    }
+    let mut scrub = model();
+    scrub.dvr.enable(1 << 20);
+    scrub.dvr.note_frame(9, 2);
+    assert!(scrub.dvr.open_scrub());
+    surfaces.push(("screen rewind", scrub));
+    surfaces
+}
+
+/// `<C-z>` lends the terminal to the shell from every surface of view's
+/// own that holds the keyboard, and once the shell gives it back the same
+/// surface holds it, its state as it was.
+#[test]
+fn ctrl_z_suspends_from_every_surface_and_fg_returns_to_it() {
+    let mut failed = Vec::new();
+    for (name, mut m) in suspending_surfaces() {
+        let focus = m.focus();
+        let overlays = m.overlays().to_vec();
+        let scrubbed = m.dvr.scrub_frame();
+        let effects = update(&mut m, key("<C-z>"));
+        if !matches!(
+            &effects[..],
+            [Effect::LendTerminal(crate::msg::TerminalLoan::Shell)]
+        ) {
+            failed.push(format!("{name} does not suspend: {effects:?}"));
+            continue;
+        }
+        let _ = update(
+            &mut m,
+            Msg::TerminalReturned(crate::msg::LoanOutcome::Resumed),
+        );
+        if m.focus() != focus || m.overlays() != &overlays[..] || m.dvr.scrub_frame() != scrubbed {
+            failed.push(format!("{name} does not hold the keyboard after fg"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// In a buffer `<C-z>` is nvim's, whose `suspend` lends the terminal, and
+/// a recording replayed into a branch suspends nothing.
+#[test]
+fn ctrl_z_in_a_buffer_reaches_nvim_and_a_replayed_one_stops_nothing() {
+    let mut m = model();
+    let effects = update(&mut m, key("<C-z>"));
+    assert_eq!(meta_inputs(&effects), ["<C-z>"], "{effects:?}");
+
+    let mut m = image_viewer(false);
+    let effects = update(&mut m, Msg::Replayed(Box::new(key("<C-z>"))));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LendTerminal(_))),
+        "{effects:?}"
+    );
+}
+
+/// On nvim's command line `<C-z>` reaches nvim, as it does in a buffer.
+#[test]
+fn ctrl_z_on_the_command_line_reaches_nvim() {
+    let mut m = model();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![UiEvent::CmdlineShow {
+            content: vec![(0, "e".into())],
+            pos: 1,
+            firstc: ":".into(),
+            prompt: String::new(),
+            indent: 0,
+            level: 1,
+        }]),
+    );
+    assert!(m.engine.cmdline.is_some());
+    let effects = update(&mut m, key("<C-z>"));
+    assert_eq!(meta_inputs(&effects), ["<C-z>"], "{effects:?}");
+}
+
+/// A view binding on `<C-z>` keeps the key on view's own surfaces: the
+/// action runs and nothing is suspended.
+#[test]
+fn a_view_binding_on_ctrl_z_keeps_the_key() {
+    let mut m = tree_sidebar_model();
+    assert!(m
+        .key_bindings
+        .rebind(Action::ResizeMode, &["<C-z>".to_string()]));
+    let effects = update(&mut m, key("<C-z>"));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LendTerminal(_))),
+        "{effects:?}"
+    );
+    assert!(m.resize_mode().is_some(), "the bound action did not run");
+}
+
+/// `<C-z>` drops the chord prefix and the held key sequence it arrived
+/// behind, so the key typed after `fg` starts afresh.
+#[test]
+fn ctrl_z_drops_a_pending_chord_and_a_held_sequence() {
+    let resumed = |m: &mut Model| {
+        let effects = update(m, key("<C-z>"));
+        assert!(
+            matches!(
+                &effects[..],
+                [Effect::LendTerminal(crate::msg::TerminalLoan::Shell)]
+            ),
+            "{effects:?}"
+        );
+        let _ = update(m, Msg::TerminalReturned(crate::msg::LoanOutcome::Resumed));
+    };
+
+    let mut m = tree_sidebar_model();
+    let _ = update(&mut m, key("<C-w>"));
+    assert!(m.pending_chord.is_some());
+    resumed(&mut m);
+    let _ = update(&mut m, key("m"));
+    assert!(
+        m.resize_mode().is_none(),
+        "the `<C-w>` typed before the suspend completed a chord after it"
+    );
+
+    let mut m = tree_sidebar_model();
+    claim_invocations(&mut m, &LEADER_CLAIMS);
+    let held = typed(&mut m, &[" ", "u"]);
+    assert!(meta_inputs(&held).is_empty(), "{held:?}");
+    resumed(&mut m);
+    let effects = update(&mut m, key("f"));
+    assert!(
+        meta_inputs(&effects).is_empty(),
+        "the sequence held before the suspend completed after it: {effects:?}"
+    );
+}
+
+/// While nvim is not answering, under the wedge banner and under the busy
+/// modal alike, `<C-z>` from a buffer lends the terminal as it does from
+/// view's own surfaces, and `fg` comes back to the screen it left.
+#[test]
+fn ctrl_z_under_the_wedge_banner_or_the_busy_modal_suspends_without_the_engine() {
+    let banner = ENGINE_BUSY_MODAL_THRESHOLD / 10;
+    for (wedge, observed_for) in [
+        (WedgeKind::ReadSide, ENGINE_BUSY_MODAL_THRESHOLD),
+        (WedgeKind::WriteSide, ENGINE_BUSY_MODAL_THRESHOLD),
+        (WedgeKind::ReadSide, banner),
+        (WedgeKind::WriteSide, banner),
+    ] {
+        let mut m = model();
+        let _ = update(
+            &mut m,
+            Msg::EngineLiveness {
+                wedge: Some(wedge),
+                observed_for,
+            },
+        );
+        let modal = observed_for >= ENGINE_BUSY_MODAL_THRESHOLD;
+        assert_eq!(
+            m.engine_busy().is_some(),
+            modal,
+            "the modal opens past the bound and not before it"
+        );
+        let effects = update(&mut m, key("<C-z>"));
+        assert!(
+            matches!(
+                &effects[..],
+                [Effect::LendTerminal(crate::msg::TerminalLoan::Shell)]
+            ),
+            "{wedge:?} {observed_for:?}: {effects:?}"
+        );
+        let _ = update(
+            &mut m,
+            Msg::TerminalReturned(crate::msg::LoanOutcome::Resumed),
+        );
+        assert_eq!(
+            m.engine_busy().is_some(),
+            modal,
+            "{wedge:?} {observed_for:?}: fg changed the modal"
+        );
+    }
+}
+
+/// A `<C-w>` the windowed tree was holding, with the count or `g` typed
+/// behind it, is dropped by a chord passed on from it: nvim receives the
+/// chord alone, no window leave is recorded or confirmed, the tree keeps
+/// the keyboard, and nothing is left armed for the tree's next key.
+#[test]
+fn a_held_window_prefix_is_dropped_by_a_chord() {
+    for prefix in [
+        &["<C-w>"][..],
+        &["<C-w>", "3"],
+        &["<C-w>", "g"],
+        &["<C-w>", "1", "2", "g"],
+    ] {
+        let mut m = focused_windowed_tree();
+        claim_invocations(&mut m, &[("window", "<M-f>")]);
+        for held in prefix {
+            let _ = update(&mut m, key(held));
+        }
+        let effects = update(&mut m, key("<M-f>"));
+        assert_eq!(meta_inputs(&effects), ["<M-f>"], "{prefix:?}: {effects:?}");
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+            "{prefix:?}: a dropped prefix is no window leave: {effects:?}"
+        );
+        assert_eq!(
+            m.engine.grids().native_pane_focus(),
+            Some(crate::native::geometry::NativeSurface::Tree),
+            "{prefix:?}: the tree lost the keyboard"
+        );
+        assert_eq!(m.pending_chord, None, "{prefix:?}");
+        let effects = update(&mut m, key(">"));
+        assert!(
+            effects.is_empty(),
+            "{prefix:?}: the `>` after the chord resized the tree: {effects:?}"
+        );
+    }
+}
+
+/// A count reaches view's own window keys: `<C-w>3>` in each surface's own
+/// window steps its share three times, sending nothing to nvim, and leaves
+/// the share and the resize exactly where three single `<C-w>>` presses
+/// leave them. `<C-w>3m` enters the resize mode as `<C-w>m` does.
+#[test]
+fn a_count_reaches_view_s_own_window_keys() {
+    use crate::native::geometry::{clamp_panel_width, PANEL_WIDTH_STEP_PCT};
+    let mut walked = Vec::new();
+    for (index, (name, ..)) in keyboard_surfaces().into_iter().enumerate() {
+        let fresh = || keyboard_surfaces().swap_remove(index).1;
+        let Focus::Pane(surface) = fresh().focus() else {
+            continue;
+        };
+        walked.push(name);
+        let mut counted = fresh();
+        let start = counted.sidebar_share(surface);
+        let effects: Vec<Effect> = ["<C-w>", "3", ">"]
+            .into_iter()
+            .flat_map(|k| update(&mut counted, key(k)))
+            .collect();
+        assert!(meta_inputs(&effects).is_empty(), "{name}: {effects:?}");
+        let want = clamp_panel_width(i64::from(start) + 3 * i64::from(PANEL_WIDTH_STEP_PCT));
+        assert!(
+            want > start,
+            "{name}: the fixture leaves no room for three steps"
+        );
+        assert_eq!(counted.sidebar_share(surface), want, "{name}: {effects:?}");
+        let mut single = fresh();
+        let mut last = Vec::new();
+        for _ in 0..3 {
+            last = ["<C-w>", ">"]
+                .into_iter()
+                .flat_map(|k| update(&mut single, key(k)))
+                .collect();
+        }
+        assert_eq!(single.sidebar_share(surface), want, "{name}");
+        // each request carries its own generation, which the counted resize
+        // spends once and the single steps three times
+        let unnumbered = |effects: &[Effect]| -> Vec<Effect> {
+            effects
+                .iter()
+                .cloned()
+                .map(|effect| match effect {
+                    Effect::Rpc(RpcCall::SetWindowSize {
+                        win, width, height, ..
+                    }) => Effect::Rpc(RpcCall::SetWindowSize {
+                        win,
+                        width,
+                        height,
+                        generation: 0,
+                    }),
+                    other => other,
+                })
+                .collect()
+        };
+        assert_eq!(
+            format!("{:?}", unnumbered(&effects)),
+            format!("{:?}", unnumbered(&last)),
+            "{name}: the counted resize differs from a single step's"
+        );
+        assert_eq!(counted.focus(), Focus::Pane(surface), "{name}");
+
+        let mut mode = fresh();
+        let effects: Vec<Effect> = ["<C-w>", "3", "m"]
+            .into_iter()
+            .flat_map(|k| update(&mut mode, key(k)))
+            .collect();
+        assert!(effects.is_empty(), "{name}, <C-w>3m: {effects:?}");
+        assert!(
+            mode.resize_mode().is_some(),
+            "{name}: <C-w>3m entered no resize mode"
+        );
+    }
+    assert_eq!(
+        walked,
+        [
+            "windowed tree",
+            "windowed agent panel",
+            "windowed message stream",
+            "windowed picture viewer"
+        ]
+    );
+}
+
+/// `0` right behind `<C-w>` starts no count, as in nvim, where `<C-w>0` is
+/// no command: the pair goes to nvim at once and the next key follows it
+/// alone. Behind a digit `0` extends the count.
+#[test]
+fn a_zero_behind_the_window_prefix_starts_no_count() {
+    let mut m = focused_windowed_tree();
+    let effects: Vec<Effect> = ["<C-w>", "0"]
+        .into_iter()
+        .flat_map(|k| update(&mut m, key(k)))
+        .collect();
+    assert_eq!(meta_inputs(&effects), ["<C-w>0"], "{effects:?}");
+    assert!(
+        matches!(
+            effects.last(),
+            Some(Effect::Rpc(RpcCall::ConfirmWindowLeave))
+        ),
+        "<C-w>0: {effects:?}"
+    );
+    assert_eq!(m.pending_chord, None);
+    let effects = update(&mut m, key("s"));
+    assert_eq!(meta_inputs(&effects), ["s"], "<C-w>0s: {effects:?}");
+    let mut m = focused_windowed_tree();
+    let effects: Vec<Effect> = ["<C-w>", "1", "0", "j"]
+        .into_iter()
+        .flat_map(|k| update(&mut m, key(k)))
+        .collect();
+    assert_eq!(meta_inputs(&effects), ["<C-w>10j"], "<C-w>10j: {effects:?}");
 }
 
 /// The windowed tree's own `d`, `a` and `r` raise its delete, create and
@@ -8837,6 +10179,7 @@ fn a_meta_letter_on_the_windowed_tree_raises_none_of_its_prompts() {
                 [
                     Effect::Rpc(RpcCall::FocusPreviousWindow),
                     Effect::Rpc(RpcCall::Input { notation: sent }),
+                    Effect::Rpc(RpcCall::ConfirmWindowLeave),
                 ] if sent == notation
             ),
             "{notation}: {effects:?}"
@@ -17004,6 +18347,44 @@ fn a_window_status_change_paints_only_under_tiles() {
     }
 }
 
+/// A window's first report reads the cursor when its scheduled callback
+/// runs, which can be before keys already queued move it, and the
+/// `win_viewport` nvim sends for the move can arrive first. The ruler
+/// keeps the viewport's reading, and the window's cursor goes with its
+/// grid.
+///
+/// Disconfirm: keeping the report's own cursor leaves the ruler at 1:1.
+#[test]
+fn a_viewport_ahead_of_a_windows_first_report_keeps_the_ruler_on_the_cursor() {
+    let mut m = vsplit_model();
+    m.look = crate::model::Look::new(crate::model::Panes::Tiles, true);
+    let win = crate::events::WinHandle(1003);
+    let _ = update(&mut m, viewport(0, 1, Some(80)));
+    let _ = update(
+        &mut m,
+        Msg::WindowStatus {
+            win,
+            status: crate::model::WindowStatus {
+                name: "left.rs".to_string(),
+                row: 1,
+                col: 1,
+                lines: 80,
+                ..crate::model::WindowStatus::default()
+            },
+        },
+    );
+    assert_eq!(
+        (m.window_status[&win].row, m.window_status[&win].col),
+        (1, 2),
+        "the report's older cursor replaced the viewport's"
+    );
+    let _ = update(&mut m, Msg::Redraw(vec![UiEvent::WinClose { grid: 6 }]));
+    assert!(
+        !m.window_cursor.contains_key(&win),
+        "a closed window's cursor stayed behind"
+    );
+}
+
 /// Entries appended from another window under an open quickfix window
 /// fire no autocmd, so the count `win_viewport` resends is the only way
 /// the tile's line count follows them.
@@ -17676,6 +19057,15 @@ fn tree_toggle() -> Msg {
     }
 }
 
+/// `:View tree focus`, as the command line sends it.
+fn tree_focus() -> Msg {
+    Msg::FeatureInvoke {
+        generation: None,
+        feature: "tree".to_string(),
+        verb: "focus".to_string(),
+    }
+}
+
 /// The generation the last open carried, out of the effects it produced.
 fn opened_generation(effects: &[Effect]) -> u64 {
     effects
@@ -17788,6 +19178,36 @@ fn a_file_opened_from_the_windowed_tree_holds_the_keys_behind_it() {
     let _ = update(&mut m, cursor_to(2));
     let released = update(&mut m, opened_in(generation, EDITOR_WIN));
     assert_eq!(sent_inputs(&released), ["x"], "{released:?}");
+}
+
+/// `<CR>` on a tree file sorts it the way every other open does: text
+/// still reaches nvim, and a picture with pictures on never does.
+#[test]
+fn tree_enter_on_a_file_still_opens_it_through_the_dispatch() {
+    let mut m = focused_windowed_tree();
+    m.open.image = true;
+    let (path, ..) = tree_open(&update(&mut m, key("<CR>")));
+    assert!(path.ends_with("a.rs"), "{path}");
+
+    let mut m = focused_windowed_tree();
+    m.open.image = true;
+    let tree = m.tree_mut().expect("the tree is open");
+    let generation = tree.generation();
+    tree.apply_scan(
+        generation,
+        vec![crate::native::tree::TreeEntry::new(
+            "a.png".into(),
+            false,
+            0,
+        )],
+    );
+    let effects = update(&mut m, key("<CR>"));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Rpc(RpcCall::OpenPicked { .. }))),
+        "a picture went to nvim: {effects:?}"
+    );
 }
 
 /// The handle of the ordinary window a test's open lands in: no surface
@@ -18106,9 +19526,9 @@ fn a_stale_reply_during_a_pending_reopen_closes_nothing() {
     );
 }
 
-/// A toggle press re-enters the tree's window (a fresh open call, answered
-/// with the same handle) and a second toggle closes it again before that
-/// reply lands. The close has to retire the in-flight open as well, or the
+/// `tree focus` re-enters the tree's window (a fresh open call, answered
+/// with the same handle) and a toggle closes it again before that reply
+/// lands. The close has to retire the in-flight open as well, or the
 /// late reply reads as current and reclaims the handle the close just gave
 /// up.
 #[test]
@@ -18116,7 +19536,7 @@ fn closing_a_windowed_tree_with_a_reopen_in_flight_retires_that_reopen_too() {
     use crate::native::geometry::NativeSurface;
 
     let mut m = focused_windowed_tree();
-    let in_flight = m.surfaces.next_generation(NativeSurface::Tree);
+    let in_flight = opened_generation(&update(&mut m, tree_focus()));
 
     let _ = update(&mut m, tree_toggle());
     assert_eq!(
@@ -18152,10 +19572,30 @@ fn a_flush_whose_cursor_grid_is_the_tree_pane_focuses_the_tree() {
     );
 }
 
+/// A key typed while the tree's window is being opened waits for nvim to
+/// place it, and the tree answers it then. nvim would read it in the
+/// window's scratch buffer, which takes no text.
 #[test]
-fn a_key_folded_before_that_flush_reaches_the_engine() {
+fn a_key_typed_before_the_tree_window_is_placed_waits_for_it() {
     let mut m = windowed_tree_model();
     let effects = update(&mut m, tree_toggle());
+    let scan = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::TreeScan { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .expect("opening the tree must issue its scan");
+    let _ = update(
+        &mut m,
+        Msg::TreeScanResult {
+            generation: scan,
+            entries: vec![
+                crate::native::tree::TreeEntry::new("a.rs".into(), false, 0),
+                crate::native::tree::TreeEntry::new("b.rs".into(), false, 0),
+            ],
+        },
+    );
     let generation = opened_generation(&effects);
     let _ = update(
         &mut m,
@@ -18166,14 +19606,26 @@ fn a_key_folded_before_that_flush_reaches_the_engine() {
         },
     );
     assert_eq!(m.focus(), Focus::Engine, "focus moved before nvim said so");
-    let effects = update(&mut m, key("j"));
+    let effects = update(&mut m, key("<Down>"));
     assert!(
-        matches!(
-            &effects[..],
-            [Effect::Rpc(RpcCall::Input { notation })] if notation == "j"
-        ),
-        "a key pressed before the window was placed was eaten: {effects:?}"
+        meta_inputs(&effects).is_empty(),
+        "a key pressed before the window was placed reached nvim: {effects:?}"
     );
+    assert!(m.submit_hold.is_holding(), "the key was not held");
+    let before = m
+        .tree_mut()
+        .and_then(|tree| tree.view().selected)
+        .unwrap_or(0);
+    let effects = update(&mut m, tree_window_placed());
+    assert!(
+        meta_inputs(&effects).is_empty(),
+        "the held key reached nvim once the tree was placed: {effects:?}"
+    );
+    let after = m
+        .tree_mut()
+        .and_then(|tree| tree.view().selected)
+        .unwrap_or(before);
+    assert_ne!(after, before, "the held key never reached the tree");
 }
 
 #[test]
@@ -18238,7 +19690,13 @@ fn esc_in_the_windowed_tree_focuses_the_previous_window() {
     let mut m = focused_windowed_tree();
     let effects = update(&mut m, key("<Esc>"));
     assert!(
-        matches!(&effects[..], [Effect::Rpc(RpcCall::FocusPreviousWindow)]),
+        matches!(
+            &effects[..],
+            [
+                Effect::Rpc(RpcCall::FocusPreviousWindow),
+                Effect::Rpc(RpcCall::ConfirmWindowLeave)
+            ]
+        ),
         "<Esc> in a windowed tree did something other than leave its window: {effects:?}"
     );
     assert!(
@@ -18332,8 +19790,10 @@ fn the_win_close_after_a_user_close_releases_nothing_twice() {
     );
 }
 
+/// `<leader>e` pressed outside a tree standing in its own window closes
+/// it, as it does inside it.
 #[test]
-fn leader_e_from_elsewhere_opens_or_focuses_it() {
+fn leader_e_from_elsewhere_opens_or_closes_it() {
     let mut m = windowed_tree_model();
     let effects = update(&mut m, tree_toggle());
     assert!(
@@ -18373,10 +19833,28 @@ fn leader_e_from_elsewhere_opens_or_focuses_it() {
     );
     let effects = update(&mut m, tree_toggle());
     assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Rpc(RpcCall::OpenNativeWindow { .. }))),
-        "a press from outside a standing tree did not go to it: {effects:?}"
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::CloseNativeWindow { win }) if *win == TREE_WIN.0
+        )),
+        "a press from outside a standing tree did not close it: {effects:?}"
+    );
+    assert!(m.tree_mut().is_none(), "the tree outlived the press");
+}
+
+/// `:View tree focus` puts the keys in a tree standing in its own window
+/// without scanning it again, and opens a closed one.
+#[test]
+fn tree_focus_enters_a_standing_tree_and_opens_a_closed_one() {
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, key("<Esc>"));
+    let effects = update(&mut m, tree_focus());
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::OpenNativeWindow { enter: true, .. })
+        )),
+        "focus did not enter the standing tree: {effects:?}"
     );
     assert!(
         !effects
@@ -18384,6 +19862,41 @@ fn leader_e_from_elsewhere_opens_or_focuses_it() {
             .any(|effect| matches!(effect, Effect::TreeScan { .. })),
         "the standing tree was re-scanned as though it had just opened: {effects:?}"
     );
+
+    let mut m = windowed_tree_model();
+    let effects = update(&mut m, tree_focus());
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::OpenNativeWindow { enter: true, .. })
+        )),
+        "focus did not open a closed tree: {effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::TreeScan { .. })),
+        "the tree focus opened was never scanned: {effects:?}"
+    );
+}
+
+/// `:View tree focus` under the floating tree raises a standing one and
+/// opens a closed one, and the toggle closes it from anywhere.
+#[test]
+fn tree_focus_raises_a_floating_tree() {
+    let mut m = model();
+    let _ = update(&mut m, tree_focus());
+    assert!(m.tree_mut().is_some(), "focus opened no floating tree");
+    let effects = update(&mut m, tree_focus());
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::TreeScan { .. })),
+        "focus on a standing tree scanned it again: {effects:?}"
+    );
+    assert!(m.tree_mut().is_some(), "focus closed the standing tree");
+    let _ = update(&mut m, tree_toggle());
+    assert!(m.tree_mut().is_none(), "the toggle left the tree open");
 }
 
 /// `[ui.surfaces.tree] anchor` is read under the default placement too:
@@ -18465,6 +19978,7 @@ fn a_resize_key_in_the_windowed_tree_resizes_its_window() {
                 win,
                 width: Some(width),
                 height: None,
+                ..
             })] if *win == TREE_WIN.0 && *width == cells
         ),
         "the resize reached no window: {effects:?}"
@@ -18818,7 +20332,13 @@ fn esc_in_the_windowed_agent_panel_focuses_the_previous_window() {
     let mut m = focused_windowed_agent();
     let effects = update(&mut m, key("<Esc>"));
     assert!(
-        matches!(&effects[..], [Effect::Rpc(RpcCall::FocusPreviousWindow)]),
+        matches!(
+            &effects[..],
+            [
+                Effect::Rpc(RpcCall::FocusPreviousWindow),
+                Effect::Rpc(RpcCall::ConfirmWindowLeave)
+            ]
+        ),
         "<Esc> in a windowed agent panel did something other than leave its \
          window: {effects:?}"
     );
@@ -18826,6 +20346,36 @@ fn esc_in_the_windowed_agent_panel_focuses_the_previous_window() {
         m.ai_panel_overlay_open(),
         "<Esc> took the tile down with the focus"
     );
+}
+
+/// `<leader>ai` pressed outside an agent panel standing in its own window
+/// closes it, the way it does inside it. `ai focus` is the verb that
+/// enters it.
+#[test]
+fn leader_ai_from_outside_the_windowed_agent_panel_closes_it() {
+    let mut m = focused_windowed_agent();
+    let _ = update(&mut m, key("<Esc>"));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(m.focus(), Focus::Engine);
+    let effects = update(&mut m, agent_toggle());
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::CloseNativeWindow { win }) if *win == AGENT_WIN.0
+        )),
+        "a press from outside the panel did not close it: {effects:?}"
+    );
+    assert!(!m.ai_panel_overlay_open(), "the panel outlived the press");
 }
 
 #[test]
@@ -18893,7 +20443,9 @@ fn esc_with_a_pending_permission_still_cancels_it_when_windowed() {
     let effects = update(&mut m, key("<Esc>"));
 
     assert!(
-        !matches!(&effects[..], [Effect::Rpc(RpcCall::FocusPreviousWindow)]),
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Rpc(RpcCall::FocusPreviousWindow))),
         "a pending permission's <Esc> left the window instead of \
          cancelling the request: {effects:?}"
     );
@@ -19684,6 +21236,7 @@ fn resizing_a_windowed_sidebar_sets_the_nvim_window_width() {
                 win,
                 width: Some(width),
                 height: None,
+                ..
             })] if *win == AGENT_WIN.0 && *width == cells
         ),
         "the resize reached no window: {effects:?}"
@@ -19993,6 +21546,12 @@ fn a_width_set_in_nvim_is_the_share_a_terminal_resize_keeps() {
         crate::native::geometry::Anchor::Right,
         30,
     )]);
+    let _ = sidebar_resized_in_nvim(
+        &mut m,
+        AGENT_WIN.0,
+        crate::native::geometry::share(80, 30),
+        40,
+    );
     let _ = update(
         &mut m,
         Msg::Redraw(vec![
@@ -20052,6 +21611,46 @@ fn right_sidebar_placed(grid: u64, win: crate::events::WinHandle, width: u64) ->
     ])
 }
 
+/// nvim's reports around a resize of the sidebar window `win` on the right
+/// edge of the 80x24 grid from `was` to `now` columns, the buffer window
+/// beside it giving or taking the difference: the layout before, then the
+/// layout after. Answers the effects of both.
+fn sidebar_resized_in_nvim(m: &mut Model, win: u64, was: u16, now: u16) -> Vec<Effect> {
+    let layout = |width: u16| crate::native::placement::LayoutReport {
+        tab: 1,
+        generation: m.surfaces.layout_generation(),
+        zoom: 0,
+        current: 1000,
+        focus: (20, 1),
+        windows: [(1000, 79 - width, 0), (win, width, 80 - width)]
+            .into_iter()
+            .map(|(win, width, col)| crate::native::placement::WindowReport {
+                win,
+                width,
+                height: 24,
+                row: 0,
+                col,
+                narrowest: false,
+                shortest: false,
+            })
+            .collect(),
+    };
+    let (before, after) = (layout(was), layout(now));
+    let mut effects = update(m, Msg::LayoutReported(before));
+    effects.extend(update(m, Msg::LayoutReported(after)));
+    effects
+}
+
+/// nvim's report of the layout `m` shows, then [`reported`]'s report of the
+/// layout `redraw` lays out and `redraw` itself: a resize nvim made, read
+/// against the layout before it.
+fn resized_in_nvim(m: &mut Model, redraw: Msg) -> Vec<Effect> {
+    let before = layout_report(m, &Msg::Redraw(Vec::new()), 0, None);
+    let mut effects = update(m, Msg::LayoutReported(before));
+    effects.extend(reported(m, redraw, 0, None));
+    effects
+}
+
 /// A width set in nvim is the share the resize keys step from. Kept only
 /// at a terminal resize, `<S-Right>` stepped the share view had last set
 /// and put the panel back below the width nvim gave it.
@@ -20059,6 +21658,7 @@ fn right_sidebar_placed(grid: u64, win: crate::events::WinHandle, width: u64) ->
 fn a_width_set_in_nvim_is_the_share_the_resize_keys_step_from() {
     use crate::native::geometry::{share, Anchor, NativeSurface, PANEL_WIDTH_STEP_PCT};
     let mut m = sidebars_open(&[(NativeSurface::Agent, Anchor::Right, 30)]);
+    let _ = sidebar_resized_in_nvim(&mut m, AGENT_WIN.0, share(80, 30), 40);
     let _ = update(&mut m, right_sidebar_placed(AGENT_GRID, AGENT_WIN, 40));
     assert_eq!(m.ai_panel_width_pct, 50);
     let stepped = 50 + PANEL_WIDTH_STEP_PCT;
@@ -20072,8 +21672,9 @@ fn a_width_set_in_nvim_is_the_share_the_resize_keys_step_from() {
 /// A width set in nvim is the share the sidebar reopens at.
 #[test]
 fn a_width_set_in_nvim_is_the_share_a_reopen_takes() {
-    use crate::native::geometry::{Anchor, NativeSurface};
+    use crate::native::geometry::{share, Anchor, NativeSurface};
     let mut m = sidebars_open(&[(NativeSurface::Agent, Anchor::Right, 30)]);
+    let _ = sidebar_resized_in_nvim(&mut m, AGENT_WIN.0, share(80, 30), 40);
     let _ = update(&mut m, right_sidebar_placed(AGENT_GRID, AGENT_WIN, 40));
     let _ = update(&mut m, agent_toggle());
     let reopened = update(&mut m, agent_toggle());
@@ -20126,22 +21727,27 @@ fn a_stacked_sidebars_placement_during_a_terminal_resize_writes_no_share() {
 /// for left the sidebar deaf to every later width set in nvim.
 #[test]
 fn a_clamped_size_leaves_the_sidebar_listening_for_widths_set_in_nvim() {
-    use crate::native::geometry::{Anchor, NativeSurface};
+    use crate::native::geometry::{share, Anchor, NativeSurface};
     let mut m = sidebars_open(&[(NativeSurface::Agent, Anchor::Right, 30)]);
     let _ = update(&mut m, key("<S-Right>"));
     assert!(m.surfaces.awaits_size(NativeSurface::Agent));
+    let _ = sidebar_resized_in_nvim(&mut m, AGENT_WIN.0, share(80, 30), 26);
     let _ = update(&mut m, right_sidebar_placed(AGENT_GRID, AGENT_WIN, 26));
     assert!(!m.surfaces.awaits_size(NativeSurface::Agent));
     assert_eq!(m.ai_panel_width_pct, 33);
+    let _ = sidebar_resized_in_nvim(&mut m, AGENT_WIN.0, 26, 40);
     let _ = update(&mut m, right_sidebar_placed(AGENT_GRID, AGENT_WIN, 40));
     assert_eq!(m.ai_panel_width_pct, 50);
 }
 
-/// A sidebar on another tabpage when the grid changes size is sized where
-/// it stands: nvim hides its window and view keeps it, and nvim sets the
-/// width of a window on another tabpage.
+/// A sidebar on another tabpage when the grid changes size is left alone
+/// while it is away, since nvim lays a tabpage out at the new size only
+/// when it is entered, and is spread to its share at the first report of
+/// its tabpage that finds it off it. A report that finds it at its share,
+/// as after a resize and back while it was away, sizes nothing.
 #[test]
-fn a_sidebar_on_another_tabpage_is_sized_while_it_is_away() {
+fn a_sidebar_on_another_tabpage_is_sized_when_its_tabpage_returns() {
+    use crate::native::geometry::share;
     let mut m = sidebars_open(&[(
         crate::native::geometry::NativeSurface::Agent,
         crate::native::geometry::Anchor::Right,
@@ -20152,14 +21758,44 @@ fn a_sidebar_on_another_tabpage_is_sized_while_it_is_away() {
         Msg::Redraw(vec![UiEvent::WinHide { grid: AGENT_GRID }, UiEvent::Flush]),
     );
     let away = update(&mut m, grid_resized(50, 20));
+    assert_eq!(window_widths(&away), [], "sized while its tabpage was away");
+    let entered = |width: u16| {
+        Msg::Redraw(vec![
+            UiEvent::WinPos {
+                grid: AGENT_GRID,
+                win: AGENT_WIN,
+                startrow: 0,
+                startcol: 50 - u64::from(width),
+                width: u64::from(width),
+                height: 20,
+            },
+            UiEvent::Flush,
+        ])
+    };
+    let _ = update(&mut m, grid_resized(80, 24));
+    let returned = reported(&mut m, entered(share(80, 30)), 0, Some(&[]));
     assert_eq!(
-        window_widths(&away),
-        [(
-            AGENT_WIN.0,
-            Some(crate::native::geometry::share(50, 30)),
-            None
-        )]
+        window_widths(&returned),
+        [],
+        "sized at its share after a resize and back"
     );
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![UiEvent::WinHide { grid: AGENT_GRID }, UiEvent::Flush]),
+    );
+    let _ = update(&mut m, grid_resized(50, 20));
+    let back = reported(&mut m, entered(share(80, 30)), 0, Some(&[]));
+    assert_eq!(
+        window_widths(&back),
+        [(AGENT_WIN.0, Some(share(50, 30)), None)]
+    );
+    assert!(
+        back.iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::SpreadWindowSize { .. }))),
+        "the windows beside it did not share the cells: {back:?}"
+    );
+    let again = reported(&mut m, entered(share(50, 30)), 0, Some(&[]));
+    assert_eq!(window_widths(&again), [], "sized again at its share");
 }
 
 /// The percent `[ui.surfaces.agent]` would read back after a restart moves
@@ -20355,7 +21991,7 @@ fn arm_words(body: &str) -> Vec<String> {
 /// the third word a verb's own dispatch matches on.
 ///
 /// Read: the `feature == ".." && verb == ".."` conditions and the window
-/// verbs in `update/mod.rs`, `keys_invoke`'s two levels, `look::invoke`,
+/// verbs in `update/invoke.rs`, `keys_invoke`'s two levels, `look::invoke`,
 /// `dvr::invoke`, the review's `VERBS` and the picker's sources in
 /// `picker_source_for_verb`. The `to_tabpage_` verbs are
 /// parsed off a prefix, so no literal names them.
@@ -20364,12 +22000,12 @@ fn every_form_the_view_dispatch_answers_is_completed_and_in_the_usage() {
     use crate::native::mappings::{command_only_forms, default_maps, form_arguments};
     use std::collections::BTreeSet;
 
-    let dispatch = include_str!("mod.rs");
+    let dispatch = include_str!("invoke.rs");
     let mut forms: BTreeSet<(String, String, Option<String>)> = BTreeSet::new();
     let mut add = |feature: &str, verb: &str, word: Option<String>| {
         forms.insert((feature.to_owned(), verb.to_owned(), word));
     };
-    let invoke = source_between(dispatch, "Msg::FeatureInvoke { feature", "\n        }\n");
+    let invoke = source_between(dispatch, "pub(super) fn feature_invoke(", "\n}\n");
     for line in invoke.lines() {
         for feature in quoted_after(line, "feature == \"") {
             for verb in quoted_after(line, "verb == \"") {
@@ -20377,7 +22013,7 @@ fn every_form_the_view_dispatch_answers_is_completed_and_in_the_usage() {
             }
         }
     }
-    let window = source_between(invoke, "if feature == \"window\"", "\n            }\n");
+    let window = source_between(invoke, "if feature == \"window\"", "\n    }\n");
     for verb in arm_words(window) {
         add("window", &verb, None);
     }
@@ -20714,7 +22350,7 @@ fn toggle_gaps_reattaches_the_outer_grid_and_resends_every_request() {
 
 /// A resize key inside the stream's own left tile carries the stepped
 /// share to nvim as a width, the same axis [`a_resize_key_in_the_windowed_tree_resizes_its_window`]
-/// asserts for the sidebar -- proving `resize_windowed_stream`'s width arm
+/// asserts for the sidebar -- proving `resize_windowed_step`'s width arm
 /// and its wiring through `notifications_pane_key`.
 #[test]
 fn a_resize_key_in_the_windowed_stream_resizes_its_width_on_a_side_anchor() {
@@ -20737,6 +22373,7 @@ fn a_resize_key_in_the_windowed_stream_resizes_its_width_on_a_side_anchor() {
                 win,
                 width: Some(width),
                 height: None,
+                ..
             })] if *win == NOTIFICATIONS_WIN.0 && *width == cells
         ),
         "a left-anchored stream must resize in columns, not rows: {effects:?}"
@@ -20745,7 +22382,7 @@ fn a_resize_key_in_the_windowed_stream_resizes_its_width_on_a_side_anchor() {
 
 /// The same key, with the stream pinned to the bottom edge instead: the
 /// stepped share now has to reach nvim as a height, since
-/// [`resize_windowed_stream`] follows
+/// [`resize_windowed_step`] follows
 /// `WinSplit::for_anchor(anchor).is_vertical()`.
 #[test]
 fn a_resize_key_in_the_windowed_ticker_resizes_its_height_on_a_top_or_bottom_anchor() {
@@ -20776,6 +22413,7 @@ fn a_resize_key_in_the_windowed_ticker_resizes_its_height_on_a_top_or_bottom_anc
                 win,
                 width: None,
                 height: Some(height),
+                ..
             })] if *win == NOTIFICATIONS_WIN.0 && *height == cells
         ),
         "a bottom-anchored ticker must resize in rows, not columns: {effects:?}"
@@ -20981,6 +22619,7 @@ fn the_resize_chord_resolves_inside_a_windowed_tree() {
                 win,
                 width: Some(width),
                 height: None,
+                ..
             })] if *win == TREE_WIN.0 && *width == cells
         ),
         "the chord's resize never reached the window: {effects:?}"
@@ -21012,6 +22651,7 @@ fn the_resize_chord_resolves_inside_a_windowed_agent_panel() {
                 win,
                 width: Some(width),
                 height: None,
+                ..
             })] if *win == AGENT_WIN.0 && *width == cells
         ),
         "the chord's resize never reached the window: {effects:?}"
@@ -21042,6 +22682,7 @@ fn the_resize_chord_resolves_inside_a_windowed_stream() {
                 win,
                 width: Some(_),
                 height: None,
+                ..
             })] if *win == NOTIFICATIONS_WIN.0
         ),
         "the chord's resize never reached the window: {effects:?}"
@@ -21164,9 +22805,9 @@ fn ctrl_w_prefix_and_follower_travel_together_for_every_windowed_surface() {
                 matches!(
                     &effects[..],
                     [
-                        Effect::Rpc(RpcCall::Input { notation: a }),
-                        Effect::Rpc(RpcCall::Input { notation: b }),
-                    ] if a == "<C-w>" && b == case.follower
+                        Effect::Rpc(RpcCall::Input { notation }),
+                        Effect::Rpc(RpcCall::ConfirmWindowLeave),
+                    ] if *notation == format!("<C-w>{}", case.follower)
                 ),
                 "{}: the prefix and the follower must reach nvim together: \
                  {effects:?}",
@@ -21184,7 +22825,7 @@ fn ctrl_w_prefix_and_follower_travel_together_for_every_windowed_surface() {
 }
 
 /// The palette has no share of its own for the chord to step -- it paints
-/// a cover tile with no nvim window and no [`resize_windowed_stream`]-style
+/// a cover tile with no nvim window and no [`resize_windowed_step`]-style
 /// sidebar geometry behind it -- so its own contract is narrower: the chord must
 /// not be eaten by the dispatch guard the way a stale prefix from another
 /// surface would be. Both keys reach nvim as ordinary input, the same path
@@ -21263,9 +22904,9 @@ fn a_window_command_the_resize_chord_does_not_claim_still_reaches_nvim_from_the_
         matches!(
             &effects[..],
             [
-                Effect::Rpc(RpcCall::Input { notation: a }),
-                Effect::Rpc(RpcCall::Input { notation: b }),
-            ] if a == "<C-w>" && b == "w"
+                Effect::Rpc(RpcCall::Input { notation }),
+                Effect::Rpc(RpcCall::ConfirmWindowLeave),
+            ] if notation == "<C-w>w"
         ),
         "the prefix and the follower must reach nvim together, not be lost \
          to history navigation: {effects:?}"
@@ -21391,9 +23032,113 @@ fn a_new_tile_splits_the_longer_side() {
     );
 }
 
-/// `window zoom` fills whichever tile is focused when its sibling is not
-/// already squeezed to its layout minimum, and equalizes back once it is --
-/// no flag held between presses, only the layout read fresh each time.
+/// nvim's report of the layout `redraw` lays out over `m`'s own: every
+/// tiled window `m` lays out, moved to where a `WinPos` in `redraw` puts
+/// it, less the windows `redraw` hides or closes, with the cursor in the
+/// grid a `GridCursorGoto` in it names. `zoom` is the window nvim keeps a
+/// zoom around, 0 for none. A window is squeezed on both axes where
+/// `squeezed` names it, or, with `None`, on each axis it is one cell
+/// across.
+fn layout_report(
+    m: &Model,
+    redraw: &Msg,
+    zoom: u64,
+    squeezed: Option<&[u64]>,
+) -> crate::native::placement::LayoutReport {
+    use crate::grid::registry::PaneKind;
+    type Slot = (u16, u16, u16, u16);
+    let grids = m.engine.grids();
+    let mut windows: Vec<(GridId, u64, Slot)> = grids
+        .panes_in_z_order()
+        .into_iter()
+        .filter(|pane| {
+            pane.id != GLOBAL_GRID
+                && matches!(pane.kind, PaneKind::Window | PaneKind::Native { .. })
+        })
+        .filter_map(|pane| {
+            let win = grids.window_handle(pane.id)?;
+            Some((pane.id, win.0, pane.slot))
+        })
+        .collect();
+    let mut current = grids.focused_window_grid();
+    let Msg::Redraw(events) = redraw else {
+        panic!("a layout is laid out by a redraw");
+    };
+    let cells = |n: u64| u16::try_from(n).unwrap_or(u16::MAX);
+    for event in events {
+        match event {
+            UiEvent::WinPos {
+                grid,
+                win,
+                startrow,
+                startcol,
+                width,
+                height,
+            } => {
+                windows.retain(|window| window.0 != GridId(*grid));
+                windows.push((
+                    GridId(*grid),
+                    win.0,
+                    (
+                        cells(*startrow),
+                        cells(*startcol),
+                        cells(*width),
+                        cells(*height),
+                    ),
+                ));
+            }
+            UiEvent::WinHide { grid } | UiEvent::WinClose { grid } => {
+                windows.retain(|window| window.0 != GridId(*grid));
+            }
+            UiEvent::GridCursorGoto { grid, .. } => current = Some(GridId(*grid)),
+            _ => {}
+        }
+    }
+    let current = current
+        .and_then(|grid| {
+            windows
+                .iter()
+                .find(|window| window.0 == grid)
+                .map(|window| window.1)
+                .or_else(|| grids.window_handle(grid).map(|win| win.0))
+        })
+        .unwrap_or(0);
+    crate::native::placement::LayoutReport {
+        tab: 1,
+        generation: m.surfaces.layout_generation(),
+        zoom,
+        current,
+        focus: (20, 1),
+        windows: windows
+            .into_iter()
+            .map(|(_, win, (row, col, width, height))| {
+                let named = squeezed.map(|at| at.contains(&win));
+                crate::native::placement::WindowReport {
+                    win,
+                    width,
+                    height,
+                    row,
+                    col,
+                    narrowest: named.unwrap_or(width <= 1),
+                    shortest: named.unwrap_or(height <= 1),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Feeds `m` nvim's report of the layout `redraw` lays out, as
+/// [`layout_report`] reads it, and then `redraw`, the order nvim sends
+/// them in. Answers the effects of both.
+fn reported(m: &mut Model, redraw: Msg, zoom: u64, squeezed: Option<&[u64]>) -> Vec<Effect> {
+    let report = layout_report(m, &redraw, zoom, squeezed);
+    let mut effects = update(m, Msg::LayoutReported(report));
+    effects.extend(update(m, redraw));
+    effects
+}
+
+/// `window zoom` fills whichever tile is focused, and the second press
+/// restores the zoom nvim answered with.
 ///
 /// The second press's `WinPos` pair is a real nvim's own answer to
 /// `<C-w>_<C-w>|` against an 80-column, 24-row `vsplit` (`nvim --headless
@@ -21403,7 +23148,7 @@ fn a_new_tile_splits_the_longer_side() {
 /// `winminwidth`'s default of 1, so the focused window lands at 78, never
 /// the 80 a `focused == tiled_bounds` reading would require.
 #[test]
-fn zoom_fills_the_screen_and_the_second_press_equalizes() {
+fn zoom_fills_the_screen_and_the_second_press_puts_the_layout_back() {
     let mut m = vsplit_model();
     let _ = update(
         &mut m,
@@ -21417,12 +23162,12 @@ fn zoom_fills_the_screen_and_the_second_press_equalizes() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Rpc(RpcCall::Input { notation })] if notation == "<C-w>_<C-w>|"
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
         ),
         "a window whose sibling is not yet squeezed to its minimum must fill: {effects:?}"
     );
 
-    let _ = update(
+    let _ = reported(
         &mut m,
         Msg::Redraw(vec![
             UiEvent::WinPos {
@@ -21441,90 +23186,18 @@ fn zoom_fills_the_screen_and_the_second_press_equalizes() {
                 width: 1,
                 height: 24,
             },
+            UiEvent::Flush,
         ]),
+        1003,
+        None,
     );
     let effects = update(&mut m, window_invoke("zoom"));
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Rpc(RpcCall::Input { notation })] if notation == "<C-w>="
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, sizes, .. })] if sizes.is_empty()
         ),
-        "a sibling already squeezed to its minimum must equalize back: {effects:?}"
-    );
-}
-
-/// The same second press against a `winminwidth = 5` config: the bridge's
-/// `Msg::MinPaneSizeChanged` moves the floor `tile_is_zoomed` reads a
-/// sibling against, so a sibling nvim only squeezed to 5 (never reaching
-/// the hardcoded `1` the fixed floor would have required) is read as
-/// maximized, and a wider one is not.
-#[test]
-fn zoom_reads_its_floor_off_a_raised_winminwidth() {
-    let mut m = vsplit_model();
-    let _ = update(
-        &mut m,
-        Msg::MinPaneSizeChanged {
-            width: 5,
-            height: 1,
-        },
-    );
-    let _ = update(
-        &mut m,
-        Msg::Redraw(vec![UiEvent::GridCursorGoto {
-            grid: 6,
-            row: 0,
-            col: 0,
-        }]),
-    );
-
-    let _ = update(
-        &mut m,
-        Msg::Redraw(vec![
-            UiEvent::WinPos {
-                grid: 6,
-                win: crate::events::WinHandle(1003),
-                startrow: 0,
-                startcol: 0,
-                width: 74,
-                height: 24,
-            },
-            UiEvent::WinPos {
-                grid: 5,
-                win: crate::events::WinHandle(1002),
-                startrow: 0,
-                startcol: 75,
-                width: 5,
-                height: 24,
-            },
-        ]),
-    );
-    let effects = update(&mut m, window_invoke("zoom"));
-    assert!(
-        matches!(
-            effects.as_slice(),
-            [Effect::Rpc(RpcCall::Input { notation })] if notation == "<C-w>="
-        ),
-        "a sibling squeezed to the raised winminwidth must equalize back: {effects:?}"
-    );
-
-    let _ = update(
-        &mut m,
-        Msg::Redraw(vec![UiEvent::WinPos {
-            grid: 5,
-            win: crate::events::WinHandle(1002),
-            startrow: 0,
-            startcol: 70,
-            width: 10,
-            height: 24,
-        }]),
-    );
-    let effects = update(&mut m, window_invoke("zoom"));
-    assert!(
-        matches!(
-            effects.as_slice(),
-            [Effect::Rpc(RpcCall::Input { notation })] if notation == "<C-w>_<C-w>|"
-        ),
-        "a sibling wider than the raised winminwidth must not read as maximized: {effects:?}"
+        "the second press must restore the zoom nvim showed: {effects:?}"
     );
 }
 
@@ -21596,12 +23269,14 @@ fn flip_turns_a_side_by_side_pair_into_a_stacked_one_and_back() {
     );
 }
 
-/// A windowed tree sidebar is chrome and no tile: `new`, `zoom` and `flip`
-/// all read [`tiled_panes`](super::surfaces) off buffer windows alone, so
-/// none of the three ever act on the sidebar or count it toward the pair
-/// `flip` answers to.
+/// A windowed tree sidebar is no tile to `new` and `flip`, which read
+/// [`tiled_panes`](super::window_verbs) off buffer windows alone, so neither
+/// acts on the sidebar or counts it toward the pair `flip` answers to.
+/// `zoom` reads the sidebar as a window like any other: from the sidebar it
+/// zooms the sidebar and a second press puts the layout back, and from the
+/// buffer window beside the sidebar it zooms that window.
 #[test]
-fn window_verbs_treat_a_windowed_sidebar_as_no_tile() {
+fn window_verbs_split_and_flip_buffer_windows_and_zoom_the_sidebar_too() {
     let mut cursor_in_sidebar = focused_windowed_tree();
     let effects = update(&mut cursor_in_sidebar, window_invoke("new"));
     assert!(
@@ -21615,11 +23290,150 @@ fn window_verbs_treat_a_windowed_sidebar_as_no_tile() {
     let mut zoom_from_sidebar = focused_windowed_tree();
     let effects = update(&mut zoom_from_sidebar, window_invoke("zoom"));
     assert!(
-        visible_texts(&zoom_from_sidebar)
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "the sidebar zooms: {effects:?}"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+        "a zoom moves no cursor, so nvim is not asked where it went: {effects:?}"
+    );
+    assert_eq!(
+        zoom_from_sidebar.engine.grids().native_pane_focus(),
+        Some(crate::native::geometry::NativeSurface::Tree),
+        "the zoomed sidebar lost the keyboard"
+    );
+    assert!(
+        !visible_texts(&zoom_from_sidebar)
             .iter()
             .any(|line| line.contains("window zoom")),
-        "the cursor sits in the sidebar, not a tile: {effects:?} {:?}",
+        "zoom from the sidebar raised a notice: {:?}",
         visible_texts(&zoom_from_sidebar)
+    );
+    let _ = reported(
+        &mut zoom_from_sidebar,
+        Msg::Redraw(vec![
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: TREE_WIN,
+                startrow: 0,
+                startcol: 0,
+                width: 78,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 79,
+                width: 1,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+        TREE_WIN.0,
+        None,
+    );
+    let effects = update(&mut zoom_from_sidebar, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, sizes, .. })]
+                if sizes.as_slice() == [(TREE_WIN.0, Some(24), None)]
+        ),
+        "the zoomed sidebar goes back to its 30% share and the rest equalize: {effects:?}"
+    );
+    assert_eq!(
+        zoom_from_sidebar.engine.grids().native_pane_focus(),
+        Some(crate::native::geometry::NativeSurface::Tree),
+        "the equalized sidebar lost the keyboard"
+    );
+    let effects = reported(
+        &mut zoom_from_sidebar,
+        Msg::Redraw(vec![
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: TREE_WIN,
+                startrow: 0,
+                startcol: 0,
+                width: 24,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 25,
+                width: 55,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+        0,
+        None,
+    );
+    assert!(
+        zoom_from_sidebar.surfaces.zooms.is_empty() && !resizes(&effects),
+        "the layout put back ends the zoom and sends nothing more: {effects:?} {:?}",
+        zoom_from_sidebar.surfaces.zooms
+    );
+
+    let mut zoom_beside_sidebar = focused_windowed_tree();
+    let _ = update(
+        &mut zoom_beside_sidebar,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let effects = update(&mut zoom_beside_sidebar, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "the buffer beside the sidebar zooms: {effects:?}"
+    );
+    let _ = reported(
+        &mut zoom_beside_sidebar,
+        Msg::Redraw(vec![
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: TREE_WIN,
+                startrow: 0,
+                startcol: 0,
+                width: 1,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 2,
+                width: 78,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+        1000,
+        None,
+    );
+    let effects = update(&mut zoom_beside_sidebar, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, sizes, .. })]
+                if sizes.as_slice() == [(TREE_WIN.0, Some(24), None)]
+        ),
+        "the squeezed sidebar goes back to its share as the buffer equalizes: {effects:?}"
     );
 
     // the sidebar plus its one buffer window is two panes in
@@ -21633,6 +23447,1898 @@ fn window_verbs_treat_a_windowed_sidebar_as_no_tile() {
             .any(|line| line.contains("window flip")),
         "one buffer window is not a pair to flip: {effects:?} {:?}",
         visible_texts(&sidebar_and_one_buffer)
+    );
+}
+
+/// `tree | (wide over (left | right))` on 80 columns, `wide` taking every
+/// column the tree leaves, behind one flush.
+fn wide_over_pair_placed(tree: u64, left: u64, right: u64) -> Msg {
+    let mut events = vec![UiEvent::WinPos {
+        grid: TREE_GRID,
+        win: TREE_WIN,
+        startrow: 0,
+        startcol: 0,
+        width: tree,
+        height: 24,
+    }];
+    for (grid, win, startrow, startcol, width, height) in [
+        (2, 1000, 0, tree, 80 - tree, 11),
+        (3, 1001, 12, tree, left, 12),
+        (4, 1002, 12, tree + left + 1, right, 12),
+    ] {
+        events.push(UiEvent::GridResize {
+            grid,
+            width,
+            height,
+        });
+        events.push(UiEvent::WinPos {
+            grid,
+            win: crate::events::WinHandle(win),
+            startrow,
+            startcol,
+            width,
+            height,
+        });
+    }
+    events.push(UiEvent::Flush);
+    Msg::Redraw(events)
+}
+
+/// A tree width nvim reports beside a window opened since, after a layout
+/// evened out around it, or on a screen that grew and handed the tree the
+/// new columns, is no width the person gave it, and the share stays.
+#[test]
+fn a_tree_width_beside_a_new_window_or_a_new_screen_is_no_share() {
+    let tree = crate::native::geometry::NativeSurface::Tree;
+    let mut split = focused_windowed_tree();
+    let _ = resized_in_nvim(
+        &mut split,
+        Msg::Redraw(vec![
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: TREE_WIN,
+                startrow: 0,
+                startcol: 0,
+                width: 10,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 10,
+                width: 70,
+                height: 12,
+            },
+            UiEvent::GridResize {
+                grid: 3,
+                width: 70,
+                height: 11,
+            },
+            UiEvent::WinPos {
+                grid: 3,
+                win: crate::events::WinHandle(1001),
+                startrow: 13,
+                startcol: 10,
+                width: 70,
+                height: 11,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(split.surfaces.layout(tree).size, 30, "beside a new window");
+
+    let mut evened = focused_windowed_tree();
+    let _ = update(&mut evened, wide_over_pair_placed(24, 27, 28));
+    let _ = resized_in_nvim(&mut evened, wide_over_pair_placed(10, 34, 35));
+    assert_eq!(
+        evened.surfaces.layout(tree).size,
+        30,
+        "with a layout evened out"
+    );
+
+    let mut grown = focused_windowed_tree();
+    let _ = update(&mut grown, grid_resized(94, 24));
+    let _ = resized_in_nvim(&mut grown, tree_and_buffer_placed(38, 56));
+    assert_eq!(grown.surfaces.layout(tree).size, 30, "on a wider screen");
+}
+
+/// The tree's window placed at `tree` columns and the buffer window beside
+/// it at `buffer`, flush against it as [`focused_windowed_tree`]
+/// lays the two out, behind one flush.
+fn tree_and_buffer_placed(tree: u64, buffer: u64) -> Msg {
+    Msg::Redraw(vec![
+        UiEvent::WinPos {
+            grid: TREE_GRID,
+            win: TREE_WIN,
+            startrow: 0,
+            startcol: 0,
+            width: tree,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: 2,
+            win: crate::events::WinHandle(1000),
+            startrow: 0,
+            startcol: tree,
+            width: buffer,
+            height: 24,
+        },
+        UiEvent::Flush,
+    ])
+}
+
+/// A sidebar at its minimum, or one squeezing its one neighbour to the
+/// minimum, keeps the share it had: nvim reports the same layouts for a
+/// `<C-w>|` in the neighbour or in the sidebar, which is a zoom by hand.
+/// The cursor entering the squeezed window afterwards widens it to
+/// `winwidth`, which leaves the share alone as well, and so does a nudge
+/// that leaves the sidebar wider than the widest share. A drag to a width
+/// inside the shares is taken.
+#[test]
+fn a_sidebar_at_either_extreme_keeps_its_share() {
+    let tree = crate::native::geometry::NativeSurface::Tree;
+    let mut narrow = focused_windowed_tree();
+    let _ = resized_in_nvim(&mut narrow, tree_and_buffer_placed(1, 79));
+    assert_eq!(
+        narrow.surfaces.layout(tree).size,
+        30,
+        "the sidebar at its minimum was taken as its share"
+    );
+    let _ = resized_in_nvim(&mut narrow, tree_and_buffer_placed(20, 60));
+    assert_eq!(
+        narrow.surfaces.layout(tree).size,
+        30,
+        "the sidebar entered from its minimum was taken as its share"
+    );
+
+    let mut wide = focused_windowed_tree();
+    let _ = resized_in_nvim(&mut wide, tree_and_buffer_placed(79, 1));
+    assert_eq!(
+        wide.surfaces.layout(tree).size,
+        30,
+        "the sidebar squeezing its neighbour to the minimum was taken as its share"
+    );
+    let _ = resized_in_nvim(&mut wide, tree_and_buffer_placed(60, 20));
+    assert_eq!(
+        wide.surfaces.layout(tree).size,
+        30,
+        "the neighbour entered from its minimum gave the sidebar a share"
+    );
+    let _ = resized_in_nvim(&mut wide, tree_and_buffer_placed(58, 22));
+    assert_eq!(
+        wide.surfaces.layout(tree).size,
+        30,
+        "a nudge from the maximised sidebar, still wider than the widest share, was taken"
+    );
+    let _ = resized_in_nvim(&mut wide, tree_and_buffer_placed(50, 30));
+    assert_eq!(
+        wide.surfaces.layout(tree).size,
+        63,
+        "a drag after the zoom by hand ended gave the sidebar no share"
+    );
+}
+
+/// A terminal resize puts the tree back at its share with a request that
+/// spreads the cells it takes over every window beside it, two buffers or
+/// three, so the window next to it never pays alone. A resize key on the
+/// tree moves its edge, so the window next to it pays, as a dragged
+/// separator moves it.
+#[test]
+fn a_terminal_resize_spreads_the_trees_share_over_the_windows_beside_it() {
+    use crate::native::geometry::{share, NativeSurface};
+    for buffers in [2_u64, 3] {
+        let mut m = focused_windowed_tree();
+        let width = (79 - 24 - buffers) / buffers;
+        let mut placed = vec![UiEvent::WinPos {
+            grid: TREE_GRID,
+            win: TREE_WIN,
+            startrow: 0,
+            startcol: 0,
+            width: 24,
+            height: 24,
+        }];
+        for n in 0..buffers {
+            placed.push(UiEvent::GridResize {
+                grid: 2 + n,
+                width,
+                height: 24,
+            });
+            placed.push(UiEvent::WinPos {
+                grid: 2 + n,
+                win: crate::events::WinHandle(1000 + n),
+                startrow: 0,
+                startcol: 25 + n * (width + 1),
+                width,
+                height: 24,
+            });
+        }
+        placed.push(UiEvent::Flush);
+        let _ = update(&mut m, Msg::Redraw(placed));
+        let taken = update(&mut m, grid_resized(120, 24));
+        let cells = share(120, m.surfaces.layout(NativeSurface::Tree).size);
+        assert!(
+            matches!(
+                taken.as_slice(),
+                [Effect::Rpc(RpcCall::SpreadWindowSize { win, width: Some(w), height: None, .. })]
+                    if *win == TREE_WIN.0 && *w == cells
+            ),
+            "{buffers} buffers: the tree's share was not spread over them: {taken:?}"
+        );
+        let stepped = update(&mut m, key("<S-Right>"));
+        assert!(
+            matches!(
+                stepped.as_slice(),
+                [Effect::Rpc(RpcCall::SetWindowSize { win, .. })] if *win == TREE_WIN.0
+            ),
+            "{buffers} buffers: a resize key on the tree spread its edge: {stepped:?}"
+        );
+    }
+}
+
+/// The tree's window placed at `tree` columns and two buffer windows beside
+/// it at `a` and `b`, behind one flush.
+fn tree_and_two_buffers_placed(tree: u64, a: u64, b: u64) -> Msg {
+    Msg::Redraw(vec![
+        UiEvent::GridResize {
+            grid: 3,
+            width: b,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: TREE_GRID,
+            win: TREE_WIN,
+            startrow: 0,
+            startcol: 0,
+            width: tree,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: 2,
+            win: crate::events::WinHandle(1000),
+            startrow: 0,
+            startcol: tree + 1,
+            width: a,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: 3,
+            win: crate::events::WinHandle(1001),
+            startrow: 0,
+            startcol: tree + a + 2,
+            width: b,
+            height: 24,
+        },
+        UiEvent::Flush,
+    ])
+}
+
+/// A windowed tree at 24 columns beside two buffers, the first of them
+/// zoomed by the verb and shown zoomed: the tree and the second buffer are
+/// squeezed to one column.
+fn verb_zoomed_beside_tree() -> Model {
+    verb_zoomed_on(focused_windowed_tree())
+}
+
+/// [`verb_zoomed_beside_tree`] from `m`.
+fn verb_zoomed_on(mut m: Model) -> Model {
+    let _ = update(&mut m, tree_and_two_buffers_placed(24, 27, 27));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let generation = m.surfaces.layout_generation();
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, sizes, .. })]
+                if sizes.as_slice() == [(TREE_WIN.0, Some(24), None)]
+        ),
+        "the buffer zooms, carrying the tree's share: {effects:?}"
+    );
+    assert_eq!(
+        m.surfaces.layout_generation(),
+        generation + 1,
+        "the press spent a generation on a size it only read"
+    );
+    assert!(
+        !m.surfaces
+            .awaits_size(crate::native::geometry::NativeSurface::Tree),
+        "the press awaits a size no call of its own asked for"
+    );
+    let effects = reported(&mut m, tree_and_two_buffers_placed(1, 76, 1), 1000, None);
+    assert!(
+        !resizes(&effects),
+        "the zoom itself sent a size: {effects:?}"
+    );
+    assert_eq!(
+        m.surfaces
+            .layout(crate::native::geometry::NativeSurface::Tree)
+            .size,
+        30,
+        "the zoom set the share"
+    );
+    m
+}
+
+/// Whether `effects` end the zoom nvim keeps around the first buffer
+/// window: drop the layout nvim saved for it, or even the windows out.
+fn forgets_the_zoom(effects: &[Effect]) -> bool {
+    effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Rpc(RpcCall::ForgetZoom { win: 1000 } | RpcCall::EvenOutZoom { .. })
+        )
+    })
+}
+
+/// A zoom the verb made and the person ended with their own `<C-w>=` sets
+/// the pinned sidebar the zoom squeezed back to its share, and the squeezed
+/// width is never kept as one.
+#[test]
+fn a_zoom_ended_by_the_persons_own_equalize_puts_the_sidebar_back() {
+    let tree = crate::native::geometry::NativeSurface::Tree;
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(&mut m, tree_and_two_buffers_placed(1, 38, 39), 1000, None);
+    assert!(
+        resets_the_tree(&effects),
+        "the sidebar the zoom squeezed is not set back to its share: {effects:?}"
+    );
+    assert!(
+        forgets_the_zoom(&effects),
+        "nvim kept the layout of a zoom that ended: {effects:?}"
+    );
+    assert_eq!(
+        m.surfaces.layout(tree).size,
+        30,
+        "the squeezed width was kept as the share"
+    );
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// A zoom the verb made, then the person's own zoom of another window: the
+/// zoom the verb made is over, and the person's own is left standing, with
+/// the sidebar it squeezes neither resized nor taken as a share.
+#[test]
+fn a_zoom_the_person_makes_of_another_window_is_left_alone() {
+    let tree = crate::native::geometry::NativeSurface::Tree;
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(&mut m, tree_and_two_buffers_placed(1, 1, 76), 1000, None);
+    assert!(
+        !resizes(&effects),
+        "the person's own zoom was fought: {effects:?}"
+    );
+    assert!(
+        forgets_the_zoom(&effects),
+        "nvim kept the layout of a zoom that ended: {effects:?}"
+    );
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+    assert_eq!(
+        m.surfaces.layout(tree).size,
+        30,
+        "the squeezed width was kept as the share"
+    );
+}
+
+/// A zoom the verb made, ended by the person widening the sidebar past its
+/// share: only a surface the zoom left at its minimum is set back, so the
+/// sidebar keeps the width the person gave it.
+#[test]
+fn an_ended_zoom_leaves_a_sidebar_the_person_widened_alone() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(&mut m, tree_and_two_buffers_placed(40, 37, 1), 1000, None);
+    assert!(
+        !resizes(&effects),
+        "the widened sidebar was set back: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// A zoom the verb made whose window closes on a tabpage not shown ends
+/// without a size: the sidebar on the tabpage shown was never squeezed by
+/// it.
+#[test]
+fn a_zoom_closed_on_another_tabpage_resizes_nothing_here() {
+    let mut m = verb_zoomed_beside_tree();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinHide { grid: 2 },
+            UiEvent::WinHide { grid: 3 },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(m.surfaces.zooms.len(), 1, "the hidden zoom was dropped");
+    let effects = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: 2 },
+            UiEvent::GridDestroy { grid: 2 },
+            UiEvent::Flush,
+        ]),
+    );
+    assert!(
+        !resizes(&effects),
+        "a zoom on another tabpage resized the sidebar here: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+    assert!(m.surfaces.zooms.is_empty(), "the closed zoom is still held");
+}
+
+/// A replacement engine numbers its windows and grids from the start
+/// again, so a zoom recorded against the engine it replaces is dropped
+/// with that engine's windows.
+#[test]
+fn a_replaced_engine_takes_its_zooms_with_it() {
+    let mut m = verb_zoomed_beside_tree();
+    assert_eq!(m.surfaces.zooms.len(), 1);
+    m.forget_engine_windows();
+    assert!(
+        m.surfaces.zooms.is_empty(),
+        "a zoom of the dead engine is still held"
+    );
+}
+
+/// `placed` with the cursor moved into `grid` in the same flush.
+fn with_cursor_in(placed: Msg, grid: u64) -> Msg {
+    let Msg::Redraw(mut events) = placed else {
+        panic!("a placement is a redraw");
+    };
+    events.insert(
+        events.len() - 1,
+        UiEvent::GridCursorGoto {
+            grid,
+            row: 0,
+            col: 0,
+        },
+    );
+    Msg::Redraw(events)
+}
+
+/// The cursor moved into the buffer the zoom squeezed, which nvim widens
+/// to `winwidth`: the zoom stands, nothing is resized and nothing is
+/// forgotten. Moving back leaves it standing, the second press from the
+/// zoomed window puts the layout back, and the person's own `<C-w>|` from
+/// the squeezed buffer leaves the tree squeezed.
+#[test]
+fn entering_the_window_a_zoom_squeezed_keeps_the_zoom() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(
+        &mut m,
+        with_cursor_in(tree_and_two_buffers_placed(1, 57, 20), 3),
+        1000,
+        None,
+    );
+    assert!(
+        effects.iter().all(|e| !matches!(
+            e,
+            Effect::Rpc(
+                RpcCall::SetWindowSize { .. }
+                    | RpcCall::SpreadWindowSize { .. }
+                    | RpcCall::ZoomWindow { .. }
+                    | RpcCall::EvenOutZoom { .. }
+                    | RpcCall::ForgetZoom { .. }
+            )
+        )),
+        "entering the squeezed window ended the zoom: {effects:?}"
+    );
+    assert!(
+        matches!(m.surfaces.zooms.as_slice(), [record] if record.stage == crate::native::placement::Zoom::Shown),
+        "the zoom no longer stands: {:?}",
+        m.surfaces.zooms
+    );
+    let _ = update(
+        &mut m,
+        with_cursor_in(tree_and_two_buffers_placed(1, 57, 20), 2),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, .. })]
+        ),
+        "the second press from the zoomed window zoomed again: {effects:?}"
+    );
+
+    let mut own = verb_zoomed_beside_tree();
+    let _ = reported(
+        &mut own,
+        with_cursor_in(tree_and_two_buffers_placed(1, 57, 20), 3),
+        1000,
+        None,
+    );
+    let effects = reported(&mut own, tree_and_two_buffers_placed(1, 1, 76), 1000, None);
+    assert!(
+        !resizes(&effects),
+        "the person's own zoom from the squeezed window was fought: {effects:?}"
+    );
+}
+
+/// `tree | a | ((b | d) over c)`, each placed at the given columns behind
+/// one flush, with `b` and `d` 12 rows above `c`.
+fn column_over_pair_placed(tree: u64, a: u64, b: u64, d: u64, c: u64) -> Msg {
+    let mut events = vec![UiEvent::WinPos {
+        grid: TREE_GRID,
+        win: TREE_WIN,
+        startrow: 0,
+        startcol: 0,
+        width: tree,
+        height: 24,
+    }];
+    let right = tree + a + 2;
+    for (grid, win, startrow, startcol, width, height) in [
+        (2, 1000, 0, tree + 1, a, 24),
+        (3, 1001, 0, right, b, 12),
+        (4, 1002, 0, right + b + 1, d, 12),
+        (5, 1003, 13, right, c, 11),
+    ] {
+        events.push(UiEvent::GridResize {
+            grid,
+            width,
+            height,
+        });
+        events.push(UiEvent::WinPos {
+            grid,
+            win: crate::events::WinHandle(win),
+            startrow,
+            startcol,
+            width,
+            height,
+        });
+    }
+    events.push(UiEvent::Flush);
+    Msg::Redraw(events)
+}
+
+/// The verb's zoom of `a` in `tree | a | ((b | d) over c)` stands while the
+/// cursor visits `b` or `d`: nvim widens the entered window to `winwidth`,
+/// and `c` below the pair widens with it by the same columns, past
+/// `winwidth` itself. The second press from `a` puts the layout back.
+#[test]
+fn entering_a_squeezed_window_beside_another_over_a_third_keeps_the_zoom() {
+    for (grid, entered) in [
+        (3, column_over_pair_placed(1, 55, 20, 1, 22)),
+        (4, column_over_pair_placed(1, 55, 1, 20, 22)),
+    ] {
+        let mut m = focused_windowed_tree();
+        let _ = update(
+            &mut m,
+            with_cursor_in(column_over_pair_placed(24, 27, 13, 13, 27), 2),
+        );
+        let effects = update(&mut m, window_invoke("zoom"));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+            ),
+            "{effects:?}"
+        );
+        let _ = reported(&mut m, column_over_pair_placed(1, 74, 1, 1, 3), 1000, None);
+        let effects = reported(&mut m, with_cursor_in(entered, grid), 1000, None);
+        assert!(
+            !resizes(&effects) && !forgets_the_zoom(&effects),
+            "entering grid {grid} ended the zoom: {effects:?}"
+        );
+        assert!(
+            matches!(m.surfaces.zooms.as_slice(), [record] if record.stage == crate::native::placement::Zoom::Shown),
+            "entering grid {grid}: the zoom no longer stands: {:?}",
+            m.surfaces.zooms
+        );
+    }
+}
+
+/// A `<C-w>=` nvim reads while the verb's zoom stands ends it, though no
+/// window moves: nvim reports the zoom gone, and the tree goes back to its
+/// share with the windows around it evened out.
+#[test]
+fn an_equalize_that_moves_nothing_ends_the_zoom_and_puts_the_tree_back() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(&mut m, tree_and_two_buffers_placed(1, 76, 1), 0, None);
+    assert!(
+        resets_the_tree(&effects),
+        "the tree stayed squeezed: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// `placed` with every window and grid `rows` tall.
+fn rows_tall(placed: Msg, rows: u64) -> Msg {
+    let Msg::Redraw(mut events) = placed else {
+        panic!("a placement is a redraw");
+    };
+    for event in &mut events {
+        if let UiEvent::WinPos { height, .. } | UiEvent::GridResize { height, .. } = event {
+            *height = rows;
+        }
+    }
+    Msg::Redraw(events)
+}
+
+/// A terminal resize while the verb's zoom stands sends no size for the
+/// tree it squeezed, the zoom stands through nvim's answer at the new
+/// size, every window there taller than the zoom left it, and the second
+/// press puts the layout back.
+#[test]
+fn a_terminal_resize_keeps_the_zoom() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = update(&mut m, grid_resized(100, 30));
+    assert!(
+        !resizes(&effects),
+        "the resize set the squeezed tree back: {effects:?}"
+    );
+    let effects = reported(
+        &mut m,
+        rows_tall(tree_and_two_buffers_placed(1, 96, 1), 30),
+        1000,
+        None,
+    );
+    assert!(
+        !resizes(&effects) && !forgets_the_zoom(&effects),
+        "nvim's answer at the new size ended the zoom: {effects:?}"
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, .. })]
+        ),
+        "the second press after the resize zoomed again: {effects:?}"
+    );
+}
+
+/// A row the command line takes for a moment and gives back, as nvim lays
+/// a tabpage out under `cmdheight=0` while a command runs, leaves the
+/// verb's zoom standing: every window is one row shorter in one report and
+/// back in the next, and the second press puts the layout back.
+#[test]
+fn a_row_the_command_line_takes_and_gives_back_keeps_the_zoom() {
+    let mut m = verb_zoomed_beside_tree();
+    for rows in [23, 24] {
+        let effects = reported(
+            &mut m,
+            rows_tall(tree_and_two_buffers_placed(1, 76, 1), rows),
+            1000,
+            None,
+        );
+        assert!(
+            !resizes(&effects) && !forgets_the_zoom(&effects),
+            "the zoom ended at {rows} rows: {effects:?}"
+        );
+    }
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, .. })]
+        ),
+        "the second press zoomed again: {effects:?}"
+    );
+}
+
+/// A minimum nvim raises under the verb's zoom on a screen of the same
+/// size, as a winbar or a global status line does to a window squeezed on
+/// its rows, leaves the zoom standing while the window is still at its
+/// minimum. A move that lifts it off its minimum still ends the zoom.
+#[test]
+fn a_minimum_raised_under_the_zoom_keeps_it() {
+    let mut m = verb_zoomed_beside_tree();
+    let raised = reported(
+        &mut m,
+        tree_and_two_buffers_placed(2, 74, 2),
+        1000,
+        Some(&[TREE_WIN.0, 1001]),
+    );
+    assert!(
+        !resizes(&raised) && !forgets_the_zoom(&raised),
+        "the zoom ended at a raised minimum: {raised:?}"
+    );
+    assert_eq!(m.surfaces.zoomed_windows(), [1000]);
+    let _ = reported(
+        &mut m,
+        tree_and_two_buffers_placed(2, 70, 6),
+        1000,
+        Some(&[TREE_WIN.0]),
+    );
+    assert!(
+        m.surfaces.zooms.is_empty(),
+        "a window moved off its minimum left the zoom standing"
+    );
+}
+
+/// The share stays where it was through the widths the verb's zoom leaves
+/// the tree at: a hand zoom of another window and nvim placing the tree
+/// again, the cursor visiting the tree while the zoom stands, and a drag of
+/// the tree's edge that ends the zoom.
+#[test]
+fn a_width_a_zoom_leaves_the_tree_at_is_never_its_share() {
+    let tree = crate::native::geometry::NativeSurface::Tree;
+    let mut hand = verb_zoomed_beside_tree();
+    let _ = reported(&mut hand, tree_and_two_buffers_placed(1, 1, 76), 1000, None);
+    let _ = reported(&mut hand, tree_and_two_buffers_placed(1, 1, 76), 1000, None);
+    let _ = update(&mut hand, tree_and_two_buffers_placed(1, 1, 76));
+    assert_eq!(hand.surfaces.layout(tree).size, 30, "after a hand zoom");
+
+    let mut visited = verb_zoomed_beside_tree();
+    let _ = reported(
+        &mut visited,
+        with_cursor_in(tree_and_two_buffers_placed(20, 57, 1), TREE_GRID),
+        1000,
+        None,
+    );
+    assert!(
+        matches!(visited.surfaces.zooms.as_slice(), [record] if record.stage == crate::native::placement::Zoom::Shown),
+        "visiting the tree ended the zoom: {:?}",
+        visited.surfaces.zooms
+    );
+    assert_eq!(visited.surfaces.layout(tree).size, 30, "visiting the tree");
+
+    let mut dragged = verb_zoomed_beside_tree();
+    let _ = reported(
+        &mut dragged,
+        tree_and_two_buffers_placed(10, 67, 1),
+        1000,
+        None,
+    );
+    assert!(dragged.surfaces.zooms.is_empty(), "the drag left the zoom");
+    assert_eq!(
+        dragged.surfaces.layout(tree).size,
+        30,
+        "a drag that ended the zoom"
+    );
+}
+
+/// A window that grew in width over the verb's zoom fills the screen only
+/// where each window beside it is at its minimum width: one beside it at
+/// its minimum height alone leaves the person's resize an ordinary one, and
+/// the tree the zoom squeezed goes back to its share.
+#[test]
+fn a_window_beside_at_its_minimum_height_alone_is_no_hand_zoom() {
+    let mut m = verb_zoomed_beside_tree();
+    let mut report = layout_report(&m, &tree_and_two_buffers_placed(1, 40, 37), 1000, None);
+    for window in &mut report.windows {
+        if window.win == 1000 {
+            window.shortest = true;
+        }
+    }
+    let mut effects = update(&mut m, Msg::LayoutReported(report));
+    effects.extend(update(&mut m, tree_and_two_buffers_placed(1, 40, 37)));
+    assert!(
+        resets_the_tree(&effects),
+        "a window at its minimum height read as squeezed on width: {effects:?}"
+    );
+}
+
+/// A handler in the person's config that evens the windows out on a
+/// terminal resize leaves the window the zoom squeezed wider than its
+/// minimum in nvim's answer at the new size, which still names the zoom:
+/// the zoom has ended, and the tree goes back to its share of the grid
+/// view asked nvim for, which nvim answers ahead of drawing it.
+#[test]
+fn a_resize_the_config_evens_out_ends_the_zoom() {
+    let mut m = verb_zoomed_beside_tree();
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 100,
+            height: 30,
+        },
+    );
+    let effects = reported(
+        &mut m,
+        rows_tall(tree_and_two_buffers_placed(1, 48, 47), 30),
+        1000,
+        None,
+    );
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Rpc(RpcCall::EvenOutZoom { sizes, .. })
+                if sizes.as_slice() == [(TREE_WIN.0, Some(30), None)]
+        )),
+        "the evened layout was taken as the zoom: {effects:?}"
+    );
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// The zoomed window closed, its columns going to the tree beside it, so
+/// no surface is squeezed any more: the layout is put back all the same,
+/// since a window that keeps its own height or width stays where the zoom
+/// squeezed it otherwise.
+#[test]
+fn closing_the_zoomed_window_puts_the_layout_back_with_no_surface_squeezed() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: 2 },
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: TREE_WIN,
+                startrow: 0,
+                startcol: 0,
+                width: 40,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 3,
+                win: crate::events::WinHandle(1001),
+                startrow: 0,
+                startcol: 41,
+                width: 39,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+        0,
+        None,
+    );
+    assert!(
+        resets_the_tree(&effects),
+        "the close left the layout as nvim's close made it: {effects:?}"
+    );
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// `left | (top over (a | b))`, each placed at the given columns and rows
+/// behind one flush, with `top` 10 rows above `a` and `b`.
+fn nested_placed(left: u64, top: u64, a: u64, b: u64, rows: (u64, u64)) -> Msg {
+    let mut events = Vec::new();
+    for (grid, win, startrow, startcol, width, height) in [
+        (2, 1000, 0, 0, left, 24),
+        (3, 1001, 0, left + 1, top, rows.0),
+        (4, 1002, rows.0 + 1, left + 1, a, rows.1),
+        (5, 1003, rows.0 + 1, left + a + 2, b, rows.1),
+    ] {
+        events.push(UiEvent::GridResize {
+            grid,
+            width,
+            height,
+        });
+        events.push(UiEvent::WinPos {
+            grid,
+            win: crate::events::WinHandle(win),
+            startrow,
+            startcol,
+            width,
+            height,
+        });
+    }
+    events.push(UiEvent::Flush);
+    Msg::Redraw(events)
+}
+
+/// A zoom of the left window beside a split holding a side-by-side pair
+/// leaves the window above that pair wider and taller than `winminwidth`
+/// and `winminheight`, the shape a real nvim gives it. The zoom shows once
+/// nvim answers with it, a press while it is on its way sends nothing, the
+/// second press puts the layout back, and nvim's answer to that ends the
+/// zoom.
+#[test]
+fn a_zoom_over_nested_splits_shows_and_the_second_press_restores_it() {
+    let mut m = model();
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 80,
+            height: 24,
+        },
+    );
+    let _ = update(&mut m, nested_placed(30, 49, 24, 24, (10, 13)));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "the left window zooms: {effects:?}"
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        effects.is_empty(),
+        "a press while the zoom is on its way sent something: {effects:?}"
+    );
+    let _ = reported(
+        &mut m,
+        nested_placed(76, 3, 1, 1, (10, 13)),
+        1000,
+        Some(&[1001, 1002, 1003]),
+    );
+    assert!(
+        matches!(m.surfaces.zooms.as_slice(), [record] if record.stage == crate::native::placement::Zoom::Shown),
+        "the nested zoom never showed: {:?}",
+        m.surfaces.zooms
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, .. })]
+        ),
+        "the second press zoomed again: {effects:?}"
+    );
+    let _ = reported(&mut m, nested_placed(30, 49, 24, 24, (10, 13)), 0, None);
+    assert!(
+        m.surfaces.zooms.is_empty(),
+        "the restored layout still holds the zoom: {:?}",
+        m.surfaces.zooms
+    );
+}
+
+/// `:tabclose` of the tabpage a zoom the verb made stands on, with no tab
+/// line of view's to say which tabpage is shown: the tabpage nvim shows
+/// next keeps the tree the person's own zoom squeezed there, since none of
+/// the zoom's windows is laid out any more.
+#[test]
+fn closing_the_zoomed_tabpage_resizes_nothing_on_the_next() {
+    let place = |grid: u64, win: u64, startcol: u64, width: u64| UiEvent::WinPos {
+        grid,
+        win: crate::events::WinHandle(win),
+        startrow: 0,
+        startcol,
+        width,
+        height: 24,
+    };
+    let mut m = focused_windowed_tree();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinHide { grid: TREE_GRID },
+            UiEvent::GridResize {
+                grid: 3,
+                width: 40,
+                height: 24,
+            },
+            place(2, 1000, 0, 39),
+            place(3, 1001, 40, 40),
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "the buffer zooms: {effects:?}"
+    );
+    let _ = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            place(2, 1000, 0, 78),
+            place(3, 1001, 79, 1),
+            UiEvent::Flush,
+        ]),
+        1000,
+        None,
+    );
+    let closed = Msg::Redraw(vec![
+        UiEvent::WinClose { grid: 2 },
+        UiEvent::GridDestroy { grid: 2 },
+        UiEvent::WinClose { grid: 3 },
+        UiEvent::GridDestroy { grid: 3 },
+        UiEvent::GridResize {
+            grid: 8,
+            width: 78,
+            height: 24,
+        },
+        place(TREE_GRID, TREE_WIN.0, 0, 1),
+        place(8, 1008, 2, 78),
+        UiEvent::Flush,
+    ]);
+    let mut next = layout_report(&m, &closed, 0, None);
+    next.tab = 2;
+    let mut effects = update(&mut m, Msg::LayoutReported(next));
+    effects.extend(update(&mut m, closed));
+    assert!(
+        !resizes(&effects),
+        "the tabpage shown next had its tree resized: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+    assert!(m.surfaces.zooms.is_empty(), "the closed zoom is still held");
+}
+
+/// `left | (top over (a | b))` already zoomed by hand around `left`: the
+/// press asks for a zoom, nvim finds nothing to move and evens the layout
+/// out instead, its answer keeps no zoom, and the press after that zooms
+/// again.
+#[test]
+fn the_verb_on_a_nested_layout_zoomed_by_hand_evens_it_out() {
+    let mut m = model();
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 80,
+            height: 24,
+        },
+    );
+    let _ = update(
+        &mut m,
+        with_cursor_in(nested_placed(76, 3, 1, 1, (10, 13)), 2),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "the press on a layout zoomed by hand asked for no zoom: {effects:?}"
+    );
+    let effects = reported(&mut m, nested_placed(39, 40, 19, 20, (11, 12)), 0, None);
+    assert!(
+        !forgets_the_zoom(&effects),
+        "the press nvim evened out read as a zoom ended outside the verb: {effects:?}"
+    );
+    assert!(
+        m.surfaces.zooms.is_empty(),
+        "the evened layout still holds a zoom: {:?}",
+        m.surfaces.zooms
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "the evened layout did not zoom: {effects:?}"
+    );
+}
+
+/// A press whose answer moves no window: nvim keeps no zoom, so the press
+/// after it asks for a zoom again and no press is left sending nothing.
+#[test]
+fn a_zoom_that_moves_nothing_never_holds_the_verb() {
+    let mut m = vsplit_model();
+    let flushed = |m: &mut Model| {
+        let _ = reported(m, Msg::Redraw(vec![UiEvent::Flush]), 0, None);
+    };
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 6,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    for restore in [false, false, false] {
+        let effects = update(&mut m, window_invoke("zoom"));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Rpc(RpcCall::ZoomWindow { restore: sent, .. })] if *sent == restore
+            ),
+            "the press after an answer that moved nothing sent {effects:?}"
+        );
+        flushed(&mut m);
+    }
+}
+
+/// `tree | x | (a over (b | c))` at `widths` behind one flush, with `a`
+/// `rows.0` rows tall above `b` and `c` at `rows.1`.
+fn tree_beside_nested_placed(widths: [u64; 5], rows: (u64, u64)) -> Msg {
+    let [tree, x, a, b, c] = widths;
+    let mut events = vec![UiEvent::WinPos {
+        grid: TREE_GRID,
+        win: TREE_WIN,
+        startrow: 0,
+        startcol: 0,
+        width: tree,
+        height: 24,
+    }];
+    for (grid, win, startrow, startcol, width, height) in [
+        (2, 1000, 0, tree + 1, x, 24),
+        (3, 1001, 0, tree + x + 2, a, rows.0),
+        (4, 1002, rows.0 + 1, tree + x + 2, b, rows.1),
+        (5, 1003, rows.0 + 1, tree + x + b + 3, c, rows.1),
+    ] {
+        events.push(UiEvent::GridResize {
+            grid,
+            width,
+            height,
+        });
+        events.push(UiEvent::WinPos {
+            grid,
+            win: crate::events::WinHandle(win),
+            startrow,
+            startcol,
+            width,
+            height,
+        });
+    }
+    events.push(UiEvent::Flush);
+    Msg::Redraw(events)
+}
+
+/// The verb zooms the window above a side-by-side pair, and the person
+/// then zooms the window beside it by hand: nvim reads the window above
+/// the pair as narrow as the pair allows, so the person's zoom is left
+/// standing with the tree squeezed under it.
+#[test]
+fn a_zoom_the_person_makes_of_another_window_in_a_nested_layout_is_left_alone() {
+    let mut m = focused_windowed_tree();
+    let _ = update(
+        &mut m,
+        with_cursor_in(tree_beside_nested_placed([24, 26, 28, 13, 14], (10, 13)), 3),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "the window above the pair zooms: {effects:?}"
+    );
+    let _ = reported(
+        &mut m,
+        tree_beside_nested_placed([1, 1, 76, 38, 37], (22, 1)),
+        1001,
+        None,
+    );
+    assert!(
+        matches!(m.surfaces.zooms.as_slice(), [record] if record.stage == crate::native::placement::Zoom::Shown),
+        "the zoom never showed: {:?}",
+        m.surfaces.zooms
+    );
+    let effects = reported(
+        &mut m,
+        tree_beside_nested_placed([1, 74, 3, 1, 1], (22, 1)),
+        1001,
+        Some(&[TREE_WIN.0, 1001, 1002, 1003]),
+    );
+    assert!(
+        !resizes(&effects),
+        "the person's own nested zoom was fought: {effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::ForgetZoom { win: 1001 }))),
+        "nvim kept the layout of a zoom that ended: {effects:?}"
+    );
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// The verb zooms a buffer, the cursor moves into the buffer it squeezed,
+/// and the press comes from there: the zoom is put back, and the tree
+/// keeps the share it had before the zoom.
+#[test]
+fn the_press_from_the_window_the_cursor_moved_into_puts_the_zoom_back() {
+    let tree = crate::native::geometry::NativeSurface::Tree;
+    let mut m = verb_zoomed_beside_tree();
+    let _ = reported(
+        &mut m,
+        with_cursor_in(tree_and_two_buffers_placed(1, 57, 20), 3),
+        1000,
+        None,
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, .. })]
+        ),
+        "the press from the entered window zoomed over the zoom: {effects:?}"
+    );
+    let effects = reported(&mut m, tree_and_two_buffers_placed(24, 27, 27), 0, None);
+    assert!(
+        !forgets_the_zoom(&effects),
+        "the restored zoom read as ended outside the verb: {effects:?}"
+    );
+    assert!(
+        m.surfaces.zooms.is_empty(),
+        "the restored layout still holds the zoom: {:?}",
+        m.surfaces.zooms
+    );
+    assert_eq!(m.surfaces.layout(tree).size, 30, "the tree's share moved");
+}
+
+/// The cursor moved through the buffer the zoom squeezed, and then a
+/// `<C-w>=` on a narrow terminal leaves the tree no wider than
+/// `'winwidth'`: the tree was never entered, so the zoom reads as ended.
+#[test]
+fn an_equalize_on_a_narrow_terminal_ends_a_zoom_the_cursor_moved_through() {
+    let mut m = verb_zoomed_beside_tree();
+    let _ = reported(
+        &mut m,
+        with_cursor_in(tree_and_two_buffers_placed(1, 57, 20), 3),
+        1000,
+        None,
+    );
+    let effects = reported(
+        &mut m,
+        with_cursor_in(tree_and_two_buffers_placed(20, 38, 20), 3),
+        1000,
+        None,
+    );
+    assert!(
+        forgets_the_zoom(&effects),
+        "the equalize did not end the zoom: {effects:?}"
+    );
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// Each window placed at its rect (grid, window, row, column, columns,
+/// rows), with the cursor in `cursor`, behind one flush.
+fn rects_placed(rects: &[(u64, u64, u64, u64, u64, u64)], cursor: u64) -> Msg {
+    let mut events = Vec::new();
+    for &(grid, win, startrow, startcol, width, height) in rects {
+        events.push(UiEvent::GridResize {
+            grid,
+            width,
+            height,
+        });
+        events.push(UiEvent::WinPos {
+            grid,
+            win: crate::events::WinHandle(win),
+            startrow,
+            startcol,
+            width,
+            height,
+        });
+    }
+    events.push(UiEvent::GridCursorGoto {
+        grid: cursor,
+        row: 0,
+        col: 0,
+    });
+    events.push(UiEvent::Flush);
+    Msg::Redraw(events)
+}
+
+/// The press on a layout the person zoomed by hand, read off two layouts
+/// view's own rects cannot tell from an unzoomed one: nvim 0.12's answer to
+/// `wincmd |` on the left window of
+/// `Q | (P over ((d|e) over f | a over (b|c)))` at 120x40, and its answer
+/// to `wincmd _` on the top window of `A over B` under `winbar=%f`, where
+/// B keeps its winbar row above `winminheight`. The press asks nvim for a
+/// zoom, nvim finds the layout already zoomed and evens it out, and its
+/// answer keeps no zoom and forgets none.
+#[test]
+fn a_press_on_a_layout_zoomed_by_hand_is_evened_out_by_nvim() {
+    let staggered = [
+        (2, 1000, 0, 0, 112, 38),
+        (3, 1001, 0, 113, 7, 12),
+        (4, 1002, 13, 113, 1, 4),
+        (5, 1003, 13, 115, 1, 4),
+        (6, 1004, 18, 113, 3, 20),
+        (7, 1005, 13, 117, 3, 14),
+        (8, 1006, 28, 117, 1, 10),
+        (9, 1007, 28, 119, 1, 10),
+    ];
+    let winbar = [(2, 1000, 0, 0, 80, 19), (3, 1001, 20, 0, 80, 2)];
+    for (size, rects) in [((120, 40), &staggered[..]), ((80, 24), &winbar[..])] {
+        let mut m = model();
+        let _ = update(
+            &mut m,
+            Msg::Resized {
+                width: size.0,
+                height: size.1,
+            },
+        );
+        let _ = update(&mut m, rects_placed(rects, 2));
+        let effects = update(&mut m, window_invoke("zoom"));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+            ),
+            "the press asked for no zoom: {effects:?}"
+        );
+        let evened: Vec<_> = rects
+            .iter()
+            .map(|&(grid, win, row, col, _, _)| (grid, win, row, col, 10, 10))
+            .collect();
+        let effects = reported(&mut m, rects_placed(&evened, 2), 0, Some(&[]));
+        assert!(
+            m.surfaces.zooms.is_empty() && !forgets_the_zoom(&effects),
+            "nvim evened the layout out and view still holds a zoom: {effects:?} {:?}",
+            m.surfaces.zooms
+        );
+        let effects = update(&mut m, window_invoke("zoom"));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+            ),
+            "the evened layout did not zoom: {effects:?}"
+        );
+    }
+}
+
+/// The verb zooms a buffer beside the tree, then `:vsplit` from the zoomed
+/// window halves it: a window opened since the zoom ends it, and the tree
+/// the zoom squeezed goes back to its share.
+#[test]
+fn a_split_while_zoomed_ends_the_zoom() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: 9,
+                width: 37,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: TREE_WIN,
+                startrow: 0,
+                startcol: 0,
+                width: 1,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 9,
+                win: crate::events::WinHandle(1009),
+                startrow: 0,
+                startcol: 2,
+                width: 37,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 40,
+                width: 38,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 3,
+                win: crate::events::WinHandle(1001),
+                startrow: 0,
+                startcol: 79,
+                width: 1,
+                height: 24,
+            },
+            UiEvent::GridCursorGoto {
+                grid: 9,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+        1000,
+        None,
+    );
+    assert!(
+        forgets_the_zoom(&effects),
+        "a split while zoomed kept the zoom: {effects:?}"
+    );
+    assert!(
+        resets_the_tree(&effects),
+        "the tree the zoom squeezed was left squeezed: {effects:?}"
+    );
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// `winbar=%f`, `tree | (A over B)`: the verb zooms A, then the person
+/// zooms B by hand. A keeps its winbar row above `winminheight`, and nvim
+/// reads it squeezed all the same, so the person's zoom is left standing.
+#[test]
+fn a_zoom_the_person_makes_of_another_window_under_a_winbar_is_left_alone() {
+    let mut m = focused_windowed_tree();
+    let lay = |tree: u64, a: (u64, u64, u64), b: (u64, u64, u64), cursor: u64| {
+        let mut rects = vec![(TREE_GRID, TREE_WIN.0, 0, 0, tree, 22)];
+        for (grid, win, (row, width, height)) in [(2, 1000, a), (3, 1001, b)] {
+            rects.push((grid, win, row, tree + 1, width, height));
+        }
+        rects_placed(&rects, cursor)
+    };
+    let _ = update(&mut m, lay(24, (0, 55, 10), (11, 55, 11), 2));
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "A zooms: {effects:?}"
+    );
+    let _ = reported(
+        &mut m,
+        lay(1, (0, 78, 19), (20, 78, 2), 2),
+        1000,
+        Some(&[TREE_WIN.0, 1001]),
+    );
+    assert!(
+        matches!(m.surfaces.zooms.as_slice(), [record] if record.stage == crate::native::placement::Zoom::Shown),
+        "the zoom never showed: {:?}",
+        m.surfaces.zooms
+    );
+    let effects = reported(
+        &mut m,
+        lay(1, (0, 78, 2), (3, 78, 19), 3),
+        1000,
+        Some(&[TREE_WIN.0, 1000]),
+    );
+    assert!(
+        !resizes(&effects),
+        "the person's own zoom was fought: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// A report nvim sent before it ran the press (a resize in flight, a
+/// remote round trip) arrives first, and only then the zoom: the stale
+/// report leaves the press waiting, and the person's own `<C-w>=` after
+/// the zoom still sets the tree back to its share.
+#[test]
+fn a_report_from_before_the_press_leaves_the_zoom_waiting() {
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, tree_and_two_buffers_placed(24, 27, 27));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "the buffer zooms: {effects:?}"
+    );
+    let in_flight = tree_and_two_buffers_placed(24, 27, 27);
+    let mut stale = layout_report(&m, &in_flight, 0, None);
+    stale.generation -= 1;
+    let _ = update(&mut m, Msg::LayoutReported(stale));
+    let _ = update(&mut m, in_flight);
+    assert!(
+        matches!(m.surfaces.zooms.as_slice(), [record] if record.stage == crate::native::placement::Zoom::Asked),
+        "a report from before the press answered it: {:?}",
+        m.surfaces.zooms
+    );
+    let _ = reported(&mut m, tree_and_two_buffers_placed(1, 76, 1), 1000, None);
+    let effects = reported(&mut m, tree_and_two_buffers_placed(1, 38, 39), 1000, None);
+    assert!(
+        resets_the_tree(&effects),
+        "the tree was left squeezed after the zoom ended: {effects:?}"
+    );
+}
+
+/// A layout nvim reports from another tabpage leaves the zoom the verb made
+/// standing, though none of the zoom's windows is in it, and the press
+/// back on the zoom's own tabpage puts the layout back.
+#[test]
+fn a_report_from_another_tabpage_leaves_the_zoom_standing() {
+    let mut m = verb_zoomed_beside_tree();
+    let other = Msg::Redraw(vec![
+        UiEvent::WinHide { grid: TREE_GRID },
+        UiEvent::WinHide { grid: 2 },
+        UiEvent::WinHide { grid: 3 },
+        UiEvent::GridResize {
+            grid: 8,
+            width: 80,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: 8,
+            win: crate::events::WinHandle(1008),
+            startrow: 0,
+            startcol: 0,
+            width: 80,
+            height: 24,
+        },
+        UiEvent::Flush,
+    ]);
+    let mut report = layout_report(&m, &other, 0, None);
+    report.tab = 2;
+    let mut effects = update(&mut m, Msg::LayoutReported(report));
+    effects.extend(update(&mut m, other));
+    assert!(
+        !forgets_the_zoom(&effects),
+        "a report from another tabpage ended the zoom: {effects:?}"
+    );
+    assert!(
+        matches!(m.surfaces.zooms.as_slice(), [record] if record.stage == crate::native::placement::Zoom::Shown),
+        "the zoom no longer stands: {:?}",
+        m.surfaces.zooms
+    );
+}
+
+/// Whether `effects` set the tree back to its 24-column share.
+fn resets_the_tree(effects: &[Effect]) -> bool {
+    effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Rpc(RpcCall::EvenOutZoom { sizes, .. })
+                if sizes.as_slice() == [(TREE_WIN.0, Some(24), None)]
+        )
+    })
+}
+
+/// Whether `effects` resize any window: a size request, or a layout put
+/// back or evened out.
+fn resizes(effects: &[Effect]) -> bool {
+    effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Rpc(
+                RpcCall::SetWindowSize { .. }
+                    | RpcCall::SpreadWindowSize { .. }
+                    | RpcCall::ZoomWindow { .. }
+                    | RpcCall::EvenOutZoom { .. }
+            )
+        )
+    })
+}
+
+/// The tree beside two buffers with the cursor in the first, and the
+/// press made there. nvim's answer zooms the second buffer: a `<C-w>l`
+/// reached nvim ahead of the press, and view had not drawn it.
+fn press_racing_a_window_switch() -> Model {
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, tree_and_two_buffers_placed(24, 27, 27));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "the buffer zooms: {effects:?}"
+    );
+    let _ = reported(
+        &mut m,
+        with_cursor_in(tree_and_two_buffers_placed(1, 1, 76), 3),
+        1001,
+        None,
+    );
+    m
+}
+
+/// A press that reached nvim after a window switch view had not drawn
+/// zooms the window nvim zoomed: the zoom shows around it, and the second
+/// press puts the layout back.
+#[test]
+fn a_press_racing_a_window_switch_zooms_the_window_nvim_zoomed() {
+    let mut m = press_racing_a_window_switch();
+    assert!(
+        matches!(
+            m.surfaces.zooms.as_slice(),
+            [record] if record.stage == crate::native::placement::Zoom::Shown
+                && record.win.0 == 1001
+        ),
+        "the zoom nvim made is not held: {:?}",
+        m.surfaces.zooms
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, .. })]
+        ),
+        "nvim holds a zoom around 1001, and the second press must restore it: {effects:?}"
+    );
+}
+
+/// The same race, and then the person's own `<C-w>=`: the zoom nvim made
+/// ends, and the tree goes back to its share with the layout the zoom
+/// saved, which is kept for that call.
+#[test]
+fn an_equalize_after_a_press_racing_a_window_switch_puts_the_tree_back() {
+    let mut m = press_racing_a_window_switch();
+    let effects = reported(
+        &mut m,
+        with_cursor_in(tree_and_two_buffers_placed(1, 38, 39), 3),
+        1001,
+        None,
+    );
+    assert!(
+        resets_the_tree(&effects),
+        "the tree the zoom squeezed was left squeezed: {effects:?}"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::ForgetZoom { .. }))),
+        "the layout the zoom saved was dropped before the tree went back: {effects:?}"
+    );
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// `tree | a | (b over c)` at the given columns, `b` 11 rows above `c` at
+/// 12, with the cursor in `cursor`.
+fn tree_beside_a_column_placed(tree: u64, a: u64, column: u64, cursor: u64) -> Msg {
+    rects_placed(
+        &[
+            (TREE_GRID, TREE_WIN.0, 0, 0, tree, 24),
+            (2, 1000, 0, tree + 1, a, 24),
+            (3, 1001, 0, tree + a + 2, column, 11),
+            (4, 1002, 12, tree + a + 2, column, 12),
+        ],
+        cursor,
+    )
+}
+
+/// nvim 0.12's answer to the verb's zoom of `a` in `tree | a | (b over c)`,
+/// then to `<C-w>l` into `b`, which widens `b` and `c` to `winwidth`, and
+/// then to `<C-w>|` there: the zoom stands through the visit, and the
+/// person's zoom of `b`'s column, which leaves `c` its rows, is left
+/// standing with the tree squeezed under it, as the same key is in a flat
+/// layout.
+#[test]
+fn widening_a_split_in_a_nested_column_by_hand_is_left_alone() {
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, tree_beside_a_column_placed(24, 27, 26, 2));
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "a zooms: {effects:?}"
+    );
+    let _ = reported(&mut m, tree_beside_a_column_placed(1, 76, 1, 2), 1000, None);
+    let effects = reported(
+        &mut m,
+        tree_beside_a_column_placed(1, 57, 20, 3),
+        1000,
+        None,
+    );
+    assert!(
+        !forgets_the_zoom(&effects) && !resizes(&effects),
+        "entering b, which widens c beside it, ended the zoom: {effects:?}"
+    );
+    assert_eq!(m.surfaces.zooms.len(), 1, "the zoom no longer stands");
+    let effects = reported(&mut m, tree_beside_a_column_placed(1, 1, 76, 3), 1000, None);
+    assert!(
+        !resizes(&effects),
+        "the person's own zoom of b's column was fought: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+    assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// `tree | (a over b)`: the verb zooms `a`, and the person's own `<C-w>=`
+/// evens `a` and `b` out while the pinned tree keeps its one column. The
+/// tree spans every row, so it takes no rows from anything, and the zoom
+/// reads as ended: the tree goes back to its share.
+#[test]
+fn an_equalize_of_a_stacked_zoom_puts_the_tree_back() {
+    let lay = |tree: u64, a: (u64, u64), b: (u64, u64)| {
+        rects_placed(
+            &[
+                (TREE_GRID, TREE_WIN.0, 0, 0, tree, 22),
+                (2, 1000, a.0, tree + 1, 79 - tree, a.1),
+                (3, 1001, b.0, tree + 1, 79 - tree, b.1),
+            ],
+            2,
+        )
+    };
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, lay(24, (0, 10), (11, 11)));
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "a zooms: {effects:?}"
+    );
+    let _ = reported(&mut m, lay(1, (0, 20), (21, 1)), 1000, None);
+    let effects = reported(&mut m, lay(1, (0, 10), (11, 11)), 1000, None);
+    assert!(
+        resets_the_tree(&effects),
+        "the tree the zoom squeezed was left squeezed: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+}
+
+/// The redraw of the person's own `<C-w>=` arrives ahead of nvim's report
+/// of it, which is the order while the command line is open: the flush
+/// takes no size as the tree's share, and the report then sets the tree
+/// back to it.
+#[test]
+fn an_equalize_drawn_before_its_report_puts_the_tree_back() {
+    let tree = crate::native::geometry::NativeSurface::Tree;
+    let mut m = verb_zoomed_beside_tree();
+    let equalized = tree_and_two_buffers_placed(1, 38, 39);
+    let report = layout_report(&m, &equalized, 1000, None);
+    let mut effects = update(&mut m, equalized);
+    assert_eq!(
+        m.surfaces.layout(tree).size,
+        30,
+        "the squeezed width was kept as the share"
+    );
+    effects.extend(update(&mut m, Msg::LayoutReported(report)));
+    assert!(
+        resets_the_tree(&effects),
+        "the tree the zoom squeezed was left squeezed: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+    assert_eq!(m.surfaces.layout(tree).size, 30, "the share moved");
+}
+
+/// The zoomed buffer closed, its neighbour taking the columns it gave up:
+/// the zoom ends with its window gone, and the tree goes back to its
+/// share.
+#[test]
+fn closing_the_zoomed_window_puts_the_tree_back() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: 2 },
+            UiEvent::GridDestroy { grid: 2 },
+            UiEvent::GridResize {
+                grid: 3,
+                width: 78,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 3,
+                win: crate::events::WinHandle(1001),
+                startrow: 0,
+                startcol: 2,
+                width: 78,
+                height: 24,
+            },
+            UiEvent::GridCursorGoto {
+                grid: 3,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+        1000,
+        None,
+    );
+    assert!(
+        resets_the_tree(&effects),
+        "the tree the zoom squeezed was left squeezed: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+}
+
+/// `winheight=999`, `tree | (a over b over c)`: the verb zooms `a`, and
+/// `:close` there moves the cursor into `b`, which takes `a`'s rows inside
+/// the room `winheight` gives a window the cursor enters. Every window
+/// left is where the zoom left it, and the zoom ends all the same, since
+/// its window is gone: the tree goes back to its share.
+#[test]
+fn closing_the_zoomed_window_under_a_tall_winheight_puts_the_tree_back() {
+    let column = |tree: u64, width: u64, rows: [(u64, u64, u64, u64); 3], cursor: u64| {
+        let mut rects = vec![(TREE_GRID, TREE_WIN.0, 0, 0, tree, 24)];
+        for (grid, win, row, height) in rows {
+            rects.push((grid, win, row, tree + 1, width, height));
+        }
+        rects_placed(&rects, cursor)
+    };
+    let mut m = focused_windowed_tree();
+    let _ = update(
+        &mut m,
+        column(
+            24,
+            55,
+            [(2, 1000, 0, 18), (3, 1001, 19, 2), (4, 1002, 22, 2)],
+            2,
+        ),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "a zooms: {effects:?}"
+    );
+    let _ = reported(
+        &mut m,
+        column(
+            1,
+            78,
+            [(2, 1000, 0, 20), (3, 1001, 21, 1), (4, 1002, 23, 1)],
+            2,
+        ),
+        1000,
+        None,
+    );
+    let Msg::Redraw(mut closed) = column(
+        1,
+        78,
+        [(2, 1000, 0, 20), (3, 1001, 0, 22), (4, 1002, 23, 1)],
+        3,
+    ) else {
+        panic!("a placement is a redraw");
+    };
+    closed.retain(|event| {
+        !matches!(
+            event,
+            UiEvent::WinPos { grid: 2, .. } | UiEvent::GridResize { grid: 2, .. }
+        )
+    });
+    closed.insert(0, UiEvent::GridDestroy { grid: 2 });
+    closed.insert(0, UiEvent::WinClose { grid: 2 });
+    let closed = Msg::Redraw(closed);
+    let mut report = layout_report(&m, &closed, 1000, None);
+    report.focus = (20, 999);
+    let mut effects = update(&mut m, Msg::LayoutReported(report));
+    effects.extend(update(&mut m, closed));
+    assert!(
+        resets_the_tree(&effects),
+        "the tree the zoom squeezed was left squeezed: {effects:?}"
+    );
+    assert!(forgets_the_zoom(&effects), "{effects:?}");
+    assert!(m.surfaces.zooms.is_empty(), "the closed zoom is still held");
+}
+
+/// A windowed surface on a tabpage not shown is left out of the sizes a
+/// press carries: nvim would resize it there, and no placement of it comes
+/// until that tabpage is shown again.
+#[test]
+fn the_second_press_leaves_a_surface_on_another_tabpage_alone() {
+    let tree = crate::native::geometry::NativeSurface::Tree;
+    let mut m = focused_windowed_tree();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinHide { grid: TREE_GRID },
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, sizes, .. })] if sizes.is_empty()
+        ),
+        "the hidden sidebar was listed: {effects:?}"
+    );
+    assert!(
+        !m.surfaces.awaits_size(tree),
+        "a size was asked for a window nvim will not place"
     );
 }
 
@@ -21784,10 +25490,225 @@ fn to_tabpage_asks_the_engine_for_the_focused_window_and_the_destination() {
         matches!(
             effects.as_slice(),
             [Effect::Rpc(RpcCall::MoveWindowToTabpage { win, destination })]
-                if *win == 2000 && *destination == 3
+                if *win == 2000 && *destination == TabpageDestination::Tabpage(3)
         ),
         "to_tabpage_3 must move the focused window's handle to tabpage 3: {effects:?}"
     );
+}
+
+/// `window to_tabpage_<N>` typed behind the `<Esc>` that leaves a
+/// windowed tree moves the window that `<Esc>` puts the cursor back in,
+/// though nvim's redraw of the move has not arrived.
+#[test]
+fn to_tabpage_behind_leaving_the_tree_moves_the_window_the_cursor_returns_to() {
+    let mut m = windowed_tree_model();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let generation = opened_generation(&update(&mut m, tree_toggle()));
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: crate::native::geometry::NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let _ = update(&mut m, tree_window_placed());
+    let _ = update(&mut m, key("<Esc>"));
+    let effects = update(&mut m, window_invoke("to_tabpage_2"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::MoveWindowToTabpage { win, destination })]
+                if *win == 1000 && *destination == TabpageDestination::Tabpage(2)
+        ),
+        "the move took a window other than the one <Esc> returns to: {effects:?}"
+    );
+}
+
+/// nvim keeps the previous window per tabpage, so a window the cursor
+/// passed through on another tabpage is not where `<Esc>` from the tree
+/// returns: `to_tabpage` and `zoom` behind the leave ignore it and answer as
+/// they do with no previous window recorded.
+#[test]
+fn a_previous_window_on_another_tabpage_is_not_where_leaving_the_tree_returns() {
+    const OTHER_TAB_GRID: u64 = 3;
+    let mut m = windowed_tree_model();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let generation = opened_generation(&update(&mut m, tree_toggle()));
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: crate::native::geometry::NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let _ = update(&mut m, tree_window_placed());
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinHide { grid: 2 },
+            UiEvent::WinHide { grid: TREE_GRID },
+            UiEvent::GridResize {
+                grid: OTHER_TAB_GRID,
+                width: 80,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: OTHER_TAB_GRID,
+                win: crate::events::WinHandle(1002),
+                startrow: 0,
+                startcol: 0,
+                width: 80,
+                height: 24,
+            },
+            UiEvent::GridCursorGoto {
+                grid: OTHER_TAB_GRID,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinHide {
+                grid: OTHER_TAB_GRID,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 24,
+                width: 56,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: TREE_WIN,
+                startrow: 0,
+                startcol: 0,
+                width: 24,
+                height: 24,
+            },
+            UiEvent::GridCursorGoto {
+                grid: TREE_GRID,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let _ = update(&mut m, key("<Esc>"));
+    for verb in ["to_tabpage_2", "zoom"] {
+        let effects = update(&mut m, window_invoke(verb));
+        assert!(
+            effects.iter().all(|effect| !matches!(
+                effect,
+                Effect::Rpc(RpcCall::MoveWindowToTabpage { .. } | RpcCall::Input { .. })
+            )),
+            "window {verb} acted on the window recorded on the other tabpage: {effects:?}"
+        );
+    }
+}
+
+/// A float hidden on the current tabpage is no target either: when the
+/// window left before the tree is one nvim has since made a float and
+/// hidden, `zoom` and `to_tabpage` show the no-target notice and send
+/// nothing.
+#[test]
+fn a_hidden_float_left_before_the_tree_is_no_target() {
+    const FLOAT_GRID: u64 = 9;
+    let mut m = windowed_tree_model();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: FLOAT_GRID,
+                width: 20,
+                height: 5,
+            },
+            UiEvent::WinPos {
+                grid: FLOAT_GRID,
+                win: crate::events::WinHandle(1005),
+                startrow: 0,
+                startcol: 40,
+                width: 20,
+                height: 5,
+            },
+            UiEvent::GridCursorGoto {
+                grid: FLOAT_GRID,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let generation = opened_generation(&update(&mut m, tree_toggle()));
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: crate::native::geometry::NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let _ = update(&mut m, tree_window_placed());
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinFloatPos {
+                grid: FLOAT_GRID,
+                win: crate::events::WinHandle(1005),
+                anchor: crate::events::FloatAnchor::NorthWest,
+                anchor_grid: 1,
+                zindex: 50,
+                compindex: 0,
+                screen_row: 2,
+                screen_col: 40,
+            },
+            UiEvent::WinHide { grid: FLOAT_GRID },
+            UiEvent::Flush,
+        ]),
+    );
+    let _ = update(&mut m, key("<Esc>"));
+    for verb in ["to_tabpage_2", "zoom"] {
+        let effects = update(&mut m, window_invoke(verb));
+        assert!(
+            effects.iter().all(|effect| !matches!(
+                effect,
+                Effect::Rpc(RpcCall::MoveWindowToTabpage { .. } | RpcCall::Input { .. })
+            )),
+            "window {verb} acted on the hidden float: {effects:?}"
+        );
+        assert!(
+            visible_texts(&m)
+                .iter()
+                .any(|line| line.contains(&format!("window {}", verb.trim_end_matches("_2")))),
+            "window {verb} raised no notice"
+        );
+    }
 }
 
 /// `window to_tabpage_<N>` with no focused window moves nothing and says

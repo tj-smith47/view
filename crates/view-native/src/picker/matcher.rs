@@ -95,8 +95,15 @@ pub enum WorkerRequest {
 /// picker reuse one `Session`; a close still tears the session down and a
 /// reopen re-walks the tree (see [`WorkerRequest::Close`]), so a stale
 /// corpus can never outlive the overlay that gathered it.
-pub fn spawn<S: MsgSink + Send + 'static>(rx: Receiver<WorkerRequest>, tx: S) -> JoinHandle<()> {
-    std::thread::spawn(move || run(&rx, &tx))
+///
+/// # Errors
+///
+/// Returns the error the host refused the thread with.
+pub fn spawn<S: MsgSink + Send + 'static>(
+    rx: Receiver<WorkerRequest>,
+    tx: S,
+) -> std::io::Result<JoinHandle<()>> {
+    crate::spawn_thread("view-picker", move || run(&rx, &tx))
 }
 
 /// One cached matcher instance plus the source it was built for.
@@ -276,9 +283,21 @@ fn handle_query<S: MsgSink>(
     tx: &S,
 ) -> Result<WorkerRequest, RecvError> {
     ensure_session(session, &request.source);
+    query_session(session, request, rx, tx)
+}
+
+/// Runs `request` against the session [`handle_query`] has just ensured:
+/// seeds or scans its source, reparses the pattern, streams until done or
+/// preempted, and drops the session if its matcher failed.
+fn query_session<S: MsgSink>(
+    session: &mut Option<Session>,
+    request: MatchRequest,
+    rx: &Receiver<WorkerRequest>,
+    tx: &S,
+) -> Result<WorkerRequest, RecvError> {
     let Some(active) = session.as_mut() else {
-        // `ensure_session` always leaves `session` populated; this arm
-        // exists only so the match stays total for the borrow checker.
+        // the caller always leaves `session` populated; this arm exists
+        // only so the match stays total for the borrow checker.
         return rx.recv();
     };
     seed_or_scan(active, request.resolved, &request.needle);
@@ -293,9 +312,22 @@ fn handle_query<S: MsgSink>(
         Normalization::Smart,
         false,
     );
-    match stream_until_preempted(active, request.generation, rx, tx) {
+    let next = stream_until_preempted(active, request.generation, rx, tx);
+    drop_failed(session);
+    match next {
         Some(preempting) => Ok(preempting),
         None => rx.recv(),
+    }
+}
+
+/// Drops `session` once its matcher has failed, so the next query builds
+/// a fresh one.
+fn drop_failed(session: &mut Option<Session>) {
+    if session
+        .as_ref()
+        .is_some_and(|active| active.nucleo.failed())
+    {
+        close_session(session);
     }
 }
 
@@ -379,7 +411,7 @@ fn seed_or_scan(active: &mut Session, resolved: Option<Vec<PickerItem>>, needle:
                     active.cancel.clone(),
                     active.pace(),
                 );
-                active.scan_handle = Some(handle);
+                active.scan_handle = handle.ok();
             }
         }
         Source::LiveGrep { root } => restart_live_grep(active, root.clone(), needle),
@@ -418,7 +450,7 @@ fn restart_live_grep(active: &mut Session, root: std::path::PathBuf, needle: &st
         active.cancel.clone(),
         active.pace(),
     );
-    active.scan_handle = Some(handle);
+    active.scan_handle = handle.ok();
 }
 
 /// Replaces the cached instance's corpus wholesale with `items`, clearing
@@ -460,6 +492,12 @@ fn stream_until_preempted<S: MsgSink>(
     let mut scan_reaped_before_tick = active.scan_handle.is_none();
     loop {
         let status = active.nucleo.tick(TICK_BUDGET_MS);
+        // the tick took the matcher's lock after any job that failed had let
+        // go of it, so a failure is seen here before a loop exit could be
+        if active.nucleo.failed() {
+            let _ = tx.send(Msg::PickerFailed { generation });
+            return None;
+        }
         if status.changed {
             send_results(active, generation, tx);
         }
@@ -678,7 +716,7 @@ fn ensure_session_bounded(session: &mut Option<Session>, source: &Source, thread
 
 /// Test-only twin of [`handle_query`] that threads `threads` through to
 /// [`ensure_session_bounded`] in place of [`ensure_session`]; every other
-/// step (pattern reparse, streaming, preemption) is identical.
+/// step runs through the same [`query_session`].
 #[cfg(test)]
 fn handle_query_bounded<S: MsgSink>(
     session: &mut Option<Session>,
@@ -688,28 +726,10 @@ fn handle_query_bounded<S: MsgSink>(
     threads: usize,
 ) -> Result<WorkerRequest, RecvError> {
     ensure_session_bounded(session, &request.source, threads);
-    let Some(active) = session.as_mut() else {
-        // `ensure_session_bounded` always leaves `session` populated; this
-        // arm exists only so the match stays total for the borrow checker.
-        return rx.recv();
-    };
-    active.probe_key = Some(request.needle.clone());
-    seed_or_scan(active, request.resolved, &request.needle);
-    let pattern = match request.source {
-        Source::LiveGrep { .. } => escape_nucleo_atom_syntax(&request.needle),
-        _ => request.needle.clone(),
-    };
-    active.nucleo.pattern.reparse(
-        0,
-        &pattern,
-        CaseMatching::Smart,
-        Normalization::Smart,
-        false,
-    );
-    match stream_until_preempted(active, request.generation, rx, tx) {
-        Some(preempting) => Ok(preempting),
-        None => rx.recv(),
+    if let Some(active) = session.as_mut() {
+        active.probe_key = Some(request.needle.clone());
     }
+    query_session(session, request, rx, tx)
 }
 
 /// Test-only twin of [`run`] that carries a bounded thread count into every
@@ -831,6 +851,106 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    /// A panic while matching is caught on nucleo's pool: the process keeps
+    /// running, the picker is told the query failed, the failed session is
+    /// dropped, and the next query matches on a fresh one.
+    #[test]
+    fn a_panic_while_matching_reports_a_failure_and_the_next_query_matches() {
+        let _watchdog = view_test_support::watchdog();
+        let query = |generation, needle: &str| MatchRequest {
+            generation,
+            needle: needle.to_string(),
+            source: Source::Buffers,
+            resolved: Some(vec![
+                PickerItem::new("src/buffer.rs"),
+                PickerItem::new("README.md"),
+            ]),
+        };
+        // no request ever arrives, so each query returns once it has streamed
+        let (req_tx, req_rx) = mpsc::channel();
+        drop(req_tx);
+        let (msg_tx, msg_rx) = mpsc::sync_channel(64);
+        let (_serial, mut failing) = new_bounded_serial(Source::Buffers, 1);
+        failing.nucleo.fail_next_match();
+        let mut session = Some(failing);
+
+        let _ = handle_query_bounded(&mut session, query(1, "buf"), &req_rx, &msg_tx, 1);
+        let answers: Vec<Msg> = msg_rx.try_iter().collect();
+        assert!(
+            matches!(answers.last(), Some(Msg::PickerFailed { generation: 1 })),
+            "{answers:?}"
+        );
+        assert!(session.is_none(), "the failed session was kept");
+
+        let _ = handle_query_bounded(&mut session, query(2, "buf"), &req_rx, &msg_tx, 1);
+        let answers: Vec<Msg> = msg_rx.try_iter().collect();
+        assert!(
+            answers.iter().any(|msg| matches!(
+                msg,
+                Msg::PickerResults { generation: 2, items }
+                    if items.iter().any(|item| item.label == "src/buffer.rs")
+            )),
+            "{answers:?}"
+        );
+        assert!(
+            !answers
+                .iter()
+                .any(|msg| matches!(msg, Msg::PickerFailed { .. })),
+            "{answers:?}"
+        );
+    }
+
+    /// A rescore that panics leaves the matcher where its last complete
+    /// match left it: the failure is reported, no further job runs on the
+    /// instance, and its snapshot lists the same items in the same order,
+    /// with nothing the cut-short rescore half wrote.
+    #[test]
+    fn a_failed_rescore_keeps_the_last_complete_match() {
+        let _watchdog = view_test_support::watchdog();
+        let _serial = session_serial::acquire();
+        let mut nucleo = Nucleo::<&str>::new(Config::DEFAULT, Arc::new(|| {}), Some(1), 1);
+        for word in ["alpha", "alpine", "beta", "gamma", "altar"] {
+            nucleo
+                .injector()
+                .push(word, |w, cols| cols[0] = (*w).into());
+        }
+        let settle = |nucleo: &mut Nucleo<&str>| while nucleo.tick(TICK_BUDGET_MS).running {};
+        let listed = |nucleo: &Nucleo<&str>| {
+            let snapshot = nucleo.snapshot();
+            (0..snapshot.matched_item_count())
+                .map(|n| snapshot.get_matched_item(n).map(|item| *item.data))
+                .collect::<Vec<_>>()
+        };
+        nucleo
+            .pattern
+            .reparse(0, "a", CaseMatching::Smart, Normalization::Smart, false);
+        settle(&mut nucleo);
+        let complete = listed(&nucleo);
+        assert_eq!(complete.len(), 5, "{complete:?}");
+
+        nucleo.fail_next_match();
+        // an appended character rescores the current matches, and none of
+        // them matches it, so the item rescored before the panic is left a
+        // placeholder that only the reset keeps out of the snapshot
+        nucleo
+            .pattern
+            .reparse(0, "az", CaseMatching::Smart, Normalization::Smart, true);
+        settle(&mut nucleo);
+        assert!(nucleo.failed(), "the injected panic was never seen");
+
+        assert!(!nucleo.tick(TICK_BUDGET_MS).running);
+        assert_eq!(listed(&nucleo), complete);
+        // a new pattern starts no job on the failed instance either
+        nucleo
+            .pattern
+            .reparse(0, "al", CaseMatching::Smart, Normalization::Smart, false);
+        assert!(
+            !nucleo.tick(TICK_BUDGET_MS).running,
+            "a failed matcher started another job"
+        );
+        assert_eq!(listed(&nucleo), complete);
+    }
 
     /// `Nucleo::new` hands its thread count straight to
     /// `rayon::ThreadPoolBuilder::num_threads`, where a zero means "size

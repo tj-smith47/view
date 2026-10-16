@@ -15,13 +15,19 @@ The wire strings this doc traces:
 | `QUERY_TRUECOLOR` | `\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m` | every capture below |
 | `QUERY_DA1_FENCE` | `\x1b[c` | every capture below |
 | `QUERY_BOX_GLYPH` | `\r` `╭` `\x1b[6n` `\r\x1b[K` | every capture below |
+| `QUERY_KITTY_GRAPHICS` | `\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\` | J to AB |
+| `QUERY_XTVERSION` | `\x1b[>0q` | P to AB |
 
-Captured before any code sent it: the batch above was the question the
-`unicode_boxes` capability was owed, and `QUERY_BOX_GLYPH` is that question as
-`Probe::start` now writes it. `writes_the_query_batch_before_reading_any_reply`
-asserts the whole batch against the `sent:` line below, byte for byte, so a
-query that drifts from these captures fails; it does not go on to decode
-answers to a question nobody asked.
+Captures A to I recorded the box-glyph probe before any code sent it, and
+`QUERY_BOX_GLYPH` is that question as `Probe::start` writes it. Captures J to O
+recorded the batch with `QUERY_KITTY_GRAPHICS` in it. Captures A to O predate
+the XTVERSION query. Captures P to AB recorded the batch with `QUERY_XTVERSION`
+in it, as `Probe::start` writes it.
+`writes_the_query_batch_before_reading_any_reply` asserts the whole batch
+against the `sent:` line below, byte for byte, so a query that drifts from these
+captures fails. `every_live_capture_resolves_to_what_the_doc_reads_it_as` reads
+each capture's `received:` line out of this page and checks it against its
+`hex:` dump, so a capture edited here is the capture the test decodes.
 
 ## Capture method
 
@@ -39,11 +45,17 @@ $ sh scripts/capture-terminal-probe.sh keys  ~/probe-key.txt
 ```
 
 The batch is written in one `write`, in `Probe::start`'s order, with the
-box-glyph probe inserted ahead of the DA1 fence:
+version query, the graphics query and the box-glyph probe ahead of the DA1
+fence:
 
 ```
-\x1b[?2026$p \x1b[?u \x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m \r╭\x1b[6n\r\x1b[K \x1b[c
+sent:     \x1b[?2026$p\x1b[?u\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m\x1b[>0q\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\r\xe2\x95\xad\x1b[6n\r\x1b[K\x1b[c
 ```
+
+Captures A to I were taken before the graphics query joined the batch, and
+their `sent:` line is the batch without it. Captures J to O were taken with the
+graphics query and without the version query. Captures P to AB were taken with
+the batch above.
 
 The emulators were reached headlessly:
 
@@ -54,6 +66,12 @@ The emulators were reached headlessly:
 | GNU screen 4.09.01 | the same kitty, running `screen -c <rc> sh -c '<harness>'` |
 | mbp shell | the same kitty, running `ssh -tt mbp "zsh -lc 'sh ~/viewcap.sh …'"` |
 | Windows ConPTY | `ssh -tt winserver 'powershell -NoProfile -File probe.ps1'` |
+| kitty 0.26.5 on the mbp | `/Applications/kitty.app/Contents/MacOS/kitty --config NONE -- sh '<harness>'`, from an ssh login on the mbp |
+| WezTerm on the mbp | `wezterm -n start --always-new-process -- sh '<harness>'`, from an ssh login on the mbp |
+| Windows ConPTY under kitty | the dev-linux kitty, running `ssh -tt winserver 'powershell -NoProfile -File probe.ps1'` |
+| Windows ssh client | `ssh -tt winserver "ssh.exe -tt dev-linux 'sh capture-terminal-probe.sh probe <out>'; exit"`, stdin held open, no terminal on the dev-linux side |
+| Windows ssh client under kitty | the dev-linux kitty, running the same command |
+| mosh | kitty 0.26.5 on the mbp, running `mosh --server="LANG=C.UTF-8 mosh-server" apps -- sh '<harness>'`, from an ssh login on the mbp |
 
 Keypresses were produced by the emulator's own key encoder: none were typed by
 hand, none spelled out: `kitten @ send-key shift+f3` for kitty,
@@ -76,6 +94,28 @@ verbatim in the Windows section below.
 | G | mbp | tmux 3.6a inside F | `tmux-256color` | `truecolor` |
 | H | winserver (Windows Server 2025, 10.0.26100) | ConPTY / `conhost.exe` over OpenSSH | `xterm-256color` | *unset* |
 | I | dev-linux over ssh from the iPad | Termius | `xterm-256color` | `truecolor` |
+| J | dev-linux (`apps`, Linux 7.0.0-38) | kitty 0.45.0 | `xterm-kitty` | `truecolor` |
+| K | dev-linux | tmux 3.7c inside J | `tmux-256color` | `truecolor` |
+| L | dev-linux | GNU screen 4.09.01 inside J, UTF-8 | `screen` | `truecolor` |
+| M | mbp (Darwin 25.2.0) | kitty 0.26.5, run on the mbp itself | `xterm-kitty` | `truecolor` |
+| N | mbp | WezTerm 20240203-110809-5046fc22, `wezterm -n` | `xterm-256color` | `truecolor` |
+| O | mbp | tmux 3.6a inside M | `tmux-256color` | `truecolor` |
+| P | dev-linux (`apps`, Linux 7.0.0-38) | kitty 0.45.0 | `xterm-kitty` | `truecolor` |
+| Q | dev-linux | tmux 3.7c inside P | `tmux-256color` | `truecolor` |
+| R | dev-linux | GNU screen 4.09.01 inside P, UTF-8 | `screen` | `truecolor` |
+| S | mbp (Darwin 25.2.0) | WezTerm 20240203-110809-5046fc22, `wezterm -n` | `xterm-256color` | `truecolor` |
+| T | mbp | kitty 0.26.5, run on the mbp itself | `xterm-kitty` | `truecolor` |
+| U | mbp | tmux 3.6a inside T | `tmux-256color` | `truecolor` |
+| V | dev-linux over ssh from S | WezTerm 20240203-110809-5046fc22 | `xterm-256color` | *unset* |
+| W | mbp | tmux 3.6a inside S | `tmux-256color` | `truecolor` |
+| X | winserver (Windows Server 2025) | ConPTY / `conhost.exe` over OpenSSH, no terminal on the client side | `xterm-256color` | *unset* |
+| Y | winserver | ConPTY / `conhost.exe` over OpenSSH, from the kitty of P | `xterm-256color` | *unset* |
+| Z | dev-linux over ssh from winserver | `ssh.exe` (OpenSSH_for_Windows 9.5p2) on a ConPTY, no terminal in front of it | `xterm-256color` | *unset* |
+| AA | dev-linux over ssh from winserver | Z, with the kitty of P in front of the ConPTY | `xterm-256color` | *unset* |
+| AB | dev-linux over mosh from the mbp | mosh 1.4.0, with the kitty of T in front of `mosh-client` | `xterm-256color` | *unset* |
+
+Termius on the iPad was out of reach for P to AB. Its answer to the version
+query is not yet captured.
 
 Recorded unavailable, on no assumption:
 
@@ -83,6 +123,7 @@ Recorded unavailable, on no assumption:
 |---|---|
 | xterm on dev-linux | not installed (`command -v xterm` empty); its modified-function-key encoding is covered by B/G, which emit the identical bytes |
 | Terminal.app on mbp | no interactive Aqua session to drive. `osascript -e 'tell application "Terminal" to count windows'` returns `31:44: execution error: Terminal got an error: AppleEvent timed out. (-1712)` |
+| Ghostty | not installed on dev-linux (`command -v ghostty` empty). Ghostty 1.3.1 is installed on the mbp and does not launch offline: Gatekeeper rejects it (`spctl`: `Unnotarized Developer ID`, no stapled ticket) |
 | Windows Terminal (`wt.exe`) | no interactive desktop session on winserver; `WT_SESSION` unset. H captures the ConPTY underneath it, which is the layer that answers |
 
 ## A. kitty 0.45.0, dev-linux
@@ -288,6 +329,298 @@ takes at startup: on this terminal a run of box-drawing cells is addressed once,
 at the run's start. The two-cell drawing commit `5e42c17a` records is the
 nerd-font private-use icons, which this probe does not measure.
 
+## J. kitty 0.45.0, dev-linux, with the graphics query
+
+```
+received: \x1b[?2026;2$y\x1b[?0u\x1bP1$r0;48:2:1:2:3m\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[1;2R\x1b[?62;52;c
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 5b 3f 30 75 1b 50 31 24 72 30 3b
+          34 38 3a 32 3a 31 3a 32 3a 33 6d 1b 5c 1b 5f 47 69 3d 33 31 3b 4f 4b
+          1b 5c 1b 5b 31 3b 32 52 1b 5b 3f 36 32 3b 35 32 3b 63
+```
+
+A's bytes with one reply added in batch order: `\x1b_Gi=31;OK\x1b\\`, the
+query's image id and `OK`, so `kitty_graphics = true`.
+
+## K. tmux 3.7c inside J
+
+```
+received: \x1b[?2026;2$y\x1bP0$r\x1b\\\x1b[1;2R\x1b[?1;2c
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 50 30 24 72 1b 5c 1b 5b 31 3b 32
+          52 1b 5b 3f 31 3b 32 63
+```
+
+tmux swallows the APC and sends nothing for it, so `kitty_graphics = false`.
+tmux 3.7c also answers DECRPM for mode 2026, which 3.6 in B did not.
+
+## L. GNU screen 4.09.01 inside J, UTF-8
+
+```
+received: \x1b[1;2R\x1b[?1;2c
+hex:      1b 5b 31 3b 32 52 1b 5b 3f 31 3b 32 63
+```
+
+Byte-identical to D. screen swallows the APC as well.
+
+## M. kitty 0.26.5 on the mbp
+
+```
+received: \x1b[?2026;2$y\x1b[?0u\x1bP1$r48:2:1:2:3m\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[1;2R\x1b[?62;c
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 5b 3f 30 75 1b 50 31 24 72 34 38
+          3a 32 3a 31 3a 32 3a 33 6d 1b 5c 1b 5f 47 69 3d 33 31 3b 4f 4b 1b 5c
+          1b 5b 31 3b 32 52 1b 5b 3f 36 32 3b 63
+```
+
+Launched from an ssh login on the mbp, drawing on the mbp's own display. The
+older kitty answers the graphics query the way 0.45.0 does.
+
+## N. WezTerm 20240203-110809-5046fc22 on the mbp
+
+```
+received: \x1b[?2026;2$y\x1bP0$r\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[1;2R\x1b[?65;4;6;18;22c
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 50 30 24 72 1b 5c 1b 5f 47 69 3d
+          33 31 3b 4f 4b 1b 5c 1b 5b 31 3b 32 52 1b 5b 3f 36 35 3b 34 3b 36 3b
+          31 38 3b 32 32 63
+```
+
+Run with `-n`, so no user config is read. WezTerm answers the graphics query
+with `OK` and declines the DECRQSS readback, so `truecolor` falls to
+`COLORTERM`. The kitty keyboard query goes unanswered under WezTerm's default
+configuration.
+
+WezTerm reads no `U` key in a placement, so it draws no placeholder cells and
+puts a placed picture at the cursor. view turns pictures off when the
+terminal's answer to the version query names `WezTerm` (S and V). That answer
+crosses an ssh login, where `TERM_PROGRAM` is unset (V). `TERM_PROGRAM` set to
+`WezTerm`, which WezTerm sets in every shell it starts, decides only where no
+answer to the version query came.
+
+## O. tmux 3.6a inside M
+
+```
+received: \x1bP0$r\x1b\\\x1b[1;2R\x1b[?1;2;4c
+hex:      1b 50 30 24 72 1b 5c 1b 5b 31 3b 32 52 1b 5b 3f 31 3b 32 3b 34 63
+```
+
+Byte-identical to G. A terminal that draws pictures behind tmux still reads as
+one that does not, because tmux sends nothing back for the query.
+
+## P. kitty 0.45.0, dev-linux, with the version query
+
+```
+received: \x1b[?2026;2$y\x1b[?0u\x1bP1$r0;48:2:1:2:3m\x1b\\\x1bP>|kitty(0.45.0)\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[1;2R\x1b[?62;52;c
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 5b 3f 30 75 1b 50 31 24 72 30 3b
+          34 38 3a 32 3a 31 3a 32 3a 33 6d 1b 5c 1b 50 3e 7c 6b 69 74 74 79 28
+          30 2e 34 35 2e 30 29 1b 5c 1b 5f 47 69 3d 33 31 3b 4f 4b 1b 5c 1b 5b
+          31 3b 32 52 1b 5b 3f 36 32 3b 35 32 3b 63
+```
+
+J's bytes with one reply added in batch order: `\x1bP>|kitty(0.45.0)\x1b\\`,
+the XTVERSION answer, ahead of the graphics `OK`. 83 bytes.
+
+## Q. tmux 3.7c inside P
+
+```
+received: \x1b[?2026;2$y\x1bP0$r\x1b\\\x1bP>|tmux 3.7c\x1b\\\x1b[1;2R\x1b[?1;2c
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 50 30 24 72 1b 5c 1b 50 3e 7c 74
+          6d 75 78 20 33 2e 37 63 1b 5c 1b 5b 31 3b 32 52 1b 5b 3f 31 3b 32 63
+```
+
+tmux answers the version query with its own name, `tmux 3.7c`. The rest is K's
+bytes. 46 bytes.
+
+## R. GNU screen 4.09.01 inside P, UTF-8
+
+```
+received: \x1b[1;2R\x1b[?1;2c
+hex:      1b 5b 31 3b 32 52 1b 5b 3f 31 3b 32 63
+```
+
+Byte-identical to D and L. screen sends nothing for the version query, so under
+screen `TERM_PROGRAM` decides. 13 bytes.
+
+## S. WezTerm 20240203-110809-5046fc22 on the mbp, with the version query
+
+```
+received: \x1b[?2026;2$y\x1bP0$r\x1b\\\x1bP>|WezTerm 20240203-110809-5046fc22\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[1;2R\x1b[?65;4;6;18;22c
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 50 30 24 72 1b 5c 1b 50 3e 7c 57
+          65 7a 54 65 72 6d 20 32 30 32 34 30 32 30 33 2d 31 31 30 38 30 39 2d
+          35 30 34 36 66 63 32 32 1b 5c 1b 5f 47 69 3d 33 31 3b 4f 4b 1b 5c 1b
+          5b 31 3b 32 52 1b 5b 3f 36 35 3b 34 3b 36 3b 31 38 3b 32 32 63
+```
+
+N's bytes with the XTVERSION answer added ahead of the graphics `OK`:
+`\x1bP>|WezTerm 20240203-110809-5046fc22\x1b\\`. The name is the text before
+the first space. 90 bytes.
+
+## T. kitty 0.26.5 on the mbp, with the version query
+
+```
+received: \x1b[?2026;2$y\x1b[?0u\x1bP1$r48:2:1:2:3m\x1b\\\x1bP>|kitty(0.26.5)\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[1;2R\x1b[?62;c
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 5b 3f 30 75 1b 50 31 24 72 34 38
+          3a 32 3a 31 3a 32 3a 33 6d 1b 5c 1b 50 3e 7c 6b 69 74 74 79 28 30 2e
+          32 36 2e 35 29 1b 5c 1b 5f 47 69 3d 33 31 3b 4f 4b 1b 5c 1b 5b 31 3b
+          32 52 1b 5b 3f 36 32 3b 63
+```
+
+M's bytes with `\x1bP>|kitty(0.26.5)\x1b\\` added. 78 bytes.
+
+## U. tmux 3.6a inside T
+
+```
+received: \x1bP0$r\x1b\\\x1bP>|tmux 3.6a\x1b\\\x1b[1;2R\x1b[?1;2;4c
+hex:      1b 50 30 24 72 1b 5c 1b 50 3e 7c 74 6d 75 78 20 33 2e 36 61 1b 5c 1b
+          5b 31 3b 32 52 1b 5b 3f 31 3b 32 3b 34 63
+```
+
+O's bytes with tmux's own name added. 37 bytes.
+
+## V. WezTerm on the mbp, ssh to dev-linux
+
+```
+received: \x1b[?2026;2$y\x1bP0$r\x1b\\\x1bP>|WezTerm 20240203-110809-5046fc22\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[1;2R\x1b[?65;4;6;18;22c
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 50 30 24 72 1b 5c 1b 50 3e 7c 57
+          65 7a 54 65 72 6d 20 32 30 32 34 30 32 30 33 2d 31 31 30 38 30 39 2d
+          35 30 34 36 66 63 32 32 1b 5c 1b 5f 47 69 3d 33 31 3b 4f 4b 1b 5c 1b
+          5b 31 3b 32 52 1b 5b 3f 36 35 3b 34 3b 36 3b 31 38 3b 32 32 63
+```
+
+Taken on the mbp with this command:
+
+```
+wezterm -n start --always-new-process -- ssh -tt apps sh '<harness>'
+```
+
+The login on dev-linux has `TERM_PROGRAM` and `COLORTERM` unset, and the bytes
+are S's: the name crosses ssh. 90 bytes.
+
+## W. tmux 3.6a inside S
+
+```
+received: \x1bP0$r\x1b\\\x1bP>|tmux 3.6a\x1b\\\x1b[1;2R\x1b[?1;2;4c
+hex:      1b 50 30 24 72 1b 5c 1b 50 3e 7c 74 6d 75 78 20 33 2e 36 61 1b 5c 1b
+          5b 31 3b 32 52 1b 5b 3f 31 3b 32 3b 34 63
+```
+
+Byte-identical to U. A WezTerm under tmux reads as tmux, and tmux sends nothing
+back for the graphics query. 37 bytes.
+
+## X. Windows ConPTY over OpenSSH, winserver, with the version query
+
+The harness is H's with `$E+'[>0q'` added after `$E+'[0m'`, run from a shell
+with no terminal on the client side.
+
+```
+received: \x1b[?2026;0$y\x1bP1$r0;48:2::1:2:3m\x1b\\\x1b[1;2R\x1b[?61;6;7;21;22;23;24;28;32;42c
+hex:      1b 5b 3f 32 30 32 36 3b 30 24 79 1b 50 31 24 72 30 3b 34 38 3a 32 3a
+          3a 31 3a 32 3a 33 6d 1b 5c 1b 5b 31 3b 32 52 1b 5b 3f 36 31 3b 36 3b
+          37 3b 32 31 3b 32 32 3b 32 33 3b 32 34 3b 32 38 3b 33 32 3b 34 32 63
+```
+
+H's replies, with the cursor on row 1. ConPTY sends nothing for the version
+query. It passes `\x1b[?u` and `\x1b[>0q` through to the client side as output.
+69 bytes.
+
+## Y. Windows ConPTY under the kitty of P
+
+The same harness, run from the dev-linux kitty, so a terminal on the client side
+receives what ConPTY passes through.
+
+```
+received: \x1b[?2026;0$y\x1bP1$r0;48:2::1:2:3m\x1b\\\x1b[1;2R\x1b[?61;6;7;21;22;23;24;28;32;42c\\
+hex:      1b 5b 3f 32 30 32 36 3b 30 24 79 1b 50 31 24 72 30 3b 34 38 3a 32 3a
+          3a 31 3a 32 3a 33 6d 1b 5c 1b 5b 31 3b 32 52 1b 5b 3f 36 31 3b 36 3b
+          37 3b 32 31 3b 32 32 3b 32 33 3b 32 34 3b 32 38 3b 33 32 3b 34 32 63
+          5c
+```
+
+kitty answers the version query ConPTY passed through, and what reaches the
+program of that answer is one `\` after the DA1 fence. The batch without
+`\x1b[>0q`, run the same way twice, receives X's 69 bytes and no `\`. 70 bytes.
+
+## Z. dev-linux over ssh from a Windows ssh client
+
+`ssh.exe` on winserver runs on the ConPTY its own ssh login gives it, and
+connects to dev-linux, where the harness runs. Nothing on the far side of that
+ConPTY answers anything.
+
+```
+received: \x1b[?2026;0$y\x1bP1$r0;48:2::1:2:3m\x1b\\\x1b[1;2R\x1b[?61;6;7;21;22;23;24;28;32;42c
+hex:      1b 5b 3f 32 30 32 36 3b 30 24 79 1b 50 31 24 72 30 3b 34 38 3a 32 3a
+          3a 31 3a 32 3a 33 6d 1b 5c 1b 5b 31 3b 32 52 1b 5b 3f 36 31 3b 36 3b
+          37 3b 32 31 3b 32 32 3b 32 33 3b 32 34 3b 32 38 3b 33 32 3b 34 32 63
+```
+
+Byte-identical to X, on both of two runs. ConPTY answers DECRPM, DECRQSS, CPR
+and the fence itself, and passes `\x1b[?u` and `\x1b[>0q` through to its client
+side, where nothing answers them. No `\` arrives. 69 bytes.
+
+## AA. Z with the kitty of P in front
+
+The same command, run from the dev-linux kitty, so a terminal sits in front of
+the ConPTY that `ssh.exe` reads its input from.
+
+```
+received: \x1b[?2026;0$y\x1bP1$r0;48:2::1:2:3m\x1b\\\x1b[1;2R\x1b[?61;6;7;21;22;23;24;28;32;42c\x1b[?0u\x1bP>|kitty(0.45.0)\x1b\\
+hex:      1b 5b 3f 32 30 32 36 3b 30 24 79 1b 50 31 24 72 30 3b 34 38 3a 32 3a
+          3a 31 3a 32 3a 33 6d 1b 5c 1b 5b 31 3b 32 52 1b 5b 3f 36 31 3b 36 3b
+          37 3b 32 31 3b 32 32 3b 32 33 3b 32 34 3b 32 38 3b 33 32 3b 34 32 63
+          1b 5b 3f 30 75 1b 50 3e 7c 6b 69 74 74 79 28 30 2e 34 35 2e 30 29 1b
+          5c
+```
+
+Z's 69 bytes, then kitty's own answers to the two queries ConPTY passed
+through: its keyboard flags and its version, whole, after the fence. Both runs
+received the same 93 bytes. In Y the same answer reached PowerShell's console
+key reader as one `\`; `ssh.exe` forwards it intact.
+
+Read by read, with a script on dev-linux that logs each `read()` of its tty and
+when it returned, the batch arrives in two reads on all three runs:
+
+```
+   1.6 ms  16 b'\x1b[?2026;0$y\x1bP1$r'
+   6.1 ms  77 b'0;48:2::1:2:3m\x1b\\\x1b[1;2R\x1b[?61;6;7;21;22;23;24;28;32;42c\x1b[?0u\x1bP>|kitty(0.45.0)\x1b\\'
+```
+
+ConPTY's DECRQSS answer is cut after `ESC P 1 $ r`, and kitty's two answers
+arrive in the read that carries ConPTY's fence.
+
+Keys through the same chain, sent to the front kitty with
+`kitten @ send-key escape a alt+shift+p shift+enter ctrl+left`, after the script
+pushed kitty's keyboard protocol (`\x1b[>5u`) and on a run where it pushed
+nothing:
+
+| run | flags answer | key bytes |
+|---|---|---|
+| kitty on dev-linux, pushed | `\x1b[?5u` | `\x1b[27ua\x1b[112;4u\x1b[13;2u\x1b[1;5D` |
+| the AA chain, pushed | `\x1b[?5u` | the same 27 bytes |
+| the AA chain, nothing pushed | `\x1b[?0u` | `\x1ba\x1b[112;4u\r\x1b[1;5D` |
+
+The push reaches kitty through ConPTY, and its key reports come back byte for
+byte. With nothing pushed, ConPTY writes Alt+Shift+P as a key report of its own
+and Shift+Enter arrives as a bare `\r`. A second pushed run arrived in two
+reads, cut after an `ESC`:
+
+```
+1527.8 ms  15 b'\x1b[27ua\x1b[112;4u\x1b'
+1562.6 ms  12 b'[13;2u\x1b[1;5D'
+```
+
+## AB. mosh from the kitty of T to dev-linux
+
+`mosh-client` 1.4.0 on the mbp, in kitty 0.26.5, and `mosh-server` on
+dev-linux, where the harness runs.
+
+```
+received: \x1b[2;2R\x1b[?62c
+hex:      1b 5b 32 3b 32 52 1b 5b 3f 36 32 63
+```
+
+`mosh-server` is the terminal the program talks to. It answers the
+cursor-position question and the fence itself, and sends nothing for DECRPM,
+the keyboard flags, DECRQSS, the version or the graphics query. None of the
+batch reaches kitty, so nothing of kitty's arrives before the fence or behind
+it. 12 bytes.
+
 ## What a terminal that does not support this answers
 
 Four distinct negatives are on the wire above, and they are not
@@ -295,7 +628,7 @@ interchangeable:
 
 | Shape | Seen on | What it means |
 |---|---|---|
-| no reply at all | DECRPM and kitty on B/C/D/E; kitty on H | the query was swallowed. It says nothing about the capability, only that the terminal will not answer |
+| no reply at all | DECRPM and kitty on B/C/D/E; kitty on H; graphics on K/L/O; version on R/X/Z; everything but CPR and DA1 on AB | the query was swallowed. It says nothing about the capability, only that the terminal will not answer |
 | `\x1bP0$r\x1b\\` | DECRQSS on B/C/G | an explicit "invalid request": the terminal parsed the readback and declined it |
 | `\x1b[?2026;0$y` | DECRPM on H | an explicit "mode not recognized", `Pm=0`, distinct from `Pm=1`/`Pm=2` |
 | a *different* CPR column | E versus D | the query was answered and the answer differs: the glyph did not occupy one cell |
@@ -308,10 +641,41 @@ they do not" above for what stays unobserved.
 
 ## The DA1 fence answers last
 
-Every capture ends with the DA1 reply, on all five terminals and all three
-operating systems, including the two where most of the batch went unanswered.
-The early-break on `da1` is safe against this population: nothing arrives
-behind the fence.
+Every capture but Y and AA ends with the DA1 reply, on every terminal and all
+three operating systems, including the two where most of the batch went
+unanswered. In Y and AA, ConPTY answers the fence itself, and the answers of the
+terminal in front of it arrive behind the fence. In Y that is one `\`. In AA,
+which is view's case of a unix host reached from a Windows ssh client, it is
+the terminal's keyboard flags and its whole version answer. With no answering
+terminal in front (Z), nothing follows the fence. Under mosh (AB),
+`mosh-server` answers the fence, and nothing follows it. view runs no probe on
+Windows.
+
+view reads answers for 400 ms after the probe hands the terminal over, whether
+the fence arrived or not. An answer read in that time is used the way an answer
+read before the fence is. ConPTY answers the fence with the same parameters in
+H and X to AA, `61;6;7;21;22;23;24;28;32;42`, and behind ConPTY's fence none of
+an answer's bytes reach nvim as keys, wherever a read cuts it. Behind a fence
+the terminal answered itself, a run a keyboard can also send waits nvim's key
+timeout and is then typed. Those runs are `ESC`, `ESC [`, `ESC P`, `ESC P >`,
+`ESC P 1`, `ESC P 1 $`, `ESC _`, `ESC _ G`, `ESC _ G i`, `ESC _ G i =` and
+`ESC _ G i = 3`.
+
+Behind ConPTY's fence, and while the fence is owed, such a run is held until
+the 400 ms pass. A held run whose next read comes more than the key timeout
+after it is typed as the keys it spells, unless that read completes an answer
+with it. A run that arrived one byte per read is typed when the next single
+byte comes more than the key timeout after it, whatever the two would open
+together. With a key timeout of 0, an answer arriving one byte per read is
+typed. Escape then `:` typed 80 ms apart reaches nvim as Escape and `:`
+under the default 50 ms key timeout.
+
+An answer still cut when the 400 ms pass gets one key timeout more for its
+tail. A key typed in that time behind a cut DCS or APC answer (`ESC P`,
+`ESC _`) is dropped with it when the string can carry the byte: a letter,
+Enter, Ctrl-C, Backspace or a lone Escape. An Escape with another key behind it
+ends the string, and the key is typed. Behind a cut `ESC [ ?` answer every key
+is typed. A tail later than the 400 ms and that one key timeout is typed.
 
 ## A keypress that is a CPR reply
 
@@ -347,6 +711,11 @@ probe window that asked a CPR question is the CPR answer; the same bytes
 outside that window are a keypress. A keyboard can produce this shape, and
 these captures show it.
 
+Outside the window the keypress gets the name nvim gives it under the same
+`TERM`. `\x1b[1;2R` is `<F15>` under `tmux-256color` and `xterm-256color`,
+whose entries list it as `kf15`. Under a `TERM` whose entry lists no such key
+it is `<S-F3>`.
+
 ## What the captures oblige
 
 1. `48:2::1:2:3` must parse as truecolor. The empty colour-space-id field is
@@ -365,6 +734,13 @@ these captures show it.
 3. `Pm=0` on DECRPM is a real answer meaning unsupported, distinct from a
    missing one. Treating "no reply" and `;0$y` alike loses the distinction H
    provides.
-4. Nothing arrives after the DA1 fence, so it remains usable as one.
+4. Nothing arrives after the DA1 fence except behind a ConPTY with an
+   answering terminal in front of it (Y, AA). mosh answers the fence itself and
+   passes nothing behind it (AB). ConPTY's own fence parameters
+   name it, so a session behind it holds every run that may open an answer
+   until the 400 ms pass.
 5. `\x1b[1;2R` is not unambiguously a CPR reply. Anything asserting it is
    contradicts B and G.
+6. The version answer names the terminal across ssh (V), where `TERM_PROGRAM`
+   is unset, and names tmux under tmux (Q, U, W). A WezTerm under tmux reads as
+   tmux.

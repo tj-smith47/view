@@ -231,7 +231,8 @@ fn spawn_and_attach(
     // the capability probe fills, and everything above it is work that must
     // not be held up for a terminal's reply (see `attach_in_background`)
     let residue = residue();
-    let notations = view_tui::keys::encode_residue_bytes(&residue);
+    // typed ahead of the takeover, so no key of view's is registered yet
+    let notations = view_tui::keys::encode_residue_bytes(&residue, &[]);
     log_replay(notations.len(), "terminal probe");
     // best-effort, matching this project's original startup ordering: a
     // write failure here means the connection is already gone, which the
@@ -241,6 +242,15 @@ fn spawn_and_attach(
         let _ = engine.handle.input(&notation);
     }
     Ok(engine)
+}
+
+/// Takes the attach a launch owes once its engine was attached ahead of
+/// its startup, so its `VimEnter` sends no second one, and returns it with
+/// the settle the attached engine is asked for (`Dvr::settle_attached`),
+/// whose reading sizes a later replacement's start bound.
+pub(crate) fn attached_early(model: &mut Model) -> (Option<RpcCall>, Vec<Effect>) {
+    let attach = model.takes_attach();
+    (attach, model.dvr.settle_attached())
 }
 
 /// Logs, under the `"startup"` `VIEW_LOG` topic, that `count` keys typed
@@ -287,15 +297,25 @@ pub(crate) fn respawn_engine(
     cfg: EngineConfig,
     attach: impl FnOnce() -> Option<RpcCall>,
 ) -> Result<Engine, AttachFailure> {
-    let stdin_relay = cfg.stdin_relay_requested();
-    let attaches_late = cfg.attaches_late();
-    let grid = cfg.late_attach();
     // on every attempt, not only the first: a child already reaped reports
     // its cached status and this returns at once. `kill_exit`, never
     // `wait_exit`: a restart reached with the child still alive is one the
     // user's unsaved work depends on getting back off the swap file, and
     // `wait_exit`'s opening `qa!` is what deletes it (see `kill_exit`)
     let _ = engine.kill_exit();
+    spawn_replacement(cfg, attach)
+}
+
+/// The spawn half of [`respawn_engine`], for a caller whose engine has
+/// already stopped: spawns from `cfg` and attaches the one replacement nvim
+/// will not run headless. Blocks for the spawn's handshake.
+pub(crate) fn spawn_replacement(
+    cfg: EngineConfig,
+    attach: impl FnOnce() -> Option<RpcCall>,
+) -> Result<Engine, AttachFailure> {
+    let stdin_relay = cfg.stdin_relay_requested();
+    let attaches_late = cfg.attaches_late();
+    let grid = cfg.late_attach();
     let engine = Engine::spawn(cfg).map_err(AttachFailure::Spawn)?;
     crate::vlog::log_with("engine", || {
         format!(
@@ -338,6 +358,16 @@ pub(crate) fn respawn_engine(
 /// them -- and why their absence is the signal that no session will ever run.
 type AttachStart = (crate::wake::LoopSender, u16, u16, Vec<Ext>);
 
+/// Sends `EngineReady` once the attach thread ends, however it ends, so a
+/// wait on the attach always wakes.
+struct ReadyOnEnd(crate::wake::LoopSender);
+
+impl Drop for ReadyOnEnd {
+    fn drop(&mut self) {
+        let _ = self.0.send(Msg::EngineReady);
+    }
+}
+
 /// Runs [`spawn_and_attach`] on a background thread so a slow-starting
 /// nvim can never delay [`paint_shell_frame`], and returns the
 /// [`AttachGuard`] that owns it: the child starts immediately, the loop
@@ -371,50 +401,74 @@ type AttachStart = (crate::wake::LoopSender, u16, u16, Vec<Ext>);
 /// loop could ever see before `EngineReady`, besides `Msg::Key` and
 /// `Msg::Resized` from the input thread.
 pub fn attach_in_background(cfg: EngineConfig) -> AttachGuard {
+    attach_in_background_with(cfg, |cfg, spawned, start, residue| {
+        // ahead of the spawn, since nvim looks for the launch's swaps when
+        // it opens the files
+        crate::dvr::branch::restore_swap_copies();
+        spawn_and_attach(cfg, spawned, start, residue)
+    })
+}
+
+/// The start the attach waits for, handed to the attach body.
+type StartWait<'a> = Box<dyn FnOnce() -> Option<(u16, u16, Vec<Ext>)> + 'a>;
+
+/// [`attach_in_background`] with the body that spawns and attaches given
+/// as `body`.
+fn attach_in_background_with(
+    cfg: EngineConfig,
+    body: impl FnOnce(
+            EngineConfig,
+            &AtomicU32,
+            StartWait<'_>,
+            Box<dyn FnOnce() -> Vec<u8> + '_>,
+        ) -> Result<Engine, AttachFailure>
+        + Send
+        + 'static,
+) -> AttachGuard {
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
     let (start_tx, start_rx) = std::sync::mpsc::sync_channel(1);
     let (residue_tx, residue_rx) = std::sync::mpsc::sync_channel(1);
     let pid = Arc::new(AtomicU32::new(0));
     let spawned = Arc::clone(&pid);
-    let attach = std::thread::spawn(move || {
-        let mut started: Option<crate::wake::LoopSender> = None;
-        // ahead of the spawn, since nvim looks for the launch's swaps when
-        // it opens the files
-        crate::dvr::branch::restore_swap_copies();
-        let result = spawn_and_attach(
-            cfg,
-            &spawned,
-            || {
-                let (msg_tx, width, height, surfaces) = start_rx.recv().ok()?;
-                started = Some(msg_tx);
-                Some((width, height, surfaces))
-            },
-            // a sender dropped without ever sending (a caller that failed
-            // between here and its own probe) reads as "nothing was typed",
-            // which is what an empty residue already means
-            || residue_rx.recv().unwrap_or_default(),
-        );
+    let attach = view_proc::spawn_thread("view-attach", move || {
+        let mut started: Option<ReadyOnEnd> = None;
+        // a panic still owes the loop its EngineReady, below; the result
+        // channel stays empty, which the caller reads as no result
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            body(
+                cfg,
+                &spawned,
+                Box::new(|| {
+                    let (msg_tx, width, height, surfaces) = start_rx.recv().ok()?;
+                    started = Some(ReadyOnEnd(msg_tx));
+                    Some((width, height, surfaces))
+                }),
+                // a sender dropped without ever sending (a caller that
+                // failed between here and its own probe) reads as "nothing
+                // was typed", which is what an empty residue already means
+                Box::new(|| residue_rx.recv().unwrap_or_default()),
+            )
+        }));
         // a spawn that failed before the size was ever asked for still owes
-        // `main.rs` its report, and the sender it is reported over is the
+        // its caller a report, and the sender it is reported over is the
         // one that arrives with that size: this waits for it rather than
         // dropping the failure. Nothing arrives at all only when the
-        // terminal itself never came up -- and then `main.rs` is already
+        // terminal itself never came up -- and then the caller is already
         // returning that error, with no loop left to wake.
-        let Some(msg_tx) = started.or_else(|| start_rx.recv().ok().map(|(msg_tx, ..)| msg_tx))
+        let Some(ready) =
+            started.or_else(|| start_rx.recv().ok().map(|(msg_tx, ..)| ReadyOnEnd(msg_tx)))
         else {
             return;
         };
-        let _ = result_tx.send(result);
-        // sent unconditionally, success or failure: drain_pre_attach must
-        // wake up either way, so main.rs can move on to read the result and
-        // report the failure instead of blocking forever on an attach that
-        // will never come
-        let _ = msg_tx.send(Msg::EngineReady);
+        if let Ok(result) = result {
+            let _ = result_tx.send(result);
+        }
+        drop(ready);
     });
     AttachGuard {
         start_tx: Some(start_tx),
         residue_tx: Some(residue_tx),
-        attach: Some(attach),
+        attach: attach.ok(),
         engine_rx: result_rx,
         pid,
         armed: true,
@@ -1053,6 +1107,33 @@ mod tests {
         }
     }
 
+    /// A launch attached ahead of its startup owes no second attach, and
+    /// its engine is asked to settle, so the launch's own reading sizes a
+    /// replacement's start bound.
+    #[test]
+    fn an_early_attach_takes_the_attach_and_asks_the_launch_to_settle() {
+        let mut model = Model::with_term_size(80, 24);
+        model.dvr.enable_at(1 << 20, (80, 24));
+        let (attach, settle) = attached_early(&mut model);
+        assert!(
+            matches!(attach, Some(RpcCall::UiAttach { .. })),
+            "{attach:?}"
+        );
+        assert!(!model.awaits_attach(), "VimEnter would attach again");
+        assert!(
+            matches!(
+                settle.as_slice(),
+                [Effect::Rpc(RpcCall::FlushReplay {
+                    settle: Some(_),
+                    ..
+                })]
+            ),
+            "{settle:?}"
+        );
+        let (again, unasked) = attached_early(&mut model);
+        assert!(again.is_none() && unasked.is_empty(), "asked twice");
+    }
+
     // nvim reads piped stdin once, during startup, from the descriptor a UI
     // named in `stdin_fd` -- so this is the one spawn that keeps `--embed`'s
     // wait-for-attach barrier and the one `spawn_and_attach` still attaches
@@ -1188,6 +1269,36 @@ mod tests {
         drop(guard);
 
         assert_reaped(pid);
+    }
+
+    /// An attach that panics, before the start reaches it or after, still
+    /// wakes the wait on it with `EngineReady`, and leaves no result.
+    #[test]
+    #[allow(clippy::panic)]
+    fn an_attach_that_panics_still_wakes_the_wait_on_it() {
+        let _watchdog = view_test_support::watchdog();
+        let deadline = view_test_support::host_deadline(std::time::Duration::from_secs(5));
+        for after_start in [false, true] {
+            let (raw_tx, msg_rx) = std::sync::mpsc::sync_channel(MSG_CHANNEL_CAPACITY);
+            let mut guard =
+                attach_in_background_with(EngineConfig::isolated(), move |_, _, start, _| {
+                    if after_start {
+                        let _ = start();
+                    }
+                    panic!("the attach fails");
+                });
+            guard.release(
+                crate::wake::LoopSender::new(raw_tx),
+                80,
+                24,
+                view_core::native::ext::ALL.to_vec(),
+            );
+            assert!(
+                matches!(msg_rx.recv_timeout(deadline), Ok(Msg::EngineReady)),
+                "after_start={after_start}"
+            );
+            assert!(guard.engine_result().is_err(), "after_start={after_start}");
+        }
     }
 
     /// And the ordinary early return, after everything the attach waits on

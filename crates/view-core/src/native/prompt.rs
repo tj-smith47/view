@@ -326,6 +326,19 @@ impl PromptState {
         }
     }
 
+    /// What raised this prompt, in words. The match names every origin, so
+    /// a new one fails to compile here until it has a name. Its sample in
+    /// the walks over prompt kinds is not forced.
+    #[cfg(test)]
+    pub(crate) fn origin_name(&self) -> &'static str {
+        match self.origin {
+            Origin::Engine => "prompt nvim relays",
+            Origin::AiTrust { .. } => "agent trust prompt",
+            Origin::ExternalWriteConflict { .. } => "write conflict prompt",
+            Origin::DvrBranch { .. } => "branch confirm",
+        }
+    }
+
     /// Whether an already-[`accepts`](Self::accepts)-ed `notation` selects
     /// this prompt's bracketed default choice, for a caller resolving a
     /// [`PromptState::ai_trust_project_root`] prompt to the trusted/declined

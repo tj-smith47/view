@@ -20,17 +20,22 @@
 //! unspellable in config.
 
 mod dvr;
+mod image;
 mod keys;
+mod media;
 pub mod profile;
 mod resolve;
 mod surfaces;
+mod tree_hover;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use dvr::{DvrConfig, DvrTable};
+pub use image::ImageTable;
 pub use keys::{env_name, keys, ConfigKey};
+pub use media::{MediaConfig, MediaTable};
 pub use resolve::{
     profile_report_value, resolve, resolve_with, Overrides, Resolved, ResolvedConfig,
     ResolvedEngine, ResolvedUi, Source, TierChoice,
@@ -91,6 +96,10 @@ struct ViewFile {
     #[serde(default)]
     dvr: DvrTable,
     #[serde(default)]
+    media: MediaTable,
+    #[serde(default)]
+    image: ImageTable,
+    #[serde(default)]
     keys: KeysTable,
     #[serde(default)]
     engine: EngineTable,
@@ -141,38 +150,43 @@ struct UiTable {
 /// Non-`Option` for the reason [`UiTable`]'s own fields are: a table this
 /// loader reads has to render through `loaded_tables` for the example pin
 /// to see it. One field per [`NativeSurface`], read through
-/// [`SurfacesTable::get`] so a fifth surface fails to compile here before
+/// [`SurfacesTable::get`] so a new surface fails to compile here before
 /// it can go unread anywhere else.
 #[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct SurfacesTable {
     #[serde(default)]
-    tree: SurfaceTable,
+    tree: tree_hover::TreeSurfaceTable,
     #[serde(default)]
     agent: SurfaceTable,
     #[serde(default)]
     palette: SurfaceTable,
     #[serde(default)]
     notifications: SurfaceTable,
+    #[serde(default)]
+    image: SurfaceTable,
 }
 
 impl SurfacesTable {
     /// `surface`'s own table.
     ///
-    /// Matched on [`NativeSurface::index`]:
     /// `NativeSurface` is `#[non_exhaustive]` (it is read from another
-    /// crate), which would force a catch-all arm here that a fifth surface
-    /// could fall through silently. `index`'s own match, and every other
-    /// exhaustive match on this enum, lives beside the enum in `view-core`
-    /// and refuses to compile the moment a fifth surface exists there --
-    /// this lookup can never run ahead of that one.
-    fn get(&self, surface: NativeSurface) -> &SurfaceTable {
-        match surface.index() {
-            0 => &self.tree,
-            1 => &self.agent,
-            2 => &self.palette,
-            _ => &self.notifications,
-        }
+    /// crate), so a match here would need a catch-all arm a new surface
+    /// falls through silently. The array is typed by
+    /// [`NativeSurface::COUNT`] instead, so a new surface fails to compile
+    /// here until it has a field of its own.
+    fn get(&self, surface: NativeSurface) -> SurfaceTable {
+        let tree = self.tree.surface();
+        let tables: [&SurfaceTable; NativeSurface::COUNT] = [
+            &tree,
+            &self.agent,
+            &self.palette,
+            &self.notifications,
+            &self.image,
+        ];
+        tables
+            .get(surface.index())
+            .map_or_else(|| tree.clone(), |table| (*table).clone())
     }
 }
 
@@ -1135,6 +1149,10 @@ pub struct ViewConfig {
     /// The `[dvr]` table as the document wrote it, which the resolver
     /// layers the environment over and range-checks.
     dvr_file: DvrTable,
+    /// The `[media]` table as the document wrote it.
+    media_file: MediaTable,
+    /// The `[image]` table as the document wrote it.
+    image_file: ImageTable,
     /// The `[keys]` table's resolved answers.
     pub keys: KeysConfig,
     /// The `[engine]` table's answers. Crate-private, unlike its
@@ -1164,6 +1182,8 @@ impl ViewConfig {
             supervision: SupervisionConfig::default(),
             dvr: DvrConfig::default(),
             dvr_file: DvrTable::default(),
+            media_file: MediaTable::default(),
+            image_file: ImageTable::default(),
             keys: KeysConfig::default(),
             engine: EngineFile::default(),
             ui: UiFile::default(),
@@ -1210,6 +1230,8 @@ impl ViewConfig {
             },
             dvr: dvr::resolve(&file.dvr, &|_| None, &mut Vec::new()).0,
             dvr_file: file.dvr.clone(),
+            media_file: file.media.clone(),
+            image_file: file.image.clone(),
             keys: KeysConfig {
                 bindings,
                 notices,
@@ -1504,6 +1526,15 @@ fn spelled_keys(file: &ViewFile) -> Vec<(&'static str, &'static str)> {
     if file.dvr.max_mb.is_some() {
         spelled.push(("dvr", "max_mb"));
     }
+    if file.media.enabled.is_some() {
+        spelled.push(("media", "enabled"));
+    }
+    if file.media.player.is_some() {
+        spelled.push(("media", "player"));
+    }
+    if file.image.enabled.is_some() {
+        spelled.push(("image", "enabled"));
+    }
     // the wire value's presence, not the resolved one's: `nvim_bin =
     // "bundled"` resolves to the same absent path a missing key does, and
     // only one of the two is the file's own answer
@@ -1555,6 +1586,7 @@ fn spelled_keys(file: &ViewFile) -> Vec<(&'static str, &'static str)> {
             }
         }
     }
+    tree_hover::spelled(&file.ui.surfaces.tree, &mut spelled);
     spelled
 }
 
@@ -1774,12 +1806,14 @@ mod tests {
     /// Hand-written, and unavoidably so: it is a transcription of the spec,
     /// which no build artifact carries. What is *not* hand-written is which
     /// of them this build reads -- see [`loaded_tables`].
-    static SPECIFIED_TABLES: [&str; 15] = [
+    static SPECIFIED_TABLES: [&str; 18] = [
         "native",
         "keys",
         "keys.desktop",
         "supervision",
         "dvr",
+        "media",
+        "image",
         "engine",
         "ui",
         "ui.tokens",
@@ -1788,6 +1822,7 @@ mod tests {
         "ui.surfaces.agent",
         "ui.surfaces.palette",
         "ui.surfaces.notifications",
+        "ui.surfaces.image",
         "ai",
         "ai.review",
     ];
@@ -2050,7 +2085,8 @@ mod tests {
                             .label();
                     return format!("[{table}]\n{key} = \"{word}\"\n");
                 }
-                "size" => "25",
+                "size" | "hover_preview_size" => "25",
+                "hover_preview_ms" => "0",
                 _ => panic!("no fixture value for [{table}] {key}; teach this walk its shape"),
             };
             return format!("[{table}]\n{key} = {value}\n");
@@ -2063,6 +2099,9 @@ mod tests {
             ("supervision", _) => "false",
             ("dvr", "enabled") => "true",
             ("dvr", "max_mb") => "32",
+            ("media", "enabled") => "false",
+            ("media", "player") => "\"/opt/mpv\"",
+            ("image", "enabled") => "false",
             ("ui", "tier") => "\"basic\"",
             ("ui", "theme") => "\"gruvbox\"",
             ("ui", "panes") => "\"nvim\"",

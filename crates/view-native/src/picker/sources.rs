@@ -64,8 +64,8 @@ pub fn spawn_file_scan(
     injector: Injector<PickerItem>,
     cancel: Arc<AtomicBool>,
     pace: impl Fn() + Send + 'static,
-) -> JoinHandle<()> {
-    std::thread::spawn(move || {
+) -> std::io::Result<JoinHandle<()>> {
+    crate::spawn_thread("view-picker-files", move || {
         for entry in ignore::WalkBuilder::new(&root).build() {
             pace();
             if cancel.load(Ordering::Acquire) {
@@ -151,8 +151,8 @@ pub fn spawn_live_grep_scan(
     injector: Injector<PickerItem>,
     cancel: Arc<AtomicBool>,
     pace: impl Fn() + Send + 'static,
-) -> JoinHandle<()> {
-    std::thread::spawn(move || {
+) -> std::io::Result<JoinHandle<()>> {
+    crate::spawn_thread("view-picker-grep", move || {
         #[cfg(test)]
         scan_probe::note(&needle, "scan thread started".to_string());
         let Ok(matcher) = RegexMatcher::new(&escape_literal(&needle)) else {
@@ -383,7 +383,10 @@ mod tests {
 
         let start = std::time::Instant::now();
         let handle = spawn_live_grep_scan(root, "fn ".to_string(), injector, cancel, || {});
-        handle.join().expect("grep scan thread panicked");
+        handle
+            .expect("the scan thread starts")
+            .join()
+            .expect("grep scan thread panicked");
         let elapsed = start.elapsed();
 
         assert!(
@@ -456,7 +459,10 @@ mod tests {
             cancel.clone(),
             || {},
         );
-        handle.join().expect("grep scan thread panicked");
+        handle
+            .expect("the scan thread starts")
+            .join()
+            .expect("grep scan thread panicked");
 
         let deadline = std::time::Instant::now()
             + view_test_support::host_deadline(std::time::Duration::from_secs(5));
@@ -519,7 +525,10 @@ mod tests {
             cancel.clone(),
             || {},
         );
-        handle.join().expect("grep scan thread panicked");
+        handle
+            .expect("the scan thread starts")
+            .join()
+            .expect("grep scan thread panicked");
 
         let deadline = std::time::Instant::now()
             + view_test_support::host_deadline(std::time::Duration::from_secs(5));
@@ -575,7 +584,10 @@ mod tests {
             cancel.clone(),
             || {},
         );
-        handle.join().expect("grep scan thread panicked");
+        handle
+            .expect("the scan thread starts")
+            .join()
+            .expect("grep scan thread panicked");
 
         let deadline = std::time::Instant::now()
             + view_test_support::host_deadline(std::time::Duration::from_secs(5));
@@ -648,7 +660,10 @@ mod tests {
             cancel.clone(),
             || {},
         );
-        handle.join().expect("grep scan thread panicked");
+        handle
+            .expect("the scan thread starts")
+            .join()
+            .expect("grep scan thread panicked");
 
         let deadline = std::time::Instant::now()
             + view_test_support::host_deadline(std::time::Duration::from_secs(10));
@@ -719,7 +734,8 @@ mod tests {
             injector.clone(),
             cancel.clone(),
             || {},
-        );
+        )
+        .expect("the scan thread starts");
 
         let start_deadline = std::time::Instant::now()
             + view_test_support::host_deadline(std::time::Duration::from_secs(10));

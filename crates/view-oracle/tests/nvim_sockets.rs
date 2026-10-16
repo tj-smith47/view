@@ -1,0 +1,938 @@
+//! Every nvim this tree starts listens where its socket is removed.
+//!
+//! nvim unlinks its default socket, `nvim.<pid>.0` in the user's runtime
+//! directory, on a clean quit only. An editor a test kills, or one that
+//! kills itself, leaves the socket behind, and the runtime directory is a
+//! tmpfs with a fixed inode count.
+//!
+//! The walk reads every `crates/*/{src,tests}/**/*.rs` file for a
+//! `Command::new(` or `CommandBuilder::new(` whose argument names `nvim`.
+//! A `CommandBuilder` is only ever spawned by the pty funnel, which gives an
+//! `nvim` a socket in a `view_engine::SocketDir`; the walk checks that the
+//! funnel is the one place that spawns one. A `Command` site passes when the
+//! innermost block holding it passes `--listen`, or when [`NO_SOCKET_LEFT`]
+//! lists the function holding it with its grounds. The walk sees only a
+//! program written at the site: an nvim reached through a variable named
+//! otherwise is outside it.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use view_test_support::rust_source::{blank_non_code, closing};
+
+/// A function that starts nvim and leaves no socket behind without a
+/// directory of its own, as (path under `crates/`, the function, the
+/// grounds).
+const NO_SOCKET_LEFT: &[(&str, &str, &str)] = &[
+    (
+        "view-harness/src/fixture.rs",
+        "verify_nvim_matches_pin",
+        "`--version` prints and exits before nvim starts a server",
+    ),
+    (
+        "view-harness/src/bin/oracle/compat.rs",
+        "fixture_nvim_command",
+        "its two runs end in `qa!`, which removes the socket, and are killed \
+         only at their timeout",
+    ),
+    (
+        "view-harness/tests/user_fixture.rs",
+        "the_stall_knob_reaches_a_real_session",
+        "runs headless to `qa!`, which removes the socket",
+    ),
+    (
+        "view-oracle/src/compat.rs",
+        "probe",
+        "`--server` with `--remote-expr` is a client and starts no server",
+    ),
+    (
+        "view-oracle/src/compat.rs",
+        "the_probe_client_runs_none_of_the_hosts_startup_commands",
+        "the control editor runs headless to `qa!`, which removes the socket",
+    ),
+    (
+        "view-oracle/src/pty.rs",
+        "a_pty_spawn_sources_no_plugin_from_the_hosts_search_path",
+        "the control editor runs headless to `qa!`, which removes the socket",
+    ),
+    (
+        "view-engine/tests/env_isolation.rs",
+        "every_probed_variable_is_one_getenv_can_report",
+        "runs headless to `qa!`, which removes the socket",
+    ),
+    (
+        "view-engine/tests/env_isolation.rs",
+        "host_engine",
+        "runs headless to `qa!`, which removes the socket",
+    ),
+    (
+        "view-bench/src/remote_ui.rs",
+        "start",
+        "listens on the socket `server_args` names, in the row's own scratch \
+         directory",
+    ),
+];
+
+/// One place that builds a command for nvim.
+struct Site {
+    line: usize,
+    builder: &'static str,
+    function: String,
+    /// Whether the innermost block holding it passes `--listen`.
+    listens: bool,
+}
+
+#[test]
+fn every_nvim_this_tree_starts_listens_where_its_socket_is_removed() {
+    let sources = sources();
+    assert!(
+        sources.len() > 300,
+        "the walk found only {} sources, so it is not looking where the \
+         workspace keeps them",
+        sources.len()
+    );
+    let mut unlisted = Vec::new();
+    let mut used = vec![0_usize; NO_SOCKET_LEFT.len()];
+    let mut spawned = Vec::new();
+    let mut builders = 0;
+    for (name, text) in &sources {
+        let code = blank_non_code(text);
+        for (at, function) in calls(&code, "spawn_command(") {
+            spawned.push(format!("{name}:{}:{function}", line_of(text, at)));
+        }
+        for site in nvim_sites(text) {
+            if site.builder == "CommandBuilder" {
+                builders += 1;
+                continue;
+            }
+            if site.listens {
+                continue;
+            }
+            match NO_SOCKET_LEFT
+                .iter()
+                .position(|(file, function, _)| name == file && site.function == *function)
+            {
+                Some(at) => used[at] += 1,
+                None => unlisted.push(format!("{name}:{}: in fn {}", site.line, site.function)),
+            }
+        }
+    }
+    assert!(
+        unlisted.is_empty(),
+        "an nvim started without a socket of its own leaves nvim.<pid>.0 in \
+         the runtime directory when it is killed; pass `--listen` on a \
+         `view_engine::SocketDir`'s socket and hold the directory until the \
+         editor is reaped:\n{}",
+        unlisted.join("\n")
+    );
+    let unused: Vec<_> = NO_SOCKET_LEFT
+        .iter()
+        .zip(&used)
+        .filter(|(_, used)| **used == 0)
+        .map(|((file, function, _), _)| format!("{file}: {function}"))
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "an exemption names no nvim site; remove it:\n{}",
+        unused.join("\n")
+    );
+    assert!(
+        builders > 5,
+        "the walk found only {builders} pty-hosted nvims"
+    );
+    assert_eq!(
+        spawned,
+        vec![
+            "view-oracle/src/pty.rs:".to_string()
+                + &line_of_spawn_in_funnel(&sources)
+                + ":spawn_preloaded"
+        ],
+        "a `CommandBuilder` spawned outside the pty funnel starts its nvim \
+         on the default address"
+    );
+    let funnel = &sources
+        .iter()
+        .find(|(name, _)| name == "view-oracle/src/pty.rs")
+        .unwrap()
+        .1;
+    let (open, close) = function_body(&blank_non_code(funnel), "spawn_preloaded").unwrap();
+    assert!(
+        funnel[open..close].contains("listen_privately(&mut cmd)"),
+        "the pty funnel no longer gives an nvim a socket of its own"
+    );
+}
+
+#[test]
+fn the_walk_reads_each_shape_of_site() {
+    let source = r#"
+fn bare() {
+    let c = std::process::Command::new("nvim").arg("--embed");
+}
+fn held() {
+    let socket = view_engine::SocketDir::create();
+    let mut c = Command::new(&cfg.nvim_bin);
+    c.arg("--listen").arg(socket.socket());
+}
+fn unused() {
+    let socket = view_engine::SocketDir::create();
+    Command::new(NVIM).status();
+}
+fn hosted() {
+    let cmd = portable_pty::CommandBuilder::new("nvim");
+}
+fn quoted() {
+    let text = "Command::new(\"nvim\")";
+    // Command::new("nvim")
+    let git = Command::new("git");
+    let c = MyCommand::new("nvim");
+}
+fn outer() {
+    let run = || {
+        Command::new("nvim").status()
+    };
+}
+fn beside() {
+    let served = CommandBuilder::new("nvim").args(["--listen", path]);
+    let control = || {
+        Command::new("nvim").arg("-c").arg("qa!")
+    };
+}
+"#;
+    let sites: Vec<(usize, &str, String, bool)> = nvim_sites(source)
+        .into_iter()
+        .map(|site| (site.line, site.builder, site.function, site.listens))
+        .collect();
+    assert_eq!(
+        sites,
+        vec![
+            (3, "Command", "bare".to_string(), false),
+            (7, "Command", "held".to_string(), true),
+            (12, "Command", "unused".to_string(), false),
+            (15, "CommandBuilder", "hosted".to_string(), false),
+            (25, "Command", "outer".to_string(), false),
+            (29, "CommandBuilder", "beside".to_string(), true),
+            (31, "Command", "beside".to_string(), false),
+        ],
+        "every site and only the sites, each in the function holding it"
+    );
+}
+
+/// Every nvim site in `text`.
+fn nvim_sites(text: &str) -> Vec<Site> {
+    let code = blank_non_code(text);
+    let mut sites = Vec::new();
+    for builder in ["CommandBuilder", "Command"] {
+        let call = format!("{builder}::new(");
+        let mut from = 0;
+        while let Some(at) = code.get(from..).and_then(|rest| rest.find(&call)) {
+            let at = from + at;
+            from = at + call.len();
+            let before = code[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let open = at + call.len() - 1;
+            let Some(close) = closing(&code, open) else {
+                continue;
+            };
+            if !text[open..close].to_lowercase().contains("nvim") {
+                continue;
+            }
+            let function =
+                enclosing_function(&code, at).map_or_else(String::new, |(name, ..)| name);
+            let body = enclosing_block(&code, at).map_or("", |(open, close)| &text[open..close]);
+            sites.push(Site {
+                line: line_of(text, at),
+                builder: if builder == "Command" {
+                    "Command"
+                } else {
+                    "CommandBuilder"
+                },
+                function,
+                listens: body.contains("\"--listen\""),
+            });
+        }
+    }
+    sites.sort_by_key(|site| site.line);
+    sites
+}
+
+/// Every offset of `call` in blanked `code`, with the function holding it.
+fn calls(code: &str, call: &str) -> Vec<(usize, String)> {
+    code.match_indices(call)
+        .map(|(at, _)| {
+            let function = enclosing_function(code, at).map(|(name, ..)| name);
+            (at, function.unwrap_or_default())
+        })
+        .collect()
+}
+
+/// The innermost function whose body holds `at`, as (name, body open, body
+/// close).
+fn enclosing_function(code: &str, at: usize) -> Option<(String, usize, usize)> {
+    let mut found = None;
+    for (start, _) in code.match_indices("fn ") {
+        if start >= at {
+            break;
+        }
+        if code[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let name: String = code[start + 3..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        if let Some((open, close)) = body_after(code, start) {
+            if open < at && at < close {
+                found = Some((name, open, close));
+            }
+        }
+    }
+    found
+}
+
+/// The innermost brace pair in blanked `code` that holds `at`.
+fn enclosing_block(code: &str, at: usize) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    for (offset, byte) in code.as_bytes()[..at].iter().enumerate().rev() {
+        match byte {
+            b'}' => depth += 1,
+            b'{' if depth == 0 => return Some((offset, closing(code, offset)?)),
+            b'{' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The body of the function named `name` in blanked `code`.
+fn function_body(code: &str, name: &str) -> Option<(usize, usize)> {
+    let start = code.find(&format!("fn {name}("))?;
+    body_after(code, start)
+}
+
+/// The braces of the body of the function whose `fn` is at `start`: the
+/// first `{` outside the signature's brackets, or `None` for a declaration
+/// that has none.
+fn body_after(code: &str, start: usize) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    for (offset, byte) in code.bytes().enumerate().skip(start) {
+        match byte {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b';' if depth == 0 => return None,
+            b'{' if depth == 0 => return Some((offset, closing(code, offset)?)),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn line_of(text: &str, at: usize) -> usize {
+    text[..at].matches('\n').count() + 1
+}
+
+fn line_of_spawn_in_funnel(sources: &[(String, String)]) -> String {
+    let (_, text) = sources
+        .iter()
+        .find(|(name, _)| name == "view-oracle/src/pty.rs")
+        .unwrap();
+    let at = blank_non_code(text).find("spawn_command(").unwrap();
+    line_of(text, at).to_string()
+}
+
+/// Every `.rs` file under `crates/*/src` and `crates/*/tests`, as (path
+/// under `crates/`, contents).
+fn sources() -> Vec<(String, String)> {
+    let crates = view_oracle::workspace_root().join("crates");
+    let mut files = Vec::new();
+    for member in std::fs::read_dir(&crates).unwrap() {
+        let member = member.unwrap().path();
+        for dir in ["src", "tests"] {
+            collect(&member.join(dir), &mut files);
+        }
+    }
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| {
+            let name = path
+                .strip_prefix(&crates)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            (name, std::fs::read_to_string(&path).unwrap())
+        })
+        .collect()
+}
+
+fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect(&path, files);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+}
+
+/// What puts a socket in a directory a test names: a bind, or a child handed
+/// an address to listen on or a runtime directory to put its socket in. A
+/// quoted token counts only as a string literal in code.
+const SOCKET_TOKENS: &[&str] = &[
+    "UnixListener::bind(",
+    "net::bind(",
+    "\"--listen\"",
+    "\"XDG_RUNTIME_DIR\"",
+    "\"NVIM_LISTEN_ADDRESS\"",
+    "\"TMPDIR\"",
+];
+
+/// What roots a directory under the temporary directory, where macOS spends
+/// about 50 of a socket path's 104 bytes before the test's own names.
+const TEMP_ROOTS: &[&str] = &["ScratchDir::new(", "ScratchDir::resolved(", "temp_dir()"];
+
+/// A function that puts a socket under a temporary-directory root and fits
+/// on every platform, as (path under `crates/`, the function, the grounds).
+const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[(
+    "view/src/dvr/branch.rs",
+    "crashed_swap",
+    "its socket is a `view_engine::SocketDir` in the runtime directory, and \
+     the scratch holds the swap file",
+)];
+
+/// Every test function in `text` (all of it when `whole`) that puts a
+/// socket somewhere and roots a directory under the temporary directory. A
+/// function puts a socket when it holds a [`SOCKET_TOKENS`] site or calls a
+/// function that does: one of the same file, or one `helpers` names. A
+/// function `exempt` names puts no socket in a directory it roots, and
+/// neither do its callers through it.
+fn sockets_under_temp(
+    text: &str,
+    whole: bool,
+    exempt: &[&str],
+    helpers: &[String],
+) -> Vec<(usize, String)> {
+    socket_functions(text, whole, exempt, helpers)
+        .into_iter()
+        .filter(|(_, _, rooted, _)| *rooted)
+        .map(|(line, name, ..)| (line, name))
+        .collect()
+}
+
+/// Every function [`sockets_under_temp`] reads as putting a socket
+/// somewhere, as (line, name, whether it roots a directory under the
+/// temporary directory, whether it takes `self`).
+///
+/// A function that takes `self` is followed where it is called as a method
+/// (`.name(`) or by path (`Type::name(`), and any other where it is called
+/// by name or path. A helper `helpers` names with a leading `.` is a method.
+fn socket_functions(
+    text: &str,
+    whole: bool,
+    exempt: &[&str],
+    helpers: &[String],
+) -> Vec<(usize, String, bool, bool)> {
+    let code = blank_non_code(text);
+    let tests = if whole {
+        vec![(0, code.len())]
+    } else {
+        test_regions(&code)
+    };
+    let mut functions = Vec::new();
+    for (start, _) in code.match_indices("fn ") {
+        if code[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let name: String = code[start + 3..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let in_test = tests
+            .iter()
+            .any(|&(open, close)| open < start && start < close);
+        if let (false, true, Some((open, close))) =
+            (name.is_empty(), in_test, body_after(&code, start))
+        {
+            let method = takes_self(&code[start..open]);
+            functions.push((name, start, open, close, method));
+        }
+    }
+    let holds = |open: usize, close: usize, token: &str| {
+        if token.starts_with('"') {
+            text[open..close]
+                .match_indices(token)
+                .any(|(at, _)| code.as_bytes()[open + at] == b'"')
+        } else {
+            code[open..close].contains(token)
+        }
+    };
+    let calls = |open: usize, close: usize, name: &str| {
+        let call = format!("{name}(");
+        if let Some(method) = name.strip_prefix('.') {
+            return code[open..close].contains(&call)
+                || code[open..close].contains(&format!("::{method}("));
+        }
+        code[open..close].match_indices(&call).any(|(at, _)| {
+            !code[..open + at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+                && !code[..open + at].ends_with("fn ")
+        })
+    };
+    let live = |name: &str| !exempt.contains(&name);
+    let mut sockets: Vec<bool> = functions
+        .iter()
+        .map(|(name, _, open, close, _)| {
+            live(name)
+                && (SOCKET_TOKENS.iter().any(|t| holds(*open, *close, t))
+                    || helpers.iter().any(|helper| calls(*open, *close, helper)))
+        })
+        .collect();
+    loop {
+        let more: Vec<usize> = (0..functions.len())
+            .filter(|&i| !sockets[i] && live(&functions[i].0))
+            .filter(|&i| {
+                let (_, _, open, close, _) = functions[i];
+                functions
+                    .iter()
+                    .zip(&sockets)
+                    .any(|((name, .., method), socket)| {
+                        *socket && calls(open, close, &call_name(name, *method))
+                    })
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        for i in more {
+            sockets[i] = true;
+        }
+    }
+    functions
+        .iter()
+        .zip(&sockets)
+        .filter(|(_, socket)| **socket)
+        .map(|((name, start, open, close, method), _)| {
+            let rooted = TEMP_ROOTS.iter().any(|t| code[*open..*close].contains(t));
+            (line_of(text, *start), name.clone(), rooted, *method)
+        })
+        .collect()
+}
+
+/// Whether the signature in blanked `signature`, from `fn` to its body,
+/// takes `self` first.
+fn takes_self(signature: &str) -> bool {
+    signature.split_once('(').is_some_and(|(_, params)| {
+        let first = params.trim_start();
+        let first = first.strip_prefix('&').unwrap_or(first).trim_start();
+        let first = first
+            .strip_prefix('\'')
+            .map_or(first, |rest| {
+                rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+            })
+            .trim_start();
+        let first = first.strip_prefix("mut ").unwrap_or(first).trim_start();
+        first
+            .strip_prefix("self")
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    })
+}
+
+/// How a call to the function `name` is spelled: `.name` for a method.
+fn call_name(name: &str, method: bool) -> String {
+    if method {
+        format!(".{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The functions that put a socket somewhere from outside the file that
+/// calls them, for each crate's tests: the modules under that crate's
+/// `tests/` directories (`tests/common/` and its kind), the test-only code
+/// of every file under its `src/`, and `view-test-support`, which every
+/// crate's tests may call. Keyed by the crate's directory under `crates/`,
+/// and spelled as [`call_name`] spells a call. A function
+/// [`SHORT_UNDER_TEMP`] exempts in its own file is no helper.
+fn socket_helpers(sources: &[(String, String)]) -> Vec<(String, Vec<String>)> {
+    let names = |files: &[&(String, String)], helpers: &[String]| -> Vec<String> {
+        files
+            .iter()
+            .flat_map(|(file, text)| {
+                let exempt: Vec<&str> = SHORT_UNDER_TEMP
+                    .iter()
+                    .filter(|(name, ..)| name == file)
+                    .map(|(_, function, _)| *function)
+                    .collect();
+                let whole = !file.contains("/src/") || file.starts_with("view-test-support/");
+                socket_functions(text, whole, &exempt, helpers)
+            })
+            .map(|(_, name, _, method)| call_name(&name, method))
+            .collect()
+    };
+    let support: Vec<&(String, String)> = sources
+        .iter()
+        .filter(|(name, _)| name.starts_with("view-test-support/src/"))
+        .collect();
+    let support = names(&support, &[]);
+    let mut crates: Vec<&str> = sources
+        .iter()
+        .filter_map(|(name, _)| name.split('/').next())
+        .collect();
+    crates.dedup();
+    crates
+        .into_iter()
+        .map(|member| {
+            let modules: Vec<&(String, String)> = sources
+                .iter()
+                .filter(|(name, _)| {
+                    let rest = name.strip_prefix(member);
+                    rest.and_then(|rest| rest.strip_prefix("/tests/"))
+                        .is_some_and(|rest| rest.contains('/'))
+                        || rest.is_some_and(|rest| rest.starts_with("/src/"))
+                })
+                .collect();
+            let mut helpers = names(&modules, &support);
+            helpers.extend(support.iter().cloned());
+            (member.to_owned(), helpers)
+        })
+        .collect()
+}
+
+/// What a `#[cfg(...)]` naming `test` gates in blanked `code`: the body of
+/// a module or an `impl`, or a whole function from its `fn`.
+fn test_regions(code: &str) -> Vec<(usize, usize)> {
+    code.match_indices("#[cfg(")
+        .filter_map(|(at, _)| {
+            let close = closing(code, at + 5)?;
+            if !names_test(&code[at + 5..=close]) {
+                return None;
+            }
+            let mut item = code[close..].trim_start_matches([')', ']', ' ', '\n']);
+            while item.starts_with("#[") {
+                let end = closing(code, code.len() - item.len() + 1)?;
+                item = code[end + 1..].trim_start();
+            }
+            if let Some(rest) = item.strip_prefix("pub") {
+                item = match rest.strip_prefix('(') {
+                    Some(_) => code[closing(code, code.len() - rest.len())? + 1..].trim_start(),
+                    None => rest.trim_start(),
+                };
+            }
+            let start = code.len() - item.len();
+            if item.starts_with("mod ") || item.starts_with("impl") {
+                body_after(code, start)
+            } else if item.starts_with("fn ") {
+                body_after(code, start).map(|(_, close)| (start - 1, close))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Whether the blanked `cfg` predicate `predicate` holds `test` outside a
+/// `not(...)`, so that what it gates is compiled for the tests only.
+fn names_test(predicate: &str) -> bool {
+    let mut rest = predicate.to_owned();
+    while let Some(at) = rest.find("not(") {
+        let Some(close) = closing(&rest, at + 3) else {
+            break;
+        };
+        rest.replace_range(at..=close, "");
+    }
+    rest.contains("test")
+}
+
+/// macOS holds a socket path to 104 bytes and its `TMPDIR` spends about 50,
+/// so a socket a test puts a few directories down a temporary-directory
+/// scratch fails to bind there and nowhere else.
+#[test]
+fn every_socket_a_test_puts_in_a_scratch_directory_has_a_short_root() {
+    let mut found = Vec::new();
+    let mut used = vec![0_usize; SHORT_UNDER_TEMP.len()];
+    let sources = sources();
+    let helpers = socket_helpers(&sources);
+    for (name, text) in &sources {
+        let helpers = helpers
+            .iter()
+            .find(|(member, _)| name.split('/').next() == Some(member))
+            .map_or(&[][..], |(_, helpers)| &helpers[..]);
+        let exempt: Vec<&str> = SHORT_UNDER_TEMP
+            .iter()
+            .filter(|(file, ..)| name == file)
+            .map(|(_, function, _)| *function)
+            .collect();
+        let whole = name.contains("/tests/");
+        for (_, function) in sockets_under_temp(text, whole, &[], helpers) {
+            for (at, (file, f, _)) in SHORT_UNDER_TEMP.iter().enumerate() {
+                used[at] += usize::from(name == file && function == *f);
+            }
+        }
+        for (line, function) in sockets_under_temp(text, whole, &exempt, helpers) {
+            found.push(format!("{name}:{line}: fn {function}"));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a socket under a temporary-directory scratch outgrows macOS's 104-byte \
+         socket path; root it with `view_test_support::ScratchDir::for_sockets`:\n{}",
+        found.join("\n")
+    );
+    let unused: Vec<_> = SHORT_UNDER_TEMP
+        .iter()
+        .zip(&used)
+        .filter(|(_, used)| **used == 0)
+        .map(|((file, function, _), _)| format!("{file}: {function}"))
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "an exemption names no such function; remove it:\n{}",
+        unused.join("\n")
+    );
+}
+
+#[test]
+fn the_socket_walk_reads_each_shape_of_site() {
+    let source = r#"
+fn plant(path: &Path) {
+    drop(UnixListener::bind(path).unwrap());
+}
+fn rooted_long() {
+    let scratch = ScratchDir::new("x");
+    plant(&scratch.join("a.sock"));
+}
+fn rooted_short() {
+    let scratch = ScratchDir::for_sockets("x");
+    plant(&scratch.join("a.sock"));
+}
+fn runtime() {
+    let scratch = ScratchDir::resolved("x");
+    cmd.env("XDG_RUNTIME_DIR", &*scratch);
+}
+fn editor_tmpdir() {
+    let scratch = ScratchDir::new("x");
+    cmd.env("TMPDIR", scratch.path());
+}
+fn quoted() {
+    let scratch = ScratchDir::new("x");
+    let text = "UnixListener::bind(";
+    // cmd.arg("--listen")
+    other.plant(&scratch);
+}
+fn through_a_caller() {
+    let dir = ScratchDir::new("y");
+    rooted_short();
+}
+"#;
+    let found: Vec<String> = sockets_under_temp(source, true, &[], &[])
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "rooted_long",
+            "runtime",
+            "editor_tmpdir",
+            "through_a_caller"
+        ],
+        "every function that puts a socket under a temporary root, and only those"
+    );
+}
+
+#[test]
+fn the_socket_walk_follows_a_method_of_the_same_file() {
+    let source = r#"
+struct Plant;
+impl Plant {
+    fn bind_in(&self, dir: &Path) {
+        drop(UnixListener::bind(dir).unwrap());
+    }
+}
+fn plant(path: &Path) {
+    drop(UnixListener::bind(path).unwrap());
+}
+fn by_method() {
+    let scratch = ScratchDir::new("x");
+    Plant.bind_in(scratch.path());
+}
+fn by_path() {
+    let scratch = ScratchDir::new("x");
+    Plant::bind_in(&Plant, scratch.path());
+}
+fn a_method_named_like_a_function() {
+    let scratch = ScratchDir::new("x");
+    other.plant(scratch.path());
+}
+"#;
+    let found: Vec<String> = sockets_under_temp(source, true, &[], &[])
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(
+        found,
+        ["by_method", "by_path"],
+        "a call to a method that puts a socket, and only those"
+    );
+}
+
+#[test]
+fn the_socket_walk_reads_test_only_code_in_a_source_file() {
+    let source = r#"
+fn production() {
+    let scratch = ScratchDir::new("x");
+    drop(UnixListener::bind(scratch.path()).unwrap());
+}
+#[cfg(not(test))]
+fn production_too() {
+    let scratch = ScratchDir::new("x");
+    drop(UnixListener::bind(scratch.path()).unwrap());
+}
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn test_only_function() {
+    let scratch = ScratchDir::new("x");
+    drop(UnixListener::bind(scratch.path()).unwrap());
+}
+#[cfg(test)]
+impl Plant {
+    fn test_only_method(&self) {
+        let scratch = ScratchDir::new("x");
+        drop(UnixListener::bind(scratch.path()).unwrap());
+    }
+}
+#[cfg(all(test, unix))]
+mod tests {
+    fn in_a_test_module() {
+        let scratch = ScratchDir::new("x");
+        drop(UnixListener::bind(scratch.path()).unwrap());
+    }
+}
+"#;
+    let found: Vec<String> = sockets_under_temp(source, false, &[], &[])
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(
+        found,
+        ["test_only_function", "test_only_method", "in_a_test_module"],
+        "the test-only code of a source file, and nothing else in it"
+    );
+}
+
+#[test]
+fn the_socket_walk_follows_a_call_into_a_helper_of_another_file() {
+    let file = |name: &str, text: &str| (name.to_owned(), text.to_owned());
+    let sources = [
+        file(
+            "view-test-support/src/lib.rs",
+            "pub fn listening_child(dir: &Path) { cmd.arg(\"--listen\"); }\n\
+             impl ScratchDir {\n\
+                 pub fn bind_probe(&self) { UnixListener::bind(self.path()).unwrap(); }\n\
+             }",
+        ),
+        file(
+            "x/tests/common/mod.rs",
+            "pub fn listener_in(dir: &Path) { UnixListener::bind(dir).unwrap(); }\n\
+             pub fn through_support(dir: &Path) { view_test_support::listening_child(dir); }\n\
+             pub struct Plant;\n\
+             impl Plant {\n\
+                 pub fn bind_in(&self, dir: &Path) { UnixListener::bind(dir).unwrap(); }\n\
+             }",
+        ),
+        file(
+            "x/tests/common/plants.rs",
+            "pub fn bind_nested(dir: &Path) { UnixListener::bind(dir).unwrap(); }",
+        ),
+        file(
+            "x/src/handle.rs",
+            "pub fn production() {}\n\
+             #[cfg(test)]\n\
+             pub(crate) mod plants {\n\
+                 pub(crate) fn bind_src(dir: &Path) { UnixListener::bind(dir).unwrap(); }\n\
+             }\n\
+             #[cfg(test)]\n\
+             pub(crate) fn bind_src_fn(dir: &Path) { UnixListener::bind(dir).unwrap(); }",
+        ),
+        file("x/tests/a.rs", "fn quiet() {}"),
+    ];
+    let helpers = socket_helpers(&sources);
+    let (_, helpers) = helpers.iter().find(|(member, _)| member == "x").unwrap();
+    let source = r#"
+fn by_common() {
+    let scratch = ScratchDir::new("x");
+    let _l = common::listener_in(scratch.path());
+}
+fn by_support() {
+    let scratch = ScratchDir::new("x");
+    view_test_support::listening_child(scratch.path());
+}
+fn by_common_through_support() {
+    let scratch = ScratchDir::new("x");
+    common::through_support(scratch.path());
+}
+fn by_common_method() {
+    let scratch = ScratchDir::new("x");
+    let _l = common::Plant.bind_in(scratch.path());
+}
+fn by_support_method() {
+    let scratch = ScratchDir::new("x");
+    let _l = scratch.bind_probe();
+}
+fn by_nested() {
+    let scratch = ScratchDir::new("x");
+    let _l = common::plants::bind_nested(scratch.path());
+}
+fn by_src_module() {
+    let scratch = ScratchDir::new("x");
+    let _l = crate::handle::plants::bind_src(scratch.path());
+}
+fn by_src_function() {
+    let scratch = ScratchDir::new("x");
+    let _l = crate::handle::bind_src_fn(scratch.path());
+}
+fn short() {
+    let scratch = ScratchDir::for_sockets("x");
+    common::listener_in(scratch.path());
+}
+fn a_method_named_like_a_helper() {
+    let scratch = ScratchDir::new("x");
+    other.listener_in(scratch.path());
+}
+"#;
+    let found: Vec<String> = sockets_under_temp(source, true, &[], helpers)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "by_common",
+            "by_support",
+            "by_common_through_support",
+            "by_common_method",
+            "by_support_method",
+            "by_nested",
+            "by_src_module",
+            "by_src_function"
+        ],
+        "a socket put by a helper of another file, and only those"
+    );
+}

@@ -78,6 +78,7 @@ check() {
 # green by the commit grep catching the wreckage of a mis-parsed push.
 block_push() { check 2 'push requires' "$1" "$2"; }
 block_commit() { check 2 'commit via' "$1" "$2"; }
+block_dynamic() { check 2 'run time' "$1" "$2"; }
 allow() { check 0 '' "$1" "$2"; }
 # the quiet-host guard reads its lock under $HOME, so each of these hands it
 # a home built to hold exactly one lock state: none, one older than the 2h
@@ -140,7 +141,10 @@ block_push 'push with output redirected through a pipe' 'git push 2>&1 | tee log
 block_push 'push after a gated commit' 'git commit -m x && git push'
 block_push 'push after a commit with a quoted message' 'git commit -m "wip" && git push origin main'
 block_push 'push after a stash push' 'git stash push && git push'
-block_push 'stash-looking push with a global option in between' 'git -C /x stash push'
+# `-C` takes a value, so the word after it is a directory and the one after
+# that is the subcommand: a stash in /x, and a push in a directory named stash
+allow 'a local stash push with a global option in between' 'git -C /x stash push'
+block_push 'a push whose global option value is a directory named stash' 'git -C stash push'
 block_push 'global config value containing a space' 'git -c user.name="a b" push'
 block_push 'long message option before the subcommand' 'git --message=x push'
 block_push 'global git-dir option before the subcommand' 'git --git-dir=/x push'
@@ -212,6 +216,49 @@ allow_bench 'a measurement behind a lock just made' 'task bench-micro'
 allow 'a command whose only git is a word tail' 'digit push origin'
 allow 'a command whose only git is a word head' 'gitpush origin'
 block_push 'a chained push carrying a trailing argument' 'cd /repo && git push origin'
+
+# ---------------------------------------------------------------------------
+# quoted text is data: the words are read the way the shell reads them, so
+# prose naming a push or a commit inside quotes or a heredoc body is never a
+# command, while a quoted word is still a word
+# ---------------------------------------------------------------------------
+allow 'a grep for the push phrase' "grep -rn 'git push' .claude/hooks/"
+allow 'an echo of the commit phrase' 'echo "git commit -m x"'
+allow 'a heredoc body naming a push and a commit' $'python3 - <<\'EOF\'\nif "git push" in t or "git commit" in t: pass\nEOF'
+allow 'an unquoted heredoc body naming a push' $'cat <<EOF\ngit push origin main\nEOF'
+allow 'a tab-stripped heredoc body naming a push' $'cat <<-EOF\n\tgit push\n\tEOF'
+allow 'two heredocs on one line, both naming a push' $'cat <<A <<B\ngit push\nA\ngit push\nB'
+allow 'a comment naming a push' $'# git push comes later\ntask ci'
+allow 'a commit message file written with printf' "printf '%s\\n' 'fix: git push is refused' > /tmp/msg"
+allow 'a quick commit whose paths mention git' 'task commit:quick PATHS="docs/github.md crates/view-native/src/tree/git.rs" -- -F /tmp/msg'
+allow 'a sed script naming a commit' "sed -i 's/git commit/task commit/' README.md"
+allow 'a message body with nested quotes' 'task commit -- -m "fix: x" -m "the \"git push\" guard"'
+allow 'a git-dir option with a separate value' 'git --git-dir /x status'
+allow 'a substitution that only reads git' 'h=$(git rev-parse HEAD) && task commit -- -m "fix: $h"'
+allow 'a commit to another host that is not a git commit' "ssh mbp 'zsh -lc \"cargo test --offline\"'"
+block_push 'a push hidden in a command substitution inside a string' 'echo "$(git push)"'
+block_push 'a push hidden in a backtick substitution inside a string' 'echo "`git push`"'
+block_push 'a push hidden in a process substitution' 'cat <(git push)'
+block_push 'a push run through eval' "eval 'git push origin main'"
+block_push 'a push on another host' "ssh mbp 'cd repo && git push'"
+block_push 'a push on another host, unquoted' 'ssh mbp git push'
+block_push 'a push through a login shell on another host' "ssh mbp 'zsh -lc \"git push\"'"
+block_push 'a push typed into a tmux pane' "tmux send-keys 'git push' Enter"
+block_push 'a push through xargs' "echo origin | xargs -I{} git push {}"
+block_push 'a push through a nested shell with a login flag' 'bash -lc "git push"'
+block_push 'a push after a heredoc on the same command' $'cat <<EOF; git push\nbody\nEOF'
+block_push 'a push on the line after a heredoc ends' $'cat <<EOF\nbody\nEOF\ngit push'
+block_push 'a push whose git is an absolute path' '/usr/bin/git push'
+block_push 'a push under a wrapper that passes arguments through' 'nice -n 15 git push'
+block_push 'a push under env' 'env GIT_TRACE=1 git push'
+block_dynamic 'a subcommand read from a variable' 'git $sub'
+block_dynamic 'a subcommand produced by a substitution' 'git $(echo push)'
+block_dynamic 'a subcommand produced by a backtick substitution' 'git `echo push`'
+block_push 'a push after a global option taking a separate value' 'git -C /repo push'
+block_push 'a push after a config-env option' 'git --config-env=a=B push'
+block_commit 'a commit through a nested shell' 'bash -c "git commit -am wip"'
+block_commit 'a commit on another host' "ssh winserver 'git commit -m x'"
+block_commit 'a commit whose git is a path' './bin/git commit'
 
 printf '\n%s cases, %s failures\n' "$n" "$failures"
 [ "$failures" -eq 0 ]

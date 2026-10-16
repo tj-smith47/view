@@ -596,7 +596,7 @@ fn decide(matcher: &ignore::gitignore::Gitignore, path: &Path, is_dir: bool) -> 
 /// still covers, not a message to print over a running editor's screen.
 fn index_listing(root: &Path) -> Option<Vec<u8>> {
     let mut child = std::process::Command::new("git")
-        .args(["ls-files", "-z"])
+        .args(["--no-optional-locks", "ls-files", "-z"])
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -609,13 +609,11 @@ fn index_listing(root: &Path) -> Option<Vec<u8>> {
     // a deadline: a listing of a large repository is far more than a pipe
     // buffer holds, so a reader that waited on the child first would deadlock
     // with a git blocked on writing to it
-    let drain = std::thread::Builder::new()
-        .name("view-ai-watch-index".to_string())
-        .spawn(move || {
-            let mut listing = Vec::new();
-            let read = std::io::Read::read_to_end(&mut pipe, &mut listing);
-            let _ = tx.send(read.map(|_| listing));
-        });
+    let drain = view_proc::spawn_thread("view-ai-watch-index", move || {
+        let mut listing = Vec::new();
+        let read = std::io::Read::read_to_end(&mut pipe, &mut listing);
+        let _ = tx.send(read.map(|_| listing));
+    });
     if drain.is_err() {
         abandon(child);
         return None;
@@ -656,11 +654,9 @@ fn digest(bytes: &[u8]) -> u64 {
 /// that.
 fn abandon(mut child: std::process::Child) {
     let _ = child.kill();
-    let _ = std::thread::Builder::new()
-        .name("view-ai-watch-index-reap".to_string())
-        .spawn(move || {
-            let _ = child.wait();
-        });
+    let _ = view_proc::spawn_thread("view-ai-watch-index-reap", move || {
+        let _ = child.wait();
+    });
 }
 
 /// Places a descriptor on every directory holding a whitelisted file that
@@ -1060,40 +1056,38 @@ pub fn spawn(root: &Path, emit: impl Fn(Msg) + Send + 'static) -> Result<WatchHa
     let thread_slot = Arc::clone(&slot);
     #[cfg(any(test, feature = "test-support"))]
     let thread_ready = Arc::clone(&ready);
-    std::thread::Builder::new()
-        .name("view-ai-watch".to_string())
-        .spawn(move || {
-            let emit: &dyn Fn(Msg) = &emit;
-            let mut ignores = IgnoreRules::for_project(&root_owned);
-            let _ = register(
-                &thread_slot,
-                &root_owned,
-                &root_owned,
-                emit,
-                None,
-                &mut ignores,
-            );
-            ignores.refresh_tracked();
-            // one flag for the whole session, shared with the pump's own
-            // calls below
-            let mut host_refused = false;
-            register_tracked(&thread_slot, &ignores, emit, &mut host_refused);
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                let (lock, cv) = &*thread_ready;
-                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                cv.notify_all();
-            }
-            pump(
-                &rx,
-                &thread_slot,
-                &root_owned,
-                &mut ignores,
-                emit,
-                &mut host_refused,
-            );
-        })
-        .map_err(WatchError::ThreadSpawn)?;
+    view_proc::spawn_thread("view-ai-watch", move || {
+        let emit: &dyn Fn(Msg) = &emit;
+        let mut ignores = IgnoreRules::for_project(&root_owned);
+        let _ = register(
+            &thread_slot,
+            &root_owned,
+            &root_owned,
+            emit,
+            None,
+            &mut ignores,
+        );
+        ignores.refresh_tracked();
+        // one flag for the whole session, shared with the pump's own
+        // calls below
+        let mut host_refused = false;
+        register_tracked(&thread_slot, &ignores, emit, &mut host_refused);
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let (lock, cv) = &*thread_ready;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
+        }
+        pump(
+            &rx,
+            &thread_slot,
+            &root_owned,
+            &mut ignores,
+            emit,
+            &mut host_refused,
+        );
+    })
+    .map_err(WatchError::ThreadSpawn)?;
 
     Ok(WatchHandle {
         watcher: slot,

@@ -84,6 +84,9 @@ fn busy_session(
     let dir = common::fixture(&format!("supervision-live-{label}"), "");
     let (engine, _pump, tx, rx) =
         common::spawn_with_wired_pump(common::isolated_reading(&dir.join("init.lua")), 64);
+    // no probe goes out over the readiness wait, so once the caller folds
+    // the replies to the probes sent before it, nothing is outstanding
+    engine.heartbeat.pause();
     put_to_work(label, &engine, busy);
     (engine, tx, rx)
 }
@@ -210,12 +213,17 @@ fn a_wedge_that_opens_while_the_session_is_idle_still_raises_the_notice() {
     let bound = detection_deadline();
 
     // the state a healthy idle session sits in: every probe issued has been
-    // answered, and the next one has not gone out yet. Arming here forgives
-    // the probes the readiness wait above already left outstanding, so the
-    // window below opens where a user's own idle session opens it rather
-    // than partway into a silence that had already started.
-    engine.heartbeat.resume();
-    while rx.try_recv().is_ok() {}
+    // answered, and the next one has not gone out yet. The heartbeat was
+    // paused over the readiness wait and the replies to the probes before it
+    // are folded here, so the window below opens where a user's own idle
+    // session opens it rather than partway into a silence that had already
+    // started.
+    engine.heartbeat.resume(Duration::ZERO);
+    while let Ok(msg) = rx.try_recv() {
+        if let Msg::HeartbeatReply { generation } = msg {
+            engine.heartbeat.record_ack(generation);
+        }
+    }
     let mut write = OutboxStallWatch::default();
     let quiet_since = Instant::now();
     assert_eq!(

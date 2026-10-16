@@ -60,6 +60,8 @@ rustix = { version = "1", default-features = false, features = [
     # each raw read (src/input.rs): raw mode leaves VMIN=1, so a read with
     # nothing ready blocks until a key is pressed
     "event",
+    # the stop a suspended session raises against itself (src/terminal.rs)
+    "process",
 ] }
 # The SIGWINCH self-pipe behind `input::InputSource` (see that module's
 # docs): a resize is a signal, not a tty byte, so the runtime loop's fd
@@ -67,6 +69,12 @@ rustix = { version = "1", default-features = false, features = [
 # resolved transitively via crossterm's own unix event backend, same as
 # rustix above.
 signal-hook = { version = "0.3", default-features = false }
+
+# `TtySnapshot` reads and restores the console's modes around a media
+# player view may have to kill. Already a vetted dependency in this
+# workspace (view's own console handler, view-engine's named pipes).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 # The apple winch-pipe fallback in src/input.rs sets O_NONBLOCK via

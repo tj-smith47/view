@@ -33,16 +33,28 @@ ignore = "0.4.33"
 # this crate on the same terms as `nucleo`/`ignore`.
 grep-searcher = "0.1.17"
 grep-regex = "0.1.14"
+# Picture decoding (crates/view-native/src/image.rs): the decoders the
+# `image` crate itself uses, without its encoders, rayon or other formats.
+# Confined to this crate by scripts/audit-deps.sh.
+png = "0.18.1"
+zune-jpeg = "0.5.15"
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
+image-webp = "0.2.4"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2.0.18"
 toml = "0.8"
 view-core = { version = "0.0.1", path = "../view-core" }
+# The thread spawner every crate starts its threads through, and on Windows
+# the job object a `git status` is ended in whole at its deadline.
+view-proc = { version = "0.0.1", path = "../view-proc" }
 
 # The picker preview opens a candidate with O_NONBLOCK, so a path swapped
 # for a named pipe after it was listed cannot park the read in its open.
-# Already locked through view, view-tui and view-engine.
+# "process" ends a `git status` and every process it started at the
+# deadline, as one process group. Already locked through view, view-tui
+# and view-engine.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 
 [dev-dependencies]
 # The shared temp-dir fixture guard (see its own crate doc): a leaf crate
@@ -51,3 +63,5 @@ rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 # I/O-free) or the view bin crate (which this crate does not, and must
 # never, depend on).
 view-test-support = { version = "0.0.1", path = "../view-test-support" }
+# the matcher test makes a match panic on nucleo's pool
+nucleo = { version = "0.5.0", features = ["fault-injection"] }

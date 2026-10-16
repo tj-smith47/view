@@ -185,7 +185,10 @@ fn attach_then_one_edit_produces_one_event_bounding_only_the_edited_line() {
     );
     assert_eq!(linedata, vec!["LINE2".to_string()]);
 
-    assert_no_further_buf_text_changed(&rx, Duration::from_millis(500));
+    assert_no_further_buf_text_changed(
+        &rx,
+        view_test_support::host_deadline(Duration::from_millis(500)),
+    );
 }
 
 /// `buf_detach` stops delivery: an edit issued after detaching produces no
@@ -242,7 +245,10 @@ fn detach_stops_further_events() {
     // dropped the event locally, not that nvim itself stopped sending --
     // see `buf_detach_stops_delivery_on_the_wire_itself` below for that
     // stronger claim.
-    assert_no_further_buf_text_changed(&rx, Duration::from_millis(500));
+    assert_no_further_buf_text_changed(
+        &rx,
+        view_test_support::host_deadline(Duration::from_millis(500)),
+    );
 }
 
 /// `detach_stops_further_events` above proves no `Msg::BufTextChanged`
@@ -309,7 +315,10 @@ fn buf_detach_stops_delivery_on_the_wire_itself() {
         )
         .expect("edit after detach, with the local gate re-armed");
 
-    assert_no_further_buf_text_changed(&rx, Duration::from_millis(500));
+    assert_no_further_buf_text_changed(
+        &rx,
+        view_test_support::host_deadline(Duration::from_millis(500)),
+    );
 }
 
 /// Two buffers attached with distinct generations never cross-deliver:

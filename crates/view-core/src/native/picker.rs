@@ -180,6 +180,9 @@ pub struct PickerState {
     selected: usize,
     /// Whether the matcher found more than [`RESULT_ROWS`] results.
     cut: bool,
+    /// Whether the matcher failed on the current query, so the list shows
+    /// [`MATCHER_FAILED`] where its results would stand.
+    failed: bool,
     /// Whether the person moved the selection since the query last changed,
     /// so results still arriving keep it on the result they moved to.
     moved: bool,
@@ -210,6 +213,9 @@ pub struct PickerState {
     /// preview round trip should never flash an empty pane between every
     /// keystroke. Shared with every frame's view, which copies the pointer.
     preview_lines: Arc<[String]>,
+    /// The picture the preview pane shows in place of `preview_lines`, when
+    /// the applied candidate is one.
+    preview_image: Option<Arc<crate::model::DecodedImage>>,
     /// The candidate path `preview_lines` was read from, `None` until a
     /// reply lands. A line is marked only while it names the selection's
     /// own file: until a new file's reply lands, the pane still holds the
@@ -223,6 +229,9 @@ pub struct PickerState {
     /// person sees is the new window arriving.
     shown_line: Option<u64>,
 }
+
+/// The one row the list shows once the matcher has failed on a query.
+pub const MATCHER_FAILED: &str = "Matching failed. Close the picker and open it again.";
 
 /// How many lines one preview read returns. A pane is at most a few
 /// hundred rows tall, and the window holds half this many on each side of
@@ -288,6 +297,7 @@ impl PickerState {
             items: Vec::new(),
             selected: 0,
             cut: false,
+            failed: false,
             moved: false,
             top: 0,
             preview_generation: 0,
@@ -295,6 +305,7 @@ impl PickerState {
             preview_first: 1,
             preview_for: (0, None),
             preview_lines: Arc::from([]),
+            preview_image: None,
             applied_path: None,
             applied_first: 1,
             shown_line: None,
@@ -379,6 +390,7 @@ impl PickerState {
         if generation != self.generation {
             return;
         }
+        self.failed = false;
         let rows = usize::try_from(RESULT_ROWS).unwrap_or(usize::MAX);
         self.cut = items.len() > rows;
         items.truncate(rows);
@@ -391,6 +403,28 @@ impl PickerState {
         if self.selected >= self.items.len() {
             self.selected = self.items.len().saturating_sub(1);
         }
+    }
+
+    /// Answers `generation` with the matcher's failure, or drops it if a
+    /// later query has since superseded it. The results and the preview go,
+    /// so nothing is left to open, and the list says what happened.
+    pub fn apply_failure(&mut self, generation: u64) {
+        if generation != self.generation {
+            return;
+        }
+        self.items.clear();
+        self.selected = 0;
+        self.cut = false;
+        self.failed = true;
+        // the pane is cleared here, unlike between two result sets, since no
+        // row is left for the previous file to belong to; a fresh generation
+        // drops a reply still in flight for it
+        self.preview_generation = next_generation();
+        self.preview_path = None;
+        self.preview_lines = Arc::from([]);
+        self.preview_image = None;
+        self.applied_path = None;
+        self.shown_line = None;
     }
 
     /// The full path a preview should be issued for, resolved from the
@@ -534,9 +568,38 @@ impl PickerState {
             return;
         }
         self.preview_lines = lines.into();
+        self.preview_image = None;
         self.applied_path.clone_from(&self.preview_path);
         self.applied_first = self.preview_first;
         self.shown_line = self.marked_line();
+    }
+
+    /// Applies a decoded picture as the preview, on the same stale-drop
+    /// terms as [`PickerState::apply_preview`]. Returns whether it applied.
+    pub fn apply_preview_image(
+        &mut self,
+        generation: u64,
+        image: Arc<crate::model::DecodedImage>,
+    ) -> bool {
+        if generation != self.preview_generation {
+            return false;
+        }
+        self.apply_preview(generation, Vec::new());
+        self.preview_image = Some(image);
+        true
+    }
+
+    /// The picture the preview pane shows, when the applied candidate is
+    /// one.
+    #[must_use]
+    pub fn preview_image(&self) -> Option<&Arc<crate::model::DecodedImage>> {
+        self.preview_image.as_ref()
+    }
+
+    /// The path the outstanding preview request is for.
+    #[must_use]
+    pub fn preview_path(&self) -> Option<&str> {
+        self.preview_path.as_deref()
     }
 
     /// The selected candidate's line when the applied window marks it: the
@@ -570,7 +633,11 @@ impl PickerState {
             Source::Buffers => "Buffers",
             Source::LiveGrep { .. } => "Live Grep",
         };
-        let rows = self.items.iter().map(item_spans).collect();
+        let rows = if self.failed {
+            vec![vec![Span::plain(MATCHER_FAILED)]]
+        } else {
+            self.items.iter().map(item_spans).collect()
+        };
         let marked = self.marked_line();
         let selected_line = self.items.get(self.selected).and_then(|item| item.line);
         let line_in_flight =
@@ -584,6 +651,7 @@ impl PickerState {
             .with_query(self.query.clone())
             .with_span_rows(rows)
             .with_preview(Arc::clone(&self.preview_lines))
+            .with_picture(self.preview_image.clone())
             .with_preview_line(marked.and_then(|line| self.applied_index(line)))
             .with_preview_anchor(
                 self.shown_line
@@ -689,6 +757,43 @@ mod tests {
         assert!(state.query().is_empty());
         assert!(state.view().rows.is_empty());
         assert_eq!(state.view().selected, None);
+    }
+
+    /// A failed match leaves one row saying so and nothing to open; a
+    /// failure for a superseded query is dropped, and the next query's
+    /// results replace the row.
+    #[test]
+    fn a_failed_match_shows_one_row_and_nothing_to_open() {
+        let mut state = PickerState::open(Source::Buffers);
+        let stale = state.generation();
+        let current = state.edit_query("m");
+        state.apply_results(current, vec![PickerItem::new("main.rs")]);
+        let (shown, _) = state.refresh_preview().expect("a selection");
+        state.apply_preview(shown, vec!["fn main() {}".to_string()]);
+        state.apply_failure(stale);
+        assert_eq!(state.view().rows.len(), 1);
+        assert!(state.selected_target().is_some());
+        assert_eq!(state.view().preview.len(), 1);
+
+        state.apply_failure(current);
+        let view = state.view();
+        assert_eq!(view.rows, vec![vec![Span::plain(MATCHER_FAILED)]]);
+        assert_eq!(view.selected, None);
+        assert!(view.preview.is_empty(), "{:?}", view.preview);
+        assert!(state.selected_target().is_none());
+        assert!(state.selected_path().is_none());
+        // a reply to the request the pane was last filled from lands late
+        state.apply_preview(shown, vec!["fn main() {}".to_string()]);
+        assert!(
+            state.view().preview.is_empty(),
+            "a late reply refilled the pane"
+        );
+
+        let next = state.edit_query("a");
+        state.apply_results(next, vec![PickerItem::new("main.rs")]);
+        assert_eq!(state.view().rows.len(), 1);
+        assert_ne!(state.view().rows[0], vec![Span::plain(MATCHER_FAILED)]);
+        assert_eq!(state.view().selected, Some(0));
     }
 
     #[test]

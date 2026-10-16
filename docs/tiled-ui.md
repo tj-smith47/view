@@ -259,7 +259,8 @@ fixed-width sidebar keeps its width when a tile beside it is fitted.
 
 Fitting a zoomed tile changes its width and keeps its height. The next zoom
 press zooms it again. Under `fit_active`, a zoomed layout stays zoomed when
-the cursor comes back to the zoomed tile from a float.
+the cursor comes back to the zoomed tile from a float. A zoom made with
+`window zoom` also stays when the cursor visits a window the zoom squeezed.
 
 ## The accent
 
@@ -299,6 +300,10 @@ placement = "overlay"      # default: "overlay". "windowed" opens it as a
                             # window of its own
 anchor = "left"             # default: "left", both placements. left | right
 size = 30                   # percent of the terminal width. Default: 30
+hover_preview_ms = 300      # how long the selection rests on a picture
+                            # before it is shown. Default: 300. 0 turns it off
+hover_preview_size = 70     # percent of the terminal the picture may take
+                            # on each side, 15 to 70. Default: 70
 
 [ui.surfaces.agent]
 placement = "overlay"
@@ -340,6 +345,11 @@ left out, and inside a git repository anything `.gitignore` names is left
 out as well. Opening `.git` lists what is directly inside it. A linked
 folder sorts with the folders and opens to nothing, and a linked row shows
 where it points after its name.
+
+A picture the selection stops on is shown beside the tree, on the side with
+more room, after `hover_preview_ms`. Moving to another row, opening the
+picture or closing the tree closes it. A `hover_preview_size` outside 15 to
+70 opens at the nearer end.
 
 ```toml
 [ui]

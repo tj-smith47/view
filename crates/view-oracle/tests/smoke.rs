@@ -1922,7 +1922,12 @@ fn plant_swap_truncated_to(
 ) {
     std::fs::create_dir_all(swaps).expect("the swap dir must be creatable");
     let ready = swaps.join("planted");
+    // the engine is killed below, so its socket goes where it is removed
+    let socket = view_engine::SocketDir::create();
     let mut command = std::process::Command::new("nvim");
+    if let Some(socket) = &socket {
+        command.arg("--listen").arg(socket.socket());
+    }
     command
         .arg("--headless")
         .arg("--cmd")

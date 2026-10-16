@@ -415,3 +415,464 @@ fn wait_exit_maps_external_signal_kill_to_128_plus_signal() {
     assert_eq!(info.code, Some(137), "expected 128+SIGKILL, got {info:?}");
     assert!(info.by_signal);
 }
+
+/// Dropping an engine gives its editor the time to end a job slow to end,
+/// so the job is gone when the drop returns.
+///
+/// A panic reaches the engine only through this `Drop`, and an editor
+/// killed before its jobs have ended leaves them running with nothing left
+/// to end them.
+#[cfg(unix)]
+#[test]
+fn a_dropped_engine_ends_a_job_slow_to_end() {
+    let scratch = view_test_support::ScratchDir::new("drop-job").unwrap();
+    let [ready, shell] = ["ready", "shell"].map(|f| scratch.path().join(f));
+    let script = scratch.path().join("job.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "trap 'sleep 1; exit 0' TERM\necho $$ > '{}'\n: > '{}'\n\
+             while :; do sleep 0.05; done\n",
+            shell.display(),
+            ready.display()
+        ),
+    )
+    .unwrap();
+    let cfg = EngineConfig::isolated()
+        .with_arg("-c")
+        .with_arg(format!("call jobstart(['sh', '{}'])", script.display()));
+    let engine = Engine::spawn(cfg).unwrap();
+    let mut editor_guard = KillOnDrop(Some(engine.pid()));
+    // `--embed` holds the `-c` command until a UI attaches
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    let deadline =
+        std::time::Instant::now() + view_test_support::host_deadline(Duration::from_secs(10));
+    while !ready.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the job never started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pid: u32 = std::fs::read_to_string(&shell)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut job_guard = KillOnDrop(Some(pid));
+
+    drop(engine);
+    editor_guard.disarm();
+    let ended = !common::pid_running(pid);
+    if ended {
+        job_guard.disarm();
+    }
+    assert!(
+        ended,
+        "the editor was ended before its job, which is left running"
+    );
+}
+
+/// The engine's `v:servername`, the address its terminals hand on as `$NVIM`.
+#[cfg(unix)]
+fn servername(engine: &Engine) -> std::path::PathBuf {
+    let name = engine
+        .handle
+        .request_timeout(
+            "nvim_get_vvar",
+            vec![rmpv::Value::from("servername")],
+            common::rpc_deadline(),
+        )
+        .unwrap();
+    std::path::PathBuf::from(name.as_str().expect("v:servername is a string"))
+}
+
+/// The directory holding a local engine's socket, asserted to be the one
+/// view owns: `view/<this pid>.<n>/nvim.sock`, live while the engine runs.
+#[cfg(unix)]
+fn socket_dir(engine: &Engine) -> std::path::PathBuf {
+    let socket = servername(engine);
+    let dir = socket.parent().unwrap().to_path_buf();
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        socket.ends_with("nvim.sock")
+            && name.starts_with(&format!("{}.", std::process::id()))
+            && dir.parent().unwrap().ends_with("view"),
+        "v:servername {socket:?} is not in a directory view owns"
+    );
+    assert!(
+        std::os::unix::net::UnixStream::connect(&socket).is_ok(),
+        "v:servername {socket:?} names no live socket"
+    );
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_engines_socket_directory_is_gone_once_it_is_dropped() {
+    let engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+    let dir = socket_dir(&engine);
+    kill_pid(engine.pid());
+    drop(engine);
+    assert!(
+        !dir.exists(),
+        "a killed engine left {dir:?} behind once dropped"
+    );
+}
+
+/// A quit leaves through `std::process::exit`, which drops nothing, so the
+/// reap itself has to remove the directory.
+#[cfg(unix)]
+#[test]
+fn a_reaped_engines_socket_directory_is_gone_before_any_drop() {
+    let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+    let dir = socket_dir(&engine);
+    let _ = engine.finish_exit();
+    let gone = !dir.exists();
+    drop(engine);
+    assert!(gone, "a reaped engine left {dir:?} behind until its drop");
+}
+
+/// A committed stand-in under `scripts/test-fixtures/`.
+#[cfg(unix)]
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/test-fixtures")
+        .join(name)
+}
+
+/// The starts a stand-in logged, `listen` or `default` each.
+#[cfg(unix)]
+fn starts(log: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `view --clean`'s own config (no `-n`, so no swap-off request follows the
+/// handshake) with an `nvim_bin` that cannot bind the socket view hands it,
+/// the way one running the editor as another user or inside a sandbox
+/// cannot: `scripts/test-fixtures/nvim-unbindable` starts the editor with
+/// `--listen` pointed under `/dev/null`, after `noise` bytes of standard
+/// error, so the editor exits saying it cannot listen.
+#[cfg(unix)]
+fn assert_an_unbindable_editor_starts_on_its_own_address(noise: usize) {
+    let scratch = view_test_support::ScratchDir::new("unbindable").unwrap();
+    let log = scratch.path().join("starts");
+    let cfg = EngineConfig::default()
+        .with_arg("--clean")
+        .with_nvim_bin(fixture("nvim-unbindable"))
+        .with_env("VIEW_UNBINDABLE_NVIM", EngineConfig::default().nvim_bin)
+        .with_env("VIEW_UNBINDABLE_LOG", &log)
+        .with_env("VIEW_UNBINDABLE_NOISE", noise.to_string());
+    let engine = Engine::spawn(cfg).expect("an editor refused its socket never started");
+    assert_eq!(
+        starts(&log),
+        ["listen", "default"],
+        "the editor was not started once more on its own address"
+    );
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .expect("the editor started on its own address refused a UI");
+    let socket = servername(&engine);
+    assert!(
+        !socket.starts_with("/dev/null"),
+        "the editor reports the address it could not bind: {socket:?}"
+    );
+    assert!(
+        std::os::unix::net::UnixStream::connect(&socket).is_ok(),
+        "v:servername {socket:?} names no live socket"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_editor_that_cannot_bind_its_socket_starts_on_its_own_address() {
+    assert_an_unbindable_editor_starts_on_its_own_address(0);
+}
+
+/// The request that finds the refusal races the editor's bind, so one spawn
+/// passing says little: fifty in a row take about a second.
+#[cfg(unix)]
+#[test]
+fn an_editor_that_cannot_bind_its_socket_starts_on_its_own_address_every_time() {
+    for _ in 0..50 {
+        assert_an_unbindable_editor_starts_on_its_own_address(0);
+    }
+}
+
+/// An editor run as another user can bind neither view's socket nor its own
+/// default address in this user's runtime directory. nvim starts without a
+/// server when the default cannot be bound, and that editor is still one a
+/// UI can attach to.
+#[cfg(unix)]
+#[test]
+fn an_editor_that_can_bind_no_address_at_all_starts_without_one() {
+    let scratch = view_test_support::ScratchDir::new("unbindable-everywhere").unwrap();
+    let log = scratch.path().join("starts");
+    let cfg = EngineConfig::default()
+        .with_arg("--clean")
+        .with_nvim_bin(fixture("nvim-unbindable"))
+        .with_env("VIEW_UNBINDABLE_NVIM", EngineConfig::default().nvim_bin)
+        .with_env("VIEW_UNBINDABLE_LOG", &log)
+        .with_env("VIEW_UNBINDABLE_EVERYWHERE", "1");
+    let engine = Engine::spawn(cfg).expect("an editor with no address never started");
+    assert_eq!(starts(&log), ["listen", "default"]);
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .expect("an editor with no address refused a UI");
+    assert_eq!(servername(&engine), std::path::PathBuf::new());
+}
+
+/// An address the caller names is the caller's choice, so it is not
+/// replaced; an editor that cannot bind it fails the spawn in nvim's words.
+#[cfg(unix)]
+#[test]
+fn an_address_the_caller_names_and_the_editor_cannot_bind_fails_the_spawn() {
+    let refused = Engine::spawn(
+        EngineConfig::default()
+            .with_arg("--clean")
+            .with_arg("--listen")
+            .with_arg("/dev/null/view-caller.sock"),
+    );
+    let err = refused
+        .err()
+        .expect("an editor that could not bind its address was reported started");
+    assert!(
+        err.to_string().contains("Failed to --listen"),
+        "the spawn's error does not carry the refusal: {err}"
+    );
+
+    let scratch = view_test_support::ScratchDir::for_sockets("refusing-caller").unwrap();
+    let log = scratch.path().join("starts");
+    let err = Engine::spawn(
+        EngineConfig::isolated()
+            .with_nvim_bin(fixture("nvim-refusing"))
+            .with_env("VIEW_REFUSING", "refused")
+            .with_env("VIEW_REFUSING_LOG", &log)
+            .with_arg("--listen")
+            .with_arg(scratch.path().join("caller.sock")),
+    )
+    .err()
+    .expect("an editor that could not bind its address was reported started");
+    assert_eq!(
+        starts(&log),
+        ["listen"],
+        "the caller's address was replaced"
+    );
+    assert!(
+        err.to_string()
+            .ends_with("start: Failed to --listen: permission denied"),
+        "the spawn's error does not carry the refusal: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_editor_that_floods_its_standard_error_before_it_cannot_bind_still_starts() {
+    assert_an_unbindable_editor_starts_on_its_own_address(300_000);
+}
+
+/// A spawn of `scripts/test-fixtures/nvim-refusing` in `mode`, the starts
+/// it logged, and how long the spawn took against its handshake timeout.
+#[cfg(unix)]
+fn spawn_refusing(mode: &str) -> (Option<String>, Vec<String>, Duration, Duration) {
+    let scratch = view_test_support::ScratchDir::new("refusing").unwrap();
+    let log = scratch.path().join("starts");
+    let handshake = view_test_support::host_deadline(Duration::from_secs(1));
+    let cfg = EngineConfig::isolated()
+        .with_nvim_bin(fixture("nvim-refusing"))
+        .with_env("VIEW_REFUSING", mode)
+        .with_env("VIEW_REFUSING_LOG", &log)
+        .with_handshake_timeout(handshake);
+    let started = std::time::Instant::now();
+    let failed = Engine::spawn(cfg).err().map(|err| err.to_string());
+    (failed, starts(&log), started.elapsed(), handshake)
+}
+
+#[cfg(unix)]
+#[test]
+fn an_editor_that_never_listens_anywhere_is_started_twice_and_reported() {
+    let (failed, starts, ..) = spawn_refusing("refused");
+    let failed = failed.expect("an editor that never started was reported started");
+    assert_eq!(starts, ["listen", "default"]);
+    assert!(
+        failed.ends_with("start: Failed to --listen: permission denied"),
+        "the spawn's error does not carry the refusal: {failed}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_editor_that_fails_for_another_reason_is_started_once() {
+    let (failed, starts, ..) = spawn_refusing("other");
+    assert!(
+        failed.is_some(),
+        "an editor that never started was reported started"
+    );
+    assert_eq!(starts, ["listen"]);
+}
+
+/// An editor that never answers costs the spawn its handshake timeout and
+/// [`view_engine::process::REFUSAL_WAIT`] more for the exit a refusal is
+/// read from, and no longer: the stand-in keeps running for ten seconds,
+/// past the bound below at the most it scales to.
+#[cfg(unix)]
+#[test]
+fn an_editor_that_says_it_cannot_listen_and_keeps_running_is_started_once() {
+    let (failed, starts, took, handshake) = spawn_refusing("lingering");
+    assert!(
+        failed.is_some(),
+        "an editor that never answered was reported started"
+    );
+    assert_eq!(starts, ["listen"]);
+    assert!(
+        took < handshake
+            + view_test_support::HostBudget::new(
+                view_engine::process::REFUSAL_WAIT,
+                Duration::from_millis(1500)
+            )
+            .total(),
+        "a spawn whose editor never answered took {took:?} against a {handshake:?} handshake"
+    );
+}
+
+/// A spawn of `scripts/test-fixtures/nvim-unbindable` with `env` set on it,
+/// and the file its starts are logged to.
+#[cfg(unix)]
+fn spawn_unbindable(
+    scratch: &view_test_support::ScratchDir,
+    env: &[(&str, &str)],
+) -> (Engine, std::path::PathBuf) {
+    let log = scratch.path().join("starts");
+    let mut cfg = EngineConfig::default()
+        .with_arg("--clean")
+        .with_nvim_bin(fixture("nvim-unbindable"))
+        .with_env("VIEW_UNBINDABLE_NVIM", EngineConfig::default().nvim_bin)
+        .with_env("VIEW_UNBINDABLE_LOG", &log);
+    for (name, value) in env {
+        cfg = cfg.with_env(name, value);
+    }
+    (Engine::spawn(cfg).expect("the editor never started"), log)
+}
+
+/// Another sweep can remove view's directory for an editor between its
+/// making and the editor binding in it, which reads as a refusal of the
+/// address: the editor starts once more on its own.
+#[cfg(unix)]
+#[test]
+fn an_editor_whose_directory_is_swept_before_it_binds_starts_on_its_own_address() {
+    let scratch = view_test_support::ScratchDir::new("swept-before-bind").unwrap();
+    let (engine, log) = spawn_unbindable(&scratch, &[("VIEW_UNBINDABLE_ADDRESS", "swept")]);
+    assert_eq!(starts(&log), ["listen", "default"]);
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .expect("the editor started on its own address refused a UI");
+    let socket = servername(&engine);
+    assert!(
+        !socket.ends_with("nvim.sock") && std::os::unix::net::UnixStream::connect(&socket).is_ok(),
+        "v:servername {socket:?} is not a live socket on the editor's own address"
+    );
+}
+
+/// Standard error is drained while the handshake runs, so an editor that
+/// writes more than a pipe holds before it binds is started once.
+#[cfg(unix)]
+#[test]
+fn an_editor_that_floods_its_standard_error_and_binds_is_started_once() {
+    let scratch = view_test_support::ScratchDir::new("flood-binds").unwrap();
+    let (engine, log) = spawn_unbindable(
+        &scratch,
+        &[
+            ("VIEW_UNBINDABLE_ADDRESS", "kept"),
+            ("VIEW_UNBINDABLE_NOISE", "300000"),
+        ],
+    );
+    assert_eq!(starts(&log), ["listen"]);
+    socket_dir(&engine);
+}
+
+/// The servername request follows every handshake, so a spawn that binds
+/// has to read as one each time: fifty in a row.
+#[cfg(unix)]
+#[test]
+fn an_editor_that_binds_its_socket_is_served_there_every_time() {
+    for _ in 0..50 {
+        let engine = Engine::spawn(EngineConfig::default().with_arg("--clean"))
+            .expect("an editor that binds never started");
+        socket_dir(&engine);
+    }
+}
+
+/// An address the caller names is served as given, view places none of its
+/// own beside it, and the socket is gone once the engine is.
+#[cfg(unix)]
+#[test]
+fn an_address_the_caller_names_and_the_editor_binds_is_served_there() {
+    let scratch = view_test_support::ScratchDir::for_sockets("caller-binds").unwrap();
+    let path = scratch.path().join("caller.sock");
+    let engine = Engine::spawn(
+        EngineConfig::default()
+            .with_arg("--clean")
+            .with_arg("--listen")
+            .with_arg(&path),
+    )
+    .expect("an editor on the caller's own address never started");
+    assert_eq!(servername(&engine), path);
+    let listens = engine
+        .command_line()
+        .iter()
+        .filter(|arg| *arg == "--listen")
+        .count();
+    assert_eq!(listens, 1, "view placed an address beside the caller's");
+    drop(engine);
+    assert!(!path.exists(), "the caller's socket outlived the engine");
+}
+
+/// How long the slow config in
+/// `an_editor_whose_config_is_slow_is_served_on_views_socket` spins before
+/// the editor can answer.
+#[cfg(unix)]
+const SLOW_CONFIG_SPIN: Duration = Duration::from_secs(1);
+
+/// view's own launch shape, attached late, with a user config that spends
+/// [`SLOW_CONFIG_SPIN`] before the editor answers: the servername request is answered
+/// with the handshake, on view's socket.
+#[cfg(unix)]
+#[test]
+fn an_editor_whose_config_is_slow_is_served_on_views_socket() {
+    let scratch = view_test_support::ScratchDir::new("slow-config").unwrap();
+    let config = scratch.path().join("config");
+    std::fs::create_dir_all(config.join("nvim")).unwrap();
+    std::fs::write(
+        config.join("nvim/init.lua"),
+        format!(
+            "local t = vim.uv.hrtime() while vim.uv.hrtime() - t < {} do end\n",
+            SLOW_CONFIG_SPIN.as_nanos()
+        ),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let engine = Engine::spawn(
+        EngineConfig::default()
+            .with_late_attach(80, 24)
+            .with_env("XDG_CONFIG_HOME", &config)
+            .with_env("XDG_DATA_HOME", scratch.path().join("data"))
+            .with_env("XDG_STATE_HOME", scratch.path().join("state")),
+    )
+    .expect("an editor with a slow config never started");
+    let took = started.elapsed();
+    assert!(
+        took >= SLOW_CONFIG_SPIN,
+        "the config never ran: the spawn took {took:?}"
+    );
+    socket_dir(&engine);
+}

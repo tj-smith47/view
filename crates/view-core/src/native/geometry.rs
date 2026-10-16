@@ -426,12 +426,27 @@ pub enum NativeSurface {
     Palette,
     /// The notification stream.
     Notifications,
+    /// The picture viewer.
+    Image,
 }
 
+/// What the buffer of a surface's window is named, ahead of the surface's
+/// [`NativeSurface::id`].
+pub const SCRATCH_NAME_PREFIX: &str = "view://";
+
 impl NativeSurface {
+    /// How many surfaces there are: the length of every array indexed by
+    /// [`Self::index`].
+    pub const COUNT: usize = 5;
+
     /// Every surface, in the order a configured array is indexed by.
-    pub const ALL: [NativeSurface; 4] =
-        [Self::Tree, Self::Agent, Self::Palette, Self::Notifications];
+    pub const ALL: [NativeSurface; Self::COUNT] = [
+        Self::Tree,
+        Self::Agent,
+        Self::Palette,
+        Self::Notifications,
+        Self::Image,
+    ];
 
     /// This surface's position in [`Self::ALL`], which is the index of its
     /// own [`SurfaceLayout`] in an array laid out that way.
@@ -442,6 +457,7 @@ impl NativeSurface {
             Self::Agent => 1,
             Self::Palette => 2,
             Self::Notifications => 3,
+            Self::Image => 4,
         }
     }
 
@@ -455,6 +471,7 @@ impl NativeSurface {
             Self::Agent => "agent",
             Self::Palette => "palette",
             Self::Notifications => "notifications",
+            Self::Image => "image",
         }
     }
 
@@ -463,6 +480,28 @@ impl NativeSurface {
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.id() == id)
+    }
+
+    /// The name this surface is shown by: the label of a tabpage holding its
+    /// window and the title of its tile frame. [`Self::id`] names it in
+    /// config keys.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Tree => "Tree",
+            Self::Agent => "Agent",
+            Self::Palette => "Palette",
+            Self::Notifications => "Notifications",
+            Self::Image => "Pictures",
+        }
+    }
+
+    /// The surface whose window's buffer nvim names `name`, the
+    /// [`SCRATCH_NAME_PREFIX`] then [`Self::id`], or `None` for any other
+    /// buffer.
+    #[must_use]
+    pub fn from_scratch_name(name: &str) -> Option<Self> {
+        Self::from_id(name.strip_prefix(SCRATCH_NAME_PREFIX)?)
     }
 
     /// The `ui.surfaces.<id>` table name a notice about this surface's own
@@ -475,6 +514,7 @@ impl NativeSurface {
             Self::Agent => "ui.surfaces.agent",
             Self::Palette => "ui.surfaces.palette",
             Self::Notifications => "ui.surfaces.notifications",
+            Self::Image => "ui.surfaces.image",
         }
     }
 }
@@ -548,11 +588,12 @@ impl SurfaceLayout {
             anchor: match surface {
                 NativeSurface::Tree => Anchor::Left,
                 NativeSurface::Agent => Anchor::Right,
-                NativeSurface::Palette => Anchor::Center,
+                NativeSurface::Palette | NativeSurface::Image => Anchor::Center,
                 NativeSurface::Notifications => Anchor::TopRight,
             },
             size: match surface {
                 NativeSurface::Palette => DEFAULT_PALETTE_HEIGHT_PCT,
+                NativeSurface::Image => MAX_PANEL_WIDTH_PCT,
                 NativeSurface::Tree | NativeSurface::Agent | NativeSurface::Notifications => {
                     DEFAULT_PANEL_WIDTH_PCT
                 }
@@ -574,7 +615,28 @@ impl SurfaceLayout {
             NativeSurface::Tree => Anchor::Left,
             NativeSurface::Agent => Anchor::Right,
             NativeSurface::Palette => Anchor::Bottom,
-            NativeSurface::Notifications => Anchor::Right,
+            NativeSurface::Notifications | NativeSurface::Image => Anchor::Right,
+        }
+    }
+
+    /// The share `surface` takes, windowed, with no size configured. The
+    /// picture viewer's float fills most of the screen, and a window that
+    /// size beside the tree would leave the buffer a few columns, so its
+    /// window takes half. Every other surface keeps its float's share.
+    #[must_use]
+    pub const fn default_windowed_size(surface: NativeSurface) -> u16 {
+        match surface {
+            NativeSurface::Image => 50,
+            _ => Self::default_for(surface).size,
+        }
+    }
+
+    /// The share `surface` takes under `placement` with no size configured.
+    #[must_use]
+    pub const fn default_size_at(surface: NativeSurface, placement: SurfacePlacement) -> u16 {
+        match placement {
+            SurfacePlacement::Windowed => Self::default_windowed_size(surface),
+            SurfacePlacement::Overlay => Self::default_for(surface).size,
         }
     }
 
@@ -610,9 +672,10 @@ impl SurfaceLayout {
                 Anchor::BottomLeft,
                 Anchor::BottomRight,
             ],
-            (NativeSurface::Notifications, SurfacePlacement::Windowed) => {
+            (NativeSurface::Notifications | NativeSurface::Image, SurfacePlacement::Windowed) => {
                 &[Anchor::Left, Anchor::Right, Anchor::Top, Anchor::Bottom]
             }
+            (NativeSurface::Image, SurfacePlacement::Overlay) => &[Anchor::Center],
             (NativeSurface::Tree | NativeSurface::Agent, _) => &[Anchor::Left, Anchor::Right],
         }
     }
@@ -620,12 +683,13 @@ impl SurfaceLayout {
     /// Every surface at [`Self::default_for`], indexed by
     /// [`NativeSurface::index`].
     #[must_use]
-    pub const fn defaults() -> [Self; 4] {
+    pub const fn defaults() -> [Self; NativeSurface::COUNT] {
         [
             Self::default_for(NativeSurface::Tree),
             Self::default_for(NativeSurface::Agent),
             Self::default_for(NativeSurface::Palette),
             Self::default_for(NativeSurface::Notifications),
+            Self::default_for(NativeSurface::Image),
         ]
     }
 

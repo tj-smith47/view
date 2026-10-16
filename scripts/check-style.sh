@@ -311,7 +311,9 @@ AWK_TABLE_ROW='function is_table_row(l,   t) {
 # whatever width the source carries, into a fence that does not wrap.
 #
 # Two shapes carry Lua, and each has its own walk below: a
-# `const ..._CHUNK: &str` declaration in nvim_api.rs (`concat!( ... );`,
+# `const ..._CHUNK: &str` declaration in nvim_api.rs or a file of its
+# nvim_api/ directory, where the chunks move as the module splits
+# (`concat!( ... );`,
 # `"\` ... `";`, a one-line literal, or an alias re-exporting another
 # chunk's const), and a multi-line string literal anywhere under
 # view-engine's src/ or tests/. Each walk cross-checks what it reached
@@ -324,10 +326,16 @@ check_lua_chunk_width() {
     echo "STYLE FAIL: $file missing; cannot check Lua chunk width"
     return 1
   fi
-  local declared report status walked
+  local declared report status walked sub
+  local files=("$file")
+  for sub in crates/view-engine/src/nvim_api/*.rs; do
+    if [ -f "$sub" ]; then
+      files+=("$sub")
+    fi
+  done
   # a grep that matches nothing exits non-zero, and that outcome is data
   # here rather than an error: without this the guard below never speaks
-  declared=$(grep -c '_CHUNK: &str' "$file") || declared=0
+  declared=$(cat "${files[@]}" | grep -c '_CHUNK: &str') || declared=0
   if [ "$declared" -eq 0 ]; then
     echo "STYLE FAIL: no _CHUNK declaration found in $file;"
     echo "  the width check walked nothing and cannot vouch for the file."
@@ -341,6 +349,7 @@ check_lua_chunk_width() {
         over++
       }
     }
+    FNR == 1 { inchunk = 0 }
     inchunk {
       check_width($0)
       # an escaped quote inside the Lua does not close the Rust literal, so
@@ -352,7 +361,7 @@ check_lua_chunk_width() {
           ($0 ~ /";$/ && substr($0, length($0) - 2, 1) != "\\")) { inchunk = 0 }
       next
     }
-    /^(pub(\(crate\))? )?const [A-Z_]+_CHUNK: &str =/ {
+    /^(pub(\((crate|super)\))? )?const [A-Z_]+_CHUNK: &str =/ {
       found++
       check_width($0)
       if ($0 ~ /concat!\($/) { inchunk = 1; next }
@@ -361,10 +370,10 @@ check_lua_chunk_width() {
       inchunk = 1
     }
     END { printf "CHUNKS %d\n", found; exit (over > 0) ? 1 : 0 }
-  ' "$file") || status=$?
+  ' "${files[@]}") || status=$?
   walked=$(printf '%s\n' "$report" | sed -n 's/^CHUNKS //p')
   if [ "$walked" != "$declared" ]; then
-    echo "STYLE FAIL: the width check walked $walked Lua chunks in $file,"
+    echo "STYLE FAIL: the width check walked $walked Lua chunks in ${files[*]},"
     echo "  but grep counts $declared _CHUNK declarations there: a declaration"
     echo "  shape stopped matching the walk. Widen the walk to reach it."
     return 1
@@ -601,9 +610,9 @@ crates/view-oracle/tests/smoke.rs 2 a --nvim-bin wrapper spawned through that re
 # Each row is a path, its pinned number of sites, and how those sites cannot
 # leave a stray.
 TIED_SPAWN_SITES='
-crates/view-ai/src/acp/session.rs 5 the agent adapter, tied through view-proc on unix and by the job object it joins on windows, where tokio owns the pipes and the spawn; plus the thread that waits out a signalled adapter and the task that drives one
-crates/view-ai/src/provision.rs 3 an npm install, bounded by its own deadline and killed on it, and the thread that reads it out
-crates/view-ai/src/watch.rs 5 a git ls-files, waited on with a deadline and killed on it, and the watcher threads around it
+crates/view-ai/src/acp/session.rs 4 the agent adapter, tied through view-proc on unix and by the job object it joins on windows, where tokio owns the pipes and the spawn; plus the task that drives one
+crates/view-ai/src/provision.rs 2 an npm install, bounded by its own deadline and killed on it
+crates/view-ai/src/watch.rs 2 a git ls-files, waited on with a deadline and killed on it
 crates/view-bench/src/remote_ui.rs 1 the headless control server, tied: it has no pty to hang up and no controlling terminal
 crates/view-bench/src/scenarios/echo_speculated_rtt.rs 3 an interpreter probe that runs to completion, and the relay fixture the row waits out and kills
 crates/view-bench/src/session.rs 1 a pty session leader, ended by the kernel when the master closes
@@ -612,18 +621,17 @@ crates/view-harness/src/bin/bench.rs 1 a sysctl read, waited on to completion
 crates/view-harness/src/bin/bench/replicates.rs 1 a git read, waited on to completion
 crates/view-harness/src/bin/oracle/compat.rs 3 a cargo build and a reference nvim, both waited on to completion, and a pty-hosted view ended by its master closing
 crates/view-harness/src/fixture.rs 1 an nvim --version probe, waited on to completion
-crates/view-native/src/tree/git.rs 2 a git status, bounded by its own deadline and killed on it
-crates/view-oracle/src/compat.rs 4 probe subprocesses and the plugin-cache bootstrap, each bounded by wait_with_timeout and killed on it
+crates/view-native/src/tree/git.rs 2 a git status and the short queries beside it, tied to view and in its own process group or job, bounded by its own deadline and ended whole on it; and the starter of the git file-watching daemon on windows, untied so the daemon outlives view, polled with try_wait up to the status deadline and then left running
+crates/view-oracle/src/compat.rs 2 probe subprocesses and the plugin-cache bootstrap, each spawned through spawn_in_own_group, bounded by wait_with_timeout and ended with its process group on it
 crates/view-oracle/src/hang.rs 1 a taskkill, waited on to completion
 crates/view-oracle/src/pty.rs 2 the pty funnel: setsid and TIOCSCTTY make the child a session leader, so the master closing delivers SIGHUP
 crates/view-oracle/src/remote.rs 1 a stub ssh client, waited on to completion
-crates/view-proc/src/lib.rs 4 the anchor thread every tied spawn forks from, which lives as long as the process does, and the watcher off Linux, which is the tie itself and ends on the pipe this process closes by ending, plus the thread that builds it ahead of the first spawn
-crates/view-proc/src/writer.rs 1 the thread that owns every write to one file, for the redraw log and the first-run record, not a process, which ends when its queue closes or with the process
+crates/view-proc/src/lib.rs 4 the thread spawner every production thread starts through, not a process; the watcher off Linux, which is the tie itself and ends on the pipe this process closes by ending; and the suspended spawn on windows that is tied and put in its own job before it runs
 crates/view-test-support/src/lib.rs 3 a sysctl read and the two process-table probes off Linux, each waited on to completion
-crates/view/src/ai_context_worker.rs 1 a worker thread, not a process
-crates/view/src/clipboard.rs 2 worker threads, not processes
+crates/view-tui/src/terminal.rs 1 the keyboard reader thread, not a process
+crates/view-tui/src/terminal/graphics.rs 1 the picture scaler thread, not a process
+crates/view/src/media.rs 1 the media player, tied, in its own job on windows from before it runs, and waited on to its exit while it holds the terminal
 crates/view/src/remote_guard.rs 2 an ssh probe, bounded by its own deadline and killed on it
-crates/view/src/runtime.rs 1 a worker thread, not a process
 '
 # The god-file scanner's own answer to "which lines are production code",
 # read once: the walk costs a second and a half over a tree this size and
@@ -681,6 +689,139 @@ check_tied_spawns() {
   echo "  crate declares view-proc to reach it), or add a row to this file"
   echo "  saying how this one cannot outlive its parent. A thread or a task"
   echo "  earns a row that says so."
+  return 1
+}
+
+# A tied child is reaped through `view_proc::wait` or `view_proc::try_wait`,
+# which tell the tie the child is gone. Off Linux the tie is a watcher
+# process holding a record per tied child it saw running, and a child
+# reaped any other way leaves its record there until view ends: a git read
+# on every write made that thousands of records and as many `ps` forks at
+# exit.
+#
+# Keyed per file on the reaping calls of `std::process::Child` (`.wait()`,
+# `.try_wait()`, `.wait_with_output(`, and each written as a path call on
+# `Child`), over production lines only and with comment lines dropped, as
+# the tied-spawn pin above is. Each row is a path, its pinned number of
+# sites, and why the child reaped there is no tied one.
+REAP_SITES='
+crates/view-ai/src/acp/session.rs 1 the agent adapter on windows, a tokio child the job object ties, where no watcher keeps a record
+crates/view-ai/src/provision.rs 2 an npm install, never tied
+crates/view-ai/src/watch.rs 2 a git ls-files, never tied
+crates/view-bench/src/scenarios/echo_speculated_rtt.rs 1 the relay fixture, never tied
+crates/view-native/src/tree/git.rs 1 the starter of the git file-watching daemon on windows, untied so the daemon outlives view
+crates/view-oracle/src/compat.rs 2 probe subprocesses and the plugin-cache bootstrap, never tied
+crates/view-oracle/src/pty.rs 4 the pty funnel, a session leader and never tied
+crates/view-proc/src/lib.rs 3 the two reaps that tell the tie, and the windows exit check, which reaps nothing a watcher holds
+crates/view/src/remote_guard.rs 2 an ssh probe, never tied
+'
+check_reap_sites() {
+  local expected actual
+  if ! read_prod_lines; then
+    echo "STYLE FAIL: could not read production lines to check reap sites${PROD_LINES_WHY:+ -- $PROD_LINES_WHY}"
+    return 1
+  fi
+  expected=$(printf '%s\n' "$REAP_SITES" | awk 'NF { print $1, $2 }' | LC_ALL=C sort)
+  actual=$(printf '%s\n' "$PROD_LINES_CACHE" \
+    | grep -E '\.(try_)?wait\(\)|\.wait_with_output\(|Child::(try_)?wait\(|Child::wait_with_output\(' \
+    | sed 's/:.*//' | LC_ALL=C sort | uniq -c | awk '{ print $2, $1 }' | LC_ALL=C sort) || actual=""
+  if [ "$expected" = "$actual" ]; then
+    return 0
+  fi
+  printf 'pinned:\n%s\nfound:\n%s\n' "$expected" "$actual"
+  echo "STYLE FAIL: a production reap outside the pinned set"
+  echo "  A tied child reaped any other way leaves its record with the tie's"
+  echo "  watcher: reap it through view_proc::wait or view_proc::try_wait, or"
+  echo "  add a row to this file saying why the child reaped there is untied."
+  return 1
+}
+
+# Every production site that starts a thread, a task or a pool directly,
+# pinned per file with the grounds it has. view_proc::spawn_thread names the
+# thread for the crash notice, returns the host's refusal where
+# std::thread::spawn panics, and joins to T::default() after a panic, so
+# every other thread starts through it or a sibling that catches the unwind.
+# The panic hook in crates/view/src/panic_report.rs logs every panic and
+# raises a notice off the loop thread.
+#
+# A pool that aborts the process on a panic restores nothing on its way out,
+# so view-tui's ABORTING_POOL_THREADS names the threads of the ones a
+# dependency starts, and the terminal is handed back for a panic on any of
+# them. The list is empty while the vendored nucleo catches its own job.
+#
+# The spellings are counted per line: thread::spawn, thread::Builder and
+# thread::scope, tokio::spawn and task::spawn* or task::Builder however the
+# task module is reached, spawn_blocking, any rayon:: path and
+# ThreadPoolBuilder. A tokio spawn written as a method is counted where its
+# spawner is obtained: a runtime built or created, Handle::current or
+# try_current, JoinSet::new or ::default, LocalSet::new or ::default, and
+# #[tokio::main]. An import that brings a spawner or tokio::task in under a
+# short name, renames Runtime, Handle, JoinSet or LocalSet, or renames
+# std::thread or tokio, fails on its own, so every call is written out in
+# full where the count can see it. A use statement that wraps across lines
+# is read joined up to its semicolon.
+THREAD_SPAWN_SITES='
+crates/view-ai/src/acp/driver.rs 3 tokio tasks driving the agent connection, whose panic the runtime catches into the task handle
+crates/view-ai/src/acp/session.rs 2 the agent session runtime, whose driver task panics into a handle nobody awaits, so the panic hook raises the crash notice and later commands are dropped; and a blocking wait on the agent adapter, whose panic the runtime catches into the task handle
+crates/view-bench/src/scenarios/taps/mod.rs 1 a benchmark tap reader, which a panic fails as a harness error
+crates/view-oracle/src/compat.rs 1 a pipe drain in the compat harness, whose panic closes its channel before the end of file, which the waiter returns as an error
+crates/view-oracle/src/pty.rs 2 the pty reader and answerer of the oracle harness, whose panics fail the test that drives them
+crates/view-proc/src/lib.rs 1 spawn_thread itself, which catches the unwind
+crates/view-test-support/src/lib.rs 1 the test watchdog, which aborts the test binary on a wedge
+crates/view-tui/src/terminal.rs 1 the keyboard reader, which catches the unwind and ends the session through Msg::InputLost
+crates/view-tui/src/terminal/graphics.rs 1 a picture scaler, whose panic drops its channel, and the picture is then left unsent and logged
+'
+THREAD_SPAWN_PATTERN='thread::(spawn|Builder|scope)([^A-Za-z0-9_]|$)|tokio::spawn|(^|[^A-Za-z0-9_])task::(spawn|Builder)|spawn_blocking|rayon::|ThreadPoolBuilder|new_multi_thread|new_current_thread|tokio::main|(^|[^A-Za-z0-9_])(Runtime::new|Handle::(try_)?current|(JoinSet|LocalSet)(::<.*>)?::(new|default))([^A-Za-z0-9_]|$)'
+# a use of std::thread, tokio or tokio::task that names a spawner, a
+# Builder or a scope, or that renames the module; or a use of the
+# tokio::task module itself, whole, through self or in a group
+THREAD_IMPORT_PATTERN='[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?use[[:space:]]+(::)?((std::(\{[^;]*)?thread|tokio(::task)?)([[:space:]]+as[[:space:]]|::([^;]*[^A-Za-z0-9_])?(spawn[A-Za-z0-9_]*|Builder|scope)([^A-Za-z0-9_]|$)|::([^;]*[^A-Za-z0-9_])?(Runtime|Handle|JoinSet|LocalSet)[[:space:]]+as[[:space:]]|::\{([^;]*[^A-Za-z0-9_])?(self|task)[[:space:]]+as[[:space:]])|tokio::(task[[:space:]]*;|task::\{[[:space:]]*self([^A-Za-z0-9_]|$)|\{([^;]*[^A-Za-z0-9_])?task[[:space:]]*[,}]))'
+
+check_thread_spawns() {
+  local expected actual
+  if ! read_prod_lines; then
+    echo "STYLE FAIL: could not read production lines to check thread spawns${PROD_LINES_WHY:+ -- $PROD_LINES_WHY}"
+    return 1
+  fi
+  local uses imports rc=0
+  uses=$(printf '%s\n' "$PROD_LINES_CACHE" | awk '
+    {
+      p = index($0, ":"); rest = substr($0, p + 1)
+      file = substr($0, 1, p - 1); body = substr(rest, index(rest, ":") + 1)
+    }
+    open && file == at {
+      stmt = stmt " " body
+      if (index(body, ";")) { print stmt; open = 0 }
+      next
+    }
+    open { print stmt; open = 0 }
+    body ~ /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?use[[:space:]]/ && !index(body, ";") {
+      open = 1; at = file; stmt = $0; next
+    }
+    { print }
+    END { if (open) print stmt }
+  ')
+  imports=$(printf '%s\n' "$uses" \
+    | grep -E "^[^:]*:[0-9]+:$THREAD_IMPORT_PATTERN") || imports=""
+  if [ -n "$imports" ]; then
+    printf '%s\n' "$imports" | sed 's/^/thread import: /'
+    echo "STYLE FAIL: a thread spawner imported under a short name"
+    echo "  Write the spawner out in full (std::thread::spawn, tokio::spawn) so"
+    echo "  the thread pin counts the call."
+    rc=1
+  fi
+  expected=$(printf '%s\n' "$THREAD_SPAWN_SITES" | awk 'NF { print $1, $2 }' | LC_ALL=C sort)
+  actual=$(printf '%s\n' "$PROD_LINES_CACHE" \
+    | grep -E "$THREAD_SPAWN_PATTERN" \
+    | sed 's/:.*//' | LC_ALL=C sort | uniq -c | awk '{ print $2, $1 }' | LC_ALL=C sort) || actual=""
+  if [ "$expected" = "$actual" ]; then
+    return "$rc"
+  fi
+  printf 'pinned:\n%s\nfound:\n%s\n' "$expected" "$actual"
+  echo "STYLE FAIL: a production thread started outside the pinned set"
+  echo "  Start it through view_proc::spawn_thread, or spawn_or_log in the view"
+  echo "  crate, so a panic in it is caught and reported. A site that cannot"
+  echo "  earns a row in THREAD_SPAWN_SITES saying how its panic is seen."
   return 1
 }
 
@@ -756,15 +897,20 @@ GEOMETRY_SITES='
 crates/view-core/src/model.rs 1 the one RpcCall::UiAttach production builds, from Model::grid_target -- grid_target_for over the model own terminal size
 crates/view-core/src/msg.rs 3 the UiAttach, TryResize and TryResizeGrid variant declarations; the pair each variant carries is what its builder put in it
 crates/view-core/src/update/ai_fs.rs 4 an AI filesystem lock release and its own helper, no geometry anywhere
+crates/view-core/src/update/dvr.rs 1 the TryResize a dropped replay closes on, spending Model::grid_target
+crates/view-core/src/update/hand_off.rs 3 the leave classifier naming every call, the TryResize, TryResizeGrid and UiAttach patterns among those that move no cursor, carrying no pair
 crates/view-core/src/update/look.rs 2 the look change building one TryResize for the outer grid and one TryResizeGrid for a window, each pair from Look arithmetic over the slot the registry already holds
 crates/view-core/src/update/mod.rs 3 the fold resizing the grid when the paint area moves, and the fold tail resizing it when the chrome row count moves unless the arm already asked, both spending Model::grid_target; the tail check line carries no pair
 crates/view-engine/src/nvim_api.rs 11 the handle three public attach entry points and its two resize entry points, the private attach two of them hand off to and both hand-off lines, and the three wire method-name strings, which name the call rather than a pair; the rest spend what the caller hands them
-crates/view-engine/src/process.rs 12 the spawn own geometry seed: the late_attach field and its None default, the builder and its assignment, the getter and its body, the attaches_late predicate, late_attach_cmd, and the two argv paths that destructure the field and render it into --cmd; the field, the default, the getter two lines and the predicate carry no pair, and the rest spend what main or recovery handed the config
+crates/view-engine/src/process.rs 10 the spawn own geometry seed: the late_attach field and its None default, the builder and its assignment, the getter and its body, the attaches_late predicate, late_attach_cmd, and the local argv path that destructures the field and renders it into --cmd; the field, the default, the getter two lines and the predicate carry no pair, and the rest spend what main or recovery handed the config
+crates/view-engine/src/process/remote.rs 3 the remote argv path: its import of late_attach_cmd, which carries no pair, and the two lines that destructure the late_attach field and render it into --cmd, spending what main or recovery handed the config
 crates/view-oracle/src/hang.rs 5 the adversarial harness attaching its own engine at the fixture size it opened the session with and, on the restart leg, at Model::grid_target, plus the TryResize and TryResizeGrid effects it forwards and the resize call forwarding the first of them
 crates/view-oracle/src/lib.rs 3 the oracle driver attaching at the size its caller opened the session with, and the TryResize and TryResizeGrid effects it forwards
 crates/view-oracle/src/reference.rs 2 the second applier attaching at the size the session under comparison was opened at, and resizing to the height the chrome row count leaves it
 crates/view-oracle/src/speculate.rs 2 the speculative-echo battery attaching and resizing at its own fixture geometry
-crates/view/src/engine_ops.rs 14 the EngineOps attach and resize surface: the two trait declarations and the three forwarding impls of each behind them, every impl spelled over its signature and the call it forwards to, spending the pair it was handed
+crates/view/src/dvr/branch.rs 2 the branch replacement own geometry seed, and the TryResize a replacement attached ahead of a resize is sent, both spending Model::grid_target
+crates/view/src/engine_ops.rs 10 the EngineOps attach and resize surface: the two trait declarations and the engine and borrow forwarding impls of each behind them, every impl spelled over its signature and the call it forwards to, spending the pair it was handed
+crates/view/src/engine_ops/rc.rs 4 the Rc forwarding impls of the EngineOps attach and resize, each spelled over its signature and the call it forwards to, spending the pair it was handed
 crates/view/src/main.rs 2 the attach guard release and the spawn own geometry seed, both spending spawn_size -- what grid_target_for answered the terminal reading with
 crates/view/src/native.rs 1 the native session resizing the grid for the row the statusline claims, spending Model::grid_target
 crates/view/src/recovery.rs 1 the replacement engine own geometry seed, spending Model::grid_target
@@ -2913,6 +3059,28 @@ if [ "${1:-}" = "--tied-spawns" ]; then
   check_tied_spawns
   exit $?
 fi
+# The reap pin alone, graded the same way.
+if [ "${1:-}" = "--reap-sites" ]; then
+  ROOT="${2:-}"
+  if [ -z "$ROOT" ]; then
+    echo "usage: $0 --reap-sites ROOT" >&2
+    exit 2
+  fi
+  cd "$ROOT" || exit 2
+  check_reap_sites
+  exit $?
+fi
+# The thread pin alone, graded the same way.
+if [ "${1:-}" = "--thread-spawns" ]; then
+  ROOT="${2:-}"
+  if [ -z "$ROOT" ]; then
+    echo "usage: $0 --thread-spawns ROOT" >&2
+    exit 2
+  fi
+  cd "$ROOT" || exit 2
+  check_thread_spawns
+  exit $?
+fi
 # The geometry pin alone, graded the same way: a walk that stops matching
 # the spelling a site uses reads exactly like a tree whose every attach is
 # still sized by grid_target_for.
@@ -3031,6 +3199,8 @@ if [ -d crates ]; then
   check_string_literal_width || fail=1
   check_written_programs || fail=1
   check_tied_spawns || fail=1
+  check_reap_sites || fail=1
+  check_thread_spawns || fail=1
   check_geometry_sites || fail=1
   check_doc_figures || fail=1
   check_doc_width || fail=1

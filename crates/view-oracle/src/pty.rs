@@ -117,6 +117,19 @@ const SYNC: Answer = (b"\x1b[?2026$p", b"\x1b[?2026;1$y");
 /// disambiguating key encoding.
 const KITTY: Answer = (b"\x1b[?u", b"\x1b[?1u");
 
+/// The kitty graphics protocol's query action, and the `OK` of a terminal
+/// that can show pictures as pixels.
+const KITTY_GRAPHICS: Answer = (
+    b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\",
+    b"\x1b_Gi=31;OK\x1b\\",
+);
+
+/// XTVERSION, and the name kitty 0.45.0 answers it with (capture P in
+/// `docs/terminal-probe-wire-capture.md`). A child that reads a name that
+/// draws placeholder cells keeps the graphics `OK` below, whatever
+/// `TERM_PROGRAM` the host it runs on carries.
+const XTVERSION: Answer = (b"\x1b[>0q", b"\x1bP>|kitty(0.45.0)\x1b\\");
+
 /// The DECRQSS readback of the SGR state, and the reply of a terminal that
 /// kept the 24-bit background the query set. A child that sees this knows
 /// the terminal renders truecolor without being told so by `COLORTERM`,
@@ -179,7 +192,18 @@ const DSR: Answer = (b"\x1b[5n", b"\x1b[0n");
 const CPR: Answer = (b"\x1b[6n", b"\x1b[1;1R");
 
 const BASE_ANSWERS: &[Answer] = &[BACKGROUND, DSR, CPR, DA1];
-const FULL_TIER: &[Answer] = &[BACKGROUND, DSR, SYNC, KITTY, TRUECOLOR, BOX_GLYPH, CPR, DA1];
+const FULL_TIER: &[Answer] = &[
+    BACKGROUND,
+    DSR,
+    SYNC,
+    KITTY,
+    TRUECOLOR,
+    XTVERSION,
+    KITTY_GRAPHICS,
+    BOX_GLYPH,
+    CPR,
+    DA1,
+];
 
 impl QueryPolicy {
     /// The query/reply pairs a session under this policy answers.
@@ -383,6 +407,35 @@ fn hermetic_env(cmd: &mut CommandBuilder) -> Result<(), OracleError> {
     make_hermetic(cmd)
 }
 
+/// Starts the editor `cmd` runs, when its program is `nvim`, on a socket in
+/// a [`view_engine::SocketDir`], so a session killed before its editor quits
+/// leaves no `nvim.<pid>.0` in the runtime directory. The directory is
+/// returned for the session to hold. A command that names its own address
+/// (`--listen`, `NVIM_LISTEN_ADDRESS`) or runs a remote client (`--server`)
+/// is left as it is.
+fn listen_privately(cmd: &mut CommandBuilder) -> Option<view_engine::SocketDir> {
+    let argv = cmd.get_argv();
+    let editor = argv
+        .first()
+        .and_then(|program| std::path::Path::new(program).file_stem())
+        .is_some_and(|stem| stem == "nvim");
+    let addressed = argv
+        .iter()
+        .any(|arg| arg == "--listen" || arg == "--server")
+        || cmd
+            .get_env("NVIM_LISTEN_ADDRESS")
+            .is_some_and(|address| !address.is_empty());
+    if !editor || addressed {
+        return None;
+    }
+    let dir = view_engine::SocketDir::create()?;
+    cmd.get_argv_mut().splice(
+        1..1,
+        [OsString::from("--listen"), dir.socket().into_os_string()],
+    );
+    Some(dir)
+}
+
 /// The environment writes a spawn needs for [`make_hermetic`] to reach it,
 /// so one implementation of the rule covers a pty spawn and a plain one
 /// alike.
@@ -531,6 +584,11 @@ pub struct PtySession {
     // group kill aimed at that pid could hit an unrelated process; before
     // reaping the pid is held (live or zombie) and the group signal is safe
     reaped: bool,
+    // declared after `child` and dropped after `Drop::drop` has reaped it.
+    // The `--embed` server a TUI starts runs in a session of its own, so it
+    // outlives the directory by about half a second and unlinks its own
+    // socket as it exits.
+    _socket: Option<view_engine::SocketDir>,
 }
 
 /// Sends `SIGKILL` to the process group led by `pid`.
@@ -631,6 +689,10 @@ impl PtySession {
     /// it calls [`make_hermetic`] on its own builder, which is the same
     /// rule this funnel applies.
     ///
+    /// An `nvim` started here listens in a [`view_engine::SocketDir`] the
+    /// session holds until its editor is reaped, unless the command names an
+    /// address of its own.
+    ///
     /// # Errors
     ///
     /// Returns [`OracleError::Pty`] if the pty cannot be opened or the
@@ -688,6 +750,7 @@ impl PtySession {
         preload: &[u8],
     ) -> Result<Self, OracleError> {
         hermetic_env(&mut cmd)?;
+        let socket = listen_privately(&mut cmd);
         let pty = native_pty_system();
         let pair = pty
             .openpty(PtySize {
@@ -743,6 +806,7 @@ impl PtySession {
             raw_limit: RAW_RECORD_LIMIT,
             screen_unsized: rows == 0 || cols == 0,
             reaped: false,
+            _socket: socket,
         })
     }
 
@@ -1125,6 +1189,8 @@ mod responder_tests {
         let mut batch = SYNC.0.to_vec();
         batch.extend_from_slice(KITTY.0);
         batch.extend_from_slice(TRUECOLOR.0);
+        batch.extend_from_slice(XTVERSION.0);
+        batch.extend_from_slice(KITTY_GRAPHICS.0);
         batch.extend_from_slice(BOX_GLYPH.0);
         batch.extend_from_slice(DA1.0);
         batch
@@ -1226,6 +1292,8 @@ mod responder_tests {
         let mut expected = SYNC.1.to_vec();
         expected.extend_from_slice(KITTY.1);
         expected.extend_from_slice(TRUECOLOR.1);
+        expected.extend_from_slice(XTVERSION.1);
+        expected.extend_from_slice(KITTY_GRAPHICS.1);
         expected.extend_from_slice(BOX_GLYPH.1);
         expected.extend_from_slice(DA1.1);
         assert_eq!(r.replies_for(&probe_batch()), expected);
@@ -1371,7 +1439,7 @@ mod responder_tests {
     fn the_full_tier_answers_every_capability_view_tui_probes_for() {
         let (path, source) = tiers_source();
         // read from the initializer rather than through `after_const`: the
-        // array's own length is written `[CapabilityRow; 4]`, so the first
+        // array's own length is written `[CapabilityRow; N]`, so the first
         // `;` on the line ends the type and not the statement
         let register = source
             .split_once("static REGISTER")
@@ -1465,6 +1533,32 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use crate::testenv;
+
+    /// The editor kills itself outright, which no exit path survives: a
+    /// default-address socket would stay in the runtime directory.
+    #[test]
+    fn a_killed_pty_editor_leaves_no_socket_in_its_runtime_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = view_test_support::ScratchDir::for_sockets("pty-runtime").unwrap();
+        let runtime = scratch.path().join("rt");
+        std::fs::create_dir(&runtime).unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cmd = CommandBuilder::new("nvim");
+        cmd.args(["--clean", "-n", "-c", "execute 'silent !kill -9' getpid()"]);
+        cmd.env("XDG_RUNTIME_DIR", &runtime);
+        let mut session = testenv::spawning(|| PtySession::spawn_configured(cmd, 80, 24)).unwrap();
+        assert!(
+            session.wait_for_exit(Duration::from_secs(30)).is_some(),
+            "the editor never ended; screen:\n{}",
+            session.screen()
+        );
+        drop(session);
+        let left: Vec<_> = std::fs::read_dir(&runtime)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "a killed pty editor left {left:?}");
+    }
 
     /// The bytes view's startup shell actually writes, taken from a live
     /// pty capture of both the themed and the cold-cache case: the frame's

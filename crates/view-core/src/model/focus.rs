@@ -48,45 +48,37 @@ impl Model {
     /// [`OverlayKind::Ai`]: the panel is non-modal by design (see that
     /// variant's own doc), so its mere presence on the stack must not
     /// redirect the engine's own keystrokes. It takes the keyboard only
-    /// once the user has deliberately entered it -- `ai_entered`, read from
-    /// [`crate::native::ai_panel::AiPanelState::focused`] -- never by side
+    /// once the user has deliberately entered it, read from
+    /// [`crate::native::ai_panel::AiPanelState::focused`], never by side
     /// effect of an agent auto-opening it.
-    const fn takes_focus_now(
-        kind: &OverlayKind,
-        ai_entered: bool,
-        tree_windowed: bool,
-        agent_windowed: bool,
-        notifications_windowed: bool,
-    ) -> bool {
+    ///
+    /// A surface drawn in a window of its own (see
+    /// [`Self::draws_as_overlay`]) is a pane nvim's own cursor moves into:
+    /// its keys and pastes route through `Focus::Pane` instead, so its state
+    /// riding the overlay stack never claims the keyboard.
+    fn takes_focus_now(&self, kind: &OverlayKind) -> bool {
+        if !self.draws_as_overlay(kind) {
+            return false;
+        }
         match kind {
-            // a windowed agent panel is a pane nvim's own cursor moves
-            // into, the same as the tree below: its keys and pastes route
-            // through `Focus::Pane(Agent)` instead, so the overlay must
-            // never claim focus out from under that
-            OverlayKind::Ai if agent_windowed => false,
-            OverlayKind::Ai => ai_entered,
-            // a windowed tree is a pane nvim's own cursor moves into, so
-            // its state riding the overlay stack must not redirect a key
-            // the user aimed at the buffer
-            OverlayKind::Tree(_) => !tree_windowed,
-            // the windowed notification stream, same reasoning: its keys
-            // route through `Focus::Pane(Notifications)` instead
-            OverlayKind::MessageHistory(_) if notifications_windowed => false,
+            OverlayKind::Ai => self.ai_panel.focused,
             OverlayKind::KeyLog(view) => view.entered(),
             other => Self::takes_focus(other),
         }
     }
 
     /// Whether the overlay carrying `kind` is drawn as a float. False for
-    /// the tree, the agent panel and the message history while any of them
-    /// is windowed: their state rides the overlay stack in both placements,
-    /// and the compositor paints them into their pane instead.
+    /// the tree, the agent panel, the message history and the picture
+    /// viewer while any of them is windowed: their state rides the overlay
+    /// stack in both placements, and the compositor paints them into their
+    /// pane instead.
     #[must_use]
     pub fn draws_as_overlay(&self, kind: &OverlayKind) -> bool {
         match kind {
             OverlayKind::Tree(_) => !self.surfaces.windowed(NativeSurface::Tree),
             OverlayKind::Ai => !self.surfaces.windowed(NativeSurface::Agent),
             OverlayKind::MessageHistory(_) => !self.surfaces.windowed(NativeSurface::Notifications),
+            OverlayKind::Image(_) => !self.surfaces.windowed(NativeSurface::Image),
             _ => true,
         }
     }
@@ -113,19 +105,9 @@ impl Model {
 
     /// Where the overlay [`Self::focus`] names sits in the stack.
     fn focused_at(&self) -> Option<usize> {
-        let ai_entered = self.ai_panel.focused;
-        let tree_windowed = self.tree_is_windowed();
-        let agent_windowed = self.agent_is_windowed();
-        let notifications_windowed = self.notifications_is_windowed();
-        self.overlays.iter().rposition(|overlay| {
-            Self::takes_focus_now(
-                &overlay.kind,
-                ai_entered,
-                tree_windowed,
-                agent_windowed,
-                notifications_windowed,
-            )
-        })
+        self.overlays
+            .iter()
+            .rposition(|overlay| self.takes_focus_now(&overlay.kind))
     }
 
     /// Closes the overlay [`Model::focus`] names, wherever it sits in the
@@ -242,6 +224,20 @@ impl Model {
             .overlays
             .iter()
             .position(|overlay| matches!(overlay.kind, OverlayKind::MessageHistory(_)))
+        else {
+            return false;
+        };
+        self.take_overlay_at(pos);
+        true
+    }
+
+    /// Closes the picture viewer, wherever it sits in the stack, and
+    /// reports whether one was open.
+    pub fn close_image_viewer(&mut self) -> bool {
+        let Some(pos) = self
+            .overlays
+            .iter()
+            .position(|overlay| matches!(overlay.kind, OverlayKind::Image(_)))
         else {
             return false;
         };

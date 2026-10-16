@@ -1,0 +1,30 @@
+#!/bin/sh
+# A stand-in for an editor whose headless start never finishes: a far side's
+# wrapper that waits on something that is not coming. An embedded start runs
+# the editor named by VIEW_HANGING_NVIM; any other start sleeps for
+# VIEW_HANGING_FOR seconds, 30 by default.
+#
+# With VIEW_HANGING_LOG set, a headless start first appends `check` to that
+# file, the first one also makes the directory `<log>.first`, and an
+# embedded start first makes the file `<log>.embed`. Their modification
+# times are when the far side's checking began and ended, on its own clock.
+#
+# VIEW_HANGING_MODE changes the headless start:
+#   selfkill   dies of SIGKILL after a tenth of a second
+#   slowhang   the first start answers after 0.8 s, every later one hangs
+for a do
+  if [ "$a" = --embed ]; then
+    [ -z "${VIEW_HANGING_LOG:-}" ] || : >"$VIEW_HANGING_LOG.embed"
+    exec "${VIEW_HANGING_NVIM:-nvim}" "$@"
+  fi
+done
+first=
+if [ -n "${VIEW_HANGING_LOG:-}" ]; then
+  mkdir "$VIEW_HANGING_LOG.first" 2>/dev/null && first=1
+  echo check >>"$VIEW_HANGING_LOG"
+fi
+case ${VIEW_HANGING_MODE:-} in
+  (selfkill) sleep 0.1; kill -9 $$ ;;
+  (slowhang) if [ -n "$first" ]; then sleep 0.8; exit 1; fi ;;
+esac
+exec sleep "${VIEW_HANGING_FOR:-30}"

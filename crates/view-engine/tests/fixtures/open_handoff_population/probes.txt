@@ -1,0 +1,1437 @@
+# one probe per block, blocks apart by an empty line; a line is a field
+# name, one space, and its value, with \\, \n and \t standing for a
+# backslash, a line end and a tab, and \s for a space at either end
+
+id P|fix10/cases|abs
+file s/.png
+pat {P}/s/*
+edit edit s/.png
+
+id P|fix10/cases|env
+file s/.png
+pat $PD/s/*
+edit edit s/.png
+
+id P|fix10/cases|starstar
+file s/.png
+pat **/s/*
+edit edit s/.png
+
+id P|fix10/cases|braces
+file s/.png
+pat s/{.png,x}
+edit edit s/.png
+
+id P|fix10/cases|backslash-c
+file s/.png
+pat \\cS/*
+edit edit s/.png
+
+id P|fix10/cases|link-rel
+file s/.png
+pat link/*
+edit edit link/.png
+link true
+
+id P|fix10/cases|link-abs-real
+file s/.png
+pat {P}/s/*
+edit edit link/.png
+link true
+
+id P|fix10/cases|link-abs-link
+file s/.png
+pat {P}/link/*
+edit edit link/.png
+link true
+
+id P|fix10/cases|cd-in
+file s/.png
+pat s/*
+edit edit .png
+pre cd s
+
+id P|fix10/cases|cd-in-star
+file s/.png
+pat *
+edit edit .png
+pre cd s
+
+id P|fix10/cases|cd-up
+file s/.png
+pat p/s/*
+edit edit p/s/.png
+pre cd ..
+
+id P|fix10/cases|cd-up-s
+file s/.png
+pat s/*
+edit edit p/s/.png
+pre cd ..
+
+id P|fix10/cases|space
+file s/a b/.png
+pat s/a b/*
+edit edit s/a\\ b/.png
+
+id P|fix10/cases|space-star
+file s/a b/.png
+pat *
+edit edit s/a\\ b/.png
+
+id P|fix10/cases|pct
+file s/a%b/.png
+pat s/a%b/*
+edit edit s/a\\%b/.png
+
+id P|fix10/cases|pct-star
+file s/a%b/.png
+pat *
+edit edit s/a\\%b/.png
+
+id P|fix10/cases|hash
+file s/a#b/.png
+pat s/a#b/*
+edit edit s/a\\#b/.png
+
+id P|fix10/cases|v-throw
+file s/.png
+pat *
+edit edit s/.png
+h throw "oops"
+
+id P|fix10/cases|v-echoerr-nl
+file s/.png
+pat *
+edit edit s/.png
+h echoerr "one\\ntwo"
+
+id P|fix10/cases|v-func-echoerr
+file s/.png
+pat *
+edit edit s/.png
+h call F()
+
+id P|fix10/cases|v-nested
+file s/.png
+pat *
+edit edit s/.png
+h doautocmd User Boom
+
+id P|fix10/cases|v-let
+file s/.png
+pat *
+edit edit s/.png
+h let g:raised = g:nosuch
+
+id P|fix10/cases|v-echo
+file s/.png
+pat *
+edit edit s/.png
+h echo g:nosuch
+
+id P|fix10/cases|v-pipe
+file s/.png
+pat *
+edit edit s/.png
+h echoerr "a|b\\"c"
+
+id P|fix10/cases|lua-lcd
+file s/.png
+pat s/*
+edit edit s/.png
+h lcd s | echoerr "after lcd"
+
+id P|fix11/cases-adv|a-echoerr-quote-bar
+file s/.png
+pat *
+edit edit s/.png
+h echoerr "a|b\\"c\\\\de"
+
+id P|fix11/cases-adv|a-echoerr-nl
+file s/.png
+pat *
+edit edit s/.png
+h echoerr "one\\ntwo\\tthree\\rfour"
+
+id P|fix11/cases-adv|a-echoerr-keys
+file s/.png
+pat *
+edit edit s/.png
+h echoerr "<CR><Esc>\\<lt>Tab> % # %:p <sfile>"
+
+id P|fix11/cases-adv|a-echoerr-latin
+file s/.png
+pat *
+edit edit s/.png
+h echoerr "a\\xffb\\x80c"
+
+id P|fix11/cases-adv|a-echoerr-long
+file s/.png
+pat *
+edit edit s/.png
+h echoerr repeat("x", 9000) .. "|end"
+
+id P|fix11/cases-adv|a-throw-quote-bar
+file s/.png
+pat *
+edit edit s/.png
+h throw "a|b\\"c\\\\de"
+
+id P|fix11/cases-adv|a-throw-nl
+file s/.png
+pat *
+edit edit s/.png
+h throw "one\\ntwo"
+
+id P|fix11/cases-adv|a-throw-long
+file s/.png
+pat *
+edit edit s/.png
+h throw repeat("y", 9000)
+
+id P|fix11/cases-adv|a-throw-luacb
+file s/.png
+pat *
+edit edit s/.png
+h throw "Lua callback: spoof"
+
+id P|fix11/cases-adv|a-let-weird
+file s/.png
+pat *
+edit edit s/.png
+h let g:raised = g:nosuch_x
+
+id P|fix11/cases-adv|a-call-errwrite
+file s/.png
+pat *
+edit edit s/.png
+h call nvim_err_writeln("a|b\\"c\\\\<CR>%")
+
+id P|fix11/cases-adv|a-lua-weird
+file s/.png
+pat *
+edit edit s/.png
+h lua error("a\\r\\nb\\\\\\"c\\1 |\\0 z")
+
+id P|fix11/cases-adv|a-lua-long
+file s/.png
+pat *
+edit edit s/.png
+h lua error(("z"):rep(9000))
+
+id P|fix11/cases-adv|a-luaeval-weird
+file s/.png
+pat *
+edit edit s/.png
+h call luaeval("error(q"|\\\\x)")
+
+id P|fix11/cases-adv|a-nosuch-weird
+file s/.png
+pat *
+edit edit s/.png
+h nosuchcmd <CR>%#\\x
+
+id P|fix11/cases-adv|a-luacb-table
+file s/.png
+pat *
+edit edit s/.png
+cb vim.g.h = vim.g.h + 1; vim.v.swapchoice='o'; error({1})
+
+id P|fix11/cases-adv|a-luacb-nil
+file s/.png
+pat *
+edit edit s/.png
+cb vim.g.h = vim.g.h + 1; vim.v.swapchoice='o'; error(nil)
+
+id P|fix11/cases-adv|a-luacb-tostring
+file s/.png
+pat *
+edit edit s/.png
+cb vim.g.h = vim.g.h + 1; vim.v.swapchoice='o'; error(setmetatable({}, {__tostring=function() return 'tbl"|x' end}))
+
+id P|fix11/cases-adv|a-luacb-notify
+file s/.png
+pat *
+edit edit s/.png
+cb vim.g.h = vim.g.h + 1; vim.v.swapchoice='o'; vim.notify('noted', vim.log.levels.ERROR)
+
+id P|fix11/cases-adv|a-luacb-errwriteln
+file s/.png
+pat *
+edit edit s/.png
+cb vim.g.h = vim.g.h + 1; vim.v.swapchoice='o'; vim.api.nvim_err_writeln('errw')
+
+id P|fix11/cases-adv|a-luacb-schedule
+file s/.png
+pat *
+edit edit s/.png
+cb vim.g.h = vim.g.h + 1; vim.v.swapchoice='o'; vim.schedule(function() error('later') end)
+
+id P|fix11/cases-adv|a-luacb-vimcmd
+file s/.png
+pat *
+edit edit s/.png
+cb vim.g.h = vim.g.h + 1; vim.v.swapchoice='o'; vim.cmd('echoerr "via cmd"')
+
+id P|fix11/cases-adv|a-return
+file s/.png
+pat *
+edit edit s/.png
+h return
+
+id P|fix11/cases-adv|a-finish
+file s/.png
+pat *
+edit edit s/.png
+h finish
+
+id P|fix11/cases-adv|a-edit-other
+file s/.png
+pat *
+edit edit s/.png
+h edit other.txt
+
+id P|fix11/cases-adv|a-bwipe
+file s/.png
+pat *
+edit edit s/.png
+h bwipe!
+
+id P|fix11/cases-adv|a-sc-raise-e
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "e" | echoerr "x"
+
+id P|fix11/cases-adv|a-comma-name
+file s/a,b/.png
+pat s/a\\,b/*
+edit edit s/a,b/.png
+h echoerr "comma"
+
+id P|fix11/cases-adv|a-comma-star
+file s/a,b/.png
+pat *
+edit edit s/a,b/.png
+h echoerr "comma"
+
+id P|fix11/cases-adv|a-quote-name
+file s/a"b/.png
+pat *
+edit edit s/a"b/.png
+h echoerr "qn"
+
+id P|fix11/cases-adv|a-bracket-name
+file s/a[b]/.png
+pat *
+edit edit s/a[b]/.png
+h echoerr "bn"
+
+id P|fix11/cases-adv|a-usercmd-collide
+file s/.png
+pat *
+edit edit s/.png
+h nosuchcommand
+pre command! -buffer ViewOpenRaised echo 'mine'
+
+id P|fix11/cases-fresh|f-throw-o
+file s/.png
+pat *
+swap fresh
+edit edit s/.png
+h let v:swapchoice = "o" | throw "t"
+
+id P|fix11/cases-fresh|f-throw-e
+file s/.png
+pat *
+swap fresh
+edit edit s/.png
+h let v:swapchoice = "e" | throw "t"
+
+id P|fix11/cases-fresh|f-throw-d
+file s/.png
+pat *
+swap fresh
+edit edit s/.png
+h let v:swapchoice = "d" | throw "t"
+
+id P|fix11/cases-fresh|f-throw-r
+file s/.png
+pat *
+swap fresh
+edit edit s/.png
+h let v:swapchoice = "r" | throw "t"
+
+id P|fix11/cases-fresh|f-throw-q
+file s/.png
+pat *
+swap fresh
+edit edit s/.png
+h let v:swapchoice = "q" | throw "t"
+
+id P|fix11/cases-fresh|f-throw-a
+file s/.png
+pat *
+swap fresh
+edit edit s/.png
+h let v:swapchoice = "a" | throw "t"
+
+id P|fix11/cases-r|r-echoerr
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "r" | echoerr "t"
+
+id P|fix11/cases-r|r-throw
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "r" | throw "t"
+
+id P|fix11/cases-r|r-throw-pcall
+file s/.png
+pat *
+edit lua pcall(vim.cmd, 'edit s/.png')
+h let v:swapchoice = "r" | throw "t"
+
+id P|fix11/cases-r|r-echoerr-pcall
+file s/.png
+pat *
+edit lua pcall(vim.cmd, 'edit s/.png')
+h let v:swapchoice = "r" | echoerr "t"
+
+id P|fix11/cases-route|b-braces-fic
+file s/.png
+pat S/{.png,x}
+edit edit s/.png
+h set nofileignorecase | echoerr "fic"
+pre set fileignorecase
+
+id P|fix11/cases-route|b-star-fic
+file s/.png
+pat S/*
+edit edit s/.png
+h set nofileignorecase | echoerr "fic"
+pre set fileignorecase
+
+id P|fix11/cases-route|b-class-fic
+file s/.png
+pat S/[.]png
+edit edit s/.png
+h set nofileignorecase | echoerr "fic"
+pre set fileignorecase
+
+id P|fix11/cases-route|b-starstar
+file s/.png
+pat **/s/*
+edit edit s/.png
+h echoerr "ss"
+
+id P|fix11/cases-route|b-list
+file s/.png
+pat s/*,x
+edit edit s/.png
+h echoerr "list"
+
+id P|fix11/cases-route|b-abs
+file s/.png
+pat {P}/s/*
+edit edit s/.png
+h echoerr "abs"
+
+id P|fix11/cases-route|b-space
+file s/a b/.png
+pat s/a b/*
+edit edit s/a\\ b/.png
+h echoerr "sp"
+
+id P|fix11/cases-route|b-pct
+file s/a%b/.png
+pat s/a%b/*
+edit edit s/a\\%b/.png
+h echoerr "pct"
+
+id P|fix11/cases-route|b-cdin
+file s/.png
+pat s/*
+edit edit .png
+h echoerr "cd"
+pre cd s
+
+id P|fix11/cases-silent|s-throw-o
+file s/.png
+pat *
+swap fresh
+edit silent! edit s/.png
+h let v:swapchoice = "o" | throw "t"
+
+id P|fix11/cases-silent|s-throw-e
+file s/.png
+pat *
+swap fresh
+edit silent! edit s/.png
+h let v:swapchoice = "e" | throw "t"
+
+id P|fix11/cases-silent|s-throw-d
+file s/.png
+pat *
+swap fresh
+edit silent! edit s/.png
+h let v:swapchoice = "d" | throw "t"
+
+id P|fix11/cases-silent|s-throw-r
+file s/.png
+pat *
+swap fresh
+edit silent! edit s/.png
+h let v:swapchoice = "r" | throw "t"
+
+id P|fix11/cases-silent|s-echoerr-e
+file s/.png
+pat *
+swap fresh
+edit silent! edit s/.png
+h let v:swapchoice = "e" | echoerr "t"
+
+id P|fix11/cases-silent|s-call-func-throw-e
+file s/.png
+pat *
+swap fresh
+edit silent! edit s/.png
+h let v:swapchoice = "e" | call T()
+pre function! T()\n throw 'ft'\nendfunction
+
+id P|fix11/cases-throw|t-throw-o
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "o" | throw "t"
+
+id P|fix11/cases-throw|t-throw-e
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "e" | throw "t"
+
+id P|fix11/cases-throw|t-throw-d
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "d" | throw "t"
+
+id P|fix11/cases-throw|t-throw-r
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "r" | throw "t"
+
+id P|fix11/cases-throw|t-throw-q
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "q" | throw "t"
+
+id P|fix11/cases-throw|t-throw-a
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "a" | throw "t"
+
+id P|fix11/cases-throw|t-throw-stale-r
+file s/.png
+pat *
+swap stale
+edit edit s/.png
+h let v:swapchoice = "r" | throw "t"
+
+id P|fix11/cases-throw|t-func-throw-e
+file s/.png
+pat *
+edit edit s/.png
+h let v:swapchoice = "e" | call T()
+pre function! T()\n throw 'ft'\nendfunction
+
+id P|fix11/cases-throw|seq-throw
+file s/.png
+pat *
+edit edit s/.png<CR>:bwipe!<CR>:edit s/.png
+h throw "t"
+
+id P|fix11/cases-throw|seq-echoerr
+file s/.png
+pat *
+edit edit s/.png<CR>:bwipe!<CR>:edit s/.png
+h echoerr "t"
+
+id P|fix11/cases-throw|seq-lua
+file s/.png
+pat *
+edit edit s/.png<CR>:bwipe!<CR>:edit s/.png
+h lua error("t")
+
+id P|fix11/cases-throw|seq-luacb
+file s/.png
+pat *
+edit edit s/.png<CR>:bwipe!<CR>:edit s/.png
+cb vim.g.h = vim.g.h + 1; vim.v.swapchoice='o'; error('t')
+
+id P|fix11/cases-two|two-case-after
+file s/.png
+pat S/*
+edit edit s/.png
+h set nofileignorecase | echoerr "fic"
+pre set fileignorecase | autocmd SwapExists s/* let g:c1 += 1 | echoerr "second"
+
+id P|fix11/cases-two|two-case-raise-both
+file s/.png
+pat S/*
+edit edit s/.png
+h set nofileignorecase | echoerr "fic"
+pre set fileignorecase | autocmd SwapExists S/* let g:c1 += 1
+
+id P|fix11/cases-two|two-case-lower-raises
+file s/.png
+pat s/*
+edit edit s/.png
+h set nofileignorecase | echoerr "lower"
+pre set fileignorecase | autocmd SwapExists S/* echoerr "upper"
+
+id P|fix12/cases-r12|h-sched-err
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.schedule(function() error('late') end) error('now')
+
+id P|fix12/cases-r12|h-sched-only
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.schedule(function() vim.g.late = 1 end) error('now')
+
+id P|fix12/cases-r12|h-split
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h split | echoerr 'w'
+
+id P|fix12/cases-r12|h-wincmd
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h wincmd w | echoerr 'w'
+
+id P|fix12/cases-r12|h-enew
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h enew | echoerr 'w'
+
+id P|fix12/cases-r12|h-bnext
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h bnext | echoerr 'w'
+
+id P|fix12/cases-r12|h-edit-other
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h edit other.txt | echoerr 'w'
+
+id P|fix12/cases-r12|h-lua-edit-other
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.cmd('edit other.txt')
+
+id P|fix12/cases-r12|h-func-noabort-then-e
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h call G()
+pre function! G()\n echoerr 'g'\n let v:swapchoice = 'e'\nendfunction
+
+id P|fix12/cases-r12|h-func-noabort-then-q
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h call G()
+pre function! G()\n echoerr 'g'\n let v:swapchoice = 'q'\nendfunction
+
+id P|fix12/cases-r12|h-lua-pcall-then-e
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' pcall(vim.cmd, 'echoerr "x"') vim.v.swapchoice='e' error('y')
+
+id P|fix12/cases-r12|h-silent-then-e
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h silent! echoerr 'x' | let v:swapchoice = 'e' | throw 'z'
+
+id P|fix12/cases-r12|h-nested-throw
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h doautocmd User Thr
+pre autocmd User Thr throw 'nested'
+
+id P|fix12/cases-r12|h-nested-lua
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h doautocmd User Lu
+pre lua vim.api.nvim_create_autocmd('User', {pattern='Lu', callback=function() error('nested lua') end})
+
+id P|fix12/cases-r12|h-try-rethrow
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h try | throw 'a' | catch | let v:swapchoice = 'e' | throw 'again: ' .. v:exception | finally | let g:fin = 1 | endtry
+
+id P|fix12/cases-r12|h-try-finally-err
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h try | let v:swapchoice = 'e' | finally | echoerr 'in finally' | endtry
+
+id P|fix12/cases-r12|h-print-err
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' print('hello') error('x')
+
+id P|fix12/cases-r12|h-print-only
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='e' print('hello')
+
+id P|fix12/cases-r12|h-echomsg-dup-errwrite
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.cmd('echomsg "dup"') vim.api.nvim_err_writeln('dup')
+
+id P|fix12/cases-r12|h-notify-warn-err
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.notify('w', vim.log.levels.WARN) error('x')
+
+id P|fix12/cases-r12|h-notify-twice
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.notify('one', vim.log.levels.ERROR) vim.notify('two', vim.log.levels.ERROR)
+
+id P|fix12/cases-r12|m-keepalt-throw-e
+file s/.png
+pat *
+swap orphan
+edit keepalt edit s/.png
+h let v:swapchoice = 'e' | throw 't'
+
+id P|fix12/cases-r12|m-keepalt-echoerr-e
+file s/.png
+pat *
+swap orphan
+edit keepalt edit s/.png
+h let v:swapchoice = 'e' | echoerr 't'
+
+id P|fix12/cases-r12|m-noautocmd-throw-e
+file s/.png
+pat *
+swap orphan
+edit noautocmd edit s/.png
+h let v:swapchoice = 'e' | throw 't'
+
+id P|fix12/cases-r12|m-noautocmd-echoerr-e
+file s/.png
+pat *
+swap orphan
+edit noautocmd edit s/.png
+h let v:swapchoice = 'e' | echoerr 't'
+
+id P|fix12/cases-r12|m-silent-throw-e
+file s/.png
+pat *
+swap orphan
+edit silent edit s/.png
+h let v:swapchoice = 'e' | throw 't'
+
+id P|fix12/cases-r12|m-silent-echoerr-e
+file s/.png
+pat *
+swap orphan
+edit silent edit s/.png
+h let v:swapchoice = 'e' | echoerr 't'
+
+id P|fix12/cases-r12|m-silentbang-throw-e
+file s/.png
+pat *
+swap orphan
+edit silent! edit s/.png
+h let v:swapchoice = 'e' | throw 't'
+
+id P|fix12/cases-r12|m-silentbang-echoerr-e
+file s/.png
+pat *
+swap orphan
+edit silent! edit s/.png
+h let v:swapchoice = 'e' | echoerr 't'
+
+id P|fix12/cases-r12|m-trysilent-throw-e
+file s/.png
+pat *
+swap orphan
+edit try | silent! edit s/.png | catch | let g:c = v:exception | endtry
+h let v:swapchoice = 'e' | throw 't'
+
+id P|fix12/cases-r12|m-trysilent-echoerr-e
+file s/.png
+pat *
+swap orphan
+edit try | silent! edit s/.png | catch | let g:c = v:exception | endtry
+h let v:swapchoice = 'e' | echoerr 't'
+
+id P|fix12/cases-r12|m-unsilent-throw-e
+file s/.png
+pat *
+swap orphan
+edit silent! unsilent edit s/.png
+h let v:swapchoice = 'e' | throw 't'
+
+id P|fix12/cases-r12|m-unsilent-echoerr-e
+file s/.png
+pat *
+swap orphan
+edit silent! unsilent edit s/.png
+h let v:swapchoice = 'e' | echoerr 't'
+
+id P|fix12/cases-r12|m-keepjumps-throw-e
+file s/.png
+pat *
+swap orphan
+edit keepjumps edit s/.png
+h let v:swapchoice = 'e' | throw 't'
+
+id P|fix12/cases-r12|m-keepjumps-echoerr-e
+file s/.png
+pat *
+swap orphan
+edit keepjumps edit s/.png
+h let v:swapchoice = 'e' | echoerr 't'
+
+id P|fix12/cases-r12|m-verbose-throw-e
+file s/.png
+pat *
+swap orphan
+edit 1verbose edit s/.png
+h let v:swapchoice = 'e' | throw 't'
+
+id P|fix12/cases-r12|m-verbose-echoerr-e
+file s/.png
+pat *
+swap orphan
+edit 1verbose edit s/.png
+h let v:swapchoice = 'e' | echoerr 't'
+
+id P|fix12/cases-r12|m-silentbang-lua-37
+file s/.png
+pat *
+swap orphan
+edit silent! edit s/.png
+cb vim.v.swapchoice='e' vim.notify('noted', vim.log.levels.ERROR)
+
+id P|fix12/cases-r12|m-silentbang-lua-38
+file s/.png
+pat *
+swap orphan
+edit silent! edit s/.png
+cb vim.v.swapchoice='e' vim.api.nvim_err_writeln('noted')
+
+id P|fix12/cases-r12|m-silentbang-lua-39
+file s/.png
+pat *
+swap orphan
+edit silent! edit s/.png
+cb vim.v.swapchoice='e' vim.cmd('echoerr "noted"')
+
+id P|fix12/cases-r12|p-s/[!x]png
+file s/.png
+pat s/[!x]png
+swap orphan
+edit edit s/.png
+h echoerr 'pat'
+
+id P|fix12/cases-r12|p-**/.png
+file s/.png
+pat **/.png
+swap orphan
+edit edit s/.png
+h echoerr 'pat'
+
+id P|fix12/cases-r12|p-s/?png
+file s/.png
+pat s/?png
+swap orphan
+edit edit s/.png
+h echoerr 'pat'
+
+id P|fix12/cases-r12|p-s/[^x]png
+file s/.png
+pat s/[^x]png
+swap orphan
+edit edit s/.png
+h echoerr 'pat'
+
+id P|fix12/cases-r12|p-*/s/*
+file s/.png
+pat */s/*
+swap orphan
+edit edit s/.png
+h echoerr 'pat'
+
+id P|fix12/cases-r12|p-s/.p[n]g
+file s/.png
+pat s/.p[n]g
+swap orphan
+edit edit s/.png
+h echoerr 'pat'
+
+id P|fix12/cases-r12|p-s/{.png,.jpg}
+file s/.png
+pat s/{.png,.jpg}
+swap orphan
+edit edit s/.png
+h echoerr 'pat'
+
+id P|fix12/cases-r12|p-**/s/{x,.png}
+file s/.png
+pat **/s/{x,.png}
+swap orphan
+edit edit s/.png
+h echoerr 'pat'
+
+id P|fix12/cases-r12|p-s/.png,x/*
+file s/.png
+pat s/.png,x/*
+swap orphan
+edit edit s/.png
+h echoerr 'pat'
+
+id P|fix12/cases-r12|pf-S/[!x]PNG
+file s/.png
+pat S/[!x]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix12/cases-r12|pf-**/S/.PNG
+file s/.png
+pat **/S/.PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix12/cases-r12|pf-S/?PNG
+file s/.png
+pat S/?PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix12/cases-r12|pf-S/[^x]PNG
+file s/.png
+pat S/[^x]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix12/cases-r12|pf-S/.P[N]G
+file s/.png
+pat S/.P[N]G
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix12/cases-r12|pf-S/{X,.PNG}
+file s/.png
+pat S/{X,.PNG}
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix12/cases-r12|pf-S/[[:alpha:].]PNG
+file s/.png
+pat S/[[:alpha:].]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix12/cases-r12|pf-S/[a-z.]PNG
+file s/.png
+pat S/[a-z.]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix12/cases-r12|pf-S/[.]{PNG,x}
+file s/.png
+pat S/[.]{PNG,x}
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix12/cases-r12|p-comma-esc
+file s,a/.png
+pat s\\,a/*
+swap orphan
+edit edit s,a/.png
+h echoerr 'c'
+
+id P|fix12/cases-r12|p-comma-list
+file s,a/.png
+pat s\\,a/*,zz
+swap orphan
+edit edit s,a/.png
+h echoerr 'c'
+
+id P|fix12/cases-r12|p-comma-lead-blank
+file \ss,a/.png
+pat *
+swap orphan
+edit edit \\ s,a/.png
+h echoerr 'c'
+
+id P|fix12/cases-r12|u-buflocal-lua
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h Bad
+pre autocmd BufAdd * command! -buffer Bad lua error('bl')
+
+id P|fix12/cases-r12|u-buflocal-vim
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h Bad
+pre autocmd BufAdd * command! -buffer Bad call NoSuch()
+
+id P|fix12/cases-r12|u-buflocal-errw
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h Bad
+pre autocmd BufAdd * command! -buffer Bad call nvim_err_writeln('bw')
+
+id P|fix12/cases-r12|u-global-collide
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h nosuchcommand
+pre command! ViewOpenRaised1 let g:mine = 1 | command! -buffer ViewOpenRaised2 let g:mine = 2
+
+id P|fix12/cases-r12b|t-notify-then-e
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.notify('swap!', vim.log.levels.ERROR) vim.v.swapchoice='e'
+
+id P|fix12/cases-r12b|t-notify-then-q
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.notify('swap!', vim.log.levels.ERROR) vim.v.swapchoice='q'
+
+id P|fix12/cases-r12b|t-errw-then-e
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.api.nvim_err_writeln('swap!') vim.v.swapchoice='e'
+
+id P|fix12/cases-r12b|t-echo-err-then-e
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.api.nvim_echo({{'swap!'}}, true, {err=true}) vim.v.swapchoice='e'
+
+id P|fix12/cases-r12b|t-try-noc-echoerr
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h try | echoerr 'x' | endtry
+
+id P|fix12/cases-r12b|t-try-fin-call
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h try | call NoSuch() | finally | let g:x = 1 | endtry
+
+id P|fix12/cases-r12b|t-func-abort
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h call G()
+pre function! G() abort\n echoerr 'g'\n let v:swapchoice = 'e'\nendfunction
+
+id P|fix12/cases-r12b|t-func-noabort-two
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h call G()
+pre function! G()\n echoerr 'g1'\n echoerr 'g2'\nendfunction
+
+id P|fix12/cases-r12c|seq-errw
+file s/.png
+pat *
+swap orphan
+edit edit s/.png | bwipe! | edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('swap!')
+
+id P|fix12/cases-r12c|seq-notify
+file s/.png
+pat *
+swap orphan
+edit edit s/.png | bwipe! | edit s/.png
+cb vim.v.swapchoice='o' vim.notify('swap!', vim.log.levels.ERROR)
+
+id P|fix12/cases-r12c|pre-echomsg-errw
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('swap!')
+pre echomsg "swap!"
+
+id P|fix12/cases-r12d|lua-vim.notify('noted', vi
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.notify('noted', vim.log.levels.ERROR)
+
+id P|fix12/cases-r12d|lua-vim.api.nvim_echo({ {\s
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_echo({ { 'noted' } }, true, { err = true })
+
+id P|fix12/cases-r12d|lua-vim.api.nvim_err_write
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('noted')
+
+id P|fix12/cases-r12d|lua-vim.api.nvim_echo({ { #1
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_echo({ { 'noted' } }, false, { err = true })
+
+id P|fix12/cases-r12e|pf-S/[]x.]PNG
+file s/.png
+pat S/[]x.]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix13/cases-c13|c-cached-echo-err
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' _G.E({{'swap!'}}, true, {err=true})
+pre lua _G.E = vim.api.nvim_echo
+
+id P|fix13/cases-c13|c-cached-echo-err-nohist
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' _G.E({{'swap!'}}, false, {err=true})
+pre lua _G.E = vim.api.nvim_echo
+
+id P|fix13/cases-c13|c-cached-writeln
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' _G.W('swap!')
+pre lua _G.W = vim.api.nvim_err_writeln
+
+id P|fix13/cases-c13|c-notify-cached-echo
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.notify('swap!', vim.log.levels.ERROR)
+pre lua local e = vim.api.nvim_echo; vim.notify = function(m, l) e({{m}}, true, {err = l == vim.log.levels.ERROR}) end
+
+id P|fix13/cases-c13|c-err-write-nl
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_write('swap!\\n')
+
+id P|fix13/cases-c13|c-err-write-nonl
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_write('swap!')
+
+id P|fix13/cases-c13|c-vim-lua-errwriteln
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h lua vim.api.nvim_err_writeln('swap!')
+
+id P|fix13/cases-c13|c-vim-vlua-notify
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h call v:lua.vim.notify('swap!', 4)
+
+id P|fix13/cases-c13|c-writeln-then-error
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('a') error('b')
+
+id P|fix13/cases-c13|c-notify-then-error
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.notify('a', vim.log.levels.ERROR) error('b')
+
+id P|fix13/cases-c13|c-writeln-then-outwrite
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('a') vim.api.nvim_out_write('o\\n')
+
+id P|fix13/cases-c13|c-writeln-then-vimprint
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('a') vim.print('p')
+
+id P|fix13/cases-c13|c-writeln-then-echomsg
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('a') vim.cmd('echomsg "m"')
+
+id P|fix13/cases-c13|c-writeln-then-notify-warn
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('a') vim.notify('w', vim.log.levels.WARN)
+
+id P|fix13/cases-c13|c-echo-hl-chunks
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_echo({{'a','WarningMsg'},{'b'}}, true, {err=true})
+
+id P|fix13/cases-c13|c-writeln-multiline
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('l1\\nl2')
+
+id P|fix13/cases-c13|c-writeln-empty
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('')
+
+id P|fix13/cases-c13|c-silent-echomsg
+file s/.png
+pat *
+swap orphan
+edit silent edit s/.png
+h echomsg 'hi'
+
+id P|fix13/cases-c13|c-silent-echoerr
+file s/.png
+pat *
+swap orphan
+edit silent edit s/.png
+h echoerr 'x'
+
+id P|fix13/cases-c13|c-silent-lua-print-notify
+file s/.png
+pat *
+swap orphan
+edit silent edit s/.png
+cb vim.v.swapchoice='o' print('p') vim.notify('n', vim.log.levels.ERROR)
+
+id P|fix13/cases-c13|c-silentbang-print
+file s/.png
+pat *
+swap orphan
+edit silent! edit s/.png
+cb vim.v.swapchoice='o' print('p')
+
+id P|fix13/cases-c13|c-silentbang-print-writeln
+file s/.png
+pat *
+swap orphan
+edit silent! edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_err_writeln('a') print('p')
+
+id P|fix13/cases-c13|c-silentbang-echo-nonerr
+file s/.png
+pat *
+swap orphan
+edit silent! edit s/.png
+cb vim.v.swapchoice='o' vim.api.nvim_echo({{'e'}}, true, {})
+
+id P|fix13/cases-c13|c-handler-replaces-print
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+cb vim.v.swapchoice='o' _G.print = function(...) vim.g.p = 1 end vim.api.nvim_err_writeln('a')
+
+id P|fix13/cases-c13|c-bar-then-answer
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h echoerr 'x' | let v:swapchoice = 'e'
+
+id P|fix13/cases-c13|c-abort-real-error
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h call G()
+pre function! G() abort\n call NoSuch()\n let v:swapchoice = 'e'\nendfunction
+
+id P|fix13/cases-c13|c-abort-echoerr-only
+file s/.png
+pat *
+swap orphan
+edit edit s/.png
+h call G()
+pre function! G() abort\n echoerr 'g'\nendfunction
+
+id P|fix13/cases-c13|cf-S/[[=.=]]PNG
+file s/.png
+pat S/[[=.=]]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix13/cases-c13|cf-S/[[...]]PNG
+file s/.png
+pat S/[[...]]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix13/cases-c13|cf-S/[^[:upper:]]PNG
+file s/.png
+pat S/[^[:upper:]]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix13/cases-c13|cf-S/[[:punct:]]PNG
+file s/.png
+pat S/[[:punct:]]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix13/cases-c13|cf-S/[\\.]PNG
+file s/.png
+pat S/[\\.]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix13/cases-c13|cf-S/[.[:alpha:]]PNG
+file s/.png
+pat S/[.[:alpha:]]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase
+
+id P|fix13/cases-c13|cf-S/[!]x.]PNG
+file s/.png
+pat S/[!]x.]PNG
+swap orphan
+edit edit s/.png
+h set nofileignorecase | echoerr 'pat'
+pre set fileignorecase

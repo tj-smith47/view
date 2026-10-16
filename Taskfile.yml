@@ -119,6 +119,18 @@ tasks:
     # message to cargo as a manifest path
     cmd: bash scripts/hold-awake.sh cargo test {{.CLI_ARGS}}
 
+  zoom:matrix:
+    desc: "Every cell of the window-zoom population against bare nvim, where `task test` runs two cells of each action (over an hour on twelve cores; task zoom:matrix -- s04:: for one setup)"
+    env:
+      VIEW_ZOOM_MATRIX: full
+    cmd: bash scripts/hold-awake.sh cargo test -p view-oracle --test window_zoom_matrix_live -- --test-threads=32 {{.CLI_ARGS}}
+
+  handoff:population:
+    desc: "Every cell of the open hand-off population against bare nvim, where `task test` runs its cover set (about an hour on eight cores; VIEW_HANDOFF_POPULATION_RANGE=0..4500 task handoff:population for a slice)"
+    env:
+      VIEW_HANDOFF_POPULATION: full
+    cmd: bash scripts/hold-awake.sh cargo test -p view-engine --test open_handoff_population -- {{.CLI_ARGS}}
+
   audit:
     desc: Enforce crate dependency direction, the pinned engine version, budget drift, the shell spellings both userlands accept, and the drift, hook, portability, reader, quit-loop and tape first-frame case matrices
     cmds:
@@ -204,7 +216,7 @@ tasks:
     cmd: bash scripts/hold-awake.sh cargo test -p view-harness --test user_fixture -- --ignored --test-threads=1
 
   acceptance:
-    desc: Engine-supervision, overlay-chrome visual sweep, remote-reconnect and ACP-agent conformance against a real terminal session, then the RTT-injection proof that speculative echo hides transport latency (~8 min; needs tmux, and node/npm plus agent credentials for the agent leg; the RTT leg announces a skip off controlled-linux -- CLASS=controlled-linux task acceptance takes it on a quiet host)
+    desc: Engine-supervision, overlay-chrome visual sweep, remote-reconnect, media-player handoff, pictures (sharp on kitty under Xvfb, half-blocks under tmux) and ACP-agent conformance against a real terminal session, then the RTT-injection proof that speculative echo hides transport latency (~9 min; needs tmux, and node/npm plus agent credentials for the agent leg; the picture legs are Linux-only and each skips when one of xvfb-run, kitty, kitten, xwininfo, import, magick, perl, pgrep or tmux is missing, and the real-config picture leg skips without ~/.config/nvim; the RTT leg announces a skip off controlled-linux -- CLASS=controlled-linux task acceptance takes it on a quiet host; the real-host socket leg skips without VIEW_REMOTE_HOST)
     # its own target rather than a step of `task ci`, on the same terms as
     # oracle, compat and bench: it drives a real pty through tmux and most
     # of its runtime is spent waiting out the very thresholds it measures,
@@ -222,6 +234,9 @@ tasks:
       - task: acceptance:visual:matrix
       - bash scripts/acceptance/remote-reconnect.sh
       - bash scripts/acceptance/remote-rtt.sh
+      - bash scripts/acceptance/remote-socket.sh
+      - bash scripts/acceptance/media.sh
+      - bash scripts/acceptance/image.sh
       # the one leg of this target that reaches the network: its first leg
       # provisions the pinned ACP adapter the way a first-run user does,
       # which is the only way to speak to a real agent rather than this
@@ -379,7 +394,7 @@ tasks:
     preconditions:
       - sh: test -n "{{.PATHS}}"
         msg: "Name the paths: task commit PATHS=\"<path> <path>\" -- -m '<msg>'"
-      - sh: test -n "$(git status --porcelain -- {{.PATHS}})"
+      - sh: test -n "$(git --no-optional-locks status --porcelain -- {{.PATHS}})"
         msg: "None of the named paths has a change to commit."
     cmds:
       - task: ci
@@ -391,7 +406,7 @@ tasks:
     preconditions:
       - sh: test -n "{{.PATHS}}"
         msg: "Name the paths: task commit:quick PATHS=\"<path> <path>\" -- -m '<msg>'"
-      - sh: test -n "$(git status --porcelain -- {{.PATHS}})"
+      - sh: test -n "$(git --no-optional-locks status --porcelain -- {{.PATHS}})"
         msg: "None of the named paths has a change to commit."
       # compat/ and corpus/ are here because check-style.sh walks them for the
       # same em-dash/style rules it applies to code: a fixture committed
