@@ -29,6 +29,11 @@ const NO_SOCKET_LEFT: &[(&str, &str, &str)] = &[
         "`--version` prints and exits before nvim starts a server",
     ),
     (
+        "view-engine/tests/open_handoff_population.rs",
+        "sweep",
+        "`--version` prints and exits before nvim starts a server",
+    ),
+    (
         "view-harness/src/bin/oracle/compat.rs",
         "fixture_nvim_command",
         "its two runs end in `qa!`, which removes the socket, and are killed \

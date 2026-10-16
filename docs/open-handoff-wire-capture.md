@@ -694,9 +694,8 @@ after ['A.txt', 1]
 ## Where messages differ from nvim's
 
 An edit of a picture with a swap file runs the `SwapExists` autocommands of
-the config. When one of them answers the prompt and reports an error, the
-error and the messages around it can read otherwise than nvim's in these
-cases:
+the config. The error one of them reports, and the messages around it, can
+read otherwise than nvim's in these cases:
 
 - the edit is sent as a request, no autocommand answers, and the request
   fails at the attention prompt nvim waits at;
@@ -704,9 +703,16 @@ cases:
   the load returns;
 - no autocommand answers, and `E325` is left out of `v:errmsg` and
   `:messages`;
+- no autocommand answers and the handler raises, and the error is not
+  shown;
+- no autocommand answers and the handler schedules its report to run after
+  the edit;
 - the error is raised in a function or an autocommand the handler calls,
   and its header leaves out the function or `User` autocommand nvim names;
 - the handler answers Abort and raises, and a typed edit shows no error;
+- the edit is sent as a request inside a `try` and the handler answers
+  Abort: nvim fails the request with `Keyboard interrupt`, and the hand-off
+  completes it;
 - the handler raises a second error, or sets its answer after the error;
 - the handler raises inside a `try` with no `catch`;
 - a `:redir` is open across the edit, or a command is chained after an
@@ -720,8 +726,12 @@ cases:
   `:lua nvim_err_writeln`;
 - a handler reports through `vim.cmd('echomsg')`, `nvim_out_write`, an
   `nvim_echo` with `err` and more than one chunk, or `nvim_err_writeln` with
-  an empty string.
+  an empty string;
+- the session has given the notifications back to nvim, and an error whose
+  first line takes two rows asks for Enter once more.
 
-The other cells of the population read as nvim's. The cells behind each
-case, and their counts, are listed in
+88 more cells differ in ways no case above names: 8 cells of the population
+and 80 cells of the shapes reviews tried by hand. Every other cell reads as
+nvim's. Each cell is listed with its cause, and those 88 under `open` and
+`probe`, in
 `crates/view-engine/tests/fixtures/open_handoff_population/verdicts.tsv`.

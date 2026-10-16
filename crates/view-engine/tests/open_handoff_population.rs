@@ -15,8 +15,11 @@
 //! nvim where a difference was expected, so a fix moves its cells to `SAME` in
 //! the file in the commit that makes it.
 //!
-//! `task test` runs the cells marked `cover`: every pair of axis values, one
-//! cell per cause, and the probes. `task handoff:population` runs every cell.
+//! `task test` runs the cells marked `cover`: every pair of axis values, a
+//! cell of every cause, and the probes, which
+//! `every_pair_of_axis_values_and_every_probe_is_in_the_cover_set` and
+//! `every_cause_has_a_cell_in_the_cover_set` hold the file to.
+//! `task handoff:population` runs every cell.
 //! `VIEW_HANDOFF_POPULATION_RANGE=a..b` narrows a run to the cases with those
 //! indices, `VIEW_HANDOFF_POPULATION_MATCH=<text>` to the cases whose id
 //! holds that text, `VIEW_HANDOFF_POPULATION_RECORD=<file>` writes each cell's
@@ -28,7 +31,7 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::{BufReader, Write as _};
 use std::path::{Path, PathBuf};
@@ -79,6 +82,7 @@ const VIM_REPORTERS: &[(&str, &str)] = &[
     ("v-func-echoerr", "call F()"),
     ("v-user-au", "doautocmd User Boom"),
     ("v-silent-echoerr", "silent! echoerr 'rep'"),
+    ("v-set-errmsg", "let v:errmsg = 'rep'"),
     ("v-none", ""),
 ];
 
@@ -120,6 +124,7 @@ const LUA_REPORTERS: &[(&str, &str)] = &[
     ("l-cached-notify", "_G.AX_N('rep', 4)"),
     ("l-nvim-command", r#"vim.api.nvim_command('echoerr "rep"')"#),
     ("l-exec2", r#"vim.api.nvim_exec2('echoerr "rep"', {})"#),
+    ("l-set-errmsg", "vim.v.errmsg = 'rep'"),
     ("l-none", ""),
 ];
 
@@ -1043,16 +1048,24 @@ struct Expected {
     cover: bool,
 }
 
-/// One line per case: its id, then the typed cell's verdict and cause, the
-/// request's verdict and cause, and `cover` or `-`. `#` lines are left out.
-fn expected() -> HashMap<(String, String), Expected> {
-    let mut cells = HashMap::new();
-    for line in VERDICTS
+/// The columns of each case's line in `verdicts.tsv`: its id, then the typed
+/// cell's verdict and cause, the request's verdict and cause, and `cover` or
+/// `-`. `#` lines are left out.
+fn verdict_rows() -> impl Iterator<Item = Vec<&'static str>> {
+    VERDICTS
         .lines()
         .filter(|l| !l.starts_with('#') && !l.is_empty())
-    {
-        let cols: Vec<&str> = line.split('\t').collect();
-        assert_eq!(cols.len(), 6, "verdicts.tsv: {line}");
+        .map(|line| {
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 6, "verdicts.tsv: {line}");
+            cols
+        })
+}
+
+/// Each cell's expected verdict, keyed by case id and `typed` or `request`.
+fn expected() -> HashMap<(String, String), Expected> {
+    let mut cells = HashMap::new();
+    for cols in verdict_rows() {
         for (kind, verdict) in [("typed", cols[1]), ("request", cols[3])] {
             let cell = Expected {
                 verdict: verdict.to_owned(),
@@ -1076,6 +1089,18 @@ fn verdict(got: &Result<Reading, Fail>) -> String {
 /// expected, since a loaded host can delay a prompt past the drive's look
 /// at it, and records the last reading. Returns the cells that never did.
 fn sweep(pick: impl Fn(&Expected) -> bool + Sync) -> Vec<String> {
+    let pin = include_str!("../../../.engine-pin").trim();
+    let out = Command::new("nvim")
+        .arg("--version")
+        .output()
+        .expect("nvim on PATH");
+    let found = String::from_utf8_lossy(&out.stdout);
+    let found = found.lines().next().unwrap_or_default();
+    assert_eq!(
+        found,
+        format!("NVIM {pin}"),
+        "the verdicts are nvim {pin}'s, and the nvim first on PATH is {found}; put nvim {pin} first on PATH"
+    );
     let cases = population();
     let expected = expected();
     let mut ids: Vec<(&str, &str)> = cases
@@ -1306,4 +1331,55 @@ fn every_cell_differs_from_nvim_only_where_its_verdicts_say() {
         return;
     }
     report(&sweep(|_| true));
+}
+
+#[test]
+fn every_cause_has_a_cell_in_the_cover_set() {
+    let (mut all, mut covered) = (BTreeSet::new(), BTreeSet::new());
+    for cols in verdict_rows() {
+        for cause in [cols[2], cols[4]].into_iter().filter(|c| *c != "-") {
+            all.insert(cause);
+            if cols[5] == "cover" {
+                covered.insert(cause);
+            }
+        }
+    }
+    let missing: Vec<_> = all.difference(&covered).collect();
+    assert!(missing.is_empty(), "causes with no cover cell: {missing:?}");
+}
+
+#[test]
+fn every_pair_of_axis_values_and_every_probe_is_in_the_cover_set() {
+    let (mut all, mut covered) = (BTreeSet::new(), BTreeSet::new());
+    let mut probes_left_out = Vec::new();
+    for cols in verdict_rows() {
+        let cover = cols[5] == "cover";
+        let mut axes = cols[0].split('|');
+        let tier = axes.next().unwrap_or_default();
+        if !matches!(tier, "A" | "B" | "C") {
+            if !cover {
+                probes_left_out.push(cols[0]);
+            }
+            continue;
+        }
+        let axes: Vec<&str> = axes.collect();
+        for (i, a) in axes.iter().enumerate() {
+            for (j, b) in axes.iter().enumerate().skip(i + 1) {
+                let pair = (tier, i, *a, j, *b);
+                if cover {
+                    covered.insert(pair);
+                }
+                all.insert(pair);
+            }
+        }
+    }
+    let missing: Vec<_> = all.difference(&covered).collect();
+    assert!(
+        missing.is_empty(),
+        "axis pairs (tier, axis, value, axis, value) with no cover case: {missing:?}"
+    );
+    assert!(
+        probes_left_out.is_empty(),
+        "probes left out of the cover set: {probes_left_out:?}"
+    );
 }
