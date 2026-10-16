@@ -72,6 +72,24 @@ fn spawn_with(
     (engine, rx, pump)
 }
 
+/// `name`, a path under the root written with `/`, in this platform's own
+/// separator, as nvim gives a buffer's name back.
+fn native(name: &str) -> String {
+    name.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
+/// How an autocommand names `name` under `root`: `<afile>` as the buffer's
+/// name and `<amatch>` as the full path, which nvim on Windows writes with
+/// backslashes and with forward slashes in turn.
+fn spelled(root: &Path, name: &str) -> (String, String) {
+    let full = root.join(name).display().to_string();
+    if cfg!(windows) {
+        (full.replace('/', "\\"), full.replace('\\', "/"))
+    } else {
+        (full.clone(), full)
+    }
+}
+
 fn command(engine: &Engine, line: &str) {
     timed(engine, "nvim_command", vec![Value::from(line)]);
 }
@@ -704,6 +722,11 @@ const FIELDS: [&str; 14] = [
 /// nvim's warning that a swap file is older than the file it recovers.
 const STALE: &str = "E308: Warning: Original file may have been changed";
 
+/// The tag a read's message gives the fixtures' LF files: nvim's
+/// `'fileformats'` puts `dos` first on Windows, so a file read as `unix`
+/// says so there.
+const UNIX_FORMAT: &str = if cfg!(windows) { "[unix]" } else { "" };
+
 /// Writes the files the read is compared on, each named only by its
 /// extension so the hand-off reads it itself, plus an undo file for
 /// `s_undo/.png` and swap files left by an nvim that has gone for
@@ -748,11 +771,10 @@ fn read_fixture(root: &Path) -> Vec<(String, String)> {
         ("s_same", "q1"),
         ("s_a,b", "comma"),
     ];
-    let tails = lua(
-        &helper,
-        &format!(
-            "vim.o.directory = '{root}/swp-helper//'
-            vim.o.undodir = '{root}/und'
+    let chunk = format!(
+        "local root = ...
+            vim.o.directory = root .. '/swp-helper//'
+            vim.o.undodir = root .. '/und'
             vim.o.updatecount = 200
             vim.o.swapfile = true
             vim.o.undofile = true
@@ -765,16 +787,28 @@ fn read_fixture(root: &Path) -> Vec<(String, String)> {
               vim.cmd('edit ' .. swap[1] .. '/.png')
               vim.fn.setline(1, swap[2])
               vim.cmd('silent preserve')
-              vim.fn.writefile(vim.fn.readblob(vim.fn.swapname('%')),
-                '{root}/' .. swap[1] .. '.keep')
+              -- the owner's pid is one no host hands out, since a host
+              -- that hands the helper's own to a live process, as Windows
+              -- soon does, turns the swap file's prompt into W325
+              local blob = vim.fn.readblob(vim.fn.swapname('%'))
+              blob = blob:sub(1, 24) .. '\\252\\255\\255\\127' .. blob:sub(29)
+              vim.fn.writefile(blob, root .. '/' .. swap[1] .. '.keep')
               tails[#tails + 1] = vim.fn.fnamemodify(vim.fn.swapname('%'), ':t')
             end
             return tails",
-            swaps
-                .map(|(dir, line)| format!("{{ '{dir}', '{line}' }}"))
-                .join(", "),
-            root = root.display()
-        ),
+        swaps
+            .map(|(dir, line)| format!("{{ '{dir}', '{line}' }}"))
+            .join(", "),
+    );
+    // the root travels as a vararg because a Windows path's backslashes
+    // are escapes inside a Lua string
+    let tails = timed(
+        &helper,
+        "nvim_exec_lua",
+        vec![
+            Value::from(chunk),
+            Value::Array(vec![Value::from(root.display().to_string())]),
+        ],
     );
     // cut short of its first block, which nvim recovers with E295, and
     // after it, which nvim recovers with E309
@@ -859,7 +893,9 @@ impl Reading {
         [(&self.nvim, &self.nvim_pump), (&self.view, &self.view_pump)]
     }
 
-    /// The swap file planted for `name`, and the keep it is copied from.
+    /// The swap file planted for `name`, and the keep it is copied from as
+    /// a Lua string literal, since a Windows path's backslashes are escapes
+    /// inside one.
     fn planting(&self, name: &str) -> (String, String) {
         let dir = name.split('/').next().unwrap_or_default();
         let (dir, tail) = self
@@ -869,7 +905,14 @@ impl Reading {
             .unwrap_or(&self.tails[0]);
         (
             tail.clone(),
-            self.root.join(format!("{dir}.keep")).display().to_string(),
+            format!(
+                "'{}'",
+                self.root
+                    .join(format!("{dir}.keep"))
+                    .display()
+                    .to_string()
+                    .replace('\\', "\\\\")
+            ),
         )
     }
 
@@ -878,17 +921,20 @@ impl Reading {
     fn held(&self) -> [(Engine, Receiver<Msg>); 2] {
         ["swp-nvim", "swp-view"].map(|swp| {
             let (holder, rx) = spawn_in(&self.root, None);
-            lua(
+            timed(
                 &holder,
-                &format!(
-                    "vim.o.directory = '{}//'
-                    vim.go.swapfile = true
-                    vim.cmd('edit s_live/.png | silent bwipe! A.txt B.txt')
-                    vim.o.updatecount = 200
-                    vim.fn.setline(1, 'held')
-                    vim.cmd('silent preserve')",
-                    self.root.join(swp).display()
-                ),
+                "nvim_exec_lua",
+                vec![
+                    Value::from(
+                        "vim.o.directory = ... .. '//'
+                        vim.go.swapfile = true
+                        vim.cmd('edit s_live/.png | silent bwipe! A.txt B.txt')
+                        vim.o.updatecount = 200
+                        vim.fn.setline(1, 'held')
+                        vim.cmd('silent preserve')",
+                    ),
+                    Value::Array(vec![Value::from(self.root.join(swp).display().to_string())]),
+                ],
             );
             (holder, rx)
         })
@@ -1021,7 +1067,7 @@ fn request_row(reading: &Reading, row: &RequestRow) {
     let run = |engine: &Engine| {
         lua(
             engine,
-            &format!("vim.g.choice = '{choice}' vim.g.swap_keep = '{keep}'"),
+            &format!("vim.g.choice = '{choice}' vim.g.swap_keep = {keep}"),
         );
         let call = format!(
             "return probe('{}', {undofile}, '{}', '{}')",
@@ -1075,7 +1121,7 @@ fn request_row(reading: &Reading, row: &RequestRow) {
         );
         assert_eq!(got_written, want_written, "{case}: `:w`");
     }
-    let full = root.join(&name).display().to_string();
+    let (bufname, full) = spelled(root, &name);
     // an Abort raises in the read, as in nvim, and nvim then enters nothing
     let abandoned = choice == "q" || prompted == Some("q");
     // a recovery that cannot read its swap file fails after the read
@@ -1090,7 +1136,7 @@ fn request_row(reading: &Reading, row: &RequestRow) {
     let mut want_later = want_later.as_array().unwrap().clone();
     let modified_set = |e: &Value| e.as_str().is_some_and(|e| e.starts_with("BufModifiedSet "));
     if read && !want_later.iter().any(modified_set) {
-        want_later.push(Value::from(format!("BufModifiedSet <{full}> <{full}>")));
+        want_later.push(Value::from(format!("BufModifiedSet <{bufname}> <{full}>")));
     }
     assert_eq!(got_later, Value::Array(want_later), "{case}: events later");
     for event in got[FIELDS.len() - 1].as_array().unwrap() {
@@ -1123,8 +1169,8 @@ fn request_row(reading: &Reading, row: &RequestRow) {
                 if prompted == Some("q") {
                     again.push(format!("BufReadPre <{name}> <{full}>"));
                 }
-                again.push(format!("BufEnter <{full}> <{full}>"));
-                again.push(format!("BufWinEnter <{full}> <{full}>"));
+                again.push(format!("BufEnter <{bufname}> <{full}>"));
+                again.push(format!("BufWinEnter <{bufname}> <{full}>"));
                 more.splice(at..at, again.into_iter().map(Value::from));
                 assert_eq!(got, &Value::Array(more), "{case}: {field}");
             }
@@ -1402,7 +1448,13 @@ fn a_background_load_of_a_held_file_fails_as_nvims_does() {
     // runs in the load's autocommand window, as the chunk doc names
     assert_eq!(
         (want_current, got_current),
-        (Some(Value::from("")), Some(Value::from("s_live/.png"))),
+        (
+            Some(Value::from("")),
+            Some(Value::from(format!(
+                "s_live{}.png",
+                std::path::MAIN_SEPARATOR
+            )))
+        ),
         "bufload: `%` while the attention message waits"
     );
     assert_eq!(got_drawn.len(), 1, "bufload: drawn {got_drawn:?}");
@@ -1528,7 +1580,10 @@ fn prompts(
         if now.starts_with('r') || ended {
             let mut screen = String::new();
             for row in 0..grid.size().1 {
-                for c in grid.row_text(row).replace("swp-view", "swp-nvim").chars() {
+                // a process id is one `#` whatever its length, so the
+                // padding after it is not compared
+                let text = grid.row_text(row).replace("swp-view", "swp-nvim");
+                for c in text.trim_end().chars() {
                     if !c.is_ascii_digit() {
                         screen.push(c);
                     } else if !screen.ends_with('#') {
@@ -1582,7 +1637,7 @@ fn without_ext_messages_an_error_is_drawn_as_nvim_draws_it() {
             };
             lua(
                 engine,
-                &format!("vim.g.choice = '{choice}' vim.g.swap_keep = '{keep}'"),
+                &format!("vim.g.choice = '{choice}' vim.g.swap_keep = {keep}"),
             );
             let case =
                 format!("{columns}x{rows} edit {name} (swap answer {choice}, typed {typed})");
@@ -1866,7 +1921,7 @@ fn raised(reading: &Reading, engine: &Engine, name: &str) -> Value {
     let text = lua(
         engine,
         &format!(
-            "vim.g.swap_keep = '{keep}'
+            "vim.g.swap_keep = {keep}
             prepare('{plant}', 'FocusLost')
             local ok, err = pcall(vim.cmd, 'edit {name}')
             return tostring(err):match('SwapExists Autocommands for [^\\n]*')"
@@ -2023,9 +2078,7 @@ fn every_way_a_vimscript_handler_fails_is_shown_as_nvims_is() {
         let kept = reading.engines().map(|(engine, _)| {
             lua(
                 engine,
-                &format!(
-                    "vim.g.swap_keep = '{keep}' prepare('{plant}', 'FocusLost') vim.g.mine = 0"
-                ),
+                &format!("vim.g.swap_keep = {keep} prepare('{plant}', 'FocusLost') vim.g.mine = 0"),
             );
             if typed {
                 typing(engine, ":edit s_swap/.png<CR>", None);
@@ -2180,7 +2233,7 @@ fn under_silent_an_edit_keeps_what_nvims_keeps() {
             lua(
                 engine,
                 &format!(
-                    "vim.g.choice = '{choice}' vim.g.swap_keep = '{keep}'
+                    "vim.g.choice = '{choice}' vim.g.swap_keep = {keep}
                     prepare('{plant}', 'FocusLost')"
                 ),
             );
@@ -2235,7 +2288,7 @@ fn under_silent_an_edit_keeps_what_nvims_keeps() {
             );
             want[0] = Value::from(messages.replace(&format!("\n{said}"), ""));
         }
-        let full = reading.root.join(name).display().to_string();
+        let (bufname, full) = spelled(&reading.root, name);
         let mut events = want[4].as_array().unwrap().clone();
         let fired = |prefix: &str| {
             events
@@ -2243,13 +2296,13 @@ fn under_silent_an_edit_keeps_what_nvims_keeps() {
                 .any(|e| e.as_str().is_some_and(|e| e.starts_with(prefix)))
         };
         if fired("BufReadPost ") && !fired("BufModifiedSet ") {
-            events.push(Value::from(format!("BufModifiedSet <{full}> <{full}>")));
+            events.push(Value::from(format!("BufModifiedSet <{bufname}> <{full}>")));
         }
         want[4] = Value::Array(events);
         // the window entered once more the chunk doc names for an edit given
         // up with Quit, and the `BufReadPre` of a Quit typed at the prompt
         if choice == "q!raise" || key == Some("q") {
-            let entered = Value::from(format!("BufEnter <{full}> <{full}>"));
+            let entered = Value::from(format!("BufEnter <{bufname}> <{full}>"));
             let mut events = want[4].as_array().unwrap().clone();
             let at = events
                 .iter()
@@ -2257,7 +2310,7 @@ fn under_silent_an_edit_keeps_what_nvims_keeps() {
                 .unwrap_or_else(|| panic!("{case}: no BufEnter in {events:?}"));
             events.insert(
                 at + 1,
-                Value::from(format!("BufWinEnter <{full}> <{full}>")),
+                Value::from(format!("BufWinEnter <{bufname}> <{full}>")),
             );
             if key == Some("q") {
                 events.insert(at, Value::from(format!("BufReadPre <{name}> <{full}>")));
@@ -2356,7 +2409,7 @@ endfunction
         let edit = |engine: &Engine, typed: bool| {
             lua(
                 engine,
-                &format!("vim.g.swap_keep = '{keep}' prepare('{plant}', 'FocusLost')"),
+                &format!("vim.g.swap_keep = {keep} prepare('{plant}', 'FocusLost')"),
             );
             let ok = if typed {
                 typing(engine, ":edit s_swap/.png<CR>", None);
@@ -2376,7 +2429,7 @@ endfunction
             assert_eq!(
                 got,
                 Value::Array(vec![
-                    Value::from(name),
+                    Value::from(native(name)),
                     lines,
                     Value::from(readonly),
                     Value::from(errmsg)
@@ -2428,7 +2481,7 @@ fn a_recovery_nvim_runs_no_read_autocommand_for_stays_writable() {
                 let read = lua(
                     engine,
                     &format!(
-                        "vim.g.choice = '{choice}' vim.g.swap_keep = '{keep}'
+                        "vim.g.choice = '{choice}' vim.g.swap_keep = {keep}
                         local plant = '{plant}'
                         {deaf}
                         local ok = pcall(vim.cmd, 'edit s_stale/.png')
@@ -2551,7 +2604,7 @@ fn a_handler_that_throws_gives_the_read_up_as_nvims_does() {
                 .map(|(engine, _)| {
                     lua(
                         engine,
-                        &format!("vim.g.swap_keep = '{keep}' prepare('{plant}', 'FocusLost')"),
+                        &format!("vim.g.swap_keep = {keep} prepare('{plant}', 'FocusLost')"),
                     );
                     typing(engine, ":edit s_swap/.png<CR>", None);
                     let said = lua(engine, "return messages()");
@@ -2607,7 +2660,7 @@ fn typed_row(reading: &Reading, edit: &str, choice: &str, below: &str) {
         lua(
             engine,
             &format!(
-                "vim.g.choice = '{choice}' vim.g.swap_keep = '{keep}'
+                "vim.g.choice = '{choice}' vim.g.swap_keep = {keep}
                 prepare('{plant}', 'FocusLost')"
             ),
         );
@@ -2785,14 +2838,14 @@ fn typed_row(reading: &Reading, edit: &str, choice: &str, below: &str) {
             .unwrap_or_else(|| panic!("{case}: nvim's `E325` caught: {want_events:?}"));
         want_events.remove(at);
     }
-    let full = reading.root.join(&name).display().to_string();
+    let (bufname, full) = spelled(&reading.root, &name);
     let modified_set = |e: &Value| e.as_str().is_some_and(|e| e.starts_with("BufModifiedSet "));
     // nvim gives the read up where its `BufReadPost` does not fire
     let read = want_events
         .iter()
         .any(|e| e.as_str().is_some_and(|e| e.starts_with("BufReadPost ")));
     if read && !want_events.iter().any(modified_set) {
-        want_events.push(Value::from(format!("BufModifiedSet <{full}> <{full}>")));
+        want_events.push(Value::from(format!("BufModifiedSet <{bufname}> <{full}>")));
     }
     // the window entered once more the chunk doc names for an edit given
     // up with Quit where nvim has entered the buffer, and the `BufReadPre`
@@ -2802,9 +2855,9 @@ fn typed_row(reading: &Reading, edit: &str, choice: &str, below: &str) {
             .iter()
             .position(|e| e.as_str().is_some_and(|e| e.starts_with("BufWinLeave ")))
             .unwrap_or_else(|| panic!("{case}: no BufWinLeave in {want_events:?}"));
-        let entered = format!("BufEnter <{full}> <{full}>");
+        let entered = format!("BufEnter <{bufname}> <{full}>");
         if at > 0 && want_events[at - 1].as_str() == Some(entered.as_str()) {
-            want_events.insert(at, Value::from(format!("BufWinEnter <{full}> <{full}>")));
+            want_events.insert(at, Value::from(format!("BufWinEnter <{bufname}> <{full}>")));
             if prompted == Some("q") {
                 want_events.insert(at - 1, Value::from(format!("BufReadPre <{name}> <{full}>")));
             }
@@ -3002,7 +3055,7 @@ fn a_pattern_nothing_can_compile_is_logged_and_left_out() {
 #[test]
 fn a_redirect_open_across_an_edit_receives_what_the_chunk_doc_names() {
     let reading = Reading::new("redir");
-    let full = reading.root.join("s_swap/.png").display().to_string();
+    let (_, full) = spelled(&reading.root, "s_swap/.png");
     let handoff = "BufReadCmd Autocommands for \"*.[pP][nN][gG]\"";
     let silenced = format!("\nError in script nvim_exec2() called at {handoff}:0:\nline    1:\n");
     for (handler, edit, before, after) in [
@@ -3040,7 +3093,7 @@ fn a_redirect_open_across_an_edit_receives_what_the_chunk_doc_names() {
             lua(
                 engine,
                 &format!(
-                    "vim.g.choice = '' vim.g.swap_keep = '{keep}'
+                    "vim.g.choice = '' vim.g.swap_keep = {keep}
                     prepare('{plant}', 'FocusLost')
                     vim.cmd('echomsg \"before\"')"
                 ),
@@ -3055,12 +3108,18 @@ fn a_redirect_open_across_an_edit_receives_what_the_chunk_doc_names() {
             cap
         });
         let ro = if nvim[1].as_bool() == Some(true) {
-            " [readonly]"
+            "[readonly]"
         } else {
             ""
         };
+        let tags = format!("{ro}{UNIX_FORMAT}");
+        let tags = if tags.is_empty() {
+            tags
+        } else {
+            format!(" {tags}")
+        };
         let want = format!(
-            "{before}{}{after}\"{full}\"{ro} 1L, 3B",
+            "{before}{}{after}\"{full}\"{tags} 1L, 3B",
             nvim[0].as_str().unwrap()
         );
         assert_eq!(

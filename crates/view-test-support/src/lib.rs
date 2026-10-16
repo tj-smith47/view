@@ -101,15 +101,17 @@ impl ScratchDir {
     }
 
     /// [`new`](Self::new), with the path resolved through
-    /// [`std::fs::canonicalize`].
+    /// [`std::fs::canonicalize`] and written the way a user and nvim write
+    /// it.
     ///
     /// For a fixture whose path is compared against one some other party
     /// reports back: macOS puts `TMPDIR` under `/var`, which is a symlink
     /// to `/private/var`, so a filesystem watcher, a shell, or a child
     /// process answering with the resolved path answers with a string the
-    /// unresolved fixture path never equals. Not the default, because
-    /// resolving on Windows answers a `\\?\` extended-length path, which
-    /// is not the spelling a fixture hands to a child process.
+    /// unresolved fixture path never equals. On Windows the resolved path
+    /// loses the `\\?\` prefix [`std::fs::canonicalize`] puts on it: nvim's
+    /// `:cd` reads the `?` as a wildcard, and no name nvim gives a file
+    /// carries the prefix.
     ///
     /// # Errors
     ///
@@ -117,7 +119,7 @@ impl ScratchDir {
     /// resolving a path that was just created.
     pub fn resolved(label: &str) -> std::io::Result<Self> {
         let mut dir = Self::new(label)?;
-        dir.path = std::fs::canonicalize(&dir.path)?;
+        dir.path = without_verbatim_prefix(std::fs::canonicalize(&dir.path)?);
         Ok(dir)
     }
 
@@ -151,6 +153,24 @@ impl ScratchDir {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// `path` without the `\\?\` or `\\?\UNC\` prefix Windows puts on a
+/// resolved path, where what follows is a drive or a share and so names the
+/// same file without it. On unix the path is its own spelling.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(spelled) = path.to_str() {
+        if let Some(share) = spelled.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{share}"));
+        }
+        if let Some(drive) = spelled.strip_prefix(r"\\?\") {
+            if drive.as_bytes().get(1) == Some(&b':') {
+                return PathBuf::from(drive);
+            }
+        }
+    }
+    path
 }
 
 impl Deref for ScratchDir {
@@ -670,6 +690,34 @@ pub fn pid_in_process_table(pid: u32) -> bool {
     }
 }
 
+/// A pid no process on this host can hold, for a test that stands a
+/// dead editor's name on it.
+///
+/// A reaped child's pid is free only until the kernel hands it out again,
+/// and on Linux `kill(pid, 0)` answers for thread ids as well, so a sweep
+/// test that named a reaped child saw its directory kept once the id was
+/// reused. The number is one past the host's pid ceiling: `pid_max` on
+/// Linux, `PID_MAX` (99999) on macOS, and past the 32-bit range Windows
+/// hands out in multiples of four.
+#[must_use]
+pub fn unholdable_pid() -> u32 {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/pid_max")
+            .ok()
+            .and_then(|max| max.trim().parse::<u32>().ok())
+            .map_or(4_194_305, |max| max.saturating_add(1))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        100_000
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        u32::MAX - 3
+    }
+}
+
 /// Whether `pid` is still executing.
 ///
 /// A process killed and not yet waited for is already dead, with only its
@@ -802,13 +850,13 @@ pub fn bash_program() -> PathBuf {
 /// what both understand. On unix the path is its own argument.
 #[must_use]
 pub fn bash_arg(path: &Path) -> String {
-    let text = path.to_string_lossy();
+    let text = without_verbatim_prefix(path.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
     if cfg!(windows) {
-        text.strip_prefix(r"\\?\")
-            .unwrap_or(&text)
-            .replace('\\', "/")
+        text.replace('\\', "/")
     } else {
-        text.into_owned()
+        text
     }
 }
 

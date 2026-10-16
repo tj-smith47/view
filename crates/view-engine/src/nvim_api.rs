@@ -969,10 +969,12 @@ pub(crate) fn canonical_hidden_key(path: &str) -> String {
     if !std::path::Path::new(path).is_absolute() {
         return path.to_owned();
     }
-    if let Ok(resolved) = std::fs::canonicalize(path) {
-        return resolved.to_string_lossy().into_owned();
-    }
-    nvim_style_absolute(std::path::Path::new(path))
+    let resolved = std::fs::canonicalize(path)
+        .unwrap_or_else(|_| nvim_style_absolute(std::path::Path::new(path)));
+    // Windows std answers a resolved path with the `\\?\` prefix and a
+    // caller may write one, so a file keys under one spelling whether or not
+    // its directory exists when the key is read
+    view_core::path::without_verbatim_prefix(resolved)
         .to_string_lossy()
         .into_owned()
 }
@@ -5241,6 +5243,25 @@ mod tests {
     fn eval_str_renders_an_integer_result_as_decimal() {
         let (h, _cap_rx) = fake_peer_replying_with(Value::from(42));
         assert_eq!(h.eval_str("line('.')").unwrap(), "42");
+    }
+
+    /// A hold is released under the key it was taken under, so a file's key
+    /// is one spelling whether the file, only its directory, or neither
+    /// exists when the key is read.
+    #[test]
+    fn a_hidden_key_is_one_spelling_while_its_directory_comes_and_goes() {
+        let dir = view_test_support::ScratchDir::resolved("hidden-key").unwrap();
+        let file = dir.join("held.rs");
+        let spelled = file.to_string_lossy().into_owned();
+        assert_eq!(canonical_hidden_key(&spelled), spelled, "the file absent");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(canonical_hidden_key(&spelled), spelled, "the file present");
+        std::fs::remove_dir_all(&*dir).unwrap();
+        assert_eq!(
+            canonical_hidden_key(&spelled),
+            spelled,
+            "its directory gone"
+        );
     }
 
     /// The divergent table `docs/hidden-buffer-wire-capture.md` case 15

@@ -35,6 +35,13 @@ const BURST: usize = 50;
 /// scales it with the load the run started under.
 const TICK: Duration = Duration::from_millis(500);
 
+/// A program every host of the platform ships that waits on its input, so
+/// a terminal job started on it stays running for the test to read.
+#[cfg(windows)]
+const TERM_PROGRAM: &str = "cmd";
+#[cfg(not(windows))]
+const TERM_PROGRAM: &str = "cat";
+
 /// The `window` reports that arrive until a quiet window passes with
 /// nothing on the channel. Every other message is the session's ordinary
 /// redraw traffic and is discarded.
@@ -298,13 +305,18 @@ fn a_filetype_set_after_the_buffer_enters_reclassifies_the_tile() {
     // new buffer has already been drained
     lua("vim.cmd('enew')");
     let _ = drain_window_status(&rx);
-    lua("vim.fn.jobstart({ 'cat' }, { term = true })");
+    lua(&format!(
+        "vim.fn.jobstart({{ '{TERM_PROGRAM}' }}, {{ term = true }})"
+    ));
     let term = drain_window_status(&rx);
     let (_, status) = term
         .last()
         .expect("a terminal's job started and its window never reported");
     assert_eq!(status.kind, TileKind::Terminal, "{term:?}");
-    assert_eq!(status.name, "cat", "the terminal's title names its program");
+    assert_eq!(
+        status.name, TERM_PROGRAM,
+        "the terminal's title names its program"
+    );
 
     // the tag a terminal manager appends to the command is no program
     lua("local buf = vim.api.nvim_get_current_buf() \
@@ -313,7 +325,7 @@ fn a_filetype_set_after_the_buffer_enters_reclassifies_the_tile() {
     let tagged = drain_window_status(&rx);
     assert_eq!(
         tagged.last().map(|(_, status)| status.name.as_str()),
-        Some("cat"),
+        Some(TERM_PROGRAM),
         "{tagged:?}"
     );
 
@@ -326,7 +338,9 @@ fn a_filetype_set_after_the_buffer_enters_reclassifies_the_tile() {
            vim.api.nvim_del_autocmd(autocmd.id) \
          end");
     let _ = drain_window_status(&rx);
-    lua("vim.fn.jobstart({ 'cat' }, { term = true })");
+    lua(&format!(
+        "vim.fn.jobstart({{ '{TERM_PROGRAM}' }}, {{ term = true }})"
+    ));
     let opened = drain_window_status(&rx);
     assert_eq!(
         last_kind(&opened),

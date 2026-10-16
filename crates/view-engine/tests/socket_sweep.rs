@@ -26,13 +26,6 @@ fn the_spawning_view() {
     drop(engine);
 }
 
-/// A pid no process holds: a child that has been reaped.
-fn dead_pid() -> u32 {
-    let mut child = std::process::Command::new("true").spawn().unwrap();
-    child.wait().unwrap();
-    child.id()
-}
-
 /// A socket file at `path` with no server behind it, the way a killed
 /// editor leaves one.
 fn dead_socket(path: &Path) {
@@ -81,7 +74,7 @@ fn a_views_first_spawn_removes_what_dead_views_and_editors_left() {
     dir(&runtime, 0o700);
     dir(&views, 0o700);
 
-    let dead = dead_pid();
+    let dead = view_test_support::unholdable_pid();
     let dead_view = views.join(format!("{dead}.0"));
     std::fs::create_dir(&dead_view).unwrap();
     dead_socket(&dead_view.join("nvim.sock"));
@@ -155,7 +148,7 @@ fn a_runtime_directory_others_can_write_is_left_alone() {
     let scratch = view_test_support::ScratchDir::for_sockets("sweep-shared").unwrap();
     let runtime = scratch.path().join("rt");
     dir(&runtime, 0o777);
-    let dead_editor = runtime.join(format!("nvim.{}.0", dead_pid()));
+    let dead_editor = runtime.join(format!("nvim.{}.0", view_test_support::unholdable_pid()));
     dead_socket(&dead_editor);
 
     spawn_one_view(&[("XDG_RUNTIME_DIR", &runtime)], &[]);
@@ -173,7 +166,7 @@ fn a_runtime_directory_reached_through_the_users_own_link_is_swept() {
     dir(&real, 0o700);
     let linked = scratch.path().join("linked");
     std::os::unix::fs::symlink(&real, &linked).unwrap();
-    let dead_editor = real.join(format!("nvim.{}.0", dead_pid()));
+    let dead_editor = real.join(format!("nvim.{}.0", view_test_support::unholdable_pid()));
     dead_socket(&dead_editor);
 
     spawn_one_view(&[("XDG_RUNTIME_DIR", &linked)], &[]);
@@ -192,7 +185,7 @@ fn the_fallback_sweep_removes_dead_editors_directories_and_follows_no_link() {
     let tmp = scratch.path().join("tmp");
     let root = tmp.join("nvim.view-sweep");
     dir(&root, 0o700);
-    let dead = dead_pid();
+    let dead = view_test_support::unholdable_pid();
     let emptied = root.join("realdir");
     std::fs::create_dir(&emptied).unwrap();
     dead_socket(&emptied.join(format!("nvim.{dead}.0")));

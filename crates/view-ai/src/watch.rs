@@ -1048,8 +1048,12 @@ pub fn spawn(root: &Path, emit: impl Fn(Msg) + Send + 'static) -> Result<WatchHa
     // the backend reports realpath'd event paths, so every comparison this
     // module makes (`is_excluded`, and the walk's own filter) has to be
     // against the realpath'd root or a symlinked project root would leave
-    // every event looking like it fell outside the tree
-    let root_owned = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    // every event looking like it fell outside the tree. The root is spelled
+    // as nvim names files, which on Windows drops the prefix a resolved
+    // path carries.
+    let root_owned = view_core::path::without_verbatim_prefix(
+        std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+    );
     let slot: WatcherSlot = Arc::new(Mutex::new(Some(Box::new(watcher))));
     #[cfg(any(test, feature = "test-support"))]
     let ready: Ready = Ready::default();
@@ -2444,9 +2448,12 @@ mod tests {
         let excludes = outer.join("excludes");
         std::fs::write(&excludes, b"/vendor\n/project/tools\n*.swp\n").unwrap();
         let config = outer.join("gitconfig");
+        // git reads a backslash in a config value as an escape, and the
+        // planted file is read by every git the binary runs while it stands
+        let excludes_value = excludes.display().to_string().replace('\\', "/");
         std::fs::write(
             &config,
-            format!("[core]\nexcludesFile = {}\n", excludes.display()),
+            format!("[core]\nexcludesFile = {excludes_value}\n"),
         )
         .unwrap();
 

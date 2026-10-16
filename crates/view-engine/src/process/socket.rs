@@ -430,12 +430,6 @@ mod tests {
         assert_eq!(REMOTE_LISTEN_SCRIPT.matches("sleep ").count(), 2);
     }
 
-    fn reaped_pid() -> u32 {
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        child.wait().unwrap();
-        child.id()
-    }
-
     fn dead_socket(path: &std::path::Path) {
         drop(std::os::unix::net::UnixListener::bind(path).unwrap());
     }
@@ -460,7 +454,7 @@ mod tests {
     fn the_sweep_removes_a_dead_pids_directory_and_keeps_a_live_ones() {
         let scratch = view_test_support::ScratchDir::for_sockets("sweep-views").unwrap();
         let views = scratch.path().to_path_buf();
-        let dead_pid = reaped_pid();
+        let dead_pid = view_test_support::unholdable_pid();
         let live = views.join(format!("{}.3", std::process::id()));
         let remote = views.join(std::process::id().to_string());
         let dead = views.join(format!("{dead_pid}.0"));
@@ -490,7 +484,7 @@ mod tests {
     fn the_default_socket_sweep_removes_only_dead_editors_sockets() {
         let scratch = view_test_support::ScratchDir::for_sockets("sweep-flat").unwrap();
         let root = scratch.path().to_path_buf();
-        let dead = reaped_pid();
+        let dead = view_test_support::unholdable_pid();
         let gone = root.join(format!("nvim.{dead}.0"));
         let live = root.join(format!("nvim.{}.0", std::process::id()));
         let file = root.join(format!("nvim.{dead}.1"));
@@ -555,7 +549,7 @@ mod tests {
         let scratch = view_test_support::ScratchDir::for_sockets("far-queue").unwrap();
         let runtime = scratch.path().join("rt");
         let views = runtime.join("view");
-        let full = views.join(reaped_pid().to_string());
+        let full = views.join(view_test_support::unholdable_pid().to_string());
         std::fs::create_dir_all(&full).unwrap();
         use std::os::unix::fs::PermissionsExt;
         for dir in [&runtime, &views] {
@@ -584,7 +578,7 @@ mod tests {
     fn this_sides_sweeps_keep_every_server_with_a_full_queue() {
         let scratch = view_test_support::ScratchDir::for_sockets("sweep-queues").unwrap();
         let root = scratch.path().to_path_buf();
-        let dead = reaped_pid();
+        let dead = view_test_support::unholdable_pid();
         let sockets: Vec<PathBuf> = (0..20)
             .map(|n| root.join(format!("nvim.{dead}.{n}")))
             .collect();
@@ -610,7 +604,7 @@ mod tests {
     fn the_nested_sweep_removes_a_dead_editors_directory_and_keeps_the_rest() {
         let scratch = view_test_support::ScratchDir::for_sockets("sweep-nested").unwrap();
         let root = scratch.path().to_path_buf();
-        let dead = reaped_pid();
+        let dead = view_test_support::unholdable_pid();
         let emptied = root.join("aB3xYz");
         let kept = root.join("kEpT01");
         let live = root.join("LiVe02");
