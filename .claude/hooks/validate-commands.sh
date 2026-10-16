@@ -200,6 +200,21 @@ FLAT=$(printf %s "$COMMAND" |
   awk '{ if (sub(/\\$/, "")) printf "%s", $0; else print }' |
   tr '\n' ' ' |
   tr -d "\\\\'\"")
+# A recursive rm whose operand is a .git directory deletes a repository's
+# whole history, and a `cd X; rm -rf …` chain runs the rm in the caller's
+# own directory when the cd fails: that pair deleted this tree's .git on
+# 2026-10-16. Both shapes are refused outright; an export is set up with
+# `&&` and a .git is never removed by a command this hook sees.
+RM_GIT_DIR='(^|[^[:alnum:]_])rm[[:space:]]+(-[[:alnum:]]*[rR][[:alnum:]]*[[:space:]]+)+(-[[:alnum:]-]+[[:space:]]+)*([^[:space:]]*/)?\.git/?([[:space:]]|$)'
+CD_THEN_RM='(^|[[:space:];&|])cd[[:space:]]+[^;]*;[[:space:]]*(.*[[:space:];&|])?rm[[:space:]]+-[[:alnum:]]*[rR]'
+if [[ $FLAT =~ $RM_GIT_DIR ]]; then
+  echo "BLOCKED: a recursive rm of a .git directory deletes a repository's history; nothing here removes one." >&2
+  exit 2
+fi
+if [[ $FLAT =~ $CD_THEN_RM ]]; then
+  echo "BLOCKED: a cd joined to a recursive rm with ';' runs the rm where the shell already is when the cd fails; join them with '&&'." >&2
+  exit 2
+fi
 # anchored to the task name: a path such as crates/view-bench/... inside a
 # `task commit PATHS=` list is not a measurement
 MEASUREMENT='(^|[^[:alnum:]_])task[[:space:]]+(bench|bench-micro|perf-audit|heartbeat-ab)([[:space:]]|$)'

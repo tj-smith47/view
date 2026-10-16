@@ -260,5 +260,20 @@ block_commit 'a commit through a nested shell' 'bash -c "git commit -am wip"'
 block_commit 'a commit on another host' "ssh winserver 'git commit -m x'"
 block_commit 'a commit whose git is a path' './bin/git commit'
 
+block_rm_git() { check 2 'deletes a repository' "$1" "$2"; }
+block_cd_rm() { check 2 "join them with" "$1" "$2"; }
+block_rm_git 'a recursive rm of .git' 'rm -rf .git'
+block_rm_git 'a recursive rm of a nested .git' 'rm -rf ~/.cache/export/.git'
+block_rm_git 'a recursive rm of .git with a trailing slash' 'rm -r .git/'
+block_rm_git 'a recursive rm of .git after a cd joined with &&' 'cd ~/x && rm -rf .git'
+block_rm_git 'a recursive rm of .git on another host' "ssh mbp 'rm -rf ~/repos/view/.git'"
+block_cd_rm 'a cd joined to a recursive rm with a semicolon' 'cd ~/.cache/export; rm -rf target; ls'
+block_cd_rm 'a cd joined to a recursive rm two commands later' 'ls; cd /tmp/x; echo a; rm -r build'
+allow 'a cd joined to a recursive rm with &&' 'cd ~/.cache/export && rm -rf target'
+allow 'a recursive rm of a target directory' 'rm -rf ~/.cache/export/target'
+allow 'a non-recursive rm of a file named .gitignore' 'rm .gitignore'
+allow 'a recursive rm of a directory whose name starts with .git' 'rm -rf .github-cache'
+allow 'a cd followed by a non-recursive rm' 'cd /tmp/x; rm file'
+
 printf '\n%s cases, %s failures\n' "$n" "$failures"
 [ "$failures" -eq 0 ]
