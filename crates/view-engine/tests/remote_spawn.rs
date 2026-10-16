@@ -859,7 +859,16 @@ fn a_far_side_editor_whose_check_hangs_costs_the_spawn_one_bound_for_the_whole_s
 #[cfg(unix)]
 #[test]
 fn a_check_under_way_when_the_sweep_is_out_of_time_ends_with_it() {
-    let sweep = hanging_sweep("slowhang");
+    // the first check answers 0.2 s inside the bound, which a loaded host
+    // can spend before that check starts, and then no second check is under
+    // way when the bound is spent
+    let mut sweep = hanging_sweep("slowhang");
+    for _ in 1..3 {
+        if sweep.checks.len() > 1 {
+            break;
+        }
+        sweep = hanging_sweep("slowhang");
+    }
     assert_one_bound(&sweep);
     assert!(
         sweep.swept.is_empty(),

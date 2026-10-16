@@ -1,14 +1,27 @@
-//! What a dropped engine leaves open in this process. A test binary of its
-//! own, since every other test spawning beside it would move the count.
-#![cfg(unix)]
+//! What a dropped engine leaves open in this process: descriptors on unix,
+//! handles on Windows. A test binary of its own, since every other test
+//! spawning beside it would move the count.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::time::{Duration, Instant};
 use view_engine::process::{Engine, EngineConfig};
 use view_engine::HEARTBEAT_PROBE_INTERVAL;
 
+#[cfg(unix)]
 fn open_descriptors() -> usize {
     std::fs::read_dir("/dev/fd").unwrap().count()
+}
+
+#[cfg(windows)]
+fn open_descriptors() -> usize {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut count = 0_u32;
+    // SAFETY: the pseudo-handle of this process needs no closing, and
+    // `count` outlives the call that writes it.
+    #[allow(unsafe_code)]
+    let ok = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+    count as usize
 }
 
 /// The heartbeat prober keeps an engine's connection until its next tick,

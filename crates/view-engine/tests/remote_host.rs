@@ -8,8 +8,9 @@
 //! stand-ins to that host and runs them, naming it in
 //! `VIEW_REMOTE_HOST`, the stand-ins' directory there in
 //! `VIEW_REMOTE_FIXTURES`, and the host's editor in `VIEW_REMOTE_NVIM`. The
-//! far side's runtime directory is `rt` beside the stand-ins.
-#![cfg(unix)]
+//! far side's runtime directory is `rt` beside the stand-ins. The client
+//! side builds on every platform, so a Windows client runs the same cases
+//! against a unix host.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::time::Duration;

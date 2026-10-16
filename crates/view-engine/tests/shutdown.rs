@@ -674,6 +674,67 @@ fn an_address_the_caller_names_and_the_editor_cannot_bind_fails_the_spawn() {
     );
 }
 
+/// The Windows form of the test above: a pipe name the caller passes is
+/// not replaced, and an editor that cannot create it because this test
+/// already holds it fails the spawn in nvim's words.
+#[cfg(windows)]
+#[test]
+fn a_pipe_the_caller_names_and_the_editor_cannot_create_fails_the_spawn() {
+    let name = format!(r"\\.\pipe\view-caller-{}", std::process::id());
+    let _held = hold_pipe(&name);
+    let err = Engine::spawn(
+        EngineConfig::default()
+            .with_arg("--clean")
+            .with_arg("--listen")
+            .with_arg(&name),
+    )
+    .err()
+    .expect("an editor that could not create its pipe was reported started");
+    assert!(
+        err.to_string().contains("Failed to --listen"),
+        "the spawn's error does not carry the refusal: {err}"
+    );
+}
+
+/// Creates the named pipe `name` as its first instance and holds it until
+/// the handle drops, so no other process can create it.
+#[cfg(windows)]
+fn hold_pipe(name: &str) -> std::os::windows::io::OwnedHandle {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+    };
+    use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the call, and a null
+    // security descriptor takes the default.
+    #[allow(unsafe_code)]
+    let handle = unsafe {
+        CreateNamedPipeW(
+            wide.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE,
+            1,
+            0,
+            0,
+            0,
+            std::ptr::null(),
+        )
+    };
+    assert_ne!(
+        handle,
+        INVALID_HANDLE_VALUE,
+        "{name}: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: a valid handle the call above created and nothing else owns.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::os::windows::io::OwnedHandle::from_raw_handle(handle)
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn an_editor_that_floods_its_standard_error_before_it_cannot_bind_still_starts() {

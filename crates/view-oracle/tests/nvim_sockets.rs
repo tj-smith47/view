@@ -464,7 +464,7 @@ fn socket_functions(
             .collect();
         let in_test = tests
             .iter()
-            .any(|&(open, close)| open < start && start < close);
+            .any(|&(open, close)| open <= start && start < close);
         if let (false, true, Some((open, close))) =
             (name.is_empty(), in_test, body_after(&code, start))
         {
@@ -566,11 +566,13 @@ fn call_name(name: &str, method: bool) -> String {
 /// The functions that put a socket somewhere from outside the file that
 /// calls them, for each crate's tests: the modules under that crate's
 /// `tests/` directories (`tests/common/` and its kind), the test-only code
-/// of every file under its `src/`, and `view-test-support`, which every
-/// crate's tests may call. Keyed by the crate's directory under `crates/`,
-/// and spelled as [`call_name`] spells a call. A function
-/// [`SHORT_UNDER_TEMP`] exempts in its own file is no helper.
+/// of every file under its `src/` (all of each [`test_module_files`]
+/// names), and `view-test-support`, which every crate's tests may call.
+/// Keyed by the crate's directory under `crates/`, and spelled as
+/// [`call_name`] spells a call. A function [`SHORT_UNDER_TEMP`] exempts in
+/// its own file is no helper.
 fn socket_helpers(sources: &[(String, String)]) -> Vec<(String, Vec<String>)> {
+    let test_modules = test_module_files(sources);
     let names = |files: &[&(String, String)], helpers: &[String]| -> Vec<String> {
         files
             .iter()
@@ -580,7 +582,9 @@ fn socket_helpers(sources: &[(String, String)]) -> Vec<(String, Vec<String>)> {
                     .filter(|(name, ..)| name == file)
                     .map(|(_, function, _)| *function)
                     .collect();
-                let whole = !file.contains("/src/") || file.starts_with("view-test-support/");
+                let whole = !file.contains("/src/")
+                    || file.starts_with("view-test-support/")
+                    || test_modules.contains(file);
                 socket_functions(text, whole, &exempt, helpers)
             })
             .map(|(_, name, _, method)| call_name(&name, method))
@@ -618,24 +622,10 @@ fn socket_helpers(sources: &[(String, String)]) -> Vec<(String, Vec<String>)> {
 /// What a `#[cfg(...)]` naming `test` gates in blanked `code`: the body of
 /// a module or an `impl`, or a whole function from its `fn`.
 fn test_regions(code: &str) -> Vec<(usize, usize)> {
-    code.match_indices("#[cfg(")
-        .filter_map(|(at, _)| {
-            let close = closing(code, at + 5)?;
-            if !names_test(&code[at + 5..=close]) {
-                return None;
-            }
-            let mut item = code[close..].trim_start_matches([')', ']', ' ', '\n']);
-            while item.starts_with("#[") {
-                let end = closing(code, code.len() - item.len() + 1)?;
-                item = code[end + 1..].trim_start();
-            }
-            if let Some(rest) = item.strip_prefix("pub") {
-                item = match rest.strip_prefix('(') {
-                    Some(_) => code[closing(code, code.len() - rest.len())? + 1..].trim_start(),
-                    None => rest.trim_start(),
-                };
-            }
-            let start = code.len() - item.len();
+    test_items(code)
+        .into_iter()
+        .filter_map(|(start, _)| {
+            let item = &code[start..];
             if item.starts_with("mod ") || item.starts_with("impl") {
                 body_after(code, start)
             } else if item.starts_with("fn ") {
@@ -645,6 +635,95 @@ fn test_regions(code: &str) -> Vec<(usize, usize)> {
             }
         })
         .collect()
+}
+
+/// Each item a `#[cfg(...)]` naming `test` gates in blanked `code`: where
+/// the item starts past its further attributes and its visibility, and the
+/// offset of each of those further attributes.
+fn test_items(code: &str) -> Vec<(usize, Vec<usize>)> {
+    code.match_indices("#[cfg(")
+        .filter_map(|(at, _)| {
+            let close = closing(code, at + 5)?;
+            if !names_test(&code[at + 5..=close]) {
+                return None;
+            }
+            let mut item = code[close..].trim_start_matches([')', ']', ' ', '\n']);
+            let mut attributes = Vec::new();
+            while item.starts_with("#[") {
+                let open = code.len() - item.len();
+                attributes.push(open);
+                item = code[closing(code, open + 1)? + 1..].trim_start();
+            }
+            if let Some(rest) = item.strip_prefix("pub") {
+                item = match rest.strip_prefix('(') {
+                    Some(_) => code[closing(code, code.len() - rest.len())? + 1..].trim_start(),
+                    None => rest.trim_start(),
+                };
+            }
+            Some((code.len() - item.len(), attributes))
+        })
+        .collect()
+}
+
+/// The `src` files that hold test-only code from their first line: each
+/// file a `mod name;` gated on `test` declares, which is `name.rs` or a file
+/// under `name/` in the declaring file's module directory, or the file its
+/// `#[path = "..."]` names beside the declaring file.
+fn test_module_files(sources: &[(String, String)]) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut modules = Vec::new();
+    for (file, text) in sources.iter().filter(|(name, _)| name.contains("/src/")) {
+        let code = blank_non_code(text);
+        let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
+        for (start, attributes) in test_items(&code) {
+            let Some(rest) = code[start..].strip_prefix("mod ") else {
+                continue;
+            };
+            let rest = rest.trim_start();
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if name.is_empty() || !rest[name.len()..].trim_start().starts_with(';') {
+                continue;
+            }
+            let path = attributes.iter().find_map(|&open| {
+                let attribute = code[open + 2..].trim_start().strip_prefix("path")?;
+                attribute.trim_start().strip_prefix('=')?;
+                let quote = open + text[open..].find('"')?;
+                let end = quote + 1 + text[quote + 1..].find('"')?;
+                Some(text[quote + 1..end].to_owned())
+            });
+            match path {
+                Some(path) => files.push(format!("{dir}/{path}")),
+                None => modules.push(format!("{}/{name}", module_dir(file))),
+            }
+        }
+    }
+    sources
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| {
+            files.contains(name)
+                || modules.iter().any(|module| {
+                    name.strip_prefix(module.as_str())
+                        .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+/// The directory the modules `file` declares out of line are kept in: its
+/// own directory for a crate root or a `mod.rs`, else one named after it.
+fn module_dir(file: &str) -> String {
+    let (dir, stem) = file.rsplit_once('/').unwrap_or(("", file));
+    let stem = stem.trim_end_matches(".rs");
+    if matches!(stem, "mod" | "lib" | "main") || dir.ends_with("/src/bin") {
+        dir.to_owned()
+    } else {
+        format!("{dir}/{stem}")
+    }
 }
 
 /// Whether the blanked `cfg` predicate `predicate` holds `test` outside a
@@ -665,30 +744,7 @@ fn names_test(predicate: &str) -> bool {
 /// scratch fails to bind there and nowhere else.
 #[test]
 fn every_socket_a_test_puts_in_a_scratch_directory_has_a_short_root() {
-    let mut found = Vec::new();
-    let mut used = vec![0_usize; SHORT_UNDER_TEMP.len()];
-    let sources = sources();
-    let helpers = socket_helpers(&sources);
-    for (name, text) in &sources {
-        let helpers = helpers
-            .iter()
-            .find(|(member, _)| name.split('/').next() == Some(member))
-            .map_or(&[][..], |(_, helpers)| &helpers[..]);
-        let exempt: Vec<&str> = SHORT_UNDER_TEMP
-            .iter()
-            .filter(|(file, ..)| name == file)
-            .map(|(_, function, _)| *function)
-            .collect();
-        let whole = name.contains("/tests/");
-        for (_, function) in sockets_under_temp(text, whole, &[], helpers) {
-            for (at, (file, f, _)) in SHORT_UNDER_TEMP.iter().enumerate() {
-                used[at] += usize::from(name == file && function == *f);
-            }
-        }
-        for (line, function) in sockets_under_temp(text, whole, &exempt, helpers) {
-            found.push(format!("{name}:{line}: fn {function}"));
-        }
-    }
+    let (found, used) = long_rooted_sockets(&sources());
     assert!(
         found.is_empty(),
         "a socket under a temporary-directory scratch outgrows macOS's 104-byte \
@@ -705,6 +761,95 @@ fn every_socket_a_test_puts_in_a_scratch_directory_has_a_short_root() {
         unused.is_empty(),
         "an exemption names no such function; remove it:\n{}",
         unused.join("\n")
+    );
+}
+
+/// Each test function of `sources` that puts a socket under a
+/// temporary-directory root, as `file:line: fn name`, and how many times
+/// each [`SHORT_UNDER_TEMP`] row matched one.
+fn long_rooted_sockets(sources: &[(String, String)]) -> (Vec<String>, Vec<usize>) {
+    let mut found = Vec::new();
+    let mut used = vec![0_usize; SHORT_UNDER_TEMP.len()];
+    let helpers = socket_helpers(sources);
+    let test_modules = test_module_files(sources);
+    for (name, text) in sources {
+        let helpers = helpers
+            .iter()
+            .find(|(member, _)| name.split('/').next() == Some(member))
+            .map_or(&[][..], |(_, helpers)| &helpers[..]);
+        let exempt: Vec<&str> = SHORT_UNDER_TEMP
+            .iter()
+            .filter(|(file, ..)| name == file)
+            .map(|(_, function, _)| *function)
+            .collect();
+        let whole = name.contains("/tests/") || test_modules.contains(name);
+        for (_, function) in sockets_under_temp(text, whole, &[], helpers) {
+            for (at, (file, f, _)) in SHORT_UNDER_TEMP.iter().enumerate() {
+                used[at] += usize::from(name == file && function == *f);
+            }
+        }
+        for (line, function) in sockets_under_temp(text, whole, &exempt, helpers) {
+            found.push(format!("{name}:{line}: fn {function}"));
+        }
+    }
+    (found, used)
+}
+
+#[test]
+fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
+    let file = |name: &str, text: &str| (name.to_owned(), text.to_owned());
+    let binds = "{ let scratch = ScratchDir::new(\"x\"); \
+                 drop(UnixListener::bind(scratch.path()).unwrap()); }";
+    let sources = [
+        file(
+            "x/src/lib.rs",
+            "#[cfg(test)]\nmod testenv;\n\
+             #[cfg(all(test, unix))]\n#[path = \"probes/far.rs\"]\npub(crate) mod far;\n\
+             #[cfg(not(test))]\nmod production;\n\
+             mod plain;\n\
+             #[cfg(test)]\nmod inline { fn named_like_a_file() {} }",
+        ),
+        file(
+            "x/src/hang.rs",
+            "pub fn production() {}\n\
+             #[cfg(test)]\nmod tests;\n\
+             #[cfg(test)]\nmod by_helper {\n\
+                 fn through_testenv() { let scratch = ScratchDir::new(\"x\"); \
+                 crate::testenv::bind_env(scratch.path()); }\n\
+             }",
+        ),
+        file("x/src/hang/tests.rs", &format!("fn in_the_module_file() {binds}")),
+        file("x/src/hang/tests/deeper.rs", &format!("fn under_the_module_directory() {binds}")),
+        file(
+            "x/src/testenv.rs",
+            "pub(crate) fn bind_env(dir: &Path) -> UnixListener { UnixListener::bind(dir).unwrap() }",
+        ),
+        file("x/src/probes/far.rs", &format!("fn at_its_path() {binds}")),
+        file("x/src/production.rs", &format!("fn not_test_only() {binds}")),
+        file("x/src/plain.rs", &format!("fn ungated() {binds}")),
+        file("x/src/inline.rs", &format!("fn no_module_declares() {binds}")),
+        file("x/src/hang/tests_too.rs", &format!("fn named_like_the_module() {binds}")),
+    ];
+    assert_eq!(
+        test_module_files(&sources),
+        [
+            "x/src/hang/tests.rs",
+            "x/src/hang/tests/deeper.rs",
+            "x/src/testenv.rs",
+            "x/src/probes/far.rs"
+        ],
+        "the files a module gated on `test` is kept in, and only those"
+    );
+    let (found, _) = long_rooted_sockets(&sources);
+    assert_eq!(
+        found,
+        [
+            "x/src/hang.rs:6: fn through_testenv",
+            "x/src/hang/tests.rs:1: fn in_the_module_file",
+            "x/src/hang/tests/deeper.rs:1: fn under_the_module_directory",
+            "x/src/probes/far.rs:1: fn at_its_path"
+        ],
+        "a test in a test module's own file, or one calling a helper there, and only those"
     );
 }
 
