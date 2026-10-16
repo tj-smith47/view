@@ -273,21 +273,32 @@ fn nvim_names(engine: &Path, home: &Path) -> Vec<Vec<String>> {
         }
         path.exists()
     };
-    let mut names = Vec::new();
-    if wait(&ready) {
+    // A mark that never comes is reported as such: an empty answer would
+    // read as nvim naming nothing, which is what a mismatch looks like
+    let entered = wait(&ready);
+    if entered {
         for run in RUNS {
             rustix::io::write(&master, run).unwrap();
             rustix::io::write(&master, b"\x1d").unwrap();
         }
-        if wait(&out) {
-            names = std::fs::read_to_string(&out)
-                .unwrap()
-                .lines()
-                .map(|run| run.split_whitespace().map(str::to_owned).collect())
-                .collect();
-        }
     }
+    let answered = entered && wait(&out);
     let _ = nvim.kill();
+    assert!(
+        entered,
+        "{} gave no UIEnter within the deadline",
+        engine.display()
+    );
+    assert!(
+        answered,
+        "{} read no keys within the deadline",
+        engine.display()
+    );
+    let names = std::fs::read_to_string(&out)
+        .unwrap()
+        .lines()
+        .map(|run| run.split_whitespace().map(str::to_owned).collect())
+        .collect();
     let _ = nvim.wait();
     names
 }
