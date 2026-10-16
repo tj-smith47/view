@@ -86,9 +86,10 @@ use crate::handle::{EngineError, EngineHandle};
 /// A `:redir` capture open across the edit receives the line the read
 /// writes for the file, which nvim's edit leaves out. Under `:silent!` a
 /// handler's error there comes after a header naming the hand-off's
-/// `BufReadCmd`. An error a Lua handler reports through `vim.notify` comes
-/// there after one more empty line than nvim's, and an error's text can
-/// stand at another column than in nvim's capture.
+/// `BufReadCmd`. An error a Lua handler reports through `vim.notify` or
+/// through `nvim_echo` with `err` comes there after one more empty line than
+/// nvim's, and an error's text can stand at another column than in nvim's
+/// capture.
 ///
 /// A Lua error, an `:echoerr`, a `:throw`, a user command's error, the
 /// error of a command that evaluates an expression, and an error a Lua

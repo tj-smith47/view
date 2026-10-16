@@ -1545,8 +1545,9 @@ fn every_cause_fits_the_cells_it_labels() {
 
 /// Cells whose cause was read off their whole recorded values by hand: one
 /// per cause the `v:errmsg` reporters carry, one or more per pair of causes a
-/// relabelling moved cells between, and cells holding a value longer than
-/// 600 characters.
+/// relabelling moved cells between, cells holding a value longer than 600
+/// characters, and cells a chained command's run keeps at `N-1` though the
+/// `D1-second` arm admits them.
 const HAND_CHECKED: &[(&str, &str, &str)] = &[
     ("A|v-set-errmsg|top|b:o|redir", "typed", "D9"),
     ("A|v-set-errmsg|top|b:o|bufload", "typed", "D5/D11"),
@@ -1671,7 +1672,12 @@ const HAND_CHECKED: &[(&str, &str, &str)] = &[
     ("A|v-errwriteln-empty|func|b:r|silent", "typed", "N-11"),
     ("A|l-notify-warn|then-error|b:r|silent", "typed", "N-11"),
     ("A|l-echo-err-chunks|pcall|b:r|redir", "typed", "C-8"),
-    ("A|l-vimprint|sched|n:q|second", "typed", "N-1"),
+    ("A|l-vimprint|sched|n:q|second", "typed", "D13"),
+    ("A|l-cmd-echomsg|sched|n:q|second", "typed", "D13"),
+    ("A|l-echo|sched|n:q|second", "typed", "D13"),
+    ("A|l-notify-warn|sched|n:q|second", "typed", "D13"),
+    ("A|l-outwrite|sched|n:q|second", "typed", "D13"),
+    ("A|l-print|sched|n:q|second", "typed", "D13"),
     ("A|v-echomsg|abort|b:r|silent", "typed", "C-4"),
     ("A|v-throw|func2|b:r|normal", "typed", "D10"),
     ("A|v-silent-echoerr|top2|n:o|redir", "typed", "D13"),
@@ -1683,6 +1689,8 @@ const HAND_CHECKED: &[(&str, &str, &str)] = &[
     ("A|v-throw|func2|b:r|redir", "typed", "D10+D9"),
     ("A|v-throw|func2|b:r|second", "typed", "D10"),
     ("A|v-errwriteln-empty|func2|a:q|second", "typed", "N-1"),
+    ("A|l-errwriteln|twice|b:q|second", "typed", "N-1"),
+    ("A|v-nosuchfn|top2|b:q|second", "typed", "N-1"),
     (
         "A|v-lua-error|func2|a:e|second",
         "typed",

@@ -20028,7 +20028,7 @@ A|l-echo|sched|n:q|redir	cap,drawn,errmsg,messages	D13	cap,rpc	N-2	-
 A|l-echo|sched|n:q|try	caught	D15	caught	D15	-
 A|l-echo|sched|n:q|feedkeys	drawn,errmsg,messages	D13	rpc	D15	-
 A|l-echo|sched|n:q|normal	drawn,errmsg,messages	D13	rpc	D15	-
-A|l-echo|sched|n:q|second	drawn,errmsg,messages	N-1	drawn,h,messages,rpc	D15	-
+A|l-echo|sched|n:q|second	drawn,errmsg,messages	D13	drawn,h,messages,rpc	D15	-
 A|l-notify-err|top|b:o|plain	SAME	-	SAME	-	-
 A|l-notify-err|top|b:o|silent	messages	C-3	messages	C-3	-
 A|l-notify-err|top|b:o|silent!	SAME	-	SAME	-	-
@@ -21108,7 +21108,7 @@ A|l-notify-warn|sched|n:q|redir	cap,drawn,errmsg,messages	D13	cap,rpc	N-2	-
 A|l-notify-warn|sched|n:q|try	caught	D15	caught	D15	-
 A|l-notify-warn|sched|n:q|feedkeys	drawn,errmsg,messages	D13	rpc	D15	-
 A|l-notify-warn|sched|n:q|normal	drawn,errmsg,messages	D13	rpc	D15	-
-A|l-notify-warn|sched|n:q|second	drawn,errmsg,messages	N-1	drawn,h,messages,rpc	D15	-
+A|l-notify-warn|sched|n:q|second	drawn,errmsg,messages	D13	drawn,h,messages,rpc	D15	-
 A|l-print|top|b:o|plain	SAME	-	SAME	-	-
 A|l-print|top|b:o|silent	SAME	-	SAME	-	-
 A|l-print|top|b:o|silent!	SAME	-	SAME	-	-
@@ -21648,7 +21648,7 @@ A|l-print|sched|n:q|redir	cap,drawn,errmsg,messages	D13	cap,rpc	N-2	-
 A|l-print|sched|n:q|try	caught	D15	caught	D15	-
 A|l-print|sched|n:q|feedkeys	drawn,errmsg,messages	D13	rpc	D15	-
 A|l-print|sched|n:q|normal	drawn,errmsg,messages	D13	rpc	D15	-
-A|l-print|sched|n:q|second	drawn,errmsg,messages	N-1	drawn,h,messages,rpc	D15	-
+A|l-print|sched|n:q|second	drawn,errmsg,messages	D13	drawn,h,messages,rpc	D15	-
 A|l-vimprint|top|b:o|plain	SAME	-	SAME	-	-
 A|l-vimprint|top|b:o|silent	SAME	-	SAME	-	-
 A|l-vimprint|top|b:o|silent!	SAME	-	SAME	-	-
@@ -22188,7 +22188,7 @@ A|l-vimprint|sched|n:q|redir	cap,drawn,errmsg,messages	D13	cap,rpc	N-2	-
 A|l-vimprint|sched|n:q|try	caught	D15	caught	D15	-
 A|l-vimprint|sched|n:q|feedkeys	drawn,errmsg,messages	D13	rpc	D15	-
 A|l-vimprint|sched|n:q|normal	drawn,errmsg,messages	D13	rpc	D15	-
-A|l-vimprint|sched|n:q|second	drawn,errmsg,messages	N-1	drawn,h,messages,rpc	D15	-
+A|l-vimprint|sched|n:q|second	drawn,errmsg,messages	D13	drawn,h,messages,rpc	D15	-
 A|l-cmd-echoerr|top|b:o|plain	SAME	-	SAME	-	-
 A|l-cmd-echoerr|top|b:o|silent	SAME	-	SAME	-	-
 A|l-cmd-echoerr|top|b:o|silent!	SAME	-	SAME	-	-
@@ -23268,7 +23268,7 @@ A|l-cmd-echomsg|sched|n:q|redir	cap,drawn,errmsg,messages	D13	cap,rpc	N-2	-
 A|l-cmd-echomsg|sched|n:q|try	caught	D15	caught	D15	-
 A|l-cmd-echomsg|sched|n:q|feedkeys	drawn,errmsg,messages	D13	rpc	D15	-
 A|l-cmd-echomsg|sched|n:q|normal	drawn,errmsg,messages	D13	rpc	D15	-
-A|l-cmd-echomsg|sched|n:q|second	drawn,errmsg,messages	N-1	drawn,h,messages,rpc	D15	-
+A|l-cmd-echomsg|sched|n:q|second	drawn,errmsg,messages	D13	drawn,h,messages,rpc	D15	-
 A|l-outwrite|top|b:o|plain	SAME	-	SAME	-	-
 A|l-outwrite|top|b:o|silent	drawn,messages	C-7	drawn,messages	C-7	-
 A|l-outwrite|top|b:o|silent!	drawn,messages	C-7	drawn,messages	C-7	-
@@ -23808,7 +23808,7 @@ A|l-outwrite|sched|n:q|redir	cap,drawn,errmsg,messages	D13	cap,rpc	N-2	-
 A|l-outwrite|sched|n:q|try	caught	D15	caught	D15	-
 A|l-outwrite|sched|n:q|feedkeys	drawn,errmsg,messages	D13	rpc	D15	-
 A|l-outwrite|sched|n:q|normal	drawn,errmsg,messages	D13	rpc	D15	-
-A|l-outwrite|sched|n:q|second	drawn,errmsg,messages	N-1	drawn,h,messages,rpc	D15	-
+A|l-outwrite|sched|n:q|second	drawn,errmsg,messages	D13	drawn,h,messages,rpc	D15	-
 A|l-cached-errwriteln|top|b:o|plain	SAME	-	SAME	-	-
 A|l-cached-errwriteln|top|b:o|silent	SAME	-	SAME	-	-
 A|l-cached-errwriteln|top|b:o|silent!	SAME	-	SAME	-	-
