@@ -1445,7 +1445,9 @@ impl LabelledCell<'_> {
             "D1-try" | "N-3" => typed && try_no_catch && self.raised(),
             "D14" => self.inv == "silent!" && self.rep == "v-echomsg",
             "D6" => self.state == "noext" && has("rpc"),
-            "N-1" => self.inv == "second" && matches!(self.key(), 'q' | 'a' | 'r'),
+            "N-1" => {
+                self.inv == "second" && matches!(self.key(), 'q' | 'a' | 'r') && !self.unanswered()
+            }
             "N-4" => self.key() == 'r' && self.inv == "try",
             "N-6" => self.rep == "v-echo" && silent,
             "N-8" => self.request && self.key() == 'a' && self.inv == "try",
