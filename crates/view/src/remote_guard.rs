@@ -207,18 +207,29 @@ pub(crate) fn spawn_failure_context(remote: &RemoteSpec, err: &EngineError) -> S
         // the client was still working when view stopped waiting, so nothing
         // has failed yet and there is nothing to diagnose: a second
         // connection would sit in the same wait, and the caller is already
-        // past the point of waiting for one
-        EngineError::Timeout { timeout, .. } => format!(
+        // past the point of waiting for one. Which client ran, and whether it
+        // passed anything back, tells one ssh build from another on a host
+        // that has two
+        EngineError::RemoteHandshakeTimeout {
+            ssh,
+            relayed,
+            timeout,
+        } => format!(
             "view: nothing answered the editor handshake on {} within \
              {timeout:?}, and the ssh client was still working when view \
-             stopped waiting. A client that has neither connected nor failed \
-             by then is usually waiting on a port that silently drops packets \
-             rather than refusing them (a firewall in between), or on a far \
-             side that accepted the connection and is slow to start `{}`. \
-             `ssh -o BatchMode=yes -o ConnectTimeout=5 {} '{} --version'` \
-             separates the two: it fails the same way, and prints the \
-             client's own reason for it.",
-            remote.target, remote.remote_nvim_bin, remote.target, remote.remote_nvim_bin
+             stopped waiting. The client was {}, and it relayed {relayed} \
+             bytes back from the far side. A client that has neither \
+             connected nor failed by then is usually waiting on a port that \
+             silently drops packets rather than refusing them (a firewall in \
+             between), or on a far side that accepted the connection and is \
+             slow to start `{}`. `ssh -o BatchMode=yes -o ConnectTimeout=5 {} \
+             '{} --version'` separates the two: it fails the same way, and \
+             prints the client's own reason for it.",
+            remote.target,
+            ssh.display(),
+            remote.remote_nvim_bin,
+            remote.target,
+            remote.remote_nvim_bin
         ),
         _ => general_message(remote),
     }
@@ -817,8 +828,9 @@ mod tests {
         ];
         family.push(spawn_failure_context(
             &spec,
-            &EngineError::Timeout {
-                method: String::from("nvim_get_api_info"),
+            &EngineError::RemoteHandshakeTimeout {
+                ssh: PathBuf::from("/usr/bin/ssh"),
+                relayed: 0,
                 timeout: Duration::from_secs(5),
             },
         ));
@@ -834,13 +846,15 @@ mod tests {
     /// A handshake that timed out is a client still working, not a client
     /// that failed: opening a second connection would put this process back
     /// into the wait it just gave up on, so nothing is probed and the
-    /// message says which two things the wait is usually spent on.
+    /// message says which two things the wait is usually spent on, which
+    /// client ran and what it passed back.
     #[test]
     fn a_handshake_timeout_diagnoses_the_wait_without_opening_a_second_one() {
         let message = spawn_failure_context(
             &spec(),
-            &EngineError::Timeout {
-                method: String::from("nvim_get_api_info"),
+            &EngineError::RemoteHandshakeTimeout {
+                ssh: PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"),
+                relayed: 0,
                 timeout: std::time::Duration::from_secs(5),
             },
         );
@@ -848,6 +862,12 @@ mod tests {
             message.contains("5s") && message.contains("firewall"),
             "the timeout message must name what it waited and what silently \
              swallows a connection: {message}"
+        );
+        assert!(
+            message.contains(r"The client was C:\Windows\System32\OpenSSH\ssh.exe")
+                && message.contains("it relayed 0 bytes back"),
+            "the timeout message must name the client that ran and what it \
+             relayed: {message}"
         );
         assert!(
             !message.contains("exited 255"),

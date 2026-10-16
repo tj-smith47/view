@@ -439,6 +439,9 @@ fn a_missing_remote_editor_fails_loudly_instead_of_hanging() {
         Err(EngineError::Timeout { method, timeout }) => {
             format!("the spawn waited out {timeout:?} for {method}")
         }
+        Err(EngineError::RemoteHandshakeTimeout { timeout, .. }) => {
+            format!("the spawn waited out {timeout:?} for the handshake")
+        }
         Err(err) => err.to_string(),
     };
     assert!(
@@ -455,6 +458,36 @@ fn a_missing_remote_editor_fails_loudly_instead_of_hanging() {
         "the failure took {elapsed:?}: the far side's own refusal must reach \
          the caller immediately, not be waited for"
     );
+}
+
+/// A handshake that times out names the client that ran and the bytes it
+/// passed back from the far side: none from a client that relays nothing,
+/// and the one byte of an answer a client relayed before it stalled.
+#[test]
+fn a_remote_handshake_that_times_out_names_the_client_and_what_it_relayed() {
+    for (client, relayed) in [("fake-ssh-hang", 0), ("fake-ssh-partial", 1)] {
+        let ssh = fixture(client);
+        let cfg = EngineConfig::default()
+            .with_remote(RemoteSpec::new("view-test-host").with_ssh_bin(&ssh))
+            .with_handshake_timeout(view_test_support::host_deadline(Duration::from_millis(500)));
+        let err = Engine::spawn(cfg)
+            .err()
+            .expect("a client that never answered was reported started");
+        assert!(
+            matches!(
+                &err,
+                EngineError::RemoteHandshakeTimeout { ssh: ran, relayed: count, .. }
+                    if *ran == ssh && *count == relayed
+            ),
+            "{client}: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains(&ssh.display().to_string())
+                && message.contains(&format!("relayed {relayed} bytes")),
+            "{client}: {message}"
+        );
+    }
 }
 
 /// The failure mode a remote session actually meets: the connection drops
@@ -670,9 +703,7 @@ fn the_far_sides_sweep_keeps_a_directory_whose_socket_a_server_answers_on() {
     let (_scratch, runtime) = far_runtime("sweep");
     let views = runtime.join("view");
     std::fs::create_dir(&views).unwrap();
-    let mut gone = std::process::Command::new("true").spawn().unwrap();
-    gone.wait().unwrap();
-    let dead = gone.id();
+    let dead = view_test_support::unholdable_pid();
     let answering = views.join(dead.to_string());
     let refused = views.join(format!("{dead}.1"));
     let empty = views.join(format!("{dead}.2"));
@@ -744,9 +775,7 @@ fn hanging_sweep(mode: &str) -> HangingSweep {
     let checks = scratch.path().join("checks");
     let views = runtime.join("view");
     std::fs::create_dir(&views).unwrap();
-    let mut gone = std::process::Command::new("true").spawn().unwrap();
-    gone.wait().unwrap();
-    let dead = gone.id();
+    let dead = view_test_support::unholdable_pid();
     let refused: Vec<PathBuf> = (0..UNCHECKED)
         .map(|n| views.join(format!("{dead}.{n}")))
         .collect();

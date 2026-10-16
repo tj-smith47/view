@@ -629,7 +629,7 @@ fn socket_helpers(sources: &[(String, String)]) -> Vec<(String, Vec<String>)> {
 fn test_regions(code: &str) -> Vec<(usize, usize)> {
     test_items(code)
         .into_iter()
-        .filter_map(|(start, _)| {
+        .filter_map(|start| {
             let item = &code[start..];
             if item.starts_with("mod ") || item.starts_with("impl") {
                 body_after(code, start)
@@ -643,9 +643,8 @@ fn test_regions(code: &str) -> Vec<(usize, usize)> {
 }
 
 /// Each item a `#[cfg(...)]` naming `test` gates in blanked `code`: where
-/// the item starts past its further attributes and its visibility, and the
-/// offset of each of those further attributes.
-fn test_items(code: &str) -> Vec<(usize, Vec<usize>)> {
+/// the item starts past its further attributes and its visibility.
+fn test_items(code: &str) -> Vec<usize> {
     code.match_indices("#[cfg(")
         .filter_map(|(at, _)| {
             let close = closing(code, at + 5)?;
@@ -653,10 +652,8 @@ fn test_items(code: &str) -> Vec<(usize, Vec<usize>)> {
                 return None;
             }
             let mut item = code[close..].trim_start_matches([')', ']', ' ', '\n']);
-            let mut attributes = Vec::new();
             while item.starts_with("#[") {
                 let open = code.len() - item.len();
-                attributes.push(open);
                 item = code[closing(code, open + 1)? + 1..].trim_start();
             }
             if let Some(rest) = item.strip_prefix("pub") {
@@ -665,34 +662,83 @@ fn test_items(code: &str) -> Vec<(usize, Vec<usize>)> {
                     None => rest.trim_start(),
                 };
             }
-            Some((code.len() - item.len(), attributes))
+            Some(code.len() - item.len())
         })
         .collect()
 }
 
 /// The `src` files that hold test-only code from their first line: each
-/// file a `mod name;` gated on `test` declares, which is `name.rs` or a file
-/// under `name/` in the declaring file's module directory, or the file its
-/// `#[path = "..."]` names beside the declaring file.
+/// file a `mod name;` declares where a `cfg` naming `test` stands anywhere
+/// in its attribute run, or where the declaration sits inside test-only
+/// code. It is `name.rs` or a file under `name/` in the declaring file's
+/// module directory below the inline modules around the declaration, or the
+/// file its `#[path = "..."]` names from the same place.
 fn test_module_files(sources: &[(String, String)]) -> Vec<String> {
     let mut files = Vec::new();
     let mut modules = Vec::new();
     for (file, text) in sources.iter().filter(|(name, _)| name.contains("/src/")) {
         let code = blank_non_code(text);
         let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
-        for (start, attributes) in test_items(&code) {
-            let Some(rest) = code[start..].strip_prefix("mod ") else {
+        let regions = test_regions(&code);
+        let attributes: Vec<(usize, usize)> = code
+            .match_indices("#[")
+            .filter_map(|(open, _)| Some((open, closing(&code, open + 1)?)))
+            .collect();
+        let mut inline = Vec::new();
+        let mut declared = Vec::new();
+        for (at, _) in code.match_indices("mod ") {
+            let before = code[..at].bytes().next_back();
+            if before.is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
                 continue;
-            };
-            let rest = rest.trim_start();
+            }
+            let rest = code[at + 4..].trim_start();
             let name: String = rest
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
-            if name.is_empty() || !rest[name.len()..].trim_start().starts_with(';') {
+            if name.is_empty() {
                 continue;
             }
-            let path = attributes.iter().find_map(|&open| {
+            let after = rest[name.len()..].trim_start();
+            if after.starts_with('{') {
+                if let Some(close) = closing(&code, code.len() - after.len()) {
+                    inline.push((name, code.len() - after.len(), close));
+                }
+            } else if after.starts_with(';') {
+                declared.push((at, name));
+            }
+        }
+        for (at, name) in declared {
+            let mut head = code[..at].trim_end();
+            if let Some(open) = head.rfind("pub") {
+                let tail = head[open + 3..].trim();
+                if tail.is_empty() || (tail.starts_with('(') && tail.ends_with(')')) {
+                    head = code[..open].trim_end();
+                }
+            }
+            let mut run = Vec::new();
+            while let Some(&(open, close)) = attributes
+                .iter()
+                .find(|&&(_, close)| close + 1 == head.len())
+            {
+                run.push((open, close));
+                head = code[..open].trim_end();
+            }
+            let gated = run.iter().any(|&(open, close)| {
+                code[open..].starts_with("#[cfg(") && names_test(&code[open + 5..=close])
+            }) || regions
+                .iter()
+                .any(|&(open, close)| open <= at && at < close);
+            if !gated {
+                continue;
+            }
+            let mut chain: Vec<&(String, usize, usize)> = inline
+                .iter()
+                .filter(|(_, open, close)| *open < at && at < *close)
+                .collect();
+            chain.sort_by_key(|(_, open, _)| *open);
+            let within: String = chain.iter().map(|(name, ..)| format!("/{name}")).collect();
+            let path = run.iter().find_map(|&(open, _)| {
                 let attribute = code[open + 2..].trim_start().strip_prefix("path")?;
                 attribute.trim_start().strip_prefix('=')?;
                 let quote = open + text[open..].find('"')?;
@@ -700,8 +746,9 @@ fn test_module_files(sources: &[(String, String)]) -> Vec<String> {
                 Some(text[quote + 1..end].to_owned())
             });
             match path {
-                Some(path) => files.push(format!("{dir}/{path}")),
-                None => modules.push(format!("{}/{name}", module_dir(file))),
+                Some(path) if within.is_empty() => files.push(format!("{dir}/{path}")),
+                Some(path) => files.push(format!("{}{within}/{path}", module_dir(file))),
+                None => modules.push(format!("{}{within}/{name}", module_dir(file))),
             }
         }
     }
@@ -812,7 +859,11 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
              #[cfg(all(test, unix))]\n#[path = \"probes/far.rs\"]\npub(crate) mod far;\n\
              #[cfg(not(test))]\nmod production;\n\
              mod plain;\n\
-             #[cfg(test)]\nmod inline { fn named_like_a_file() {} }",
+             #[cfg(test)]\nmod inline { fn named_like_a_file() {} }\n\
+             #[path = \"away.rs\"]\n#[cfg(test)]\nmod first;\n\
+             #[cfg(test)]\nmod nest {\npub(super) mod deep;\npub(crate) mod helper;\n\
+             #[path = \"near.rs\"]\nmod near;\n}\n\
+             mod outer { mod inner; }",
         ),
         file(
             "x/src/hang.rs",
@@ -821,6 +872,8 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
              #[cfg(test)]\nmod by_helper {\n\
                  fn through_testenv() { let scratch = ScratchDir::new(\"x\"); \
                  crate::testenv::bind_env(scratch.path()); }\n\
+                 fn through_nested() { let scratch = ScratchDir::new(\"x\"); \
+                 crate::nest::helper::bind_nested(scratch.path()); }\n\
              }",
         ),
         file("x/src/hang/tests.rs", &format!("fn in_the_module_file() {binds}")),
@@ -834,6 +887,14 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
         file("x/src/plain.rs", &format!("fn ungated() {binds}")),
         file("x/src/inline.rs", &format!("fn no_module_declares() {binds}")),
         file("x/src/hang/tests_too.rs", &format!("fn named_like_the_module() {binds}")),
+        file("x/src/away.rs", &format!("fn path_before_cfg() {binds}")),
+        file("x/src/nest/deep.rs", &format!("fn in_an_inline_test_module() {binds}")),
+        file(
+            "x/src/nest/helper.rs",
+            "pub(crate) fn bind_nested(dir: &Path) -> UnixListener { UnixListener::bind(dir).unwrap() }",
+        ),
+        file("x/src/nest/near.rs", &format!("fn at_a_path_in_an_inline_test_module() {binds}")),
+        file("x/src/outer/inner.rs", &format!("fn in_an_ungated_inline_module() {binds}")),
     ];
     assert_eq!(
         test_module_files(&sources),
@@ -841,7 +902,11 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
             "x/src/hang/tests.rs",
             "x/src/hang/tests/deeper.rs",
             "x/src/testenv.rs",
-            "x/src/probes/far.rs"
+            "x/src/probes/far.rs",
+            "x/src/away.rs",
+            "x/src/nest/deep.rs",
+            "x/src/nest/helper.rs",
+            "x/src/nest/near.rs"
         ],
         "the files a module gated on `test` is kept in, and only those"
     );
@@ -850,9 +915,13 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
         found,
         [
             "x/src/hang.rs:6: fn through_testenv",
+            "x/src/hang.rs:7: fn through_nested",
             "x/src/hang/tests.rs:1: fn in_the_module_file",
             "x/src/hang/tests/deeper.rs:1: fn under_the_module_directory",
-            "x/src/probes/far.rs:1: fn at_its_path"
+            "x/src/probes/far.rs:1: fn at_its_path",
+            "x/src/away.rs:1: fn path_before_cfg",
+            "x/src/nest/deep.rs:1: fn in_an_inline_test_module",
+            "x/src/nest/near.rs:1: fn at_a_path_in_an_inline_test_module"
         ],
         "a test in a test module's own file, or one calling a helper there, and only those"
     );

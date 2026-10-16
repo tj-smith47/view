@@ -129,16 +129,22 @@ fn on_far_side(command: &str) -> String {
 
 /// Plants, under the runtime directory `argv[1]`, `argv[2]` directories of a
 /// dead pid, each holding a socket nothing listens on.
+///
+/// The pid is one past the far side's own ceiling, as
+/// `view_test_support::unholdable_pid` picks on the host: a reaped child's
+/// pid can be handed out again before the sweep checks it.
 const PLANT_REFUSED: &str = "\
-import os, socket, subprocess, sys
-gone = subprocess.Popen(['true'])
-gone.wait()
+import os, socket, sys
+try:
+    dead = int(open('/proc/sys/kernel/pid_max').read()) + 1
+except OSError:
+    dead = 100000
 runtime, count = sys.argv[1], int(sys.argv[2])
 views = os.path.join(runtime, 'view')
 os.makedirs(views, 0o700)
 os.chmod(runtime, 0o700)
 for n in range(count):
-    d = os.path.join(views, '%d.%d' % (gone.pid, n))
+    d = os.path.join(views, '%d.%d' % (dead, n))
     os.mkdir(d)
     socket.socket(socket.AF_UNIX).bind(os.path.join(d, 'nvim.sock'))\n";
 
@@ -164,7 +170,8 @@ fn a_far_side_editor_whose_check_hangs_costs_the_spawn_one_bound() {
     let runtime = far("rt-hang");
     let checks = far("hang-checks");
     on_far_side(&format!(
-        "python3 - '{runtime}' {UNCHECKED} <<'EOF'\n{PLANT_REFUSED}EOF"
+        "rm -rf '{runtime}' '{checks}' '{checks}.first' '{checks}.embed' && \
+         python3 - '{runtime}' {UNCHECKED} <<'EOF'\n{PLANT_REFUSED}EOF"
     ));
     let engine = Engine::spawn(
         remote_in(&far("nvim-hanging"), &runtime)

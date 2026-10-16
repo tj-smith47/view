@@ -4,6 +4,11 @@
 use super::{late_attach_cmd, swap_recovery_cmd, EngineConfig, RemoteSpec};
 use crate::handle::EngineError;
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::Child;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Builds the single string `ssh` hands to the remote shell for re-parsing.
 ///
@@ -182,4 +187,124 @@ pub(super) fn shell_quote(token: &[u8]) -> Vec<u8> {
     }
     quoted.push(b'\'');
     quoted
+}
+
+/// A child's standard output that counts the bytes read through it, so a
+/// remote spawn whose handshake times out can say how much its client
+/// passed back from the far side.
+pub(super) struct Counted<R> {
+    pub(super) inner: R,
+    pub(super) bytes: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.bytes
+            .fetch_add(u64::try_from(read).unwrap_or(u64::MAX), Ordering::Relaxed);
+        Ok(read)
+    }
+}
+
+/// The file the ssh client `program` was run from: `program` itself where
+/// it names a path, else the first `PATH` entry holding an executable of
+/// that name, which is the search `exec` makes.
+#[cfg(unix)]
+pub(super) fn client_program(program: &OsStr, _child: &Child) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    if program.as_encoded_bytes().contains(&b'/') {
+        return PathBuf::from(program);
+    }
+    std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map(|dir| dir.join(program))
+                .find(|candidate| {
+                    std::fs::metadata(candidate)
+                        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                })
+        })
+        .unwrap_or_else(|| PathBuf::from(program))
+}
+
+/// The image Windows started the ssh client `child` from. `Command`
+/// searches the application and system directories ahead of `PATH`, so the
+/// process itself is asked; `program` stands in where it cannot answer.
+#[cfg(windows)]
+pub(super) fn client_program(program: &OsStr, child: &Child) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
+    let mut name = vec![0_u16; 32_768];
+    let mut len = u32::try_from(name.len()).unwrap_or(u32::MAX);
+    // SAFETY: the handle is the child's own and stays open for the call,
+    // and `len` holds the length of `name` in UTF-16 units.
+    #[allow(unsafe_code)]
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            child.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            name.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    match usize::try_from(len) {
+        Ok(len) if ok != 0 && len <= name.len() => PathBuf::from(OsString::from_wide(&name[..len])),
+        _ => PathBuf::from(program),
+    }
+}
+
+/// The ssh client `program` as given, where no platform search applies.
+#[cfg(not(any(unix, windows)))]
+pub(super) fn client_program(program: &OsStr, _child: &Child) -> PathBuf {
+    PathBuf::from(program)
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::client_program;
+    use std::ffi::OsStr;
+    #[cfg(unix)]
+    use std::path::Path;
+
+    /// A bare client name is named by the file the `PATH` search runs, and
+    /// a client named by path as given.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_is_named_by_the_file_that_ran() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let bare = client_program(OsStr::new("sh"), &child);
+        let named = client_program(OsStr::new("./no/such/ssh"), &child);
+        child.wait().unwrap();
+        assert!(
+            bare.is_absolute() && bare.is_file() && bare.ends_with("sh"),
+            "{bare:?}"
+        );
+        assert_eq!(named, Path::new("./no/such/ssh"));
+    }
+
+    /// A bare client name is named by the image Windows started, which the
+    /// name alone does not give.
+    #[cfg(windows)]
+    #[test]
+    fn a_client_is_named_by_the_image_that_ran() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let named = client_program(OsStr::new("cmd"), &child);
+        child.wait().unwrap();
+        assert!(named.is_absolute() && named.is_file(), "{named:?}");
+        assert!(
+            named
+                .file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case("cmd.exe")),
+            "{named:?}"
+        );
+    }
 }

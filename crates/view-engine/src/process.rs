@@ -326,7 +326,8 @@ pub struct EngineConfig {
     /// Maximum time to wait for the `nvim_get_api_info` handshake response
     /// during [`Engine::spawn`]. Defaults to 5 seconds. A process that
     /// spawns but never replies (wedged, wrong binary, hung under a
-    /// debugger) fails `spawn()` with `EngineError::Timeout` instead of
+    /// debugger) fails `spawn()` with `EngineError::Timeout`, or
+    /// `EngineError::RemoteHandshakeTimeout` for a remote spawn, instead of
     /// blocking the caller forever; the child is reaped before the error
     /// is returned.
     pub handshake_timeout: Duration,
@@ -1304,10 +1305,13 @@ impl Engine {
             .0
             .as_mut()
             .ok_or_else(|| EngineError::Io(std::io::Error::other("child slot empty")))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| EngineError::Io(std::io::Error::other("stdout pipe not captured")))?;
+        let relayed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let stdout = remote::Counted {
+            inner: child.stdout.take().ok_or_else(|| {
+                EngineError::Io(std::io::Error::other("stdout pipe not captured"))
+            })?,
+            bytes: Arc::clone(&relayed),
+        };
         let stderr = child
             .stderr
             .take()
@@ -1359,6 +1363,22 @@ impl Engine {
             match handle.request_timeout("nvim_get_api_info", vec![], cfg.handshake_timeout) {
                 Ok(reply) => decode_api_info(reply)?,
                 Err(err) => {
+                    let err = match err {
+                        EngineError::Timeout { timeout, .. } if remote => {
+                            let program = command_line
+                                .first()
+                                .map_or(OsStr::new(""), OsString::as_os_str);
+                            EngineError::RemoteHandshakeTimeout {
+                                ssh: guard.0.as_ref().map_or_else(
+                                    || PathBuf::from(program),
+                                    |child| remote::client_program(program, child),
+                                ),
+                                relayed: relayed.load(std::sync::atomic::Ordering::Relaxed),
+                                timeout,
+                            }
+                        }
+                        err => err,
+                    };
                     // unreachable else: nothing clears guard.0 before this point
                     let killed = guard
                         .0

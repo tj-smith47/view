@@ -8,6 +8,11 @@ use view_engine::process::{Engine, EngineConfig};
 use view_engine::HEARTBEAT_PROBE_INTERVAL;
 
 #[cfg(unix)]
+const OPEN: &str = "descriptors";
+#[cfg(windows)]
+const OPEN: &str = "handles";
+
+#[cfg(unix)]
 fn open_descriptors() -> usize {
     std::fs::read_dir("/dev/fd").unwrap().count()
 }
@@ -46,6 +51,6 @@ fn a_dropped_engine_leaves_no_descriptor_open() {
     assert_eq!(
         open_descriptors(),
         before,
-        "ten dropped engines left descriptors open"
+        "ten dropped engines left {OPEN} open"
     );
 }

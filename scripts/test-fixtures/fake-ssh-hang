@@ -10,4 +10,4 @@
 # it, with nothing on screen to say why.
 set -eu
 
-sleep 30
+exec sleep 30

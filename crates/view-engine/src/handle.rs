@@ -62,6 +62,23 @@ pub enum EngineError {
         /// The timeout duration that elapsed without a response.
         timeout: Duration,
     },
+    /// A remote spawn's editor did not answer the handshake within the
+    /// spawn's timeout. Raised by [`crate::process::Engine::spawn`] in place
+    /// of [`Timeout`](Self::Timeout) when the child is an ssh client.
+    #[error(
+        "no answer to the editor handshake within {timeout:?} through the ssh \
+         client {}, which relayed {relayed} bytes back",
+        ssh.display()
+    )]
+    RemoteHandshakeTimeout {
+        /// The client program that ran, as the spawn resolved it.
+        ssh: std::path::PathBuf,
+        /// The bytes the client passed back from the far side before the
+        /// spawn stopped waiting.
+        relayed: u64,
+        /// The handshake timeout that elapsed.
+        timeout: Duration,
+    },
 }
 
 /// A notification received from the engine (e.g., a `redraw` event).

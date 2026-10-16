@@ -676,15 +676,21 @@ fn an_address_the_caller_names_and_the_editor_cannot_bind_fails_the_spawn() {
 
 /// The Windows form of the test above: a pipe name the caller passes is
 /// not replaced, and an editor that cannot create it because this test
-/// already holds it fails the spawn in nvim's words.
+/// already holds it fails the spawn in nvim's words, after one start.
+///
+/// nvim writes one "Failed to start server" line to `NVIM_LOG_FILE` per
+/// start that cannot take its address, so the log counts the starts.
 #[cfg(windows)]
 #[test]
 fn a_pipe_the_caller_names_and_the_editor_cannot_create_fails_the_spawn() {
+    let scratch = view_test_support::ScratchDir::for_sockets("caller-pipe").unwrap();
+    let log = scratch.path().join("nvim.log");
     let name = format!(r"\\.\pipe\view-caller-{}", std::process::id());
     let _held = hold_pipe(&name);
     let err = Engine::spawn(
         EngineConfig::default()
             .with_arg("--clean")
+            .with_env("NVIM_LOG_FILE", &log)
             .with_arg("--listen")
             .with_arg(&name),
     )
@@ -693,6 +699,12 @@ fn a_pipe_the_caller_names_and_the_editor_cannot_create_fails_the_spawn() {
     assert!(
         err.to_string().contains("Failed to --listen"),
         "the spawn's error does not carry the refusal: {err}"
+    );
+    let logged = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(
+        logged.matches("Failed to start server").count(),
+        1,
+        "the caller's pipe was not tried exactly once:\n{logged}"
     );
 }
 

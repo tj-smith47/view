@@ -195,6 +195,9 @@ fn a_real_batch_mode_rejection_reports_instead_of_prompting() {
         Err(view_engine::EngineError::Timeout { method, timeout }) => {
             format!("the spawn waited out {timeout:?} for {method}")
         }
+        Err(view_engine::EngineError::RemoteHandshakeTimeout { timeout, .. }) => {
+            format!("the spawn waited out {timeout:?} for the handshake")
+        }
         Err(err) => err.to_string(),
     };
     let elapsed = started.elapsed();

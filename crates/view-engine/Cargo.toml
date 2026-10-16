@@ -121,4 +121,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Security",
     "Win32_System_IO",
     "Win32_System_Pipes",
+    # QueryFullProcessImageNameW names the ssh client a remote handshake
+    # timed out through.
+    "Win32_System_Threading",
 ] }

@@ -697,8 +697,8 @@ pub fn pid_in_process_table(pid: u32) -> bool {
 /// and on Linux `kill(pid, 0)` answers for thread ids as well, so a sweep
 /// test that named a reaped child saw its directory kept once the id was
 /// reused. The number is one past the host's pid ceiling: `pid_max` on
-/// Linux, `PID_MAX` (99999) on macOS, and past the 32-bit range Windows
-/// hands out in multiples of four.
+/// Linux and `PID_MAX` (99999) on macOS. Windows hands out pids in
+/// multiples of four, so `u32::MAX`, which is odd, is none.
 #[must_use]
 pub fn unholdable_pid() -> u32 {
     #[cfg(target_os = "linux")]
@@ -714,7 +714,7 @@ pub fn unholdable_pid() -> u32 {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        u32::MAX - 3
+        u32::MAX
     }
 }
 

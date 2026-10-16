@@ -1,0 +1,8 @@
+#!/bin/sh
+# A stand-in for a client that passes the first byte of an answer back and
+# then neither finishes it nor fails, for the count a timed-out handshake
+# reports of what the client relayed.
+set -eu
+
+printf '\224'
+exec sleep 30
