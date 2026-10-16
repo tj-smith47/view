@@ -882,7 +882,8 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
              #[path = \"near.rs\"]\nmod near;\n}\n\
              mod outer { mod inner; }\n\
              #[cfg(test)]\nmod climb {\n#[path = \"../sib/up.rs\"]\nmod up;\n}\n\
-             #[cfg(test)]\n#[path = \"./sib/../sib/top.rs\"]\nmod top;",
+             #[cfg(test)]\n#[path = \"./sib/../sib/top.rs\"]\nmod top;\n\
+             #[cfg(test)]\nmod two_up {\n#[path = \"../../src/two/lib_inline.rs\"]\nmod env;\n}",
         ),
         file(
             "x/src/hang.rs",
@@ -895,7 +896,14 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
                  crate::nest::helper::bind_nested(scratch.path()); }\n\
              }",
         ),
-        file("x/src/hang/tests.rs", &format!("fn in_the_module_file() {binds}")),
+        file(
+            "x/src/hang/tests.rs",
+            &format!(
+                "fn in_the_module_file() {binds}\n\
+                 #[cfg(test)]\nmod two_up {{\n#[path = \"../../two/tests_inline.rs\"]\nmod env;\n}}\n\
+                 #[cfg(test)]\n#[path = \"../../src/two/top.rs\"]\nmod two_top;"
+            ),
+        ),
         file("x/src/hang/tests/deeper.rs", &format!("fn under_the_module_directory() {binds}")),
         file(
             "x/src/testenv.rs",
@@ -916,6 +924,15 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
         file("x/src/outer/inner.rs", &format!("fn in_an_ungated_inline_module() {binds}")),
         file("x/src/sib/up.rs", &format!("fn climbed_out_of_an_inline_test_module() {binds}")),
         file("x/src/sib/top.rs", &format!("fn at_a_path_through_dot_and_dot_dot() {binds}")),
+        file(
+            "x/src/two/lib_inline.rs",
+            &format!("fn two_levels_up_from_an_inline_module_in_lib() {binds}"),
+        ),
+        file(
+            "x/src/hang/two/tests_inline.rs",
+            &format!("fn two_levels_up_from_an_inline_module_in_a_module_file() {binds}"),
+        ),
+        file("x/src/two/top.rs", &format!("fn two_levels_up_from_a_module_file() {binds}")),
     ];
     assert_eq!(
         test_module_files(&sources),
@@ -929,7 +946,10 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
             "x/src/nest/helper.rs",
             "x/src/nest/near.rs",
             "x/src/sib/up.rs",
-            "x/src/sib/top.rs"
+            "x/src/sib/top.rs",
+            "x/src/two/lib_inline.rs",
+            "x/src/hang/two/tests_inline.rs",
+            "x/src/two/top.rs"
         ],
         "the files a module gated on `test` is kept in, and only those"
     );
@@ -946,7 +966,10 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
             "x/src/nest/deep.rs:1: fn in_an_inline_test_module",
             "x/src/nest/near.rs:1: fn at_a_path_in_an_inline_test_module",
             "x/src/sib/up.rs:1: fn climbed_out_of_an_inline_test_module",
-            "x/src/sib/top.rs:1: fn at_a_path_through_dot_and_dot_dot"
+            "x/src/sib/top.rs:1: fn at_a_path_through_dot_and_dot_dot",
+            "x/src/two/lib_inline.rs:1: fn two_levels_up_from_an_inline_module_in_lib",
+            "x/src/hang/two/tests_inline.rs:1: fn two_levels_up_from_an_inline_module_in_a_module_file",
+            "x/src/two/top.rs:1: fn two_levels_up_from_a_module_file"
         ],
         "a test in a test module's own file, or one calling a helper there, and only those"
     );

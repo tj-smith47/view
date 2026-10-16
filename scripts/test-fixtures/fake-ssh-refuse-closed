@@ -1,0 +1,8 @@
+#!/bin/sh
+# A stand-in for a client whose far side writes nvim's listen refusal to
+# standard error and exits before answering anything, for a refusal that
+# reaches the caller in nvim's own words through a closed handshake.
+set -eu
+
+echo 'nvim: Failed to --listen: address already in use' >&2
+exit 1

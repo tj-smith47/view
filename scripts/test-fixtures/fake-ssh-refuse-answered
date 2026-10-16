@@ -1,0 +1,12 @@
+#!/bin/sh
+# A stand-in for a client whose far side answers the editor handshake's
+# first request, then writes nvim's listen refusal to standard error and
+# exits, for a refusal on the second request that reaches the caller in
+# nvim's own words through a closed handshake. The answer is the 30 bytes
+# fake-ssh-answered-closed writes.
+set -eu
+
+msgid=$(dd bs=1 count=3 2>/dev/null | od -An -tu1 | awk '{print $3}')
+printf '\224\001'"$(printf '\\%03o' "$msgid")"'\300\222\001\201\247version\202\245major\000\245minor\014'
+echo 'nvim: Failed to --listen: address already in use' >&2
+exit 1

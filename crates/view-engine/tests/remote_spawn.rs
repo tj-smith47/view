@@ -17,6 +17,7 @@ mod common;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use view_engine::handle::byte_count;
 use view_engine::process::{Engine, EngineConfig, RemoteSpec};
 use view_engine::{EngineError, Liveness, HEARTBEAT_PROBE_INTERVAL};
 use view_test_support::ScratchDir;
@@ -484,7 +485,7 @@ fn a_remote_handshake_that_times_out_names_the_client_and_what_it_relayed() {
         let message = err.to_string();
         assert!(
             message.contains(&ssh.display().to_string())
-                && message.contains(&format!("relayed {relayed} bytes")),
+                && message.contains(&format!("which relayed {} back", byte_count(relayed))),
             "{client}: {message}"
         );
     }
@@ -520,10 +521,65 @@ fn a_remote_handshake_that_closes_names_the_client_and_what_it_relayed() {
         let message = err.to_string();
         assert!(
             message.contains(&ssh.display().to_string())
-                && message.contains(&format!("relayed {relayed} bytes")),
+                && message.contains(&format!("which relayed {} back", byte_count(relayed))),
             "{client}: {message}"
         );
     }
+}
+
+/// nvim's refusal of its listen address reaches the caller in nvim's own
+/// words through a handshake that closed, whether the far side refused
+/// before answering anything or after answering the first request.
+#[test]
+fn a_far_side_refusal_wins_over_the_closed_handshake_it_ends_in() {
+    for client in ["fake-ssh-refuse-closed", "fake-ssh-refuse-answered"] {
+        let ssh = fixture(client);
+        let cfg = EngineConfig::default()
+            .with_remote(RemoteSpec::new("view-test-host").with_ssh_bin(&ssh))
+            .with_handshake_timeout(view_test_support::host_deadline(Duration::from_secs(5)));
+        let err = Engine::spawn(cfg)
+            .err()
+            .expect("a far side that refused its address was reported started");
+        let message = err.to_string();
+        assert!(
+            message.contains("Failed to --listen: address already in use"),
+            "{client}: the refusal must be reported in nvim's words: {err:?}"
+        );
+    }
+}
+
+/// A client that answers the first request, then closes its standard input
+/// and holds its standard output open, ends the spawn within two handshake
+/// timeouts, naming the client and the whole first answer it relayed.
+#[test]
+fn a_client_that_closes_its_input_and_holds_its_output_ends_the_spawn_in_bounded_time() {
+    let ssh = fixture("fake-ssh-answered-stdin-closed");
+    let handshake = view_test_support::host_deadline(Duration::from_secs(2));
+    let cfg = EngineConfig::default()
+        .with_remote(RemoteSpec::new("view-test-host").with_ssh_bin(&ssh))
+        .with_handshake_timeout(handshake);
+    let started = Instant::now();
+    let err = Engine::spawn(cfg)
+        .err()
+        .expect("a client that closed its input was reported started");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < handshake * 2,
+        "the spawn took {elapsed:?} against a {handshake:?} handshake timeout"
+    );
+    assert!(
+        matches!(
+            &err,
+            EngineError::RemoteHandshakeClosed { ssh: ran, relayed: 30 } if *ran == ssh
+        ),
+        "{err:?}"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains(&ssh.display().to_string())
+            && message.contains(&format!("which relayed {} back", byte_count(30))),
+        "{message}"
+    );
 }
 
 /// The failure mode a remote session actually meets: the connection drops

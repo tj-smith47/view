@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for a client that answers the editor handshake's first request,
+# then closes its standard input and holds its standard output open, for a
+# closed handshake whose relayed count is read while the client still runs.
+# The answer is the 30 bytes fake-ssh-answered-closed writes.
+set -eu
+
+msgid=$(dd bs=1 count=3 2>/dev/null | od -An -tu1 | awk '{print $3}')
+exec 0<&-
+printf '\224\001'"$(printf '\\%03o' "$msgid")"'\300\222\001\201\247version\202\245major\000\245minor\014'
+exec sleep 30

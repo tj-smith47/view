@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use view_engine::handle::EngineError;
+use view_engine::handle::{byte_count, EngineError};
 use view_engine::process::RemoteSpec;
 
 /// The command a diagnostic connection runs on the far side: the cheapest
@@ -205,10 +205,10 @@ pub(crate) fn spawn_failure_context(remote: &RemoteSpec, err: &EngineError) -> S
         // or host-key refusal takes under BatchMode
         EngineError::Closed => reachability_message(remote, probe_connection(remote)),
         EngineError::RemoteHandshakeClosed { ssh, relayed } => format!(
-            "{} The client was {}, and it relayed {relayed} bytes back from \
-             the far side.",
+            "{} The client was {}, and it relayed {} back from the far side.",
             reachability_message(remote, probe_connection(remote)),
-            ssh.display()
+            ssh.display(),
+            byte_count(*relayed)
         ),
         // the client was still working when view stopped waiting, so nothing
         // has failed yet and there is nothing to diagnose: a second
@@ -223,8 +223,8 @@ pub(crate) fn spawn_failure_context(remote: &RemoteSpec, err: &EngineError) -> S
         } => format!(
             "view: nothing answered the editor handshake on {} within \
              {timeout:?}, and the ssh client was still working when view \
-             stopped waiting. The client was {}, and it relayed {relayed} \
-             bytes back from the far side. A client that has neither \
+             stopped waiting. The client was {}, and it relayed {} back \
+             from the far side. A client that has neither \
              connected nor failed by then is usually waiting on a port that \
              silently drops packets rather than refusing them (a firewall in \
              between), or on a far side that accepted the connection and is \
@@ -233,6 +233,7 @@ pub(crate) fn spawn_failure_context(remote: &RemoteSpec, err: &EngineError) -> S
              prints the client's own reason for it.",
             remote.target,
             ssh.display(),
+            byte_count(*relayed),
             remote.remote_nvim_bin,
             remote.target,
             remote.remote_nvim_bin
@@ -1188,7 +1189,7 @@ mod tests {
         );
         assert!(
             message.contains(r"The client was C:\Windows\System32\OpenSSH\ssh.exe")
-                && message.contains("it relayed 1 bytes back"),
+                && message.contains("it relayed 1 byte back"),
             "the closed-handshake message must name the client that ran and \
              what it relayed: {message}"
         );

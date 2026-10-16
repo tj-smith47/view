@@ -3,8 +3,8 @@
 //! cannot listen anywhere, cannot bind it after a flood of standard error,
 //! or hangs on the start-up sweep's check.
 //!
-//! Every test here is ignored, since it needs a host that answers ssh
-//! without a prompt. `scripts/acceptance/remote-socket.sh` copies the
+//! Every test here but the Windows stand-in one is ignored, since it needs
+//! a host that answers ssh without a prompt. `scripts/acceptance/remote-socket.sh` copies the
 //! stand-ins to that host and runs them, naming it in
 //! `VIEW_REMOTE_HOST`, the stand-ins' directory there in
 //! `VIEW_REMOTE_FIXTURES`, and the host's editor in `VIEW_REMOTE_NVIM`. The
@@ -206,5 +206,31 @@ fn a_far_side_editor_whose_check_hangs_costs_the_spawn_one_bound() {
     assert!(
         checked_for < bound.total(),
         "the far side checked for {checked_for:?} against a bound of {bound}"
+    );
+}
+
+/// A Windows client whose far side answers the first handshake request and
+/// then exits closes the second request, and the spawn names the client and
+/// the whole first answer it relayed.
+#[cfg(windows)]
+#[test]
+fn a_windows_client_that_closes_after_the_first_answer_names_what_it_relayed() {
+    let ssh = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the crate sits two levels under the workspace root")
+        .join(r"scripts\test-fixtures\fake-ssh-answered-closed.cmd");
+    let cfg = EngineConfig::default()
+        .with_remote(RemoteSpec::new("view-test-host").with_ssh_bin(&ssh))
+        .with_handshake_timeout(view_test_support::host_deadline(Duration::from_secs(15)));
+    let err = Engine::spawn(cfg)
+        .err()
+        .expect("a client that exited after one answer was reported started");
+    assert!(
+        matches!(
+            &err,
+            view_engine::EngineError::RemoteHandshakeClosed { ssh: ran, relayed: 30 } if *ran == ssh
+        ),
+        "{err:?}"
     );
 }

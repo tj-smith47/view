@@ -67,8 +67,9 @@ pub enum EngineError {
     /// of [`Timeout`](Self::Timeout) when the child is an ssh client.
     #[error(
         "no answer to the editor handshake within {timeout:?} through the ssh \
-         client {}, which relayed {relayed} bytes back",
-        ssh.display()
+         client {}, which relayed {} back",
+        ssh.display(),
+        byte_count(*relayed)
     )]
     RemoteHandshakeTimeout {
         /// The client program that ran, as the spawn resolved it.
@@ -84,8 +85,9 @@ pub enum EngineError {
     /// [`Closed`](Self::Closed) when the child is an ssh client.
     #[error(
         "the connection closed before the editor handshake completed, through \
-         the ssh client {}, which relayed {relayed} bytes back",
-        ssh.display()
+         the ssh client {}, which relayed {} back",
+        ssh.display(),
+        byte_count(*relayed)
     )]
     RemoteHandshakeClosed {
         /// The client program that ran, as the spawn resolved it.
@@ -94,6 +96,15 @@ pub enum EngineError {
         /// connection closed.
         relayed: u64,
     },
+}
+
+/// A count of bytes in words: `1 byte`, otherwise `N bytes`.
+pub fn byte_count(count: u64) -> String {
+    if count == 1 {
+        "1 byte".to_owned()
+    } else {
+        format!("{count} bytes")
+    }
 }
 
 /// A notification received from the engine (e.g., a `redraw` event).
@@ -1702,6 +1713,14 @@ mod tests {
     use crate::rpc::RpcMessage;
     use rmpv::Value;
     use view_core::msg::RegisterType;
+
+    /// One byte is written singular, and every other count plural.
+    #[test]
+    fn a_byte_count_is_singular_only_for_one() {
+        assert_eq!(byte_count(0), "0 bytes");
+        assert_eq!(byte_count(1), "1 byte");
+        assert_eq!(byte_count(2), "2 bytes");
+    }
 
     /// An absolute fixture path in this platform's own shape: a hold is
     /// refused unless its path is absolute, and a POSIX-rooted literal is
