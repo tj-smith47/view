@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for a client whose far side answers the editor handshake's
+# first request and then exits before the next one is answered, for the
+# client and the count a closed handshake reports once an answer came back.
+# The answer is the 30 bytes of the smallest reply the handshake accepts:
+# channel 1, API version 0.12.
+set -eu
+
+msgid=$(dd bs=1 count=3 2>/dev/null | od -An -tu1 | awk '{print $3}')
+printf '\224\001'"$(printf '\\%03o' "$msgid")"'\300\222\001\201\247version\202\245major\000\245minor\014'
+exit 255

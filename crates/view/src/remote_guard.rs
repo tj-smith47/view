@@ -204,6 +204,12 @@ pub(crate) fn spawn_failure_context(remote: &RemoteSpec, err: &EngineError) -> S
         // that exits without running anything is the shape an authentication
         // or host-key refusal takes under BatchMode
         EngineError::Closed => reachability_message(remote, probe_connection(remote)),
+        EngineError::RemoteHandshakeClosed { ssh, relayed } => format!(
+            "{} The client was {}, and it relayed {relayed} bytes back from \
+             the far side.",
+            reachability_message(remote, probe_connection(remote)),
+            ssh.display()
+        ),
         // the client was still working when view stopped waiting, so nothing
         // has failed yet and there is nothing to diagnose: a second
         // connection would sit in the same wait, and the caller is already
@@ -1161,6 +1167,30 @@ mod tests {
         assert!(
             message.contains("Permission denied (publickey)."),
             "the client's own words must survive into the guidance: {message}"
+        );
+    }
+
+    /// A remote spawn's closed channel is diagnosed the same way, and the
+    /// message names the client that ran and what it passed back.
+    #[test]
+    fn a_closed_remote_handshake_names_the_client_and_what_it_relayed() {
+        let spec = RemoteSpec::new("view-test-host").with_ssh_bin(refusing_client());
+        let message = spawn_failure_context(
+            &spec,
+            &EngineError::RemoteHandshakeClosed {
+                ssh: PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"),
+                relayed: 1,
+            },
+        );
+        assert!(
+            message.contains("could not open a session on view-test-host"),
+            "{message}"
+        );
+        assert!(
+            message.contains(r"The client was C:\Windows\System32\OpenSSH\ssh.exe")
+                && message.contains("it relayed 1 bytes back"),
+            "the closed-handshake message must name the client that ran and \
+             what it relayed: {message}"
         );
     }
 

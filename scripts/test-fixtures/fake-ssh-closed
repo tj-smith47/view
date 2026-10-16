@@ -1,0 +1,7 @@
+#!/bin/sh
+# A stand-in for a client whose connection closes before the far side
+# answers anything: it relays nothing and exits, for the client and the
+# count a closed handshake reports.
+set -eu
+
+exit 255

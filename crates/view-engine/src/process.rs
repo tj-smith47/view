@@ -1209,7 +1209,10 @@ impl Engine {
     /// Returns `EngineError::Io` if the process fails to spawn or its pipes
     /// cannot be captured, or the error returned by the handshake request
     /// itself (`EngineError::Rpc`, `Remote`, `Closed`, or `Timeout` if the
-    /// engine does not answer within `cfg.handshake_timeout`). On any error
+    /// engine does not answer within `cfg.handshake_timeout`). A remote
+    /// spawn returns `RemoteHandshakeTimeout` in place of `Timeout` and
+    /// `RemoteHandshakeClosed` in place of `Closed`, each naming the ssh
+    /// client that ran and the bytes it relayed. On any error
     /// after a successful process spawn, the child is killed and reaped
     /// before the error is returned; no zombie survives a failed `spawn`.
     ///
@@ -1359,26 +1362,41 @@ impl Engine {
         };
         #[cfg(not(any(unix, windows)))]
         let handle = EngineHandle::start_pumped(stdout, stdin, Arc::clone(&pump));
+        // a remote handshake the far side never completed names the client
+        // that ran and what it relayed, which tells one ssh build from
+        // another on a host that has two
+        let unanswered = |guard: &ChildGuard, err: EngineError| {
+            if !remote {
+                return err;
+            }
+            let program = command_line
+                .first()
+                .map_or(OsStr::new(""), OsString::as_os_str);
+            let ssh = guard.0.as_ref().map_or_else(
+                || PathBuf::from(program),
+                |child| remote::client_program(program, child),
+            );
+            // a close the writer saw first can reach here before the reader
+            // has counted what the client relayed ahead of its end of file
+            if matches!(err, EngineError::Closed) {
+                handle.wait_until_settled(cfg.handshake_timeout);
+            }
+            let relayed = relayed.load(std::sync::atomic::Ordering::Relaxed);
+            match err {
+                EngineError::Timeout { timeout, .. } => EngineError::RemoteHandshakeTimeout {
+                    ssh,
+                    relayed,
+                    timeout,
+                },
+                EngineError::Closed => EngineError::RemoteHandshakeClosed { ssh, relayed },
+                err => err,
+            }
+        };
         let api_info =
             match handle.request_timeout("nvim_get_api_info", vec![], cfg.handshake_timeout) {
                 Ok(reply) => decode_api_info(reply)?,
                 Err(err) => {
-                    let err = match err {
-                        EngineError::Timeout { timeout, .. } if remote => {
-                            let program = command_line
-                                .first()
-                                .map_or(OsStr::new(""), OsString::as_os_str);
-                            EngineError::RemoteHandshakeTimeout {
-                                ssh: guard.0.as_ref().map_or_else(
-                                    || PathBuf::from(program),
-                                    |child| remote::client_program(program, child),
-                                ),
-                                relayed: relayed.load(std::sync::atomic::Ordering::Relaxed),
-                                timeout,
-                            }
-                        }
-                        err => err,
-                    };
+                    let err = unanswered(&guard, err);
                     // unreachable else: nothing clears guard.0 before this point
                     let killed = guard
                         .0
@@ -1397,7 +1415,10 @@ impl Engine {
         let servername = vec![Value::from("servername")];
         handle
             .request_timeout("nvim_get_vvar", servername, cfg.handshake_timeout)
-            .map_err(|err| refused(&mut guard, err))?;
+            .map_err(|err| {
+                let err = unanswered(&guard, err);
+                refused(&mut guard, err)
+            })?;
         crate::swap_off::follow_no_swap(&handle, &cfg.extra_args, cfg.handshake_timeout)
             .map_err(SpawnAttempt::Fatal)?;
         // handshake succeeded: disarm the guard and hand the child to the

@@ -79,6 +79,21 @@ pub enum EngineError {
         /// The handshake timeout that elapsed.
         timeout: Duration,
     },
+    /// A remote spawn's connection closed before the editor handshake
+    /// completed. Raised by [`crate::process::Engine::spawn`] in place of
+    /// [`Closed`](Self::Closed) when the child is an ssh client.
+    #[error(
+        "the connection closed before the editor handshake completed, through \
+         the ssh client {}, which relayed {relayed} bytes back",
+        ssh.display()
+    )]
+    RemoteHandshakeClosed {
+        /// The client program that ran, as the spawn resolved it.
+        ssh: std::path::PathBuf,
+        /// The bytes the client passed back from the far side before the
+        /// connection closed.
+        relayed: u64,
+    },
 }
 
 /// A notification received from the engine (e.g., a `redraw` event).

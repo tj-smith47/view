@@ -746,8 +746,8 @@ fn test_module_files(sources: &[(String, String)]) -> Vec<String> {
                 Some(text[quote + 1..end].to_owned())
             });
             match path {
-                Some(path) if within.is_empty() => files.push(format!("{dir}/{path}")),
-                Some(path) => files.push(format!("{}{within}/{path}", module_dir(file))),
+                Some(path) if within.is_empty() => files.push(folded(&format!("{dir}/{path}"))),
+                Some(path) => files.push(folded(&format!("{}{within}/{path}", module_dir(file)))),
                 None => modules.push(format!("{}{within}/{name}", module_dir(file))),
             }
         }
@@ -764,6 +764,23 @@ fn test_module_files(sources: &[(String, String)]) -> Vec<String> {
         })
         .cloned()
         .collect()
+}
+
+/// `path` with each `.` dropped and each `..` taking the component before
+/// it, which is the file the OS opens where every directory on the way
+/// exists.
+fn folded(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "." | "" => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 /// The directory the modules `file` declares out of line are kept in: its
@@ -863,7 +880,9 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
              #[path = \"away.rs\"]\n#[cfg(test)]\nmod first;\n\
              #[cfg(test)]\nmod nest {\npub(super) mod deep;\npub(crate) mod helper;\n\
              #[path = \"near.rs\"]\nmod near;\n}\n\
-             mod outer { mod inner; }",
+             mod outer { mod inner; }\n\
+             #[cfg(test)]\nmod climb {\n#[path = \"../sib/up.rs\"]\nmod up;\n}\n\
+             #[cfg(test)]\n#[path = \"./sib/../sib/top.rs\"]\nmod top;",
         ),
         file(
             "x/src/hang.rs",
@@ -895,6 +914,8 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
         ),
         file("x/src/nest/near.rs", &format!("fn at_a_path_in_an_inline_test_module() {binds}")),
         file("x/src/outer/inner.rs", &format!("fn in_an_ungated_inline_module() {binds}")),
+        file("x/src/sib/up.rs", &format!("fn climbed_out_of_an_inline_test_module() {binds}")),
+        file("x/src/sib/top.rs", &format!("fn at_a_path_through_dot_and_dot_dot() {binds}")),
     ];
     assert_eq!(
         test_module_files(&sources),
@@ -906,7 +927,9 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
             "x/src/away.rs",
             "x/src/nest/deep.rs",
             "x/src/nest/helper.rs",
-            "x/src/nest/near.rs"
+            "x/src/nest/near.rs",
+            "x/src/sib/up.rs",
+            "x/src/sib/top.rs"
         ],
         "the files a module gated on `test` is kept in, and only those"
     );
@@ -921,7 +944,9 @@ fn the_socket_walk_reads_a_test_module_kept_in_its_own_file() {
             "x/src/probes/far.rs:1: fn at_its_path",
             "x/src/away.rs:1: fn path_before_cfg",
             "x/src/nest/deep.rs:1: fn in_an_inline_test_module",
-            "x/src/nest/near.rs:1: fn at_a_path_in_an_inline_test_module"
+            "x/src/nest/near.rs:1: fn at_a_path_in_an_inline_test_module",
+            "x/src/sib/up.rs:1: fn climbed_out_of_an_inline_test_module",
+            "x/src/sib/top.rs:1: fn at_a_path_through_dot_and_dot_dot"
         ],
         "a test in a test module's own file, or one calling a helper there, and only those"
     );

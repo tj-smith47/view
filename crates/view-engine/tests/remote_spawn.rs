@@ -490,6 +490,42 @@ fn a_remote_handshake_that_times_out_names_the_client_and_what_it_relayed() {
     }
 }
 
+/// A connection that closes before the handshake completes names the
+/// client that ran and the bytes it passed back: none from a client that
+/// exits at once, the one byte of an answer a client relayed before it
+/// exited, and the whole first answer from a far side that closed before
+/// answering the request after it.
+#[test]
+fn a_remote_handshake_that_closes_names_the_client_and_what_it_relayed() {
+    for (client, relayed) in [
+        ("fake-ssh-closed", 0),
+        ("fake-ssh-partial-closed", 1),
+        ("fake-ssh-answered-closed", 30),
+    ] {
+        let ssh = fixture(client);
+        let cfg = EngineConfig::default()
+            .with_remote(RemoteSpec::new("view-test-host").with_ssh_bin(&ssh))
+            .with_handshake_timeout(view_test_support::host_deadline(Duration::from_secs(5)));
+        let err = Engine::spawn(cfg)
+            .err()
+            .expect("a client that exited before answering was reported started");
+        assert!(
+            matches!(
+                &err,
+                EngineError::RemoteHandshakeClosed { ssh: ran, relayed: count }
+                    if *ran == ssh && *count == relayed
+            ),
+            "{client}: {err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains(&ssh.display().to_string())
+                && message.contains(&format!("relayed {relayed} bytes")),
+            "{client}: {message}"
+        );
+    }
+}
+
 /// The failure mode a remote session actually meets: the connection drops
 /// mid-session. Nothing in the remote path special-cases it, and that is the
 /// claim under test -- a client process killed out from under a live session

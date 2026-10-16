@@ -1,0 +1,8 @@
+#!/bin/sh
+# A stand-in for a client that passes the first byte of an answer back and
+# then exits, for the count a closed handshake reports of what the client
+# relayed.
+set -eu
+
+printf '\224'
+exit 255
