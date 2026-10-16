@@ -716,10 +716,16 @@ read otherwise than nvim's in these cases:
   completes it;
 - the handler raises a second error, or sets its answer after the error;
 - the handler raises inside a `try` with no `catch`;
-- a `:redir` is open across the edit, or a command is chained after an
-  edit answered Quit, Abort or Recover;
+- a `:redir` open across the edit holds the line the read writes, a
+  `BufReadCmd` frame in the error header, an empty line, or an error's text
+  at another column, which nvim's capture does not;
+- a `:redir` open across the edit holds the attention text, or, in a
+  request answered Recover, misses the recovery text;
+- a command is chained after an edit answered Quit, Abort or Recover;
 - the edit runs under `:silent` or `:silent!`;
 - a recovery inside a request or a `try` reports `E308`;
+- a typed edit under `:silent` answered Recover shows the `Using swap file`
+  and `Original file` lines nvim leaves out;
 - a Lua handler reports through `nvim_echo` or `vim.notify` it saved while
   the config loaded, or reports and then raises with `error()`;
 - a Vimscript handler reports through `nvim_echo` with `err`,
@@ -731,8 +737,7 @@ read otherwise than nvim's in these cases:
 - the session has given the notifications back to nvim, and an error whose
   first line takes two rows asks for Enter once more.
 
-88 more cells differ in ways no case above names: 8 cells of the population
-and 80 cells of the shapes reviews tried by hand. Every other cell reads as
-nvim's. Each cell is listed with its cause, and those 88 under `open` and
-`probe`, in
+80 more cells differ in ways no case above names, all of them shapes reviews
+tried by hand. Every other cell reads as nvim's. Each cell is listed with its
+cause, and those 80 under `probe`, in
 `crates/view-engine/tests/fixtures/open_handoff_population/verdicts.tsv`.

@@ -1399,8 +1399,8 @@ struct LabelledCell<'a> {
 }
 
 impl LabelledCell<'_> {
-    /// Whether the handler leaves with an error, which `D2`, `D1-second`
-    /// and `D13/D16` state that it did.
+    /// Whether the handler leaves with an error, which `D2`, `D1-second`,
+    /// `D1-try`, `N-3` and `D13/D16` state that it did.
     fn raised(&self) -> bool {
         self.shape == "then-error"
             || !QUIET_REPORTERS.contains(&self.rep)
@@ -1438,18 +1438,25 @@ impl LabelledCell<'_> {
             "D10-thrown" => typed && second && self.rep == "v-throw",
             "D2" => typed && self.key() == 'a' && self.raised(),
             "D3" => self.request && self.answer == "b:r",
-            "D9" | "N-2" | "N-7" => self.inv == "redir" && has("cap"),
+            "D9" | "N-2" => self.inv == "redir" && has("cap"),
+            "N-7" => self.request && self.inv == "redir" && self.key() == 'r' && has("cap"),
             "D1-second" => typed && second && self.raised(),
             "D1-after" => typed && self.answer.starts_with("a:"),
-            "D1-try" | "N-3" => typed && try_no_catch,
+            "D1-try" | "N-3" => typed && try_no_catch && self.raised(),
             "D14" => self.inv == "silent!" && self.rep == "v-echomsg",
             "D6" => self.state == "noext" && has("rpc"),
             "N-1" => self.inv == "second" && matches!(self.key(), 'q' | 'a' | 'r'),
-            "N-4" => self.key() == 'r',
+            "N-4" => self.key() == 'r' && self.inv == "try",
             "N-6" => self.rep == "v-echo" && silent,
             "N-8" => self.request && self.key() == 'a' && self.inv == "try",
             "N-9" => self.shape == "sched" && self.unanswered() && has("errmsg"),
             "N-10" => self.request && self.inv == "silent!" && try_no_catch && has("rpc"),
+            "N-11" => {
+                typed
+                    && self.inv == "silent"
+                    && self.key() == 'r'
+                    && (has("messages") || has("drawn"))
+            }
             "V-1" => typed && self.shape == "abort",
             "V-2" => self.inv == "silent!" && self.unanswered() && has("errmsg"),
             "C-1" => matches!(self.rep, "l-cached-echo" | "l-cached-notify"),
@@ -1536,8 +1543,10 @@ fn every_cause_fits_the_cells_it_labels() {
     );
 }
 
-/// Cells whose cause was read off their recorded values by hand, one per
-/// cause the `v:errmsg` reporters carry and more spread across shapes.
+/// Cells whose cause was read off their whole recorded values by hand: one
+/// per cause the `v:errmsg` reporters carry, one or more per pair of causes a
+/// relabelling moved cells between, and cells holding a value longer than
+/// 600 characters.
 const HAND_CHECKED: &[(&str, &str, &str)] = &[
     ("A|v-set-errmsg|top|b:o|redir", "typed", "D9"),
     ("A|v-set-errmsg|top|b:o|bufload", "typed", "D5/D11"),
@@ -1551,7 +1560,7 @@ const HAND_CHECKED: &[(&str, &str, &str)] = &[
     ("A|v-set-errmsg|top2|b:q|second", "typed", "N-1"),
     ("A|v-set-errmsg|func|b:o|redir", "typed", "D9"),
     ("A|l-set-errmsg|then-error|b:r|plain", "request", "D3"),
-    ("A|l-set-errmsg|then-error|b:r|silent", "typed", "N-4"),
+    ("A|l-set-errmsg|then-error|b:r|silent", "typed", "N-11"),
     ("A|l-set-errmsg|then-error|b:r|redir", "request", "N-7"),
     ("A|l-set-errmsg|then-error|b:a|plain", "typed", "C-6"),
     ("A|l-set-errmsg|then-error|b:a|try", "typed", "D2"),
@@ -1572,6 +1581,130 @@ const HAND_CHECKED: &[(&str, &str, &str)] = &[
     ("A|v-set-errmsg|abort|a:q|second", "typed", "N-1"),
     ("A|v-set-errmsg|abort|n:o|plain", "typed", "D13"),
     ("A|v-set-errmsg|abort|n:o|plain", "request", "D15"),
+    ("A|l-cmd-echomsg|top|n:e|silent!", "typed", "C-7"),
+    ("A|l-cmd-echomsg|twice|b:r|silent", "typed", "C-7"),
+    ("A|l-cmd-echomsg|twice|n:o|silent!", "typed", "C-7"),
+    ("A|l-none|top|b:d|bufload", "request", "D5/D11"),
+    ("A|l-none|top|n:o|feedkeys", "request", "D15"),
+    ("A|l-none|top|n:q|try", "request", "D15"),
+    ("A|l-outwrite|pcall|b:e|bufload", "request", "D5/D11"),
+    ("A|l-outwrite|sched|n:e|second", "request", "D15"),
+    ("A|l-outwrite|top|b:a|bufload", "request", "D5/D11"),
+    ("A|l-outwrite|twice|b:r|silent", "typed", "C-7"),
+    ("A|l-outwrite|twice|n:q|try", "request", "D15"),
+    ("A|l-set-errmsg|pcall|n:o|bufload", "request", "D5/D11"),
+    ("A|l-set-errmsg|pcall|n:o|normal", "request", "D15"),
+    ("A|l-set-errmsg|top|a:e|bufload", "typed", "D5/D11"),
+    ("A|v-echo|func2|a:q|second", "typed", "N-1"),
+    ("A|v-echo|func2|n:o|second", "typed", "D13"),
+    ("A|v-echo|func2|n:q|silent!", "typed", "N-6"),
+    ("A|v-echo|top2|n:o|plain", "typed", "D13"),
+    ("A|v-echo|tryfin|a:q|second", "request", "N-1"),
+    ("A|v-echo|trync|n:o|silent!", "typed", "N-6"),
+    ("A|v-echomsg|abort|n:o|silent", "request", "C-4"),
+    ("A|v-echomsg|func|n:o|silent!", "request", "D14"),
+    ("A|v-echomsg|func2|b:r|silent", "typed", "C-4"),
+    ("A|v-echomsg|func2|n:o|silent!", "typed", "D14"),
+    ("A|v-echomsg|top|n:e|silent", "request", "C-4"),
+    ("A|v-echomsg|top2|b:r|silent", "typed", "C-4"),
+    ("A|v-echomsg|tryfin|b:a|silent", "typed", "C-4"),
+    ("A|v-echomsg|tryfin|n:e|silent", "typed", "C-4"),
+    ("A|v-echomsg|tryfin|n:o|silent", "typed", "C-4"),
+    ("A|v-echomsg|tryfin|n:q|silent", "typed", "C-4"),
+    ("A|v-echomsg|trync|b:a|silent", "typed", "C-4"),
+    ("A|v-echomsg|trync|n:e|silent", "typed", "C-4"),
+    ("A|v-echomsg|trync|n:o|silent", "typed", "C-4"),
+    ("A|v-echomsg|trync|n:q|silent", "typed", "C-4"),
+    ("A|v-none|top|b:q|second", "request", "N-1"),
+    ("A|v-none|top|b:q|second", "typed", "N-1"),
+    ("A|v-none|top|n:q|keepalt", "typed", "D13"),
+    ("A|v-set-errmsg|func|n:o|normal", "typed", "D13"),
+    ("A|v-set-errmsg|trync|b:q|second", "typed", "N-1"),
+    ("A|v-set-errmsg|trync|n:e|redir", "typed", "D13"),
+    ("A|v-silent-echoerr|func2|b:r|redir", "typed", "D9"),
+    ("A|v-silent-echoerr|top2|b:r|redir", "typed", "D9"),
+    ("A|v-user-au|func|b:r|silent", "typed", "N-11"),
+    ("A|v-nosuchfn|func|b:r|silent", "typed", "N-11"),
+    (
+        "A|l-errwriteln-ml|then-error|b:r|redir",
+        "typed",
+        "D1-second",
+    ),
+    ("A|l-notify-err|then-error|b:r|normal", "typed", "D1-second"),
+    ("A|v-notify|top2|b:r|feedkeys", "typed", "C-9"),
+    ("A|v-notify|func2|b:r|silent", "typed", "C-9"),
+    ("A|v-throw|trync|b:r|second", "typed", "D10"),
+    ("A|v-throw|func|b:r|second", "typed", "D10"),
+    ("A|v-echo-err|top|b:r|normal", "typed", "C-1-class"),
+    ("A|v-echo-err|top2|b:r|normal", "typed", "C-1-class"),
+    ("A|v-user-au|abort|b:r|redir", "typed", "D10+D9"),
+    ("A|v-func-echoerr|top|b:r|redir", "typed", "D10+D9"),
+    (
+        "A|l-echo-err-nohist|then-error|b:r|second",
+        "typed",
+        "D1-second",
+    ),
+    (
+        "A|l-cached-errwriteln|then-error|b:r|second",
+        "typed",
+        "D1-second",
+    ),
+    ("A|v-errwriteln-ml|abort|b:r|redir", "typed", "C-2"),
+    ("A|v-errwriteln-ml|func|b:r|normal", "typed", "C-2"),
+    ("A|v-throw|func|b:r|keepalt", "typed", "D10"),
+    ("A|v-throw|abort|b:r|feedkeys", "typed", "D10"),
+    ("A|v-echomsg|trync|b:o|silent", "typed", "C-4"),
+    ("A|l-outwrite|then-error|b:r|silent", "typed", "C-6"),
+    ("A|v-lua-error|top|b:r|redir", "typed", "D9"),
+    ("A|l-errwrite-nl|pcall|b:r|redir", "typed", "D9"),
+    ("A|v-let-undef|top2|b:r|redir", "typed", "D9"),
+    ("A|l-cmd-echoerr|twice|b:r|redir", "typed", "D9"),
+    ("A|l-cached-echo|pcall|b:r|redir", "typed", "C-1"),
+    ("A|l-cached-echo|top|b:r|feedkeys", "typed", "C-1"),
+    ("A|l-echo-err-nohist|top|b:r|silent", "typed", "N-11"),
+    (
+        "A|l-echo-err-nohist|then-error|b:r|silent",
+        "typed",
+        "C-6+N-11",
+    ),
+    ("A|v-throw|tryfin|b:r|plain", "typed", "D10"),
+    ("A|v-errwriteln-empty|func|b:r|silent", "typed", "N-11"),
+    ("A|l-notify-warn|then-error|b:r|silent", "typed", "N-11"),
+    ("A|l-echo-err-chunks|pcall|b:r|redir", "typed", "C-8"),
+    ("A|l-vimprint|sched|n:q|second", "typed", "N-1"),
+    ("A|v-echomsg|abort|b:r|silent", "typed", "C-4"),
+    ("A|v-throw|func2|b:r|normal", "typed", "D10"),
+    ("A|v-silent-echoerr|top2|n:o|redir", "typed", "D13"),
+    ("A|l-error|top|b:r|redir", "typed", "D9"),
+    ("A|v-throw|trync|b:r|redir", "typed", "D10+D9"),
+    ("A|v-lua-error|func2|b:e|second", "typed", "D1-second"),
+    ("A|v-silent-echoerr|trync|b:r|redir", "typed", "D9"),
+    ("A|l-exec2|top|b:r|redir", "typed", "D9"),
+    ("A|v-throw|func2|b:r|redir", "typed", "D10+D9"),
+    ("A|v-throw|func2|b:r|second", "typed", "D10"),
+    ("A|v-errwriteln-empty|func2|a:q|second", "typed", "N-1"),
+    (
+        "A|v-lua-error|func2|a:e|second",
+        "typed",
+        "D1-after+D1-second",
+    ),
+    (
+        "A|v-lua-error|func2|a:q|second",
+        "typed",
+        "D1-after+D1-second",
+    ),
+    ("A|v-nosuchfn|func2|b:r|feedkeys", "typed", "D1-second"),
+    ("A|v-lua-error|abort|b:r|plain", "typed", "D10"),
+    ("A|v-throw|top2|b:r|redir", "typed", "D9"),
+    ("A|v-lua-error|abort|b:r|redir", "typed", "D10+D9"),
+    ("A|v-lua-error|abort|b:r|silent", "typed", "N-11"),
+    ("A|v-notify|abort|b:r|redir", "typed", "C-9"),
+    ("A|v-echo-err|abort|b:r|redir", "typed", "C-1-class"),
+    ("A|v-echomsg|top|b:o|redir", "typed", "D9"),
+    ("A|v-echoerr|top|b:o|redir", "typed", "D9"),
+    ("A|v-echoerr|top|b:q|redir", "typed", "D9"),
+    ("A|v-silent-echoerr|top|b:q|redir", "typed", "D9"),
+    ("A|l-echo-err|top|b:q|redir", "typed", "D9"),
 ];
 
 #[test]
