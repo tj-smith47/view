@@ -138,7 +138,9 @@
 /// shares a surface's cells by them. nvim lays out a tabpage that was not
 /// shown during a terminal resize only when it is entered, so `TabEnter`
 /// keeps the sizes noted when the tabpage was last shown beside the ones
-/// nvim gave it, and the `WinResized` that follows reports them.
+/// nvim gave it and reports the layout. A report that finds a sidebar at its
+/// share clears the spread owed to it, so a hand move after the return is
+/// left as the person made it.
 ///
 /// [`SET_WINDOW_SIZE_CHUNK`]: super::native_window::SET_WINDOW_SIZE_CHUNK
 ///
@@ -305,6 +307,7 @@ vim.api.nvim_create_autocmd('TabEnter', {
       _G.view_resize[tab] = { from = from, raw = seen[tab] }
     end
     pcall(refill)
+    pcall(report, false)
   end,
 })
 local window_key, argument = false, false

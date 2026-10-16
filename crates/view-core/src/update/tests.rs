@@ -21798,6 +21798,47 @@ fn a_sidebar_on_another_tabpage_is_sized_when_its_tabpage_returns() {
     assert_eq!(window_widths(&again), [], "sized again at its share");
 }
 
+/// The report of the tabpage on its return, which finds the sidebar at its
+/// share after a resize and back while it was away, leaves nothing owed, so
+/// the person's next hand move of it is left as nvim made it.
+#[test]
+fn a_hand_move_after_a_resize_and_back_while_away_is_left_alone() {
+    use crate::native::geometry::share;
+    let mut m = sidebars_open(&[(
+        crate::native::geometry::NativeSurface::Agent,
+        crate::native::geometry::Anchor::Right,
+        30,
+    )]);
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![UiEvent::WinHide { grid: AGENT_GRID }, UiEvent::Flush]),
+    );
+    let _ = update(&mut m, grid_resized(50, 20));
+    let _ = update(&mut m, grid_resized(80, 24));
+    let entered = |width: u16| {
+        Msg::Redraw(vec![
+            UiEvent::WinPos {
+                grid: AGENT_GRID,
+                win: AGENT_WIN,
+                startrow: 0,
+                startcol: 80 - u64::from(width),
+                width: u64::from(width),
+                height: 24,
+            },
+            UiEvent::Flush,
+        ])
+    };
+    let returned = reported(&mut m, entered(share(80, 30)), 0, Some(&[]));
+    assert_eq!(window_widths(&returned), [], "sized at its share on return");
+    let moved = reported(&mut m, entered(1), 0, Some(&[]));
+    assert!(
+        !moved
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::SpreadWindowSize { .. }))),
+        "the hand move was undone by a spread owed before the return: {moved:?}"
+    );
+}
+
 /// The percent `[ui.surfaces.agent]` would read back after a restart moves
 /// with the resize key, so a panel closed and reopened -- or a session
 /// restarted -- comes back at the width the user actually left it.
