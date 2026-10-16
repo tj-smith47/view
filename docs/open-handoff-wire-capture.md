@@ -494,7 +494,8 @@ local function read_here(buf, file, cmdarg, typed)
       end)
     end
     vim.api.nvim_err_writeln = function(str)
-      via[#via + 1], said = { text = str }, str
+      -- nvim sets `v:errmsg` once for each line written
+      via[#via + 1], said = { text = str }, str:match('[^\n]*$')
       return writeln(str)
     end
     vim.api.nvim_echo = function(chunks, history, opts)
@@ -689,3 +690,38 @@ after ['A.txt', 1]
   the event name and the file's full path.
 - Once the queued callbacks have run, the window shows `A.txt` again and
   one buffer is listed, so `pic.png` is gone from `:ls`.
+
+## Where messages differ from nvim's
+
+An edit of a picture with a swap file runs the `SwapExists` autocommands of
+the config. When one of them answers the prompt and reports an error, the
+error and the messages around it can read otherwise than nvim's in these
+cases:
+
+- the edit is sent as a request, no autocommand answers, and the request
+  fails at the attention prompt nvim waits at;
+- the picture is read by `bufload()`, whose attention message comes before
+  the load returns;
+- no autocommand answers, and `E325` is left out of `v:errmsg` and
+  `:messages`;
+- the error is raised in a function or an autocommand the handler calls,
+  and its header leaves out the function or `User` autocommand nvim names;
+- the handler answers Abort and raises, and a typed edit shows no error;
+- the handler raises a second error, or sets its answer after the error;
+- the handler raises inside a `try` with no `catch`;
+- a `:redir` is open across the edit, or a command is chained after an
+  edit answered Quit, Abort or Recover;
+- the edit runs under `:silent` or `:silent!`;
+- a recovery inside a request or a `try` reports `E308`;
+- a Lua handler reports through `nvim_echo` or `vim.notify` it saved while
+  the config loaded, or reports and then raises with `error()`;
+- a Vimscript handler reports through `nvim_echo` with `err`,
+  `nvim_err_writeln` with two lines, `v:lua.vim.notify` or
+  `:lua nvim_err_writeln`;
+- a handler reports through `vim.cmd('echomsg')`, `nvim_out_write`, an
+  `nvim_echo` with `err` and more than one chunk, or `nvim_err_writeln` with
+  an empty string.
+
+The other cells of the population read as nvim's. The cells behind each
+case, and their counts, are listed in
+`crates/view-engine/tests/fixtures/open_handoff_population/verdicts.tsv`.

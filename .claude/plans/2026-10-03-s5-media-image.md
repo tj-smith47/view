@@ -656,3 +656,106 @@ mpv exits 4 when quit by a signal (Ctrl-C), which a user does on purpose. Recomm
   in `:edit`) reach the same dispatch."
   Commit: `feat(open): :e on a picture or a video opens it the way the tree does`
 - **F2:** no notice for mpv exit 0 or 4.
+
+
+## 8. The performance-and-stability session's ledger
+
+A task that has absorbed its hours leaves what it measured here and the
+work moves on.
+
+**T15 the open hand-off against bare nvim, the remaining differing cells**
+(2026-10-16, thirteen review rounds before this entry, and about three hours
+of machine time in the last one for two full recordings of the population).
+
+- *What remains.* The population in
+  `crates/view-engine/tests/open_handoff_population.rs` is 34,873 cases and
+  69,746 cells, a case typed and the same case sent as a request. 31,671
+  cells read as bare nvim does. The other 38,075 differ, each under a cause
+  `fixtures/open_handoff_population/verdicts.tsv` names, counted here from
+  that file. Causes starting with `D` are differences the chunk's doc
+  comment states; `N`, `V` and `C` are review findings with no route yet.
+
+| cause | cells | what differs |
+| --- | --- | --- |
+| `D15` | 6952 | an edit inside a request meets the attention prompt with no `SwapExists` answer: the request fails where nvim waits |
+| `D5/D11` | 6312 | a background load (`bufload()`): the attention message comes first and waits before the load returns |
+| `D13+D13/D16` | 5112 | no `SwapExists` answers: `E325` is kept in `v:errmsg` and `:messages` by nvim and not by the hand-off; no `SwapExists` answers and the handler raised: nvim shows the error and the hand-off does not |
+| `D10` | 4456 | an error raised below the handler: the header lacks the function or `User` autocommand nvim names |
+| `N-3` | 1488 | an error inside a `try` with no `catch`: its kind and header |
+| `D2` | 1414 | a handler answers Abort and raises: a typed edit shows no error |
+| `D3` | 1218 | a recovery from a swap file older than its file reports `E308` inside a request |
+| `D9` | 882 | a `:redir` open across the edit receives the line the read writes |
+| `N-1` | 796 | a command chained after an edit answered Quit, Abort or Recover |
+| `D1-second` | 767 | a handler raises a second error, which nvim shows as well |
+| `N-2` | 720 | a `:redir` capture holds the attention text |
+| `D13/D16+D5/D11` | 720 | no `SwapExists` answers and the handler raised: nvim shows the error and the hand-off does not; a background load (`bufload()`): the attention message comes first and waits before the load returns |
+| `N-4` | 682 | Recover inside a `try` shows `E308` |
+| `C-11` | 565 | `nvim_err_writeln` with an empty string |
+| `C-6` | 544 | a handler reports, then raises with `error()` |
+| `D1-second+D5/D11` | 532 | a handler raises a second error, which nvim shows as well; a background load (`bufload()`): the attention message comes first and waits before the load returns |
+| `D13/D16+D15` | 408 | no `SwapExists` answers and the handler raised: nvim shows the error and the hand-off does not; an edit inside a request meets the attention prompt with no `SwapExists` answer: the request fails where nvim waits |
+| `D13/D16` | 356 | no `SwapExists` answers and the handler raised: nvim shows the error and the hand-off does not |
+| `C-9` | 354 | a Vimscript handler calls `v:lua.vim.notify` at error level |
+| `D14` | 311 | under `:silent!` a Vimscript `:echomsg` is left out of `:messages` |
+| `C-10` | 295 | a Vimscript handler runs `:lua nvim_err_writeln` |
+| `N-9` | 289 | a scheduled error after an unanswered prompt: `v:errmsg` |
+| `D2+D5/D11` | 240 | a handler answers Abort and raises: a typed edit shows no error; a background load (`bufload()`): the attention message comes first and waits before the load returns |
+| `D1-after+D10` | 221 | an answer set after the error is the one nvim follows; an error raised below the handler: the header lacks the function or `User` autocommand nvim names |
+| `C-1` | 218 | a Lua handler reports through a reference to `nvim_echo` or `vim.notify` taken before the hand-off loaded |
+| `C-3-class` | 205 | an `nvim_echo` with `err` under `:silent` or `:silent!` |
+| `C-2` | 200 | a Vimscript handler calls `nvim_err_writeln` with two lines |
+| `N-10` | 196 | `:silent!` request, error in a `try` with no `catch`: nvim fails the request |
+| `D1-after+D1-second` | 195 | an answer set after the error is the one nvim follows; a handler raises a second error, which nvim shows as well |
+| `N-6` | 182 | an `:echo` under `:silent` is not drawn |
+| `C-1-class` | 170 | a Vimscript handler calls `nvim_echo` with `err` |
+| `N-7` | 168 | a `:redir` in a request misses the recovery text |
+| `N-8` | 166 | Abort inside a request in a `try`: nvim fails with `Keyboard interrupt`, the hand-off succeeds |
+| `C-7` | 148 | a handler reports through `vim.cmd('echomsg')` or `nvim_out_write` |
+| `C-8` | 144 | an `nvim_echo` with `err` and more than one chunk |
+| `probe` | 80 | review probes no class reads |
+| `C-4` | 74 | under `:silent`, a Vimscript `:echomsg` |
+| `C-3` | 50 | under `:silent`, a Lua handler reports through `print` or `vim.notify` at error or warning level |
+| `D6` | 48 | without `ext_messages`, a first line taking two rows asks for Enter once more |
+| `D1-after` | 43 | an answer set after the error is the one nvim follows |
+| `D1-try` | 42 | an error inside a `try` with no `catch` gives the read up in nvim |
+| `V-2` | 36 | `:silent!` with no answer: `v:errmsg` |
+| `D1-second+D10` | 32 | a handler raises a second error, which nvim shows as well; an error raised below the handler: the header lacks the function or `User` autocommand nvim names |
+| `D1-after+D1-second+D10` | 13 | an answer set after the error is the one nvim follows; a handler raises a second error, which nvim shows as well; an error raised below the handler: the header lacks the function or `User` autocommand nvim names |
+| `D10-thrown` | 10 | a value thrown after another error from the same handler shows a header nvim leaves out |
+| `open` | 8 | no class reads them; the eight typed cells are listed below |
+| `D10+D10-thrown` | 5 | an error raised below the handler: the header lacks the function or `User` autocommand nvim names; a value thrown after another error from the same handler shows a header nvim leaves out |
+| `D1-after+D9` | 4 | an answer set after the error is the one nvim follows; a `:redir` open across the edit receives the line the read writes |
+| `V-1` | 3 | an `abort` function: `:echoerr` does not end it and the answer after it is followed |
+| `D1-second+D10-thrown` | 1 | a handler raises a second error, which nvim shows as well; a value thrown after another error from the same handler shows a header nvim leaves out |
+
+  The eight `open` cells, all typed: `A|v-lua-error|func2|b:o|second`,
+  `A|v-lua-error|func2|b:e|second`, `A|v-lua-error|func2|a:e|second`,
+  `A|v-silent-echoerr|top2|n:o|redir`, `A|v-silent-echoerr|top2|n:e|redir`,
+  `A|v-silent-echoerr|top2|n:q|redir`, `A|l-cmd-echoerr|top|b:r|redir` and
+  `A|l-exec2|top|b:r|redir`. Three more cells read `open` on one recording
+  and `D13+D13/D16` on another with the same verdict, since the class reads
+  the values and those move between runs.
+- *What was tried and measured.* Three routes were proven on the cells
+  they close. `c5b` (`v:errmsg` holds the last line of a multi-line
+  `nvim_err_writeln`) changed the verdict of 161 cells on the full
+  population against 2c00912a and added a differing field to none: 102 Lua
+  `C-2` cells and one probe read as nvim does, 18 Lua `C-2` cells keep only
+  the `D9` line, and 33 `C-6` and 7 `N-1` cells lose one or more fields. `c1` (an `err` echo through a reporter taken before the
+  hand-off loaded, raised again as shown) and `c8b` (an `err` echo `:silent`
+  kept out of the history, raised again asking for it) each read the
+  message history with `execute('messages')` around the check. In nvim
+  0.12.4 that read writes the whole history into any `:redir` open across
+  the edit. `c1` added `cap` to 28 cells that read as nvim before
+  (`A|v-echomsg|*|*:q|redir`), and `c8b` put the history into 344 `:redir`
+  captures that already differed. Neither shipped.
+- *Next lever.* A history read that leaves `:redir` alone: `ext_messages`
+  carries `msg_history_show` without writing to a redirection, and
+  `ex_messages` writes only when no UI has `ext_messages` or a redirection
+  is open, so a check that knows no redirection is open can read the
+  history. On the 3,220 cells the routes were proven on, `c1` took `C-1`
+  from 219 cells to 163, and `c8b` took `C-1` to 208, `C-3-class` from 205
+  to 193 and `C-3` from 50 to 38. The population test
+  grades the set of fields that differ, so a value moving within a field
+  that already differs passes it; `c8b`'s 344 captures were found by
+  comparing recordings, and a check that compares values needs the
+  scratch paths and process ids scrubbed from them first.

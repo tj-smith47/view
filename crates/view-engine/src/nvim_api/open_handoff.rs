@@ -619,7 +619,8 @@ local function read_here(buf, file, cmdarg, typed)
       end)
     end
     vim.api.nvim_err_writeln = function(str)
-      via[#via + 1], said = { text = str }, str
+      -- nvim sets `v:errmsg` once for each line written
+      via[#via + 1], said = { text = str }, str:match('[^\\n]*$')
       return writeln(str)
     end
     vim.api.nvim_echo = function(chunks, history, opts)

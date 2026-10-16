@@ -135,7 +135,11 @@ in the picture viewer. When one open names several pictures, the viewer
 steps through them in the order they were named. `:e` on a picture opens it
 the same way, and so does a plugin that opens a file with `:edit`. A split or
 a tab opened for the picture closes as the viewer opens. A plugin of your
-config that shows pictures itself keeps them.
+config that shows pictures itself keeps them. Where the picture has a swap
+file and an autocommand of your config answers its prompt, an error that
+autocommand reports can read otherwise than nvim's in the cases
+[the open hand-off capture](open-handoff-wire-capture.md#where-messages-differ-from-nvims)
+lists.
 
 | key | does |
 | --- | --- |
