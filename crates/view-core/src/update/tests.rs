@@ -25278,6 +25278,74 @@ fn closing_the_zoomed_window_puts_the_tree_back() {
     assert!(forgets_the_zoom(&effects), "{effects:?}");
 }
 
+/// Closing the windows beside the zoomed one one at a time: the zoom
+/// stands while the squeezed tree is still beside it, and ends with
+/// nothing resized once the zoomed window is alone.
+#[test]
+fn closing_the_other_windows_one_at_a_time_ends_the_zoom_at_the_last() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: 3 },
+            UiEvent::GridDestroy { grid: 3 },
+            UiEvent::GridResize {
+                grid: 2,
+                width: 78,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 2,
+                width: 78,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+        1000,
+        None,
+    );
+    assert_eq!(
+        m.surfaces.zoomed_windows(),
+        vec![1000],
+        "closing the other buffer ended the zoom: {effects:?}"
+    );
+    assert!(!resizes(&effects), "{effects:?}");
+    let effects = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: TREE_GRID },
+            UiEvent::GridDestroy { grid: TREE_GRID },
+            UiEvent::GridResize {
+                grid: 2,
+                width: 80,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 0,
+                width: 80,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+        1000,
+        None,
+    );
+    assert!(m.surfaces.zooms.is_empty(), "{:?}", m.surfaces.zooms);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::ForgetZoom { win: 1000 }))),
+        "{effects:?}"
+    );
+    assert!(!resizes(&effects), "{effects:?}");
+}
+
 /// `:only` in the zoomed window closes the tree and the other buffer and
 /// leaves that window alone at the whole screen, as nvim's `:only` does
 /// with no zoom standing. Nothing is left beside it to put back, so the
