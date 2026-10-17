@@ -78,8 +78,10 @@ pub(super) fn set_sidebar_share(
 /// `before`, the grid's size ahead of the resize. nvim keeps a sidebar's
 /// window at its cells across a terminal resize, so a sidebar sized once
 /// kept them on every later size. The cells a sidebar takes back or gives
-/// up come from every other window on its row or column in proportion to
-/// its size. A sidebar a zoom the `window zoom` verb made squeezes stays
+/// up are shared over every other window on its row or column as
+/// [`RpcCall::SpreadWindowSize`] shares them: by count where they stand as
+/// nvim's `<C-w>=` lays them out, and in proportion to their sizes
+/// otherwise. A sidebar a zoom the `window zoom` verb made squeezes stays
 /// squeezed, so the zoom stands. A sidebar on a tabpage nvim is not
 /// showing is sized once nvim reports that tabpage ([`reshare_shown`]):
 /// nvim lays a hidden tabpage out at the new size only when it is entered.
@@ -129,8 +131,11 @@ pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -
 
 /// Sizes from its share each surface a terminal resize found on a hidden
 /// tabpage, at the first layout nvim reports with its window in it, where
-/// the window stands off its share. The cells come from every other window
-/// on its row or column in proportion to its size before the resize.
+/// the window stands off its share. The cells are shared over every other
+/// window on its row or column as [`RpcCall::SpreadWindowSize`] shares
+/// them, from their sizes before the resize: by count where they stood as
+/// nvim's `<C-w>=` lays them out, and in proportion to those sizes
+/// otherwise.
 pub(super) fn reshare_shown(model: &mut Model, report: &LayoutReport) -> Vec<Effect> {
     let mut effects = Vec::new();
     for surface in std::mem::take(&mut model.surfaces.reshare) {

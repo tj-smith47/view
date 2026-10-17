@@ -655,9 +655,11 @@ pub(super) fn share_size_in(
 /// its windows in ([`share_size`]). `None` while it has no window. Every
 /// windowed surface stacked on that edge shares the column or row the call
 /// sizes, so each one awaits the size. With `spread`, the cells the window
-/// gains or gives up come from every other window on its row or column in
-/// proportion to its size ([`RpcCall::SpreadWindowSize`]); otherwise from
-/// the window beside it, as a dragged separator moves them.
+/// gains or gives up are shared over every other window on its row or
+/// column as [`RpcCall::SpreadWindowSize`] shares them: by count where
+/// they stand as nvim's `<C-w>=` lays them out, and in proportion to their
+/// sizes otherwise. Without it they come from the window beside it, as a
+/// dragged separator moves them.
 pub(super) fn window_size_call(
     model: &mut Model,
     surface: NativeSurface,

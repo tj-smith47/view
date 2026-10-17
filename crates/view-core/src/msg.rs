@@ -2836,9 +2836,10 @@ pub enum RpcCall {
         generation: u64,
     },
     /// [`RpcCall::SetWindowSize`], with the cells the window gains or gives
-    /// up spread over the other windows of its row or column in
-    /// proportion to their sizes, where a bare set takes them all from
-    /// the window beside it.
+    /// up shared over the other windows of its row or column: by count, as
+    /// nvim's `<C-w>=` shares them, where they stand as it lays them out,
+    /// and in proportion to their sizes otherwise. A bare set takes them
+    /// all from the window beside it.
     SpreadWindowSize {
         /// The window, as nvim addresses it.
         win: u64,

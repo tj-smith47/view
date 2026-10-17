@@ -134,7 +134,7 @@
 /// resize nvim makes, a resize already reported excepted. The same hook
 /// notes every tiled window's size, and `VimResized`, ahead of any handler
 /// of the person's config, keeps the sizes noted before the terminal
-/// resized beside the ones nvim's own resize gave. [`SET_WINDOW_SIZE_CHUNK`]
+/// resized beside the ones nvim's own resize gave. [`SPREAD_WINDOW_SIZE_CHUNK`]
 /// shares a surface's cells by them. nvim lays out a tabpage that was not
 /// shown during a terminal resize only when it is entered, so `TabEnter`
 /// keeps the sizes noted when the tabpage was last shown beside the ones
@@ -142,7 +142,7 @@
 /// share clears the spread owed to it, so a hand move after the return is
 /// left as the person made it.
 ///
-/// [`SET_WINDOW_SIZE_CHUNK`]: super::native_window::SET_WINDOW_SIZE_CHUNK
+/// [`SPREAD_WINDOW_SIZE_CHUNK`]: super::native_window::SPREAD_WINDOW_SIZE_CHUNK
 ///
 /// Two hooks keep a zoom the `window zoom` verb made (`t:view_zoom`) in
 /// step with what the person does:

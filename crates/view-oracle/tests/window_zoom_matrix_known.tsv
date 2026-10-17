@@ -633,6 +633,15 @@ G8	s04	l10	unzoomed round trip at 81	a shrink and a resize back left another lay
 G8	s04	l10	unzoomed round trip at 97	a shrink and a resize back left another layout: <layout>
 G8	s04	l10	unzoomed round trip at 98	a shrink and a resize back left another layout: <layout>
 G8	s04	l10	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
+G8	s04	l10	unzoomed round trip at 79 from B	a shrink and a resize back left another layout: <layout>
+G8	s04	l10	unzoomed round trip at 97 from B	a shrink and a resize back left another layout: <layout>
+G8	s04	l10	unzoomed round trip at 119 from B	a shrink and a resize back left another layout: <layout>
+G8	s04	l10	unzoomed round trip at 79 from D	a shrink and a resize back left another layout: <layout>
+G8	s04	l10	unzoomed round trip at 97 from D	a shrink and a resize back left another layout: <layout>
+G8	s04	l10	unzoomed round trip at 119 from D	a shrink and a resize back left another layout: <layout>
+G8	s04	l11	unzoomed round trip at 79 from B	a shrink and a resize back left another layout: <layout>
+G8	s04	l11	unzoomed round trip at 97 from B	a shrink and a resize back left another layout: <layout>
+G8	s04	l11	unzoomed round trip at 119 from B	a shrink and a resize back left another layout: <layout>
 G8	s04	l10	unzoomed stepped round trip	resizes and back left another layout: <layout>
 G8	s04	l12	unzoomed narrow round trips	160 to 80 and back left another layout: <layout>; 98 to 80 and back left another layout: <layout>; the resizes back to 160 left another layout: <layout>
 G8	s04	l12	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>

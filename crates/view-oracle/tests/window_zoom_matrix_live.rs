@@ -310,12 +310,31 @@ const EVEN_HOLDING_TREE: &str = ":let g:vww = &winwidth | let g:vwh = &winheight
     | set winwidth=1 | let &winheight = &winminheight \
     | call win_execute(win_getid(v:lua.vtree()), 'setlocal winfixwidth | wincmd =')<CR>";
 
+/// The `'winwidth'` and `'winheight'` [`EVEN_HOLDING_TREE`] lowers, lowered
+/// alone.
+const EVEN_LOWERED: &str = ":let g:vww = &winwidth | let g:vwh = &winheight \
+    | set winwidth=1 | let &winheight = &winminheight<CR>";
+
 /// Puts back the `'winwidth'` and `'winheight'` [`EVEN_HOLDING_TREE`] lowered,
 /// which widens the window the cursor stands in at once.
 const EVEN_RESTORE: &str = ":let &winwidth = g:vww | let &winheight = g:vwh<CR>";
 
 fn nth(k: usize) -> String {
     format!(":exe v:lua.vnth({k}) .. 'wincmd w'<CR>")
+}
+
+/// The keys that put the cursor in the window an action names after
+/// ` from `, where it names one. `vnth` counts the windows in the order the
+/// shape's name writes their letters.
+fn from_window(shape: &Shape, action: &str) -> Option<String> {
+    let (_, letter) = action.split_once(" from ")?;
+    let k = shape
+        .name
+        .chars()
+        .filter(char::is_ascii_uppercase)
+        .position(|c| letter.starts_with(c))
+        .expect("the shape names the window");
+    Some(nth(k + 1))
 }
 
 const FLOAT_OPEN: &str = ":lua vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), \
@@ -652,6 +671,8 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
     let mut cells = Vec::new();
     for action in actions {
         let run = std::panic::AssertUnwindSafe(|| {
+            let from = from_window(shape, action);
+            let build = &format!("{build}{}", from.as_deref().unwrap_or_default());
             let mut engine = session_in(setup, build);
             let before = read(&mut engine);
             let share = engine.surface_layout(NativeSurface::Tree).size;
@@ -685,7 +706,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
             let row_change = row_keys(action, before.cmdheight);
             let width_trip = action
                 .strip_prefix("unzoomed round trip at ")
-                .map(|width| width.parse::<u16>().unwrap());
+                .map(|rest| rest.split(" from ").next().unwrap().parse::<u16>().unwrap());
             match *action {
                 "zoom" => {}
                 "second" => press(&mut engine),
@@ -1174,14 +1195,28 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 _ if equalizes
                     && (width_trip.is_some() || *action == "unzoomed stepped round trip") =>
                 {
+                    // the last resize back runs the config's even from the
+                    // cursor's window under the lowered 'winwidth' and
+                    // 'winheight' of EVEN_HOLDING_TREE
+                    let evened = from.as_ref().map_or_else(evened, |keys| {
+                        reference(&format!("{keys}{EVEN_LOWERED}<C-w>={EVEN_RESTORE}"))
+                    });
                     cell.check(
-                        same_windows(&after, &evened()),
+                        same_windows(&after, &evened),
                         &format!(
                             "the resizes and back the config evens out left other than nvim's \
-                         <C-w>=: {}",
-                            evened()
+                         <C-w>=: {evened}"
                         ),
                     );
+                    if let Some(keys) = &from {
+                        let evened = reference(&format!("{keys}<C-w>="));
+                        cell.same(
+                            &at("back"),
+                            &evened,
+                            "back: the resize back the config evens out from the cursor's \
+                             window left other than nvim's <C-w>= there",
+                        );
+                    }
                     if let Some(width) = width_trip {
                         let narrow_evened = {
                             let mut engine = session_in(setup, build);
@@ -1566,7 +1601,20 @@ const SHAPES: [Shape; 16] = [
     Shape {
         stacked: true,
         beside: 4,
-        extra: &["enter B", "enter D", "enter C"],
+        extra: &[
+            "enter B",
+            "enter D",
+            "enter C",
+            "unzoomed round trip at 79 from B",
+            "unzoomed round trip at 97 from B",
+            "unzoomed round trip at 119 from B",
+            "unzoomed round trip at 79 from D",
+            "unzoomed round trip at 97 from D",
+            "unzoomed round trip at 119 from D",
+            "unzoomed round trip at 79 from C",
+            "unzoomed round trip at 97 from C",
+            "unzoomed round trip at 119 from C",
+        ],
         ..Shape::new("l10", "tree | A | ((B | D) over C)", || {
             format!(":vsplit<CR><C-w>l:split<CR>:vsplit<CR>{}", nth(1))
         })
@@ -1574,6 +1622,17 @@ const SHAPES: [Shape; 16] = [
     Shape {
         stacked: true,
         beside: 4,
+        extra: &[
+            "unzoomed round trip at 79 from B",
+            "unzoomed round trip at 97 from B",
+            "unzoomed round trip at 119 from B",
+            "unzoomed round trip at 79 from C",
+            "unzoomed round trip at 97 from C",
+            "unzoomed round trip at 119 from C",
+            "unzoomed round trip at 79 from D",
+            "unzoomed round trip at 97 from D",
+            "unzoomed round trip at 119 from D",
+        ],
         ..Shape::new("l11", "tree | A | (B over (C | D))", || {
             format!(":vsplit<CR><C-w>l:split<CR><C-w>j:vsplit<CR>{}", nth(1))
         })
