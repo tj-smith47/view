@@ -260,14 +260,18 @@ fn squeezed_to_minimum(record: &ZoomRecord, report: &LayoutReport) -> Vec<(u64, 
 }
 
 /// Whether the zoom `record` still stands in `report`: nvim still keeps it,
-/// its window is still on the tabpage and every other window is where the
-/// zoom left it.
+/// its window is still on the tabpage beside another tiled window, and
+/// every other window is where the zoom left it.
 fn zoom_stands(record: &ZoomRecord, report: &LayoutReport) -> bool {
     report.zoom == record.win.0
         && report
             .windows
             .iter()
             .any(|window| window.win == record.win.0)
+        && report
+            .windows
+            .iter()
+            .any(|window| window.win != record.win.0)
         && report
             .windows
             .iter()
@@ -357,15 +361,15 @@ fn squeezed_by(record: &ZoomRecord, report: &LayoutReport) -> Vec<u64> {
 /// evened the windows out instead, and a zoom around a window view has not
 /// laid out is dropped in nvim as well. The report answering a press that
 /// puts the layout back drops the record. A zoom shown stands while nvim
-/// keeps it, its window is on the tabpage and every other window stays no
-/// larger than the zoom left it ([`grown`]). nvim reports it gone at a
-/// `<C-w>=` it reads, which can move nothing. A report that still carries
-/// the zoom over the same windows, with every window the zoom squeezed
-/// still at its minimum, is where the zoom stands from then on, whatever
-/// the size of the screen: nvim fills a screen of another size with the
-/// zoomed window again, and a global status line or a winbar raises a
-/// squeezed window's minimum. A config that evens the tabpage out on a
-/// resize ends the zoom.
+/// keeps it, its window is on the tabpage beside another tiled window and
+/// every other window stays no larger than the zoom left it ([`grown`]).
+/// nvim reports it gone at a `<C-w>=` it reads, which can move nothing. A
+/// report that still carries the zoom over the same windows, with every
+/// window the zoom squeezed still at its minimum, is where the zoom stands
+/// from then on, whatever the size of the screen: nvim fills a screen of
+/// another size with the zoomed window again, and a global status line or
+/// a winbar raises a squeezed window's minimum. A config that evens the
+/// tabpage out on a resize ends the zoom.
 ///
 /// A zoom that ends outside the verb (the person's own `<C-w>=`, a resize
 /// by hand, a split, or a resize the config evened out, at once or from a
@@ -375,7 +379,8 @@ fn squeezed_by(record: &ZoomRecord, report: &LayoutReport) -> Vec<u64> {
 /// left, with every surface on the tabpage at its share. When the person
 /// zoomed another window by hand, on width, on height or on both, or no
 /// surface is left squeezed, the zoom's saved layout is only dropped in
-/// nvim.
+/// nvim. A zoom over the one tiled window left, as `:only` leaves it, has
+/// no window beside it to put back, so it ends that way too.
 pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect> {
     model.surfaces.note_report(report.generation);
     let previous = model.surfaces.last_report.replace(report.clone());

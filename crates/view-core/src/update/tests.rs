@@ -25278,6 +25278,109 @@ fn closing_the_zoomed_window_puts_the_tree_back() {
     assert!(forgets_the_zoom(&effects), "{effects:?}");
 }
 
+/// `:only` in the zoomed window closes the tree and the other buffer and
+/// leaves that window alone at the whole screen, as nvim's `:only` does
+/// with no zoom standing. Nothing is left beside it to put back, so the
+/// zoom ends there: view's record goes, nvim drops the layout it saved,
+/// and no window is resized.
+#[test]
+fn only_in_the_zoomed_window_ends_the_zoom_with_nothing_to_put_back() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: TREE_GRID },
+            UiEvent::GridDestroy { grid: TREE_GRID },
+            UiEvent::WinClose { grid: 3 },
+            UiEvent::GridDestroy { grid: 3 },
+            UiEvent::GridResize {
+                grid: 2,
+                width: 80,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 0,
+                width: 80,
+                height: 24,
+            },
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+        1000,
+        None,
+    );
+    assert!(
+        m.surfaces.zooms.is_empty(),
+        "the zoom stands over the lone window: {:?}",
+        m.surfaces.zooms
+    );
+    assert!(
+        m.surfaces.zoomed_windows().is_empty(),
+        "view still reports the window zoomed"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::ForgetZoom { win: 1000 }))),
+        "nvim keeps the layout the zoom saved: {effects:?}"
+    );
+    assert!(
+        !resizes(&effects),
+        "the lone window was resized: {effects:?}"
+    );
+}
+
+/// The same report with the other buffer still beside the zoomed window,
+/// squeezed where the zoom left it: the tree alone closed, so the zoom
+/// stands.
+#[test]
+fn a_zoom_with_a_squeezed_window_still_beside_it_stands() {
+    let mut m = verb_zoomed_beside_tree();
+    let effects = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: TREE_GRID },
+            UiEvent::GridDestroy { grid: TREE_GRID },
+            UiEvent::GridResize {
+                grid: 2,
+                width: 78,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: crate::events::WinHandle(1000),
+                startrow: 0,
+                startcol: 0,
+                width: 78,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 3,
+                win: crate::events::WinHandle(1001),
+                startrow: 0,
+                startcol: 79,
+                width: 1,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+        1000,
+        None,
+    );
+    assert_eq!(
+        m.surfaces.zoomed_windows(),
+        vec![1000],
+        "the zoom ended with a squeezed window beside it: {effects:?}"
+    );
+}
+
 /// `winheight=999`, `tree | (a over b over c)`: the verb zooms `a`, and
 /// `:close` there moves the cursor into `b`, which takes `a`'s rows inside
 /// the room `winheight` gives a window the cursor enters. Every window
