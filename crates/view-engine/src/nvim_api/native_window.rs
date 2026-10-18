@@ -526,7 +526,11 @@ end"
 /// floors leave, the `current` kid first taking the share `wanted` gives
 /// it where `cursor` says the share is the one `<C-w>=` gives from the
 /// cursor's window. Other kids share in proportion to their weights. A kid
-/// given back the cells the kids held keeps its weight.
+/// given back the cells the kids held keeps its weight. Where the floors
+/// and the `current` kid's `extra` do not fit, that kid gives its `extra`
+/// back, as `win_equal_rec()` keeps the fixed frames when its room runs
+/// short. A window left under one cell is then given one, and the cells
+/// that adds are taken from the largest kid.
 macro_rules! spread_shares_lua {
     () => {
         "\
@@ -679,13 +683,16 @@ local function spread(kids, free, least, current, wanted, cursor)
   return sizes
 end
 local function shares(kids, free, least, current, wanted, cursor)
-  local room = free
+  local room, whole = free, free
   for at, kid in ipairs(kids) do
     local floor = kid.floor or kid.windows * (least + 1) - 1
     if at == current or kid.extra then
       floor = floor + (kid.extra or wanted - least)
     end
-    room = room - math.max(floor, kid.windows * 2 - 1)
+    room = room - floor
+  end
+  if room < 0 and current then
+    room = room + (kids[current].extra or wanted - least)
   end
   local sizes = {}
   for at, kid in ipairs(kids) do
@@ -695,8 +702,7 @@ local function shares(kids, free, least, current, wanted, cursor)
         room = room + wanted - least
         size = math.max(size, wanted - (kid.sep or 0))
       end
-      room = room - (size - math.max(kid.floor or kid.windows * (least + 1) - 1,
-        kid.windows * 2 - 1))
+      room = room - (size - (kid.floor or kid.windows * (least + 1) - 1))
       sizes[at] = size + math.min(room, 0)
       room = math.max(room, 0)
       free = free - sizes[at]
@@ -713,6 +719,20 @@ local function shares(kids, free, least, current, wanted, cursor)
   end
   for at, size in ipairs(spread(rest, free, least, inner, wanted, cursor)) do
     sizes[place[at]] = size
+  end
+  local over = -whole
+  for at, kid in ipairs(kids) do
+    sizes[at] = math.max(sizes[at], kid.windows * 2 - 1)
+    over = over + sizes[at]
+  end
+  if over > 0 then
+    local largest = 1
+    for other in ipairs(kids) do
+      if sizes[other] > sizes[largest] then
+        largest = other
+      end
+    end
+    sizes[largest] = sizes[largest] - over
   end
   return sizes
 end
@@ -2193,6 +2213,10 @@ mod tests {
     /// editor down from 200 columns and 80 rows, and reports the sizes it
     /// graded and every size where `shares` and nvim's held `<C-w>=` part.
     /// A size is graded only where the layout followed the editor's size.
+    /// Every size, graded or not, is also reported where `shares` leaves a
+    /// window under one cell or gives a row more or fewer cells than it
+    /// holds. A layout built with `at` is resized to that one size, its
+    /// held window keeping its width.
     macro_rules! shares_against_nvim_lua {
         () => {
             r"local api = vim.api
@@ -2259,6 +2283,7 @@ local function compare(section, name, build)
   vim.o[option] = math.max(o.wanted or 1, o.least or 1)
   vim.o[min] = o.least or 1
   local least, wanted = vim.o[min], vim.o[option]
+  local keep = build.at
   local held, cursor, pins, again = build.make()
   pins = pins or {}
   for win, cells in pairs(pins) do
@@ -2275,6 +2300,10 @@ local function compare(section, name, build)
     end
     vim.fn.win_execute(held, 'wincmd =')
   end
+  if again and get(cursor) ~= pins[cursor] then
+    error(('%s: the cursor window stands at %d, not its pin')
+      :format(name, get(cursor)))
+  end
   local before = {}
   for _, win in ipairs(leaves(vim.fn.winlayout())) do
     before[win] = get(win)
@@ -2283,33 +2312,40 @@ local function compare(section, name, build)
   for win in pairs(pins) do
     kept[win] = get(win)
   end
+  local pre = {}
   local function weigh(child)
     return measure(child, kind, function(win)
-      return before[win]
+      return keep and vim.wo[win][fixed] and pre[win] or before[win]
     end)
   end
   local graded, last = 0, measure(vim.fn.winlayout(), kind, get)
-  for cells = start - 1, row and 40 or 20, -1 do
+  for cells = keep or start - 1, keep or row and 40 or 20, -1 do
     if not pcall(function()
       vim.o[axis] = cells
     end) then
       break
     end
-    local now = math.floor(hold * cells / start)
+    local now = keep and hold or math.floor(hold * cells / start)
     for _ = 1, 2 do
       set(held, now)
       for win, was in pairs(kept) do
         set(win, was)
       end
     end
+    for _, win in ipairs(leaves(vim.fn.winlayout())) do
+      pre[win] = get(win)
+    end
     vim.fn.win_execute(cursor or held, 'wincmd =')
     local layout = vim.fn.winlayout()
     local extent = measure(layout, kind, get)
     local moved = extent ~= last
     last = extent
-    local got = {}
+    local got, faults = {}, {}
     local function assign(node, target)
       if node[1] == 'leaf' then
+        if target < 1 then
+          faults[#faults + 1] = 'leaves a window under a cell'
+        end
         got[node[2]] = math.max(1, target)
         return
       end
@@ -2323,11 +2359,18 @@ local function compare(section, name, build)
         cursor, least, wanted)
       for _, kid in ipairs(kids) do
         if kid.node[1] == 'leaf' and kid.node[2] == held then
-          kid.held, kid.fixed, kid.weight = true, true, get(held)
+          kid.held, kid.fixed = true, true
+          kid.weight = keep and pre[held] or get(held)
         end
       end
-      local sizes = shares(kids, target - (#node[2] - 1), least, current,
-        wanted, cursor ~= nil)
+      local room, given = target - (#node[2] - 1), 0
+      local sizes = shares(kids, room, least, current, wanted, cursor ~= nil)
+      for _, size in ipairs(sizes) do
+        given = given + size
+      end
+      if given ~= room then
+        faults[#faults + 1] = ('gives a row of %d cells %d'):format(room, given)
+      end
       for at, kid in ipairs(kids) do
         assign(kid.node, sizes[at])
       end
@@ -2350,8 +2393,12 @@ local function compare(section, name, build)
     for _, child in ipairs(parent[2]) do
       room = room - (minimum(child, kind, cursor, least, wanted) - 1)
     end
-    if moved and fits and room >= 0 and free ~= total
-      and (cursor or free < total) then
+    for _, fault in ipairs(faults) do
+      lines[#lines + 1] = ('%s: %s at %d: shares %s')
+        :format(section, name, cells, fault)
+    end
+    if moved and fits and (keep or room >= 0 and free ~= total
+      and (cursor or free < total)) then
       graded = graded + 1
       local w, h = table.concat(want, ' '), table.concat(have, ' ')
       if w ~= h then
@@ -2535,6 +2582,36 @@ for _, least in ipairs({ 0, 1, 3 }) do
     end)
   end
 end
+-- Each size is laid out afresh: where the room runs short, nvim keeps a
+-- fixed frame at the width its last <C-w>= gave it, which a step down would
+-- carry over from the size before.
+local narrowed = 'a held window keeping its width as the row narrows'
+for _, least in ipairs({ 0, 1 }) do
+  for _, wanted in ipairs({ 1, 20, 60 }) do
+    local function shape(label, widths, pick)
+      for size = 70, 12, -1 do
+        compare(narrowed, ('%s, winwidth %d, least %d'):format(label,
+          wanted, least), {
+          options = { wanted = wanted, least = least },
+          at = size,
+          make = function()
+            local held, wins = beside(#widths + 1)
+            local pins = {}
+            for at, cells in ipairs(widths) do
+              pins[wins[at]] = cells
+            end
+            return held, wins[pick == 'free' and #wins or pick], pins
+          end,
+        })
+      end
+    end
+    shape('the cursor in B pinned at 12', { 12 }, 1)
+    shape('B and C pinned, the cursor in B', { 12, 10 }, 1)
+    shape('B and C pinned, the cursor in C', { 12, 10 }, 2)
+    shape('B pinned, the cursor in the free one', { 12 }, 'free')
+    shape('nothing pinned, the cursor in the free one', {}, 'free')
+  end
+end
 for _, bar in ipairs({ '', '%f' }) do
   for _, status in ipairs({ 0, 2, 3 }) do
     for _, least in ipairs({ 0, 1, 3 }) do
@@ -2668,6 +2745,14 @@ return table.concat(out, '\n')"
     #[test]
     fn held_and_fixed_windows_anywhere_share_as_nvim_evens_them() {
         shares_as_nvim("held and fixed windows anywhere in the row");
+    }
+
+    /// A held window keeping its 30 columns while the row narrows to 12,
+    /// beside windows holding their width and a free one, the cursor in
+    /// each of them but the held one, at a `'winwidth'` of 1, 20 and 60.
+    #[test]
+    fn a_held_window_keeping_its_width_as_the_row_narrows_shares_as_nvim_evens_it() {
+        shares_as_nvim("a held window keeping its width as the row narrows");
     }
 
     /// A column of windows above a held one, under `'laststatus'` 0, 2
