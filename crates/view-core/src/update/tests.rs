@@ -25583,6 +25583,215 @@ fn the_tree_reopened_while_zoomed_puts_the_layout_back() {
     );
 }
 
+/// `tree | a | b | agent`, `a` zoomed, both surfaces closed and opened
+/// again, nvim reporting both new windows before view placed either: the
+/// zoom stands through both closes, and the reopen puts the layout back
+/// with both new windows listed.
+#[test]
+fn two_surfaces_opened_again_in_one_report_put_the_layout_back() {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let mut m = focused_windowed_tree();
+    m.ai_trusted = true;
+    m.surfaces.set_layout(
+        NativeSurface::Agent,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 30),
+    );
+    let effects = update(&mut m, agent_toggle());
+    let generation = opened_generation(&effects);
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Agent,
+            win: AGENT_WIN,
+        },
+    );
+    let _ = update(
+        &mut m,
+        rects_placed(
+            &[
+                (TREE_GRID, TREE_WIN.0, 0, 0, 24, 24),
+                (2, 1000, 0, 25, 15, 24),
+                (3, 1001, 0, 41, 14, 24),
+                (AGENT_GRID, AGENT_WIN.0, 0, 56, 24, 24),
+            ],
+            2,
+        ),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "a zooms: {effects:?}"
+    );
+    let _ = reported(
+        &mut m,
+        rects_placed(
+            &[
+                (TREE_GRID, TREE_WIN.0, 0, 0, 1, 24),
+                (2, 1000, 0, 2, 74, 24),
+                (3, 1001, 0, 77, 1, 24),
+                (AGENT_GRID, AGENT_WIN.0, 0, 79, 1, 24),
+            ],
+            2,
+        ),
+        1000,
+        None,
+    );
+    let Msg::Redraw(mut closed) =
+        rects_placed(&[(2, 1000, 0, 0, 78, 24), (3, 1001, 0, 79, 1, 24)], 2)
+    else {
+        panic!("a placement is a redraw");
+    };
+    for grid in [TREE_GRID, AGENT_GRID] {
+        closed.insert(0, UiEvent::GridDestroy { grid });
+        closed.insert(0, UiEvent::WinClose { grid });
+    }
+    let effects = reported(&mut m, Msg::Redraw(closed), 1000, None);
+    assert_eq!(m.surfaces.zoomed_windows(), vec![1000], "{effects:?}");
+    assert!(!forgets_the_zoom(&effects), "{effects:?}");
+    let _ = m.surfaces.next_generation(NativeSurface::Tree);
+    let _ = m.surfaces.next_generation(NativeSurface::Agent);
+    let effects = reported(
+        &mut m,
+        rects_placed(
+            &[
+                (9, 1005, 0, 0, 24, 24),
+                (2, 1000, 0, 25, 28, 24),
+                (3, 1001, 0, 54, 1, 24),
+                (10, 1006, 0, 56, 24, 24),
+            ],
+            2,
+        ),
+        1000,
+        None,
+    );
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Rpc(RpcCall::ZoomWindow { restore: true, sizes, .. })
+                if sizes.as_slice() == [(1005, None, None), (1006, None, None)]
+        )),
+        "the reopened surfaces did not put the layout back: {effects:?}"
+    );
+    assert!(!forgets_the_zoom(&effects), "{effects:?}");
+}
+
+/// `tree | a | b`, the tree closed with no zoom standing, then opened again
+/// with the press in the same burst: nvim zooms the tree's new window
+/// before view places it. The zoom waits for that placement and is shown
+/// around it, so the second press puts the layout back.
+#[test]
+fn a_zoom_around_a_surface_window_not_yet_placed_is_shown_once_it_is() {
+    let mut m = focused_windowed_tree();
+    let _ = update(
+        &mut m,
+        rects_placed(
+            &[
+                (TREE_GRID, TREE_WIN.0, 0, 0, 24, 24),
+                (2, 1000, 0, 25, 27, 24),
+                (3, 1001, 0, 53, 27, 24),
+            ],
+            2,
+        ),
+    );
+    let Msg::Redraw(mut closed) =
+        rects_placed(&[(2, 1000, 0, 0, 40, 24), (3, 1001, 0, 41, 39, 24)], 2)
+    else {
+        panic!("a placement is a redraw");
+    };
+    closed.insert(0, UiEvent::GridDestroy { grid: TREE_GRID });
+    closed.insert(0, UiEvent::WinClose { grid: TREE_GRID });
+    let _ = reported(&mut m, Msg::Redraw(closed), 0, None);
+    let _ = m
+        .surfaces
+        .next_generation(crate::native::geometry::NativeSurface::Tree);
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "a zooms: {effects:?}"
+    );
+    let zoomed = rects_placed(
+        &[
+            (9, 1005, 0, 0, 76, 24),
+            (2, 1000, 0, 77, 1, 24),
+            (3, 1001, 0, 79, 1, 24),
+        ],
+        9,
+    );
+    let report = layout_report(&m, &zoomed, 1005, None);
+    let effects = update(&mut m, Msg::LayoutReported(report));
+    assert!(!forgets_the_zoom(&effects), "{effects:?}");
+    assert_eq!(m.surfaces.zooms.len(), 1, "the zoom was dropped");
+    let effects = update(&mut m, zoomed);
+    assert!(!forgets_the_zoom(&effects), "{effects:?}");
+    assert_eq!(m.surfaces.zoomed_windows(), vec![1005]);
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: true, .. })]
+        ),
+        "the second press did not put the layout back: {effects:?}"
+    );
+}
+
+/// `tree | a | b`, `a` zoomed and `b` squeezed to a column: closing the
+/// tree hands `b` one of its two columns, as nvim's close does under
+/// `equalalways`. The zoom stands, since `b` grew by no more than the
+/// tree's column and its separator. A `b` grown past that ends it.
+#[test]
+fn a_zoom_stands_through_the_cells_a_closed_tree_hands_a_squeezed_window() {
+    for (b, stands) in [(2, true), (5, false)] {
+        let mut m = focused_windowed_tree();
+        let _ = update(
+            &mut m,
+            rects_placed(
+                &[
+                    (TREE_GRID, TREE_WIN.0, 0, 0, 24, 24),
+                    (2, 1000, 0, 25, 27, 24),
+                    (3, 1001, 0, 53, 27, 24),
+                ],
+                2,
+            ),
+        );
+        let _ = update(&mut m, window_invoke("zoom"));
+        let _ = reported(
+            &mut m,
+            rects_placed(
+                &[
+                    (TREE_GRID, TREE_WIN.0, 0, 0, 1, 24),
+                    (2, 1000, 0, 2, 76, 24),
+                    (3, 1001, 0, 79, 1, 24),
+                ],
+                2,
+            ),
+            1000,
+            None,
+        );
+        assert_eq!(m.surfaces.zoomed_windows(), vec![1000]);
+        let a = 79 - b;
+        let Msg::Redraw(mut closed) =
+            rects_placed(&[(2, 1000, 0, 0, a, 24), (3, 1001, 0, a + 1, b, 24)], 2)
+        else {
+            panic!("a placement is a redraw");
+        };
+        closed.insert(0, UiEvent::GridDestroy { grid: TREE_GRID });
+        closed.insert(0, UiEvent::WinClose { grid: TREE_GRID });
+        let effects = reported(&mut m, Msg::Redraw(closed), 1000, Some(&[]));
+        assert_eq!(
+            m.surfaces.zoomed_windows() == vec![1000],
+            stands,
+            "b at {b}: {effects:?}"
+        );
+    }
+}
+
 /// `winheight=999`, `tree | (a over b over c)`: the verb zooms `a`, and
 /// `:close` there moves the cursor into `b`, which takes `a`'s rows inside
 /// the room `winheight` gives a window the cursor enters. Every window

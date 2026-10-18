@@ -1,7 +1,3 @@
-G4	s03	l12	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
-G4	s03	l16	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
-G4	s16	l06	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
-G4	s16	l17	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G5	s01	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s01	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l02	vsplit	the action laid out other than the same keys with no zoom: <layout>
@@ -139,49 +135,16 @@ G6	s16	l01	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the 
 G6	s16	l07	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G6	s16	l08	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G6	s16	l12	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G7	s01	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s02	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s03	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l07	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l08	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l09	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l10	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l11	global winbar	the press laid out other than the same change with no zoom: <layout>
-G7	s04	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l12	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l17	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s05	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l07	laststatus=2	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l07	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l08	laststatus=2	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l08	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l09	laststatus=2	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l09	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l10	laststatus=2	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l10	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l11	laststatus=2	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l11	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l12	laststatus=2	the press laid out other than the same change with no zoom: <layout>
-G7	s06	l12	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s06	l17	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s06	l17	laststatus=2	the press laid out other than the same change with no zoom: <layout>
-G7	s07	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s08	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s09	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s10	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s11	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s12	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s13	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s14	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s15	l08	showtabline=2	the press laid out other than the same change with no zoom: <layout>
-G7	s15	l09	showtabline=2	the press laid out other than the same change with no zoom: <layout>
-G7	s15	l10	showtabline=2	the press laid out other than the same change with no zoom: <layout>
-G7	s15	l11	showtabline=2	the press laid out other than the same change with no zoom: <layout>
-G7	s15	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s15	l12	showtabline=2	the press laid out other than the same change with no zoom: <layout>
 G7	s15	l17	showtabline=2	the press laid out other than the same change with no zoom: <layout>
-G7	s16	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
-G7	s17	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G8	s04	l08	unzoomed narrow round trips	160 to 80 and back left another layout: <layout>; 98 to 80 and back left another layout: <layout>; the resizes back to 160 left another layout: <layout>
 G8	s04	l08	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>
 G8	s04	l08	unzoomed round trip at 121	a shrink and a resize back left another layout: <layout>
@@ -277,11 +240,17 @@ G9	s03	l08	unzoomed tree| nudge	the tree reopened off its share after unzoomed t
 G9	s03	l09	tree|	the tree's share changed
 G9	s03	l10	tree|	the tree's share changed
 G9	s03	l11	tree|	the tree's share changed
+G9	s03	l12	tree opened and pressed at once	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
+G9	s03	l12	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
+G9	s03	l12	tree toggled over a tab trip	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G9	s03	l12	tree|	the tree's share changed
 G9	s03	l12	unzoomed tree| nudge	the tree reopened off its share after unzoomed tree| nudge: <layout>; the tree's share changed
 G9	s03	l13	tree|	the tree's share changed
 G9	s03	l14	tree|	the tree's share changed
 G9	s03	l15	tree|	the tree's share changed
+G9	s03	l16	tree opened and pressed at once	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
+G9	s03	l16	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
+G9	s03	l16	tree toggled over a tab trip	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G11	s14	l07	grow	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
 G11	s14	l07	hand_	the press after the hand zoom neither zoomed as after the same hand zoom alone (<layout>) nor evened out as nvim's <C-w>= after the same hand zoom (<layout>)
 G11	s14	l07	shrink	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>

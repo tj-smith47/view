@@ -348,6 +348,31 @@ fn squeezed_to_minimum(record: &ZoomRecord, report: &LayoutReport) -> Vec<(u64, 
         .collect()
 }
 
+/// Whether window `win` of `report` grew since the zoom `record` was last
+/// shown by no more, on each axis, than the cells of the windows that
+/// closed since and the separator or status line each leaves: what nvim
+/// hands the window beside a surface window that closes.
+fn handed_out(record: &ZoomRecord, report: &LayoutReport, win: u64) -> bool {
+    let gone: Vec<(u16, u16)> = record
+        .shown
+        .iter()
+        .filter(|&&(shown, ..)| !report.windows.iter().any(|window| window.win == shown))
+        .map(|&(_, width, height)| (width, height))
+        .collect();
+    let room = |pick: fn((u16, u16)) -> u16| -> u32 {
+        gone.iter().map(|&size| u32::from(pick(size)) + 1).sum()
+    };
+    let (Some(shown), Some(now)) = (
+        size_in(&record.shown, win),
+        report.windows.iter().find(|window| window.win == win),
+    ) else {
+        return false;
+    };
+    !gone.is_empty()
+        && u32::from(now.width.saturating_sub(shown.0)) <= room(|size| size.0)
+        && u32::from(now.height.saturating_sub(shown.1)) <= room(|size| size.1)
+}
+
 /// Whether the zoom `record` still stands in `report`: nvim still keeps it,
 /// its window is still on the tabpage beside another tiled window, and
 /// every other window is where the zoom left it.
@@ -448,7 +473,9 @@ fn squeezed_by(record: &ZoomRecord, report: &LayoutReport) -> Vec<u64> {
 /// window switch view had not drawn when the press was made leaves another
 /// than the one the press read. That report drops the record when the press
 /// evened the windows out instead, and a zoom around a window view has not
-/// laid out is dropped in nvim as well. The report answering a press that
+/// laid out is dropped in nvim as well, unless that window may be one view
+/// is opening for a surface ([`opening`]): that zoom is shown once the
+/// window is placed ([`follow_zooms`]). The report answering a press that
 /// puts the layout back drops the record. A zoom shown stands while nvim
 /// keeps it, its window is on the tabpage beside another tiled window and
 /// every other window stays no larger than the zoom left it ([`grown`]).
@@ -473,7 +500,8 @@ fn squeezed_by(record: &ZoomRecord, report: &LayoutReport) -> Vec<u64> {
 ///
 /// A surface window closing while the zoom stands leaves it standing while
 /// every window it squeezed is still at its minimum, whatever the columns
-/// or rows the closed window handed out. A zoom that ends when a surface
+/// or rows the closed window handed the others, or grew by no more than
+/// those cells ([`handed_out`]). A zoom that ends when a surface
 /// window that closed since opens again, with no other window changed
 /// ([`surfaces_changed`]), is put back as the second press puts it back,
 /// the window the surface opened again in standing for the one it closed.
@@ -490,36 +518,16 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
             continue;
         }
         match record.stage {
+            // nvim reports the layout before view places a window it
+            // opened, so a zoom around a surface's new window waits for
+            // that window's placement
             Zoom::Asked if report.zoom != 0 => {
-                // nvim zooms its own current window, which after a window
-                // switch view has not drawn yet is not the cursor's window
-                // the press read
-                let zoomed = WinHandle(report.zoom);
-                let Some(grid) = laid_out_panes(model)
-                    .into_iter()
-                    .map(|pane| pane.id)
-                    .find(|&grid| model.engine.grids().window_handle(grid) == Some(zoomed))
-                else {
+                if answered(model, &mut record, report) || opening(model, report.zoom) {
+                    kept.push(record);
+                } else {
                     ended = true;
-                    calls.push(Effect::Rpc(RpcCall::ForgetZoom { win: zoomed.0 }));
-                    continue;
-                };
-                record.win = zoomed;
-                record.grid = grid;
-                record.tab = Some(report.tab);
-                record.shown = sizes_in(report);
-                record.squeezed = record
-                    .shown
-                    .iter()
-                    .filter_map(|&(win, width, height)| {
-                        let (was_width, was_height) = size_in(&record.before, win)?;
-                        let (narrower, shorter) = (width < was_width, height < was_height);
-                        (narrower || shorter).then_some((win, narrower, shorter))
-                    })
-                    .collect();
-                record.screen = screen_of(report);
-                record.stage = Zoom::Shown;
-                kept.push(record);
+                    calls.push(Effect::Rpc(RpcCall::ForgetZoom { win: report.zoom }));
+                }
             }
             Zoom::Asked | Zoom::Restoring => ended = true,
             Zoom::Shown => {
@@ -544,7 +552,7 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                     })
                     && squeezed_to_minimum(&record, report)
                         .iter()
-                        .all(|&(_, least)| least)
+                        .all(|&(win, least)| least || handed_out(&record, report, win))
                 {
                     record.shown = sizes_in(report);
                     record.screen = screen_of(report);
@@ -708,22 +716,82 @@ fn adopt_hand_sizes(model: &mut Model, previous: &LayoutReport, report: &LayoutR
     }
 }
 
+/// Shows the zoom `record` a press made around the window nvim zoomed in
+/// `report`, its first answer: nvim's current window, which after a window
+/// switch view had not drawn when the press was made is another than the
+/// one the press read. Answers false, with `record` left as it was, when
+/// view has laid out no pane for that window.
+fn answered(model: &Model, record: &mut ZoomRecord, report: &LayoutReport) -> bool {
+    let zoomed = WinHandle(report.zoom);
+    let Some(grid) = laid_out_panes(model)
+        .into_iter()
+        .map(|pane| pane.id)
+        .find(|&grid| model.engine.grids().window_handle(grid) == Some(zoomed))
+    else {
+        return false;
+    };
+    record.win = zoomed;
+    record.grid = grid;
+    record.tab = Some(report.tab);
+    record.shown = sizes_in(report);
+    record.squeezed = record
+        .shown
+        .iter()
+        .filter_map(|&(win, width, height)| {
+            let (was_width, was_height) = size_in(&record.before, win)?;
+            let (narrower, shorter) = (width < was_width, height < was_height);
+            (narrower || shorter).then_some((win, narrower, shorter))
+        })
+        .collect();
+    record.screen = screen_of(report);
+    record.stage = Zoom::Shown;
+    true
+}
+
+/// Whether `win` may be a window view is opening for one of its surfaces
+/// and has not placed yet: a surface's open is on its way, or `win` is a
+/// surface's window.
+fn opening(model: &Model, win: u64) -> bool {
+    NativeSurface::ALL.into_iter().any(|surface| {
+        model.surfaces.pending_open(surface)
+            || model.engine.grids().native_window(surface) == Some(WinHandle(win))
+    })
+}
+
 /// Drops, at a flush, each zoom the `window zoom` verb made whose window
 /// nvim has destroyed (its tabpage closed, or the window closed while
-/// another tabpage was shown), and its saved layout with it.
+/// another tabpage was shown), and its saved layout with it. A zoom nvim
+/// answered around a surface's window view had not placed yet is shown
+/// once that window is placed, and dropped in nvim as well once no such
+/// window is on its way.
 pub(super) fn follow_zooms(model: &mut Model) -> Vec<Effect> {
     if model.surfaces.zooms.is_empty() {
         return Vec::new();
     }
-    let grids = model.engine.grids();
     let mut calls = Vec::new();
-    model.surfaces.zooms.retain(|record| {
-        if grids.grid(record.grid).is_none() {
+    let mut kept = Vec::new();
+    for mut record in std::mem::take(&mut model.surfaces.zooms) {
+        if model.engine.grids().grid(record.grid).is_none() {
             calls.push(Effect::Rpc(RpcCall::ForgetZoom { win: record.win.0 }));
-            return false;
+            continue;
         }
-        true
-    });
+        let waiting = model.surfaces.last_report.as_ref().filter(|report| {
+            record.stage == Zoom::Asked
+                && report.zoom != 0
+                && record.generation <= report.generation
+                && record.tab.is_none_or(|tab| tab == report.tab)
+        });
+        let Some(report) = waiting.cloned() else {
+            kept.push(record);
+            continue;
+        };
+        if answered(model, &mut record, &report) || opening(model, report.zoom) {
+            kept.push(record);
+        } else {
+            calls.push(Effect::Rpc(RpcCall::ForgetZoom { win: report.zoom }));
+        }
+    }
+    model.surfaces.zooms = kept;
     calls
 }
 

@@ -59,6 +59,13 @@
 //!   zoom by hand, and once the cursor has moved into the window it
 //!   squeezed, and after a small resize of that window, the tree still
 //!   reopens at the share it had;
+//! - the tree closed and opened again while zoomed, once or twice, over a
+//!   trip to another tabpage, or opened in the same burst as the press,
+//!   leaves the layout from before or the one the same toggles leave with
+//!   no zoom once the zoom ends; the press after the tree closed while
+//!   zoomed lays the rest out as the same close with no zoom, and the
+//!   press after a trip to a new tabpage lays out as the same trip with no
+//!   zoom;
 //! - the command line keeps its height, the tree keeps its share, and nvim
 //!   and view agree on whether a zoom stands, after every action.
 //!
@@ -840,6 +847,46 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     step(&mut engine, &mut cell, "closed");
                     invoke(&mut engine, "tree", "toggle");
                 }
+                "tree toggled twice" => {
+                    invoke(&mut engine, "tree", "toggle");
+                    step(&mut engine, &mut cell, "closed");
+                    invoke(&mut engine, "tree", "toggle");
+                    step(&mut engine, &mut cell, "opened");
+                    invoke(&mut engine, "tree", "toggle");
+                    step(&mut engine, &mut cell, "closed again");
+                    invoke(&mut engine, "tree", "toggle");
+                }
+                "tree opened and pressed at once" => {
+                    invoke(&mut engine, "tree", "toggle");
+                    step(&mut engine, &mut cell, "closed");
+                    for (feature, verb) in [("tree", "toggle"), ("window", "zoom")] {
+                        engine
+                            .feed(Msg::FeatureInvoke {
+                                generation: None,
+                                feature: feature.to_string(),
+                                verb: verb.to_string(),
+                            })
+                            .unwrap();
+                    }
+                    settle(&mut engine, "open and press");
+                }
+                "tree toggled over a tab trip" => {
+                    invoke(&mut engine, "tree", "toggle");
+                    step(&mut engine, &mut cell, "closed");
+                    keys(&mut engine, TAB_TRIP);
+                    step(&mut engine, &mut cell, "back");
+                    invoke(&mut engine, "tree", "toggle");
+                }
+                "tree closed, then pressed" => {
+                    invoke(&mut engine, "tree", "toggle");
+                    step(&mut engine, &mut cell, "closed");
+                    press(&mut engine);
+                }
+                "tab trip, then pressed" => {
+                    keys(&mut engine, TAB_TRIP);
+                    step(&mut engine, &mut cell, "back");
+                    press(&mut engine);
+                }
                 "unzoomed hand|" => {
                     keys(&mut engine, &format!(":{other}wincmd w<CR><C-w>|{TREE_GO}"));
                 }
@@ -1046,23 +1093,53 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     ),
                     );
                 }
-                "tree toggled" => {
+                "tab trip, then pressed" => {
+                    let tripped = reference(TAB_TRIP);
+                    cell.note("unzoomed", &tripped, &before);
+                    cell.same(
+                        &after,
+                        &tripped,
+                        "the press after a tab trip laid out other than the same trip with no zoom",
+                    );
+                }
+                "tree closed, then pressed" => {
+                    let closed = at("closed");
+                    if closed.zoom == 0 {
+                        // the close ended the zoom, so the press zoomed again
+                        press(&mut engine);
+                        let pressed = read(&mut engine);
+                        cell.note("press", &pressed, &before);
+                        cell.same(
+                            &pressed,
+                            &closed,
+                            "the press after a zoom made over the tree's close left another layout",
+                        );
+                    } else {
+                        let unzoomed = {
+                            let mut engine = session_in(setup, build);
+                            invoke(&mut engine, "tree", "toggle");
+                            read(&mut engine)
+                        };
+                        cell.note("unzoomed", &unzoomed, &before);
+                        cell.same(
+                            &after,
+                            &unzoomed,
+                            "the press after the tree closed while zoomed laid out other than the \
+                             same close with no zoom",
+                        );
+                    }
+                }
+                "tree toggled"
+                | "tree toggled twice"
+                | "tree opened and pressed at once"
+                | "tree toggled over a tab trip" => {
                     let mut put_back = after.clone();
                     if after.zoom != 0 {
                         press(&mut engine);
                         put_back = read(&mut engine);
                         cell.note("press", &put_back, &before);
                     }
-                    for window in &mut put_back.windows {
-                        if window.kind == 'T' {
-                            window.id = before.tree().id;
-                        }
-                    }
-                    let unzoomed = {
-                        let mut engine = session_in(setup, build);
-                        invoke(&mut engine, "tree", "toggle");
-                        invoke(&mut engine, "tree", "toggle");
-                        let mut layout = read(&mut engine);
+                    let as_before = |mut layout: Layout| {
                         for window in &mut layout.windows {
                             if window.kind == 'T' {
                                 window.id = before.tree().id;
@@ -1070,9 +1147,36 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         }
                         layout
                     };
+                    put_back = as_before(put_back);
+                    // A zoom the first reopen ended with the layout put back
+                    // leaves the second toggle pair to nvim alone.
+                    let cycles =
+                        if *action == "tree toggled twice" && as_before(at("opened")) != before {
+                            2
+                        } else {
+                            1
+                        };
+                    // the layout before, less the row the trip's tabline took
+                    let tripped = (*action == "tree toggled over a tab trip")
+                        .then(|| as_before(reference(TAB_TRIP)));
+                    let unzoomed = {
+                        let mut engine = session_in(setup, build);
+                        invoke(&mut engine, "tree", "toggle");
+                        if *action == "tree toggled over a tab trip" {
+                            keys(&mut engine, TAB_TRIP);
+                        }
+                        invoke(&mut engine, "tree", "toggle");
+                        if cycles == 2 {
+                            invoke(&mut engine, "tree", "toggle");
+                            invoke(&mut engine, "tree", "toggle");
+                        }
+                        as_before(read(&mut engine))
+                    };
                     cell.note("unzoomed", &unzoomed, &before);
                     cell.check(
-                        put_back == before || put_back == unzoomed,
+                        put_back == before
+                            || put_back == unzoomed
+                            || tripped.as_ref() == Some(&put_back),
                         &format!(
                             "the tree closed and reopened while zoomed, then the zoom ended, left \
                          neither the layout before nor the same toggles with no zoom: {unzoomed}"
@@ -1988,6 +2092,30 @@ const TAB_ACTIONS: &[&str] = &[
     "unzoomed tab trip, then A to 150",
 ];
 
+/// The actions that close and open the tree around a zoom, or take a
+/// trip to a new tabpage that shows the tabline, beside the press.
+const TREE_CYCLES: &[&str] = &[
+    "tree toggled twice",
+    "tree opened and pressed at once",
+    "tree toggled over a tab trip",
+    "tree closed, then pressed",
+    "tab trip, then pressed",
+];
+
+/// The setups and the layouts [`TREE_CYCLES`] run on: each option nvim's
+/// close and reopen of a window read (`equalalways`, `winwidth`,
+/// `winheight`, the split sides, the tree's side, a config's own
+/// `VimResized` handler), by each arrangement the tree's columns go to when
+/// it closes.
+const CYCLED_UNDER: &[&str] = &["s01", "s02", "s03", "s04", "s13", "s16", "s18"];
+const CYCLED_SHAPES: &[&str] = &[
+    "l02", "l05", "l06", "l07", "l08", "l12", "l13", "l16", "l17",
+];
+
+/// A trip to a new tabpage and back, which shows the tabline on a session
+/// with one tabpage.
+const TAB_TRIP: &str = ":tabnew<CR>:tabprevious<CR>";
+
 /// The terminal widths a narrowing action resizes to in turn, each from the
 /// one before: down a column or a few at a time, or jumping between roomy
 /// widths and ones too narrow for the cursor window's `'winwidth'`.
@@ -2074,6 +2202,9 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
     out.extend(shape.extra);
     if shape.narrowing && NARROWED_UNDER.contains(&setup.id) {
         out.extend(["unzoomed stepped narrowing", "unzoomed jumping narrowing"]);
+    }
+    if CYCLED_UNDER.contains(&setup.id) && CYCLED_SHAPES.contains(&shape.id) {
+        out.extend(TREE_CYCLES);
     }
     if setup.equalizes() {
         out.retain(|action| !EQUALIZER_REPLACES.contains(action));
