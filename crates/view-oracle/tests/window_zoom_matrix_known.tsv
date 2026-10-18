@@ -1,6 +1,7 @@
 G4	s03	l12	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G4	s03	l16	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G4	s16	l06	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
+G4	s16	l17	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G5	s01	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s01	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l02	vsplit	the action laid out other than the same keys with no zoom: <layout>
@@ -45,6 +46,8 @@ G5	s04	l14	split	the action laid out other than the same keys with no zoom: <lay
 G5	s04	l15	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s04	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s04	l16	split	the action laid out other than the same keys with no zoom: <layout>
+G5	s04	l17	vsplit	the action laid out other than the same keys with no zoom: <layout>
+G5	s04	l17	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s05	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s05	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s06	l05	split	the action laid out other than the same keys with no zoom: <layout>
@@ -73,6 +76,9 @@ G5	s13	l11	close	the action laid out other than the same keys with no zoom: <lay
 G5	s13	l11	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s13	l11	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s13	l16	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s13	l17	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s13	l17	vsplit	the action laid out other than the same keys with no zoom: <layout>
+G5	s13	l17	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s14	l01	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s14	l01	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s14	l02	split	the action laid out other than the same keys with no zoom: <layout>
@@ -118,10 +124,15 @@ G5	s14	l15	split	the action laid out other than the same keys with no zoom: <lay
 G5	s14	l15	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s14	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s14	l16	vsplit	the action laid out other than the same keys with no zoom: <layout>
+G5	s14	l17	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s15	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s15	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s16	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s16	l16	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s16	l17	hand=	the action laid out other than the same keys with no zoom: <layout>
+G5	s16	l17	2<C-w>=	the action laid out other than the same keys with no zoom: <layout>
+G5	s16	l17	vsplit	the action laid out other than the same keys with no zoom: <layout>
+G5	s16	l17	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s17	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s17	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G6	s16	l01	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
@@ -138,6 +149,7 @@ G7	s04	l10	laststatus=3	the press laid out other than the same change with no zo
 G7	s04	l11	global winbar	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l12	laststatus=3	the press laid out other than the same change with no zoom: <layout>
+G7	s04	l17	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s05	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s06	l07	laststatus=2	the press laid out other than the same change with no zoom: <layout>
 G7	s06	l07	laststatus=3	the press laid out other than the same change with no zoom: <layout>
@@ -151,6 +163,8 @@ G7	s06	l11	laststatus=2	the press laid out other than the same change with no zo
 G7	s06	l11	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s06	l12	laststatus=2	the press laid out other than the same change with no zoom: <layout>
 G7	s06	l12	laststatus=3	the press laid out other than the same change with no zoom: <layout>
+G7	s06	l17	laststatus=3	the press laid out other than the same change with no zoom: <layout>
+G7	s06	l17	laststatus=2	the press laid out other than the same change with no zoom: <layout>
 G7	s07	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s08	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s09	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
@@ -165,6 +179,7 @@ G7	s15	l10	showtabline=2	the press laid out other than the same change with no z
 G7	s15	l11	showtabline=2	the press laid out other than the same change with no zoom: <layout>
 G7	s15	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s15	l12	showtabline=2	the press laid out other than the same change with no zoom: <layout>
+G7	s15	l17	showtabline=2	the press laid out other than the same change with no zoom: <layout>
 G7	s16	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s17	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G8	s04	l08	unzoomed narrow round trips	160 to 80 and back left another layout: <layout>; 98 to 80 and back left another layout: <layout>; the resizes back to 160 left another layout: <layout>
@@ -212,6 +227,15 @@ G8	s04	l12	unzoomed round trip at 97	a shrink and a resize back left another lay
 G8	s04	l12	unzoomed round trip at 98	a shrink and a resize back left another layout: <layout>
 G8	s04	l12	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
 G8	s04	l12	unzoomed stepped round trip	resizes and back left another layout: <layout>
+G8	s04	l17	unzoomed round trip at 79	a shrink and a resize back left another layout: <layout>
+G8	s04	l17	unzoomed round trip at 81	a shrink and a resize back left another layout: <layout>
+G8	s04	l17	unzoomed round trip at 97	a shrink and a resize back left another layout: <layout>
+G8	s04	l17	unzoomed round trip at 98	a shrink and a resize back left another layout: <layout>
+G8	s04	l17	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
+G8	s04	l17	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>
+G8	s04	l17	unzoomed round trip at 121	a shrink and a resize back left another layout: <layout>
+G8	s04	l17	unzoomed stepped round trip	resizes and back left another layout: <layout>
+G8	s04	l17	unzoomed narrow round trips	160 to 80 and back left another layout: <layout>; 98 to 80 and back left another layout: <layout>; the resizes back to 160 left another layout: <layout>
 G8	s14	l07	unzoomed narrow round trips	160 to 80 and back left another layout: <layout>; the resizes back to 160 left another layout: <layout>
 G8	s14	l07	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>
 G8	s14	l07	unzoomed round trip at 121	a shrink and a resize back left another layout: <layout>
@@ -239,7 +263,7 @@ G8	s14	l12	unzoomed round trip at 97	a shrink and a resize back left another lay
 G8	s14	l12	unzoomed round trip at 98	a shrink and a resize back left another layout: <layout>
 G8	s14	l12	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
 G8	s14	l12	unzoomed stepped round trip	resizes and back left another layout: <layout>
-G8	s14	l16	unzoomed narrow round trips	the tree is not at its share of 80 columns, 23
+G8	s14	l16	unzoomed narrow round trips	at 80 columns the windows stand other than nvim's <C-w>= with the tree held at its share: <layout>; at 98 columns the windows stand other than nvim's <C-w>= with the tree held at its share: <layout>; the tree is not at its share of 80 columns, 23; the tree is not at its share of 98 columns, 28
 G9	s03	l01	tree|	the tree's share changed
 G9	s03	l01	unzoomed tree| nudge	the tree reopened off its share after unzoomed tree| nudge: <layout>; the tree's share changed
 G9	s03	l02	tree|	the tree's share changed

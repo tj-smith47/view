@@ -133,6 +133,34 @@ const TIMED_EQUALIZER: &str = ":lua vim.api.nvim_create_autocmd('VimResized', { 
     vim.defer_fn(function() vim.cmd('wincmd =') \
     vim.g.view_timers = vim.g.view_timers - 1 end, 300) end })<CR>";
 
+/// A `VimResized` handler that sets every window holding `winfixwidth`,
+/// the tree aside, to 30 columns, the width the layouts build such a
+/// window at, less one for each 8 columns the terminal has lost since the
+/// handler was made: the width [`held_width`] gives.
+const HELD_SIZER: &str = ":lua _G.vstart = vim.o.columns \
+    vim.api.nvim_create_autocmd('VimResized', { callback = function() \
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+    if vim.wo[w].winfixwidth and vim.bo[vim.api.nvim_win_get_buf(w)].filetype ~= 'view-tree' \
+    then vim.api.nvim_win_set_width(w, 30 - math.floor((vstart - vim.o.columns) / 8)) end \
+    end end })<CR>";
+
+/// The width [`HELD_SIZER`] sets a window holding its width to once the
+/// terminal stands `columns` wide.
+const fn held_width(columns: u16) -> u16 {
+    30 - COLS.saturating_sub(columns) / 8
+}
+
+/// The windows holding `winfixwidth`, the tree aside.
+const HELD_IDS: &str = "luaeval(\"(function() local o = {} \
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+      if vim.wo[w].winfixwidth \
+        and vim.bo[vim.api.nvim_win_get_buf(w)].filetype ~= 'view-tree' then \
+        o[#o + 1] = w \
+      end \
+    end \
+    return table.concat(o, ' ') \
+  end)()\")";
+
 /// Waits for the session to fall silent with no [`TIMED_EQUALIZER`] timer
 /// left to fire: on a loaded host a timer can fire after the silence a
 /// quiesce waits for.
@@ -281,12 +309,16 @@ struct Setup {
     anchor: Anchor,
     fit_active: bool,
     tabline: bool,
+    /// The config sizes the windows holding their width on a terminal
+    /// resize ([`HELD_SIZER`]). It runs only the width round trips, on the
+    /// layouts with such a window.
+    sizes_held: bool,
 }
 
 impl Setup {
     /// The config evens the windows out on a terminal resize.
     fn equalizes(&self) -> bool {
-        self.prefix.contains("VimResized")
+        self.prefix.contains("wincmd =")
     }
 }
 
@@ -447,6 +479,13 @@ fn scaled(before: &Layout, after: &Layout, grow: bool) -> bool {
 /// the same command line, whatever zoom either records.
 fn same_windows(after: &Layout, expected: &Layout) -> bool {
     after.cmdheight == expected.cmdheight && after.windows == expected.windows
+}
+
+/// The windows beside the tree are as wide as each other, give or take the
+/// cell an even split leaves over, so no `'winwidth'` widened one of them.
+fn as_wide(layout: &Layout) -> bool {
+    let widths = beside(layout).iter().map(|w| w.width).collect::<Vec<_>>();
+    widths.iter().max().unwrap_or(&0) - widths.iter().min().unwrap_or(&0) <= 1
 }
 
 /// The windows of `layout` that are not the tree.
@@ -716,19 +755,22 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
     let tabs = build.contains(":tabnew");
     let tab_closed = tabs.then(|| reference(":tabclose<CR>"));
     let closed_there = wants("close other").then(|| reference(":{other}close<CR><C-w>="));
-    // one window beside the tree shows the share the terminal gives it, and
-    // nvim's <C-w>= from the cursor's window with the tree held at that
-    // share gives what the row has room for
-    let narrow_tree = wants("narrow").then(|| {
+    // one window beside the tree, under a 'winwidth' of 1, shows the share
+    // the terminal gives it, and nvim's <C-w>= from the cursor's window with
+    // the tree held at that share gives what the row has room for
+    let narrowed_to = |width: u16, height: u16| {
         let mut engine = session_in(setup, "");
-        resize_to(&mut engine, 80, 24);
+        keys(&mut engine, ":set winwidth=1<CR>");
+        resize_to(&mut engine, width, height);
         let share = read(&mut engine).tree().width;
         let mut engine = session_in(setup, build);
         keys(&mut engine, NOTE_HELD);
-        resize_to(&mut engine, 80, 24);
+        resize_to(&mut engine, width, height);
         keys(&mut engine, &even_holding_share(share));
-        read(&mut engine).tree().width
-    });
+        read(&mut engine)
+    };
+    let narrow_tree =
+        wants("narrow").then(|| [("98", narrowed_to(98, 26)), ("80", narrowed_to(80, 24))]);
     let shrunk_here = (wants("other tab") || wants("tab shrink")).then(|| {
         let mut engine = session_in(setup, build);
         resize_to(&mut engine, 98, 26);
@@ -741,6 +783,12 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
             let build = &format!("{build}{}", from.as_deref().unwrap_or_default());
             let mut engine = session_in(setup, build);
             let before = read(&mut engine);
+            let held: Vec<u64> = engine
+                .eval_str(HELD_IDS)
+                .unwrap()
+                .split_whitespace()
+                .map(|id| id.parse().unwrap())
+                .collect();
             let share = engine.surface_layout(NativeSurface::Tree).size;
             let mut cell = Cell {
                 name: format!("{name} / {action}"),
@@ -1131,7 +1179,16 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                             cell.note("even", &even, &before);
                             cell.check(
                                 pressed == even
-                                    && (after.ids() != before.ids()
+                                    && ({
+                                        let mut a = after.ids();
+                                        a.sort_unstable();
+                                        let mut b = before.ids();
+                                        b.sort_unstable();
+                                        a != b
+                                    }
+                                    // a tree alone across the screen has no share
+                                    || pressed.windows.iter().map(|w| w.width).max()
+                                        == Some(pressed.tree().width)
                                     || pressed.tree().width == before.tree().width
                                     // 'winwidth' widens the window the cursor stands in
                                     || in_tree && pressed.tree().width > before.tree().width),
@@ -1352,6 +1409,24 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         &before,
                         "a shrink and a resize back left another layout",
                     );
+                    if setup.sizes_held {
+                        let width = held_width(width_trip.unwrap());
+                        for name in ["narrow", "again"] {
+                            let layout = at(name);
+                            cell.check(
+                                held.iter().all(|id| {
+                                    layout
+                                        .windows
+                                        .iter()
+                                        .any(|w| w.id == *id && w.width == width)
+                                }),
+                                &format!(
+                                    "{name}: a window holding its width is not at the {width} \
+                                     columns the config's VimResized handler set it to"
+                                ),
+                            );
+                        }
+                    }
                     let (narrow, again, even) = (at("narrow"), at("again"), at("evened"));
                     cell.same(
                         &again,
@@ -1361,7 +1436,22 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     // a layout nvim's <C-w>= gives is one its <C-w>= gives at the
                     // new size as well
                     let equal = before == evened();
-                    if row && equal {
+                    if row && equal && !as_wide(&before) {
+                        let width = width_trip.unwrap();
+                        let even = {
+                            let mut engine = session_in(setup, build);
+                            keys(&mut engine, NOTE_HELD);
+                            resize_to(&mut engine, width, 26);
+                            keys(&mut engine, &even_holding_share(narrow.tree().width));
+                            read(&mut engine)
+                        };
+                        cell.same(
+                            &narrow,
+                            &even,
+                            "the shrink of a layout <C-w>= laid out from the cursor's window \
+                             left other than nvim's <C-w>= there with the tree held",
+                        );
+                    } else if row && equal {
                         let widths = |layout: &Layout| -> Vec<u16> {
                             beside(layout).iter().map(|w| w.width).collect()
                         };
@@ -1386,11 +1476,28 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     } else {
                         before.clone()
                     };
-                    let tree = narrow_tree.unwrap();
-                    cell.check(
-                        at("80").tree().width == tree && at("80 again").tree().width == tree,
-                        &format!("the tree is not at its share of 80 columns, {tree}"),
-                    );
+                    for (columns, reference) in narrow_tree.as_ref().unwrap() {
+                        let tree = reference.tree().width;
+                        let again = format!("{columns} again");
+                        cell.check(
+                            at(columns).tree().width == tree && at(&again).tree().width == tree,
+                            &format!("the tree is not at its share of {columns} columns, {tree}"),
+                        );
+                        if (shape.wfw || row && before == evened() && !as_wide(&before))
+                            && !action.ends_with("narrowest")
+                        {
+                            let widths = |layout: &Layout| -> Vec<u16> {
+                                layout.windows.iter().map(|window| window.width).collect()
+                            };
+                            cell.check(
+                                widths(&at(columns)) == widths(reference),
+                                &format!(
+                                    "at {columns} columns the windows stand other than nvim's \
+                                     <C-w>= with the tree held at its share: {reference}"
+                                ),
+                            );
+                        }
+                    }
                     cell.same(
                         &at("98 again"),
                         &at("98"),
@@ -1592,7 +1699,7 @@ struct Shape {
     narrowing: bool,
 }
 
-const SETUPS: [Setup; 17] = [
+const SETUPS: [Setup; 18] = [
     Setup::new("s01", "base", ""),
     Setup::new("s02", "noequalalways", ":set noequalalways<CR>"),
     Setup::new("s03", "winwidth=60", ":set winwidth=60<CR>"),
@@ -1623,6 +1730,10 @@ const SETUPS: [Setup; 17] = [
         ..Setup::new("s16", "tree on the right", "")
     },
     Setup::new("s17", "winminheight=3", ":set winminheight=3<CR>"),
+    Setup {
+        sizes_held: true,
+        ..Setup::new("s18", "VimResized handler sizing held windows", HELD_SIZER)
+    },
 ];
 
 impl Setup {
@@ -1634,6 +1745,7 @@ impl Setup {
             anchor: Anchor::Left,
             fit_active: false,
             tabline: true,
+            sizes_held: false,
         }
     }
 }
@@ -1664,7 +1776,7 @@ impl Shape {
     }
 }
 
-const SHAPES: [Shape; 16] = [
+const SHAPES: [Shape; 17] = [
     Shape::new("l01", "tree | A", String::new).row(1),
     Shape::new("l02", "tree | A | B", || ":vsplit<CR>".into()).row(2),
     Shape::new("l03", "tree | A | B | C", || {
@@ -1775,6 +1887,19 @@ const SHAPES: [Shape; 16] = [
             "l16",
             "sidebar | tree | A, the sidebar holds its width",
             || ":topleft 30vsplit<CR>:setlocal winfixwidth<CR><C-w>p".into(),
+        )
+    },
+    Shape {
+        wfw: true,
+        stacked: true,
+        ..Shape::new(
+            "l17",
+            "tree | A | (F over G), F and G hold their width",
+            || {
+                ":belowright 30vsplit<CR>:setlocal winfixwidth<CR>:split<CR>\
+                 :setlocal winfixwidth<CR><C-w>h"
+                    .into()
+            },
         )
     },
 ];
@@ -1899,12 +2024,7 @@ const EQUALIZER_REPLACES: &[&str] = &[
 
 /// Why a cell has no reference to grade it by, if it has none.
 fn pruned(setup: &Setup, shape: &Shape, action: &str) -> Option<&'static str> {
-    let width_trip = action.starts_with("unzoomed round trip at ");
     match (setup.id, shape.id) {
-        ("s03", "l02" | "l03" | "l04" | "l13" | "l14" | "l15") if width_trip => Some(
-            "'winwidth' widens the window the cursor stands in before the shrink, so the \
-             windows were not as wide as each other and nvim's <C-w>= defines no layout",
-        ),
         ("s04", "l12")
             if matches!(
                 action,
@@ -1957,6 +2077,9 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
     }
     if setup.equalizes() {
         out.retain(|action| !EQUALIZER_REPLACES.contains(action));
+    }
+    if setup.sizes_held {
+        out.retain(|action| shape.wfw && action.starts_with("unzoomed round trip at "));
     }
     out.retain(|action| pruned(setup, shape, action).is_none());
     out
@@ -2181,8 +2304,11 @@ macro_rules! setup_tests {
             #[test] fn l14() { run("l14") }
             #[test] fn l15() { run("l15") }
             #[test] fn l16() { run("l16") }
+            #[test] fn l17() { run("l17") }
         }
     )*};
 }
 
-setup_tests!(s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17);
+setup_tests!(
+    s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18
+);
