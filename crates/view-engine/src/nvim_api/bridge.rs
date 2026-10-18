@@ -134,13 +134,17 @@
 /// resize nvim makes, a resize already reported excepted. The same hook
 /// notes every tiled window's size, and `VimResized`, ahead of any handler
 /// of the person's config, keeps the sizes noted before the terminal
-/// resized beside the ones nvim's own resize gave. [`SPREAD_WINDOW_SIZE_CHUNK`]
-/// shares a surface's cells by them. nvim lays out a tabpage that was not
-/// shown during a terminal resize only when it is entered, so `TabEnter`
-/// keeps the sizes noted when the tabpage was last shown beside the ones
-/// nvim gave it and reports the layout. A report that finds a sidebar at its
-/// share clears the spread owed to it, so a hand move after the return is
-/// left as the person made it.
+/// resized beside the ones nvim's own resize gave.
+/// [`SPREAD_WINDOW_SIZE_CHUNK`] shares a surface's cells by them. Until the
+/// spread reads them, the windows set through `nvim_win_set_width` or
+/// `nvim_win_set_height` are noted beside them as `sized`: the bridge wraps
+/// both functions once, so a config's handler that sets one window, and
+/// nvim moving the windows beside it to make room, read apart. nvim lays
+/// out a tabpage that was not shown during a terminal resize only when it
+/// is entered, so `TabEnter` keeps the sizes noted when the tabpage was
+/// last shown beside the ones nvim gave it and reports the layout. A report
+/// that finds a sidebar at its share clears the spread owed to it, so a
+/// hand move after the return is left as the person made it.
 ///
 /// [`SPREAD_WINDOW_SIZE_CHUNK`]: super::native_window::SPREAD_WINDOW_SIZE_CHUNK
 ///
@@ -218,6 +222,25 @@ pub(crate) const REGISTER_BRIDGE_CHUNK: &str = concat!(
     "\
 local group = vim.api.nvim_create_augroup('view_bridge', { clear = true })
 local seen = {}
+-- nvim moves the windows beside one a config sets, so only the call says
+-- which window the config sized between a resize and view's spread of it
+if not _G.view_sized then
+  _G.view_sized = true
+  for _, name in ipairs({ 'nvim_win_set_width', 'nvim_win_set_height' }) do
+    local set = api[name]
+    api[name] = function(win, ...)
+      if _G.view_resize and next(_G.view_resize) then
+        local ok, tab = pcall(api.nvim_win_get_tabpage, win)
+        local noted = ok and _G.view_resize[tab]
+        if noted then
+          noted.sized = noted.sized or {}
+          noted.sized[win == 0 and api.nvim_get_current_win() or win] = true
+        end
+      end
+      return set(win, ...)
+    end
+  end
+end
 local function remember()
   local sizes = {}
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do

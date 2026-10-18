@@ -55,6 +55,11 @@
 //! - a resize while another tabpage is shown lays out the tree's tabpage,
 //!   once it is shown again, as the same resize on it does, and a resize
 //!   back returns the layout exactly;
+//! - a window holding its width that a config's `VimResized` handler sets
+//!   stands at the width the handler set it to, and one nvim moves to make
+//!   room for the handler's set of another window comes back at its width;
+//!   on a tabpage another was shown over during a resize, the held window
+//!   stands at the width the handler last set it to there;
 //! - a `<C-w>|` with no zoom, in the tree or in the window beside it, is a
 //!   zoom by hand, and once the cursor has moved into the window it
 //!   squeezed, and after a small resize of that window, the tree still
@@ -149,6 +154,16 @@ const HELD_SIZER: &str = ":lua _G.vstart = vim.o.columns \
     for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
     if vim.wo[w].winfixwidth and vim.bo[vim.api.nvim_win_get_buf(w)].filetype ~= 'view-tree' \
     then vim.api.nvim_win_set_width(w, 30 - math.floor((vstart - vim.o.columns) / 8)) end \
+    end end })<CR>";
+
+/// A `VimResized` handler that sets the first window beside the tree that
+/// holds no width to 40 columns, which nvim makes room for by moving the
+/// windows beside it, one holding its width among them.
+const FREE_SIZER: &str = ":lua vim.api.nvim_create_autocmd('VimResized', { callback = function() \
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+    if not vim.wo[w].winfixwidth and vim.api.nvim_win_get_config(w).relative == '' \
+    and vim.bo[vim.api.nvim_win_get_buf(w)].filetype ~= 'view-tree' \
+    then vim.api.nvim_win_set_width(w, 40) return end \
     end end })<CR>";
 
 /// The width [`HELD_SIZER`] sets a window holding its width to once the
@@ -320,6 +335,10 @@ struct Setup {
     /// resize ([`HELD_SIZER`]). It runs only the width round trips, on the
     /// layouts with such a window.
     sizes_held: bool,
+    /// The config sizes a window holding no width on a terminal resize
+    /// ([`FREE_SIZER`]). It runs only the width round trips, on the layouts
+    /// with a window holding its width.
+    sizes_free: bool,
 }
 
 impl Setup {
@@ -1310,6 +1329,8 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         } else {
                             let in_tree =
                                 engine.eval_str("v:lua.vtree() == winnr()").unwrap() == "1";
+                            let winwidth: u16 =
+                                engine.eval_str("&winwidth").unwrap().parse().unwrap();
                             let even = evened_as_the_person(&mut engine);
                             cell.note("even", &even, &before);
                             cell.check(
@@ -1326,7 +1347,9 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                                         == Some(pressed.tree().width)
                                     || pressed.tree().width == before.tree().width
                                     // 'winwidth' widens the window the cursor stands in
-                                    || in_tree && pressed.tree().width > before.tree().width),
+                                    || in_tree
+                                        && pressed.tree().width > before.tree().width
+                                        && pressed.tree().width <= winwidth),
                                 &format!(
                                 "the press after the move ({moves}) neither zoomed nor left the \
                                  tree at its share and the rest as nvim's <C-w>= with the tree \
@@ -1466,7 +1489,21 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         after.tree().width == alone.tree().width,
                         &format!("the tree is not at its share: {alone}"),
                     );
-                    if !equalizes {
+                    if !equalizes && row && before == evened() && !as_wide(&before) {
+                        let even = {
+                            let mut engine = session_in(setup, build);
+                            keys(&mut engine, NOTE_HELD);
+                            resize(&mut engine, grow);
+                            keys(&mut engine, &even_holding_share(after.tree().width));
+                            read(&mut engine)
+                        };
+                        cell.same(
+                            &after,
+                            &even,
+                            "the resize of a layout <C-w>= laid out from the cursor's window \
+                             left other than nvim's <C-w>= there with the tree held",
+                        );
+                    } else if !equalizes {
                         cell.check(
                             spread(&before, &after),
                             "the windows beside the tree did not share the resize in \
@@ -1658,6 +1695,37 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     ),
                     );
                 }
+                // nvim gives no reference for a tabpage resized while another
+                // was shown, so under a handler sizing the shown tabpage's held
+                // windows these grade the held widths and the tree
+                "unzoomed shrink on the other tab" | "unzoomed grow on the other tab"
+                    if setup.sizes_held =>
+                {
+                    let (layout, width) = if *action == "unzoomed grow on the other tab" {
+                        (after.clone(), held_width(98))
+                    } else {
+                        (at("back"), held_width(COLS))
+                    };
+                    cell.check(
+                        held.iter().all(|id| {
+                            layout
+                                .windows
+                                .iter()
+                                .any(|w| w.id == *id && w.width == width)
+                        }),
+                        &format!(
+                            "a window holding its width is not at the {width} columns the \
+                             config's VimResized handler last set it to on this tabpage"
+                        ),
+                    );
+                    cell.check(
+                        after.tree() == before.tree(),
+                        "a resize while another tabpage was shown moved the tree",
+                    );
+                    if *action == "unzoomed shrink on the other tab" {
+                        cell.same(&after, &before, "the resize back left another layout");
+                    }
+                }
                 "unzoomed shrink on the other tab" => {
                     let here = shrunk_here.as_ref().unwrap();
                     cell.same(
@@ -1832,9 +1900,12 @@ struct Shape {
     extra: &'static [&'static str],
     /// The narrowing actions run on the layout under [`NARROWED_UNDER`].
     narrowing: bool,
+    /// The layout runs only under a setup whose config sizes the windows
+    /// holding their width ([`HELD_SIZER`]), with its tabpage trips.
+    held_sized_only: bool,
 }
 
-const SETUPS: [Setup; 18] = [
+const SETUPS: [Setup; 19] = [
     Setup::new("s01", "base", ""),
     Setup::new("s02", "noequalalways", ":set noequalalways<CR>"),
     Setup::new("s03", "winwidth=60", ":set winwidth=60<CR>"),
@@ -1869,6 +1940,10 @@ const SETUPS: [Setup; 18] = [
         sizes_held: true,
         ..Setup::new("s18", "VimResized handler sizing held windows", HELD_SIZER)
     },
+    Setup {
+        sizes_free: true,
+        ..Setup::new("s19", "VimResized handler sizing A to 40", FREE_SIZER)
+    },
 ];
 
 impl Setup {
@@ -1881,6 +1956,7 @@ impl Setup {
             fit_active: false,
             tabline: true,
             sizes_held: false,
+            sizes_free: false,
         }
     }
 }
@@ -1899,6 +1975,7 @@ impl Shape {
             float: false,
             extra: &[],
             narrowing: false,
+            held_sized_only: false,
         }
     }
 
@@ -1911,7 +1988,7 @@ impl Shape {
     }
 }
 
-const SHAPES: [Shape; 17] = [
+const SHAPES: [Shape; 18] = [
     Shape::new("l01", "tree | A", String::new).row(1),
     Shape::new("l02", "tree | A | B", || ":vsplit<CR>".into()).row(2),
     Shape::new("l03", "tree | A | B | C", || {
@@ -2037,6 +2114,20 @@ const SHAPES: [Shape; 17] = [
             },
         )
     },
+    Shape {
+        wfw: true,
+        tabs: true,
+        held_sized_only: true,
+        ..Shape::new(
+            "l18",
+            "tree | A | F, F holds its width, a second tabpage holding one too",
+            || {
+                ":belowright 30vsplit<CR>:setlocal winfixwidth<CR><C-w>h:tabnew<CR>\
+                 :belowright 30vsplit<CR>:setlocal winfixwidth<CR>:tabprevious<CR>"
+                    .into()
+            },
+        )
+    },
 ];
 
 /// The actions every layout takes from a zoom.
@@ -2121,6 +2212,16 @@ const TAB_ACTIONS: &[&str] = &[
     "unzoomed tab trip, then hand|",
     "unzoomed tab trip, then tree to 1",
     "unzoomed tab trip, then A to 150",
+];
+
+/// The tabpage trips a config sizing the windows holding their width runs:
+/// its handler sizes the windows of the tabpage shown at the resize, so
+/// the tree's tabpage comes back with its held windows at the widths the
+/// handler last gave them there.
+const HELD_TAB_TRIPS: &[&str] = &[
+    "unzoomed round trip on the other tab",
+    "unzoomed shrink on the other tab",
+    "unzoomed grow on the other tab",
 ];
 
 /// The actions that close and open the tree around a zoom, or take a
@@ -2390,8 +2491,15 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
     if setup.equalizes() {
         out.retain(|action| !EQUALIZER_REPLACES.contains(action));
     }
-    if setup.sizes_held {
-        out.retain(|action| shape.wfw && action.starts_with("unzoomed round trip at "));
+    if shape.held_sized_only && !setup.sizes_held {
+        out.clear();
+    }
+    if setup.sizes_held || setup.sizes_free {
+        out.retain(|action| {
+            shape.wfw
+                && (action.starts_with("unzoomed round trip at ")
+                    || setup.sizes_held && HELD_TAB_TRIPS.contains(action))
+        });
     }
     out.retain(|action| pruned(setup, shape, action).is_none());
     out
@@ -2617,10 +2725,11 @@ macro_rules! setup_tests {
             #[test] fn l15() { run("l15") }
             #[test] fn l16() { run("l16") }
             #[test] fn l17() { run("l17") }
+            #[test] fn l18() { run("l18") }
         }
     )*};
 }
 
 setup_tests!(
-    s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18
+    s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19
 );
