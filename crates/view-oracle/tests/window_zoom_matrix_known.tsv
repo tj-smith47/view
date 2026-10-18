@@ -1,30 +1,3 @@
-G1	s01	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s02	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s03	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s04	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s05	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s06	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s07	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s08	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s09	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s10	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s10	l06	unzoomed round trip at 79	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s10	l06	unzoomed round trip at 81	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s10	l06	unzoomed round trip at 97	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s10	l06	unzoomed round trip at 98	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s10	l06	unzoomed round trip at 99	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s11	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s11	l06	unzoomed round trip at 79	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s11	l06	unzoomed round trip at 81	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s11	l06	unzoomed round trip at 97	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s11	l06	unzoomed round trip at 98	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s11	l06	unzoomed round trip at 99	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
-G1	s12	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s13	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s14	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s15	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s16	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G1	s17	l04	unzoomed A to 150	the press after the move (:vertical resize 150<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G4	s01	l06	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G4	s01	l07	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G4	s01	l08	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
@@ -240,62 +213,10 @@ G5	s16	l05	split	the action laid out other than the same keys with no zoom: <lay
 G5	s16	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s17	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s17	l16	close	the action laid out other than the same keys with no zoom: <layout>
-G6	s01	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s01	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s01	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s02	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s02	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s02	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s03	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s03	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s03	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s04	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s04	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s04	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s04	l12	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s05	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s05	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s05	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s06	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s06	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s06	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s07	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s07	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s07	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s08	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s08	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s08	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s09	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s09	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s09	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s10	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s10	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s10	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s11	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s11	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s11	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s12	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s12	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s12	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s13	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s13	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s13	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s14	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s14	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s14	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s15	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s15	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s15	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G6	s16	l01	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G6	s16	l07	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G6	s16	l08	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
-G6	s16	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s16	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s16	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G6	s16	l12	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s17	l09	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s17	l10	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
-G6	s17	l11	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G7	s01	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s02	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
 G7	s03	l12	laststatus=0	the press laid out other than the same change with no zoom: <layout>
@@ -380,7 +301,6 @@ G8	s04	l12	unzoomed round trip at 97	a shrink and a resize back left another lay
 G8	s04	l12	unzoomed round trip at 98	a shrink and a resize back left another layout: <layout>
 G8	s04	l12	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
 G8	s04	l12	unzoomed stepped round trip	resizes and back left another layout: <layout>
-G8	s14	l06	unzoomed narrow round trips	the tree is not at its share of 80 columns, 23
 G8	s14	l07	unzoomed narrow round trips	160 to 80 and back left another layout: <layout>; the resizes back to 160 left another layout: <layout>
 G8	s14	l07	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>
 G8	s14	l07	unzoomed round trip at 121	a shrink and a resize back left another layout: <layout>
@@ -427,7 +347,6 @@ G9	s03	l12	unzoomed tree| nudge	the tree reopened off its share after unzoomed t
 G9	s03	l13	tree|	the tree's share changed
 G9	s03	l14	tree|	the tree's share changed
 G9	s03	l15	tree|	the tree's share changed
-G9	s03	l16	unzoomed shrink, then <C-w>=	the tree's share changed
 G11	s14	l07	grow	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
 G11	s14	l07	hand_	the press after the hand zoom neither zoomed as after the same hand zoom alone (<layout>) nor evened out as nvim's <C-w>= after the same hand zoom (<layout>)
 G11	s14	l07	shrink	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
@@ -451,6 +370,5 @@ G11	s14	l12	tree|	the press after the move (:exe v:lua.vtree() .. 'wincmd w'<CR>
 G11	s14	l12	unzoomed hand|	the tree reopened off its share after unzoomed hand|: <layout>
 G11	s14	l12	unzoomed tree|	the tree reopened off its share after unzoomed tree|: <layout>
 G11	s14	l12	unzoomed tree| nudge	the tree reopened off its share after unzoomed tree| nudge: <layout>
-G12	s04	l08	unzoomed tree to 1	the press after the move (:exe v:lua.vtree() .. 'wincmd w'<CR>:vertical resize 1<CR>:exe v:lua.vnth(1) .. 'wincmd w'<CR>) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G12	s15	l08	tabclose	the press did not put the layout back: <layout>; the zoom ended
 G12	s15	l12	tabclose	the press did not put the layout back: <layout>; the zoom ended

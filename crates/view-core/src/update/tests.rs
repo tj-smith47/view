@@ -21722,6 +21722,27 @@ fn a_stacked_sidebars_placement_during_a_terminal_resize_writes_no_share() {
     assert_eq!(m.ai_panel_width_pct, 35);
 }
 
+/// The cells a terminal resize's spread comes to in a row too narrow for
+/// the share are the room the row had, and the next resize sizes from the
+/// share again. Taken as a width set in nvim, a pass through a narrow
+/// terminal left the sidebar narrower at every size after it.
+#[test]
+fn a_share_a_cramped_row_cut_is_the_share_the_next_resize_takes() {
+    use crate::native::geometry::{share, Anchor, NativeSurface};
+    let mut m = sidebars_open(&[(NativeSurface::Agent, Anchor::Right, 30)]);
+    let _ = update(&mut m, grid_resized(100, 24));
+    assert!(m.surfaces.awaits_size(NativeSurface::Agent));
+    let _ = sidebar_resized_in_nvim(&mut m, AGENT_WIN.0, share(80, 30), 20);
+    let _ = update(&mut m, right_sidebar_placed(AGENT_GRID, AGENT_WIN, 20));
+    assert!(!m.surfaces.awaits_size(NativeSurface::Agent));
+    assert_eq!(m.ai_panel_width_pct, 30);
+    let taken = update(&mut m, grid_resized(120, 24));
+    assert_eq!(
+        window_widths(&taken),
+        [(AGENT_WIN.0, Some(share(120, 30)), None)]
+    );
+}
+
 /// A size nvim clamps is answered by the width it settled on, and a width
 /// set in nvim after that is still kept. Waiting for the exact cells asked
 /// for left the sidebar deaf to every later width set in nvim.

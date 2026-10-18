@@ -514,8 +514,10 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
 /// such zoom. The surface comes back at the share it had. Nor is a share
 /// taken where the surface stands wider than the widest share view's own
 /// border grip and resize keys reach: only an nvim command puts it there,
-/// and a small resize from a maximised surface is still that layout. The
-/// cells answer a size view asked for once nvim has reported running it.
+/// and a small resize from a maximised surface is still that layout. Nor
+/// is one taken from the cells a terminal resize's spread came to, which
+/// are the room the row or column had. The cells answer a size view asked
+/// for once nvim has reported running it.
 fn adopt_hand_sizes(model: &mut Model, previous: &LayoutReport, report: &LayoutReport) {
     let ids = |layout: &LayoutReport| {
         let mut ids: Vec<u64> = layout.windows.iter().map(|window| window.win).collect();
@@ -546,7 +548,7 @@ fn adopt_hand_sizes(model: &mut Model, previous: &LayoutReport, report: &LayoutR
                 .find(|was| was.win == window.win)
                 .map_or(0, |was| i32::from(cells(window)) - i32::from(cells(was)))
         };
-        model.surfaces.placed_at(surface, cells(now));
+        let spread = model.surfaces.placed_at(surface, cells(now));
         let grew = moved(now);
         let least = |window: &WindowReport| {
             if across {
@@ -567,7 +569,7 @@ fn adopt_hand_sizes(model: &mut Model, previous: &LayoutReport, report: &LayoutR
             if across { columns } else { rows },
             crate::native::geometry::MAX_PANEL_WIDTH_PCT,
         );
-        if grew == 0 || cells(now) > widest || squeezed(previous) || squeezed(report) {
+        if spread || grew == 0 || cells(now) > widest || squeezed(previous) || squeezed(report) {
             continue;
         }
         let others: Vec<i32> = report

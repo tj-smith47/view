@@ -514,20 +514,19 @@ end"
 ///
 /// `shares(kids, free, least, current, wanted, cursor)` gives each kid its
 /// size, in order, out of `free` cells, every window holding one cell or
-/// more. The held kid and then each fixed kid, in order, keep their
-/// weight while the other kids' floors still fit, and give up what does
-/// not, as `win_equal_rec()` shrinks a fixed frame the row has
-/// no room for. A fixed kid holding the cursor's window, other than the
-/// held one, widens first until it and its `sep` take `wanted`, as
+/// more. Each fixed kid, the held one among them, keeps its weight in the
+/// row's order while the other kids' floors still fit, and gives up what
+/// does not, as `win_equal_rec()` shrinks a fixed frame the row has no
+/// room for. A fixed kid holding the cursor's window, other than the held
+/// one, widens first until it and its `sep` take `wanted`, as
 /// `win_equal_rec()` widens a fixed frame holding the window it evens
-/// from. The
-/// other kids, standing at the sizes nvim's `<C-w>=` gives them run from the
-/// cursor's window or from one beside the kids, share as `win_equal_rec()`
-/// shares: by the number of windows, over what their floors leave, the
-/// `current` kid first taking the share `wanted` gives it where `cursor`
-/// says the share is the one `<C-w>=` gives from the cursor's window. Other
-/// kids share in proportion to their weights. A kid given back the cells
-/// the kids held keeps its weight.
+/// from. The other kids, standing at the sizes nvim's `<C-w>=` gives them
+/// run from the cursor's window or from one beside the kids, share as
+/// `win_equal_rec()` shares: by the number of windows, over what their
+/// floors leave, the `current` kid first taking the share `wanted` gives
+/// it where `cursor` says the share is the one `<C-w>=` gives from the
+/// cursor's window. Other kids share in proportion to their weights. A kid
+/// given back the cells the kids held keeps its weight.
 macro_rules! spread_shares_lua {
     () => {
         "\
@@ -688,26 +687,20 @@ local function shares(kids, free, least, current, wanted, cursor)
     end
     room = room - math.max(floor, kid.windows * 2 - 1)
   end
-  local sizes, order = {}, {}
+  local sizes = {}
   for at, kid in ipairs(kids) do
-    if kid.held then
-      table.insert(order, 1, at)
-    elseif kid.fixed then
-      order[#order + 1] = at
+    if kid.fixed then
+      local size = kid.weight
+      if kid.extra then
+        room = room + wanted - least
+        size = math.max(size, wanted - (kid.sep or 0))
+      end
+      room = room - (size - math.max(kid.floor or kid.windows * (least + 1) - 1,
+        kid.windows * 2 - 1))
+      sizes[at] = size + math.min(room, 0)
+      room = math.max(room, 0)
+      free = free - sizes[at]
     end
-  end
-  for _, at in ipairs(order) do
-    local kid = kids[at]
-    local size = kid.weight
-    if kid.extra then
-      room = room + wanted - least
-      size = math.max(size, wanted - (kid.sep or 0))
-    end
-    room = room - (size - math.max(kid.floor or kid.windows * (least + 1) - 1,
-      kid.windows * 2 - 1))
-    sizes[at] = size + math.min(room, 0)
-    room = math.max(room, 0)
-    free = free - sizes[at]
   end
   local rest, place, inner = {}, {}, nil
   for at, kid in ipairs(kids) do
@@ -805,15 +798,16 @@ pub(crate) const SET_WINDOW_SIZE_CHUNK: &str = concat!(
 ///
 /// A window holding `winfixwidth` or `winfixheight` on that axis, and a
 /// frame nvim reads as holding it, keeps the size it had before the
-/// terminal resized while the windows beside it still fit at their
-/// minimums, each at one cell or more, and gives up the cells they need
-/// where they do not, one after another in nvim's order, the window set first. Such a
-/// window holding the cursor, other than the one being set, first widens
-/// to `'winwidth'` or `'winheight'`, as nvim's `<C-w>=` widens it. Windows
-/// standing as nvim's `<C-w>=` lays them out, run from the cursor's window
-/// or from one beside them, share as it shares beside them: by the number
-/// of windows each holds across the axis, over what their minimum sizes
-/// leave. Where the bridge noted no sizes, a config
+/// terminal resized, a config that evened the windows out on the resize
+/// included, while the windows beside it still fit at their minimums, each
+/// at one cell or more, and gives up the cells they need where they do
+/// not, one after another in nvim's order, the window being set among
+/// them. Such a window holding the cursor, other than the one being set,
+/// first widens to `'winwidth'` or `'winheight'`, as nvim's `<C-w>=` widens
+/// it. Windows standing as nvim's `<C-w>=` lays them out, run from the
+/// cursor's window or from one beside them, share as it shares beside
+/// them: by the number of windows each holds across the axis, over what
+/// their minimum sizes leave. Where the bridge noted no sizes, a config
 /// evened the windows out on the resize from the window the cursor stands
 /// in, and that window takes the share `<C-w>=` gives it there, the cells
 /// its `'winwidth'` or `'winheight'` adds to the minimum of the frame it
@@ -877,18 +871,18 @@ local function before_resize()
       local raw, from = noted.raw[other], noted.from[other]
       if not raw or not from or raw[1] ~= api.nvim_win_get_width(other)
         or raw[2] ~= api.nvim_win_get_height(other) then
-        return nil
+        return nil, noted.from
       end
     end
   end
-  return noted.from
+  return noted.from, noted.from
 end
 local function spread_set(across, cells)
   local kind = across and 'row' or 'col'
   local fixed = across and 'winfixwidth' or 'winfixheight'
   local least = across and vim.o.winminwidth or vim.o.winminheight
   local wanted = across and vim.o.winwidth or vim.o.winheight
-  local from = before_resize()
+  local from, before = before_resize()
   local tab = api.nvim_get_current_tabpage()
   local kept = (_G.view_spread or {})[tab]
   if from and kept then
@@ -923,7 +917,9 @@ local function spread_set(across, cells)
   end
   local targets = {}
   local function weight(child)
-    return size(child, true)
+    local was = not from and before and child[1] == 'leaf'
+      and vim.wo[child[2]][fixed] and before[child[2]]
+    return was and was[across and 1 or 2] or size(child, true)
   end
   local function assign(node, target, held)
     if node[1] == 'leaf' then
@@ -2131,6 +2127,11 @@ mod tests {
     /// Runs `body` in a headless nvim after the chunk's `shares`, and
     /// returns what it wrote.
     fn run_shares(body: &str) -> String {
+        run_lua(&format!("{}\n{body}", spread_shares_lua!()))
+    }
+
+    /// Runs `script` in a headless nvim and returns what it wrote.
+    fn run_lua(script: &str) -> String {
         use std::io::Write;
         use std::process::{Command, Stdio};
         // the socket directory is held until the editor is reaped below,
@@ -2140,7 +2141,17 @@ mod tests {
         let mut child = Command::new("nvim")
             .args(["--clean", "--headless", "--listen"])
             .arg(socket.socket())
-            .args(["-l", "-"])
+            // under `-l` a change to 'columns' or 'lines' resizes no window,
+            // so the script runs from `-c`
+            .args([
+                "-c",
+                "lua local ok, err = \
+                 pcall(assert(loadstring(io.read('*a')))) \
+                 if not ok then io.stderr:write(tostring(err)) \
+                 vim.cmd('cquit') end",
+                "-c",
+                "qall!",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2150,7 +2161,7 @@ mod tests {
             .stdin
             .take()
             .expect("piped stdin")
-            .write_all(format!("{}\n{body}", spread_shares_lua!()).as_bytes())
+            .write_all(script.as_bytes())
             .expect("the script reaches nvim");
         let out = child.wait_with_output().expect("nvim exits");
         drop(socket);
@@ -2690,8 +2701,9 @@ io.write(table.concat(shares(kids, 69, 1, 3, 20, true), ' '))",
     }
 
     /// In a row too narrow for every window to keep its size, the window
-    /// being set keeps its size first, a window holding its width gives up
-    /// what is short, and the others keep the minimum.
+    /// being set ahead of a window holding its width keeps its size, the
+    /// one after it gives up what is short, and the others keep the
+    /// minimum.
     #[test]
     fn a_cramped_row_shrinks_the_window_holding_its_width_first() {
         let sizes = run_shares(
@@ -2705,10 +2717,11 @@ io.write(table.concat(shares(kids, 60, 1), ' '))",
         assert_eq!(sizes, "30 29 1");
     }
 
-    /// The window being set keeps its size before a window holding its
-    /// width that stands before it, which gives up what is short.
+    /// A window holding its width that stands before the window being set
+    /// keeps its size first, as nvim's `<C-w>=` keeps fixed frames in the
+    /// row's order, and the window being set gives up what is short.
     #[test]
-    fn the_window_being_set_keeps_its_size_before_a_fixed_window_before_it() {
+    fn a_fixed_window_before_the_window_being_set_keeps_its_size_first() {
         let sizes = run_shares(
             "local kids = {
   { weight = 40, windows = 1, fixed = true },
@@ -2717,7 +2730,7 @@ io.write(table.concat(shares(kids, 60, 1), ' '))",
 }
 io.write(table.concat(shares(kids, 60, 1), ' '))",
         );
-        assert_eq!(sizes, "29 30 1");
+        assert_eq!(sizes, "40 19 1");
     }
 
     /// Under a `'winminwidth'` of 0 every window, the fixed ones included,
@@ -2837,6 +2850,64 @@ io.write(table.concat(shares(kids, 106, 1, {current}, 20, true), ' '))"
         assert_eq!(sizes(1), "22 21 21 21 21");
         assert_eq!(sizes(3), "21 21 22 21 21");
     }
+
+    /// A window holding `winfixwidth` keeps the width the bridge noted
+    /// before a terminal resize that a config evened out, so a shrink that
+    /// took its columns and a resize back return it, as a resize no config
+    /// evens returns it. The tree is set to its share at each size, as
+    /// view sets it once it hears the resize.
+    #[test]
+    fn a_held_window_keeps_its_width_through_a_resize_a_config_evens() {
+        let script = HELD_THROUGH_EVENED_RESIZE
+            .replace("@BRIDGE@", crate::nvim_api::REGISTER_BRIDGE_CHUNK)
+            .replace("@SPREAD@", SPREAD_WINDOW_SIZE_CHUNK);
+        assert_eq!(
+            run_lua(&script),
+            "47 79 30 | 47 20 28 | 28 37 30 | 47 79 30"
+        );
+        let unevened = script.replace("vim.cmd('wincmd =')", "");
+        assert_eq!(
+            run_lua(&unevened),
+            "47 79 30 | 47 18 30 | 28 37 30 | 47 79 30"
+        );
+    }
+
+    /// Lays out a tree held at 47 columns, a window beside it and one
+    /// holding `winfixwidth` at 30, under the bridge and then a
+    /// `VimResized` handler that evens the windows out, and writes the
+    /// widths before, after nvim's own shrink to 97 columns and the
+    /// handler, after view's set of the tree, and after a resize back.
+    const HELD_THROUGH_EVENED_RESIZE: &str = "\
+local function widths()
+  local out = {}
+  for n = 1, vim.fn.winnr('$') do
+    out[n] = vim.fn.winwidth(n)
+  end
+  return table.concat(out, ' ')
+end
+vim.o.columns, vim.o.lines = 158, 30
+assert(loadstring([==[@BRIDGE@]==]))(0, 0)
+vim.cmd('vsplit')
+vim.cmd('vsplit')
+local tree, held = vim.fn.win_getid(1), vim.fn.win_getid(3)
+vim.api.nvim_win_set_width(tree, 47)
+vim.wo[tree].winfixwidth = true
+vim.api.nvim_win_set_width(held, 30)
+vim.wo[held].winfixwidth = true
+vim.cmd('2wincmd w')
+vim.api.nvim_create_autocmd('VimResized', { callback = function()
+  vim.cmd('wincmd =')
+end })
+local set = assert(loadstring([==[@SPREAD@]==]))
+local seen = { widths() }
+vim.o.columns, vim.o.lines = 97, 26
+seen[2] = widths()
+set(0, 1, tree, 28, vim.NIL)
+seen[3] = widths()
+vim.o.columns, vim.o.lines = 158, 30
+set(0, 2, tree, 47, vim.NIL)
+seen[4] = widths()
+io.write(table.concat(seen, ' | '))";
 
     /// A window the rounding leaves no cell keeps one, taken from the
     /// largest.

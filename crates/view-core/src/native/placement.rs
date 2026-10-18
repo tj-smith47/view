@@ -69,7 +69,9 @@ pub struct SurfaceState {
     /// reported earlier predates the request, so its cells are no width the
     /// user chose. A placement at other cells after the report is the size
     /// nvim settled on, which is how a request nvim clamps is answered.
-    asked: [Option<(u16, u64)>; NativeSurface::COUNT],
+    /// The flag marks a request a terminal resize spread over the row or
+    /// column, which nvim answers at the cells that row had room for.
+    asked: [Option<(u16, u64, bool)>; NativeSurface::COUNT],
     /// The generation the last request view sent that changes a window's
     /// size carried. nvim reports it back with the layout once it has run
     /// that request.
@@ -321,9 +323,10 @@ impl SurfaceState {
     }
 
     /// Notes that view asked nvim to size `surface`'s window to `cells` in
-    /// the request carrying `generation`.
-    pub fn ask_size(&mut self, surface: NativeSurface, cells: u16, generation: u64) {
-        self.asked[surface.index()] = Some((cells, generation));
+    /// the request carrying `generation`, `spread` over its row or column
+    /// for a terminal resize.
+    pub fn ask_size(&mut self, surface: NativeSurface, cells: u16, generation: u64, spread: bool) {
+        self.asked[surface.index()] = Some((cells, generation, spread));
     }
 
     /// Notes that nvim has run every request up to `generation`.
@@ -333,12 +336,18 @@ impl SurfaceState {
 
     /// Notes a placement of `surface`'s window at `cells`, which answers
     /// the request for that size, or any request nvim has reported.
-    pub fn placed_at(&mut self, surface: NativeSurface, cells: u16) {
+    /// Whether it answers a request a terminal resize spread, whose cells
+    /// are the room its row or column had and no width the user set.
+    pub fn placed_at(&mut self, surface: NativeSurface, cells: u16) -> bool {
         let reported = self.reported;
         let asked = &mut self.asked[surface.index()];
-        if asked.is_some_and(|(want, generation)| want == cells || reported >= generation) {
+        let answered = asked
+            .filter(|&(want, generation, _)| want == cells || reported >= generation)
+            .map(|(_, _, spread)| spread);
+        if answered.is_some() {
             *asked = None;
         }
+        answered == Some(true)
     }
 
     /// Whether a size view asked for `surface`'s window has not been

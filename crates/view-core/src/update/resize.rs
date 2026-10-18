@@ -234,7 +234,7 @@ pub(super) fn note_sidebar_placed(model: &mut Model, grid: crate::grid::registry
         return;
     };
     let cells = if vertical { width } else { height };
-    model.surfaces.placed_at(surface, cells);
+    let _ = model.surfaces.placed_at(surface, cells);
 }
 
 /// What resize mode resizes from where the keyboard is: `Some(None)` for

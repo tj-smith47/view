@@ -676,7 +676,7 @@ pub(super) fn window_size_call(
                 && model.surfaces.layout(stacked).anchor == anchor
                 && model.engine.grids().native_window(stacked).is_some())
         {
-            model.surfaces.ask_size(stacked, cells, generation);
+            model.surfaces.ask_size(stacked, cells, generation, spread);
         }
     }
     Some(Effect::Rpc(if spread {

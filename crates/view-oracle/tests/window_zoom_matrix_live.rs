@@ -315,9 +315,56 @@ const EVEN_HOLDING_TREE: &str = ":let g:vww = &winwidth | let g:vwh = &winheight
 const EVEN_LOWERED: &str = ":let g:vww = &winwidth | let g:vwh = &winheight \
     | set winwidth=1 | let &winheight = &winminheight<CR>";
 
+/// Every window but the tree giving up `winfixwidth`.
+const FREE_ALL_BUT_TREE: &str = ":lua local tree = vim.fn.win_getid(vtree()) \
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+    if w ~= tree then vim.wo[w].winfixwidth = false end end<CR>";
+
+/// Notes the columns of every window but the tree holding its width,
+/// which nvim's own resize leaves them at.
+const NOTE_HELD: &str = ":lua _G.vheld = {} local tree = vim.fn.win_getid(vtree()) \
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+    if w ~= tree and vim.wo[w].winfixwidth then \
+    vheld[w] = vim.api.nvim_win_get_width(w) end end<CR>";
+
+/// nvim's `<C-w>=` from the cursor's window with every window holding its
+/// width back at the columns [`NOTE_HELD`] noted and the tree held at
+/// `share` columns, under a `'winheight'` of 1, which moves no column and
+/// leaves a layout under `'winheight'` 999 one that settles.
+fn even_holding_share(share: u16) -> String {
+    format!(
+        ":set winheight=1 | lua for w, n in pairs(vheld) do \
+         vim.api.nvim_win_set_width(w, n) end<CR>\
+         :call win_execute(win_getid(v:lua.vtree()), \
+         'vertical resize {share} | setlocal winfixwidth') | wincmd =<CR>"
+    )
+}
+
+/// nvim's `<C-w>=` with the tree holding its width, run from the cursor's
+/// window as the person's own `<C-w>=` runs there.
+const EVEN_FROM_CURSOR: &str =
+    ":call win_execute(win_getid(v:lua.vtree()), 'setlocal winfixwidth') | wincmd =<CR>";
+
 /// Puts back the `'winwidth'` and `'winheight'` [`EVEN_HOLDING_TREE`] lowered,
 /// which widens the window the cursor stands in at once.
 const EVEN_RESTORE: &str = ":let &winwidth = g:vww | let &winheight = g:vwh<CR>";
+
+/// The layout nvim's `<C-w>=` gives with the tree holding its width, run
+/// from the cursor's window as the person's own `<C-w>=` runs, since the
+/// window nvim evens from takes the cell an even split leaves over. From
+/// the tree's own window it runs with `'winwidth'` lowered, which would
+/// widen the tree first.
+fn evened_as_the_person(engine: &mut EngineSession) -> Layout {
+    if engine.eval_str("v:lua.vtree() == winnr()").unwrap() == "1" {
+        keys(engine, EVEN_HOLDING_TREE);
+        let even = read(engine);
+        keys(engine, EVEN_RESTORE);
+        even
+    } else {
+        keys(engine, EVEN_FROM_CURSOR);
+        read(engine)
+    }
+}
 
 fn nth(k: usize) -> String {
     format!(":exe v:lua.vnth({k}) .. 'wincmd w'<CR>")
@@ -641,6 +688,19 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
     } else {
         (None, None)
     };
+    // the press puts every window back scaled, so no window holding its
+    // width stands ahead of the tree at its width from before the zoom
+    let resized_free = |grow: bool| {
+        let mut engine = session_in(setup, build);
+        keys(&mut engine, FREE_ALL_BUT_TREE);
+        resize(&mut engine, grow);
+        read(&mut engine)
+    };
+    let (shrunk_free, grown_free) = if wants("shrink") || wants("grow") {
+        (Some(resized_free(false)), Some(resized_free(true)))
+    } else {
+        (None, None)
+    };
     let equalizes = setup.equalizes();
     let evened_resized = |grow: bool| {
         let mut engine = session_in(setup, build);
@@ -656,11 +716,17 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
     let tabs = build.contains(":tabnew");
     let tab_closed = tabs.then(|| reference(":tabclose<CR>"));
     let closed_there = wants("close other").then(|| reference(":{other}close<CR><C-w>="));
-    // the tree's columns depend on the terminal alone, so one window beside
-    // it shows the share every layout gives it
+    // one window beside the tree shows the share the terminal gives it, and
+    // nvim's <C-w>= from the cursor's window with the tree held at that
+    // share gives what the row has room for
     let narrow_tree = wants("narrow").then(|| {
         let mut engine = session_in(setup, "");
         resize_to(&mut engine, 80, 24);
+        let share = read(&mut engine).tree().width;
+        let mut engine = session_in(setup, build);
+        keys(&mut engine, NOTE_HELD);
+        resize_to(&mut engine, 80, 24);
+        keys(&mut engine, &even_holding_share(share));
         read(&mut engine).tree().width
     });
     let shrunk_here = (wants("other tab") || wants("tab shrink")).then(|| {
@@ -1029,9 +1095,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         } else {
                             let in_tree =
                                 engine.eval_str("v:lua.vtree() == winnr()").unwrap() == "1";
-                            keys(&mut engine, EVEN_HOLDING_TREE);
-                            let even = read(&mut engine);
-                            keys(&mut engine, EVEN_RESTORE);
+                            let even = evened_as_the_person(&mut engine);
                             cell.note("even", &even, &before);
                             cell.check(
                                 pressed == even
@@ -1145,7 +1209,11 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 );
                 }
                 "shrink" | "grow" => {
-                    let resized = if *action == "grow" { &grown } else { &shrunk };
+                    let resized = if *action == "grow" {
+                        &grown_free
+                    } else {
+                        &shrunk_free
+                    };
                     let resized = resized.as_ref().unwrap();
                     cell.check(
                         after.zoom == shown.zoom
@@ -2008,6 +2076,26 @@ fn the_gradings_give_what_they_state_and_no_more() {
     assert!(!scaled_to(&base, &layout(&[30, 63, 57]), columns, rows));
     assert!(spread(&base, &layout(&[30, 91, 89])));
     assert!(!spread(&base, &layout(&[30, 92, 88])));
+}
+
+/// The press after a move is graded against the layout the person's own
+/// `<C-w>=` gives from the cursor's window, under the person's
+/// `'winwidth'`: on a layout `<C-w>=` already evened, that is the layout
+/// itself, the window the cursor stands in holding the leftover cell.
+#[test]
+fn the_move_reference_evens_as_the_persons_own_c_w_equals() {
+    let shape = SHAPES.iter().find(|s| s.id == "l04").unwrap();
+    for id in ["s01", "s03"] {
+        let setup = SETUPS.iter().find(|s| s.id == id).unwrap();
+        let mut engine = session_in(setup, &(shape.build)());
+        let before = read(&mut engine);
+        let evened = evened_as_the_person(&mut engine);
+        let mut own = session_in(setup, &(shape.build)());
+        keys(&mut own, "<C-w>=");
+        let own = read(&mut own);
+        assert!(evened == own, "{id}: {evened}, the person's own {own}");
+        assert!(evened == before, "{id}: {evened}, before {before}");
+    }
 }
 
 /// One test per setup and layout, named `sNN::lMM`, so the cells of one
