@@ -1047,7 +1047,9 @@ end\n",
 /// that moves no window finds the layout already zoomed, by hand or by a
 /// plugin, keeps nothing and evens the layout out instead. Put back, each
 /// saved window is set to its size when `winlayout()` still reads the
-/// same, which brings every window back to its size, a plugin's own
+/// same, a window listed in `sizes` that came since standing where a saved
+/// window that has gone stood, as a surface closed and opened again does.
+/// That brings every window back to its size, a plugin's own
 /// pinned sidebar and the horizontal splits included. Each pass sets the
 /// height and then the width of every window, twice over, as
 /// `winrestcmd()` does, because a window set early is moved again by a
@@ -1102,8 +1104,15 @@ local function tiled()
   end
   return wins
 end
-local function layout()
-  return vim.inspect(vim.fn.winlayout())
+local function shape(node, swapped)
+  if node[1] == 'leaf' then
+    return { 'leaf', swapped[node[2]] or node[2] }
+  end
+  local kids = {}
+  for i, kid in ipairs(node[2]) do
+    kids[i] = shape(kid, swapped)
+  end
+  return { node[1], kids }
 end
 local function even_out()
   local held = {}
@@ -1150,7 +1159,7 @@ local function press()
       local screen = { vim.o.columns, vim.o.lines }
       vim.t.view_zoom = {
         win = api.nvim_get_current_win(),
-        layout = layout(),
+        layout = vim.fn.winlayout(),
         sizes = before,
         screen = screen,
         filled = tiled_area(),
@@ -1178,7 +1187,20 @@ local function press()
         back[i] = { size[1], scaled(size, 2), scaled(size, 3) }
       end
     end
-    local exact = not ended and not saved.ended and saved.layout == layout()
+    local swapped, kept = {}, {}
+    for _, size in ipairs(saved.sizes) do
+      kept[size[1]] = true
+      if not api.nvim_win_is_valid(size[1]) then
+        swapped[size[1]] = 0
+      end
+    end
+    for _, size in ipairs(sizes) do
+      if not kept[size[1]] then
+        swapped[size[1]] = 0
+      end
+    end
+    local exact = not ended and not saved.ended and vim.deep_equal(
+      shape(saved.layout, swapped), shape(vim.fn.winlayout(), swapped))
     local cmdheight = vim.o.cmdheight
     for _ = 1, 2 do
       for _, size in ipairs(back) do
@@ -3046,5 +3068,46 @@ io.write(table.concat(seen, ' | '))";
     #[test]
     fn a_window_rounded_to_nothing_takes_a_cell_from_the_largest() {
         assert_eq!(shares(&[(100, 1), (1, 1), (1, 1)], 10), [8, 1, 1]);
+    }
+
+    /// `tree | A | B` under `noequalalways`, `A` zoomed, then the tree
+    /// closed and opened again in a new window: the second press, listing
+    /// that window, reads it as the tree's and puts every window back at
+    /// the width it had before the zoom.
+    #[test]
+    fn the_press_puts_the_layout_back_over_a_tree_opened_again() {
+        let script = r"local api = vim.api
+vim.o.columns, vim.o.lines = 120, 30
+vim.o.equalalways = false
+local function widths()
+  local out = {}
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    out[#out + 1] = api.nvim_win_get_width(win)
+  end
+  return table.concat(out, ' ')
+end
+local function tree()
+  vim.cmd('topleft vertical new')
+  local win = api.nvim_get_current_win()
+  api.nvim_win_set_width(win, 30)
+  vim.wo[win].winfixwidth = true
+  return win
+end
+vim.cmd('vsplit')
+api.nvim_win_set_width(0, 60)
+local first = tree()
+vim.cmd('2wincmd w')
+local press = assert(loadstring([==[@ZOOM@]==]))
+local seen = { widths() }
+press(0, 1, false, { { first, 30 } }, false)
+seen[2] = widths()
+api.nvim_win_close(first, true)
+local again = tree()
+seen[3] = widths()
+press(0, 2, true, { { again, 30 } }, false)
+seen[4] = widths()
+io.write(table.concat(seen, ' | '))"
+            .replace("@ZOOM@", ZOOM_WINDOW_CHUNK);
+        assert_eq!(run_lua(&script), "30 29 59 | 1 116 1 | 30 87 1 | 30 29 59");
     }
 }

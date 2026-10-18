@@ -25470,6 +25470,119 @@ fn a_zoom_with_a_squeezed_window_still_beside_it_stands() {
     );
 }
 
+/// `tree | (a over b)`, `a` zoomed by the verb: `b` squeezed to one row
+/// and the tree to one column.
+fn verb_zoomed_over_a_stack() -> Model {
+    let mut m = focused_windowed_tree();
+    let _ = update(
+        &mut m,
+        rects_placed(
+            &[
+                (TREE_GRID, TREE_WIN.0, 0, 0, 24, 24),
+                (2, 1000, 0, 25, 55, 12),
+                (3, 1001, 13, 25, 55, 11),
+            ],
+            2,
+        ),
+    );
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ZoomWindow { restore: false, .. })]
+        ),
+        "a zooms: {effects:?}"
+    );
+    let _ = reported(
+        &mut m,
+        rects_placed(
+            &[
+                (TREE_GRID, TREE_WIN.0, 0, 0, 1, 24),
+                (2, 1000, 0, 2, 78, 22),
+                (3, 1001, 23, 2, 78, 1),
+            ],
+            2,
+        ),
+        1000,
+        None,
+    );
+    assert_eq!(m.surfaces.zoomed_windows(), vec![1000]);
+    m
+}
+
+/// The tree closed while the zoom stands: its columns widen the stack the
+/// zoomed window is in, and `b` is still at its one row. The zoom stands,
+/// since nothing it squeezed came back.
+#[test]
+fn a_zoom_stands_through_the_tree_closing_beside_it() {
+    let mut m = verb_zoomed_over_a_stack();
+    let Msg::Redraw(mut closed) =
+        rects_placed(&[(2, 1000, 0, 0, 80, 22), (3, 1001, 23, 0, 80, 1)], 2)
+    else {
+        panic!("a placement is a redraw");
+    };
+    closed.insert(0, UiEvent::GridDestroy { grid: TREE_GRID });
+    closed.insert(0, UiEvent::WinClose { grid: TREE_GRID });
+    let effects = reported(&mut m, Msg::Redraw(closed), 1000, None);
+    assert_eq!(
+        m.surfaces.zoomed_windows(),
+        vec![1000],
+        "the tree's columns ended the zoom: {effects:?}"
+    );
+    assert!(!forgets_the_zoom(&effects), "{effects:?}");
+    assert!(!resizes(&effects), "{effects:?}");
+}
+
+/// The tree opened again while the zoom stands, in a window nvim reports
+/// before view has placed it: the zoom ends as the second press ends it,
+/// putting back the layout the zoom saved, and the new window is listed
+/// at the tree's share so nvim reads it as the tree's window that went.
+#[test]
+fn the_tree_reopened_while_zoomed_puts_the_layout_back() {
+    let mut m = verb_zoomed_over_a_stack();
+    let Msg::Redraw(mut closed) =
+        rects_placed(&[(2, 1000, 0, 0, 80, 22), (3, 1001, 23, 0, 80, 1)], 2)
+    else {
+        panic!("a placement is a redraw");
+    };
+    closed.insert(0, UiEvent::GridDestroy { grid: TREE_GRID });
+    closed.insert(0, UiEvent::WinClose { grid: TREE_GRID });
+    let _ = reported(&mut m, Msg::Redraw(closed), 1000, None);
+    let tree = crate::native::geometry::NativeSurface::Tree;
+    let _ = m.surfaces.next_generation(tree);
+    let share = crate::native::geometry::share(80, m.surfaces.layout(tree).size);
+    let effects = reported(
+        &mut m,
+        rects_placed(
+            &[
+                (8, 1005, 0, 0, 24, 24),
+                (2, 1000, 0, 25, 55, 22),
+                (3, 1001, 23, 25, 55, 1),
+            ],
+            8,
+        ),
+        1000,
+        None,
+    );
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Rpc(RpcCall::ZoomWindow { restore: true, sizes, .. })
+                if sizes.as_slice() == [(1005, Some(share), None)]
+        )),
+        "the reopened tree did not put the layout back: {effects:?}"
+    );
+    assert!(!forgets_the_zoom(&effects), "{effects:?}");
+    assert!(
+        matches!(
+            m.surfaces.zooms.as_slice(),
+            [record] if record.stage == crate::native::placement::Zoom::Restoring
+        ),
+        "{:?}",
+        m.surfaces.zooms
+    );
+}
+
 /// `winheight=999`, `tree | (a over b over c)`: the verb zooms `a`, and
 /// `:close` there moves the cursor into `b`, which takes `a`'s rows inside
 /// the room `winheight` gives a window the cursor enters. Every window

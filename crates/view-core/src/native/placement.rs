@@ -162,6 +162,8 @@ pub struct ZoomRecord {
     pub squeezed: Vec<(u64, bool, bool)>,
     /// The columns and rows the tiled windows of `shown` cover.
     pub screen: (u32, u32),
+    /// The windows of `before` that view opened for its own surfaces.
+    pub surfaces: Vec<u64>,
 }
 
 /// Where a zoom the `window zoom` verb made stands, as nvim's reports after

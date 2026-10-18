@@ -1022,6 +1022,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         }
                         layout
                     };
+                    cell.note("unzoomed", &unzoomed, &before);
                     cell.check(
                         put_back == before || put_back == unzoomed,
                         &format!(

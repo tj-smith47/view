@@ -642,13 +642,22 @@ pub(super) fn share_size_in(
     (columns, rows): (u16, u16),
 ) -> Option<(u64, Option<u16>, Option<u16>)> {
     let win = model.engine.grids().native_window(surface)?;
+    let (width, height) = share_cells(model, surface, pct, (columns, rows));
+    Some((win.0, width, height))
+}
+
+/// The columns or the rows `pct` of a grid of `(columns, rows)` gives
+/// `surface`'s window on its own axis, as `(columns, rows)` with the other
+/// axis `None`.
+pub(super) fn share_cells(
+    model: &Model,
+    surface: NativeSurface,
+    pct: u16,
+    (columns, rows): (u16, u16),
+) -> (Option<u16>, Option<u16>) {
     let vertical = WinSplit::for_anchor(model.surfaces.layout(surface).anchor).is_vertical();
     let cells = crate::native::geometry::share(if vertical { columns } else { rows }, pct).max(1);
-    Some((
-        win.0,
-        vertical.then_some(cells),
-        (!vertical).then_some(cells),
-    ))
+    (vertical.then_some(cells), (!vertical).then_some(cells))
 }
 
 /// The call that sizes `surface`'s window to `pct` of the grid nvim lays

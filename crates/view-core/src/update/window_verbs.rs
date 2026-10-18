@@ -95,6 +95,95 @@ fn share_sizes(
         .collect()
 }
 
+/// Each windowed surface whose window is one of `wins` ([`surfaces_in`]),
+/// its window and the cells its share gives it, as the press carries them.
+fn press_sizes(model: &Model, wins: &[u64]) -> Vec<(u64, Option<u16>, Option<u16>)> {
+    surfaces_in(model, wins)
+        .into_iter()
+        .filter_map(|surface| {
+            super::surfaces::share_size(model, surface, model.surfaces.layout(surface).size)
+        })
+        .collect()
+}
+
+/// The windows among `wins` that view opened for its own surfaces.
+fn surface_windows(model: &Model, wins: &[u64]) -> Vec<u64> {
+    surfaces_in(model, wins)
+        .into_iter()
+        .filter_map(|surface| model.engine.grids().native_window(surface))
+        .map(|win| win.0)
+        .collect()
+}
+
+/// Whether the zoom `record` ended in `report` with only view's own
+/// surface windows changed since the press: one or more of them closed,
+/// and as many windows or fewer came, at least one, each a surface's,
+/// while the zoomed window is still there and nvim still keeps the zoom.
+/// nvim reports the layout before view places a window it opened, so a
+/// surface whose open is still on its way counts for one window come.
+fn surfaces_changed(model: &Model, record: &ZoomRecord, report: &LayoutReport) -> bool {
+    let gone: Vec<u64> = record
+        .before
+        .iter()
+        .map(|&(win, ..)| win)
+        .filter(|&win| !report.windows.iter().any(|window| window.win == win))
+        .collect();
+    let came: Vec<u64> = report
+        .windows
+        .iter()
+        .map(|window| window.win)
+        .filter(|&win| size_in(&record.before, win).is_none())
+        .collect();
+    report.zoom == record.win.0
+        && !came.is_empty()
+        && came.len() <= gone.len()
+        && !gone.contains(&record.win.0)
+        && gone.iter().all(|win| record.surfaces.contains(win))
+        && came.len()
+            <= surface_windows(model, &came).len()
+                + NativeSurface::ALL
+                    .into_iter()
+                    .filter(|&surface| model.surfaces.pending_open(surface))
+                    .count()
+}
+
+/// The sizes the press that puts the zoom `record` back carries once a
+/// surface window opened again in `report` ([`surfaces_changed`]): every
+/// surface window at its share, a window nvim opened for a surface view
+/// has not placed yet among them. That window is listed whatever its
+/// size, since nvim reads a listed window that came as the one that went.
+fn reopened_sizes(
+    model: &Model,
+    record: &ZoomRecord,
+    report: &LayoutReport,
+) -> Vec<(u64, Option<u16>, Option<u16>)> {
+    let wins: Vec<u64> = report.windows.iter().map(|window| window.win).collect();
+    let mut sizes = press_sizes(model, &wins);
+    let unplaced: Vec<u64> = wins
+        .into_iter()
+        .filter(|&win| {
+            size_in(&record.before, win).is_none() && !sizes.iter().any(|size| size.0 == win)
+        })
+        .collect();
+    let opening: Vec<NativeSurface> = NativeSurface::ALL
+        .into_iter()
+        .filter(|&surface| model.surfaces.pending_open(surface))
+        .collect();
+    for &win in &unplaced {
+        let (width, height) = match (unplaced.as_slice(), opening.as_slice()) {
+            ([_], &[surface]) => super::surfaces::share_cells(
+                model,
+                surface,
+                model.surfaces.layout(surface).size,
+                model.engine.grids().global().size(),
+            ),
+            _ => (None, None),
+        };
+        sizes.push((win, width, height));
+    }
+    sizes
+}
+
 /// The call that ends a zoom nvim keeps on its current tabpage and that
 /// ended outside the press, setting each windowed surface whose window is
 /// one of `wins` back to its share of a grid of `extent`: every other
@@ -381,6 +470,13 @@ fn squeezed_by(record: &ZoomRecord, report: &LayoutReport) -> Vec<u64> {
 /// surface is left squeezed, the zoom's saved layout is only dropped in
 /// nvim. A zoom over the one tiled window left, as `:only` leaves it, has
 /// no window beside it to put back, so it ends that way too.
+///
+/// A surface window closing while the zoom stands leaves it standing while
+/// every window it squeezed is still at its minimum, whatever the columns
+/// or rows the closed window handed out. A zoom that ends when a surface
+/// window that closed since opens again, with no other window changed
+/// ([`surfaces_changed`]), is put back as the second press puts it back,
+/// the window the surface opened again in standing for the one it closed.
 pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect> {
     model.surfaces.note_report(report.generation);
     let previous = model.surfaces.last_report.replace(report.clone());
@@ -433,11 +529,19 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                 // squeezed window still at its minimum is where the zoom
                 // stands from then on
                 if report.zoom == record.win.0
-                    && report.windows.len() == record.shown.len()
+                    && report.windows.len() > 1
+                    && report
+                        .windows
+                        .iter()
+                        .any(|window| window.win == record.win.0)
                     && report
                         .windows
                         .iter()
                         .all(|window| size_in(&record.shown, window.win).is_some())
+                    && record.shown.iter().all(|&(win, ..)| {
+                        record.surfaces.contains(&win)
+                            || report.windows.iter().any(|window| window.win == win)
+                    })
                     && squeezed_to_minimum(&record, report)
                         .iter()
                         .all(|&(_, least)| least)
@@ -458,6 +562,21 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                     continue;
                 }
                 ended = true;
+                if surfaces_changed(model, &record, report) {
+                    let sizes = reopened_sizes(model, &record, report);
+                    let generation = model.surfaces.next_layout_generation();
+                    calls.push(Effect::Rpc(RpcCall::ZoomWindow {
+                        generation,
+                        restore: true,
+                        sizes,
+                    }));
+                    kept.push(ZoomRecord {
+                        stage: Zoom::Restoring,
+                        generation,
+                        ..record
+                    });
+                    continue;
+                }
                 let closed = !report
                     .windows
                     .iter()
@@ -675,12 +794,8 @@ pub(crate) fn window_zoom(model: &mut Model) -> Vec<Effect> {
         })
         .collect();
     let wins: Vec<u64> = before.iter().map(|&(win, ..)| win).collect();
-    let sizes = surfaces_in(model, &wins)
-        .into_iter()
-        .filter_map(|surface| {
-            super::surfaces::share_size(model, surface, model.surfaces.layout(surface).size)
-        })
-        .collect();
+    let sizes = press_sizes(model, &wins);
+    let surfaces = surface_windows(model, &wins);
     let generation = model.surfaces.next_layout_generation();
     let restore = own.is_some();
     let record = match own {
@@ -700,6 +815,7 @@ pub(crate) fn window_zoom(model: &mut Model) -> Vec<Effect> {
             entered: Vec::new(),
             squeezed: Vec::new(),
             screen: (0, 0),
+            surfaces,
         },
     };
     model.surfaces.zooms.push(record);
