@@ -368,14 +368,15 @@ const NOTE_HELD: &str = ":lua _G.vheld = {} local tree = vim.fn.win_getid(vtree(
 
 /// nvim's `<C-w>=` from the cursor's window with every window holding its
 /// width back at the columns [`NOTE_HELD`] noted and the tree held at
-/// `share` columns, under a `'winheight'` of 1, which moves no column and
-/// leaves a layout under `'winheight'` 999 one that settles.
+/// `share` columns, all set together twice over as `winrestcmd()` sets
+/// them, under a `'winheight'` of 1, which moves no column and leaves a
+/// layout under `'winheight'` 999 one that settles.
 fn even_holding_share(share: u16) -> String {
     format!(
-        ":set winheight=1 | lua for w, n in pairs(vheld) do \
-         vim.api.nvim_win_set_width(w, n) end<CR>\
-         :call win_execute(win_getid(v:lua.vtree()), \
-         'vertical resize {share} | setlocal winfixwidth') | wincmd =<CR>"
+        ":set winheight=1 | lua local tree = vim.fn.win_getid(vtree()) \
+         vim.wo[tree].winfixwidth = true for _ = 1, 2 do \
+         for w, n in pairs(vheld) do vim.api.nvim_win_set_width(w, n) end \
+         vim.api.nvim_win_set_width(tree, {share}) end<CR>:wincmd =<CR>"
     )
 }
 
@@ -1005,31 +1006,61 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 }
                 "tabclose" if tabs => keys(&mut engine, ":tabclose<CR>"),
                 _ if narrowing(action).is_some() => {
-                    let sizes = narrowing(action).unwrap();
+                    let steps = narrowing(action).unwrap();
                     let mut shown_at = Vec::new();
-                    for &width in sizes {
-                        resize_to(&mut engine, width, 26);
+                    for step in &steps {
+                        match step {
+                            Narrow::To(width) => resize_to(&mut engine, *width, 26),
+                            Narrow::Keys { view, .. } => keys(&mut engine, view),
+                            Narrow::Press => press(&mut engine),
+                        }
                         let layout = read(&mut engine);
-                        cell.note(&width.to_string(), &layout, &before);
+                        cell.note(&step.to_string(), &layout, &before);
                         shown_at.push(layout);
                     }
                     let mut nvim = session_in(setup, build);
                     keys(&mut nvim, NOTE_HELD);
-                    for (&width, shown) in sizes.iter().zip(&shown_at) {
-                        resize_to(&mut nvim, width, 26);
-                        keys(&mut nvim, &even_holding_share(shown.tree().width));
+                    for (step, shown) in steps.iter().zip(&shown_at) {
+                        let share = shown.windows.iter().find(|window| window.kind == 'T');
+                        match step {
+                            Narrow::To(width) => {
+                                resize_to(&mut nvim, *width, 26);
+                                if let Some(tree) = share.filter(|_| shown.zoom == 0) {
+                                    keys(&mut nvim, &even_holding_share(tree.width));
+                                }
+                            }
+                            Narrow::Keys {
+                                nvim: typed, even, ..
+                            } => {
+                                keys(&mut nvim, typed);
+                                if let Some(tree) = share.filter(|_| *even) {
+                                    keys(&mut nvim, &even_holding_share(tree.width));
+                                }
+                                keys(&mut nvim, NOTE_HELD);
+                            }
+                            Narrow::Press => {
+                                keys(&mut nvim, &set_widths(shown));
+                                keys(&mut nvim, NOTE_HELD);
+                                if let Some(tree) = share {
+                                    keys(&mut nvim, &even_holding_share(tree.width));
+                                }
+                            }
+                        }
                         let expected = read(&mut nvim);
-                        cell.note(&format!("nvim {width}"), &expected, &before);
-                        // nvim leaves a window no column where the widths it
-                        // keeps overrun the row; view keeps every window a cell
-                        if expected.windows.iter().any(|window| window.width == 0) {
+                        cell.note(&format!("nvim {step}"), &expected, &before);
+                        // where the widths nvim keeps overrun the row it draws
+                        // past the screen's edge, so no person sees a layout there
+                        if !matches!(step, Narrow::To(_))
+                            || shown.zoom != 0
+                            || nvim.eval_str(OVERRUNS).unwrap() == "1"
+                        {
                             continue;
                         }
                         cell.same(
                             shown,
-                            &expected,
+                            &a_cell_each(expected),
                             &format!(
-                                "at {width} columns view laid out other than nvim's <C-w>= \
+                                "at {step} columns view laid out other than nvim's <C-w>= \
                                  held at each size in one session"
                             ),
                         );
@@ -2116,18 +2147,168 @@ const CYCLED_SHAPES: &[&str] = &[
 /// with one tabpage.
 const TAB_TRIP: &str = ":tabnew<CR>:tabprevious<CR>";
 
-/// The terminal widths a narrowing action resizes to in turn, each from the
-/// one before: down a column or a few at a time, or jumping between roomy
-/// widths and ones too narrow for the cursor window's `'winwidth'`.
-fn narrowing(action: &str) -> Option<&'static [u16]> {
-    match action {
-        "unzoomed stepped narrowing" => Some(&[
-            120, 110, 100, 90, 80, 72, 68, 66, 65, 64, 63, 62, 60, 56, 50, 44, 36, 30, 27, 26, 25,
-            24,
-        ]),
-        "unzoomed jumping narrowing" => Some(&[100, 60, 90, 50, 120, 25, 80, 24]),
-        _ => None,
+/// One step of a narrowing action: a terminal resize to a width, keys
+/// typed in view's session with the keys that do the same in nvim's (and
+/// whether nvim's `<C-w>=` follows them there, as view's spread follows a
+/// tabpage it shows again), or the press.
+enum Narrow {
+    To(u16),
+    Keys {
+        view: &'static str,
+        nvim: &'static str,
+        even: bool,
+    },
+    Press,
+}
+
+impl fmt::Display for Narrow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Narrow::To(width) => write!(f, "{width}"),
+            Narrow::Keys { view, .. } => write!(f, "{}", view.chars().take(40).collect::<String>()),
+            Narrow::Press => write!(f, "press"),
+        }
     }
+}
+
+/// The sidebar, the first window, narrowed by hand.
+const SIDE_NARROW: &str = ":call win_execute(win_getid(1), 'vertical resize 10')<CR>";
+const SIDE_VSPLIT: &str = ":call win_execute(win_getid(1), 'vsplit')<CR>";
+const SIDE_SPLIT: &str = ":call win_execute(win_getid(1), 'split')<CR>";
+const SIDE_CLOSE: &str = ":call win_execute(win_getid(1), 'close')<CR>";
+
+/// The steps a narrowing action takes in turn: terminal widths each resized
+/// to from the one before, down a column or a few at a time or jumping
+/// between roomy widths and ones too narrow for the cursor window's
+/// `'winwidth'`, after the layout changed by hand, by a split, by a close,
+/// by a tabpage trip or by a zoom.
+fn narrowing(action: &str) -> Option<Vec<Narrow>> {
+    use Narrow::{Press, To};
+    let same = |keys: &'static str| Narrow::Keys {
+        view: keys,
+        nvim: keys,
+        even: false,
+    };
+    let (mut steps, short): (Vec<Narrow>, &[u16]) = match action {
+        "unzoomed stepped narrowing" => (
+            Vec::new(),
+            &[
+                120, 110, 100, 90, 80, 72, 68, 66, 65, 64, 63, 62, 60, 56, 50, 44, 36, 30, 27, 26,
+                25, 24,
+            ],
+        ),
+        "unzoomed jumping narrowing" => (Vec::new(), &[100, 60, 90, 50, 120, 25, 80, 24, 27, 22]),
+        "unzoomed narrowing after the person's <C-w>=" => (
+            vec![
+                To(120),
+                same(SIDE_NARROW),
+                Narrow::Keys {
+                    view: "<C-w>=",
+                    nvim: EVEN_FROM_CURSOR,
+                    even: false,
+                },
+            ],
+            &[64, 63, 60, 59, 25, 24],
+        ),
+        "unzoomed narrowing after a hand resize" => {
+            (vec![To(120), same(SIDE_NARROW)], &[64, 63, 60, 25, 24])
+        }
+        "unzoomed narrowing after a split by hand" => (
+            vec![To(120), same(SIDE_NARROW), same(":vsplit<CR><C-w>p")],
+            &[64, 63, 60, 25, 24],
+        ),
+        "unzoomed narrowing after a sidebar split" => {
+            (vec![To(120), same(SIDE_VSPLIT)], &[60, 59, 25, 24])
+        }
+        "unzoomed narrowing after a split" => {
+            (vec![To(120), same(":vsplit<CR>")], &[60, 59, 25, 24])
+        }
+        "unzoomed narrowing after a half closed" => (
+            vec![To(120), same(SIDE_VSPLIT), To(100), same(SIDE_CLOSE)],
+            &[60, 59, 25, 24],
+        ),
+        "unzoomed narrowing after a stack closed" => (
+            vec![To(120), same(SIDE_SPLIT), To(100), same(SIDE_CLOSE)],
+            &[60, 59, 25, 24],
+        ),
+        "unzoomed narrowing after a tab trip" => (
+            vec![
+                To(120),
+                same(":tabnew<CR>"),
+                To(100),
+                Narrow::Keys {
+                    view: ":tabprevious<CR>",
+                    nvim: ":tabprevious<CR>",
+                    even: true,
+                },
+            ],
+            &[60, 59, 25, 24],
+        ),
+        "narrowing after a zoom" => (vec![To(120), Press], &[65, 64, 60, 25]),
+        _ => return None,
+    };
+    steps.extend(short.iter().map(|&width| To(width)));
+    Some(steps)
+}
+
+/// The narrowing actions, each run on the layouts under [`NARROWED_UNDER`].
+const NARROWINGS: &[&str] = &[
+    "unzoomed stepped narrowing",
+    "unzoomed jumping narrowing",
+    "unzoomed narrowing after the person's <C-w>=",
+    "unzoomed narrowing after a hand resize",
+    "unzoomed narrowing after a split by hand",
+    "unzoomed narrowing after a sidebar split",
+    "unzoomed narrowing after a split",
+    "unzoomed narrowing after a half closed",
+    "unzoomed narrowing after a stack closed",
+    "unzoomed narrowing after a tab trip",
+    "narrowing after a zoom",
+];
+
+/// Whether any tiled window of the current tabpage runs past the screen's
+/// last column, `1` or `0`.
+const OVERRUNS: &str = "luaeval(\"(function() \
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+      local i = vim.fn.getwininfo(w)[1] \
+      if vim.api.nvim_win_get_config(w).relative == '' \
+        and i.wincol + i.width - 1 > vim.o.columns then \
+        return 1 \
+      end \
+    end \
+    return 0 \
+  end)()\")";
+
+/// `layout` with each window nvim leaves at no column given one, taken
+/// from the widest window, as view keeps every window a cell.
+fn a_cell_each(mut layout: Layout) -> Layout {
+    while let Some(at) = layout.windows.iter().position(|window| window.width == 0) {
+        let mut widest = 0;
+        for (k, window) in layout.windows.iter().enumerate() {
+            if window.width > layout.windows[widest].width {
+                widest = k;
+            }
+        }
+        layout.windows[widest].width -= 1;
+        layout.windows[at].width = 1;
+    }
+    layout
+}
+
+/// The keys that set every window of the current tabpage to its width in
+/// `layout`, twice over, as `winrestcmd()` does.
+fn set_widths(layout: &Layout) -> String {
+    let sets: Vec<String> = layout
+        .windows
+        .iter()
+        .map(|window| {
+            format!(
+                "vim.api.nvim_win_set_width({}, {})",
+                window.id, window.width
+            )
+        })
+        .collect();
+    format!(":lua for _ = 1, 2 do {} end<CR>", sets.join(" "))
 }
 
 /// The setups the narrowing actions run under, one for each `'winwidth'`
@@ -2201,7 +2382,7 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
     }
     out.extend(shape.extra);
     if shape.narrowing && NARROWED_UNDER.contains(&setup.id) {
-        out.extend(["unzoomed stepped narrowing", "unzoomed jumping narrowing"]);
+        out.extend(NARROWINGS);
     }
     if CYCLED_UNDER.contains(&setup.id) && CYCLED_SHAPES.contains(&shape.id) {
         out.extend(TREE_CYCLES);

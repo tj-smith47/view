@@ -1,3 +1,9 @@
+G1	s01	l16	unzoomed narrowing after a split by hand	at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 63 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 64 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s01	l16	unzoomed narrowing after a sidebar split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s01	l16	unzoomed narrowing after a split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s01	l16	unzoomed narrowing after a half closed	at 100 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s03	l16	unzoomed narrowing after a half closed	at 100 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G4	s03	l16	narrowing after a zoom	at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 64 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 65 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
 G5	s01	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s01	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l02	vsplit	the action laid out other than the same keys with no zoom: <layout>
