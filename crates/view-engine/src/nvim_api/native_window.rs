@@ -512,12 +512,12 @@ end"
 /// widest path, and the `sep` it stands beside on its far side, 1 or 0. That
 /// kid is the `current` one unless it is fixed.
 ///
-/// `shares(kids, free, least, current, wanted, cursor)` gives each kid its
-/// size, in order, out of `free` cells, every window holding one cell or
-/// more. Each fixed kid, the held one among them, keeps its weight in the
-/// row's order while the other kids' floors still fit, and gives up what
-/// does not, as `win_equal_rec()` shrinks a fixed frame the row has no
-/// room for. A fixed kid holding the cursor's window, other than the held
+/// `shares(kids, free, least, current, wanted, cursor, roomy)` gives each
+/// kid its size, in order, out of `free` cells, every window holding one
+/// cell or more. Each fixed kid, the held one among them, keeps its weight
+/// in the row's order while the other kids' floors still fit, and gives up
+/// what does not, as `win_equal_rec()` shrinks a fixed frame the row has
+/// no room for. A fixed kid holding the cursor's window, other than the held
 /// one, widens first until it and its `sep` take `wanted`, as
 /// `win_equal_rec()` widens a fixed frame holding the window it evens
 /// from. The other kids, standing at the sizes nvim's `<C-w>=` gives them
@@ -528,9 +528,13 @@ end"
 /// cursor's window. Other kids share in proportion to their weights. A kid
 /// given back the cells the kids held keeps its weight. Where the floors
 /// and the `current` kid's `extra` do not fit, that kid gives its `extra`
-/// back, as `win_equal_rec()` keeps the fixed frames when its room runs
-/// short. A window left under one cell is then given one, and the cells
-/// that adds are taken from the largest kid.
+/// back, and each fixed kid stands at the size the last share with room
+/// for them gave it, as `win_equal_rec()` sets each fixed frame to its
+/// `fr_newwidth` when its room runs short. `roomy`, where given, holds
+/// those sizes by `vim.inspect()` of the kid's node: a share with room
+/// writes them and a short one reads them, and a fixed kid it holds no
+/// size for keeps its weight. A window left under one cell is then given
+/// one, and the cells that adds are taken from the largest kid.
 macro_rules! spread_shares_lua {
     () => {
         "\
@@ -682,7 +686,7 @@ local function spread(kids, free, least, current, wanted, cursor)
   end
   return sizes
 end
-local function shares(kids, free, least, current, wanted, cursor)
+local function shares(kids, free, least, current, wanted, cursor, roomy)
   local room, whole = free, free
   for at, kid in ipairs(kids) do
     local floor = kid.floor or kid.windows * (least + 1) - 1
@@ -691,21 +695,30 @@ local function shares(kids, free, least, current, wanted, cursor)
     end
     room = room - floor
   end
-  if room < 0 and current then
+  local short = room < 0
+  if short and current then
     room = room + (kids[current].extra or wanted - least)
   end
   local sizes = {}
   for at, kid in ipairs(kids) do
     if kid.fixed then
-      local size = kid.weight
-      if kid.extra then
-        room = room + wanted - least
-        size = math.max(size, wanted - (kid.sep or 0))
+      local key = roomy and vim.inspect(kid.node)
+      local size = short and roomy and roomy[key]
+      if not size then
+        size = kid.weight
+        if kid.extra then
+          room = room + wanted - least
+          size = math.max(size, wanted - (kid.sep or 0))
+        end
+        room = room - (size - (kid.floor or kid.windows * (least + 1) - 1))
+        size = size + math.min(room, 0)
+        room = math.max(room, 0)
+        if roomy and not short then
+          roomy[key] = size
+        end
       end
-      room = room - (size - (kid.floor or kid.windows * (least + 1) - 1))
-      sizes[at] = size + math.min(room, 0)
-      room = math.max(room, 0)
-      free = free - sizes[at]
+      sizes[at] = size
+      free = free - size
     end
   end
   local rest, place, inner = {}, {}, nil
@@ -822,9 +835,14 @@ pub(crate) const SET_WINDOW_SIZE_CHUNK: &str = concat!(
 /// included, while the windows beside it still fit at their minimums, each
 /// at one cell or more, and gives up the cells they need where they do
 /// not, one after another in nvim's order, the window being set among
-/// them. Such a window holding the cursor, other than the one being set,
-/// first widens to `'winwidth'` or `'winheight'`, as nvim's `<C-w>=` widens
-/// it. Windows standing as nvim's `<C-w>=` lays them out, run from the
+/// them. Where the row cannot hold every window's minimum and the cursor
+/// window's `'winwidth'` or `'winheight'`, each such window stands at the
+/// size the last spread with room for them gave it, kept in
+/// `_G.view_roomy` by tabpage and axis, as nvim's `<C-w>=` keeps a window
+/// holding its width at the size its last even with room gave it. Such a
+/// window holding the cursor, other than the one being set, first widens
+/// to `'winwidth'` or `'winheight'`, as nvim's `<C-w>=` widens it.
+/// Windows standing as nvim's `<C-w>=` lays them out, run from the
 /// cursor's window or from one beside them, share as it shares beside
 /// them: by the number of windows each holds across the axis, over what
 /// their minimum sizes leave. Where the bridge noted no sizes, a config
@@ -905,6 +923,15 @@ local function spread_set(across, cells)
   local from, before = before_resize()
   local tab = api.nvim_get_current_tabpage()
   local kept = (_G.view_spread or {})[tab]
+  _G.view_roomy = _G.view_roomy or {}
+  for gone in pairs(_G.view_roomy) do
+    if not api.nvim_tabpage_is_valid(gone) then
+      _G.view_roomy[gone] = nil
+    end
+  end
+  local roomy = _G.view_roomy[tab] or {}
+  _G.view_roomy[tab] = roomy
+  roomy[kind] = roomy[kind] or {}
   if from and kept then
     local same, axis = true, across and 1 or 2
     for other, was in pairs(from) do
@@ -955,7 +982,7 @@ local function spread_set(across, cells)
     local kids, current = row_kids(node, kind, fixed, held, cells, weight,
       api.nvim_get_current_win(), least, wanted)
     local sizes = shares(kids, target - (#node[2] - 1), least, current,
-      wanted, not from)
+      wanted, not from, roomy[kind])
     for at, kid in ipairs(kids) do
       assign(kid.node, sizes[at])
     end
@@ -2215,8 +2242,10 @@ mod tests {
     /// A size is graded only where the layout followed the editor's size.
     /// Every size, graded or not, is also reported where `shares` leaves a
     /// window under one cell or gives a row more or fewer cells than it
-    /// holds. A layout built with `at` is resized to that one size, its
-    /// held window keeping its width.
+    /// holds. A layout built with `at` is resized to each size that list
+    /// holds in turn, its held window keeping its width. Every layout
+    /// carries the sizes `shares` noted from one size to the next, as the
+    /// live spread carries them from one terminal resize to the next.
     macro_rules! shares_against_nvim_lua {
         () => {
             r"local api = vim.api
@@ -2319,7 +2348,14 @@ local function compare(section, name, build)
     end)
   end
   local graded, last = 0, measure(vim.fn.winlayout(), kind, get)
-  for cells = keep or start - 1, keep or row and 40 or 20, -1 do
+  local steps, roomy = keep, {}
+  if not steps then
+    steps = {}
+    for cells = start - 1, row and 40 or 20, -1 do
+      steps[#steps + 1] = cells
+    end
+  end
+  for _, cells in ipairs(steps) do
     if not pcall(function()
       vim.o[axis] = cells
     end) then
@@ -2364,7 +2400,8 @@ local function compare(section, name, build)
         end
       end
       local room, given = target - (#node[2] - 1), 0
-      local sizes = shares(kids, room, least, current, wanted, cursor ~= nil)
+      local sizes = shares(kids, room, least, current, wanted, cursor ~= nil,
+        roomy)
       for _, size in ipairs(sizes) do
         given = given + size
       end
@@ -2582,18 +2619,19 @@ for _, least in ipairs({ 0, 1, 3 }) do
     end)
   end
 end
--- Each size is laid out afresh: where the room runs short, nvim keeps a
--- fixed frame at the width its last <C-w>= gave it, which a step down would
--- carry over from the size before.
 local narrowed = 'a held window keeping its width as the row narrows'
+local stepped, jumps = {}, { 70, 40, 60, 30, 70, 20, 50, 14, 66, 12 }
+for size = 70, 12, -1 do
+  stepped[#stepped + 1] = size
+end
 for _, least in ipairs({ 0, 1 }) do
   for _, wanted in ipairs({ 1, 20, 60 }) do
     local function shape(label, widths, pick)
-      for size = 70, 12, -1 do
-        compare(narrowed, ('%s, winwidth %d, least %d'):format(label,
-          wanted, least), {
+      local function narrow(how, steps)
+        compare(narrowed, ('%s, %s, winwidth %d, least %d'):format(label,
+          how, wanted, least), {
           options = { wanted = wanted, least = least },
-          at = size,
+          at = steps,
           make = function()
             local held, wins = beside(#widths + 1)
             local pins = {}
@@ -2603,6 +2641,13 @@ for _, least in ipairs({ 0, 1 }) do
             return held, wins[pick == 'free' and #wins or pick], pins
           end,
         })
+      end
+      narrow('stepped', stepped)
+      narrow('jumping', jumps)
+      -- a size laid out alone is shared with no size noted, where nvim's
+      -- last <C-w>= left each fixed window at its width
+      for size = 70, 12, -1 do
+        narrow('alone', { size })
       end
     end
     shape('the cursor in B pinned at 12', { 12 }, 1)
@@ -2748,8 +2793,10 @@ return table.concat(out, '\n')"
     }
 
     /// A held window keeping its 30 columns while the row narrows to 12,
-    /// beside windows holding their width and a free one, the cursor in
-    /// each of them but the held one, at a `'winwidth'` of 1, 20 and 60.
+    /// a column at a time and in jumps between widths with room for the
+    /// cursor window's `'winwidth'` and widths without it, beside windows
+    /// holding their width and a free one, the cursor in each of them but
+    /// the held one, at a `'winwidth'` of 1, 20 and 60.
     #[test]
     fn a_held_window_keeping_its_width_as_the_row_narrows_shares_as_nvim_evens_it() {
         shares_as_nvim("a held window keeping its width as the row narrows");

@@ -909,6 +909,37 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     keys(&mut engine, &typed(&after_tab_trip(action).unwrap()));
                 }
                 "tabclose" if tabs => keys(&mut engine, ":tabclose<CR>"),
+                _ if narrowing(action).is_some() => {
+                    let sizes = narrowing(action).unwrap();
+                    let mut shown_at = Vec::new();
+                    for &width in sizes {
+                        resize_to(&mut engine, width, 26);
+                        let layout = read(&mut engine);
+                        cell.note(&width.to_string(), &layout, &before);
+                        shown_at.push(layout);
+                    }
+                    let mut nvim = session_in(setup, build);
+                    keys(&mut nvim, NOTE_HELD);
+                    for (&width, shown) in sizes.iter().zip(&shown_at) {
+                        resize_to(&mut nvim, width, 26);
+                        keys(&mut nvim, &even_holding_share(shown.tree().width));
+                        let expected = read(&mut nvim);
+                        cell.note(&format!("nvim {width}"), &expected, &before);
+                        // nvim leaves a window no column where the widths it
+                        // keeps overrun the row; view keeps every window a cell
+                        if expected.windows.iter().any(|window| window.width == 0) {
+                            continue;
+                        }
+                        cell.same(
+                            shown,
+                            &expected,
+                            &format!(
+                                "at {width} columns view laid out other than nvim's <C-w>= \
+                                 held at each size in one session"
+                            ),
+                        );
+                    }
+                }
                 _ => {
                     let keys_of = hand_keys(action)
                         .map(str::to_string)
@@ -1430,6 +1461,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         &format!("the tree reopened off its share after {action}: {before}"),
                     );
                 }
+                _ if narrowing(action).is_some() => {}
                 _ => {
                     cell.check(after.zoom == shown.zoom, "the zoom ended");
                     press(&mut engine);
@@ -1555,6 +1587,8 @@ struct Shape {
     tabs: bool,
     float: bool,
     extra: &'static [&'static str],
+    /// The narrowing actions run on the layout under [`NARROWED_UNDER`].
+    narrowing: bool,
 }
 
 const SETUPS: [Setup; 17] = [
@@ -1616,6 +1650,7 @@ impl Shape {
             tabs: false,
             float: false,
             extra: &[],
+            narrowing: false,
         }
     }
 
@@ -1734,6 +1769,7 @@ const SHAPES: [Shape; 16] = [
     },
     Shape {
         wfw: true,
+        narrowing: true,
         ..Shape::new(
             "l16",
             "sidebar | tree | A, the sidebar holds its width",
@@ -1826,6 +1862,25 @@ const TAB_ACTIONS: &[&str] = &[
     "unzoomed tab trip, then A to 150",
 ];
 
+/// The terminal widths a narrowing action resizes to in turn, each from the
+/// one before: down a column or a few at a time, or jumping between roomy
+/// widths and ones too narrow for the cursor window's `'winwidth'`.
+fn narrowing(action: &str) -> Option<&'static [u16]> {
+    match action {
+        "unzoomed stepped narrowing" => Some(&[
+            120, 110, 100, 90, 80, 72, 68, 66, 65, 64, 63, 62, 60, 56, 50, 44, 36, 30, 27, 26, 25,
+            24,
+        ]),
+        "unzoomed jumping narrowing" => Some(&[100, 60, 90, 50, 120, 25, 80, 24]),
+        _ => None,
+    }
+}
+
+/// The setups the narrowing actions run under, one for each `'winwidth'`
+/// the setups carry: the width the cursor's window takes decides where the
+/// row runs short.
+const NARROWED_UNDER: &[&str] = &["s01", "s03"];
+
 /// Proportional relayouts a `VimResized` equalizer replaces with its own
 /// `<C-w>=`.
 const EQUALIZER_REPLACES: &[&str] = &[
@@ -1896,6 +1951,9 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
         out.push("float closed");
     }
     out.extend(shape.extra);
+    if shape.narrowing && NARROWED_UNDER.contains(&setup.id) {
+        out.extend(["unzoomed stepped narrowing", "unzoomed jumping narrowing"]);
+    }
     if setup.equalizes() {
         out.retain(|action| !EQUALIZER_REPLACES.contains(action));
     }
