@@ -166,6 +166,21 @@ const FREE_SIZER: &str = ":lua vim.api.nvim_create_autocmd('VimResized', { callb
     then vim.api.nvim_win_set_width(w, 40) return end \
     end end })<CR>";
 
+/// Counts the runs of a config's own `VimResized` and `WinResized`
+/// handlers, made after every other.
+const HANDLER_COUNTER: &str = ":lua _G.vcount = { 0, 0 } \
+    vim.api.nvim_create_autocmd('VimResized', { callback = function() \
+    vcount[1] = vcount[1] + 1 end }) \
+    vim.api.nvim_create_autocmd('WinResized', { callback = function() \
+    vcount[2] = vcount[2] + 1 end })<CR>";
+
+/// The runs [`HANDLER_COUNTER`] counted, `VimResized` then `WinResized`.
+const HANDLER_COUNTS: &str = "luaeval(\"vcount[1] .. ' ' .. vcount[2]\")";
+
+/// The action that counts a config's handlers through a shrink and a resize
+/// back.
+const COUNTED: &str = "unzoomed round trip, the config's handlers counted";
+
 /// The width [`HELD_SIZER`] sets a window holding its width to once the
 /// terminal stands `columns` wide.
 const fn held_width(columns: u16) -> u16 {
@@ -837,6 +852,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
             let other = engine.eval_str(OTHER).unwrap();
             let typed = |keys: &str| keys.replace("{other}", &other);
             let mut moved = None;
+            let mut counted = None;
             let mut current = 0;
             let mut steps: Vec<(String, Layout)> = Vec::new();
             let mut step = |engine: &mut EngineSession, cell: &mut Cell, name: &str| {
@@ -927,6 +943,15 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 }
                 "unzoomed shrink" | "unzoomed grow" => {
                     resize(&mut engine, *action == "unzoomed grow")
+                }
+                COUNTED => {
+                    keys(&mut engine, HANDLER_COUNTER);
+                    for (width, height) in [(97, 26), (COLS, ROWS)] {
+                        resize_to(&mut engine, width, height);
+                    }
+                    let counts = engine.eval_str(HANDLER_COUNTS).unwrap();
+                    cell.trace += &format!("\n    counted  {counts}");
+                    counted = Some(counts);
                 }
                 "unzoomed stepped round trip" => {
                     for (width, height) in
@@ -1071,7 +1096,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         // past the screen's edge, so no person sees a layout there
                         if !matches!(step, Narrow::To(_))
                             || shown.zoom != 0
-                            || nvim.eval_str(OVERRUNS).unwrap() == "1"
+                            || drawn_past_the_edge(&mut nvim)
                         {
                             continue;
                         }
@@ -1119,6 +1144,11 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
             match *action {
                 "zoom" => {}
                 "second" => cell.same(&after, &before, "the second press left another layout"),
+                // nvim runs each once for each terminal resize
+                COUNTED => cell.check(
+                    counted.as_deref() == Some("2 2"),
+                    "a config's VimResized or WinResized handler ran other than once a resize",
+                ),
                 "third" => cell.same(
                     &after,
                     &shown,
@@ -1898,14 +1928,14 @@ struct Shape {
     tabs: bool,
     float: bool,
     extra: &'static [&'static str],
-    /// The narrowing actions run on the layout under [`NARROWED_UNDER`].
-    narrowing: bool,
+    /// The narrowing actions the layout runs under [`NARROWED_UNDER`].
+    narrowing: &'static [&'static str],
     /// The layout runs only under a setup whose config sizes the windows
     /// holding their width ([`HELD_SIZER`]), with its tabpage trips.
     held_sized_only: bool,
 }
 
-const SETUPS: [Setup; 19] = [
+const SETUPS: [Setup; 20] = [
     Setup::new("s01", "base", ""),
     Setup::new("s02", "noequalalways", ":set noequalalways<CR>"),
     Setup::new("s03", "winwidth=60", ":set winwidth=60<CR>"),
@@ -1944,6 +1974,14 @@ const SETUPS: [Setup; 19] = [
         sizes_free: true,
         ..Setup::new("s19", "VimResized handler sizing A to 40", FREE_SIZER)
     },
+    Setup {
+        anchor: Anchor::Bottom,
+        ..Setup::new(
+            "s20",
+            "tree at the bottom, splitkeep=screen",
+            ":set splitkeep=screen<CR>",
+        )
+    },
 ];
 
 impl Setup {
@@ -1974,7 +2012,7 @@ impl Shape {
             tabs: false,
             float: false,
             extra: &[],
-            narrowing: false,
+            narrowing: &[],
             held_sized_only: false,
         }
     }
@@ -2005,6 +2043,7 @@ const SHAPES: [Shape; 18] = [
     .row(2),
     Shape {
         wfw: true,
+        narrowing: RESIZED_ONLY,
         ..Shape::new("l06", "tree | A | F, F holds its width", || {
             ":belowright 30vsplit<CR>:setlocal winfixwidth<CR><C-w>h".into()
         })
@@ -2094,7 +2133,7 @@ const SHAPES: [Shape; 18] = [
     },
     Shape {
         wfw: true,
-        narrowing: true,
+        narrowing: NARROWINGS,
         ..Shape::new(
             "l16",
             "sidebar | tree | A, the sidebar holds its width",
@@ -2346,6 +2385,10 @@ fn narrowing(action: &str) -> Option<Vec<Narrow>> {
             &[60, 59, 25, 24],
         ),
         "narrowing after a zoom" => (vec![To(120), Press], &[65, 64, 60, 25]),
+        "unzoomed narrowing, cursor in the sidebar" => (
+            vec![To(120), same(":1wincmd w<CR>")],
+            &[100, 90, 64, 63, 60, 25, 24],
+        ),
         _ => return None,
     };
     steps.extend(short.iter().map(|&width| To(width)));
@@ -2365,7 +2408,12 @@ const NARROWINGS: &[&str] = &[
     "unzoomed narrowing after a stack closed",
     "unzoomed narrowing after a tab trip",
     "narrowing after a zoom",
+    "unzoomed narrowing, cursor in the sidebar",
 ];
+
+/// The narrowing actions that only resize the terminal, for a layout whose
+/// first window is the tree, which the others resize, split or close.
+const RESIZED_ONLY: &[&str] = &["unzoomed stepped narrowing", "unzoomed jumping narrowing"];
 
 /// Whether any tiled window of the current tabpage runs past the screen's
 /// last column, `1` or `0`.
@@ -2379,6 +2427,12 @@ const OVERRUNS: &str = "luaeval(\"(function() \
     end \
     return 0 \
   end)()\")";
+
+/// Whether nvim draws a tiled window of the current tabpage past the
+/// screen's last column.
+fn drawn_past_the_edge(nvim: &mut EngineSession) -> bool {
+    nvim.eval_str(OVERRUNS).unwrap() == "1"
+}
 
 /// `layout` with each window nvim leaves at no column given one, taken
 /// from the widest window, as view keeps every window a cell.
@@ -2411,6 +2465,12 @@ fn set_widths(layout: &Layout) -> String {
         .collect();
     format!(":lua for _ = 1, 2 do {} end<CR>", sets.join(" "))
 }
+
+/// The layouts a tree at the bottom runs the unzoomed actions on. The
+/// zoomed actions squeeze the tree to one column, and a row of windows
+/// sharing its cells over a tree at the bottom resizes as nvim alone
+/// resizes it, which the width gradings do not read.
+const BOTTOM_SHAPES: &[&str] = &["l01", "l06", "l07", "l08", "l12", "l17"];
 
 /// The setups the narrowing actions run under, one for each `'winwidth'`
 /// the setups carry: the width the cursor's window takes decides where the
@@ -2482,8 +2542,8 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
         out.push("float closed");
     }
     out.extend(shape.extra);
-    if shape.narrowing && NARROWED_UNDER.contains(&setup.id) {
-        out.extend(NARROWINGS);
+    if NARROWED_UNDER.contains(&setup.id) {
+        out.extend(shape.narrowing);
     }
     if CYCLED_UNDER.contains(&setup.id) && CYCLED_SHAPES.contains(&shape.id) {
         out.extend(TREE_CYCLES);
@@ -2494,12 +2554,21 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
     if shape.held_sized_only && !setup.sizes_held {
         out.clear();
     }
+    if setup.anchor == Anchor::Bottom {
+        out.retain(|action| action.starts_with("unzoomed") && BOTTOM_SHAPES.contains(&shape.id));
+        if shape.id == "l06" {
+            out.push(COUNTED);
+        }
+    }
     if setup.sizes_held || setup.sizes_free {
         out.retain(|action| {
             shape.wfw
                 && (action.starts_with("unzoomed round trip at ")
                     || setup.sizes_held && HELD_TAB_TRIPS.contains(action))
         });
+        if shape.id == "l06" {
+            out.push(COUNTED);
+        }
     }
     out.retain(|action| pruned(setup, shape, action).is_none());
     out
@@ -2540,12 +2609,23 @@ fn gated(setup: &Setup, shape: &Shape, action: &str) -> bool {
         .position(|a| *a == action)
         .unwrap_or(action.len());
     let cells = SETUPS.len() * SHAPES.len();
+    // a stride sharing no factor with the count of cells reaches every cell
+    let stride = (5..).find(|s| gcd(*s, cells) == 1).unwrap_or(1);
     (0..cells)
-        .map(|k| (start * 7 + k * 5) % cells)
+        .map(|k| (start * 7 + k * stride) % cells)
         .map(|k| (&SETUPS[k % SETUPS.len()], &SHAPES[k / SETUPS.len()]))
         .filter(|(s, l)| actions(s, l).contains(&action) && known(s, l, action).is_none())
         .take(GATED_PER_ACTION)
         .any(|(s, l)| s.id == setup.id && l.id == shape.id)
+}
+
+/// The greatest common divisor of `a` and `b`.
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
 }
 
 fn run(setup_id: &str, shape_id: &str) {
@@ -2700,6 +2780,25 @@ fn the_move_reference_evens_as_the_persons_own_c_w_equals() {
     }
 }
 
+/// The window holding its width that nvim's `<C-w>=` gives no column at
+/// 22 columns, the rest of its row, stands inside the screen, so the
+/// narrowing grades the layout it stands in.
+#[test]
+fn a_window_at_no_column_inside_the_screen_is_not_drawn_past_its_edge() {
+    let setup = SETUPS.iter().find(|s| s.id == "s01").unwrap();
+    let shape = SHAPES.iter().find(|s| s.id == "l06").unwrap();
+    let mut nvim = session_in(setup, &(shape.build)());
+    keys(&mut nvim, NOTE_HELD);
+    resize_to(&mut nvim, 22, 26);
+    keys(&mut nvim, &even_holding_share(2));
+    let layout = read(&mut nvim);
+    assert!(
+        layout.windows.iter().any(|w| w.width == 0),
+        "no window at no column: {layout}"
+    );
+    assert!(!drawn_past_the_edge(&mut nvim), "{layout}");
+}
+
 /// One test per setup and layout, named `sNN::lMM`, so the cells of one
 /// setup run with `cargo test --test window_zoom_matrix_live -- s04::`.
 macro_rules! setup_tests {
@@ -2731,5 +2830,6 @@ macro_rules! setup_tests {
 }
 
 setup_tests!(
-    s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19
+    s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19,
+    s20
 );

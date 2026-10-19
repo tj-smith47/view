@@ -274,3 +274,6 @@ G11	s14	l12	unzoomed tree|	the tree reopened off its share after unzoomed tree|:
 G11	s14	l12	unzoomed tree| nudge	the tree reopened off its share after unzoomed tree| nudge: <layout>
 G12	s15	l08	tabclose	the press did not put the layout back: <layout>; the zoom ended
 G12	s15	l12	tabclose	the press did not put the layout back: <layout>; the zoom ended
+G13	s18	l06	unzoomed round trip, the config's handlers counted	a config's VimResized or WinResized handler ran other than once a resize
+G13	s19	l06	unzoomed round trip, the config's handlers counted	a config's VimResized or WinResized handler ran other than once a resize
+G13	s20	l06	unzoomed round trip, the config's handlers counted	a config's VimResized or WinResized handler ran other than once a resize
