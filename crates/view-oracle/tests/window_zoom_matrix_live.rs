@@ -7,7 +7,8 @@
 //! fresh session, and each setup and layout is a test of its own, named
 //! `sNN::lMM`, so they run side by side. A cell nvim gives no reference
 //! for is left out with its reason ([`pruned`]). `task test` runs two
-//! cells of each action ([`gated`]); `task zoom:matrix` runs every cell,
+//! cells of each action and at least one of each setup and each layout
+//! ([`gated`]); `task zoom:matrix` runs every cell,
 //! which takes over an hour on twelve cores, and `AXES_ONLY` narrows a run
 //! to the actions it lists, separated by `;`. A cell that lays out other
 //! than nvim does is listed in `window_zoom_matrix_known.tsv` with its
@@ -84,6 +85,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fmt;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use view_core::msg::Msg;
@@ -164,6 +166,23 @@ const FREE_SIZER: &str = ":lua vim.api.nvim_create_autocmd('VimResized', { callb
     if not vim.wo[w].winfixwidth and vim.api.nvim_win_get_config(w).relative == '' \
     and vim.bo[vim.api.nvim_win_get_buf(w)].filetype ~= 'view-tree' \
     then vim.api.nvim_win_set_width(w, 40) return end \
+    end end })<CR>";
+
+/// [`HELD_SIZER`] spelled as an Ex command, which calls no API function.
+const HELD_SIZER_EX: &str = ":lua _G.vstart = vim.o.columns \
+    vim.api.nvim_create_autocmd('VimResized', { callback = function() \
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+    if vim.wo[w].winfixwidth and vim.bo[vim.api.nvim_win_get_buf(w)].filetype ~= 'view-tree' \
+    then vim.fn.win_execute(w, 'vertical resize ' .. (30 - math.floor((vstart - vim.o.columns) / 8))) end \
+    end end })<CR>";
+
+/// [`FREE_SIZER`] spelled as an Ex command, which calls no API function.
+const FREE_SIZER_EX: &str =
+    ":lua vim.api.nvim_create_autocmd('VimResized', { callback = function() \
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+    if not vim.wo[w].winfixwidth and vim.api.nvim_win_get_config(w).relative == '' \
+    and vim.bo[vim.api.nvim_win_get_buf(w)].filetype ~= 'view-tree' \
+    then vim.fn.win_execute(w, 'vertical resize 40') return end \
     end end })<CR>";
 
 /// Counts the runs of a config's own `VimResized` and `WinResized`
@@ -412,6 +431,13 @@ fn even_holding_share(share: u16) -> String {
          for w, n in pairs(vheld) do vim.api.nvim_win_set_width(w, n) end \
          vim.api.nvim_win_set_width(tree, {share}) end<CR>:wincmd =<CR>"
     )
+}
+
+/// [`even_holding_share`] on the columns alone, as `:horizontal wincmd =`
+/// evens them, the rows left as nvim's own resize leaves them, as view's
+/// spread of a terminal resize leaves them.
+fn even_columns_holding_share(share: u16) -> String {
+    even_holding_share(share).replace(":wincmd =<CR>", ":horizontal wincmd =<CR>")
 }
 
 /// nvim's `<C-w>=` with the tree holding its width, run from the cursor's
@@ -832,6 +858,8 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 .map(|id| id.parse().unwrap())
                 .collect();
             let share = engine.surface_layout(NativeSurface::Tree).size;
+            // the columns nvim's own <C-w>| leaves the windows beside the zoom
+            let narrowest: u16 = engine.eval_str("&winminwidth").unwrap().parse().unwrap();
             let mut cell = Cell {
                 name: format!("{name} / {action}"),
                 trace: String::new(),
@@ -845,7 +873,9 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 shown = read(&mut engine);
                 cell.note("zoomed", &shown, &before);
                 cell.check(
-                    shown.zoom != 0 && shown.ids() == before.ids() && shown.tree().width == 1,
+                    shown.zoom != 0
+                        && shown.ids() == before.ids()
+                        && shown.tree().width == narrowest,
                     "the press zoomed nothing",
                 );
             }
@@ -1070,7 +1100,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                             Narrow::To(width) => {
                                 resize_to(&mut nvim, *width, 26);
                                 if let Some(tree) = share.filter(|_| shown.zoom == 0) {
-                                    keys(&mut nvim, &even_holding_share(tree.width));
+                                    keys(&mut nvim, &even_columns_holding_share(tree.width));
                                 }
                             }
                             Narrow::Keys {
@@ -1102,7 +1132,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         }
                         cell.same(
                             shown,
-                            &a_cell_each(expected),
+                            &a_cell_each(&mut nvim, expected),
                             &format!(
                                 "at {step} columns view laid out other than nvim's <C-w>= \
                                  held at each size in one session"
@@ -1168,9 +1198,9 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     cell.check(
                         pressed == before || pressed == switched,
                         &format!(
-                        "the press did not put back the layout from before it, nor the one the \
+                            "the press did not put back the layout from before it, nor the one the \
                          switch alone leaves: {switched}"
-                    ),
+                        ),
                     );
                 }
                 "tab trip, then pressed" => {
@@ -1266,7 +1296,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 _ if hand_keys(action).is_some() => {
                     let key = hand_keys(action).unwrap();
                     cell.check(
-                        after.ids() == before.ids() && after.tree().width == 1,
+                        after.ids() == before.ids() && after.tree().width == narrowest,
                         "the hand zoom was fought",
                     );
                     press(&mut engine);
@@ -1324,9 +1354,11 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         "command line row" | "command line rows" | "global winbar"
                     );
                     cell.check(
-                    pressed == expected || undone && pressed == before,
-                    &format!("the press laid out other than the same change with no zoom: {expected}"),
-                );
+                        pressed == expected || undone && pressed == before,
+                        &format!(
+                            "the press laid out other than the same change with no zoom: {expected}"
+                        ),
+                    );
                 }
                 _ if move_keys(action).is_some() || unzoomed_move_keys(action).is_some() => {
                     let moves = move_keys(action)
@@ -1495,7 +1527,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     cell.check(
                         after.zoom == shown.zoom
                             && after.ids() == shown.ids()
-                            && after.tree().width == 1,
+                            && after.tree().width == narrowest,
                         "the zoom no longer fills the resized terminal",
                     );
                     press(&mut engine);
@@ -1660,9 +1692,9 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         cell.check(
                             widths(&narrow) == widths(&even) && narrow.tree() == even.tree(),
                             &format!(
-                            "the shrink spread windows as wide as each other other than nvim's \
+                                "the shrink spread windows as wide as each other other than nvim's \
                              <C-w>= with the tree held: {even}"
-                        ),
+                            ),
                         );
                     } else if row {
                         cell.check(
@@ -1935,7 +1967,7 @@ struct Shape {
     held_sized_only: bool,
 }
 
-const SETUPS: [Setup; 20] = [
+const SETUPS: [Setup; 23] = [
     Setup::new("s01", "base", ""),
     Setup::new("s02", "noequalalways", ":set noequalalways<CR>"),
     Setup::new("s03", "winwidth=60", ":set winwidth=60<CR>"),
@@ -1982,6 +2014,23 @@ const SETUPS: [Setup; 20] = [
             ":set splitkeep=screen<CR>",
         )
     },
+    Setup {
+        sizes_held: true,
+        ..Setup::new(
+            "s21",
+            "VimResized handler sizing held windows by :vertical resize",
+            HELD_SIZER_EX,
+        )
+    },
+    Setup {
+        sizes_free: true,
+        ..Setup::new(
+            "s22",
+            "VimResized handler sizing A to 40 by :vertical resize",
+            FREE_SIZER_EX,
+        )
+    },
+    Setup::new("s23", "winminwidth=0", ":set winminwidth=0<CR>"),
 ];
 
 impl Setup {
@@ -2026,7 +2075,7 @@ impl Shape {
     }
 }
 
-const SHAPES: [Shape; 18] = [
+const SHAPES: [Shape; 21] = [
     Shape::new("l01", "tree | A", String::new).row(1),
     Shape::new("l02", "tree | A | B", || ":vsplit<CR>".into()).row(2),
     Shape::new("l03", "tree | A | B | C", || {
@@ -2043,7 +2092,7 @@ const SHAPES: [Shape; 18] = [
     .row(2),
     Shape {
         wfw: true,
-        narrowing: RESIZED_ONLY,
+        narrowing: TREE_FIRST,
         ..Shape::new("l06", "tree | A | F, F holds its width", || {
             ":belowright 30vsplit<CR>:setlocal winfixwidth<CR><C-w>h".into()
         })
@@ -2143,6 +2192,7 @@ const SHAPES: [Shape; 18] = [
     Shape {
         wfw: true,
         stacked: true,
+        narrowing: TREE_FIRST,
         ..Shape::new(
             "l17",
             "tree | A | (F over G), F and G hold their width",
@@ -2163,6 +2213,46 @@ const SHAPES: [Shape; 18] = [
             || {
                 ":belowright 30vsplit<CR>:setlocal winfixwidth<CR><C-w>h:tabnew<CR>\
                  :belowright 30vsplit<CR>:setlocal winfixwidth<CR>:tabprevious<CR>"
+                    .into()
+            },
+        )
+    },
+    Shape {
+        wfw: true,
+        stacked: true,
+        ..Shape::new(
+            "l19",
+            "tree | A | (F over G over H), all three hold their width",
+            || {
+                ":belowright 30vsplit<CR>:setlocal winfixwidth<CR>:split<CR>\
+                 :setlocal winfixwidth<CR>:split<CR>:setlocal winfixwidth<CR><C-w>h"
+                    .into()
+            },
+        )
+    },
+    Shape {
+        wfw: true,
+        stacked: true,
+        ..Shape::new(
+            "l20",
+            "tree | A | (F over G) | (H over I), each column holds its width",
+            || {
+                ":belowright 30vsplit<CR>:setlocal winfixwidth<CR>:split<CR>\
+                 :setlocal winfixwidth<CR><C-w>h:belowright 30vsplit<CR>:setlocal winfixwidth<CR>\
+                 :split<CR>:setlocal winfixwidth<CR><C-w>h"
+                    .into()
+            },
+        )
+    },
+    Shape {
+        wfw: true,
+        stacked: true,
+        ..Shape::new(
+            "l21",
+            "(F over G) at the far edge, F and G hold their width",
+            || {
+                ":let g:va = win_getid()<CR>:topleft 30vsplit<CR>:setlocal winfixwidth<CR>\
+                 :split<CR>:setlocal winfixwidth<CR>:call win_gotoid(g:va)<CR>"
                     .into()
             },
         )
@@ -2385,6 +2475,9 @@ fn narrowing(action: &str) -> Option<Vec<Narrow>> {
             &[60, 59, 25, 24],
         ),
         "narrowing after a zoom" => (vec![To(120), Press], &[65, 64, 60, 25]),
+        "narrowing after a hand resize and a zoom" => {
+            (vec![To(120), same(SIDE_NARROW), Press], &[65, 64, 60, 25])
+        }
         "unzoomed narrowing, cursor in the sidebar" => (
             vec![To(120), same(":1wincmd w<CR>")],
             &[100, 90, 64, 63, 60, 25, 24],
@@ -2408,12 +2501,20 @@ const NARROWINGS: &[&str] = &[
     "unzoomed narrowing after a stack closed",
     "unzoomed narrowing after a tab trip",
     "narrowing after a zoom",
+    "narrowing after a hand resize and a zoom",
     "unzoomed narrowing, cursor in the sidebar",
 ];
 
-/// The narrowing actions that only resize the terminal, for a layout whose
-/// first window is the tree, which the others resize, split or close.
-const RESIZED_ONLY: &[&str] = &["unzoomed stepped narrowing", "unzoomed jumping narrowing"];
+/// The narrowing actions that leave the first window alone, for a layout
+/// whose first window is the tree, which the others resize, split or
+/// close.
+const TREE_FIRST: &[&str] = &[
+    "unzoomed stepped narrowing",
+    "unzoomed jumping narrowing",
+    "unzoomed narrowing after a split",
+    "unzoomed narrowing after a tab trip",
+    "narrowing after a zoom",
+];
 
 /// Whether any tiled window of the current tabpage runs past the screen's
 /// last column, `1` or `0`.
@@ -2434,18 +2535,64 @@ fn drawn_past_the_edge(nvim: &mut EngineSession) -> bool {
     nvim.eval_str(OVERRUNS).unwrap() == "1"
 }
 
-/// `layout` with each window nvim leaves at no column given one, taken
-/// from the widest window, as view keeps every window a cell.
-fn a_cell_each(mut layout: Layout) -> Layout {
-    while let Some(at) = layout.windows.iter().position(|window| window.width == 0) {
-        let mut widest = 0;
-        for (k, window) in layout.windows.iter().enumerate() {
-            if window.width > layout.windows[widest].width {
-                widest = k;
-            }
+/// Each window's columns once every frame of a row nvim lays out at no
+/// columns is given one, taken from the widest frame of that row, as `id:width`
+/// pairs. A column of windows is one frame, so its windows share one cell.
+const A_CELL_EACH: &str = "luaeval(\"(function() \
+    local api, out = vim.api, {} \
+    local function width(node) \
+      if node[1] == 'leaf' then return out[node[2]] end \
+      if node[1] == 'col' then return width(node[2][1]) end \
+      local w = -1 \
+      for _, kid in ipairs(node[2]) do w = w + width(kid) + 1 end \
+      return w \
+    end \
+    local function shift(node, by) \
+      if node[1] == 'leaf' then out[node[2]] = out[node[2]] + by \
+      elseif node[1] == 'col' then \
+        for _, kid in ipairs(node[2]) do shift(kid, by) end \
+      else \
+        local widest = node[2][1] \
+        for _, kid in ipairs(node[2]) do \
+          if width(kid) > width(widest) then widest = kid end \
+        end \
+        shift(widest, by) \
+      end \
+    end \
+    local function walk(node) \
+      if node[1] == 'leaf' then return end \
+      if node[1] == 'row' then \
+        for _, kid in ipairs(node[2]) do \
+          if width(kid) == 0 then \
+            local widest = node[2][1] \
+            for _, other in ipairs(node[2]) do \
+              if width(other) > width(widest) then widest = other end \
+            end \
+            shift(widest, -1) \
+            shift(kid, 1) \
+          end \
+        end \
+      end \
+      for _, kid in ipairs(node[2]) do walk(kid) end \
+    end \
+    for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do \
+      out[w] = api.nvim_win_get_width(w) \
+    end \
+    walk(vim.fn.winlayout()) \
+    local o = {} \
+    for w, n in pairs(out) do o[#o + 1] = w .. ':' .. n end \
+    return table.concat(o, ' ') \
+  end)()\")";
+
+/// `layout`, the one `nvim` shows, with each frame nvim leaves at no column
+/// given one ([`A_CELL_EACH`]), as view keeps every window a cell.
+fn a_cell_each(nvim: &mut EngineSession, mut layout: Layout) -> Layout {
+    for pair in nvim.eval_str(A_CELL_EACH).unwrap().split_whitespace() {
+        let (id, width) = pair.split_once(':').unwrap();
+        let id: u64 = id.parse().unwrap();
+        if let Some(window) = layout.windows.iter_mut().find(|w| w.id == id) {
+            window.width = width.parse().unwrap();
         }
-        layout.windows[widest].width -= 1;
-        layout.windows[at].width = 1;
     }
     layout
 }
@@ -2472,10 +2619,11 @@ fn set_widths(layout: &Layout) -> String {
 /// resizes it, which the width gradings do not read.
 const BOTTOM_SHAPES: &[&str] = &["l01", "l06", "l07", "l08", "l12", "l17"];
 
-/// The setups the narrowing actions run under, one for each `'winwidth'`
-/// the setups carry: the width the cursor's window takes decides where the
-/// row runs short.
-const NARROWED_UNDER: &[&str] = &["s01", "s03"];
+/// The setups the narrowing actions run under: one for each `'winwidth'`
+/// the setups carry, since the width the cursor's window takes decides
+/// where the row runs short, `noequalalways`, and a `'winminwidth'` of 0,
+/// where nvim lays a window out at no columns.
+const NARROWED_UNDER: &[&str] = &["s01", "s02", "s03", "s23"];
 
 /// Proportional relayouts a `VimResized` equalizer replaces with its own
 /// `<C-w>=`.
@@ -2599,9 +2747,16 @@ const GATED_PER_ACTION: usize = 2;
 
 /// Whether the gate runs `action` on `shape` under `setup`: the first
 /// [`GATED_PER_ACTION`] cells of the action that are neither pruned nor
-/// known, counted from a setup and a layout that move with the action, so
-/// the sample spreads over every setup and layout.
+/// known, counted from a setup and a layout that move with the action
+/// ([`walked`]), and one cell more for each setup and each layout that
+/// walk reaches with no action ([`added`]), so the sample reaches every
+/// setup, every layout and every action.
 fn gated(setup: &Setup, shape: &Shape, action: &str) -> bool {
+    walked(setup, shape, action) || added().contains(&(setup.id, shape.id, action))
+}
+
+/// Whether the walk of [`gated`] takes `action` on `shape` under `setup`.
+fn walked(setup: &Setup, shape: &Shape, action: &str) -> bool {
     let start = ZOOMED
         .iter()
         .chain(UNZOOMED)
@@ -2617,6 +2772,41 @@ fn gated(setup: &Setup, shape: &Shape, action: &str) -> bool {
         .filter(|(s, l)| actions(s, l).contains(&action) && known(s, l, action).is_none())
         .take(GATED_PER_ACTION)
         .any(|(s, l)| s.id == setup.id && l.id == shape.id)
+}
+
+/// One cell for each setup and each layout the walk of [`walked`] reaches
+/// with no action: the first cell of it that is neither pruned nor known,
+/// counted from the layout or the setup and the action its own index
+/// picks.
+fn added() -> &'static [(&'static str, &'static str, &'static str)] {
+    type Cell = (&'static str, &'static str, &'static str);
+    static ADDED: OnceLock<Vec<Cell>> = OnceLock::new();
+    ADDED.get_or_init(|| {
+        let first = |i: usize, cells: Vec<(&Setup, &Shape)>| {
+            cells.into_iter().find_map(|(s, l)| {
+                let all = actions(s, l);
+                (0..all.len())
+                    .map(|k| all[(i + k) % all.len()])
+                    .find(|a| known(s, l, a).is_none())
+                    .map(|a| (s.id, l.id, a))
+            })
+        };
+        let reached = |s: &Setup, l: &Shape| actions(s, l).iter().any(|a| walked(s, l, a));
+        let mut cells = Vec::new();
+        for (i, s) in SETUPS.iter().enumerate() {
+            if !SHAPES.iter().any(|l| reached(s, l)) {
+                let row = (0..SHAPES.len()).map(|k| (s, &SHAPES[(i + k) % SHAPES.len()]));
+                cells.extend(first(i, row.collect()));
+            }
+        }
+        for (i, l) in SHAPES.iter().enumerate() {
+            if !SETUPS.iter().any(|s| reached(s, l)) {
+                let column = (0..SETUPS.len()).map(|k| (&SETUPS[(i + k) % SETUPS.len()], l));
+                cells.extend(first(i, column.collect()));
+            }
+        }
+        cells
+    })
 }
 
 /// The greatest common divisor of `a` and `b`.
@@ -2677,7 +2867,7 @@ fn every_known_cell_is_a_cell_of_the_population() {
 }
 
 #[test]
-fn the_ids_number_the_tables_and_every_action_is_gated() {
+fn the_ids_number_the_tables_and_every_setup_layout_and_action_is_gated() {
     for (n, setup) in SETUPS.iter().enumerate() {
         assert_eq!(setup.id, format!("s{:02}", n + 1));
     }
@@ -2711,6 +2901,23 @@ fn the_ids_number_the_tables_and_every_action_is_gated() {
         ungated.is_empty(),
         "actions the gate never runs: {ungated:?}"
     );
+    let reached = |setup: &Setup, shape: &Shape| {
+        actions(setup, shape)
+            .iter()
+            .any(|action| gated(setup, shape, action))
+    };
+    let setups: Vec<&str> = SETUPS
+        .iter()
+        .filter(|s| !SHAPES.iter().any(|l| reached(s, l)))
+        .map(|s| s.id)
+        .collect();
+    let shapes: Vec<&str> = SHAPES
+        .iter()
+        .filter(|l| !SETUPS.iter().any(|s| reached(s, l)))
+        .map(|l| l.id)
+        .collect();
+    assert!(setups.is_empty(), "setups the gate never runs: {setups:?}");
+    assert!(shapes.is_empty(), "layouts the gate never runs: {shapes:?}");
 }
 
 #[test]
@@ -2799,6 +3006,24 @@ fn a_window_at_no_column_inside_the_screen_is_not_drawn_past_its_edge() {
     assert!(!drawn_past_the_edge(&mut nvim), "{layout}");
 }
 
+/// A column of two windows nvim's `<C-w>=` gives no column at 22 columns,
+/// after 120 and 27, is one frame, so view's one cell for it is the cell its windows share.
+#[test]
+fn a_column_at_no_column_takes_one_cell_for_its_windows() {
+    let setup = SETUPS.iter().find(|s| s.id == "s01").unwrap();
+    let shape = SHAPES.iter().find(|s| s.id == "l17").unwrap();
+    let mut nvim = session_in(setup, &(shape.build)());
+    keys(&mut nvim, NOTE_HELD);
+    for (width, share) in [(120, 35), (27, 2), (22, 2)] {
+        resize_to(&mut nvim, width, 26);
+        keys(&mut nvim, &even_columns_holding_share(share));
+    }
+    let layout = read(&mut nvim);
+    let widths = |layout: &Layout| -> Vec<u16> { layout.windows.iter().map(|w| w.width).collect() };
+    assert_eq!(widths(&layout), [2, 16, 0, 0], "{layout}");
+    assert_eq!(widths(&a_cell_each(&mut nvim, layout)), [2, 15, 1, 1]);
+}
+
 /// One test per setup and layout, named `sNN::lMM`, so the cells of one
 /// setup run with `cargo test --test window_zoom_matrix_live -- s04::`.
 macro_rules! setup_tests {
@@ -2825,11 +3050,14 @@ macro_rules! setup_tests {
             #[test] fn l16() { run("l16") }
             #[test] fn l17() { run("l17") }
             #[test] fn l18() { run("l18") }
+            #[test] fn l19() { run("l19") }
+            #[test] fn l20() { run("l20") }
+            #[test] fn l21() { run("l21") }
         }
     )*};
 }
 
 setup_tests!(
     s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19,
-    s20
+    s20, s21, s22, s23
 );

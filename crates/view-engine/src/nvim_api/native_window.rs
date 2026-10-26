@@ -491,6 +491,94 @@ if not ok then
 end"
 );
 
+/// `put_rows(node, want)` sets each row under `node` that holds two or
+/// more frames whose every window `want` gives one width whole from the
+/// left, each frame to that width and the others taking the difference:
+/// nvim spares only a single window holding its width when a set takes
+/// cells, so the second of two held columns side by side takes its cells
+/// from the first, where each set from the left takes from the frames to
+/// its right. A row whose frames cannot take the difference, or with a
+/// frame no window of which a set reaches, is left alone. Each window's
+/// `winfixwidth` comes off for the sets and goes back on, under
+/// `noautocmd`.
+macro_rules! row_set_lua {
+    () => {
+        "\
+local function put_rows(node, want)
+  if node[1] == 'leaf' then
+    return
+  end
+  for _, child in ipairs(node[2]) do
+    put_rows(child, want)
+  end
+  if node[1] ~= 'row' then
+    return
+  end
+  local kids, held, delta, leaves = {}, 0, 0, {}
+  for _, child in ipairs(node[2]) do
+    local rep = child[1] == 'leaf' and child[2] or nil
+    for _, part in ipairs(child[1] == 'col' and child[2] or {}) do
+      rep = rep or part[1] == 'leaf' and part[2] or nil
+    end
+    if not rep then
+      return
+    end
+    local target
+    for _, win in ipairs(vim.fn.flatten({ child })) do
+      if type(win) == 'number' then
+        leaves[#leaves + 1] = win
+        local ok = want[win] and (target == nil or target == want[win])
+        target = ok and want[win] or false
+      end
+    end
+    local width = api.nvim_win_get_width(rep)
+    if target then
+      held = held + 1
+      delta = delta + width - target
+    end
+    kids[#kids + 1] = {
+      rep = rep, width = width, target = target, node = child,
+    }
+  end
+  if held < 2 then
+    return
+  end
+  local current = api.nvim_get_current_win()
+  for _, kid in ipairs(kids) do
+    if not kid.target then
+      local least = math.max(vim.o.winminwidth, 1)
+      for _, win in ipairs(vim.fn.flatten({ kid.node })) do
+        least = win == current and math.max(least, vim.o.winwidth) or least
+      end
+      kid.target = math.max(least, kid.width + delta)
+      delta = delta - (kid.target - kid.width)
+    end
+  end
+  if delta ~= 0 then
+    return
+  end
+  local fixed = {}
+  for _, win in ipairs(leaves) do
+    fixed[win] = vim.wo[win].winfixwidth
+    api.nvim_win_call(win, function()
+      vim.cmd('noautocmd setlocal nowinfixwidth')
+    end)
+  end
+  for i = 1, #kids - 1 do
+    api.nvim_win_set_width(kids[i].rep, kids[i].target)
+  end
+  for win, was in pairs(fixed) do
+    if was then
+      api.nvim_win_call(win, function()
+        vim.cmd('noautocmd setlocal winfixwidth')
+      end)
+    end
+  end
+end
+"
+    };
+}
+
 /// The Lua [`SPREAD_WINDOW_SIZE_CHUNK`] shares a row's or column's cells
 /// with, kept apart so its tests run it alone.
 ///
@@ -842,7 +930,12 @@ pub(crate) const SET_WINDOW_SIZE_CHUNK: &str = concat!(
 /// or `nvim_win_set_height` between the resize and the spread, its own
 /// `VimResized` handler among them, keeps the size it was set to, and one
 /// nvim moved to make room for a set of another window keeps its noted
-/// size. Where the row cannot hold every window's minimum
+/// size. A window a config set by an Ex command that the bridge did not see
+/// counts as set where nvim's own `<C-w>=` of the sizes noted before the
+/// resize would not have left it at its size. The cursor window's
+/// `'winwidth'` and `'winheight'` are the ones noted before the resize, so
+/// a handler that changes them shares by the values the noted sizes stood
+/// under. Where the row cannot hold every window's minimum
 /// and the cursor window's `'winwidth'` or `'winheight'`, each such window
 /// stands at the size nvim's own `<C-w>=` lays it out at there: the size
 /// nvim kept for its frame at the last even with room for it, the person's
@@ -921,20 +1014,23 @@ local function before_resize()
       local raw, from = noted.raw[other], noted.from[other]
       if not raw or not from or raw[1] ~= api.nvim_win_get_width(other)
         or raw[2] ~= api.nvim_win_get_height(other) then
-        return nil, noted.from, noted.sized or {}
+        return nil, noted.from, noted.sized or {}, noted.raw, noted.wanted
       end
     end
   end
-  return noted.from, noted.from
+  return noted.from, noted.from, nil, nil, noted.wanted
 end
 local function spread_set(across, cells)
   local kind = across and 'row' or 'col'
   local fixed = across and 'winfixwidth' or 'winfixheight'
   local least = across and vim.o.winminwidth or vim.o.winminheight
-  local wanted = across and vim.o.winwidth or vim.o.winheight
   local get = across and api.nvim_win_get_width or api.nvim_win_get_height
   local put = across and api.nvim_win_set_width or api.nvim_win_set_height
-  local from, before, by_hand = before_resize()
+  local from, before, by_hand, raw, then_wanted = before_resize()
+  -- the spread shares by the 'winwidth' the noted sizes stood under, from
+  -- before a config's own handler of the resize set it
+  local wanted = then_wanted and then_wanted[across and 1 or 2]
+    or (across and vim.o.winwidth or vim.o.winheight)
   local tab = api.nvim_get_current_tabpage()
   local kept = (_G.view_spread or {})[tab]
   if from and kept then
@@ -1059,6 +1155,21 @@ local function spread_set(across, cells)
     assign(parent, size(parent), parent[2][own])
     return targets
   end
+  -- no set through the API: an Ex set reads by the dry run of <C-w>=
+  if by_hand and next(by_hand) == nil and raw then
+    local whole = raw[win]
+    for _, leaf in ipairs(vim.fn.flatten({ parent })) do
+      whole = whole and (type(leaf) ~= 'number' or raw[leaf] ~= nil)
+    end
+    if whole then
+      local evened = plan(raw[win][across and 1 or 2], function(child)
+        return size(child, true, raw)
+      end, true, roomy)
+      for _, target in ipairs(evened) do
+        by_hand[target[1]] = target[2] ~= size({ 'leaf', target[1] })
+      end
+    end
+  end
   local function weight(child)
     if not from and before and pinned(child, kind, fixed) then
       local noted = true
@@ -1150,7 +1261,11 @@ end\n",
 /// Either way no saved size fits the windows as they stand, so the tabpage
 /// is evened out. Before that, each saved window still open that holds
 /// `winfixheight` or `winfixwidth` is set to its size on that axis, since
-/// evening out leaves it at the size the zoom squeezed it to. A window
+/// evening out leaves it at the size the zoom squeezed it to. nvim spares
+/// only a single window holding its width when a set takes cells, so a
+/// row holding two or more such frames side by side, columns of held
+/// windows among them, is set whole from the left, each frame to its size
+/// and the windows free to move taking the difference. A window
 /// listed in `sizes` is left to evening out, which sets it to its listed
 /// size. Setting a height can push the command line taller when nothing
 /// below the window can give, so `cmdheight` is put back to what it was
@@ -1162,9 +1277,20 @@ end\n",
 /// window to its size. Each listed window holds `winfixwidth` and
 /// `winfixheight`, which `wincmd =` leaves alone, so they come off for one
 /// `wincmd =` that spreads the whole tabpage, each window is set to its
-/// size, and they go back on for a second `wincmd =` that spreads what the
-/// sizes left. The pins go off and on under `noautocmd`, so no `OptionSet`
-/// handler sees a window lose its pin.
+/// size, and they go back on. A column of windows that all hold the
+/// axis, standing beside a window free to take the cells, is set back to
+/// the size the first `wincmd =` left it at, since setting a listed window
+/// beside it takes its cells; a row of two or more such frames is set whole
+/// from the left. That put-back is skipped where a surface opened again in
+/// a window of its own ended the zoom, since nvim's own open hands such a
+/// column the cells. A second `wincmd =` then spreads what the sizes left.
+/// The pins go off and on under `noautocmd`, so no `OptionSet` handler sees
+/// a window lose its pin.
+///
+/// A layout put back exactly is evened once with `wincmd =` and set back to
+/// the sizes it was put back at, twice over, since nvim's own `<C-w>=`
+/// writes each frame the size it keeps for it where a later resize runs
+/// short.
 ///
 /// Whatever the press did, the generation is stored and the layout is
 /// reported last (`layout_report_lua!`): that report, carrying the
@@ -1178,6 +1304,7 @@ pub(crate) const ZOOM_WINDOW_CHUNK: &str = concat!(
     "local api = vim.api\n",
     layout_squeeze_lua!(),
     layout_report_lua!(),
+    row_set_lua!(),
     "\
 local function tiled()
   local wins = {}
@@ -1292,7 +1419,7 @@ local function closed_sizes(saved, gone)
   end
   return out
 end
-local function even_out()
+local function even_out(reopened)
   local held = {}
   for _, size in ipairs(sizes) do
     if api.nvim_win_is_valid(size[1]) then
@@ -1372,12 +1499,19 @@ local function even_out()
       walk(child)
     end
   end
-  walk(vim.fn.winlayout())
+  if not reopened then
+    walk(vim.fn.winlayout())
+  end
+  local want = {}
+  for _, size in ipairs(held) do
+    want[size[1]] = type(size[2]) == 'number' and size[2] or nil
+  end
   for _ = 1, 2 do
     for _, size in ipairs(kept) do
       local win = back[size[1]]
       if win and api.nvim_win_is_valid(size[1]) then
         if win[2] then
+          want[size[1]] = size[2]
           api.nvim_win_set_width(size[1], size[2])
         end
         if win[3] then
@@ -1386,9 +1520,11 @@ local function even_out()
       end
     end
   end
+  put_rows(vim.fn.winlayout(), want)
   vim.cmd('wincmd =')
 end
 local function press()
+  local reopened = false
   local saved = vim.t.view_zoom
   vim.t.view_zoom = nil
   if not restore then
@@ -1502,6 +1638,17 @@ local function press()
         end
       end
     end
+    if not exact then
+      local want = {}
+      for _, size in ipairs(back) do
+        local win = size[1]
+        if api.nvim_win_is_valid(win) and not own[win]
+          and vim.wo[win].winfixwidth then
+          want[win] = size[2]
+        end
+      end
+      put_rows(vim.fn.winlayout(), want)
+    end
     -- nvim's own <C-w>= writes each frame the size it keeps for it where
     -- a later resize runs short, so the layout put back is evened once and
     -- put back again
@@ -1521,8 +1668,13 @@ local function press()
     if exact then
       return
     end
+    -- a surface opened again in a window of its own lays the rest out as
+    -- nvim's own open does, which hands a held column the cells
+    for _, win in ipairs(came) do
+      reopened = reopened or own[win] ~= nil
+    end
   end
-  even_out()
+  even_out(reopened)
 end
 local ok, err = pcall(press)
 vim.g.view_layout_generation = generation
@@ -3436,6 +3588,52 @@ io.write(table.concat(shares(kids, {free}, 1, 1, 60, false), ' '))",
         );
     }
 
+    /// A config's `VimResized` handler that sets a window holding
+    /// `winfixwidth`, or one beside it, through the API or through an Ex
+    /// command run in that window: the window it set keeps the size it set,
+    /// and one nvim moved to make room keeps its noted size, through view's
+    /// set of the tree at each size. A handler that raises `'winwidth'`
+    /// leaves the spread sharing by the `'winwidth'` from before it ran.
+    #[test]
+    fn a_window_a_handler_sizes_is_read_by_every_spelling_of_the_set() {
+        let run = |handler: &str| {
+            run_lua(
+                &HANDLER_SPELLINGS
+                    .replace("@BRIDGE@", crate::nvim_api::REGISTER_BRIDGE_CHUNK)
+                    .replace("@SPREAD@", SPREAD_WINDOW_SIZE_CHUNK)
+                    .replace("@HANDLER@", handler),
+            )
+        };
+        let held = "47 79 30 | 47 25 23 | 28 44 23 | 28 98 30 | 47 79 30";
+        let free = "47 79 30 | 25 40 30 | 28 37 30 | 28 40 88 | 47 79 30";
+        for (handler, expected) in [
+            ("vim.api.nvim_win_set_width(held, n())", held),
+            ("vim.fn.win_execute(held, 'vertical resize ' .. n())", held),
+            (
+                "vim.api.nvim_win_call(held, function() vim.cmd(n() .. 'wincmd |') end)",
+                held,
+            ),
+            (
+                "vim.api.nvim_win_call(held, function() \
+                 vim.cmd.resize({ n(), mods = { vertical = true } }) end)",
+                held,
+            ),
+            ("vim.cmd('vertical 3resize ' .. n())", held),
+            ("vim.api.nvim_win_set_width(a, 40)", free),
+            ("vim.fn.win_execute(a, 'vertical resize 40')", free),
+            (
+                "vim.api.nvim_win_call(a, function() vim.cmd('40wincmd |') end)",
+                free,
+            ),
+        ] {
+            assert_eq!(run(handler), expected, "{handler}");
+        }
+        assert_eq!(
+            run("vim.o.winwidth = 40"),
+            "47 79 30 | 25 40 30 | 28 37 30 | 28 98 30 | 47 79 30"
+        );
+    }
+
     /// A spread with room, a window holding `winfixwidth` set wider by
     /// hand, then a spread where the row runs short: the tree keeps its
     /// share and the held window stands at the width the spread with room
@@ -3612,6 +3810,61 @@ for step, rows in ipairs({ 30, 40, 26, 40 }) do
   io.write(table.concat(out, ' | ') .. '\\n')
 end";
 
+    /// A spread that leaves every window at its height, under the default
+    /// `splitkeep`, leaves every window's view where it stood: nvim's
+    /// `<C-w>=` that reads the sizes, and the layout put back after it,
+    /// scroll no window the spread does not resize.
+    #[test]
+    fn a_height_spread_leaving_every_height_scrolls_no_window() {
+        let script = UNMOVED_SPREAD
+            .replace("@BRIDGE@", crate::nvim_api::REGISTER_BRIDGE_CHUNK)
+            .replace("@SPREAD@", SPREAD_WINDOW_SIZE_CHUNK);
+        assert_eq!(
+            run_lua(&script),
+            "h8 top150 cur150 | h20 top250 cur250 | h8 top350 cur350"
+        );
+    }
+
+    /// Three windows stacked over a long buffer under the default
+    /// `splitkeep`, the bottom one holding `winfixheight` at 8, each
+    /// scrolled so its cursor stands on its top line, and a spread of that
+    /// window to the 8 rows it holds; writes each window's height, top line
+    /// and cursor line.
+    const UNMOVED_SPREAD: &str = "\
+vim.o.columns, vim.o.lines = 160, 40
+vim.o.swapfile = false
+assert(loadstring([==[@BRIDGE@]==]))(0, 0)
+local set = assert(loadstring([==[@SPREAD@]==]))
+local lines = {}
+for i = 1, 1000 do
+  lines[i] = 'line ' .. i
+end
+vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+vim.cmd('split | split')
+local wins = vim.api.nvim_tabpage_list_wins(0)
+vim.wo[wins[3]].winfixheight = true
+for _ = 1, 2 do
+  for at, size in ipairs({ 8, 20, 8 }) do
+    vim.api.nvim_win_set_height(wins[at], size)
+  end
+end
+for at, w in ipairs(wins) do
+  vim.api.nvim_win_set_cursor(w, { 100 * at + 50, 0 })
+  vim.api.nvim_win_call(w, function()
+    vim.cmd('normal! zt')
+  end)
+end
+vim.cmd('2wincmd w | redraw')
+set(0, 1, wins[3], vim.NIL, 8)
+vim.cmd('redraw')
+local out = {}
+for _, w in ipairs(wins) do
+  local info = vim.fn.getwininfo(w)[1]
+  out[#out + 1] = string.format('h%d top%d cur%d', info.height,
+    info.topline, vim.api.nvim_win_get_cursor(w)[1])
+end
+io.write(table.concat(out, ' | '))";
+
     /// Lays out a tree held at 47 columns, a window beside it and one
     /// holding `winfixwidth` at 30, under the bridge and then a
     /// `VimResized` handler that evens the windows out, and writes the
@@ -3647,6 +3900,55 @@ seen[3] = widths()
 vim.o.columns, vim.o.lines = 158, 30
 set(0, 2, tree, 47, vim.NIL)
 seen[4] = widths()
+io.write(table.concat(seen, ' | '))";
+
+    /// Lays out a tree held at 47 columns, `a` beside it and `held`
+    /// holding `winfixwidth` at 30, under the bridge and then a
+    /// `VimResized` handler `@HANDLER@`, where `n()` is 30 less one for each
+    /// 8 columns lost, and writes the widths before, after nvim's own
+    /// shrink to 97 columns and the handler, after view's set of the tree,
+    /// after a resize back and after view's set of the tree there. Each
+    /// terminal resize sends one `WinResized`, which a headless nvim never
+    /// sends.
+    const HANDLER_SPELLINGS: &str = "\
+local function widths()
+  local out = {}
+  for n = 1, vim.fn.winnr('$') do
+    out[n] = vim.fn.winwidth(n)
+  end
+  return table.concat(out, ' ')
+end
+vim.o.columns, vim.o.lines = 158, 30
+assert(loadstring([==[@BRIDGE@]==]))(0, 0)
+vim.cmd('vsplit')
+vim.cmd('vsplit')
+local tree, a = vim.fn.win_getid(1), vim.fn.win_getid(2)
+local held = vim.fn.win_getid(3)
+vim.api.nvim_win_set_width(tree, 47)
+vim.wo[tree].winfixwidth = true
+vim.api.nvim_win_set_width(held, 30)
+vim.wo[held].winfixwidth = true
+vim.cmd('2wincmd w')
+local function n()
+  return 30 - math.floor((158 - vim.o.columns) / 8)
+end
+vim.api.nvim_create_autocmd('VimResized', { callback = function()
+  @HANDLER@
+end })
+local set = assert(loadstring([==[@SPREAD@]==]))
+vim.api.nvim_exec_autocmds('WinResized', {})
+local seen = { widths() }
+vim.o.columns = 97
+seen[2] = widths()
+vim.api.nvim_exec_autocmds('WinResized', {})
+set(0, 1, tree, 28, vim.NIL)
+seen[3] = widths()
+vim.api.nvim_exec_autocmds('WinResized', {})
+vim.o.columns = 158
+seen[4] = widths()
+vim.api.nvim_exec_autocmds('WinResized', {})
+set(0, 2, tree, 47, vim.NIL)
+seen[5] = widths()
 io.write(table.concat(seen, ' | '))";
 
     /// A window the rounding leaves no cell keeps one, taken from the

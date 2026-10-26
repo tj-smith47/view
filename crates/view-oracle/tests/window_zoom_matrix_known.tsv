@@ -1,10 +1,28 @@
+G1	s01	l06	unzoomed narrowing after a split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
 G1	s01	l16	unzoomed narrowing after a split by hand	at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 63 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 64 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
 G1	s01	l16	unzoomed narrowing after a sidebar split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
 G1	s01	l16	unzoomed narrowing after a split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
 G1	s01	l16	unzoomed narrowing after a half closed	at 100 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s01	l17	unzoomed narrowing after a split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s01	l17	unzoomed narrowing after a tab trip	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s02	l06	unzoomed narrowing after a split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s02	l16	unzoomed narrowing after a half closed	at 100 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s02	l16	unzoomed narrowing after a sidebar split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s02	l16	unzoomed narrowing after a split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s02	l16	unzoomed narrowing after a split by hand	at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 63 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 64 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s02	l17	unzoomed narrowing after a split	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s02	l17	unzoomed narrowing after a tab trip	at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
 G1	s03	l16	unzoomed narrowing after a half closed	at 100 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s23	l06	unzoomed narrowing after a split	at 24 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 25 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s23	l16	unzoomed narrowing after a half closed	at 100 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s23	l16	unzoomed narrowing after a sidebar split	at 24 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 25 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s23	l16	unzoomed narrowing after a split	at 24 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 25 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s23	l16	unzoomed narrowing after a split by hand	at 24 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 25 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 63 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 64 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s23	l17	unzoomed narrowing after a split	at 24 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 25 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
+G1	s23	l17	unzoomed narrowing after a tab trip	at 24 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 25 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 59 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>; at 60 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
 G5	s01	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s01	l16	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s01	l21	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l02	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l03	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l03	vsplit	the action laid out other than the same keys with no zoom: <layout>
@@ -27,6 +45,7 @@ G5	s03	l05	split	the action laid out other than the same keys with no zoom: <lay
 G5	s03	l10	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s03	l11	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s03	l16	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s03	l21	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s04	l01	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s04	l02	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s04	l03	split	the action laid out other than the same keys with no zoom: <layout>
@@ -80,6 +99,9 @@ G5	s13	l16	close	the action laid out other than the same keys with no zoom: <lay
 G5	s13	l17	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s13	l17	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s13	l17	split	the action laid out other than the same keys with no zoom: <layout>
+G5	s13	l20	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s13	l20	split	the action laid out other than the same keys with no zoom: <layout>
+G5	s13	l20	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s14	l01	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s14	l01	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s14	l02	split	the action laid out other than the same keys with no zoom: <layout>
@@ -130,8 +152,13 @@ G5	s15	l05	split	the action laid out other than the same keys with no zoom: <lay
 G5	s15	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s16	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s16	l16	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s16	l20	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s16	l21	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s17	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s17	l16	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s23	l05	split	the action laid out other than the same keys with no zoom: <layout>
+G5	s23	l16	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s23	l21	close	the action laid out other than the same keys with no zoom: <layout>
 G6	s16	l01	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G6	s16	l07	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G6	s16	l08	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
@@ -175,10 +202,10 @@ G8	s04	l10	unzoomed round trip at 119 from B	a shrink and a resize back left ano
 G8	s04	l10	unzoomed round trip at 79 from D	a shrink and a resize back left another layout: <layout>
 G8	s04	l10	unzoomed round trip at 97 from D	a shrink and a resize back left another layout: <layout>
 G8	s04	l10	unzoomed round trip at 119 from D	a shrink and a resize back left another layout: <layout>
+G8	s04	l10	unzoomed stepped round trip	resizes and back left another layout: <layout>
 G8	s04	l11	unzoomed round trip at 79 from B	a shrink and a resize back left another layout: <layout>
 G8	s04	l11	unzoomed round trip at 97 from B	a shrink and a resize back left another layout: <layout>
 G8	s04	l11	unzoomed round trip at 119 from B	a shrink and a resize back left another layout: <layout>
-G8	s04	l10	unzoomed stepped round trip	resizes and back left another layout: <layout>
 G8	s04	l12	unzoomed narrow round trips	160 to 80 and back left another layout: <layout>; 98 to 80 and back left another layout: <layout>; the resizes back to 160 left another layout: <layout>
 G8	s04	l12	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>
 G8	s04	l12	unzoomed round trip at 121	a shrink and a resize back left another layout: <layout>
@@ -225,6 +252,7 @@ G8	s14	l12	unzoomed round trip at 98	a shrink and a resize back left another lay
 G8	s14	l12	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
 G8	s14	l12	unzoomed stepped round trip	resizes and back left another layout: <layout>
 G8	s14	l16	unzoomed narrow round trips	at 80 columns the windows stand other than nvim's <C-w>= with the tree held at its share: <layout>; at 98 columns the windows stand other than nvim's <C-w>= with the tree held at its share: <layout>; the tree is not at its share of 80 columns, 23; the tree is not at its share of 98 columns, 28
+G8	s16	l20	unzoomed narrow round trips	at 80 columns the windows stand other than nvim's <C-w>= with the tree held at its share: <layout>; at 98 columns the windows stand other than nvim's <C-w>= with the tree held at its share: <layout>; the tree is not at its share of 80 columns, 23; the tree is not at its share of 98 columns, 28
 G9	s03	l01	tree|	the tree's share changed
 G9	s03	l01	unzoomed tree| nudge	the tree reopened off its share after unzoomed tree| nudge: <layout>; the tree's share changed
 G9	s03	l02	tree|	the tree's share changed
@@ -249,6 +277,7 @@ G9	s03	l15	tree|	the tree's share changed
 G9	s03	l16	tree opened and pressed at once	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G9	s03	l16	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G9	s03	l16	tree toggled over a tab trip	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
+G9	s03	l21	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G11	s14	l07	grow	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
 G11	s14	l07	hand_	the press after the hand zoom neither zoomed as after the same hand zoom alone (<layout>) nor evened out as nvim's <C-w>= after the same hand zoom (<layout>)
 G11	s14	l07	shrink	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
@@ -277,3 +306,34 @@ G12	s15	l12	tabclose	the press did not put the layout back: <layout>; the zoom e
 G13	s18	l06	unzoomed round trip, the config's handlers counted	a config's VimResized or WinResized handler ran other than once a resize
 G13	s19	l06	unzoomed round trip, the config's handlers counted	a config's VimResized or WinResized handler ran other than once a resize
 G13	s20	l06	unzoomed round trip, the config's handlers counted	a config's VimResized or WinResized handler ran other than once a resize
+G13	s21	l06	unzoomed round trip, the config's handlers counted	a config's VimResized or WinResized handler ran other than once a resize
+G13	s22	l06	unzoomed round trip, the config's handlers counted	a config's VimResized or WinResized handler ran other than once a resize
+G14	s23	l10	unzoomed height move round trip	a move of rows between the resizes changed the columns the resize back gave: <layout>
+G14	s23	l11	unzoomed height move round trip	a move of rows between the resizes changed the columns the resize back gave: <layout>
+G14	s23	l20	unzoomed height move round trip	a move of rows between the resizes changed the columns the resize back gave: <layout>
+G15	s18	l20	unzoomed round trip at 79	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 20 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 20 columns the config's VimResized handler set it to
+G15	s18	l20	unzoomed round trip at 81	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 21 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 21 columns the config's VimResized handler set it to
+G15	s18	l20	unzoomed round trip at 97	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 23 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 23 columns the config's VimResized handler set it to
+G15	s18	l20	unzoomed round trip at 98	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 23 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 23 columns the config's VimResized handler set it to
+G15	s18	l20	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 23 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 23 columns the config's VimResized handler set it to; the same shrink twice laid out differently: <layout>
+G15	s18	l20	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 25 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 25 columns the config's VimResized handler set it to; the same shrink twice laid out differently: <layout>
+G15	s18	l20	unzoomed round trip at 121	again: a window holding its width is not at the 26 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 26 columns the config's VimResized handler set it to
+G15	s19	l20	unzoomed round trip at 79	a shrink and a resize back left another layout: <layout>
+G15	s19	l20	unzoomed round trip at 81	a shrink and a resize back left another layout: <layout>
+G15	s19	l20	unzoomed round trip at 97	a shrink and a resize back left another layout: <layout>
+G15	s19	l20	unzoomed round trip at 98	a shrink and a resize back left another layout: <layout>
+G15	s19	l20	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
+G15	s19	l20	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>
+G15	s21	l20	unzoomed round trip at 79	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 20 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 20 columns the config's VimResized handler set it to
+G15	s21	l20	unzoomed round trip at 81	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 21 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 21 columns the config's VimResized handler set it to
+G15	s21	l20	unzoomed round trip at 97	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 23 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 23 columns the config's VimResized handler set it to
+G15	s21	l20	unzoomed round trip at 98	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 23 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 23 columns the config's VimResized handler set it to
+G15	s21	l20	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 23 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 23 columns the config's VimResized handler set it to; the same shrink twice laid out differently: <layout>
+G15	s21	l20	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 25 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 25 columns the config's VimResized handler set it to; the same shrink twice laid out differently: <layout>
+G15	s21	l20	unzoomed round trip at 121	a shrink and a resize back left another layout: <layout>; again: a window holding its width is not at the 26 columns the config's VimResized handler set it to; narrow: a window holding its width is not at the 26 columns the config's VimResized handler set it to; the same shrink twice laid out differently: <layout>
+G15	s22	l20	unzoomed round trip at 79	a shrink and a resize back left another layout: <layout>
+G15	s22	l20	unzoomed round trip at 81	a shrink and a resize back left another layout: <layout>
+G15	s22	l20	unzoomed round trip at 97	a shrink and a resize back left another layout: <layout>
+G15	s22	l20	unzoomed round trip at 98	a shrink and a resize back left another layout: <layout>
+G15	s22	l20	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
+G15	s22	l20	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>
