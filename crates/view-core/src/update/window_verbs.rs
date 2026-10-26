@@ -351,16 +351,31 @@ fn squeezed_to_minimum(record: &ZoomRecord, report: &LayoutReport) -> Vec<(u64, 
 /// Whether window `win` of `report` grew since the zoom `record` was last
 /// shown by no more, on each axis, than the cells of the windows that
 /// closed since and the separator or status line each leaves: what nvim
-/// hands the window beside a surface window that closes.
-fn handed_out(record: &ZoomRecord, report: &LayoutReport, win: u64) -> bool {
-    let gone: Vec<(u16, u16)> = record
+/// hands the window beside a surface window that closes. A window closed
+/// in a row hands its columns and one closed in a column its rows, as it
+/// stood in `previous`; one `previous` does not place hands both.
+fn handed_out(
+    record: &ZoomRecord,
+    previous: Option<&LayoutReport>,
+    report: &LayoutReport,
+    win: u64,
+) -> bool {
+    let gone: Vec<(u16, u16, (bool, bool))> = record
         .shown
         .iter()
         .filter(|&&(shown, ..)| !report.windows.iter().any(|window| window.win == shown))
-        .map(|&(_, width, height)| (width, height))
+        .map(|&(shown, width, height)| {
+            let axes = previous
+                .and_then(|previous| closes_across(previous, shown))
+                .unwrap_or((true, true));
+            (width, height, axes)
+        })
         .collect();
-    let room = |pick: fn((u16, u16)) -> u16| -> u32 {
-        gone.iter().map(|&size| u32::from(pick(size)) + 1).sum()
+    let room = |across: bool| -> u32 {
+        gone.iter()
+            .filter(|&&(.., (columns, rows))| if across { columns } else { rows })
+            .map(|&(width, height, _)| u32::from(if across { width } else { height }) + 1)
+            .sum()
     };
     let (Some(shown), Some(now)) = (
         size_in(&record.shown, win),
@@ -369,8 +384,44 @@ fn handed_out(record: &ZoomRecord, report: &LayoutReport, win: u64) -> bool {
         return false;
     };
     !gone.is_empty()
-        && u32::from(now.width.saturating_sub(shown.0)) <= room(|size| size.0)
-        && u32::from(now.height.saturating_sub(shown.1)) <= room(|size| size.1)
+        && u32::from(now.width.saturating_sub(shown.0)) <= room(true)
+        && u32::from(now.height.saturating_sub(shown.1)) <= room(false)
+}
+
+/// Whether window `win` of `report` stands in a row, the windows on one
+/// side of it inside its own rows, and whether in a column, the windows
+/// above or below it inside its own columns: the axes its close hands
+/// cells on. `None` where it stands beside no window.
+fn closes_across(report: &LayoutReport, win: u64) -> Option<(bool, bool)> {
+    let at = report.windows.iter().find(|window| window.win == win)?;
+    // `across` is the axis the close hands: the neighbours sit past one
+    // edge of it, and inside its span on the other axis
+    let beside = |across: bool| {
+        let (from, to) = span(at, across);
+        let inside = span(at, !across);
+        [true, false].into_iter().any(|before| {
+            let mut side = report
+                .windows
+                .iter()
+                .filter(|window| window.win != win && overlap(at, window, !across))
+                .filter(|window| {
+                    let (start, end) = span(window, across);
+                    if before {
+                        end + 1 == from
+                    } else {
+                        to + 1 == start
+                    }
+                })
+                .peekable();
+            side.peek().is_some()
+                && side.all(|window| {
+                    let (start, end) = span(window, !across);
+                    inside.0 <= start && end <= inside.1
+                })
+        })
+    };
+    let (columns, rows) = (beside(true), beside(false));
+    (columns || rows).then_some((columns, rows))
 }
 
 /// Whether the zoom `record` still stands in `report`: nvim still keeps it,
@@ -552,7 +603,9 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                     })
                     && squeezed_to_minimum(&record, report)
                         .iter()
-                        .all(|&(win, least)| least || handed_out(&record, report, win))
+                        .all(|&(win, least)| {
+                            least || handed_out(&record, previous.as_ref(), report, win)
+                        })
                 {
                     record.shown = sizes_in(report);
                     record.screen = screen_of(report);

@@ -133,6 +133,12 @@ const EQUALIZER: &str = ":lua vim.api.nvim_create_autocmd('VimResized', { callba
     function() local t = vim.fn.tabpagenr() vim.cmd('tabdo wincmd =') \
     vim.cmd('tabnext ' .. t) end })<CR>";
 
+/// A `WinClosed` handler that evens out the windows before nvim hands the
+/// closed window's cells on, so the close and the evening reach view in
+/// one layout report.
+const CLOSE_EQUALIZER: &str = ":lua vim.api.nvim_create_autocmd('WinClosed', { callback = \
+    function() vim.cmd('wincmd =') end })<CR>";
+
 /// [`EQUALIZER`]'s `wincmd =`, run from a callback the handler schedules,
 /// which runs after view's own check of the resize.
 const SCHEDULED_EQUALIZER: &str = ":lua vim.api.nvim_create_autocmd('VimResized', { callback = \
@@ -373,12 +379,15 @@ struct Setup {
     /// ([`FREE_SIZER`]). It runs only the width round trips, on the layouts
     /// with a window holding its width.
     sizes_free: bool,
+    /// The config evens the windows out when one closes
+    /// ([`CLOSE_EQUALIZER`]). It runs only the tree's closes.
+    evens_closes: bool,
 }
 
 impl Setup {
     /// The config evens the windows out on a terminal resize.
     fn equalizes(&self) -> bool {
-        self.prefix.contains("wincmd =")
+        !self.evens_closes && self.prefix.contains("wincmd =")
     }
 }
 
@@ -1204,13 +1213,28 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     );
                 }
                 "tab trip, then pressed" => {
-                    let tripped = reference(TAB_TRIP);
-                    cell.note("unzoomed", &tripped, &before);
-                    cell.same(
-                        &after,
-                        &tripped,
-                        "the press after a tab trip laid out other than the same trip with no zoom",
-                    );
+                    let back = at("back");
+                    if back.zoom == 0 {
+                        // a config's VimResized handler evened the zoom away
+                        // at the trip, so the press zoomed again
+                        press(&mut engine);
+                        let pressed = read(&mut engine);
+                        cell.note("press", &pressed, &before);
+                        cell.same(
+                            &pressed,
+                            &back,
+                            "the press after a zoom made over the trip left another layout",
+                        );
+                    } else {
+                        let tripped = reference(TAB_TRIP);
+                        cell.note("unzoomed", &tripped, &before);
+                        cell.same(
+                            &after,
+                            &tripped,
+                            "the press after a tab trip laid out other than the same trip with no \
+                             zoom",
+                        );
+                    }
                 }
                 "tree closed, then pressed" => {
                     let closed = at("closed");
@@ -1231,6 +1255,25 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                             read(&mut engine)
                         };
                         cell.note("unzoomed", &unzoomed, &before);
+                        // the tree's close hands one axis, so a zoom that changed only
+                        // that axis is gone from the layout while the record stands
+                        let across = |layout: &Layout| {
+                            beside(layout)
+                                .iter()
+                                .map(|w| {
+                                    if setup.anchor == Anchor::Bottom {
+                                        w.width
+                                    } else {
+                                        w.height
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                        };
+                        cell.check(
+                            across(&shown) == across(&before) || !same_windows(&closed, &unzoomed),
+                            "closed: the zoom stood over the layout the same close with no zoom \
+                             leaves",
+                        );
                         cell.same(
                             &after,
                             &unzoomed,
@@ -1965,9 +2008,12 @@ struct Shape {
     /// The layout runs only under a setup whose config sizes the windows
     /// holding their width ([`HELD_SIZER`]), with its tabpage trips.
     held_sized_only: bool,
+    /// The layout runs only the actions that show or take the tabline or a
+    /// status line row ([`ROW_TAKERS`]).
+    rows_only: bool,
 }
 
-const SETUPS: [Setup; 23] = [
+const SETUPS: [Setup; 24] = [
     Setup::new("s01", "base", ""),
     Setup::new("s02", "noequalalways", ":set noequalalways<CR>"),
     Setup::new("s03", "winwidth=60", ":set winwidth=60<CR>"),
@@ -2031,6 +2077,10 @@ const SETUPS: [Setup; 23] = [
         )
     },
     Setup::new("s23", "winminwidth=0", ":set winminwidth=0<CR>"),
+    Setup {
+        evens_closes: true,
+        ..Setup::new("s24", "WinClosed equalizer", CLOSE_EQUALIZER)
+    },
 ];
 
 impl Setup {
@@ -2044,6 +2094,7 @@ impl Setup {
             tabline: true,
             sizes_held: false,
             sizes_free: false,
+            evens_closes: false,
         }
     }
 }
@@ -2063,6 +2114,7 @@ impl Shape {
             extra: &[],
             narrowing: &[],
             held_sized_only: false,
+            rows_only: false,
         }
     }
 
@@ -2075,7 +2127,7 @@ impl Shape {
     }
 }
 
-const SHAPES: [Shape; 21] = [
+const SHAPES: [Shape; 22] = [
     Shape::new("l01", "tree | A", String::new).row(1),
     Shape::new("l02", "tree | A | B", || ":vsplit<CR>".into()).row(2),
     Shape::new("l03", "tree | A | B | C", || {
@@ -2257,6 +2309,33 @@ const SHAPES: [Shape; 21] = [
             },
         )
     },
+    Shape {
+        stacked: true,
+        beside: 4,
+        rows_only: true,
+        extra: &["tab trip, then pressed"],
+        ..Shape::new(
+            "l22",
+            "tree | (A over B) | (C over D), B, C and D hold their height",
+            || {
+                format!(
+                    ":vsplit<CR>:split<CR><C-w>j:setlocal winfixheight<CR><C-w>l:split<CR>\
+                     :setlocal winfixheight<CR><C-w>j:setlocal winfixheight<CR>{}",
+                    nth(1)
+                )
+            },
+        )
+    },
+];
+
+/// The actions that show or take the tabline or a status line row.
+const ROW_TAKERS: &[&str] = &[
+    "laststatus=3",
+    "laststatus=2",
+    "laststatus=0",
+    "showtabline=0",
+    "showtabline=2",
+    "tab trip, then pressed",
 ];
 
 /// The actions every layout takes from a zoom.
@@ -2368,7 +2447,7 @@ const TREE_CYCLES: &[&str] = &[
 /// `winheight`, the split sides, the tree's side, a config's own
 /// `VimResized` handler), by each arrangement the tree's columns go to when
 /// it closes.
-const CYCLED_UNDER: &[&str] = &["s01", "s02", "s03", "s04", "s13", "s16", "s18"];
+const CYCLED_UNDER: &[&str] = &["s01", "s02", "s03", "s04", "s13", "s16", "s18", "s24"];
 const CYCLED_SHAPES: &[&str] = &[
     "l02", "l05", "l06", "l07", "l08", "l12", "l13", "l16", "l17",
 ];
@@ -2701,6 +2780,12 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
     }
     if shape.held_sized_only && !setup.sizes_held {
         out.clear();
+    }
+    if shape.rows_only {
+        out.retain(|action| ROW_TAKERS.contains(action));
+    }
+    if setup.evens_closes {
+        out.retain(|action| *action == "tree toggled" || TREE_CYCLES.contains(action));
     }
     if setup.anchor == Anchor::Bottom {
         out.retain(|action| action.starts_with("unzoomed") && BOTTOM_SHAPES.contains(&shape.id));
@@ -3053,11 +3138,12 @@ macro_rules! setup_tests {
             #[test] fn l19() { run("l19") }
             #[test] fn l20() { run("l20") }
             #[test] fn l21() { run("l21") }
+            #[test] fn l22() { run("l22") }
         }
     )*};
 }
 
 setup_tests!(
     s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19,
-    s20, s21, s22, s23
+    s20, s21, s22, s23, s24
 );

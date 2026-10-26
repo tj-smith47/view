@@ -13065,15 +13065,15 @@ fn a_buffer_write_callback_with_a_tree_open_reissues_the_git_scan() {
         },
     );
     let generation = match effects.as_slice() {
-            [Effect::TreeGitScan { generation, .. }] => *generation,
-            other => panic!(
-                "a buffer-write callback with a tree open must reissue exactly                  one TreeGitScan, got {other:?}"
-            ),
-        };
+        [Effect::TreeGitScan { generation, .. }] => *generation,
+        other => panic!(
+            "a buffer-write callback with a tree open must reissue exactly                  one TreeGitScan, got {other:?}"
+        ),
+    };
     assert_ne!(
-            generation, opened_at,
-            "the reissued refresh must carry a fresh generation, not the              one the tree opened with"
-        );
+        generation, opened_at,
+        "the reissued refresh must carry a fresh generation, not the              one the tree opened with"
+    );
     assert_eq!(
         m.tree_mut().expect("tree still open").git_generation(),
         generation,
@@ -13116,9 +13116,9 @@ fn a_focus_callback_with_a_tree_open_reissues_the_git_scan() {
         },
     );
     assert!(
-            matches!(effects.as_slice(), [Effect::TreeGitScan { .. }]),
-            "a focus callback with a tree open must reissue exactly one              TreeGitScan: {effects:?}"
-        );
+        matches!(effects.as_slice(), [Effect::TreeGitScan { .. }]),
+        "a focus callback with a tree open must reissue exactly one              TreeGitScan: {effects:?}"
+    );
 }
 
 /// The coalescing falsification test: a write callback that
@@ -13274,11 +13274,11 @@ fn bridge_callbacks_with_no_tree_open_issue_no_tree_effect() {
         },
     );
     assert!(
-            !write_effects
-                .iter()
-                .any(|e| matches!(e, Effect::TreeGitScan { .. })),
-            "no tree is open, so a write callback must issue no tree              effect: {write_effects:?}"
-        );
+        !write_effects
+            .iter()
+            .any(|e| matches!(e, Effect::TreeGitScan { .. })),
+        "no tree is open, so a write callback must issue no tree              effect: {write_effects:?}"
+    );
     let focus_effects = update(
         &mut m,
         Msg::GitBranchChanged {
@@ -13286,11 +13286,11 @@ fn bridge_callbacks_with_no_tree_open_issue_no_tree_effect() {
         },
     );
     assert!(
-            !focus_effects
-                .iter()
-                .any(|e| matches!(e, Effect::TreeGitScan { .. })),
-            "no tree is open, so a focus callback must issue no tree              effect: {focus_effects:?}"
-        );
+        !focus_effects
+            .iter()
+            .any(|e| matches!(e, Effect::TreeGitScan { .. })),
+        "no tree is open, so a focus callback must issue no tree              effect: {focus_effects:?}"
+    );
 }
 
 #[test]
@@ -25788,6 +25788,72 @@ fn a_zoom_stands_through_the_cells_a_closed_tree_hands_a_squeezed_window() {
             m.surfaces.zoomed_windows() == vec![1000],
             stands,
             "b at {b}: {effects:?}"
+        );
+    }
+}
+
+/// `tree | (a over b)`, `a` zoomed and `b` squeezed to a row. The tree
+/// closes and in the same report `b` takes nine more rows, as a config's
+/// `WinClosed` handler running `wincmd =` gives them. A tree standing in a
+/// row hands its columns and no rows, so the zoom ends, as the same rows
+/// end it with no close.
+#[test]
+fn a_zoom_ends_on_rows_a_tree_closed_in_a_row_never_hands() {
+    for close in [false, true] {
+        let mut m = focused_windowed_tree();
+        let _ = update(
+            &mut m,
+            rects_placed(
+                &[
+                    (TREE_GRID, TREE_WIN.0, 0, 0, 24, 24),
+                    (2, 1000, 0, 25, 55, 12),
+                    (3, 1001, 13, 25, 55, 11),
+                ],
+                2,
+            ),
+        );
+        let _ = update(&mut m, window_invoke("zoom"));
+        let _ = reported(
+            &mut m,
+            rects_placed(
+                &[
+                    (TREE_GRID, TREE_WIN.0, 0, 0, 1, 24),
+                    (2, 1000, 0, 2, 78, 22),
+                    (3, 1001, 23, 2, 78, 1),
+                ],
+                2,
+            ),
+            1000,
+            None,
+        );
+        assert_eq!(m.surfaces.zoomed_windows(), vec![1000]);
+        let effects = if close {
+            let Msg::Redraw(mut closed) =
+                rects_placed(&[(2, 1000, 0, 0, 80, 13), (3, 1001, 14, 0, 80, 10)], 2)
+            else {
+                panic!("a placement is a redraw");
+            };
+            closed.insert(0, UiEvent::GridDestroy { grid: TREE_GRID });
+            closed.insert(0, UiEvent::WinClose { grid: TREE_GRID });
+            reported(&mut m, Msg::Redraw(closed), 1000, Some(&[]))
+        } else {
+            reported(
+                &mut m,
+                rects_placed(
+                    &[
+                        (TREE_GRID, TREE_WIN.0, 0, 0, 1, 24),
+                        (2, 1000, 0, 2, 78, 13),
+                        (3, 1001, 14, 2, 78, 10),
+                    ],
+                    2,
+                ),
+                1000,
+                Some(&[]),
+            )
+        };
+        assert!(
+            m.surfaces.zoomed_windows().is_empty(),
+            "close={close}: the zoom stood through rows no close in a row hands: {effects:?}"
         );
     }
 }

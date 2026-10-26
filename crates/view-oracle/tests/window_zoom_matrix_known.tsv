@@ -159,6 +159,9 @@ G5	s17	l16	close	the action laid out other than the same keys with no zoom: <lay
 G5	s23	l05	split	the action laid out other than the same keys with no zoom: <layout>
 G5	s23	l16	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s23	l21	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s02	l21	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
+G5	s04	l21	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
+G5	s13	l21	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G6	s16	l01	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G6	s16	l07	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G6	s16	l08	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
@@ -167,9 +170,9 @@ G7	s04	l07	laststatus=3	the press laid out other than the same change with no zo
 G7	s04	l08	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l09	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l10	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s04	l11	global winbar	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l12	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l17	laststatus=3	the press laid out other than the same change with no zoom: <layout>
+G7	s04	l22	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G8	s04	l08	unzoomed narrow round trips	160 to 80 and back left another layout: <layout>; 98 to 80 and back left another layout: <layout>; the resizes back to 160 left another layout: <layout>
 G8	s04	l08	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>
 G8	s04	l08	unzoomed round trip at 121	a shrink and a resize back left another layout: <layout>
