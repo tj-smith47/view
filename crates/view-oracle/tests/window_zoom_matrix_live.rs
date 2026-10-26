@@ -191,6 +191,22 @@ const FREE_SIZER_EX: &str =
     then vim.fn.win_execute(w, 'vertical resize 40') return end \
     end end })<CR>";
 
+/// [`FREE_SIZER`] spelled as an Ex command through `vim.cmd`, naming the
+/// window by its number.
+const FREE_SIZER_CMD: &str =
+    ":lua vim.api.nvim_create_autocmd('VimResized', { callback = function() \
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+    if not vim.wo[w].winfixwidth and vim.api.nvim_win_get_config(w).relative == '' \
+    and vim.bo[vim.api.nvim_win_get_buf(w)].filetype ~= 'view-tree' \
+    then vim.cmd('vertical ' .. vim.fn.win_id2win(w) .. 'resize 40') return end \
+    end end })<CR>";
+
+/// [`FREE_SIZER`] written in Vimscript, through its own `win_execute()`.
+const FREE_SIZER_VIM: &str = ":autocmd VimResized * for w in range(1, winnr('$')) \
+    | if !getwinvar(w, '&winfixwidth') && win_gettype(w) == '' \
+    && getbufvar(winbufnr(w), '&filetype') != 'view-tree' \
+    | call win_execute(win_getid(w), 'vertical resize 40') | break | endif | endfor<CR>";
+
 /// Counts the runs of a config's own `VimResized` and `WinResized`
 /// handlers, made after every other.
 const HANDLER_COUNTER: &str = ":lua _G.vcount = { 0, 0 } \
@@ -1117,7 +1133,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                             } => {
                                 keys(&mut nvim, typed);
                                 if let Some(tree) = share.filter(|_| *even) {
-                                    keys(&mut nvim, &even_holding_share(tree.width));
+                                    keys(&mut nvim, &even_columns_holding_share(tree.width));
                                 }
                                 keys(&mut nvim, NOTE_HELD);
                             }
@@ -2013,7 +2029,7 @@ struct Shape {
     rows_only: bool,
 }
 
-const SETUPS: [Setup; 24] = [
+const SETUPS: [Setup; 26] = [
     Setup::new("s01", "base", ""),
     Setup::new("s02", "noequalalways", ":set noequalalways<CR>"),
     Setup::new("s03", "winwidth=60", ":set winwidth=60<CR>"),
@@ -2081,6 +2097,22 @@ const SETUPS: [Setup; 24] = [
         evens_closes: true,
         ..Setup::new("s24", "WinClosed equalizer", CLOSE_EQUALIZER)
     },
+    Setup {
+        sizes_free: true,
+        ..Setup::new(
+            "s25",
+            "VimResized handler sizing A to 40 by vim.cmd",
+            FREE_SIZER_CMD,
+        )
+    },
+    Setup {
+        sizes_free: true,
+        ..Setup::new(
+            "s26",
+            "Vimscript VimResized handler sizing A to 40",
+            FREE_SIZER_VIM,
+        )
+    },
 ];
 
 impl Setup {
@@ -2127,7 +2159,7 @@ impl Shape {
     }
 }
 
-const SHAPES: [Shape; 22] = [
+const SHAPES: [Shape; 23] = [
     Shape::new("l01", "tree | A", String::new).row(1),
     Shape::new("l02", "tree | A | B", || ":vsplit<CR>".into()).row(2),
     Shape::new("l03", "tree | A | B | C", || {
@@ -2326,6 +2358,15 @@ const SHAPES: [Shape; 22] = [
             },
         )
     },
+    Shape {
+        wfw: true,
+        beside: 3,
+        ..Shape::new("l23", "tree | F | G | A, F and G hold their width", || {
+            ":leftabove 30vsplit<CR>:setlocal winfixwidth<CR><C-w>l\
+             :leftabove 25vsplit<CR>:setlocal winfixwidth<CR><C-w>l"
+                .into()
+        })
+    },
 ];
 
 /// The actions that show or take the tabline or a status line row.
@@ -2458,8 +2499,8 @@ const TAB_TRIP: &str = ":tabnew<CR>:tabprevious<CR>";
 
 /// One step of a narrowing action: a terminal resize to a width, keys
 /// typed in view's session with the keys that do the same in nvim's (and
-/// whether nvim's `<C-w>=` follows them there, as view's spread follows a
-/// tabpage it shows again), or the press.
+/// whether nvim's `<C-w>=` on the columns follows them there, as view's
+/// spread follows a tabpage it shows again), or the press.
 enum Narrow {
     To(u16),
     Keys {
@@ -2617,6 +2658,7 @@ fn drawn_past_the_edge(nvim: &mut EngineSession) -> bool {
 /// Each window's columns once every frame of a row nvim lays out at no
 /// columns is given one, taken from the widest frame of that row, as `id:width`
 /// pairs. A column of windows is one frame, so its windows share one cell.
+/// Under a `winminwidth` of 0 the widths stand as nvim lays them out.
 const A_CELL_EACH: &str = "luaeval(\"(function() \
     local api, out = vim.api, {} \
     local function width(node) \
@@ -2657,14 +2699,15 @@ const A_CELL_EACH: &str = "luaeval(\"(function() \
     for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do \
       out[w] = api.nvim_win_get_width(w) \
     end \
-    walk(vim.fn.winlayout()) \
+    if vim.o.winminwidth > 0 then walk(vim.fn.winlayout()) end \
     local o = {} \
     for w, n in pairs(out) do o[#o + 1] = w .. ':' .. n end \
     return table.concat(o, ' ') \
   end)()\")";
 
 /// `layout`, the one `nvim` shows, with each frame nvim leaves at no column
-/// given one ([`A_CELL_EACH`]), as view keeps every window a cell.
+/// given one ([`A_CELL_EACH`]), as view keeps every window a cell under a
+/// `winminwidth` above 0.
 fn a_cell_each(nvim: &mut EngineSession, mut layout: Layout) -> Layout {
     for pair in nvim.eval_str(A_CELL_EACH).unwrap().split_whitespace() {
         let (id, width) = pair.split_once(':').unwrap();
@@ -3139,11 +3182,12 @@ macro_rules! setup_tests {
             #[test] fn l20() { run("l20") }
             #[test] fn l21() { run("l21") }
             #[test] fn l22() { run("l22") }
+            #[test] fn l23() { run("l23") }
         }
     )*};
 }
 
 setup_tests!(
     s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19,
-    s20, s21, s22, s23, s24
+    s20, s21, s22, s23, s24, s25, s26
 );

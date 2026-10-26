@@ -136,16 +136,24 @@
 /// of the person's config, keeps the sizes noted before the terminal
 /// resized beside the ones nvim's own resize gave, and the `'winwidth'` and
 /// `'winheight'` they stood under.
-/// [`SPREAD_WINDOW_SIZE_CHUNK`] shares a surface's cells by them. Until the
-/// spread reads them, the windows a config's handler sizes are noted beside
-/// them as `sized`: the bridge wraps `nvim_win_set_width` and
-/// `nvim_win_set_height`, and `nvim_win_call` and `win_execute`, which note
-/// the window they run in when its size moves during the call. A set
+/// [`SPREAD_WINDOW_SIZE_CHUNK`] shares a surface's cells by them. The sizes
+/// nvim's own resize gave are sampled when `VimResized` fires, after nvim
+/// resized the windows and before any handler of the config sizes them.
+/// Until the spread reads them, the windows a config's handler sizes are
+/// noted beside them as `sized`: the bridge wraps `nvim_win_set_width` and
+/// `nvim_win_set_height`, which note the window they set, and `vim.cmd`'s
+/// `nvim_exec2` and `nvim_cmd`, `nvim_command` and Lua's
+/// `vim.fn.win_execute`, which note the window a single `:resize`,
+/// `:wincmd |` or `:wincmd _` sets when the call moves a size: the window
+/// the command runs in, or the one a `:resize` names by its number. A set
 /// through one of them reads apart from nvim moving the windows beside it
-/// to make room. An Ex command a handler runs in the current window, or
-/// through Vimscript's `win_execute`, is seen by none of them, and the
-/// spread then reads the sizes the way nvim's own `<C-w>=` would leave them
-/// to tell which windows the handler set. nvim lays
+/// to make room. A call that moves a size and notes no window, through
+/// `nvim_win_call`, `win_execute` or `vim.cmd` running any other command,
+/// marks the resize `unseen`. Vimscript's own `win_execute()`, `:windo` and
+/// a handler written in Vimscript are seen by none of the wraps. Where a
+/// call was `unseen` or nothing was noted, the spread reads the sizes the
+/// way nvim's own `<C-w>=` would leave them to tell which windows the
+/// handler set. nvim lays
 /// out a tabpage that was not shown during a terminal resize only when it
 /// is entered, so `TabEnter` keeps the sizes noted when the tabpage was
 /// last shown beside the ones nvim gave it and reports the layout. A report
@@ -231,37 +239,91 @@ local seen = {}
 -- nvim moves the windows beside one a config sets, so only the call says
 -- which window the config sized between a resize and view's spread of it
 if not _G.view_sized then
-  _G.view_sized = { win_call = api.nvim_win_call }
+  _G.view_sized = {
+    win_call = api.nvim_win_call,
+    exec2 = api.nvim_exec2,
+  }
   local function note(win)
     local ok, tab = pcall(api.nvim_win_get_tabpage, win)
     local noted = ok and _G.view_resize[tab]
     if noted then
       noted.sized = noted.sized or {}
       noted.sized[win] = true
+      noted.marks = (noted.marks or 0) + 1
     end
   end
-  local function size_of(win)
-    local ok, width = pcall(api.nvim_win_get_width, win)
-    return ok and width .. ' ' .. api.nvim_win_get_height(win)
+  local function sizes_of(tab)
+    local out = {}
+    for _, win in ipairs(api.nvim_tabpage_list_wins(tab)) do
+      out[#out + 1] = win .. ':' .. api.nvim_win_get_width(win) .. 'x'
+        .. api.nvim_win_get_height(win)
+    end
+    return table.concat(out, ' ')
   end
-  -- an Ex command run in a window sizes that window when its size moves
-  local function sizing(call, at)
+  -- the window a parsed Ex command run in `win` sets the size of: `:resize`
+  -- names one by its number, and `:wincmd |` and `:wincmd _` size `win`
+  local function set_by(parsed, win)
+    if type(parsed) ~= 'table' then
+      return nil
+    end
+    local args = parsed.args or {}
+    if parsed.cmd == 'wincmd' and (args[1] == '|' or args[1] == '_') then
+      return win
+    end
+    if parsed.cmd ~= 'resize' then
+      return nil
+    end
+    local at = type(parsed.range) == 'table' and parsed.range[1]
+    if not at then
+      return win
+    end
+    local tab = vim.fn.win_id2tabwin(win)[1]
+    local named = vim.fn.win_getid(at, tab)
+    return named ~= 0 and named or nil
+  end
+  local function parse(cmd)
+    if type(cmd) ~= 'string' or cmd:find('\\n') then
+      return nil
+    end
+    local ok, parsed = pcall(api.nvim_parse_cmd, cmd, {})
+    return ok and parsed.nextcmd == '' and parsed or nil
+  end
+  -- a call that moves a size notes the window its Ex command sets, and a
+  -- move nothing inside the call noted marks the resize as read by sizes
+  local function watched(call, run_in, sets)
     return function(...)
       if not (_G.view_resize and next(_G.view_resize)) then
         return call(...)
       end
-      local win = select(at, ...)
+      local win = run_in(...)
       win = win == 0 and api.nvim_get_current_win() or win
-      local was = size_of(win)
+      local ok, tab = pcall(api.nvim_win_get_tabpage, win)
+      local noted = ok and _G.view_resize[tab]
+      if not noted then
+        return call(...)
+      end
+      local was, marks = sizes_of(tab), noted.marks or 0
       local out = { pcall(call, ...) }
-      if was and was ~= size_of(win) then
-        note(win)
+      noted = _G.view_resize[tab]
+      if noted and api.nvim_tabpage_is_valid(tab) and was ~= sizes_of(tab) then
+        local target = sets and sets(win, ...)
+        if target then
+          note(target)
+        elseif (noted.marks or 0) == marks then
+          noted.unseen = true
+        end
       end
       if not out[1] then
         error(out[2], 0)
       end
       return unpack(out, 2, table.maxn(out))
     end
+  end
+  local function current()
+    return api.nvim_get_current_win()
+  end
+  local function first(win)
+    return win
   end
   for _, name in ipairs({ 'nvim_win_set_width', 'nvim_win_set_height' }) do
     local set = api[name]
@@ -272,8 +334,19 @@ if not _G.view_sized then
       return set(win, ...)
     end
   end
-  api.nvim_win_call = sizing(api.nvim_win_call, 1)
-  vim.fn.win_execute = sizing(vim.fn.win_execute, 1)
+  api.nvim_win_call = watched(api.nvim_win_call, first)
+  vim.fn.win_execute = watched(vim.fn.win_execute, first, function(win, _, cmd)
+    return set_by(parse(cmd), win)
+  end)
+  api.nvim_exec2 = watched(api.nvim_exec2, current, function(win, cmd)
+    return set_by(parse(cmd), win)
+  end)
+  api.nvim_command = watched(api.nvim_command, current, function(win, cmd)
+    return set_by(parse(cmd), win)
+  end)
+  api.nvim_cmd = watched(api.nvim_cmd, current, function(win, cmd)
+    return set_by(cmd, win)
+  end)
 end
 local function remember()
   local sizes = {}
@@ -314,8 +387,8 @@ local function refill(force)
   end
   -- the zoom's own fill is no config's size
   _G.view_sized.win_call(zoom.win, function()
-    vim.cmd('wincmd _')
-    vim.cmd('wincmd |')
+    _G.view_sized.exec2('wincmd _', {})
+    _G.view_sized.exec2('wincmd |', {})
   end)
   zoom.filled = size
   vim.t.view_zoom = zoom
