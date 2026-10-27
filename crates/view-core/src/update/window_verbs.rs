@@ -7,7 +7,7 @@ use crate::grid::registry::{Pane, PaneKind};
 use crate::model::Model;
 use crate::msg::{Effect, RpcCall};
 use crate::native::geometry::NativeSurface;
-use crate::native::placement::{LayoutReport, WindowReport, Zoom, ZoomRecord};
+use crate::native::placement::{Frame, LayoutReport, WindowReport, Zoom, ZoomRecord};
 
 /// Every window nvim's own window tree lays out, never a float or the
 /// message area (both outside that tree): the ordinary buffer windows and
@@ -388,12 +388,19 @@ fn handed_out(
         && u32::from(now.height.saturating_sub(shown.1)) <= room(false)
 }
 
-/// Whether window `win` of `report` stands in a row, the windows on one
-/// side of it inside its own rows, and whether in a column, the windows
-/// above or below it inside its own columns: the axes its close hands
-/// cells on. `None` where it stands beside no window.
+/// Whether window `win` of `report` stands in a row, and whether in a
+/// column: the axes its close hands cells on. That is the frame the report
+/// names for it. Where it names none, a window stands in a row when the
+/// windows on one side of it lie inside its own rows, and in a column when
+/// the windows above or below it lie inside its own columns. `None` where
+/// it stands beside no window.
 fn closes_across(report: &LayoutReport, win: u64) -> Option<(bool, bool)> {
     let at = report.windows.iter().find(|window| window.win == win)?;
+    match at.frame {
+        Some(Frame::Row) => return Some((true, false)),
+        Some(Frame::Column) => return Some((false, true)),
+        None => {}
+    }
     // `across` is the axis the close hands: the neighbours sit past one
     // edge of it, and inside its span on the other axis
     let beside = |across: bool| {

@@ -103,8 +103,9 @@ end
 /// window `t:view_zoom` holds (0 for none, or for one marked `ended`), the
 /// current window, `winwidth` and
 /// `winheight`, and each tiled window's id, columns, rows, top row, left
-/// column, and whether `layout_squeeze_lua!` reads it at its minimum width
-/// and at its minimum height.
+/// column, the frame `winlayout()` holds it in (`row`, `col`, or an empty
+/// string for a window alone), and whether `layout_squeeze_lua!` reads it
+/// at its minimum width and at its minimum height.
 ///
 /// A chunk that sets the generation calls `report(true)`, which always
 /// sends: that report is nvim's answer to the request, and it runs inside
@@ -129,11 +130,22 @@ local function report(force)
     api.nvim_get_current_win(), vim.o.winwidth, vim.o.winheight,
     vim.o.winminwidth, vim.o.winminheight,
   }
+  local frames = {}
+  local function frame(node, kind)
+    if node[1] == 'leaf' then
+      frames[node[2]] = kind
+    else
+      for _, kid in ipairs(node[2]) do
+        frame(kid, node[1])
+      end
+    end
+  end
+  frame(vim.fn.winlayout(api.nvim_tabpage_get_number(tab)), '')
   for _, win in ipairs(api.nvim_tabpage_list_wins(tab)) do
     if not floating(win) then
       local at = api.nvim_win_get_position(win)
       local entry = { win, api.nvim_win_get_width(win),
-        api.nvim_win_get_height(win), at[1], at[2] }
+        api.nvim_win_get_height(win), at[1], at[2], frames[win] or '' }
       wins[#wins + 1] = entry
       key[#key + 1] = table.concat(entry, ':')
     end

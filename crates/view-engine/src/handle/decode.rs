@@ -142,8 +142,8 @@ pub(super) fn decode_clipboard_set(token: ReplyToken, params: &[Value]) -> Optio
 
 /// Decodes a `layout` report: the tabpage, the generation, the window
 /// `t:view_zoom` holds (0 for none), the current window, `winwidth` and
-/// `winheight`, and one `{ win, columns, rows, row, col, narrowest,
-/// shortest }` per tiled window.
+/// `winheight`, and one `{ win, columns, rows, row, col, frame, narrowest,
+/// shortest }` per tiled window, `frame` being `row`, `col` or empty.
 /// Sizes past u16 are clamped and still accepted, since a window that wide
 /// is still the size nvim gave it.
 fn decode_layout(params: &[Value]) -> Option<Msg> {
@@ -155,7 +155,8 @@ fn decode_layout(params: &[Value]) -> Option<Msg> {
         .as_array()?
         .iter()
         .map(|entry| match entry.as_array()?.as_slice() {
-            [win, width, height, row, col, narrowest, shortest] => {
+            [win, width, height, row, col, frame, narrowest, shortest] => {
+                use view_core::native::placement::Frame;
                 Some(view_core::native::placement::WindowReport {
                     win: win.as_u64()?,
                     width: cells(width)?,
@@ -164,6 +165,11 @@ fn decode_layout(params: &[Value]) -> Option<Msg> {
                     col: cells(col)?,
                     narrowest: narrowest.as_bool()?,
                     shortest: shortest.as_bool()?,
+                    frame: match frame.as_str()? {
+                        "row" => Some(Frame::Row),
+                        "col" => Some(Frame::Column),
+                        _ => None,
+                    },
                 })
             }
             _ => None,

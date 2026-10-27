@@ -1275,12 +1275,22 @@ end\n",
 /// back as nvim's own closes lay them out: each window at its size and the
 /// cells each close handed it. Each gone window, in the order of its id, hands
 /// its cells on its parent's axis to the frame beside it that nvim's close
-/// picks, or, where that frame holds the axis, to the nearest one that does
+/// picks, or, where that window holds the axis, to the nearest one that does
 /// not. Each window it hands to gets the cells the zoom took from the gone
 /// window on top of what nvim handed it, and the cells an earlier close handed
 /// the gone window go on with them. The separator a close leaves is the same
-/// either way. A window that shrank with no window come was evened out after
-/// the close, as 'equalalways' does, and the tabpage is evened out instead.
+/// either way: the window taking the cells takes it, unless the gone window is
+/// the last of its row or column and its cells go past the one beside it.
+/// There the one beside it takes a freed column, and a freed row goes to the
+/// window taking the cells, to the one beside it where 'laststatus' is 0, and
+/// to neither where it is 3. With
+/// windows come, the closes are laid out from the sizes before the zoom and
+/// each window come, the latest first, takes its cells from the window
+/// nvim's open of it takes them from, at the size `sizes` lists for it where
+/// it lists one. A window that shrank with no window come was evened out after
+/// the close, as 'equalalways' does. Where every close hands one axis, the
+/// other axis is set to its sizes and that axis alone is evened, as nvim
+/// evens after such a close; otherwise the tabpage is evened out instead.
 ///
 /// Any other window opened, closed or moved since gives a different
 /// `winlayout()`, and a zoom the bridge marked `ended`, or one view found
@@ -1503,17 +1513,80 @@ local function handed(saved, gone)
     local from = before[win]
     local target, axis, first = taker(node, win)
     if from and target then
-      local cells = from[axis] + 1 + ((more[win] or {})[axis] or 0)
-      for _, taken in ipairs(takers(target, axis, first, {})) do
-        more[taken] = more[taken] or { 0, 0, 0 }
-        more[taken][axis] = more[taken][axis] + cells
+      local parent, i = parent_of(node, win)
+      local beside = parent[2][i - 1]
+      -- the last window of a row or column has no separator of its own,
+      -- so where its cells go past the one beside it, that one's own
+      -- separator is what the close frees there
+      local apart = i == #parent[2] and beside ~= target
+      local cells = from[axis] + ((more[win] or {})[axis] or 0)
+      if not apart or axis == 3 and vim.o.laststatus ~= 0
+          and vim.o.laststatus ~= 3 then
+        cells = cells + 1
+      end
+      local function hand(frame, at, count)
+        for _, taken in ipairs(takers(frame, axis, at, {})) do
+          more[taken] = more[taken] or { 0, 0, 0 }
+          more[taken][axis] = more[taken][axis] + count
+        end
+      end
+      hand(target, first, cells)
+      if apart and (axis == 2 or vim.o.laststatus == 0) then
+        hand(beside, false, 1)
       end
     end
     node = prune(node, { [win] = true })
   end
   return more
 end
-local function closed_sizes(saved, gone, came)
+-- the sizes nvim's closes of the gone windows with no zoom leave, `more`
+-- the cells each hands on, and then the opens of the windows of `came`,
+-- latest first, each taking its cells and separator from the frame its
+-- close would hand them to
+local function opened_sizes(before, more, came, own)
+  local at, out = {}, {}
+  for _, size in ipairs(tiled()) do
+    local win, from = size[1], before[size[1]]
+    if came[win] then
+      -- a window opened while the zoom stands is squeezed with the rest,
+      -- so the size it opens at is the one listed for it
+      local given = own[win] or {}
+      at[win] = { win, type(given[2]) == 'number' and given[2] or size[2],
+        type(given[3]) == 'number' and given[3] or size[3] }
+    elseif not from then
+      return nil
+    else
+      local add = more[win] or { 0, 0, 0 }
+      at[win] = { win, from[2] + add[2], from[3] + add[3] }
+    end
+    out[#out + 1] = at[win]
+  end
+  local node = vim.fn.winlayout()
+  local order = vim.tbl_keys(came)
+  table.sort(order)
+  for i = #order, 1, -1 do
+    local win = order[i]
+    local target, axis, first = taker(node, win)
+    if target then
+      for _, taken in ipairs(takers(target, axis, first, {})) do
+        if not came[taken] then
+          at[taken][axis] = at[taken][axis] - at[win][axis] - 1
+        end
+      end
+    end
+    node = prune(node, { [win] = true })
+  end
+  for _, size in ipairs(out) do
+    for axis = 2, 3 do
+      if size[axis] < math.min(axis == 2 and vim.o.winminwidth
+          or vim.o.winminheight, 1) then
+        return nil
+      end
+    end
+  end
+  return out
+end
+local function closed_sizes(saved, gone, came, own)
   local zoomed, before = {}, {}
   for _, size in ipairs(saved.zoomed) do
     zoomed[size[1]] = size
@@ -1521,10 +1594,15 @@ local function closed_sizes(saved, gone, came)
   for _, size in ipairs(saved.sizes) do
     before[size[1]] = size
   end
+  -- the zoomed sizes hold the cells a window come took, from whichever
+  -- window its open took them
+  if next(came) then
+    return opened_sizes(before, handed(saved, gone), came, own)
+  end
   -- each close hands the window that takes its cells the gone window's
   -- zoomed size, where the same close with no zoom hands its size from
   -- before; the separator it leaves is the same either way
-  local more = {}
+  local more, hands = {}, {}
   local node = saved.layout
   local order = vim.tbl_keys(gone)
   table.sort(order)
@@ -1534,6 +1612,7 @@ local function closed_sizes(saved, gone, came)
     if not was or not from or not target then
       return nil
     end
+    hands[axis] = true
     local cells = from[axis] - was[axis] + ((more[win] or {})[axis] or 0)
     for _, taken in ipairs(takers(target, axis, first, {})) do
       more[taken] = more[taken] or { 0, 0, 0 }
@@ -1541,32 +1620,49 @@ local function closed_sizes(saved, gone, came)
     end
     node = prune(node, { [win] = true })
   end
-  local out = {}
+  local out, evened = {}, nil
   for _, size in ipairs(tiled()) do
     local win = size[1]
     local was, from = zoomed[win], before[win]
-    if came[win] then
-      out[#out + 1] = size
-    elseif not was or not from then
+    if not was or not from then
       return nil
-    else
-      local target = { win, 0, 0 }
-      for axis = 2, 3 do
-        -- a close hands cells out and takes none, so a window that shrank
-        -- with no window come to take its cells was evened out, as
-        -- 'equalalways' does after a close
-        if size[axis] < was[axis] and not next(came) then
+    end
+    local target = { win, 0, 0 }
+    for axis = 2, 3 do
+      -- a close hands cells out and takes none, so a window that shrank
+      -- was evened out after the close, which 'equalalways' does on the
+      -- axis the close hands
+      if size[axis] < was[axis] then
+        if not vim.o.equalalways or evened and evened ~= axis then
           return nil
         end
-        target[axis] = from[axis] + size[axis] - was[axis]
-          + (more[win] or { 0, 0, 0 })[axis]
-        if target[axis] < math.min(axis == 2 and vim.o.winminwidth
-            or vim.o.winminheight, 1) then
-          return nil
+        evened = axis
+      end
+      target[axis] = from[axis] + size[axis] - was[axis]
+        + (more[win] or { 0, 0, 0 })[axis]
+      if axis ~= evened and target[axis] < math.min(axis == 2
+          and vim.o.winminwidth or vim.o.winminheight, 1) then
+        return nil
+      end
+    end
+    out[#out + 1] = target
+  end
+  if evened then
+    if not hands[evened] or vim.tbl_count(hands) > 1 then
+      return nil
+    end
+    local other = 5 - evened
+    for _ = 1, 2 do
+      for _, size in ipairs(out) do
+        if other == 3 then
+          api.nvim_win_set_height(size[1], size[3])
+        else
+          api.nvim_win_set_width(size[1], size[2])
         end
       end
-      out[#out + 1] = target
     end
+    vim.cmd((evened == 2 and 'horizontal' or 'vertical') .. ' wincmd =')
+    return tiled()
   end
   return out
 end
@@ -1784,7 +1880,7 @@ local function press()
     if not exact and standing and same and closed_only and closed
       and type(saved.zoomed) == 'table'
       and vim.deep_equal(saved.area, extent()) then
-      local sizes_closed = closed_sizes(saved, gone, arrived)
+      local sizes_closed = closed_sizes(saved, gone, arrived, own)
       if sizes_closed then
         back, exact = sizes_closed, true
       end
@@ -4744,5 +4840,121 @@ io.write(table.concat(seen, ' | '))"
             ));
             assert_eq!(seen, want, "equalalways={equalalways}");
         }
+    }
+
+    /// `tree | A | B | agent` under `noequalalways`, both surfaces closed
+    /// while one window was zoomed, then one window opened again: the
+    /// press lays the rest out as the two closes and the open with no zoom
+    /// do, the open taking its columns from the window beside it. `zoom`
+    /// names the zoomed window, `open` the command that opens the new
+    /// window and `width` its columns.
+    fn fewer_came(zoom: &str, open: &str, width: u16, at: u16) -> String {
+        sized(&format!(
+            "vim.o.equalalways = false
+vim.cmd('vsplit')
+local tree = side('topleft vertical new', 30)
+local agent = side('botright vertical new', 20)
+local named = {{ A = vim.fn.win_getid(2), B = vim.fn.win_getid(3) }}
+api.nvim_set_current_win(named.{zoom})
+press(0, 1, false, {{ {{ tree, 30 }}, {{ agent, 20 }} }}, false)
+api.nvim_win_close(tree, true)
+api.nvim_win_close(agent, true)
+local again = side('{open}', {at})
+api.nvim_set_current_win(named.{zoom})
+press(0, 2, true, {{ {{ again, {width} }} }}, false)
+io.write(sizes())"
+        ))
+    }
+
+    /// The agent alone opened again, `A` zoomed: its columns come from `B`.
+    #[test]
+    fn the_press_after_two_surfaces_closed_and_the_agent_opened_again_lays_out_as_the_toggles() {
+        assert_eq!(
+            fewer_came("A", "botright vertical new", 20, 20),
+            "60x28 38x28 20x28"
+        );
+    }
+
+    /// The tree alone opened again, `B` zoomed: its columns come from `A`.
+    #[test]
+    fn the_press_from_b_after_two_surfaces_closed_and_the_tree_opened_again_lays_out_as_the_toggles(
+    ) {
+        assert_eq!(
+            fewer_came("B", "topleft vertical new", 30, 30),
+            "30x28 29x28 59x28"
+        );
+    }
+
+    /// A 30-wide surface opened where the agent stood, `A` zoomed: its
+    /// columns come from `B`.
+    #[test]
+    fn the_press_after_two_surfaces_closed_and_a_wider_one_opened_lays_out_as_the_toggles() {
+        assert_eq!(
+            fewer_came("A", "botright vertical new", 30, 30),
+            "60x28 28x28 30x28"
+        );
+    }
+
+    fn a_tree_closed_over_a_row(zoom: bool) -> String {
+        sized(&format!(
+            "local zoom = {zoom}
+local a = api.nvim_get_current_win()
+local tree = side('topleft vertical new', 30)
+api.nvim_set_current_win(a)
+vim.cmd('botright split')
+vim.cmd('vsplit')
+api.nvim_win_set_width(0, 1)
+api.nvim_set_current_win(a)
+if zoom then press(0, 1, false, {{ {{ tree, 30 }} }}, false) end
+api.nvim_win_close(tree, true)
+api.nvim_set_current_win(a)
+if zoom then press(0, 2, true, {{}}, false) end
+io.write(sizes())"
+        ))
+    }
+
+    /// A close under 'equalalways' evens the widths it hands and leaves the
+    /// heights, so a zoom ended by the tree's close over a row beside a
+    /// window one column wide evens the widths alone, as the close does.
+    #[test]
+    fn the_press_after_the_tree_closed_over_a_row_evens_the_widths_alone() {
+        let seen = a_tree_closed_over_a_row(true);
+        assert_eq!(seen, a_tree_closed_over_a_row(false));
+        assert_eq!(seen, "120x13 60x14 59x14");
+    }
+
+    /// The agent opened again while the zoom stands, squeezed to one column
+    /// with the rest, and listed at its own size: it opens at that size.
+    #[test]
+    fn the_press_after_two_surfaces_closed_and_the_agent_opened_squeezed_lays_out_as_the_toggles() {
+        assert_eq!(
+            fewer_came("A", "botright vertical new", 20, 1),
+            "60x28 38x28 20x28"
+        );
+    }
+
+    /// `tree | A | F | agent`, `F` holding its width, under `noequalalways`,
+    /// `A` zoomed, both surfaces closed and the tree opened again: the
+    /// agent's close hands its columns past `F` to `A`, and `F` takes the
+    /// separator column it no longer shows, as nvim's close does.
+    #[test]
+    fn the_press_after_a_close_past_a_held_window_gives_it_the_separator() {
+        let seen = sized(
+            "vim.o.equalalways = false
+vim.cmd('vsplit')
+local tree = side('topleft vertical new', 30)
+local agent = side('botright vertical new', 20)
+local a, f = vim.fn.win_getid(2), vim.fn.win_getid(3)
+vim.wo[f].winfixwidth = true
+api.nvim_set_current_win(a)
+press(0, 1, false, { { tree, 30 }, { agent, 20 } }, false)
+api.nvim_win_close(tree, true)
+api.nvim_win_close(agent, true)
+local again = side('topleft vertical new', 30)
+api.nvim_set_current_win(a)
+press(0, 2, true, { { again, 30 } }, false)
+io.write(sizes())",
+        );
+        assert_eq!(seen, "30x28 49x28 39x28");
     }
 }

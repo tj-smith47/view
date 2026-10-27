@@ -21632,6 +21632,7 @@ fn sidebar_resized_in_nvim(m: &mut Model, win: u64, was: u16, now: u16) -> Vec<E
                 col,
                 narrowest: false,
                 shortest: false,
+                frame: None,
             })
             .collect(),
     };
@@ -23183,6 +23184,7 @@ fn layout_report(
                     col,
                     narrowest: named.unwrap_or(width <= 1),
                     shortest: named.unwrap_or(height <= 1),
+                    frame: None,
                 }
             })
             .collect(),
@@ -25854,6 +25856,85 @@ fn a_zoom_ends_on_rows_a_tree_closed_in_a_row_never_hands() {
         assert!(
             m.surfaces.zoomed_windows().is_empty(),
             "close={close}: the zoom stood through rows no close in a row hands: {effects:?}"
+        );
+    }
+}
+
+/// `(tree | a) over (x | b)`, the columns lined up, `a` zoomed and `x`
+/// and `b` squeezed to a row. The tree closes, and in the same report `x`
+/// and `b` take ten rows from `a`. nvim's report names the row the tree
+/// stands in, so its close hands columns alone and the zoom ends, as it
+/// does on the same rows with no close.
+#[test]
+fn a_zoom_ends_on_rows_a_tree_closed_in_a_lined_up_row_never_hands() {
+    let framed = |m: &mut Model, redraw: Msg| {
+        let mut report = layout_report(m, &redraw, 1000, Some(&[]));
+        for window in &mut report.windows {
+            window.frame = Some(crate::native::placement::Frame::Row);
+        }
+        let mut effects = update(m, Msg::LayoutReported(report));
+        effects.extend(update(m, redraw));
+        effects
+    };
+    for close in [false, true] {
+        let mut m = focused_windowed_tree();
+        let _ = update(
+            &mut m,
+            rects_placed(
+                &[
+                    (TREE_GRID, TREE_WIN.0, 0, 0, 24, 12),
+                    (2, 1000, 0, 25, 55, 12),
+                    (3, 1001, 13, 0, 24, 11),
+                    (4, 1002, 13, 25, 55, 11),
+                ],
+                2,
+            ),
+        );
+        let _ = update(&mut m, window_invoke("zoom"));
+        let _ = framed(
+            &mut m,
+            rects_placed(
+                &[
+                    (TREE_GRID, TREE_WIN.0, 0, 0, 1, 22),
+                    (2, 1000, 0, 2, 78, 22),
+                    (3, 1001, 23, 0, 1, 1),
+                    (4, 1002, 23, 2, 78, 1),
+                ],
+                2,
+            ),
+        );
+        assert_eq!(m.surfaces.zoomed_windows(), vec![1000]);
+        let effects = if close {
+            let Msg::Redraw(mut closed) = rects_placed(
+                &[
+                    (2, 1000, 0, 0, 80, 12),
+                    (3, 1001, 13, 0, 1, 11),
+                    (4, 1002, 13, 2, 78, 11),
+                ],
+                2,
+            ) else {
+                panic!("a placement is a redraw");
+            };
+            closed.insert(0, UiEvent::GridDestroy { grid: TREE_GRID });
+            closed.insert(0, UiEvent::WinClose { grid: TREE_GRID });
+            framed(&mut m, Msg::Redraw(closed))
+        } else {
+            framed(
+                &mut m,
+                rects_placed(
+                    &[
+                        (TREE_GRID, TREE_WIN.0, 0, 0, 1, 12),
+                        (2, 1000, 0, 2, 78, 12),
+                        (3, 1001, 13, 0, 1, 11),
+                        (4, 1002, 13, 2, 78, 11),
+                    ],
+                    2,
+                ),
+            )
+        };
+        assert!(
+            m.surfaces.zoomed_windows().is_empty(),
+            "close={close}: the zoom stood through rows the tree's close never hands: {effects:?}"
         );
     }
 }

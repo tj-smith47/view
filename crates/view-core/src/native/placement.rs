@@ -131,6 +131,18 @@ pub struct WindowReport {
     pub narrowest: bool,
     /// Whether it sits at the smallest height nvim's layout allows it.
     pub shortest: bool,
+    /// The frame `winlayout()` holds it in, `None` for a window alone on
+    /// its tabpage.
+    pub frame: Option<Frame>,
+}
+
+/// The way a frame of nvim's layout lays its windows out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    /// Side by side, so a close in it hands columns.
+    Row,
+    /// Stacked, so a close in it hands rows.
+    Column,
 }
 
 /// One zoom the `window zoom` verb made.

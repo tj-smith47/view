@@ -72,6 +72,9 @@
 //!   zoomed lays the rest out as the same close with no zoom, and the
 //!   press after a trip to a new tabpage lays out as the same trip with no
 //!   zoom;
+//! - with the agent panel windowed too, both surfaces closed while zoomed
+//!   and one of them opened again, or the tree closed and the agent opened
+//!   where it stood, leaves the layout the same toggles leave with no zoom;
 //! - the command line keeps its height, the tree keeps its share, and nvim
 //!   and view agree on whether a zoom stands, after every action.
 //!
@@ -398,6 +401,12 @@ struct Setup {
     /// The config evens the windows out when one closes
     /// ([`CLOSE_EQUALIZER`]). It runs only the tree's closes.
     evens_closes: bool,
+    /// View's agent panel is windowed on that side at that share. Open, it
+    /// runs only the surface toggles of [`AGENT_CYCLES`]; closed, only
+    /// [`AGENT_REPLACES`] and the tree's close.
+    agent: Option<(Anchor, u16)>,
+    /// The agent panel opens beside the tree before every cell.
+    agent_open: bool,
 }
 
 impl Setup {
@@ -542,6 +551,23 @@ fn session_in(setup: &Setup, build: &str) -> EngineSession {
         SurfaceLayout::new(SurfacePlacement::Windowed, setup.anchor, SHARE),
     );
     invoke(&mut engine, "tree", "toggle");
+    if let Some((anchor, size)) = setup.agent {
+        engine.trust_ai();
+        engine.set_surface(
+            NativeSurface::Agent,
+            SurfaceLayout::new(SurfacePlacement::Windowed, anchor, size),
+        );
+        if setup.agent_open {
+            let windows = read(&mut engine).windows.len();
+            invoke(&mut engine, "ai", "open");
+            assert_eq!(
+                read(&mut engine).windows.len(),
+                windows + 1,
+                "{}: the agent panel opened in a window of its own",
+                setup.name
+            );
+        }
+    }
     keys(&mut engine, &nth(1));
     if !build.is_empty() {
         keys(&mut engine, build);
@@ -978,6 +1004,9 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     step(&mut engine, &mut cell, "back");
                     press(&mut engine);
                 }
+                _ if AGENT_CYCLES.contains(action) || *action == AGENT_REPLACES => {
+                    agent_cycle(&mut engine, action);
+                }
                 "unzoomed hand|" => {
                     keys(&mut engine, &format!(":{other}wincmd w<CR><C-w>|{TREE_GO}"));
                 }
@@ -1230,7 +1259,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 }
                 "tab trip, then pressed" => {
                     let back = at("back");
-                    if back.zoom == 0 {
+                    if back.zoom == 0 && setup.equalizes() {
                         // a config's VimResized handler evened the zoom away
                         // at the trip, so the press zoomed again
                         press(&mut engine);
@@ -1251,6 +1280,26 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                              zoom",
                         );
                     }
+                }
+                _ if AGENT_CYCLES.contains(action) || *action == AGENT_REPLACES => {
+                    let mut put_back = after.clone();
+                    if after.zoom != 0 {
+                        press(&mut engine);
+                        put_back = read(&mut engine);
+                        cell.note("press", &put_back, &before);
+                    }
+                    let unzoomed = {
+                        let mut engine = session_in(setup, build);
+                        agent_cycle(&mut engine, action);
+                        read(&mut engine)
+                    };
+                    cell.note("unzoomed", &unzoomed, &before);
+                    cell.same(
+                        &put_back,
+                        &unzoomed,
+                        "the surfaces closed and opened while zoomed, then the zoom ended, laid \
+                         out other than the same toggles with no zoom",
+                    );
                 }
                 "tree closed, then pressed" => {
                     let closed = at("closed");
@@ -2027,9 +2076,11 @@ struct Shape {
     /// The layout runs only the actions that show or take the tabline or a
     /// status line row ([`ROW_TAKERS`]).
     rows_only: bool,
+    /// The layout runs only `tree closed, then pressed`.
+    closes_only: bool,
 }
 
-const SETUPS: [Setup; 26] = [
+const SETUPS: [Setup; 29] = [
     Setup::new("s01", "base", ""),
     Setup::new("s02", "noequalalways", ":set noequalalways<CR>"),
     Setup::new("s03", "winwidth=60", ":set winwidth=60<CR>"),
@@ -2113,6 +2164,32 @@ const SETUPS: [Setup; 26] = [
             FREE_SIZER_VIM,
         )
     },
+    Setup {
+        agent: Some((Anchor::Right, 20)),
+        agent_open: true,
+        ..Setup::new(
+            "s27",
+            "agent panel at 20 on the right, noequalalways",
+            ":set noequalalways<CR>",
+        )
+    },
+    Setup {
+        agent: Some((Anchor::Left, 40)),
+        ..Setup::new(
+            "s28",
+            "agent panel at 40 on the left, noequalalways, winwidth=60",
+            ":set noequalalways winwidth=60<CR>",
+        )
+    },
+    Setup {
+        agent: Some((Anchor::Right, 20)),
+        agent_open: true,
+        ..Setup::new(
+            "s29",
+            "agent panel at 20 on the right, noequalalways, winwidth=60",
+            ":set noequalalways winwidth=60<CR>",
+        )
+    },
 ];
 
 impl Setup {
@@ -2127,6 +2204,8 @@ impl Setup {
             sizes_held: false,
             sizes_free: false,
             evens_closes: false,
+            agent: None,
+            agent_open: false,
         }
     }
 }
@@ -2147,6 +2226,7 @@ impl Shape {
             narrowing: &[],
             held_sized_only: false,
             rows_only: false,
+            closes_only: false,
         }
     }
 
@@ -2159,7 +2239,7 @@ impl Shape {
     }
 }
 
-const SHAPES: [Shape; 23] = [
+const SHAPES: [Shape; 24] = [
     Shape::new("l01", "tree | A", String::new).row(1),
     Shape::new("l02", "tree | A | B", || ":vsplit<CR>".into()).row(2),
     Shape::new("l03", "tree | A | B | C", || {
@@ -2367,7 +2447,25 @@ const SHAPES: [Shape; 23] = [
                 .into()
         })
     },
+    Shape {
+        stacked: true,
+        beside: 3,
+        closes_only: true,
+        ..Shape::new("l24", "(tree | A) over (B | C), B one column wide", || {
+            format!(":botright split<CR>:vsplit<CR>{LINE_UP}{}", nth(1))
+        })
+    },
 ];
+
+/// The window below the tree nearest its side set to one column, which
+/// lines its edges up with the tree's once a zoom squeezes the tree.
+const LINE_UP: &str = ":lua local t = vim.fn.win_getid(vtree()) \
+    local at, w = vim.api.nvim_win_get_position(t), vim.api.nvim_win_get_width(t) \
+    local near, best = nil, math.huge for _, x in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+    local p = vim.api.nvim_win_get_position(x) local d = math.abs(p[2] - at[2]) \
+    + math.abs(p[2] + vim.api.nvim_win_get_width(x) - at[2] - w) \
+    if p[1] > at[1] and d < best then near, best = x, d end end \
+    vim.api.nvim_win_set_width(near, 1)<CR>";
 
 /// The actions that show or take the tabline or a status line row.
 const ROW_TAKERS: &[&str] = &[
@@ -2490,8 +2588,46 @@ const TREE_CYCLES: &[&str] = &[
 /// it closes.
 const CYCLED_UNDER: &[&str] = &["s01", "s02", "s03", "s04", "s13", "s16", "s18", "s24"];
 const CYCLED_SHAPES: &[&str] = &[
-    "l02", "l05", "l06", "l07", "l08", "l12", "l13", "l16", "l17",
+    "l02", "l05", "l06", "l07", "l08", "l12", "l13", "l16", "l17", "l24",
 ];
+
+/// The surface toggles a setup with the agent panel open beside the tree
+/// runs: both surfaces closed while zoomed and one opened again, from `A`
+/// and from `B`. A setup with the agent panel closed runs
+/// [`AGENT_REPLACES`].
+const AGENT_CYCLES: &[&str] = &[
+    "both surfaces closed and the agent opened again",
+    "both surfaces closed and the tree opened again",
+    "both surfaces closed and the agent opened again from B",
+    "both surfaces closed and the tree opened again from B",
+];
+
+/// The tree closed while zoomed and the agent panel opened where it stood.
+const AGENT_REPLACES: &str = "the tree closed and the agent opened";
+
+/// The layouts a setup with the agent panel runs on.
+const AGENT_SHAPES: &[&str] = &["l02", "l03", "l05", "l06", "l08"];
+
+/// The toggles of an [`AGENT_CYCLES`] action or of [`AGENT_REPLACES`].
+fn agent_cycle(engine: &mut EngineSession, action: &str) {
+    match action.split(" from ").next().unwrap() {
+        "both surfaces closed and the agent opened again" => {
+            invoke(engine, "tree", "toggle");
+            invoke(engine, "ai", "close");
+            invoke(engine, "ai", "open");
+        }
+        "both surfaces closed and the tree opened again" => {
+            invoke(engine, "tree", "toggle");
+            invoke(engine, "ai", "close");
+            invoke(engine, "tree", "toggle");
+        }
+        AGENT_REPLACES => {
+            invoke(engine, "tree", "toggle");
+            invoke(engine, "ai", "open");
+        }
+        _ => unreachable!("{action}"),
+    }
+}
 
 /// A trip to a new tabpage and back, which shows the tabline on a session
 /// with one tabpage.
@@ -2829,6 +2965,21 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
     }
     if setup.evens_closes {
         out.retain(|action| *action == "tree toggled" || TREE_CYCLES.contains(action));
+    }
+    if shape.closes_only {
+        out.retain(|action| *action == "tree closed, then pressed");
+    }
+    if setup.agent.is_some() {
+        out.clear();
+        if AGENT_SHAPES.contains(&shape.id) && setup.agent_open {
+            out.extend(
+                AGENT_CYCLES
+                    .iter()
+                    .filter(|action| !action.ends_with(" from B") || shape.name.contains('B')),
+            );
+        } else if AGENT_SHAPES.contains(&shape.id) {
+            out.extend([AGENT_REPLACES, "tree closed, then pressed"]);
+        }
     }
     if setup.anchor == Anchor::Bottom {
         out.retain(|action| action.starts_with("unzoomed") && BOTTOM_SHAPES.contains(&shape.id));
@@ -3183,11 +3334,12 @@ macro_rules! setup_tests {
             #[test] fn l21() { run("l21") }
             #[test] fn l22() { run("l22") }
             #[test] fn l23() { run("l23") }
+            #[test] fn l24() { run("l24") }
         }
     )*};
 }
 
 setup_tests!(
     s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19,
-    s20, s21, s22, s23, s24, s25, s26
+    s20, s21, s22, s23, s24, s25, s26, s27, s28, s29
 );

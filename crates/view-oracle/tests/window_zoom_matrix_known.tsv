@@ -174,6 +174,8 @@ G5	s13	l19	close	the action laid out other than the same keys with no zoom: <lay
 G5	s13	l21	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s15	l21	close	the action laid out other than the same keys with no zoom: <layout>
 G5	s17	l21	close	the action laid out other than the same keys with no zoom: <layout>
+G5	s13	l21	vsplit	the action laid out other than the same keys with no zoom: <layout>
+G5	s13	l21	split	the action laid out other than the same keys with no zoom: <layout>
 G6	s16	l01	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G6	s16	l07	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G6	s16	l08	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
@@ -514,3 +516,29 @@ G16	s26	l23	unzoomed round trip at 98	a shrink and a resize back left another la
 G16	s26	l23	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
 G16	s26	l23	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>; the same shrink twice laid out differently: <layout>
 G16	s26	l23	unzoomed round trip at 121	a shrink and a resize back left another layout: <layout>; the same shrink twice laid out differently: <layout>
+G17	s27	l02	both surfaces closed and the tree opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s27	l02	both surfaces closed and the tree opened again from B	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s27	l03	both surfaces closed and the tree opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s27	l03	both surfaces closed and the tree opened again from B	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s27	l05	both surfaces closed and the tree opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s27	l05	both surfaces closed and the tree opened again from B	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s28	l05	the tree closed and the agent opened	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>; the tree's share changed
+G17	s28	l02	the tree closed and the agent opened	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>; the tree's share changed
+G17	s28	l03	the tree closed and the agent opened	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>; the tree's share changed
+G17	s28	l06	the tree closed and the agent opened	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>; the tree's share changed
+G17	s28	l08	the tree closed and the agent opened	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>; the tree's share changed
+G17	s27	l08	both surfaces closed and the tree opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s27	l08	both surfaces closed and the tree opened again from B	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s29	l06	both surfaces closed and the tree opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G18	s29	l05	both surfaces closed and the agent opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s29	l05	both surfaces closed and the tree opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G18	s29	l02	both surfaces closed and the agent opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s29	l02	both surfaces closed and the tree opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s29	l05	both surfaces closed and the tree opened again from B	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s29	l02	both surfaces closed and the tree opened again from B	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G18	s29	l03	both surfaces closed and the agent opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s29	l03	both surfaces closed and the tree opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G18	s29	l03	both surfaces closed and the agent opened again from B	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s29	l03	both surfaces closed and the tree opened again from B	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s29	l08	both surfaces closed and the tree opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G17	s29	l08	both surfaces closed and the tree opened again from B	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
