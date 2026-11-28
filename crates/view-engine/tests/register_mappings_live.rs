@@ -458,6 +458,28 @@ fn a_line_waiting_for_a_key_keeps_the_registration_from_answering() {
     }
 }
 
+/// A registration that runs while a mapping's `<Cmd>` waits in `vim.wait`,
+/// with a `:` line typed behind it still unread, answers nothing: the line
+/// has no hooks yet and reports once nvim reads it.
+#[test]
+fn a_line_still_in_typeahead_keeps_the_registration_from_answering() {
+    let (engine, channel, rx, _pump, _cutover) = spawn_attached();
+    engine.handle.register_mappings(&[], channel).unwrap();
+    let _ = next_claims(&rx);
+    engine
+        .handle
+        .command("nnoremap <F2> <Cmd>lua vim.wait(400)<CR>")
+        .unwrap();
+    engine.handle.input("<F2>:View late x<CR>").unwrap();
+    engine.handle.eval_str("1").unwrap();
+    assert_eq!(restored(&engine, &rx, 3), None, "behind the wait");
+    assert_eq!(
+        until_line_ran(&rx).last().map(String::as_str),
+        Some("ran View late x")
+    );
+    assert_eq!(restored(&engine, &rx, 4), Some(4), "once run");
+}
+
 /// A line waiting at a `confirm()` or `:s///c` question has been reported
 /// there, so it owes nothing, and a registration sent during the question
 /// answers.

@@ -873,8 +873,8 @@ impl PumpShared {
     /// Routes one decoded `view_bridge` notification best-effort, as
     /// [`route_msg`](Self::route_msg) does: nvim is not blocked on an
     /// autocommand's notification, and most consumers recompute from live
-    /// state on the next frame. The events nothing recomputes take a
-    /// never-drop route.
+    /// state on the next frame. A message nvim sends once, with nothing
+    /// that sends it again, is never dropped.
     pub(crate) fn route_bridge(&self, msg: Msg) {
         match msg {
             // the probe sends this only when the answer changed, so a
@@ -890,6 +890,22 @@ impl PumpShared {
             // every later report of its text is credited to, so each `:View`
             // line of that text holds the keys behind it to the bound
             Msg::CommandLineRan { .. } | Msg::LineReportRestored { .. } => self.route_queued(msg),
+            // sent at registration and again only when the option changes,
+            // or once per window taken: a dropped one leaves view's tabline
+            // row, escape wait or surface stale until the user acts
+            Msg::ShowTablineChanged { .. }
+            | Msg::EscapeTimeout(_)
+            | Msg::NativeWindowTaken { .. } => self.route_queued(msg),
+            // once per scheme switch, hand-off, skipped autocmd, failed
+            // apply, launch settle or channel set back, and a layout report
+            // sends nothing while the layout matches the last one sent
+            Msg::ColorSchemeChanged { .. }
+            | Msg::ColorSchemeMissing { .. }
+            | Msg::OpenHandedOver { .. }
+            | Msg::OpenPatternSkipped { .. }
+            | Msg::EngineSettled { .. }
+            | Msg::ChannelHeld { .. }
+            | Msg::LayoutReported(_) => self.route_queued(msg),
             // sent only when they moved, so nothing re-sends a refused one
             Msg::UserMappingsRead { .. }
             | Msg::UserMappingOwners { .. }
@@ -2300,10 +2316,11 @@ mod tests {
         );
     }
 
-    /// A line report and the registration's answer a full channel refused
-    /// both reach the loop, in the order nvim sent them, once the loop asks
-    /// for a retry. A dropped report leaves the line kept, and every later
-    /// report of its text is then read as the kept line's.
+    /// Every one-shot bridge message a full channel refused reaches the
+    /// loop, in the order nvim sent them, once the loop asks for a retry. A
+    /// dropped line report leaves the line kept, and every later report of
+    /// its text is then read as the kept line's; a dropped option reading
+    /// or taken window leaves view's state stale until the user acts.
     #[test]
     fn line_reports_refused_by_a_full_sink_arrive_in_order_on_a_loop_retry() {
         let shared = PumpShared::new();
@@ -2319,9 +2336,47 @@ mod tests {
             line: "View picker files".to_string(),
         });
         shared.route_bridge(Msg::LineReportRestored { armed: 3 });
+        shared.route_bridge(Msg::ShowTablineChanged { value: 2 });
+        shared.route_bridge(Msg::NativeWindowTaken {
+            surface: view_core::native::geometry::NativeSurface::Tree,
+        });
+        shared.route_bridge(Msg::EscapeTimeout(std::time::Duration::from_millis(5)));
+        shared.route_bridge(Msg::ColorSchemeChanged {
+            name: "x".to_string(),
+        });
+        shared.route_bridge(Msg::ColorSchemeMissing {
+            name: "y".to_string(),
+        });
+        shared.route_bridge(Msg::OpenHandedOver {
+            path: std::path::PathBuf::from("/a.png"),
+        });
+        shared.route_bridge(Msg::OpenPatternSkipped {
+            event: "BufWinEnter".to_string(),
+            pattern: "[".to_string(),
+            group: String::new(),
+        });
+        shared.route_bridge(Msg::EngineSettled {
+            after: std::time::Duration::from_millis(10),
+            capped: false,
+            prompted: None,
+        });
+        shared.route_bridge(Msg::ChannelHeld {
+            channel: "winhl".to_string(),
+            holder: "x".to_string(),
+        });
+        shared.route_bridge(Msg::LayoutReported(
+            view_core::native::placement::LayoutReport {
+                tab: 1,
+                generation: 1,
+                zoom: 0,
+                current: 1,
+                focus: (20, 3),
+                windows: Vec::new(),
+            },
+        ));
 
         let mut seen = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..13 {
             seen.extend(rx.try_recv().ok());
             pump.retry_deferred();
         }
@@ -2330,10 +2385,38 @@ mod tests {
             .map(|msg| match msg {
                 Msg::CommandLineRan { .. } => "ran",
                 Msg::LineReportRestored { armed: 3 } => "restored",
+                Msg::ShowTablineChanged { value: 2 } => "showtabline",
+                Msg::NativeWindowTaken { .. } => "taken",
+                Msg::EscapeTimeout(_) => "ttimeout",
+                Msg::ColorSchemeChanged { .. } => "colorscheme",
+                Msg::ColorSchemeMissing { .. } => "colorscheme_failed",
+                Msg::OpenHandedOver { .. } => "open",
+                Msg::OpenPatternSkipped { .. } => "open_pattern_skipped",
+                Msg::EngineSettled { .. } => "settled",
+                Msg::ChannelHeld { .. } => "channel_held",
+                Msg::LayoutReported(_) => "layout",
                 _ => "other",
             })
             .collect();
-        assert_eq!(order, ["other", "ran", "restored"], "{seen:?}");
+        assert_eq!(
+            order,
+            [
+                "other",
+                "ran",
+                "restored",
+                "showtabline",
+                "taken",
+                "ttimeout",
+                "colorscheme",
+                "colorscheme_failed",
+                "open",
+                "open_pattern_skipped",
+                "settled",
+                "channel_held",
+                "layout"
+            ],
+            "{seen:?}"
+        );
     }
 
     #[test]

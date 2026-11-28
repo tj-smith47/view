@@ -447,12 +447,15 @@ return {
 /// the chunk answers with a `line_report_restored` bridge notification
 /// carrying it where it found the report cleared, or where no line is left
 /// waiting to report: none still running, and none waiting for a key in
-/// `input()` or `getchar()`.
+/// `input()` or `getchar()`. It answers neither while anything waits in
+/// typeahead, since a `:` line typed behind a mapping's `vim.wait` has no
+/// hooks until nvim reads it.
 pub(crate) const REGISTER_COMMAND_CHUNK: &str = "\
 local channel, entries, command, armed = ...
 -- a report found cleared never reached the lines submitted before now, and
--- with no line's hooks left every line that will report has reported
-if armed then
+-- with no line's hooks left every line that will report has reported,
+-- unless a line is still in typeahead behind a mapping's `vim.wait`
+if armed and vim.fn.getchar(1) == 0 then
   local ok, kept = pcall(vim.api.nvim_get_autocmds, { group = 'view_line_ran' })
   local hooked, hooks = pcall(vim.api.nvim_get_autocmds,
     { group = 'view_line_hooks' })

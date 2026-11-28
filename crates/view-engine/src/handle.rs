@@ -3848,6 +3848,172 @@ mod tests {
         );
     }
 
+    /// Every event the bridge decodes is classified here as never-drop or
+    /// best-effort, and routed through a full channel to show it. A new
+    /// event fails until it is listed, so a message nvim sends once is
+    /// never left on the route that drops it.
+    #[test]
+    fn every_bridge_event_is_classified_as_never_drop_or_best_effort() {
+        fn s(value: impl Into<Value>) -> Value {
+            value.into()
+        }
+        let v = |items: &[Value]| items.to_vec();
+        let float = vec![
+            s("float"),
+            s(1003),
+            s(2),
+            s(26.0),
+            s(0),
+            s(20),
+            s(2),
+            s(1001),
+            s("cmp_menu"),
+            s(""),
+            s("NW"),
+            s(false),
+        ];
+        let layout = vec![
+            s("layout"),
+            s(1),
+            s(1),
+            s(0),
+            s(1),
+            s(20),
+            s(3),
+            Value::Array(Vec::new()),
+        ];
+        // a best-effort row names what sends its state again, so a dropped
+        // one is stale only until the next of those
+        let events: Vec<(&str, Vec<Value>, bool)> = vec![
+            ("colorscheme", v(&[s("colorscheme"), s("x")]), true),
+            (
+                "colorscheme_failed",
+                v(&[s("colorscheme_failed"), s("x")]),
+                true,
+            ),
+            // DiagnosticChanged re-arms the window report, which carries the
+            // counts, and every WinEnter and BufEnter sends it again
+            ("diagnostics", v(&[s("diagnostics"), s(1), s(2)]), false),
+            ("replay_flushed", v(&[s("replay_flushed"), s(1)]), true),
+            ("replay_ran", v(&[s("replay_ran"), s(1)]), true),
+            ("settle_started", v(&[s("settle_started"), s(1)]), true),
+            (
+                "startup_prompt",
+                v(&[s("startup_prompt"), s(1), s("input")]),
+                true,
+            ),
+            ("settled", v(&[s("settled"), s(10), s(false)]), true),
+            ("open", v(&[s("open"), s("/a.png")]), true),
+            (
+                "open_pattern_skipped",
+                v(&[s("open_pattern_skipped"), s("BufWinEnter"), s("["), s("g")]),
+                true,
+            ),
+            // read again on every BufEnter, DirChanged and FocusGained
+            ("git", v(&[s("git"), s("main")]), false),
+            // sent again on every BufEnter, BufFilePost, BufWritePost and
+            // BufModifiedSet, changed or not
+            ("buffer", v(&[s("buffer"), s("a"), s(true)]), false),
+            // sent again for the current window on every WinEnter, BufEnter
+            // and BufModifiedSet, changed or not
+            ("window", window_payload(0), false),
+            // the whole list, sent again on every BufAdd, BufDelete, BufEnter
+            // and BufModifiedSet
+            (
+                "buffers",
+                v(&[s("buffers"), Value::Array(Vec::new())]),
+                false,
+            ),
+            ("ttimeout", v(&[s("ttimeout"), s("5")]), true),
+            ("showtabline", v(&[s("showtabline"), s(2)]), true),
+            ("layout", layout, true),
+            // every float is reported again on each throttled scan
+            ("float", float, false),
+            (
+                "native_window_taken",
+                v(&[s("native_window_taken"), s("tree")]),
+                true,
+            ),
+            (
+                "channel_held",
+                v(&[s("channel_held"), s("winhl"), s("x")]),
+                true,
+            ),
+            ("notify_sink", v(&[s("notify_sink"), s(true)]), true),
+            ("line_ran", v(&[s("line_ran"), s("View x")]), true),
+            (
+                "line_report_restored",
+                v(&[s("line_report_restored"), s(1)]),
+                true,
+            ),
+            ("colon_mapped", v(&[s("colon_mapped"), s(true)]), true),
+            (
+                "user_keys",
+                v(&[
+                    s("user_keys"),
+                    Value::Array(Vec::new()),
+                    s(300),
+                    Value::Map(Vec::new()),
+                ]),
+                true,
+            ),
+            (
+                "user_owners",
+                v(&[s("user_owners"), Value::Array(Vec::new())]),
+                true,
+            ),
+            // each throttled scan ends with one
+            ("float_sweep", v(&[s("float_sweep")]), false),
+        ];
+
+        let source = include_str!("handle/decode.rs");
+        let body = source
+            .split("pub(super) fn decode_bridge_event")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("decode_bridge_event is in decode.rs");
+        let mut decoded: Vec<&str> = body
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim_start();
+                let name = line.strip_prefix('"')?.split('"').next()?;
+                line.contains("=>").then_some(name)
+            })
+            .chain(std::iter::once("float_sweep"))
+            .collect();
+        decoded.sort_unstable();
+        let mut listed: Vec<&str> = events.iter().map(|(name, ..)| *name).collect();
+        listed.sort_unstable();
+        assert_eq!(listed, decoded, "classify every bridge event here");
+
+        let mut misrouted = Vec::new();
+        for (name, params, never_drop) in events {
+            let msg = decode_bridge_event(&params).unwrap_or_else(|| panic!("{name} decodes"));
+            let shared = crate::damage::PumpShared::new();
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(1);
+            let (pump, _cutover) = shared.attach_sink(tx);
+            shared
+                .route_msg(Msg::Resized {
+                    width: 9,
+                    height: 9,
+                })
+                .expect("the channel has room for the fill");
+            shared.route_bridge(msg);
+            let mut arrived = false;
+            for _ in 0..3 {
+                arrived |= matches!(rx.try_recv(), Ok(msg) if !matches!(msg, Msg::Resized { .. }));
+                pump.retry_deferred();
+            }
+            if arrived != never_drop {
+                misrouted.push(name);
+            }
+        }
+        assert!(
+            misrouted.is_empty(),
+            "routed against the table: {misrouted:?}"
+        );
+    }
+
     /// The notification the shipped hand-off chunk sent a real nvim 0.12.4
     /// for `:edit pic.png` (`docs/open-handoff-wire-capture.md`), as the
     /// bytes read off the channel.
