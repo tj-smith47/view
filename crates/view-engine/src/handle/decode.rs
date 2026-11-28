@@ -289,8 +289,8 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
         "layout" => decode_layout(params),
         "float" => decode_float_observed(params),
         // the window view opened for one of its own surfaces holding a
-        // buffer view did not put there: the surface id is the whole
-        // payload, and one that names no surface decodes to nothing
+        // buffer view did not put there: the surface id and the window
+        // taken, and one that names no surface decodes to nothing
         "native_window_taken" => Some(Msg::NativeWindowTaken {
             surface: view_core::native::geometry::NativeSurface::from_id(first.as_str()?)?,
             win: view_core::events::WinHandle(rest.first()?.as_u64()?),

@@ -3873,13 +3873,24 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{}: {err}", path.display()))
                 .replace("\\\"", "'")
                 .replace('"', "'");
+            // a test below the boundary quotes a sender to assert on it
+            let source = source
+                .split_once("#[cfg(test)]\nmod tests")
+                .map_or(source.as_str(), |(above, _)| above);
             for (at, _) in source.match_indices("'view_bridge',") {
                 let in_notify = source[..at]
                     .rfind("rpcnotify")
                     .is_some_and(|call| !source[call..at].contains(')'));
-                if !in_notify {
+                // the autocommand group carries the channel's name
+                if source[..at].ends_with("nvim_create_augroup(") {
                     continue;
                 }
+                assert!(
+                    in_notify,
+                    "{}: the view_bridge literal at byte {at} is in no \
+                     rpcnotify call this walk can read",
+                    path.display()
+                );
                 let rest = source[at + "'view_bridge',".len()..].trim_start();
                 if let Some(literal) = rest.strip_prefix('\'') {
                     names.push(literal.split('\'').next().unwrap_or("").to_owned());
