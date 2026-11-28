@@ -693,38 +693,8 @@ impl EngineHandle {
                                     pump.route_invocation(feature, verb);
                                 }
                             } else if method == "view_bridge" {
-                                // best-effort for the same reason
-                                // `view_invoke` is: nvim is not blocked on an
-                                // autocommand's notification, and every
-                                // consumer of one recomputes from live state
-                                // on the next frame anyway
                                 match decode_bridge_event(&params) {
-                                    // the exception, and the reason it takes
-                                    // the never-drop slot the takeover's own
-                                    // reading uses: the probe sends this only
-                                    // when the answer changed, so a refused
-                                    // one is the session's last word on
-                                    // where its notices belong, and nothing
-                                    // recomputes it
-                                    Some(msg @ Msg::NotifySinkRead { .. }) => {
-                                        pump.route_notify_sink(msg);
-                                    }
-                                    Some(
-                                        msg @ (Msg::ReplayFlushed { .. }
-                                        | Msg::ReplayRan { .. }
-                                        | Msg::SettleStarted { .. }
-                                        | Msg::StartupPrompt { .. }),
-                                    ) => pump.route_replay_flushed(msg),
-                                    // sent only when they moved, on the
-                                    // same terms
-                                    Some(
-                                        msg @ (Msg::UserMappingsRead { .. }
-                                        | Msg::UserMappingOwners { .. }
-                                        | Msg::ColonMappingRead { .. }),
-                                    ) => pump.route_claims(msg),
-                                    Some(msg) => {
-                                        let _ = pump.route_msg(msg);
-                                    }
+                                    Some(msg) => pump.route_bridge(msg),
                                     // one line for the whole vocabulary,
                                     // not one per event: what a triage read
                                     // needs is which event arrived in a

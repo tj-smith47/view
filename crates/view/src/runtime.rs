@@ -399,16 +399,19 @@ fn is_held_kind(msg: &Msg) -> bool {
 }
 
 /// Re-attempts the pump's parked reports when `msg` is input the session is
-/// holding. The claims reply that ends a hold may be parked behind a channel
-/// that was full when it arrived, and only the reader's next routing attempt
+/// holding, or while the submit hold keeps input. The claims reply or the
+/// line report that ends a hold may be parked behind a channel that
+/// was full when it arrived, and only the reader's next routing attempt
 /// carries it. Input makes none, so held input would otherwise wait for
-/// whatever the engine sends next.
-fn retry_parked_claims(
+/// whatever the engine sends next. The submit hold retries on every message,
+/// since each one taken off the channel frees the room the report needs.
+fn retry_parked_reports(
     msg: &Msg,
     native: &crate::native::NativeSession,
+    model: &Model,
     pump: &view_engine::DamagePump,
 ) {
-    if is_held_kind(msg) && native.holds_input() {
+    if is_held_kind(msg) && native.holds_input() || model.submit_hold.is_holding() {
         pump.retry_deferred();
     }
 }
@@ -1753,7 +1756,7 @@ pub fn run(
         // session ending: from here the supervision fold owns this
         // connection, and `WedgeKind::Dead` is a verdict it may reach
         state.connection_lost |= matches!(msg, Msg::EngineStopped { .. });
-        retry_parked_claims(&msg, follow_ups.native, &pump);
+        retry_parked_reports(&msg, follow_ups.native, &model, &pump);
         let admitted = pump.admit(msg);
         if let Some((before, folded_at)) = &admitted.before {
             crate::vlog::log_redraw_census(before, *folded_at);
@@ -6900,17 +6903,57 @@ mod tests {
             },
         ] {
             parked();
-            retry_parked_claims(&Msg::FloatSweep, &native, &pump);
+            retry_parked_reports(&Msg::FloatSweep, &native, &model, &pump);
             assert!(
                 rx.try_recv().is_err(),
                 "a message that is not held input retried the parked report"
             );
-            retry_parked_claims(&held, &native, &pump);
+            retry_parked_reports(&held, &native, &model, &pump);
             assert!(
                 matches!(rx.try_recv(), Ok(Msg::MappingsClaimed { .. })),
                 "{held:?} typed while holding left the claims reply parked"
             );
         }
+    }
+
+    /// A report parked behind a full channel reaches the loop on whatever
+    /// message the loop takes next while a submitted `:View` line holds
+    /// input, and nothing asks for it once no hold stands.
+    #[test]
+    fn a_standing_submit_hold_carries_a_parked_line_report_to_the_loop() {
+        let (tx, rx) = mpsc::sync_channel::<Msg>(1);
+        let pump = view_engine::DamagePump::attached_for_test(tx.clone());
+        let native = crate::native::NativeSession::desktop(7, None);
+        let mut model = Model::with_term_size(80, 24);
+        model.engine.mode.current = "normal".to_string();
+        let parked = || {
+            tx.try_send(Msg::FloatSweep)
+                .expect("the channel has room for the fill");
+            pump.route_bridge_for_test(Msg::CommandLineRan {
+                line: "View tree".to_string(),
+            });
+            assert!(matches!(rx.try_recv(), Ok(Msg::FloatSweep)));
+        };
+        parked();
+        retry_parked_reports(&Msg::FloatSweep, &native, &model, &pump);
+        assert!(rx.try_recv().is_err(), "retried with no hold standing");
+        pump.retry_deferred();
+        let _ = rx.try_recv();
+        for key in [":", "V", "i", "e", "w", " ", "t", "r", "e", "e", "<CR>"] {
+            let _ = view_core::update::update(
+                &mut model,
+                Msg::Key(view_core::msg::Key {
+                    notation: key.to_string(),
+                }),
+            );
+        }
+        assert!(model.submit_hold.is_holding());
+        parked();
+        retry_parked_reports(&Msg::FloatSweep, &native, &model, &pump);
+        assert!(
+            matches!(rx.try_recv(), Ok(Msg::CommandLineRan { .. })),
+            "a standing hold left the line report parked"
+        );
     }
 
     /// A key held behind an open goes out on nvim's answer, a message that

@@ -870,6 +870,36 @@ impl PumpShared {
         self.route_queued(msg);
     }
 
+    /// Routes one decoded `view_bridge` notification best-effort, as
+    /// [`route_msg`](Self::route_msg) does: nvim is not blocked on an
+    /// autocommand's notification, and most consumers recompute from live
+    /// state on the next frame. The events nothing recomputes take a
+    /// never-drop route.
+    pub(crate) fn route_bridge(&self, msg: Msg) {
+        match msg {
+            // the probe sends this only when the answer changed, so a
+            // refused one is the session's last word on where its notices
+            // belong
+            Msg::NotifySinkRead { .. } => self.route_notify_sink(msg),
+            Msg::ReplayFlushed { .. }
+            | Msg::ReplayRan { .. }
+            | Msg::SettleStarted { .. }
+            | Msg::StartupPrompt { .. } => self.route_replay_flushed(msg),
+            // the picker's matcher fills the channel with a blocking send
+            // while it streams, and a dropped report leaves a kept line that
+            // every later report of its text is credited to, so each `:View`
+            // line of that text holds the keys behind it to the bound
+            Msg::CommandLineRan { .. } | Msg::LineReportRestored { .. } => self.route_queued(msg),
+            // sent only when they moved, so nothing re-sends a refused one
+            Msg::UserMappingsRead { .. }
+            | Msg::UserMappingOwners { .. }
+            | Msg::ColonMappingRead { .. } => self.route_claims(msg),
+            msg => {
+                let _ = self.route_msg(msg);
+            }
+        }
+    }
+
     fn route_queued(&self, msg: Msg) {
         let mut route = self.route.lock().unwrap_or_else(PoisonError::into_inner);
         route.retry_deferred();
@@ -1331,6 +1361,12 @@ impl DamagePump {
     #[cfg(any(test, feature = "test-support"))]
     pub fn route_claims_for_test(&self, msg: Msg) {
         self.shared.route_claims(msg);
+    }
+
+    /// Routes `msg` as the reader routes a decoded `view_bridge` event.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn route_bridge_for_test(&self, msg: Msg) {
+        self.shared.route_bridge(msg);
     }
 
     /// Folds `events` as the reader folds a decoded `redraw` batch.
@@ -2262,6 +2298,42 @@ mod tests {
             "every refused claim report must arrive, in order, from the \
              loop's own retry; saw {seen:?}"
         );
+    }
+
+    /// A line report and the registration's answer a full channel refused
+    /// both reach the loop, in the order nvim sent them, once the loop asks
+    /// for a retry. A dropped report leaves the line kept, and every later
+    /// report of its text is then read as the kept line's.
+    #[test]
+    fn line_reports_refused_by_a_full_sink_arrive_in_order_on_a_loop_retry() {
+        let shared = PumpShared::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(1);
+        let (pump, _cutover) = shared.attach_sink(tx);
+        shared
+            .route_msg(Msg::Resized {
+                width: 9,
+                height: 9,
+            })
+            .expect("the channel has room for the fill");
+        shared.route_bridge(Msg::CommandLineRan {
+            line: "View picker files".to_string(),
+        });
+        shared.route_bridge(Msg::LineReportRestored { armed: 3 });
+
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.extend(rx.try_recv().ok());
+            pump.retry_deferred();
+        }
+        let order: Vec<&str> = seen
+            .iter()
+            .map(|msg| match msg {
+                Msg::CommandLineRan { .. } => "ran",
+                Msg::LineReportRestored { armed: 3 } => "restored",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(order, ["other", "ran", "restored"], "{seen:?}");
     }
 
     #[test]

@@ -314,7 +314,8 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
             line: first.as_str()?.to_owned(),
         }),
         // the registration a hold's bound sends, finding the report above
-        // cleared, sent before it puts the report back
+        // cleared or no line waiting to report, sent before it puts the
+        // report back
         "line_report_restored" => Some(Msg::LineReportRestored {
             armed: first.as_u64()?,
         }),

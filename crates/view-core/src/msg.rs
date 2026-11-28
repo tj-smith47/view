@@ -294,8 +294,8 @@ pub enum Msg {
         line: String,
     },
     /// nvim's answer to one [`RpcCall::RestoreLineReport`] that found the
-    /// line report cleared: none of the first `armed` lines a command hold
-    /// armed is ever reported.
+    /// line report cleared, or no line left waiting to report: none of the
+    /// first `armed` lines a command hold armed is reported after it.
     LineReportRestored {
         armed: u64,
     },
@@ -2651,8 +2651,8 @@ pub enum RpcCall {
     /// lines a command hold armed have been submitted. A config that
     /// cleared view's autocmd group (`:autocmd! view_line_ran`) removed the
     /// report, and a hold a `:` line armed reaching its bound sends this.
-    /// Where the report was gone, nvim answers with
-    /// [`Msg::LineReportRestored`].
+    /// Where the report was gone, or no line is left waiting to report,
+    /// nvim answers with [`Msg::LineReportRestored`].
     RestoreLineReport {
         armed: u64,
     },

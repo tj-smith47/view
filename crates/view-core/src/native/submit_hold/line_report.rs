@@ -93,8 +93,11 @@ impl SubmitHold {
     }
 
     /// Notes nvim's answer to the registration a bound sent once the lines
-    /// up to the `armed`-th had armed: the report had been cleared, so
-    /// none of those lines is ever reported.
+    /// up to the `armed`-th had armed: the report had been cleared, or no
+    /// line was left waiting to report, so none of those lines is reported
+    /// after it. A line kept for a report that was lost on the way is
+    /// dropped here, one bound after it was kept, which no later line of
+    /// its text has to wait out.
     pub(crate) fn note_report_restored(&mut self, armed: u64) {
         self.timed_out.retain(|old| old.seq > armed);
         self.evicted = 0;
@@ -129,7 +132,8 @@ impl SubmitHold {
 /// (`:autocmd! view_line_ran`) never does, so the bound puts the
 /// registration back, which a running line does not notice. The count
 /// rides the registration, which answers with it where the report had
-/// been cleared ([`SubmitHold::note_report_restored`]).
+/// been cleared or no line is left waiting to report
+/// ([`SubmitHold::note_report_restored`]).
 #[must_use]
 pub fn note_line_msg(model: &mut Model, msg: &Msg) -> Option<u64> {
     let hold = &mut model.submit_hold;

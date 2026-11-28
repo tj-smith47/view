@@ -2314,6 +2314,34 @@ mod tests {
         }
     }
 
+    /// A `:View picker files` line whose report was lost on the way costs
+    /// its own bound and no more. The registration that bound sends answers
+    /// once no line is left waiting to report, and the same line typed next
+    /// releases the keys behind it on its own report.
+    #[test]
+    fn a_lost_report_delays_no_later_line_of_its_text() {
+        let mut model = normal_mode();
+        submit(&mut model, "View picker files");
+        let generation = model.submit_hold.generation;
+        let bound = crate::update::update(&mut model, Msg::SubmitHoldExpired { generation });
+        assert_eq!(inputs(&bound), ["x"]);
+        let armed = model.submit_hold.lines_armed;
+        assert!(
+            bound.iter().any(|effect| matches!(
+                effect,
+                Effect::Rpc(crate::msg::RpcCall::RestoreLineReport { armed: sent }) if *sent == armed
+            )),
+            "{bound:?}"
+        );
+        let _ = crate::update::update(&mut model, Msg::LineReportRestored { armed });
+        for _ in 0..3 {
+            submit(&mut model, "View picker files");
+            let own = crate::update::update(&mut model, line_ran("View picker files"));
+            assert_eq!(inputs(&own), ["x"], "{own:?}");
+            assert!(!model.submit_hold.is_holding());
+        }
+    }
+
     /// A report nvim sends while the registration finds it in place drops
     /// nothing: the line kept at the bound is still owed, and its late
     /// report leaves the newer hold of its text standing.

@@ -445,13 +445,20 @@ return {
 ///
 /// Run with a fourth argument, the count of lines view's holds have armed,
 /// the chunk answers with a `line_report_restored` bridge notification
-/// carrying it where it found the report cleared.
+/// carrying it where it found the report cleared, or where no line is left
+/// waiting to report: none still running, and none waiting for a key in
+/// `input()` or `getchar()`.
 pub(crate) const REGISTER_COMMAND_CHUNK: &str = "\
 local channel, entries, command, armed = ...
--- a report found cleared never reached the lines submitted before now
-local ok, kept = pcall(vim.api.nvim_get_autocmds, { group = 'view_line_ran' })
-if armed and not (ok and #kept > 0) then
-  vim.rpcnotify(channel, 'view_bridge', 'line_report_restored', armed)
+-- a report found cleared never reached the lines submitted before now, and
+-- with no line's hooks left every line that will report has reported
+if armed then
+  local ok, kept = pcall(vim.api.nvim_get_autocmds, { group = 'view_line_ran' })
+  local hooked, hooks = pcall(vim.api.nvim_get_autocmds,
+    { group = 'view_line_hooks' })
+  if not (ok and #kept > 0) or not (hooked and #hooks > 0) then
+    vim.rpcnotify(channel, 'view_bridge', 'line_report_restored', armed)
+  end
 end
 vim.api.nvim_create_user_command(command, function(opts)
   local feature = opts.fargs[1] or ''
@@ -650,8 +657,8 @@ impl super::EngineHandle {
     /// Runs [`REGISTER_COMMAND_CHUNK`] alone over this connection once
     /// view's holds have armed `armed` lines, which puts back the `:View`
     /// command and its line report after a config has cleared nvim's
-    /// autocmds. Where the report was gone, nvim answers with
-    /// `Msg::LineReportRestored` carrying `armed`.
+    /// autocmds. Where the report was gone, or no line is left waiting to
+    /// report, nvim answers with `Msg::LineReportRestored` carrying `armed`.
     ///
     /// # Errors
     ///

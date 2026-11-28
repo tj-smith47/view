@@ -396,7 +396,7 @@ fn a_hit_enter_prompt_reports_its_line_under_a_ui_drawing_messages() {
 /// the count it was sent: the line after the registration is reported. The
 /// clearing line's own report, made before it ran, still arrives, and it
 /// names that line. A registration that finds the report in place answers
-/// nothing.
+/// as well, since no line is left waiting to report.
 #[test]
 fn registering_the_command_again_restores_the_report() {
     let (engine, channel, rx, pump, _cutover) = spawn_attached();
@@ -412,19 +412,82 @@ fn registering_the_command_again_restores_the_report() {
         vec!["invoke one x", "ran autocmd! view_line_ran"],
         "a line was reported with the group cleared"
     );
-    for (armed, answered) in [(7, Some(7)), (8, None)] {
-        engine.handle.restore_line_report(armed).unwrap();
-        // a request is answered only after the notification sent before it
-        engine.handle.eval_str("1").unwrap();
-        let restored = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|msg| match msg {
-            Msg::LineReportRestored { armed } => Some(armed),
-            _ => None,
-        });
-        assert_eq!(restored, answered, "registration with {armed} armed");
+    for armed in [7, 8] {
+        assert_eq!(
+            restored(&engine, &rx, armed),
+            Some(armed),
+            "registration with {armed} armed"
+        );
     }
     // `nvim_input` reaches typeahead ahead of a queued notification
     engine.handle.input(":View two x<CR>").unwrap();
     assert_eq!(until_line_ran(&rx), vec!["invoke two x", "ran View two x"]);
+}
+
+/// Sends the registration with `armed` lines armed, and the count nvim
+/// answers it with, if any.
+fn restored(engine: &Engine, rx: &mpsc::Receiver<Msg>, armed: u64) -> Option<u64> {
+    engine.handle.restore_line_report(armed).unwrap();
+    // a request is answered only after the notification sent before it
+    engine.handle.eval_str("1").unwrap();
+    std::iter::from_fn(|| rx.try_recv().ok()).find_map(|msg| match msg {
+        Msg::LineReportRestored { armed } => Some(armed),
+        _ => None,
+    })
+}
+
+/// A registration sent while a line waits in `input()` or `getchar()`,
+/// with the report in place, answers nothing: that line reports once it
+/// has run, and the line view kept for it is still owed. Once the line has
+/// reported, the registration answers.
+#[test]
+fn a_line_waiting_for_a_key_keeps_the_registration_from_answering() {
+    let (engine, channel, rx, _pump, _cutover) = spawn_attached();
+    engine.handle.register_mappings(&[], channel).unwrap();
+    let _ = next_claims(&rx);
+    for (line, answer) in [
+        (":call input('q') | View after input<CR>", "y<CR>"),
+        (":call getchar() | View after getchar<CR>", "z"),
+    ] {
+        engine.handle.input(line).unwrap();
+        assert_eq!(restored(&engine, &rx, 3), None, "while waiting: {line}");
+        engine.handle.input(answer).unwrap();
+        let ran = format!("ran {}", &line[1..line.len() - 4]);
+        assert_eq!(until_line_ran(&rx).last(), Some(&ran), "{line}");
+        assert_eq!(restored(&engine, &rx, 4), Some(4), "once run: {line}");
+    }
+}
+
+/// A line waiting at a `confirm()` or `:s///c` question has been reported
+/// there, so it owes nothing, and a registration sent during the question
+/// answers.
+#[test]
+fn a_line_reported_at_its_question_lets_the_registration_answer() {
+    let (engine, channel, rx, _pump, _cutover) = spawn_attached();
+    engine.handle.register_mappings(&[], channel).unwrap();
+    let _ = next_claims(&rx);
+    engine
+        .handle
+        .command("call setline(1, ['a', 'b'])")
+        .unwrap();
+    for (line, answer) in [
+        (
+            ":call confirm('q?', \"&Yes\\n&No\") | View after confirm<CR>",
+            "y",
+        ),
+        (":%s/^/x/c | View after sub<CR>", "yy"),
+    ] {
+        engine.handle.input(line).unwrap();
+        let ran = format!("ran {}", &line[1..line.len() - 4]);
+        assert_eq!(until_line_ran(&rx).last(), Some(&ran), "{line}");
+        assert_eq!(
+            restored(&engine, &rx, 5),
+            Some(5),
+            "at the question: {line}"
+        );
+        engine.handle.input(answer).unwrap();
+        engine.handle.eval_str("1").unwrap();
+    }
 }
 
 /// The report carries the line's first [`LINE_REPORT_CHARS`] characters.
