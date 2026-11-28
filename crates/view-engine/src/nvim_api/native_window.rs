@@ -321,7 +321,8 @@ local ok, result = pcall(function()
       if is_scratch(buf) and vim.fn.bufwinid(buf) == -1 then
         pcall(vim.api.nvim_buf_delete, buf, { force = true })
       end
-      pcall(vim.rpcnotify, channel, 'view_bridge', 'native_window_taken', id)
+      pcall(vim.rpcnotify, channel, 'view_bridge', 'native_window_taken',
+        id, win)
       return true
     end,
   })
@@ -2672,7 +2673,7 @@ mod tests {
             "if vim.api.nvim_get_current_win() ~= win or is_ours(entry) then",
             "held[id] = nil",
             "if is_scratch(buf) and vim.fn.bufwinid(buf) == -1 then",
-            "pcall(vim.rpcnotify, channel, 'view_bridge', 'native_window_taken', id)",
+            "pcall(vim.rpcnotify, channel, 'view_bridge', 'native_window_taken',\n        id, win)",
             "return true",
         ] {
             assert!(

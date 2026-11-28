@@ -3823,17 +3823,21 @@ mod tests {
     }
 
     /// The name the open chunk sends the taken window under, and the
-    /// surface id it carries: a payload naming no surface of view's own
-    /// decodes to nothing, so no pane is released at random.
+    /// surface id and window it carries: a payload naming no surface of
+    /// view's own decodes to nothing, so no pane is released at random.
     #[test]
     fn a_bridge_native_window_taken_event_decodes_the_surface() {
-        let decoded =
-            decode_bridge_event(&[Value::from("native_window_taken"), Value::from("tree")]);
+        let decoded = decode_bridge_event(&[
+            Value::from("native_window_taken"),
+            Value::from("tree"),
+            Value::from(1001),
+        ]);
         assert!(
             matches!(
                 decoded,
                 Some(Msg::NativeWindowTaken {
-                    surface: view_core::native::geometry::NativeSurface::Tree
+                    surface: view_core::native::geometry::NativeSurface::Tree,
+                    win: view_core::events::WinHandle(1001),
                 })
             ),
             "got {decoded:?}"
@@ -3842,16 +3846,90 @@ mod tests {
             decode_bridge_event(&[
                 Value::from("native_window_taken"),
                 Value::from("not-a-surface"),
+                Value::from(1001),
             ])
             .is_none(),
             "a payload naming no surface released one anyway"
         );
     }
 
-    /// Every event the bridge decodes is classified here as never-drop or
-    /// best-effort, and routed through a full channel to show it. A new
-    /// event fails until it is listed, so a message nvim sends once is
-    /// never left on the route that drops it.
+    /// The event names the Lua in `src/nvim_api.rs` and `src/nvim_api/`
+    /// sends on `view_bridge`, sorted and deduplicated: each
+    /// `'view_bridge', '<name>'`, and each literal passed to a local
+    /// function that forwards its parameter as the name. An `rpcnotify`
+    /// naming its event any other way panics, so a new shape is read here
+    /// before its event can go unclassified.
+    fn bridge_sender_names() -> Vec<String> {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let mut paths = vec![std::path::PathBuf::from(format!("{root}/nvim_api.rs"))];
+        paths.extend(
+            std::fs::read_dir(format!("{root}/nvim_api"))
+                .expect("src/nvim_api is readable")
+                .map(|entry| entry.expect("a readable entry").path()),
+        );
+        let mut names = Vec::new();
+        for path in paths {
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+                .replace("\\\"", "'")
+                .replace('"', "'");
+            for (at, _) in source.match_indices("'view_bridge',") {
+                let in_notify = source[..at]
+                    .rfind("rpcnotify")
+                    .is_some_and(|call| !source[call..at].contains(')'));
+                if !in_notify {
+                    continue;
+                }
+                let rest = source[at + "'view_bridge',".len()..].trim_start();
+                if let Some(literal) = rest.strip_prefix('\'') {
+                    names.push(literal.split('\'').next().unwrap_or("").to_owned());
+                    continue;
+                }
+                let param: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let wrapper = source[..at]
+                    .rfind("local function ")
+                    .map(|def| &source[def + "local function ".len()..at])
+                    .and_then(|def| def.split_once('('))
+                    .filter(|(_, params)| {
+                        params
+                            .split(')')
+                            .next()
+                            .is_some_and(|list| list.split(',').any(|p| p.trim() == param))
+                    })
+                    .map(|(name, _)| name.trim().to_owned())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: the view_bridge sender at byte {at} names \
+                             its event neither as a literal nor through a \
+                             local function's parameter",
+                            path.display()
+                        )
+                    });
+                for (call, _) in source.match_indices(&format!("{wrapper}('")) {
+                    let called = source[..call]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+                    if !called {
+                        continue;
+                    }
+                    let literal = &source[call + wrapper.len() + 2..];
+                    names.push(literal.split('\'').next().unwrap_or("").to_owned());
+                }
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// Every event the Lua sends on `view_bridge` is classified here as
+    /// never-drop or best-effort, and routed through a full channel to show
+    /// it. A new sender fails until it is listed, so a message nvim sends
+    /// once is never left on the route that drops it.
     #[test]
     fn every_bridge_event_is_classified_as_never_drop_or_best_effort() {
         fn s(value: impl Into<Value>) -> Value {
@@ -3931,7 +4009,7 @@ mod tests {
             ("float", float, false),
             (
                 "native_window_taken",
-                v(&[s("native_window_taken"), s("tree")]),
+                v(&[s("native_window_taken"), s("tree"), s(1001)]),
                 true,
             ),
             (
@@ -3966,25 +4044,11 @@ mod tests {
             ("float_sweep", v(&[s("float_sweep")]), false),
         ];
 
-        let source = include_str!("handle/decode.rs");
-        let body = source
-            .split("pub(super) fn decode_bridge_event")
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .expect("decode_bridge_event is in decode.rs");
-        let mut decoded: Vec<&str> = body
-            .lines()
-            .filter_map(|line| {
-                let line = line.trim_start();
-                let name = line.strip_prefix('"')?.split('"').next()?;
-                line.contains("=>").then_some(name)
-            })
-            .chain(std::iter::once("float_sweep"))
-            .collect();
-        decoded.sort_unstable();
         let mut listed: Vec<&str> = events.iter().map(|(name, ..)| *name).collect();
         listed.sort_unstable();
-        assert_eq!(listed, decoded, "classify every bridge event here");
+        let sent = bridge_sender_names();
+        assert!(!sent.is_empty(), "no bridge sender read from the Lua");
+        assert_eq!(listed, sent, "classify every bridge event here");
 
         let mut misrouted = Vec::new();
         for (name, params, never_drop) in events {

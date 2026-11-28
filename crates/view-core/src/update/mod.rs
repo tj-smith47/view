@@ -904,7 +904,9 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             generation,
             surface,
         } => surfaces::native_window_open_failed(model, generation, surface),
-        Msg::NativeWindowTaken { surface } => surfaces::native_window_taken(model, surface),
+        Msg::NativeWindowTaken { surface, win } => {
+            surfaces::native_window_taken(model, surface, win)
+        }
         Msg::WindowLeft { win } => {
             model.engine.grids_mut().settle_hand_off(win);
             Vec::new()

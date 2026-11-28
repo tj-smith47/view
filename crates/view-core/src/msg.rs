@@ -942,6 +942,10 @@ pub enum Msg {
     NativeWindowTaken {
         /// The surface whose window was taken.
         surface: crate::native::geometry::NativeSurface,
+        /// The window taken, as nvim addresses it. A report parked behind
+        /// a full channel can arrive after the surface was closed and
+        /// opened again, and names the window it no longer holds.
+        win: crate::events::WinHandle,
     },
     /// The decoded answer to one `RpcCall::PreviewBufferWindow`, resolving the
     /// preview pane's text for the picker's selected candidate; see

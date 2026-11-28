@@ -20117,6 +20117,7 @@ fn a_foreign_buffer_in_the_trees_window_releases_the_pane() {
         &mut m,
         Msg::NativeWindowTaken {
             surface: crate::native::geometry::NativeSurface::Tree,
+            win: TREE_WIN,
         },
     );
 
@@ -20455,6 +20456,70 @@ fn esc_with_a_pending_permission_still_cancels_it_when_windowed() {
     );
 }
 
+/// A taken report parked behind a full channel can reach the model after
+/// the tree was closed and opened again. It names the window the tree no
+/// longer holds, so the reopened tree keeps its window.
+#[test]
+fn a_taken_report_for_a_window_the_tree_no_longer_holds_releases_nothing() {
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, tree_toggle());
+    assert_eq!(
+        m.engine.grids().native_claims(),
+        0,
+        "the toggle closed the tree"
+    );
+    let effects = update(&mut m, tree_toggle());
+    let generation = opened_generation(&effects);
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: crate::native::geometry::NativeSurface::Tree,
+            win: crate::events::WinHandle(TREE_WIN.0 + 1),
+        },
+    );
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: TREE_GRID,
+                width: 24,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: crate::events::WinHandle(TREE_WIN.0 + 1),
+                startrow: 0,
+                startcol: 0,
+                width: 24,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(
+        m.engine
+            .grids()
+            .native_window(crate::native::geometry::NativeSurface::Tree),
+        Some(crate::events::WinHandle(TREE_WIN.0 + 1)),
+        "the reopened tree claims its window"
+    );
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowTaken {
+            surface: crate::native::geometry::NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    assert_eq!(
+        m.engine
+            .grids()
+            .native_window(crate::native::geometry::NativeSurface::Tree),
+        Some(crate::events::WinHandle(TREE_WIN.0 + 1)),
+        "a report for the closed window released the reopened one"
+    );
+}
+
 /// nvim gives the agent panel's window to something else -- a `:edit`, a
 /// quickfix jump -- and view hears only that the window is no longer the
 /// panel's. The session in `Model::ai_panel` survives, matching
@@ -20468,6 +20533,7 @@ fn native_window_taken_from_the_agent_panel_leaves_its_session_untouched() {
         &mut m,
         Msg::NativeWindowTaken {
             surface: crate::native::geometry::NativeSurface::Agent,
+            win: AGENT_WIN,
         },
     );
 

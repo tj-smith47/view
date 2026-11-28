@@ -64,12 +64,13 @@
 //!
 //! 1. The reader, routing the invocation, records a barrier at the end of
 //!    the flushed prefix staged so far, then sends the message tagged with
-//!    this connection's generation. A refused send removes the barrier
-//!    again.
+//!    this connection's generation. A send the full channel refused waits
+//!    on the never-drop queue with its barrier standing, and a retry sends
+//!    it.
 //! 2. [`DamagePump::take_damage_folded`] drains up to the oldest barrier
 //!    and no further. What stands past it stays staged with `pending`
-//!    armed, since the invocation already in the channel is the wakeup for
-//!    it.
+//!    armed, since the invocation, in the channel or on its way there, is
+//!    the wakeup for it.
 //! 3. The runtime passes every message it receives through
 //!    [`DamagePump::admit`]. For an invocation of this connection, that
 //!    drains whatever still stands before the oldest barrier, for the
@@ -366,12 +367,6 @@ impl DamageBuffer {
             end: self.compaction_start(),
             flushed_at: self.flushed_at,
         });
-    }
-
-    /// Removes the barrier [`raise_barrier`](Self::raise_barrier) just
-    /// recorded, for an invocation the channel refused.
-    pub(crate) fn lower_barrier(&mut self) {
-        self.barriers.pop_back();
     }
 
     /// Removes the oldest barrier once its invocation has been received,
@@ -783,37 +778,32 @@ impl PumpShared {
     }
 
     /// Routes a `Msg::FeatureInvoke` tagged with this connection's
-    /// generation best-effort, as [`route_msg`](Self::route_msg) does,
-    /// behind a barrier at the damage staged so far (see the module docs'
-    /// invocation barrier). Before a sink is attached it stages with no
-    /// barrier: the loop that drains in order is not running yet.
+    /// generation on the never-drop queue, behind a barrier at the damage
+    /// staged so far (see the module docs' invocation barrier). nvim sends
+    /// it once, with nothing that sends it again, so it is never dropped: a
+    /// dropped one is a `:View` command the person typed that does nothing
+    /// and says nothing. Before a sink is attached it stages with no barrier:
+    /// the loop that drains in order is not running yet.
     pub(crate) fn route_invocation(&self, feature: String, verb: String) {
         let msg = Msg::FeatureInvoke {
             generation: Some(self.generation),
             feature,
             verb,
         };
-        let sink = {
+        {
             let mut route = self.route.lock().unwrap_or_else(PoisonError::into_inner);
-            route.retry_deferred();
-            let Some(sink) = route.sink.clone() else {
+            if route.sink.is_none() {
                 route.presink.push_back(msg);
                 return;
-            };
-            sink
-        };
+            }
+        }
         // raised before the send: the runtime can receive the message the
-        // moment it is sent
+        // moment it is sent, and a parked one keeps it until it lands
         self.damage
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .raise_barrier();
-        if sink.try_send(msg).is_err() {
-            self.damage
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .lower_barrier();
-        }
+        self.route_queued(msg);
     }
 
     /// Routes a `Msg::BufDetached` without ever dropping it on a full sink.
@@ -2170,10 +2160,11 @@ mod tests {
         );
     }
 
-    /// An invocation the channel refused leaves no barrier behind, since
-    /// no consumer will ever admit it.
+    /// An invocation a full channel refused waits behind it with its
+    /// barrier and lands on the loop's retry, so a `:View` command typed
+    /// while the loop is behind still runs, after what nvim drew before it.
     #[test]
-    fn a_refused_invocation_leaves_no_barrier() {
+    fn a_refused_invocation_lands_on_a_retry_behind_its_barrier() {
         let shared = PumpShared::new();
         let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(1);
         let (pump, _cutover) = shared.attach_sink(tx.clone());
@@ -2188,7 +2179,14 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Msg::Resized { .. })));
         assert_eq!(
             pump.take_damage_folded().0,
-            vec![line(0, 0, 1), UiEvent::Flush, line(1, 0, 1), UiEvent::Flush]
+            vec![line(0, 0, 1), UiEvent::Flush]
+        );
+        pump.retry_deferred();
+        let invocation = received_invocation(&rx);
+        assert!(admitted_before(&pump, invocation).is_empty());
+        assert_eq!(
+            pump.take_damage_folded().0,
+            vec![line(1, 0, 1), UiEvent::Flush]
         );
     }
 
@@ -2339,6 +2337,7 @@ mod tests {
         shared.route_bridge(Msg::ShowTablineChanged { value: 2 });
         shared.route_bridge(Msg::NativeWindowTaken {
             surface: view_core::native::geometry::NativeSurface::Tree,
+            win: view_core::events::WinHandle(1001),
         });
         shared.route_bridge(Msg::EscapeTimeout(std::time::Duration::from_millis(5)));
         shared.route_bridge(Msg::ColorSchemeChanged {

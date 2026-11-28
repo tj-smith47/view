@@ -487,10 +487,14 @@ fn close_windowed_state(model: &mut Model, surface: NativeSurface) -> Vec<Effect
 /// keeps painting the surface's rows over the file the person is now
 /// reading, and only the next toggle takes them off. The Lua that notices
 /// the buffer arrive hands the window's look back and reports it here.
-pub(super) fn native_window_taken(model: &mut Model, surface: NativeSurface) -> Vec<Effect> {
-    let Some(win) = model.engine.grids().native_window(surface) else {
+pub(super) fn native_window_taken(
+    model: &mut Model,
+    surface: NativeSurface,
+    win: crate::events::WinHandle,
+) -> Vec<Effect> {
+    if model.engine.grids().native_window(surface) != Some(win) {
         return Vec::new();
-    };
+    }
     native_window_closed(model, surface, win)
 }
 

@@ -293,6 +293,7 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
         // payload, and one that names no surface decodes to nothing
         "native_window_taken" => Some(Msg::NativeWindowTaken {
             surface: view_core::native::geometry::NativeSurface::from_id(first.as_str()?)?,
+            win: view_core::events::WinHandle(rest.first()?.as_u64()?),
         }),
         // one window-local channel of a surface view owns found holding
         // something else, sent as the hold sets it back
