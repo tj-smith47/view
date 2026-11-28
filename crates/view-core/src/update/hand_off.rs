@@ -112,6 +112,7 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         | RpcCall::ZoomWindow { .. }
         | RpcCall::EvenOutZoom { .. }
         | RpcCall::ForgetZoom { .. }
+        | RpcCall::ForgetResize { .. }
         | RpcCall::FitWindow { .. }
         | RpcCall::SetFitActive { .. }
         | RpcCall::RenameFile { .. }

@@ -373,6 +373,7 @@ vim.api.nvim_create_autocmd('VimResized', {
       from = from,
       raw = seen[tab],
       wanted = { vim.o.winwidth, vim.o.winheight },
+      size = { vim.o.columns, vim.o.lines },
     } or nil
   end,
 })
@@ -439,7 +440,11 @@ vim.api.nvim_create_autocmd('TabEnter', {
     pcall(remember)
     if from and not vim.deep_equal(from, seen[tab]) then
       _G.view_resize = _G.view_resize or {}
-      _G.view_resize[tab] = { from = from, raw = seen[tab] }
+      _G.view_resize[tab] = {
+        from = from,
+        raw = seen[tab],
+        size = { vim.o.columns, vim.o.lines },
+      }
     end
     pcall(refill)
     pcall(report, false)

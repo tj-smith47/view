@@ -2890,6 +2890,17 @@ pub enum RpcCall {
         /// The window the zoom was made around, as nvim addresses it.
         win: u64,
     },
+    /// Drops the note nvim keeps of the current tabpage's window sizes
+    /// ahead of a screen resize or a tabpage entered, once no
+    /// [`RpcCall::SpreadWindowSize`] follows it to read the note. A note
+    /// taken at another screen size than `width` by `height` belongs to a
+    /// later resize and stays.
+    ForgetResize {
+        /// The screen's width, in cells, the resize left.
+        width: u16,
+        /// The screen's height, in cells, the resize left.
+        height: u16,
+    },
     /// Moves the cursor back to the window it was in before this one
     /// (`:wincmd p`), which is what leaving a windowed surface means.
     FocusPreviousWindow,

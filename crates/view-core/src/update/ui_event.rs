@@ -38,7 +38,19 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
                 },
             );
             if GridId(grid) == crate::grid::registry::GLOBAL_GRID {
-                effects.extend(super::resize::reshare_windowed_sidebars(model, before));
+                let reshared = super::resize::reshare_windowed_sidebars(model, before);
+                let after = model.engine.grids().global().size();
+                // the first size nvim lays out follows no resize the
+                // bridge noted, and a sidebar on a hidden tabpage spreads
+                // from the note its own tabpage takes when it is entered
+                let resized = before.0 > 0 && before.1 > 0 && after != before;
+                if resized && !super::resize::spreads(&reshared) {
+                    effects.push(Effect::Rpc(RpcCall::ForgetResize {
+                        width: after.0,
+                        height: after.1,
+                    }));
+                }
+                effects.extend(reshared);
             }
             effects
         }

@@ -188,6 +188,32 @@ fn click(row: u16, col: u16) -> Msg {
     mouse("press", row, col)
 }
 
+/// A screen resize no spread follows drops the note nvim took of the sizes
+/// ahead of it, and the first size nvim lays out drops nothing.
+#[test]
+fn a_resize_no_spread_follows_forgets_the_note_nvim_took() {
+    let mut m = model();
+    let resize = |width, height| {
+        Msg::Redraw(vec![UiEvent::GridResize {
+            grid: 1,
+            width,
+            height,
+        }])
+    };
+    assert!(update(&mut m, resize(10, 3)).is_empty());
+    let effects = update(&mut m, resize(12, 3));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::ForgetResize {
+                width: 12,
+                height: 3
+            })]
+        ),
+        "{effects:?}"
+    );
+}
+
 #[test]
 fn redraw_batch_applies_to_grid_and_sets_dirty_only_on_flush() {
     let mut m = model();

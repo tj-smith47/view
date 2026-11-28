@@ -552,6 +552,9 @@ impl<E: EngineOps> Executor<E> {
                         self.ops.even_out_zoom(generation, &sizes)
                     }
                     RpcCall::ForgetZoom { win } => self.ops.forget_zoom(win),
+                    RpcCall::ForgetResize { width, height } => {
+                        self.ops.forget_resize(width, height)
+                    }
                     RpcCall::FocusPreviousWindow => self.ops.focus_previous_window(),
                     RpcCall::ConfirmWindowLeave => self.ops.confirm_window_leave(),
                     RpcCall::MoveWindowToTabpage { win, destination } => {

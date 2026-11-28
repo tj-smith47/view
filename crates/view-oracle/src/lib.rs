@@ -276,6 +276,7 @@ fn apply_rpc(handle: &view_engine::handle::EngineHandle, effects: &[Effect]) -> 
             } => handle.zoom_window(*generation, *restore, sizes),
             RpcCall::EvenOutZoom { generation, sizes } => handle.even_out_zoom(*generation, sizes),
             RpcCall::ForgetZoom { win } => handle.forget_zoom(*win),
+            RpcCall::ForgetResize { width, height } => handle.forget_resize(*width, *height),
             RpcCall::FocusPreviousWindow => handle.focus_previous_window(),
             // blocking for the reason `OpenNativeWindow`'s arm states
             RpcCall::ConfirmWindowLeave => handle

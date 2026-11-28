@@ -1030,6 +1030,13 @@ mod tests {
         fn forget_zoom(&self, _win: u64) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn forget_resize(
+            &self,
+            _width: u16,
+            _height: u16,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn focus_previous_window(&self) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }

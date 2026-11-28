@@ -222,6 +222,30 @@ end
 -- buffer or window a failed attempt already created can be cleaned up too
 local buf = nil
 local win = nil
+-- the split enters the window it makes, which 'winwidth' and 'winheight'
+-- widen before its size is set, and the set hands the cells back to one
+-- neighbour alone; setting them again widens the current window, past
+-- 'winfixwidth' too, so each is set from a window already that large on
+-- its own axis, else from the one the open ran from
+local grow = { winwidth = vim.o.winwidth, winheight = vim.o.winheight }
+local function regrow()
+  for name, cells in pairs(grow) do
+    local size = name == 'winwidth' and vim.api.nvim_win_get_width
+      or vim.api.nvim_win_get_height
+    local from = nil
+    for _, other in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if not from and other ~= win
+        and vim.api.nvim_win_get_config(other).relative == ''
+        and size(other) >= cells then
+        from = other
+      end
+    end
+    if not pcall(vim.fn.win_execute, from or win_before,
+        'let &' .. name .. ' = ' .. cells) then
+      vim.o[name] = cells
+    end
+  end
+end
 local ok, result = pcall(function()
   buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = 'nofile'
@@ -270,6 +294,8 @@ local ok, result = pcall(function()
     end
   end
   local stack_win = pred_win or succ_win
+  vim.o.winwidth = math.max(vim.o.winminwidth, 1)
+  vim.o.winheight = math.max(vim.o.winminheight, 1)
   if stack_win then
     vim.api.nvim_set_current_win(stack_win)
     local before = pred_win == nil
@@ -297,6 +323,15 @@ local ok, result = pcall(function()
   }
   for opt, value in pairs(look) do
     vim.api.nvim_set_option_value(opt, value, { win = win, scope = 'local' })
+  end
+  regrow()
+  -- with no zoom standing, the open widens the window it ran from to
+  -- 'winwidth' where no other window is that large, which a zoom's end
+  -- puts back from this note
+  local zoom = vim.t.view_zoom
+  if type(zoom) == 'table' then
+    zoom.opened = { from = win_before, win = win, entered = enter }
+    vim.t.view_zoom = zoom
   end
   vim.bo[buf].modifiable = false
   vim.bo[buf].readonly = true
@@ -342,6 +377,7 @@ if not ok then
   if buf then
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
   end
+  regrow()
   if not enter then
     vim.o.eventignore = ei
   end
@@ -679,13 +715,17 @@ local function trailing(node, kind)
   while node[1] ~= 'leaf' do
     node = node[2][node[1] == kind and #node[2] or 1]
   end
-  local info = vim.fn.getwininfo(node[2])[1]
+  -- getwininfo's sizes follow a grid size the UI requested, which multigrid
+  -- lets differ from the window's own.
+  local win = node[2]
+  local at = vim.api.nvim_win_get_position(win)
   if kind == 'row' then
-    return info.wincol + info.width <= vim.o.columns and 1 or 0
+    return at[2] + vim.api.nvim_win_get_width(win) < vim.o.columns and 1 or 0
   end
   local bottom = vim.o.lines - vim.o.cmdheight
     - (vim.o.laststatus == 3 and 1 or 0)
-  return info.winrow + info.winbar + info.height <= bottom and 1 or 0
+  return at[1] + vim.fn.getwininfo(win)[1].winbar
+      + vim.api.nvim_win_get_height(win) < bottom and 1 or 0
 end
 local function even(kids, free, least, current, wanted)
   local floor, room, left = {}, free, 0
@@ -749,11 +789,8 @@ local function spread(kids, free, least, current, wanted, cursor)
   local plain = stand(even(kids, total, least))
   local from_cursor = current and stand(even(kids, total, least, current,
     wanted))
-  if free ~= total and (cursor or free < total and most - fewest <= 1)
-    and (plain or from_cursor) then
-    sizes = even(kids, free, least,
-      (cursor or plain and from_cursor) and current or nil, wanted)
-  elseif free ~= total and from_cursor and not plain then
+  if free ~= total and (from_cursor or plain
+    and (cursor or free < total and most - fewest <= 1)) then
     sizes = even(kids, free, least, current, wanted)
   end
   if not sizes then
@@ -766,6 +803,14 @@ local function spread(kids, free, least, current, wanted, cursor)
       end
       room, left = room - share, left - kid.weight
       sizes[at] = share
+    end
+    -- a shrink in proportion that leaves the cursor's window under its
+    -- 'winwidth' or 'winheight' is one nvim's <C-w>= from that window
+    -- never gives
+    local kid = free < total and current and kids[current]
+    if kid and sizes[current] < (kid.floor and kid.extra
+      and kid.floor + kid.extra or wanted) then
+      sizes = even(kids, free, least, current, wanted) or sizes
     end
   end
   local one = math.min(least, 1)
@@ -1358,6 +1403,21 @@ local function tiled()
   end
   return wins
 end
+-- nvim's <C-w>= lays the frames out past the top of the screen, every
+-- window left with no rows, where the cursor's 'winheight' asks more than
+-- the frames holding their height leave it; a spread that does so is
+-- undone, as nvim's own split and close never give it
+local function equalize(cmd)
+  local undo = vim.fn.winrestcmd()
+  vim.cmd(cmd)
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    local at = api.nvim_win_get_position(win)
+    if not floating(win) and (at[1] < 0 or at[2] < 0) then
+      vim.cmd(undo)
+      return
+    end
+  end
+end
 local function extent()
   local top, left, bottom, right = math.huge, math.huge, 0, 0
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
@@ -1569,10 +1629,33 @@ local function opened_sizes(before, more, came, own)
     local win = order[i]
     local target, axis, first = taker(node, win)
     if target then
-      for _, taken in ipairs(takers(target, axis, first, {})) do
-        if not came[taken] then
-          at[taken][axis] = at[taken][axis] - at[win][axis] - 1
+      -- an open past what the frame beside it can give takes the rest
+      -- from the frames further on, as nvim's resize of it does
+      local parent, i = parent_of(node, win)
+      local kids, j = parent[2], i
+      for k, kid in ipairs(kids) do
+        j = rawequal(kid, target) and k or j
+      end
+      local step = j > i and 1 or -1
+      local floor = axis == 2 and vim.o.winminwidth or vim.o.winminheight
+      local need = at[win][axis] + 1
+      while need > 0 and kids[j] do
+        local list = {}
+        for _, taken in ipairs(takers(kids[j], axis, first, {})) do
+          if not came[taken] then
+            list[#list + 1] = taken
+          end
         end
+        local room = need
+        if kids[j + step] then
+          for _, taken in ipairs(list) do
+            room = math.max(0, math.min(room, at[taken][axis] - floor))
+          end
+        end
+        for _, taken in ipairs(list) do
+          at[taken][axis] = at[taken][axis] - room
+        end
+        need, j = need - room, j + step
       end
     end
     node = prune(node, { [win] = true })
@@ -1662,13 +1745,15 @@ local function closed_sizes(saved, gone, came, own)
         end
       end
     end
-    vim.cmd((evened == 2 and 'horizontal' or 'vertical') .. ' wincmd =')
+    equalize((evened == 2 and 'horizontal' or 'vertical') .. ' wincmd =')
     return tiled()
   end
   return out
 end
 -- the windows of `gone`, `count` fewer, whose close leaves the layout as
--- it stands, the windows that came standing for the rest
+-- it stands, the windows that came standing for the rest; or every one of
+-- them, where the windows that came opened elsewhere in the layout their
+-- closes left and 'equalalways' evens nothing after the opens
 local function unreplaced(from, layout, gone, count, swapped)
   local list = vim.tbl_keys(gone)
   table.sort(list)
@@ -1686,7 +1771,21 @@ local function unreplaced(from, layout, gone, count, swapped)
       picked[list[i]] = nil
     end
   end
-  return pick(1, {}, 0)
+  local picked = pick(1, {}, 0)
+  if picked or count == 0 then
+    return picked
+  end
+  local came = {}
+  for win in pairs(swapped) do
+    if not gone[win] then
+      came[win] = true
+    end
+  end
+  if not vim.o.equalalways
+    and vim.deep_equal(prune(from, gone), prune(layout, came)) then
+    return vim.tbl_extend('force', {}, gone)
+  end
+  return nil
 end
 local function even_out(reopened)
   local held = {}
@@ -1707,7 +1806,7 @@ local function even_out(reopened)
   pin(false)
   local kept = {}
   local ok, err = pcall(function()
-    vim.cmd('wincmd =')
+    equalize('wincmd =')
     kept = tiled()
     for _, size in ipairs(held) do
       if type(size[2]) == 'number' then
@@ -1790,7 +1889,132 @@ local function even_out(reopened)
     end
   end
   put_rows(vim.fn.winlayout(), want)
-  vim.cmd('wincmd =')
+  equalize('wincmd =')
+end
+local function replayed(saved, came, gone, back, own)
+  local fresh = {}
+  for _, win in ipairs(came) do
+    fresh[win] = true
+  end
+  local layout = vim.fn.winlayout()
+  if not vim.deep_equal(prune(layout, fresh), prune(saved.layout, gone)) then
+    return false
+  end
+  -- each window opened takes its cells from the frame its close would hand
+  -- them to, which keeps its size on the other axis alone, and each window
+  -- gone hands its cells on as nvim's close does
+  local split, kind, current = {}, nil, api.nvim_get_current_win()
+  local whole = false
+  for _, win in ipairs(came) do
+    local target, axis, first = taker(layout, win)
+    if not target then
+      return false
+    end
+    kind = axis == 2 and 'row' or 'col'
+    for _, taken in ipairs(takers(target, axis, first, {})) do
+      split[taken] = axis
+    end
+  end
+  for win in pairs(gone) do
+    local frame = parent_of(saved.layout, win)
+    if not frame then
+      return false
+    end
+    kind = frame[1]
+    local rest = prune(frame, gone)
+    local mine = parent_of(layout, current)
+    whole = not (rest and mine and vim.deep_equal(rest, mine))
+  end
+  local more = handed(saved, gone)
+  local cmdheight = vim.o.cmdheight
+  for _ = 1, 2 do
+    for _, size in ipairs(back) do
+      local win = size[1]
+      if api.nvim_win_is_valid(win) and not fresh[win] then
+        local mine, add = own[win] or {}, more[win] or { 0, 0, 0 }
+        if split[win] ~= 3 then
+          api.nvim_win_set_height(win, (type(mine[3]) == 'number' and mine[3]
+            or size[3]) + add[3])
+        end
+        if split[win] ~= 2 then
+          api.nvim_win_set_width(win, (type(mine[2]) == 'number' and mine[2]
+            or size[2]) + add[2])
+        end
+      end
+    end
+  end
+  local want = {}
+  for _, size in ipairs(back) do
+    local win = size[1]
+    if api.nvim_win_is_valid(win) and not fresh[win] and split[win] ~= 2
+      and vim.wo[win].winfixwidth then
+      local mine = own[win] or {}
+      want[win] = (type(mine[2]) == 'number' and mine[2] or size[2])
+        + (more[win] or { 0, 0, 0 })[2]
+    end
+  end
+  put_rows(vim.fn.winlayout(), want)
+  -- nvim evens a split or a close out on its axis alone, and where the top
+  -- frame runs across that axis and the cursor's frame is the one that
+  -- changed, only within the part holding the cursor
+  local across = kind == 'col'
+  local option = across and 'winfixheight' or 'winfixwidth'
+  local inside = {}
+  local scope = layout
+  if not whole and layout[1] == (across and 'row' or 'col') then
+    for _, kid in ipairs(layout[2]) do
+      if vim.tbl_contains(vim.fn.flatten({ kid }), current) then
+        scope = kid
+      end
+    end
+  end
+  for _, leaf in ipairs(vim.fn.flatten({ scope })) do
+    if type(leaf) == 'number' then
+      inside[leaf] = true
+    end
+  end
+  -- under 'noequalalways' a split shares the cells of the window it split
+  -- and moves no other, and a close evens nothing
+  if not vim.o.equalalways then
+    inside = vim.tbl_extend('force', {}, fresh)
+    for win in pairs(fresh[current] and split or {}) do
+      inside[win] = true
+    end
+  end
+  local pinned = {}
+  for _, size in ipairs(tiled()) do
+    if not inside[size[1]] and not vim.wo[size[1]][option] then
+      pinned[#pinned + 1] = size[1]
+      vim.wo[size[1]][option] = true
+    end
+  end
+  local ok, err = true, nil
+  if next(inside) then
+    ok, err = pcall(equalize, (across and 'vertical' or 'horizontal')
+      .. ' wincmd =')
+  end
+  for _, win in ipairs(pinned) do
+    vim.wo[win][option] = false
+  end
+  -- the close of the window the cursor was in enters another, which
+  -- heightens it to 'winheight' and widens it to 'winwidth'
+  if ok and next(gone) then
+    if not vim.wo[current].winfixheight
+      and api.nvim_win_get_height(current) < vim.o.winheight then
+      ok, err = pcall(api.nvim_win_set_height, current, vim.o.winheight)
+    end
+    if ok and not vim.wo[current].winfixwidth
+      and api.nvim_win_get_width(current) < vim.o.winwidth then
+      ok, err = pcall(api.nvim_win_set_width, current, vim.o.winwidth)
+    end
+  end
+  if vim.o.cmdheight ~= cmdheight then
+    vim.o.cmdheight = cmdheight
+  end
+  if not ok then
+    error(err, 0)
+  end
+  return true
 end
 local function press()
   local reopened = false
@@ -1866,6 +2090,23 @@ local function press()
     end
     local standing = not ended and not saved.ended
     local exact = standing and closed ~= nil and next(closed) == nil
+    -- a surface opened where another closed stands for it only at the
+    -- size the closed one had, unless 'equalalways' evens the layout after
+    -- the open
+    local was = {}
+    for _, size in ipairs(saved.sizes) do
+      was[size[1]] = size
+    end
+    for _, win in ipairs(exact and not vim.o.equalalways and came or {}) do
+      for axis = 2, 3 do
+        local given = (own[win] or {})[axis]
+        local kept = type(given) ~= 'number'
+        for other in pairs(gone) do
+          kept = kept or (was[other] or {})[axis] == given
+        end
+        exact = exact and kept
+      end
+    end
     local same = vim.deep_equal(saved.screen, screen)
     local tabline = saved.screen[1] == screen[1]
       and type(saved.tabs) == 'number'
@@ -1878,25 +2119,45 @@ local function press()
     for win in pairs(gone) do
       closed_only = closed_only and surface[win] == true
     end
-    if not exact and standing and same and closed_only and closed
-      and type(saved.zoomed) == 'table'
-      and vim.deep_equal(saved.area, extent()) then
+    local area = extent()
+    local rows_only = not same and saved.screen[1] == screen[1]
+      and type(saved.area) == 'table' and saved.area[1] == area[1]
+      and saved.area[2] - area[2] == saved.screen[2] - screen[2]
+    local reshaped = false
+    if not exact and standing and (same or rows_only) and closed_only
+      and closed and type(saved.zoomed) == 'table'
+      and (rows_only or vim.deep_equal(saved.area, area)) then
       local sizes_closed = closed_sizes(saved, gone, arrived, own)
       if sizes_closed then
-        back, exact = sizes_closed, true
+        back, exact, reshaped = sizes_closed, true, rows_only
       end
     end
     local free, rows = {}, {}
-    if exact and (same or tabline) and type(saved.area) == 'table'
+    if exact and (same or tabline or reshaped) and type(saved.area) == 'table'
       and saved.area[2] ~= extent()[2] then
       free = bottom(layout, {}, saved.laststatus == vim.o.laststatus)
       if free.gave_up then
         free = bottom(layout, {}, false)
       end
       free.gave_up = nil
-      for _, size in ipairs(saved.sizes) do
+      for _, size in ipairs(reshaped and back or saved.sizes) do
         if type((own[size[1]] or {})[3]) ~= 'number' then
           rows[size[1]] = size[3]
+        end
+      end
+    end
+    -- a 'laststatus' change that moves no row in or out of the layout
+    -- still moves rows inside it, which nvim moved with the zoom standing
+    -- in every window the zoom left at its height
+    if exact and same and next(rows) == nil and type(saved.zoomed) == 'table'
+      and saved.laststatus ~= vim.o.laststatus then
+      local zoomed = {}
+      for _, size in ipairs(saved.zoomed) do
+        zoomed[size[1]] = size[3]
+      end
+      for _, size in ipairs(saved.sizes) do
+        if zoomed[size[1]] == size[3] and api.nvim_win_is_valid(size[1]) then
+          rows[size[1]] = api.nvim_win_get_height(size[1])
         end
       end
     end
@@ -1934,16 +2195,29 @@ local function press()
       put_rows(vim.fn.winlayout(), want)
     end
     -- a surface's open enters the window it was opened from again, which
-    -- widens that window to 'winwidth' and heightens it to 'winheight'
-    local current = api.nvim_get_current_win()
-    if exact and #came > 0 then
-      if not vim.wo[current].winfixwidth
-        and api.nvim_win_get_width(current) < vim.o.winwidth then
-        api.nvim_win_set_width(current, vim.o.winwidth)
+    -- widens that window to 'winwidth' and heightens it to 'winheight';
+    -- an open that keeps the cursor in its own window does either only
+    -- where no other window is already that large on that axis
+    local wide = api.nvim_get_current_win()
+    local tall = wide
+    local opened = type(saved.opened) == 'table' and saved.opened or {}
+    if type(opened.from) == 'number' and api.nvim_win_is_valid(opened.from) then
+      wide, tall = opened.from, opened.from
+      for _, size in ipairs(opened.entered and tiled() or {}) do
+        if size[1] ~= opened.win then
+          wide = size[2] < vim.o.winwidth and wide or nil
+          tall = size[3] < vim.o.winheight and tall or nil
+        end
       end
-      if not vim.wo[current].winfixheight
-        and api.nvim_win_get_height(current) < vim.o.winheight then
-        api.nvim_win_set_height(current, vim.o.winheight)
+    end
+    if exact and #came > 0 then
+      if wide and not vim.wo[wide].winfixwidth
+        and api.nvim_win_get_width(wide) < vim.o.winwidth then
+        api.nvim_win_set_width(wide, vim.o.winwidth)
+      end
+      if tall and not vim.wo[tall].winfixheight
+        and api.nvim_win_get_height(tall) < vim.o.winheight then
+        api.nvim_win_set_height(tall, vim.o.winheight)
       end
     end
     -- nvim's own <C-w>= writes each frame the size it keeps for it where
@@ -1951,7 +2225,7 @@ local function press()
     -- put back again
     if exact then
       local put = tiled()
-      vim.cmd('wincmd =')
+      equalize('wincmd =')
       for _ = 1, 2 do
         for _, size in ipairs(put) do
           api.nvim_win_set_height(size[1], size[3])
@@ -1969,6 +2243,13 @@ local function press()
     -- nvim's own open does, which hands a held column the cells
     for _, win in ipairs(came) do
       reopened = reopened or own[win] ~= nil
+    end
+    -- a close of another window leaves the zoom to the press, which evens
+    -- the layout as nvim's <C-w>= after that close does
+    if not reopened and same and (#came > 0) ~= (next(gone) ~= nil)
+      and (#came > 0 or gone[saved.win])
+      and replayed(saved, came, gone, back, own) then
+      return
     end
   end
   even_out(reopened)
@@ -1993,6 +2274,22 @@ for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
   if type(zoom) == 'table' and zoom.win == win then
     vim.t[tab].view_zoom = nil
   end
+end";
+
+/// The lua chunk [`EngineHandle::forget_resize`] runs inside nvim, taking
+/// the screen size the resize left. Clears the current tabpage's note of
+/// the sizes ahead of that resize, and keeps a note a later resize took at
+/// another size.
+///
+/// [`EngineHandle::forget_resize`]: super::EngineHandle::forget_resize
+pub(crate) const FORGET_RESIZE_CHUNK: &str = "\
+local width, height = ...
+local notes = _G.view_resize
+local tab = vim.api.nvim_get_current_tabpage()
+local noted = notes and notes[tab]
+if noted and noted.size and noted.size[1] == width
+  and noted.size[2] == height then
+  notes[tab] = nil
 end";
 
 /// The lua chunk [`EngineHandle::focus_previous_window`] runs inside nvim.
@@ -2324,6 +2621,25 @@ impl super::EngineHandle {
             vec![
                 Value::from(FORGET_ZOOM_CHUNK),
                 Value::Array(vec![Value::from(win)]),
+            ],
+        )
+    }
+
+    /// Drops the note nvim keeps of the current tabpage's sizes ahead of a
+    /// resize to `width` by `height`, once no spread follows to read it.
+    /// A notify on [`close_native_window`](Self::close_native_window)'s
+    /// terms.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn forget_resize(&self, width: u16, height: u16) -> Result<(), EngineError> {
+        self.notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from(FORGET_RESIZE_CHUNK),
+                Value::Array(vec![Value::from(width), Value::from(height)]),
             ],
         )
     }
@@ -2915,6 +3231,24 @@ mod tests {
             "the chosen neighbor no longer prefers a nearer-ranked \
              predecessor over an arbitrary sibling"
         );
+    }
+
+    /// An open sets `'winwidth'` and `'winheight'` to their minimum around
+    /// its split and puts back the values the person set, whether or not
+    /// it enters the window it made.
+    #[test]
+    fn an_open_leaves_winwidth_and_winheight_as_they_were() {
+        for enter in [false, true] {
+            let seen = run_lua(&format!(
+                "vim.o.winwidth = 60
+vim.o.winheight = 12
+vim.cmd('vsplit')
+local open = assert(loadstring([=====[{OPEN_NATIVE_WINDOW_CHUNK}]=====]))
+assert(open('tree', 'left', 20, 0, {enter}))
+io.write(vim.o.winwidth .. ' ' .. vim.o.winheight)"
+            ));
+            assert_eq!(seen, "60 12", "enter={enter}");
+        }
     }
 
     #[test]
@@ -3716,12 +4050,11 @@ io.write(tostring(pinned({ 'col', pair }, 'row', 'winfixwidth')), ' ',
         assert_eq!(shares(&[(54, 1), (55, 1)], 81), [40, 41]);
     }
 
-    /// Windows standing as `<C-w>=` from the cursor's window left them,
-    /// with its `'winwidth'` widening that window first, share by count
-    /// as `<C-w>=` run beside them shares, where the bridge noted the
-    /// sizes nvim's resize left.
+    /// Windows standing a cell apart share a shrink as nvim's `<C-w>=` run
+    /// from the cursor's window shares it, that window first taking its
+    /// `'winwidth'`.
     #[test]
-    fn windows_evened_from_the_cursor_share_as_evened_beside_them() {
+    fn level_windows_share_a_shrink_as_evened_from_the_cursor() {
         let sizes = run_shares(
             "local kids = {}
 for at = 1, 5 do
@@ -3729,7 +4062,7 @@ for at = 1, 5 do
 end
 io.write(table.concat(shares(kids, 49, 1, 5, 20, false), ' '))",
         );
-        assert_eq!(sizes, "10 10 10 10 9");
+        assert_eq!(sizes, "7 7 8 7 20");
     }
 
     /// Windows standing both as an even share and as one from the cursor's
@@ -3793,9 +4126,9 @@ io.write(table.concat(shares(kids, 106, 1, {current}, 20, true), ' '))"
     }
 
     /// Windows standing as `<C-w>=` from the cursor's window laid them
-    /// out, its `'winwidth'` widening that window past an even share, are
-    /// laid out so again at the new size, that window first taking its
-    /// `'winwidth'`.
+    /// out, its `'winwidth'` widening that window past an even share, or
+    /// standing level, are laid out from that window at the new size, that
+    /// window first taking its `'winwidth'`.
     #[test]
     fn a_layout_evened_from_the_cursors_window_is_evened_from_it_again() {
         let sizes = |weights: [u32; 2], free: u32| {
@@ -3808,7 +4141,7 @@ io.write(table.concat(shares(kids, {free}, 1, 1, 60, false), ' '))",
         };
         assert_eq!(sizes([60, 51], 61), "60 1");
         assert_eq!(sizes([60, 1], 111), "60 51");
-        assert_eq!(sizes([56, 55], 61), "31 30");
+        assert_eq!(sizes([56, 55], 61), "60 1");
     }
 
     /// A window holding `winfixwidth` keeps the width the bridge noted
@@ -3990,6 +4323,12 @@ io.write(table.concat(shares(kids, {free}, 1, 1, 60, false), ' '))",
         assert_eq!(
             run("vim.o.winwidth = 40"),
             "47 79 30 | 25 40 30 | 28 37 30 | 28 98 30 | 47 79 30"
+        );
+        // an Ex command run through `:execute` is parsed by no wrap, so the
+        // set reads by the sizes, as Vimscript's own win_execute() reads
+        assert_eq!(
+            run("vim.fn.win_execute(a, 'exe \"vertical resize 40\"')"),
+            "47 79 30 | 25 40 30 | 28 37 30 | 28 40 88 | 47 21 88"
         );
     }
 

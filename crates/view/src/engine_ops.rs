@@ -194,6 +194,9 @@ pub trait EngineOps {
     ) -> Result<(), EngineError>;
     /// Drops the layout a zoom around `win` saved.
     fn forget_zoom(&self, win: u64) -> Result<(), EngineError>;
+    /// Drops nvim's note of the sizes ahead of a resize to `width` by
+    /// `height`.
+    fn forget_resize(&self, width: u16, height: u16) -> Result<(), EngineError>;
     /// Moves the cursor back to the window it was in before this one.
     fn focus_previous_window(&self) -> Result<(), EngineError>;
     /// Asks nvim which window its cursor is in once every call ahead of
@@ -550,6 +553,9 @@ impl EngineOps for EngineHandle {
     fn forget_zoom(&self, win: u64) -> Result<(), EngineError> {
         self.forget_zoom(win)
     }
+    fn forget_resize(&self, width: u16, height: u16) -> Result<(), EngineError> {
+        self.forget_resize(width, height)
+    }
     fn focus_previous_window(&self) -> Result<(), EngineError> {
         self.focus_previous_window()
     }
@@ -857,6 +863,9 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
     }
     fn forget_zoom(&self, win: u64) -> Result<(), EngineError> {
         (**self).forget_zoom(win)
+    }
+    fn forget_resize(&self, width: u16, height: u16) -> Result<(), EngineError> {
+        (**self).forget_resize(width, height)
     }
     fn focus_previous_window(&self) -> Result<(), EngineError> {
         (**self).focus_previous_window()
@@ -1238,6 +1247,9 @@ impl EngineOps for FakeOps {
     fn forget_zoom(&self, win: u64) -> Result<(), EngineError> {
         self.record(format!("forget_zoom({win})"))
     }
+    fn forget_resize(&self, width: u16, height: u16) -> Result<(), EngineError> {
+        self.record(format!("forget_resize({width},{height})"))
+    }
     fn focus_previous_window(&self) -> Result<(), EngineError> {
         self.record("focus_previous_window()".to_string())
     }
@@ -1607,6 +1619,9 @@ impl EngineOps for SlowOps {
         Ok(())
     }
     fn forget_zoom(&self, _win: u64) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn forget_resize(&self, _width: u16, _height: u16) -> Result<(), EngineError> {
         Ok(())
     }
     fn focus_previous_window(&self) -> Result<(), EngineError> {

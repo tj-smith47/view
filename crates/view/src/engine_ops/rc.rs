@@ -175,6 +175,9 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     fn forget_zoom(&self, win: u64) -> Result<(), EngineError> {
         (**self).forget_zoom(win)
     }
+    fn forget_resize(&self, width: u16, height: u16) -> Result<(), EngineError> {
+        (**self).forget_resize(width, height)
+    }
     fn focus_previous_window(&self) -> Result<(), EngineError> {
         (**self).focus_previous_window()
     }

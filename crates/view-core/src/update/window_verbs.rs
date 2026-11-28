@@ -486,17 +486,20 @@ fn zoomed_elsewhere(record: &ZoomRecord, report: &LayoutReport) -> bool {
     {
         return false;
     }
+    // a window opened since the zoom is a split's, which fills the zoomed
+    // window's cells by no hand of the person's
+    let other = |window: &&WindowReport| {
+        window.win != record.win.0 && size_in(&record.shown, window.win).is_some()
+    };
     let (wider, taller) = report
         .windows
         .iter()
-        .filter(|window| window.win != record.win.0)
+        .filter(other)
         .map(|window| grown(record, report, window))
         .fold((false, false), |(w, h), (gw, gh)| (w || gw, h || gh));
     (wider || taller)
-        && report.windows.iter().any(|filled| {
-            filled.win != record.win.0
-                && (!wider || fills(report, filled, true))
-                && (!taller || fills(report, filled, false))
+        && report.windows.iter().filter(other).any(|filled| {
+            (!wider || fills(report, filled, true)) && (!taller || fills(report, filled, false))
         })
 }
 
@@ -681,10 +684,16 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
         .zooms
         .iter()
         .any(|record| !record.tab.is_some_and(|tab| tab != report.tab));
+    let entered = previous.as_ref().is_some_and(|seen| seen.tab != report.tab);
     if let Some(previous) = previous.filter(|_| !ended && !standing) {
         adopt_hand_sizes(model, &previous, report);
     }
-    calls.extend(super::resize::reshare_shown(model, report));
+    let reshared = super::resize::reshare_shown(model, report);
+    if entered && !super::resize::spreads(&reshared) {
+        let (width, height) = model.engine.grids().global().size();
+        calls.push(Effect::Rpc(RpcCall::ForgetResize { width, height }));
+    }
+    calls.extend(reshared);
     calls
 }
 

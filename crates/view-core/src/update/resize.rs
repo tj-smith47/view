@@ -129,6 +129,14 @@ pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -
     effects
 }
 
+/// Whether `effects` carries a [`RpcCall::SpreadWindowSize`], the call
+/// that reads the note nvim keeps of the sizes ahead of a resize.
+pub(super) fn spreads(effects: &[Effect]) -> bool {
+    effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Rpc(RpcCall::SpreadWindowSize { .. })))
+}
+
 /// Sizes from its share each surface a terminal resize found on a hidden
 /// tabpage, at the first layout nvim reports with its window in it, where
 /// the window stands off its share. The cells are shared over every other
