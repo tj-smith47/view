@@ -182,7 +182,8 @@
 ///   config's own `VimResized` handler runs after this one and may even
 ///   the tabpage out, as LazyVim's does, so a check scheduled after every
 ///   handler has run marks the zoom `ended` and reports the layout when a
-///   tiled window other than the zoomed one is no longer squeezed.
+///   tiled window other than the zoomed one is no longer squeezed and no
+///   window opened or closed since the fill.
 /// - A `<C-w>=` nvim reads in normal mode, typed or put there by a mapping
 ///   that maps it to itself, marks the zoom `ended` and reports the
 ///   layout, which carries no zoom from then on. The layout the zoom saved
@@ -377,6 +378,16 @@ vim.api.nvim_create_autocmd('VimResized', {
     } or nil
   end,
 })
+vim.api.nvim_create_autocmd('TabClosed', {
+  group = group,
+  callback = function()
+    for tab in pairs(_G.view_resize or {}) do
+      if not api.nvim_tabpage_is_valid(tab) then
+        _G.view_resize[tab] = nil
+      end
+    end
+  end,
+})
 local function refill(force)
   local zoom = vim.t.view_zoom
   local size = tiled_area()
@@ -393,10 +404,16 @@ local function refill(force)
   end)
   zoom.filled = size
   vim.t.view_zoom = zoom
+  local filled = api.nvim_tabpage_list_wins(0)
   vim.schedule(function()
     local tab = api.nvim_get_current_tabpage()
     local now = vim.t[tab].view_zoom
     if type(now) ~= 'table' or now.ended or now.win ~= zoom.win then
+      return
+    end
+    -- a window opened or closed since the fill hands cells no config's
+    -- evening gave, and view reads that layout from its own report
+    if not vim.deep_equal(filled, api.nvim_tabpage_list_wins(tab)) then
       return
     end
     local narrow, short = squeezed(tab)

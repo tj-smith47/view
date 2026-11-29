@@ -328,7 +328,11 @@ fn update_one(model: &mut Model, msg: Msg) -> Vec<Effect> {
     // the top row follows facts a dozen arms move (a tabpage, the buffer
     // list, the agent's state, `showtabline`), so the one comparison lives
     // here: a row that appears or leaves resizes the grid once, and a look
-    // flip has already asked for that resize itself
+    // flip has already asked for that resize itself. The resize goes ahead
+    // of the calls the message made: nvim then lays a window they open or
+    // close out on the screen it keeps, where a resize behind them can land
+    // in the same main-loop turn or the next, and a report from between
+    // the two shows an evening the resize's refill of a zoom then undoes
     if model.chrome_rows() != chrome_before {
         model.dirty = true;
         let resized = effects
@@ -336,7 +340,7 @@ fn update_one(model: &mut Model, msg: Msg) -> Vec<Effect> {
             .any(|effect| matches!(effect, Effect::Rpc(RpcCall::TryResize { .. })));
         if !resized {
             let (width, height) = model.grid_target();
-            effects.push(Effect::Rpc(RpcCall::TryResize { width, height }));
+            effects.insert(0, Effect::Rpc(RpcCall::TryResize { width, height }));
         }
     }
     // a docked float moves the part of each tile nvim's text is shown in,

@@ -4324,7 +4324,7 @@ mod tests {
     /// A `layout` report in the order `layout_report_lua!` sends it: the
     /// tabpage, the generation, the zoomed window, the current window,
     /// `winwidth` before `winheight`, and each window's id, columns, rows,
-    /// position, frame and squeeze.
+    /// position, frame (`row`, `col` or none) and squeeze.
     #[test]
     fn a_bridge_layout_event_decodes_in_the_order_it_is_sent() {
         use view_core::native::placement::Frame;
@@ -4357,6 +4357,16 @@ mod tests {
                     Value::from(true),
                     Value::from(false),
                 ]),
+                Value::Array(vec![
+                    Value::from(1002u64),
+                    Value::from(40u64),
+                    Value::from(10u64),
+                    Value::from(14u64),
+                    Value::from(0u64),
+                    Value::from("col"),
+                    Value::from(false),
+                    Value::from(false),
+                ]),
             ]),
         ]);
         let Some(Msg::LayoutReported(report)) = decoded else {
@@ -4387,7 +4397,8 @@ mod tests {
             windows,
             [
                 (1000, 78, 24, 0, 0, false, true, Some(Frame::Row)),
-                (1001, 1, u16::MAX, 2, 79, true, false, None)
+                (1001, 1, u16::MAX, 2, 79, true, false, None),
+                (1002, 40, 10, 14, 0, false, false, Some(Frame::Column))
             ],
             "a size past u16 is clamped"
         );

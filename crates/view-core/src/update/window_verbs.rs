@@ -353,7 +353,9 @@ fn squeezed_to_minimum(record: &ZoomRecord, report: &LayoutReport) -> Vec<(u64, 
 /// closed since and the separator or status line each leaves: what nvim
 /// hands the window beside a surface window that closes. A window closed
 /// in a row hands its columns and one closed in a column its rows, as it
-/// stood in `previous`; one `previous` does not place hands both.
+/// stood in `previous`; one `previous` does not place hands both. The cells
+/// the tiled area gained since count too: view's top row leaving with the
+/// surface grows the grid in the same report as the close.
 fn handed_out(
     record: &ZoomRecord,
     previous: Option<&LayoutReport>,
@@ -371,11 +373,18 @@ fn handed_out(
             (width, height, axes)
         })
         .collect();
+    let screen = screen_of(report);
     let room = |across: bool| -> u32 {
+        let gained = if across {
+            screen.0.saturating_sub(record.screen.0)
+        } else {
+            screen.1.saturating_sub(record.screen.1)
+        };
         gone.iter()
             .filter(|&&(.., (columns, rows))| if across { columns } else { rows })
             .map(|&(width, height, _)| u32::from(if across { width } else { height }) + 1)
-            .sum()
+            .sum::<u32>()
+            + gained
     };
     let (Some(shown), Some(now)) = (
         size_in(&record.shown, win),
@@ -389,46 +398,19 @@ fn handed_out(
 }
 
 /// Whether window `win` of `report` stands in a row, and whether in a
-/// column: the axes its close hands cells on. That is the frame the report
-/// names for it. Where it names none, a window stands in a row when the
-/// windows on one side of it lie inside its own rows, and in a column when
-/// the windows above or below it lie inside its own columns. `None` where
-/// it stands beside no window.
+/// column: the axes its close hands cells on, which is the frame the report
+/// names for it. `None` for a window alone on its tabpage, which nvim's
+/// `winlayout()` holds in no frame.
 fn closes_across(report: &LayoutReport, win: u64) -> Option<(bool, bool)> {
-    let at = report.windows.iter().find(|window| window.win == win)?;
-    match at.frame {
-        Some(Frame::Row) => return Some((true, false)),
-        Some(Frame::Column) => return Some((false, true)),
-        None => {}
+    match report
+        .windows
+        .iter()
+        .find(|window| window.win == win)?
+        .frame?
+    {
+        Frame::Row => Some((true, false)),
+        Frame::Column => Some((false, true)),
     }
-    // `across` is the axis the close hands: the neighbours sit past one
-    // edge of it, and inside its span on the other axis
-    let beside = |across: bool| {
-        let (from, to) = span(at, across);
-        let inside = span(at, !across);
-        [true, false].into_iter().any(|before| {
-            let mut side = report
-                .windows
-                .iter()
-                .filter(|window| window.win != win && overlap(at, window, !across))
-                .filter(|window| {
-                    let (start, end) = span(window, across);
-                    if before {
-                        end + 1 == from
-                    } else {
-                        to + 1 == start
-                    }
-                })
-                .peekable();
-            side.peek().is_some()
-                && side.all(|window| {
-                    let (start, end) = span(window, !across);
-                    inside.0 <= start && end <= inside.1
-                })
-        })
-    };
-    let (columns, rows) = (beside(true), beside(false));
-    (columns || rows).then_some((columns, rows))
 }
 
 /// Whether the zoom `record` still stands in `report`: nvim still keeps it,

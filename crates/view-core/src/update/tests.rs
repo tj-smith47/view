@@ -20297,6 +20297,61 @@ fn focused_windowed_agent() -> Model {
     m
 }
 
+/// The top row the agent panel's open and close bring and take away
+/// resizes the grid ahead of the window call. nvim then lays the open or
+/// the close out on the screen it keeps, and a layout report taken between
+/// the two cannot show an evening the resize undoes.
+#[test]
+fn the_top_row_an_agent_open_or_close_moves_resizes_the_grid_ahead_of_the_window() {
+    let mut m = windowed_agent_model();
+    m.attach_surfaces(crate::native::ext::ALL_MULTIGRID.to_vec());
+    m.look = crate::model::Look::new(crate::model::Panes::Tiles, true);
+    let rows = m.chrome_rows();
+    let opened = update(&mut m, agent_toggle());
+    assert_ne!(
+        m.chrome_rows(),
+        rows,
+        "the open moved no top row: {opened:?}"
+    );
+    let first = |effects: &[Effect]| {
+        effects.iter().position(|effect| {
+            matches!(
+                effect,
+                Effect::Rpc(RpcCall::OpenNativeWindow { .. } | RpcCall::CloseNativeWindow { .. })
+            )
+        })
+    };
+    let resize = |effects: &[Effect]| {
+        effects
+            .iter()
+            .position(|effect| matches!(effect, Effect::Rpc(RpcCall::TryResize { .. })))
+    };
+    assert!(
+        matches!((resize(&opened), first(&opened)), (Some(r), Some(w)) if r < w),
+        "the open sent its window call before the resize: {opened:?}"
+    );
+    let generation = opened_generation(&opened);
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: crate::native::geometry::NativeSurface::Agent,
+            win: AGENT_WIN,
+        },
+    );
+    let _ = update(&mut m, agent_window_placed());
+    let closed = update(&mut m, agent_toggle());
+    assert_eq!(
+        m.chrome_rows(),
+        rows,
+        "the close left the top row: {closed:?}"
+    );
+    assert!(
+        matches!((resize(&closed), first(&closed)), (Some(r), Some(w)) if r < w),
+        "the close sent its window call before the resize: {closed:?}"
+    );
+}
+
 #[test]
 fn a_flush_whose_cursor_grid_is_the_agent_pane_focuses_the_agent() {
     let m = focused_windowed_agent();
@@ -21724,7 +21779,7 @@ fn sidebar_resized_in_nvim(m: &mut Model, win: u64, was: u16, now: u16) -> Vec<E
                 col,
                 narrowest: false,
                 shortest: false,
-                frame: None,
+                frame: Some(crate::native::placement::Frame::Row),
             })
             .collect(),
     };
@@ -23201,7 +23256,6 @@ fn layout_report(
     squeezed: Option<&[u64]>,
 ) -> crate::native::placement::LayoutReport {
     use crate::grid::registry::PaneKind;
-    type Slot = (u16, u16, u16, u16);
     let grids = m.engine.grids();
     let mut windows: Vec<(GridId, u64, Slot)> = grids
         .panes_in_z_order()
@@ -23258,6 +23312,7 @@ fn layout_report(
                 .or_else(|| grids.window_handle(grid).map(|win| win.0))
         })
         .unwrap_or(0);
+    let slots: Vec<(u64, Slot)> = windows.iter().map(|w| (w.1, w.2)).collect();
     crate::native::placement::LayoutReport {
         tab: 1,
         generation: m.surfaces.layout_generation(),
@@ -23276,10 +23331,64 @@ fn layout_report(
                     col,
                     narrowest: named.unwrap_or(width <= 1),
                     shortest: named.unwrap_or(height <= 1),
-                    frame: None,
+                    frame: frame_of(&slots, win),
                 }
             })
             .collect(),
+    }
+}
+
+/// A window's `(row, col, width, height)`.
+type Slot = (u16, u16, u16, u16);
+
+/// The frame nvim's `winlayout()` holds window `win` in, read from where
+/// the windows of `slots` (each `(row, col, width, height)`) stand: a row
+/// where the windows past one of its sides, across a separator, lie inside
+/// its own rows, a column where those above or below it lie inside its own
+/// columns, none for a window alone.
+fn frame_of(slots: &[(u64, Slot)], win: u64) -> Option<crate::native::placement::Frame> {
+    use crate::native::placement::Frame;
+    let span = |slot: &Slot, across: bool| {
+        let (start, len) = if across {
+            (slot.1, slot.2)
+        } else {
+            (slot.0, slot.3)
+        };
+        (u32::from(start), u32::from(start) + u32::from(len))
+    };
+    let at = slots.iter().find(|(w, _)| *w == win)?.1;
+    let beside = |across: bool| {
+        let (from, to) = span(&at, across);
+        let inside = span(&at, !across);
+        [true, false].into_iter().any(|before| {
+            let mut side = slots
+                .iter()
+                .filter(|(w, slot)| {
+                    let (start, end) = span(slot, !across);
+                    *w != win && inside.0 < end && start < inside.1
+                })
+                .filter(|(_, slot)| {
+                    let (start, end) = span(slot, across);
+                    if before {
+                        end + 1 == from
+                    } else {
+                        to + 1 == start
+                    }
+                })
+                .peekable();
+            side.peek().is_some()
+                && side.all(|(_, slot)| {
+                    let (start, end) = span(slot, !across);
+                    inside.0 <= start && end <= inside.1
+                })
+        })
+    };
+    if beside(true) {
+        Some(Frame::Row)
+    } else if beside(false) {
+        Some(Frame::Column)
+    } else {
+        None
     }
 }
 
@@ -25882,6 +25991,112 @@ fn a_zoom_stands_through_the_cells_a_closed_tree_hands_a_squeezed_window() {
             m.surfaces.zoomed_windows() == vec![1000],
             stands,
             "b at {b}: {effects:?}"
+        );
+    }
+}
+
+/// `tree | a | b`, `a` zoomed and `b` squeezed to a column: the tree
+/// closes in the same report as the grid gains a row, as view's top row
+/// leaving with a surface gives it. `b` takes the tree's column and the new
+/// row, and the zoom stands. A `b` grown past the tree's cells ends it.
+#[test]
+fn a_zoom_stands_through_a_close_that_comes_with_a_row_the_grid_gained() {
+    for (b, stands) in [(2, true), (5, false)] {
+        let mut m = focused_windowed_tree();
+        let _ = update(
+            &mut m,
+            rects_placed(
+                &[
+                    (TREE_GRID, TREE_WIN.0, 0, 0, 24, 23),
+                    (2, 1000, 0, 25, 27, 23),
+                    (3, 1001, 0, 53, 27, 23),
+                ],
+                2,
+            ),
+        );
+        let _ = update(&mut m, window_invoke("zoom"));
+        let _ = reported(
+            &mut m,
+            rects_placed(
+                &[
+                    (TREE_GRID, TREE_WIN.0, 0, 0, 1, 23),
+                    (2, 1000, 0, 2, 76, 23),
+                    (3, 1001, 0, 79, 1, 23),
+                ],
+                2,
+            ),
+            1000,
+            None,
+        );
+        assert_eq!(m.surfaces.zoomed_windows(), vec![1000]);
+        let a = 79 - b;
+        let Msg::Redraw(mut closed) =
+            rects_placed(&[(2, 1000, 0, 0, a, 24), (3, 1001, 0, a + 1, b, 24)], 2)
+        else {
+            panic!("a placement is a redraw");
+        };
+        closed.insert(0, UiEvent::GridDestroy { grid: TREE_GRID });
+        closed.insert(0, UiEvent::WinClose { grid: TREE_GRID });
+        let effects = reported(&mut m, Msg::Redraw(closed), 1000, Some(&[]));
+        assert_eq!(
+            m.surfaces.zoomed_windows() == vec![1000],
+            stands,
+            "b at {b}: {effects:?}"
+        );
+    }
+}
+
+/// `a | (b over tree)`, `a` zoomed and `b` and the tree squeezed to a
+/// column. The tree closes, and in the same report `b` takes its rows, or
+/// its rows and two columns: a window standing in a column hands its rows
+/// and its status line and no columns, so the zoom stands through the
+/// first and ends on the second.
+#[test]
+fn a_zoom_stands_through_the_rows_a_close_in_a_column_hands() {
+    for (wider, stands) in [(0, true), (2, false)] {
+        let mut m = focused_windowed_tree();
+        let _ = update(
+            &mut m,
+            rects_placed(
+                &[
+                    (2, 1000, 0, 0, 39, 24),
+                    (3, 1001, 0, 40, 40, 11),
+                    (TREE_GRID, TREE_WIN.0, 12, 40, 40, 12),
+                ],
+                2,
+            ),
+        );
+        let _ = update(&mut m, window_invoke("zoom"));
+        let _ = reported(
+            &mut m,
+            rects_placed(
+                &[
+                    (2, 1000, 0, 0, 78, 24),
+                    (3, 1001, 0, 79, 1, 11),
+                    (TREE_GRID, TREE_WIN.0, 12, 79, 1, 12),
+                ],
+                2,
+            ),
+            1000,
+            None,
+        );
+        assert_eq!(m.surfaces.zoomed_windows(), vec![1000]);
+        let Msg::Redraw(mut closed) = rects_placed(
+            &[
+                (2, 1000, 0, 0, 78 - wider, 24),
+                (3, 1001, 0, 79 - wider, 1 + wider, 24),
+            ],
+            2,
+        ) else {
+            panic!("a placement is a redraw");
+        };
+        closed.insert(0, UiEvent::GridDestroy { grid: TREE_GRID });
+        closed.insert(0, UiEvent::WinClose { grid: TREE_GRID });
+        let effects = reported(&mut m, Msg::Redraw(closed), 1000, Some(&[]));
+        assert_eq!(
+            m.surfaces.zoomed_windows() == vec![1000],
+            stands,
+            "{wider} columns wider: {effects:?}"
         );
     }
 }

@@ -499,6 +499,47 @@ fn zoom_stands(engine: &mut EngineSession) -> bool {
         == "1"
 }
 
+/// `A | B | tree` under `noequalalways`, `A` zoomed. In one chunk a 'laststatus' change fills the
+/// zoom again and the tree's window closes, handing its columns to `B`. The
+/// check the fill schedules runs after both and finds `B` grown, from a
+/// close, which no config's evening gave, so the zoom stands as it does
+/// where the check runs between the two.
+#[test]
+fn a_close_after_a_fill_leaves_the_check_the_fill_scheduled_to_view() {
+    let mut engine = EngineSession::spawn_with_ext(COLS, ROWS, UI_EXT_OPTIONS_MULTIGRID)
+        .expect("EngineSession against real nvim");
+    settle(&mut engine, "attach");
+    engine.register_bridge().unwrap();
+    engine.set_panes("tiles").unwrap();
+    settle(&mut engine, "tiles");
+    engine.set_surface(
+        NativeSurface::Tree,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 30),
+    );
+    invoke(&mut engine, "tree", "toggle");
+    settle(&mut engine, "tree");
+    keys(&mut engine, ":set noequalalways<CR><C-w>h:vsplit<CR>");
+    invoke(&mut engine, "window", "zoom");
+    settle(&mut engine, "zoom");
+    assert!(zoom_stands(&mut engine), "the verb made no zoom");
+    keys(
+        &mut engine,
+        ":lua vim.o.laststatus = 3 vim.o.laststatus = 2 \
+         for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
+         if vim.bo[vim.api.nvim_win_get_buf(w)].filetype == 'view-tree' then \
+         vim.api.nvim_win_close(w, true) end end<CR>",
+    );
+    let widths = widths(&mut engine);
+    assert!(
+        widths.len() == 2 && widths[1] > 1,
+        "the tree's columns went elsewhere: {widths:?}"
+    );
+    assert!(
+        zoom_stands(&mut engine),
+        "the check the fill scheduled ended the zoom over a close: {widths:?}"
+    );
+}
+
 /// A `<C-w>` nvim reads as the argument of another key, in
 /// operator-pending mode, or after `<C-w>g` is no window command, so the
 /// `=` after it leaves the zoom standing. A `<C-w>=` after such a key has

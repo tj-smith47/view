@@ -421,13 +421,8 @@ struct Setup {
     agent: Option<(Anchor, u16)>,
     /// The agent panel opens beside the tree before every cell.
     agent_open: bool,
-}
-
-impl Setup {
     /// The config evens the windows out on a terminal resize.
-    fn equalizes(&self) -> bool {
-        !self.evens_closes && self.prefix.contains("wincmd =")
-    }
+    equalizes: bool,
 }
 
 /// `vnth(k)` gives the number of the `k`th window that is neither the tree
@@ -910,7 +905,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
     } else {
         (None, None)
     };
-    let equalizes = setup.equalizes();
+    let equalizes = setup.equalizes;
     let evened_resized = |grow: bool| {
         let mut engine = session_in(setup, build);
         resize(&mut engine, grow);
@@ -1323,7 +1318,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                 }
                 "tab trip, then pressed" => {
                     let back = at("back");
-                    if back.zoom == 0 && setup.equalizes() {
+                    if back.zoom == 0 && setup.equalizes {
                         // a config's VimResized handler evened the zoom away
                         // at the trip, so the press zoomed again
                         press(&mut engine);
@@ -2154,7 +2149,7 @@ struct Shape {
     narrowings_only: bool,
 }
 
-const SETUPS: [Setup; 33] = [
+const SETUPS: [Setup; 37] = [
     Setup::new("s01", "base", ""),
     Setup::new("s02", "noequalalways", ":set noequalalways<CR>"),
     Setup::new("s03", "winwidth=60", ":set winwidth=60<CR>"),
@@ -2164,9 +2159,18 @@ const SETUPS: [Setup; 33] = [
     Setup::new("s07", "winbar", ":set winbar=%f<CR>"),
     Setup::new("s08", "cmdheight=1", ":set cmdheight=1<CR>"),
     Setup::new("s09", "cmdheight=2", ":set cmdheight=2<CR>"),
-    Setup::new("s10", "VimResized equalizer", EQUALIZER),
-    Setup::new("s11", "scheduled VimResized equalizer", SCHEDULED_EQUALIZER),
-    Setup::new("s12", "timed VimResized equalizer", TIMED_EQUALIZER),
+    Setup {
+        equalizes: true,
+        ..Setup::new("s10", "VimResized equalizer", EQUALIZER)
+    },
+    Setup {
+        equalizes: true,
+        ..Setup::new("s11", "scheduled VimResized equalizer", SCHEDULED_EQUALIZER)
+    },
+    Setup {
+        equalizes: true,
+        ..Setup::new("s12", "timed VimResized equalizer", TIMED_EQUALIZER)
+    },
     Setup::new(
         "s13",
         "splitright splitbelow",
@@ -2289,6 +2293,33 @@ const SETUPS: [Setup; 33] = [
             ":set noequalalways<CR>",
         )
     },
+    Setup {
+        agent: Some((Anchor::Right, 20)),
+        agent_open: true,
+        ..Setup::new("s34", "agent panel at 20 on the right, equalalways", "")
+    },
+    Setup {
+        agent: Some((Anchor::Bottom, 10)),
+        agent_open: true,
+        ..Setup::new("s35", "agent panel at 10 at the bottom, equalalways", "")
+    },
+    Setup {
+        agent: Some((Anchor::Left, 20)),
+        ..Setup::new(
+            "s36",
+            "agent panel at 20 on the left, closed, equalalways",
+            "",
+        )
+    },
+    Setup {
+        agent: Some((Anchor::Bottom, 10)),
+        agent_open: true,
+        ..Setup::new(
+            "s37",
+            "agent panel at 10 at the bottom, laststatus=3",
+            ":set laststatus=3<CR>",
+        )
+    },
 ];
 
 impl Setup {
@@ -2305,6 +2336,7 @@ impl Setup {
             evens_closes: false,
             agent: None,
             agent_open: false,
+            equalizes: false,
         }
     }
 }
@@ -2339,7 +2371,7 @@ impl Shape {
     }
 }
 
-const SHAPES: [Shape; 26] = [
+const SHAPES: [Shape; 27] = [
     Shape::new("l01", "tree | A", String::new).row(1),
     Shape::new("l02", "tree | A | B", || ":vsplit<CR>".into()).row(2),
     Shape::new("l03", "tree | A | B | C", || {
@@ -2573,6 +2605,12 @@ const SHAPES: [Shape; 26] = [
         })
         .row(2)
     },
+    Shape {
+        stacked: true,
+        ..Shape::new("l27", "tree | (A over B), A at 5 rows", || {
+            ":split<CR>:resize 5<CR>".into()
+        })
+    },
 ];
 
 /// The window below the tree nearest its side set to one column, which
@@ -2724,7 +2762,11 @@ const AGENT_CYCLES: &[&str] = &[
 const AGENT_REPLACES: &str = "the tree closed and the agent opened";
 
 /// The layouts a setup with the agent panel runs on.
-const AGENT_SHAPES: &[&str] = &["l02", "l03", "l05", "l06", "l08"];
+const AGENT_SHAPES: &[&str] = &["l02", "l03", "l05", "l06", "l07", "l08", "l27"];
+
+/// The layouts only a setup with the agent panel runs on: an uneven split
+/// the surface toggles hand cells across.
+const AGENT_ONLY_SHAPES: &[&str] = &["l27"];
 
 /// The toggles of an [`AGENT_CYCLES`] action or of [`AGENT_REPLACES`].
 fn agent_cycle(engine: &mut EngineSession, action: &str) {
@@ -3092,7 +3134,7 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
     if CYCLED_UNDER.contains(&setup.id) && CYCLED_SHAPES.contains(&shape.id) {
         out.extend(TREE_CYCLES);
     }
-    if setup.equalizes() {
+    if setup.equalizes {
         out.retain(|action| !EQUALIZER_REPLACES.contains(action));
     }
     if shape.held_sized_only && !setup.sizes_held {
@@ -3121,6 +3163,8 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
         } else if AGENT_SHAPES.contains(&shape.id) {
             out.extend([AGENT_REPLACES, "tree closed, then pressed"]);
         }
+    } else if AGENT_ONLY_SHAPES.contains(&shape.id) {
+        out.clear();
     }
     if setup.anchor == Anchor::Bottom {
         out.retain(|action| action.starts_with("unzoomed") && BOTTOM_SHAPES.contains(&shape.id));
@@ -3286,6 +3330,38 @@ fn every_known_cell_is_a_cell_of_the_population() {
     );
 }
 
+/// A setup whose handler evens the windows out, in any of the spellings
+/// nvim takes for it, says so: on a terminal resize with `equalizes`, on a
+/// close with `evens_closes`. And a setup saying either carries such a
+/// handler.
+#[test]
+fn every_setup_whose_handler_evens_says_so() {
+    const SPELLINGS: &[&str] = &[
+        "wincmd =",
+        "wincmd('=')",
+        "wincmd(\"=\")",
+        "wincmd '='",
+        "cmd = 'wincmd', args = { '=' }",
+        "cmd = \"wincmd\", args = { \"=\" }",
+        "<C-w>=",
+        "<C-W>=",
+        "normal! \\<C-w>=",
+    ];
+    for setup in &SETUPS {
+        let evens = SPELLINGS
+            .iter()
+            .any(|spelling| setup.prefix.contains(spelling));
+        assert_eq!(
+            evens,
+            setup.equalizes || setup.evens_closes,
+            "{}: {}",
+            setup.id,
+            setup.name
+        );
+        assert!(!(setup.equalizes && setup.evens_closes), "{}", setup.id);
+    }
+}
+
 #[test]
 fn the_ids_number_the_tables_and_every_setup_layout_and_action_is_gated() {
     for (n, setup) in SETUPS.iter().enumerate() {
@@ -3410,7 +3486,8 @@ fn the_move_reference_evens_as_the_persons_own_c_w_equals() {
 /// A terminal resize no spread follows, on the rows beside a tree at the
 /// side, with the tree closed or with the tree on a hidden tabpage, leaves
 /// no resize record for the bridge's wraps to watch, and nor does a resize
-/// a spread follows or a tabpage entered after a resize.
+/// a spread follows, a tabpage entered after a resize or one closed before
+/// its resize settled.
 #[test]
 fn a_resize_no_spread_follows_leaves_no_record_standing() {
     const STANDING: &str = "luaeval('vim.tbl_count(_G.view_resize or {})')";
@@ -3438,13 +3515,57 @@ fn a_resize_no_spread_follows_leaves_no_record_standing() {
     invoke(&mut engine, "tree", "toggle");
     resize_to(&mut engine, COLS, ROWS);
     note(&mut engine, "columns, the tree closed");
+    keys(&mut engine, ":tabnew<CR>:vsplit<CR>");
+    engine
+        .feed(Msg::Resized {
+            width: 130,
+            height: ROWS,
+        })
+        .unwrap();
+    engine.arm_and_input(":tabclose<CR>").unwrap();
+    settle(&mut engine, "a resize, then the tabpage closed at once");
+    note(&mut engine, "a tabpage closed before its resize settled");
     assert_eq!(
         standing.join(", "),
         "rows: 0, columns, the tree open: 0, the other tabpage: 0, back: 0, \
          columns, the tree on the hidden tabpage: 0, the tree's tabpage again: 0, \
-         columns, the tree closed: 0"
+         columns, the tree closed: 0, a tabpage closed before its resize settled: 0"
     );
     assert_eq!(tree, 41, "the tree reshared on its tabpage at 140 columns");
+}
+
+/// A rows resize and then a columns resize fed with no settle between them
+/// lay the windows out as the same two resizes each settled before the
+/// next: the first resize's record is dropped by its own report and never
+/// by the second's.
+#[test]
+fn a_columns_resize_fed_before_a_rows_resize_settled_lays_out_as_each_settled() {
+    let setup = SETUPS.iter().find(|s| s.id == "s01").unwrap();
+    let shape = SHAPES.iter().find(|s| s.id == "l05").unwrap();
+    let settled = {
+        let mut engine = session_in(setup, &(shape.build)());
+        resize_to(&mut engine, COLS, 20);
+        resize_to(&mut engine, 120, 20);
+        read(&mut engine)
+    };
+    let quick = {
+        let mut engine = session_in(setup, &(shape.build)());
+        engine
+            .feed(Msg::Resized {
+                width: COLS,
+                height: 20,
+            })
+            .unwrap();
+        engine
+            .feed(Msg::Resized {
+                width: 120,
+                height: 20,
+            })
+            .unwrap();
+        settle(&mut engine, "rows then columns at once");
+        read(&mut engine)
+    };
+    assert!(settled == quick, "settled {settled}, at once {quick}");
 }
 
 /// The window holding its width that nvim's `<C-w>=` gives no column at
@@ -3518,11 +3639,12 @@ macro_rules! setup_tests {
             #[test] fn l24() { run("l24") }
             #[test] fn l25() { run("l25") }
             #[test] fn l26() { run("l26") }
+            #[test] fn l27() { run("l27") }
         }
     )*};
 }
 
 setup_tests!(
     s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19,
-    s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31, s32, s33
+    s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31, s32, s33, s34, s35, s36, s37
 );
