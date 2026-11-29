@@ -2748,12 +2748,14 @@ const CYCLED_SHAPES: &[&str] = &[
 ];
 
 /// The surface toggles a setup with the agent panel open beside the tree
-/// runs: both surfaces closed while zoomed and one opened again, from `A`
-/// and from `B`. A setup with the agent panel closed runs
-/// [`AGENT_REPLACES`].
+/// runs: both surfaces closed while zoomed, the tree first or the agent
+/// panel first, and one opened again, from `A` and from `B`. A setup with
+/// the agent panel closed runs [`AGENT_REPLACES`].
 const AGENT_CYCLES: &[&str] = &[
     "both surfaces closed and the agent opened again",
     "both surfaces closed and the tree opened again",
+    "both surfaces closed, the agent first, and the agent opened again",
+    "both surfaces closed, the agent first, and the tree opened again",
     "both surfaces closed and the agent opened again from B",
     "both surfaces closed and the tree opened again from B",
 ];
@@ -2779,6 +2781,16 @@ fn agent_cycle(engine: &mut EngineSession, action: &str) {
         "both surfaces closed and the tree opened again" => {
             invoke(engine, "tree", "toggle");
             invoke(engine, "ai", "close");
+            invoke(engine, "tree", "toggle");
+        }
+        "both surfaces closed, the agent first, and the agent opened again" => {
+            invoke(engine, "ai", "close");
+            invoke(engine, "tree", "toggle");
+            invoke(engine, "ai", "open");
+        }
+        "both surfaces closed, the agent first, and the tree opened again" => {
+            invoke(engine, "ai", "close");
+            invoke(engine, "tree", "toggle");
             invoke(engine, "tree", "toggle");
         }
         AGENT_REPLACES => {

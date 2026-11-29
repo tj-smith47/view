@@ -214,6 +214,9 @@ pub trait EngineOps {
     /// Sizes nvim's current window to the longest line it shows. See
     /// `view_engine::nvim_api::EngineHandle::fit_window`.
     fn fit_window(&self, inset_cols: u16) -> Result<(), EngineError>;
+    /// Fits nvim's current window as its entry under `[ui] fit_active` does.
+    /// See `view_engine::nvim_api::EngineHandle::fit_entered`.
+    fn fit_entered(&self, inset_cols: u16) -> Result<(), EngineError>;
     /// Turns the fit on window entry on or off. See
     /// `view_engine::nvim_api::EngineHandle::set_fit_active`.
     fn set_fit_active(&self, on: bool, inset_cols: u16) -> Result<(), EngineError>;
@@ -572,6 +575,9 @@ impl EngineOps for EngineHandle {
     fn fit_window(&self, inset_cols: u16) -> Result<(), EngineError> {
         self.fit_window(inset_cols)
     }
+    fn fit_entered(&self, inset_cols: u16) -> Result<(), EngineError> {
+        self.fit_entered(inset_cols)
+    }
     fn set_fit_active(&self, on: bool, inset_cols: u16) -> Result<(), EngineError> {
         self.set_fit_active(on, inset_cols)
     }
@@ -882,6 +888,9 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
     }
     fn fit_window(&self, inset_cols: u16) -> Result<(), EngineError> {
         (**self).fit_window(inset_cols)
+    }
+    fn fit_entered(&self, inset_cols: u16) -> Result<(), EngineError> {
+        (**self).fit_entered(inset_cols)
     }
     fn set_fit_active(&self, on: bool, inset_cols: u16) -> Result<(), EngineError> {
         (**self).set_fit_active(on, inset_cols)
@@ -1266,6 +1275,9 @@ impl EngineOps for FakeOps {
     fn fit_window(&self, inset_cols: u16) -> Result<(), EngineError> {
         self.record(format!("fit_window({inset_cols})"))
     }
+    fn fit_entered(&self, inset_cols: u16) -> Result<(), EngineError> {
+        self.record(format!("fit_entered({inset_cols})"))
+    }
     fn set_fit_active(&self, on: bool, inset_cols: u16) -> Result<(), EngineError> {
         self.record(format!("set_fit_active({on},{inset_cols})"))
     }
@@ -1638,6 +1650,9 @@ impl EngineOps for SlowOps {
         Ok(())
     }
     fn fit_window(&self, _inset_cols: u16) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn fit_entered(&self, _inset_cols: u16) -> Result<(), EngineError> {
         Ok(())
     }
     fn set_fit_active(&self, _on: bool, _inset_cols: u16) -> Result<(), EngineError> {

@@ -25044,56 +25044,7 @@ fn a_press_on_a_layout_zoomed_by_hand_is_evened_out_by_nvim() {
 #[test]
 fn a_split_while_zoomed_ends_the_zoom() {
     let mut m = verb_zoomed_beside_tree();
-    let effects = reported(
-        &mut m,
-        Msg::Redraw(vec![
-            UiEvent::GridResize {
-                grid: 9,
-                width: 37,
-                height: 24,
-            },
-            UiEvent::WinPos {
-                grid: TREE_GRID,
-                win: TREE_WIN,
-                startrow: 0,
-                startcol: 0,
-                width: 1,
-                height: 24,
-            },
-            UiEvent::WinPos {
-                grid: 9,
-                win: crate::events::WinHandle(1009),
-                startrow: 0,
-                startcol: 2,
-                width: 37,
-                height: 24,
-            },
-            UiEvent::WinPos {
-                grid: 2,
-                win: crate::events::WinHandle(1000),
-                startrow: 0,
-                startcol: 40,
-                width: 38,
-                height: 24,
-            },
-            UiEvent::WinPos {
-                grid: 3,
-                win: crate::events::WinHandle(1001),
-                startrow: 0,
-                startcol: 79,
-                width: 1,
-                height: 24,
-            },
-            UiEvent::GridCursorGoto {
-                grid: 9,
-                row: 0,
-                col: 0,
-            },
-            UiEvent::Flush,
-        ]),
-        1000,
-        None,
-    );
+    let effects = reported(&mut m, split_from_the_zoomed_window(), 1000, None);
     assert!(
         forgets_the_zoom(&effects),
         "a split while zoomed kept the zoom: {effects:?}"
@@ -25102,7 +25053,172 @@ fn a_split_while_zoomed_ends_the_zoom() {
         resets_the_tree(&effects),
         "the tree the zoom squeezed was left squeezed: {effects:?}"
     );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::FitEntered { .. }))),
+        "a fit was sent with `[ui] fit_active` off: {effects:?}"
+    );
     assert!(m.surfaces.zooms.is_empty(), "the ended zoom is still held");
+}
+
+/// `:vsplit` from the window [`verb_zoomed_beside_tree`] zoomed: nvim
+/// halves it, opens window 1009 beside it and enters that window.
+fn split_from_the_zoomed_window() -> Msg {
+    Msg::Redraw(vec![
+        UiEvent::GridResize {
+            grid: 9,
+            width: 37,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: TREE_GRID,
+            win: TREE_WIN,
+            startrow: 0,
+            startcol: 0,
+            width: 1,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: 9,
+            win: crate::events::WinHandle(1009),
+            startrow: 0,
+            startcol: 2,
+            width: 37,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: 2,
+            win: crate::events::WinHandle(1000),
+            startrow: 0,
+            startcol: 40,
+            width: 38,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: 3,
+            win: crate::events::WinHandle(1001),
+            startrow: 0,
+            startcol: 79,
+            width: 1,
+            height: 24,
+        },
+        UiEvent::GridCursorGoto {
+            grid: 9,
+            row: 0,
+            col: 0,
+        },
+        UiEvent::Flush,
+    ])
+}
+
+/// Under `[ui] fit_active`, a split that ends the verb's zoom fits the
+/// window it entered once the tree is put back: the fit on entry skipped
+/// it while the zoom stood, and the same split with no zoom fits it.
+#[test]
+fn a_split_that_ends_the_zoom_under_fit_active_fits_the_window_it_entered() {
+    let mut m = focused_windowed_tree();
+    m.fit_active = true;
+    let mut m = verb_zoomed_on(m);
+    let effects = reported(&mut m, split_from_the_zoomed_window(), 1000, None);
+    let put_back = effects
+        .iter()
+        .position(|e| matches!(e, Effect::Rpc(RpcCall::EvenOutZoom { .. })));
+    let fit = effects.iter().position(|e| {
+        matches!(
+            e,
+            Effect::Rpc(RpcCall::FitEntered { inset_cols })
+                if *inset_cols == m.look.inset().1
+        )
+    });
+    assert!(
+        matches!((put_back, fit), (Some(back), Some(fit)) if back < fit),
+        "the window the split entered is not fitted after the put-back: {effects:?}"
+    );
+}
+
+/// The tree standing at 40 columns, off its 24-column share, beside two
+/// buffers, the first of them zoomed by the verb and shown zoomed.
+fn verb_zoomed_beside_a_tree_off_its_share() -> Model {
+    let mut m = focused_windowed_tree();
+    let _ = update(&mut m, tree_and_two_buffers_placed(40, 19, 19));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let _ = update(&mut m, window_invoke("zoom"));
+    let effects = reported(&mut m, tree_and_two_buffers_placed(1, 76, 1), 1000, None);
+    assert!(
+        !resizes(&effects) && !m.surfaces.zooms.is_empty(),
+        "the zoom does not stand: {effects:?}"
+    );
+    m
+}
+
+/// Whether `effects` set the tree to `cols` columns as a zoom's end or the
+/// second press puts the layout back.
+fn puts_the_tree_at(effects: &[Effect], cols: u16) -> bool {
+    effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Rpc(RpcCall::EvenOutZoom { sizes, .. } | RpcCall::ZoomWindow { restore: true, sizes, .. })
+                if sizes.as_slice() == [(TREE_WIN.0, Some(cols), None)]
+        )
+    })
+}
+
+/// A zoom over a tree that stood off its share, ended by the person's own
+/// `<C-w>=` on the screen it was made on, puts the tree back at the width
+/// it stood at: the same keys with no zoom leave it there.
+#[test]
+fn a_zoom_ended_on_its_own_screen_puts_the_tree_back_where_it_stood() {
+    let mut m = verb_zoomed_beside_a_tree_off_its_share();
+    let effects = reported(&mut m, tree_and_two_buffers_placed(1, 38, 39), 1000, None);
+    assert!(
+        puts_the_tree_at(&effects, 40),
+        "the tree went back to its share, not where it stood: {effects:?}"
+    );
+}
+
+/// The second press over a tree that stood off its share puts it back at
+/// the width it stood at.
+#[test]
+fn the_second_press_puts_the_tree_back_where_it_stood() {
+    let mut m = verb_zoomed_beside_a_tree_off_its_share();
+    let effects = update(&mut m, window_invoke("zoom"));
+    assert!(
+        puts_the_tree_at(&effects, 40),
+        "the press put the tree at its share, not where it stood: {effects:?}"
+    );
+}
+
+/// A zoom over a tree that stood off its share, carried to a wider screen
+/// and ended there by the person's own `<C-w>=`, puts the tree at its share
+/// of the new screen: the width it stood at belongs to the old one.
+#[test]
+fn a_zoom_ended_on_another_screen_puts_the_tree_at_its_share() {
+    let mut m = verb_zoomed_beside_a_tree_off_its_share();
+    let _ = update(&mut m, grid_resized(100, 24));
+    let effects = reported(&mut m, tree_and_two_buffers_placed(1, 96, 1), 1000, None);
+    assert!(
+        !resizes(&effects) && !m.surfaces.zooms.is_empty(),
+        "the zoom ended at the new size: {effects:?}"
+    );
+    let effects = reported(&mut m, tree_and_two_buffers_placed(1, 48, 49), 1000, None);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::EvenOutZoom { .. })))
+            && !puts_the_tree_at(&effects, 40),
+        "the tree went back to the width it stood at on the old screen: {effects:?}"
+    );
 }
 
 /// `winbar=%f`, `tree | (A over B)`: the verb zooms A, then the person

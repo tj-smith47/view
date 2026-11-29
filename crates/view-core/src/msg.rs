@@ -2926,6 +2926,13 @@ pub enum RpcCall {
         /// [`Look::inset`](crate::model::Look::inset)'s second half.
         inset_cols: u16,
     },
+    /// `[ui] fit_active`'s fit of nvim's current window, as its entry fits
+    /// it: left as it is on a tabpage whose zoom still stands, or where
+    /// every other window is squeezed around it.
+    FitEntered {
+        /// As [`FitWindow`](Self::FitWindow)'s own.
+        inset_cols: u16,
+    },
     /// `[ui] fit_active`: fits every window the cursor moves into, the way
     /// [`FitWindow`](Self::FitWindow) fits one, or stops doing so.
     SetFitActive {

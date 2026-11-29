@@ -95,6 +95,23 @@ fn share_sizes(
         .collect()
 }
 
+/// Sets each window of `sizes` that stood in `record`'s layout before the
+/// zoom back to the cells it stood at then, on the axes `sizes` gives it,
+/// while the zoom stands on the screen it was made on: a fit or a config's
+/// resize can leave a surface off its share, and the same keys with no
+/// zoom leave it there.
+fn stood_before(record: &ZoomRecord, sizes: &mut [(u64, Option<u16>, Option<u16>)]) {
+    if record.screen != record.zoomed_on {
+        return;
+    }
+    for (win, width, height) in sizes.iter_mut() {
+        if let Some((w, h)) = size_in(&record.before, *win) {
+            *width = width.map(|_| w);
+            *height = height.map(|_| h);
+        }
+    }
+}
+
 /// Each windowed surface whose window is one of `wins` ([`surfaces_in`]),
 /// its window and the cells its share gives it, as the press carries them.
 fn press_sizes(model: &Model, wins: &[u64]) -> Vec<(u64, Option<u16>, Option<u16>)> {
@@ -651,12 +668,27 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                     put_back_calls(model, &squeezed, model.grid_target())
                 } else {
                     let squeezed = squeezed_by(&record, report);
-                    put_back_calls(model, &squeezed, model.engine.grids().global().size())
+                    let mut put_back =
+                        put_back_calls(model, &squeezed, model.engine.grids().global().size());
+                    for effect in &mut put_back {
+                        if let Effect::Rpc(RpcCall::EvenOutZoom { sizes, .. }) = effect {
+                            stood_before(&record, sizes);
+                        }
+                    }
+                    put_back
                 };
                 if put_back.is_empty() {
                     calls.push(Effect::Rpc(RpcCall::ForgetZoom { win: record.win.0 }));
                 }
                 calls.extend(put_back);
+                // `[ui] fit_active` skips a window entered while the zoom
+                // stands, so the window the action left current is fitted
+                // once the zoom is gone, as its entry with no zoom was
+                if model.fit_active && report.current != record.win.0 {
+                    calls.push(Effect::Rpc(RpcCall::FitEntered {
+                        inset_cols: model.look.inset().1,
+                    }));
+                }
             }
         }
     }
@@ -795,6 +827,7 @@ fn answered(model: &Model, record: &mut ZoomRecord, report: &LayoutReport) -> bo
         })
         .collect();
     record.screen = screen_of(report);
+    record.zoomed_on = record.screen;
     record.stage = Zoom::Shown;
     true
 }
@@ -913,7 +946,10 @@ pub(crate) fn window_zoom(model: &mut Model) -> Vec<Effect> {
         })
         .collect();
     let wins: Vec<u64> = before.iter().map(|&(win, ..)| win).collect();
-    let sizes = press_sizes(model, &wins);
+    let mut sizes = press_sizes(model, &wins);
+    if let Some(record) = own.as_ref() {
+        stood_before(record, &mut sizes);
+    }
     let surfaces = surface_windows(model, &wins);
     let generation = model.surfaces.next_layout_generation();
     let restore = own.is_some();
@@ -934,6 +970,7 @@ pub(crate) fn window_zoom(model: &mut Model) -> Vec<Effect> {
             entered: Vec::new(),
             squeezed: Vec::new(),
             screen: (0, 0),
+            zoomed_on: (0, 0),
             surfaces,
         },
     };

@@ -561,6 +561,7 @@ impl<E: EngineOps> Executor<E> {
                         self.ops.move_window_to_tabpage(win, destination)
                     }
                     RpcCall::FitWindow { inset_cols } => self.ops.fit_window(inset_cols),
+                    RpcCall::FitEntered { inset_cols } => self.ops.fit_entered(inset_cols),
                     RpcCall::SetFitActive { on, inset_cols } => {
                         self.ops.set_fit_active(on, inset_cols)
                     }

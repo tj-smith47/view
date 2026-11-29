@@ -286,6 +286,7 @@ fn apply_rpc(handle: &view_engine::handle::EngineHandle, effects: &[Effect]) -> 
                 handle.move_window_to_tabpage(*win, *destination)
             }
             RpcCall::FitWindow { inset_cols } => handle.fit_window(*inset_cols),
+            RpcCall::FitEntered { inset_cols } => handle.fit_entered(*inset_cols),
             RpcCall::SetFitActive { on, inset_cols } => handle.set_fit_active(*on, *inset_cols),
             // RpcCall is #[non_exhaustive]: a future call kind degrades to a
             // no-op here rather than fail to compile, matching

@@ -8,10 +8,10 @@
 use crate::handle::EngineError;
 use rmpv::Value;
 
-/// The lua chunk [`EngineHandle::fit_window`] and
-/// [`EngineHandle::set_fit_active`] run inside nvim, taking an operation
-/// (`fit`, `on` or `off`) and the columns a gapped frame takes off each side
-/// of the slot.
+/// The lua chunk [`EngineHandle::fit_window`],
+/// [`EngineHandle::fit_entered`] and [`EngineHandle::set_fit_active`] run
+/// inside nvim, taking an operation (`fit`, `entered`, `on` or `off`) and
+/// the columns a gapped frame takes off each side of the slot.
 ///
 /// Constant by construction, for the reason
 /// [`REGISTER_BRIDGE_CHUNK`](super::REGISTER_BRIDGE_CHUNK) is: no caller
@@ -45,6 +45,7 @@ use rmpv::Value;
 /// over a zoomed tile does not undo the zoom.
 ///
 /// [`EngineHandle::fit_window`]: super::EngineHandle::fit_window
+/// [`EngineHandle::fit_entered`]: super::EngineHandle::fit_entered
 /// [`EngineHandle::set_fit_active`]: super::EngineHandle::set_fit_active
 pub(crate) const FIT_CHUNK: &str = concat!(
     "local op, inset = ...\n",
@@ -127,6 +128,13 @@ if op == 'fit' then
   run(api.nvim_get_current_win())
   return
 end
+if op == 'entered' then
+  local win = api.nvim_get_current_win()
+  if not zoomed(win) then
+    run(win)
+  end
+  return
+end
 local group = api.nvim_create_augroup('view_fit', { clear = true })
 if op == 'on' then
   api.nvim_create_autocmd('WinEnter', {
@@ -153,6 +161,18 @@ impl super::EngineHandle {
     /// already exited.
     pub fn fit_window(&self, inset_cols: u16) -> Result<(), EngineError> {
         self.fit("fit", inset_cols)
+    }
+
+    /// Fits nvim's current window as the fit on window entry does: left
+    /// as it is where that fit skips it. A notify on
+    /// [`fit_window`](Self::fit_window)'s terms.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn fit_entered(&self, inset_cols: u16) -> Result<(), EngineError> {
+        self.fit("entered", inset_cols)
     }
 
     /// Turns the fit on window entry on or off, at `inset_cols`. Sending it

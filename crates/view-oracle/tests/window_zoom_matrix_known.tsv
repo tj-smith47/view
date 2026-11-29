@@ -1,55 +1,13 @@
 G1	s02	l16	unzoomed narrowing after a half closed	at 100 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
 G5	s02	l03	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l04	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l01	split	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l01	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l02	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l03	close	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l03	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l04	close	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l04	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l05	split	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l05	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l06	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l07	2<C-w>=	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l07	close other	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
-G5	s14	l07	hand=	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l07	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l08	2<C-w>=	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l08	close other	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
-G5	s14	l08	hand=	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l08	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l09	close	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l09	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l10	close	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l10	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l11	close	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l11	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l12	2<C-w>=	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l12	hand=	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l12	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l13	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l14	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l15	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l16	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l17	vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s04	l21	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G5	s13	l21	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
-G5	s14	l19	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l20	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l21	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l23	close other	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
-G5	s14	l23	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G6	s16	l01	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G6	s16	l07	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G6	s16	l08	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
-G6	s16	l12	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G7	s04	l07	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l08	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s04	l09	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s04	l10	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l12	laststatus=3	the press laid out other than the same change with no zoom: <layout>
-G7	s04	l17	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G7	s04	l22	laststatus=3	the press laid out other than the same change with no zoom: <layout>
 G8	s04	l08	unzoomed narrow round trips	160 to 80 and back left another layout: <layout>; 98 to 80 and back left another layout: <layout>; the resizes back to 160 left another layout: <layout>
 G8	s04	l08	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>
@@ -192,8 +150,6 @@ G9	s03	l23	hand=	the action laid out other than the same keys with no zoom: <lay
 G9	s03	l23	2<C-w>=	the action laid out other than the same keys with no zoom: <layout>
 G9	s03	l23	close	the action laid out other than the same keys with no zoom: <layout>
 G9	s03	l23	close other	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
-G9	s03	l23	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G9	s03	l23	split	the action laid out other than the same keys with no zoom: <layout>
 G9	s03	l23	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G9	s03	l23	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
 G9	s03	l23	unzoomed round trip at 79	a shrink and a resize back left another layout: <layout>
@@ -231,8 +187,6 @@ G11	s14	l12	tree|	the press after the move (:exe v:lua.vtree() .. 'wincmd w'<CR>
 G11	s14	l12	unzoomed hand|	the tree reopened off its share after unzoomed hand|: <layout>
 G11	s14	l12	unzoomed tree|	the tree reopened off its share after unzoomed tree|: <layout>
 G11	s14	l12	unzoomed tree| nudge	the tree reopened off its share after unzoomed tree| nudge: <layout>
-G11	s14	l23	hand=	the action laid out other than the same keys with no zoom: <layout>
-G11	s14	l23	2<C-w>=	the action laid out other than the same keys with no zoom: <layout>
 G11	s14	l23	<C-w>K	the press after the move (<C-w>K) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G11	s14	l23	tree|	the press after the move (:exe v:lua.vtree() .. 'wincmd w'<CR><C-w>|) neither zoomed nor left the tree at its share and the rest as nvim's <C-w>= with the tree held lays them out: <layout>
 G11	s14	l23	shrink	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
@@ -393,3 +347,5 @@ G16	s26	l23	unzoomed round trip at 98	a shrink and a resize back left another la
 G16	s26	l23	unzoomed round trip at 99	a shrink and a resize back left another layout: <layout>
 G16	s26	l23	unzoomed round trip at 119	a shrink and a resize back left another layout: <layout>; the same shrink twice laid out differently: <layout>
 G16	s26	l23	unzoomed round trip at 121	a shrink and a resize back left another layout: <layout>; the same shrink twice laid out differently: <layout>
+G20	s35	l07	both surfaces closed, the agent first, and the agent opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
+G20	s37	l07	both surfaces closed, the agent first, and the agent opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>

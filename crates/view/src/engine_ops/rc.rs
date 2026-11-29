@@ -194,6 +194,9 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     fn fit_window(&self, inset_cols: u16) -> Result<(), EngineError> {
         (**self).fit_window(inset_cols)
     }
+    fn fit_entered(&self, inset_cols: u16) -> Result<(), EngineError> {
+        (**self).fit_entered(inset_cols)
+    }
     fn set_fit_active(&self, on: bool, inset_cols: u16) -> Result<(), EngineError> {
         (**self).set_fit_active(on, inset_cols)
     }

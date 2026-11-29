@@ -1053,6 +1053,9 @@ mod tests {
         fn fit_window(&self, _inset_cols: u16) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn fit_entered(&self, _inset_cols: u16) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn set_fit_active(
             &self,
             _on: bool,

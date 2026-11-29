@@ -114,6 +114,7 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         | RpcCall::ForgetZoom { .. }
         | RpcCall::ForgetResize { .. }
         | RpcCall::FitWindow { .. }
+        | RpcCall::FitEntered { .. }
         | RpcCall::SetFitActive { .. }
         | RpcCall::RenameFile { .. }
         | RpcCall::TreeCreatePrompt { .. }

@@ -1330,13 +1330,15 @@ end\n",
 /// A window listed in `sizes` at the zoom that has gone, with fewer or no
 /// windows come and the rest laid out as the same closes leave them, is put
 /// back as nvim's own closes lay them out: each window at its size and the
-/// cells each close handed it. Each gone window, in the order of its id, hands
-/// its cells on its parent's axis to the frame beside it that nvim's close
-/// picks, or, where that window holds the axis, to the nearest one that does
-/// not. Each window it hands to gets the cells the zoom took from the gone
-/// window on top of what nvim handed it, and the cells an earlier close handed
-/// the gone window go on with them. The separator a close leaves is the same
-/// either way: the window taking the cells takes it, unless the gone window is
+/// cells each close handed it. Each gone window, in the order it closed, which
+/// a `WinClosed` autocommand notes while the zoom stands (a close never noted
+/// goes after them, in the order of its id), hands its cells on its parent's
+/// axis to the frame beside it that nvim's close picks, or, where that window
+/// holds the axis, to the nearest one that does not. Each window it hands to
+/// gets the cells the zoom took from the gone window on top of what nvim
+/// handed it, and the cells an earlier close handed the gone window go on
+/// with them. The separator a close leaves is the same either way: the
+/// window taking the cells takes it, unless the gone window is
 /// the last of its row or column and its cells go past the one beside it.
 /// There the one beside it takes a freed column, and a freed row goes to the
 /// window taking the cells, or to the one beside it where 'laststatus' is 0
@@ -1344,8 +1346,10 @@ end\n",
 /// window size gives; the press leaves it so by splitting under that window
 /// and closing the split again, as nvim's own close did. A window come in
 /// that column takes the row back. Rows the screen gained since the zoom go
-/// to the windows along its foot, as nvim's resize gives them, and a close
-/// there hands them on; rows it lost come off the window that takes the rest.
+/// to the windows along the foot of the layout the closes ahead of the
+/// resize left, the last of each column not holding its height, as nvim's
+/// resize gives them, and a later close there hands them on; rows it lost
+/// come off the window that takes the rest.
 /// With windows come, the closes are laid out from the sizes before the zoom
 /// and each window come, the latest first, takes its cells from the window
 /// nvim's open of it takes them from, at the size `sizes` lists for it where
@@ -1413,6 +1417,27 @@ pub(crate) const ZOOM_WINDOW_CHUNK: &str = concat!(
     layout_report_lua!(),
     row_set_lua!(),
     "\
+-- each close noted with the screen's rows, once and in the order they ran
+-- while the zoom stands: nvim's closes hand their cells on in that order,
+-- and rows the screen gained go to the layout as it stood then
+local function note_zoom_close(win)
+  local ok, tab = pcall(vim.api.nvim_win_get_tabpage, win)
+  if not ok then
+    return
+  end
+  local zoom = vim.t[tab].view_zoom
+  if type(zoom) ~= 'table' then
+    return
+  end
+  zoom.closes = zoom.closes or {}
+  for _, close in ipairs(zoom.closes) do
+    if close[1] == win then
+      return
+    end
+  end
+  zoom.closes[#zoom.closes + 1] = { win, vim.o.lines }
+  vim.t[tab].view_zoom = zoom
+end
 local function tiled()
   local wins = {}
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
@@ -1489,26 +1514,12 @@ local function kept_row(heights)
   return nil
 end
 -- a split under the window `kept_row` found, closed again, leaves the row
--- a separator no window shows, as nvim's own close did, and the heights the
--- press set are set again around it
-local function keep_row(low, put)
-  local had = {}
-  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-    had[win] = true
-  end
-  vim.fn.win_execute(low, 'noautocmd belowright split')
-  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-    if not had[win] then
-      vim.cmd(('noautocmd call nvim_win_close(%d, v:true)'):format(win))
-    end
-  end
-  for _ = 1, 2 do
-    for _, size in ipairs(put) do
-      if api.nvim_win_is_valid(size[1]) then
-        api.nvim_win_set_height(size[1], size[3])
-      end
-    end
-  end
+-- a separator no window shows, as nvim's own close did; the close gives the
+-- split's rows back to that window, so every other height stands
+local function keep_row(low)
+  local extra = api.nvim_open_win(api.nvim_win_get_buf(low), false,
+    { split = 'below', win = low, noautocmd = true })
+  vim.cmd(('noautocmd call nvim_win_close(%d, v:true)'):format(extra))
 end
 local function shape(node, swapped)
   if node[1] == 'leaf' then
@@ -1641,6 +1652,27 @@ local function taker(node, win)
   end
   return target, axis, target == kids[i + 1]
 end
+-- the windows of `gone` in the order they closed while the zoom stood,
+-- since each close hands its cells to the layout the earlier ones left,
+-- and the screen's rows at each close; a close the zoom never noted goes
+-- last, by id, with no rows
+local function close_order(saved, gone)
+  local order, rows, rest = {}, {}, {}
+  local closes = type(saved.closes) == 'table' and saved.closes or {}
+  for _, close in ipairs(closes) do
+    if gone[close[1]] then
+      order[#order + 1] = close[1]
+      rows[close[1]] = close[2]
+    end
+  end
+  for win in pairs(gone) do
+    if not vim.tbl_contains(order, win) then
+      rest[#rest + 1] = win
+    end
+  end
+  table.sort(rest)
+  return vim.list_extend(order, rest), rows
+end
 -- the cells nvim's close of each window of `gone` with no zoom hands to
 -- the windows it gives them to, the separator it leaves included
 local function handed(saved, gone, opening)
@@ -1649,29 +1681,37 @@ local function handed(saved, gone, opening)
   for _, size in ipairs(saved.sizes) do
     before[size[1]] = size
   end
-  -- rows the area gained since the zoom went to the windows along its foot,
-  -- as nvim's resize gives them, so a close there hands them on too
+  -- rows the area gained since the zoom went to the windows along the foot
+  -- of the layout the closes ahead of the resize left, the last of each
+  -- column not holding its height, as nvim's resize gives them: a window
+  -- still open keeps them and a later close hands them on
   local gain = type(saved.area) == 'table' and extent()[2] - saved.area[2] or 0
-  local function foot(frame)
-    if frame[1] == 'leaf' then
-      local size = before[frame[2]]
-      if size then
-        before[frame[2]] = { size[1], size[2], size[3] + gain }
-      end
-    elseif frame[1] == 'col' then
-      foot(frame[2][#frame[2]])
-    else
-      for _, kid in ipairs(frame[2]) do
-        foot(kid)
+  local lines = type(saved.screen) == 'table' and saved.screen[2] or vim.o.lines
+  local function grow(rows)
+    rows = math.min(rows, gain)
+    if rows <= 0 then
+      return
+    end
+    gain = gain - rows
+    local out = bottom(node, {}, true)
+    if out.gave_up then
+      out = bottom(node, {}, false)
+    end
+    out.gave_up = nil
+    for win in pairs(out) do
+      local size = before[win]
+      if gone[win] and size then
+        before[win] = { size[1], size[2], size[3] + rows }
+      elseif not gone[win] then
+        more[win] = more[win] or { 0, 0, 0 }
+        more[win][3] = more[win][3] + rows
       end
     end
   end
-  if gain > 0 then
-    foot(node)
-  end
-  local order = vim.tbl_keys(gone)
-  table.sort(order)
+  local order, rows = close_order(saved, gone)
   for _, win in ipairs(order) do
+    grow((rows[win] or vim.o.lines) - lines)
+    lines = rows[win] or vim.o.lines
     local from = before[win]
     local target, axis, first = taker(node, win)
     if from and target then
@@ -1704,6 +1744,7 @@ local function handed(saved, gone, opening)
     end
     node = prune(node, { [win] = true })
   end
+  grow(gain)
   return more, freed
 end
 -- the sizes nvim's closes of the gone windows with no zoom leave, `more`
@@ -1875,8 +1916,7 @@ local function closed_sizes(saved, gone, came, own, lost)
   -- before; the separator it leaves is the same either way
   local more, hands = {}, {}
   local node = saved.layout
-  local order = vim.tbl_keys(gone)
-  table.sort(order)
+  local order = close_order(saved, gone)
   for _, win in ipairs(order) do
     local was, from = zoomed[win], before[win]
     local target, axis, first = taker(node, win)
@@ -2233,6 +2273,12 @@ local function press()
         filled = tiled_area(),
         area = extent(),
       }
+      api.nvim_create_autocmd('WinClosed', {
+        group = api.nvim_create_augroup('view_zoom_closes', { clear = true }),
+        callback = function(args)
+          note_zoom_close(tonumber(args.match))
+        end,
+      })
       return
     end
   elseif type(saved) == 'table' then
@@ -2455,7 +2501,7 @@ local function press()
       end
       local low = kept_row(heights)
       if low then
-        keep_row(low, heights)
+        keep_row(low)
       end
     end
     if vim.o.cmdheight ~= cmdheight then
@@ -3512,7 +3558,7 @@ io.write(before .. ' -> ' .. widths() .. ' winwidth=' .. vim.o.winwidth)"
             let script = |split: &str| {
                 format!(
                     "vim.o.columns = 200
-vim.o.winwidth, vim.o.winheight = 60, 1
+vim.o.winwidth, vim.o.winheight = 60, 12
 vim.cmd('vsplit')
 _G.sets = 0
 vim.api.nvim_create_autocmd('OptionSet', {{ pattern = 'winwidth,winheight',
@@ -3536,7 +3582,11 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
             assert_eq!(seen, run_lua_entered(&script(own)), "enter={enter}");
             assert_eq!(
                 seen,
-                if enter { "60 15 sets=0" } else { "60 1 sets=0" },
+                if enter {
+                    "60 15 sets=0"
+                } else {
+                    "60 12 sets=0"
+                },
                 "enter={enter}"
             );
         }
@@ -3598,11 +3648,14 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
             // so the script runs from `-c`
             .args(if entered {
                 [
+                    // the script is read from Lua: `readfile('/dev/stdin')`
+                    // fails with E484 on Windows and leaves nvim running
                     "-c",
-                    "let g:script = readfile('/dev/stdin') | \
-                     autocmd VimEnter * ++once ++nested lua \
+                    "lua _G.view_test_script = io.read('*a')",
+                    "-c",
+                    "autocmd VimEnter * ++once ++nested lua \
                      local ok, err = pcall(assert(loadstring( \
-                     table.concat(vim.g.script, '\\n')))) \
+                     _G.view_test_script))) \
                      if not ok then io.stderr:write(tostring(err)) \
                      vim.cmd('cquit') end vim.cmd('qall!')",
                 ]
@@ -3630,7 +3683,7 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
             .expect("piped stdin")
             .write_all(script.as_bytes())
             .expect("the script reaches nvim");
-        let out = child.wait_with_output().expect("nvim exits");
+        let out = wait_bounded(child, Duration::from_secs(60));
         drop(socket);
         assert!(
             out.status.success(),
@@ -3638,6 +3691,43 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8(out.stdout).expect("utf-8")
+    }
+
+    /// Waits for `child` to exit and returns its output, killing it once
+    /// `limit` has passed, which leaves a status that is no success and a
+    /// line saying so ahead of what it wrote to stderr.
+    fn wait_bounded(mut child: std::process::Child, limit: Duration) -> std::process::Output {
+        use std::io::Read;
+        fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                if let Some(mut pipe) = pipe {
+                    let _ = pipe.read_to_end(&mut bytes);
+                }
+                bytes
+            })
+        }
+        let stdout = drain(child.stdout.take());
+        let stderr = drain(child.stderr.take());
+        let deadline = std::time::Instant::now() + limit;
+        let mut late = Vec::new();
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("nvim's status") {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                late = format!("nvim still running after {limit:?}\n").into_bytes();
+                break child.wait().expect("nvim's status");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        late.extend(stderr.join().expect("stderr reader"));
+        std::process::Output {
+            status,
+            stdout: stdout.join().expect("stdout reader"),
+            stderr: late,
+        }
     }
 
     /// The sizes `shares` gives `(weight, windows)` kids sharing `free`
@@ -5447,7 +5537,7 @@ for _, variant in ipairs({ 'closed', 'P back', 'tree back' }) do
         end
         api.nvim_set_current_win(x)
         if zoom then press(0, 2, true, again, false) end
-        local seen = sizes()
+        local seen = sizes() .. ' alt=' .. vim.fn.winnr('#')
         vim.cmd('tabclose')
         vim.o.laststatus, vim.o.showtabline = 2, 1
         return seen
@@ -5457,6 +5547,69 @@ for _, variant in ipairs({ 'closed', 'P back', 'tree back' }) do
 end",
         );
         assert_eq!(rows.len(), 36);
+        for (label, view, nvim) in rows {
+            assert_eq!(view, nvim, "{label}");
+        }
+    }
+
+    /// `tree | (X over F)` over `P`, a panel along the bottom, `F` holding
+    /// its height or absent, `X` zoomed, the tree and `P` closed in either
+    /// order with the screen grown a row between the closes, then the tree
+    /// opened again or not: the press lays the windows out as the same steps
+    /// with no zoom, where the grown row went to the windows along the foot
+    /// and a close there handed it on.
+    #[test]
+    fn the_press_after_the_screen_grew_and_the_foot_window_closed_lays_out_as_the_steps() {
+        let rows = paired(
+            "local cases = {}
+for _, variant in ipairs({ 'closed', 'tree back' }) do
+  for _, ls in ipairs({ 2, 3 }) do
+    for _, eq in ipairs({ false, true }) do
+      for _, held in ipairs({ false, true }) do
+      for _, first in ipairs({ 'tree', 'P' }) do
+        cases[#cases + 1] = { variant .. ' ls=' .. ls .. ' ea=' .. tostring(eq)
+          .. ' held=' .. tostring(held) .. ' ' .. first .. ' first',
+          function(zoom)
+          vim.o.laststatus = ls
+          vim.cmd('tabnew')
+          vim.o.equalalways = eq
+          local x = api.nvim_get_current_win()
+          if held then
+            vim.cmd('belowright 10split')
+            vim.wo.winfixheight = true
+            api.nvim_set_current_win(x)
+          end
+          local tree = side('topleft vertical new', 30)
+          vim.cmd('botright split')
+          local p = api.nvim_get_current_win()
+          api.nvim_win_set_height(p, 8)
+          vim.wo[p].winfixheight = true
+          api.nvim_set_current_win(x)
+          if zoom then
+            press(0, 1, false, { { tree, 30 }, { p, vim.NIL, 8 } }, false)
+          end
+          local closes = first == 'tree' and { tree, p } or { p, tree }
+          api.nvim_win_close(closes[1], true)
+          vim.o.lines = 31
+          api.nvim_win_close(closes[2], true)
+          local again = {}
+          if variant == 'tree back' then
+            again = { { side('topleft vertical new', 30), 30 } }
+          end
+          api.nvim_set_current_win(x)
+          if zoom then press(0, 2, true, again, false) end
+          local seen = sizes()
+          vim.cmd('tabclose')
+          vim.o.lines, vim.o.laststatus = 30, 2
+          return seen
+        end }
+      end
+      end
+    end
+  end
+end",
+        );
+        assert_eq!(rows.len(), 32);
         for (label, view, nvim) in rows {
             assert_eq!(view, nvim, "{label}");
         }
