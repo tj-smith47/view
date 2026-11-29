@@ -423,6 +423,9 @@ struct Setup {
     agent_open: bool,
     /// The config evens the windows out on a terminal resize.
     equalizes: bool,
+    /// The tree is resized by hand to this many columns before the zoom. It
+    /// runs only [`BY_HAND`] on [`BY_HAND_SHAPES`].
+    tree_by_hand: Option<u16>,
 }
 
 /// `vnth(k)` gives the number of the `k`th window that is neither the tree
@@ -601,6 +604,12 @@ fn session_in(setup: &Setup, build: &str) -> EngineSession {
     if !build.is_empty() {
         keys(&mut engine, build);
     }
+    if let Some(cols) = setup.tree_by_hand {
+        keys(
+            &mut engine,
+            &format!(":call win_execute(win_getid(v:lua.vtree()), 'vertical resize {cols}')<CR>"),
+        );
+    }
     engine
 }
 
@@ -735,6 +744,13 @@ fn as_unzoomed(action: &str) -> Option<&'static str> {
         "split" => Some(":split<CR>"),
         "only" => Some(":only<CR>"),
         "close" => Some(":close<CR>"),
+        "enter, then =" => Some(":{other}wincmd w<CR><C-w>="),
+        "enter, then vsplit" => Some(":{other}wincmd w<CR>:vsplit<CR>"),
+        "enter, then split" => Some(":{other}wincmd w<CR>:split<CR>"),
+        "float, then vsplit" => Some(
+            ":lua vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, \
+             { relative = 'editor', row = 1, col = 1, width = 5, height = 2 })<CR>:vsplit<CR>",
+        ),
         _ => None,
     }
 }
@@ -920,6 +936,8 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
     let tabs = build.contains(":tabnew");
     let tab_closed = tabs.then(|| reference(":tabclose<CR>"));
     let closed_there = wants("close other").then(|| reference(":{other}close<CR><C-w>="));
+    let entered_closed =
+        wants("enter, then close").then(|| reference(":{other}wincmd w<CR>:close<CR><C-w>="));
     // one window beside the tree, under a 'winwidth' of 1, shows the share
     // the terminal gives it, and nvim's <C-w>= from the cursor's window with
     // the tree held at that share gives what the row has room for
@@ -1263,6 +1281,10 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                         .or_else(|| standing_keys(action))
                         .or_else(|| residual_keys(action).map(str::to_string))
                         .or_else(|| (*action == "close other").then(|| ":{other}close<CR>".into()))
+                        .or_else(|| {
+                            (*action == "enter, then close")
+                                .then(|| ":{other}wincmd w<CR>:close<CR>".into())
+                        })
                         .unwrap_or_else(|| unreachable!("{action}"));
                     keys(&mut engine, &typed(&keys_of));
                 }
@@ -1656,16 +1678,21 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                      the same move alone",
                     );
                 }
-                "close other" => {
+                "close other" | "enter, then close" => {
                     let mut put_back = after.clone();
                     if after.zoom != 0 {
                         press(&mut engine);
                         put_back = read(&mut engine);
                         cell.note("press", &put_back, &before);
                     }
+                    let closed = if *action == "close other" {
+                        &closed_there
+                    } else {
+                        &entered_closed
+                    };
                     cell.same(
                         &put_back,
-                        closed_there.as_ref().unwrap(),
+                        closed.as_ref().unwrap(),
                         "closing another window put the layout back other than nvim's <C-w>= \
                      after the same close",
                     );
@@ -2149,7 +2176,7 @@ struct Shape {
     narrowings_only: bool,
 }
 
-const SETUPS: [Setup; 37] = [
+const SETUPS: [Setup; 39] = [
     Setup::new("s01", "base", ""),
     Setup::new("s02", "noequalalways", ":set noequalalways<CR>"),
     Setup::new("s03", "winwidth=60", ":set winwidth=60<CR>"),
@@ -2320,6 +2347,18 @@ const SETUPS: [Setup; 37] = [
             ":set laststatus=3<CR>",
         )
     },
+    Setup {
+        tree_by_hand: Some(30),
+        ..Setup::new("s38", "the tree resized by hand to 30", "")
+    },
+    Setup {
+        tree_by_hand: Some(30),
+        ..Setup::new(
+            "s39",
+            "the tree resized by hand to 30, noequalalways",
+            ":set noequalalways<CR>",
+        )
+    },
 ];
 
 impl Setup {
@@ -2337,6 +2376,7 @@ impl Setup {
             agent: None,
             agent_open: false,
             equalizes: false,
+            tree_by_hand: None,
         }
     }
 }
@@ -2760,6 +2800,44 @@ const AGENT_CYCLES: &[&str] = &[
     "both surfaces closed and the tree opened again from B",
 ];
 
+/// The actions that enter another window, or open a float, while the zoom
+/// stands and then act from there: an even-out or a split laid out as the
+/// same keys with no zoom, and a close put back as the same close and
+/// `<C-w>=` with no zoom, as a close of another window is.
+const ENTERED: &[&str] = &[
+    "enter, then =",
+    "enter, then vsplit",
+    "enter, then close",
+    "enter, then split",
+    "float, then vsplit",
+];
+
+/// The setups [`ENTERED`] runs under: the options nvim's entry of a window
+/// reads (`equalalways`, `winwidth`, `winheight`, the tree's side) and
+/// `[ui] fit_active`, which fits the window an action enters.
+const ENTERED_UNDER: &[&str] = &["s01", "s02", "s03", "s04", "s14", "s16"];
+
+/// The actions a setup with the tree resized by hand before the zoom runs.
+const BY_HAND: &[&str] = &[
+    "second",
+    "third",
+    "hand=",
+    "2<C-w>=",
+    "close",
+    "close other",
+    "vsplit",
+    "split",
+    "tree toggled",
+    "shrink",
+    "grow",
+    "round trip",
+];
+
+/// The layouts a setup with the tree resized by hand before the zoom runs
+/// on: the tree beside one buffer, beside a column, and beside a buffer over
+/// a list.
+const BY_HAND_SHAPES: &[&str] = &["l02", "l08", "l12"];
+
 /// The tree closed while zoomed and the agent panel opened where it stood.
 const AGENT_REPLACES: &str = "the tree closed and the agent opened";
 
@@ -3146,6 +3224,12 @@ fn actions(setup: &Setup, shape: &Shape) -> Vec<&'static str> {
     if CYCLED_UNDER.contains(&setup.id) && CYCLED_SHAPES.contains(&shape.id) {
         out.extend(TREE_CYCLES);
     }
+    if ENTERED_UNDER.contains(&setup.id) {
+        out.extend(ENTERED);
+    }
+    if setup.tree_by_hand.is_some() {
+        out.retain(|action| BY_HAND.contains(action) && BY_HAND_SHAPES.contains(&shape.id));
+    }
     if setup.equalizes {
         out.retain(|action| !EQUALIZER_REPLACES.contains(action));
     }
@@ -3237,6 +3321,7 @@ fn walked(setup: &Setup, shape: &Shape, action: &str) -> bool {
         .iter()
         .chain(UNZOOMED)
         .chain(TAB_ACTIONS)
+        .chain(ENTERED)
         .position(|a| *a == action)
         .unwrap_or(action.len());
     let cells = SETUPS.len() * SHAPES.len();
@@ -3658,5 +3743,6 @@ macro_rules! setup_tests {
 
 setup_tests!(
     s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19,
-    s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31, s32, s33, s34, s35, s36, s37
+    s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31, s32, s33, s34, s35, s36, s37, s38,
+    s39
 );

@@ -25137,6 +25137,46 @@ fn a_split_that_ends_the_zoom_under_fit_active_fits_the_window_it_entered() {
     );
 }
 
+/// `m`'s placement of the tree and two buffers with the cursor moved to
+/// `grid`.
+fn placed_with_cursor_in(tree: u64, a: u64, b: u64, grid: u64) -> Msg {
+    let Msg::Redraw(mut events) = tree_and_two_buffers_placed(tree, a, b) else {
+        unreachable!("a placement is a redraw");
+    };
+    events.insert(
+        events.len() - 1,
+        UiEvent::GridCursorGoto {
+            grid,
+            row: 0,
+            col: 0,
+        },
+    );
+    Msg::Redraw(events)
+}
+
+/// Under `[ui] fit_active`, a `<C-w>=` that ends the zoom from a window
+/// entered earlier while the zoom stood sends no fit: the action entered no
+/// window, and nvim alone leaves the evened layout.
+#[test]
+fn an_even_out_from_a_window_entered_while_zoomed_under_fit_active_fits_nothing() {
+    let mut m = focused_windowed_tree();
+    m.fit_active = true;
+    let mut m = verb_zoomed_on(m);
+    let _ = reported(&mut m, placed_with_cursor_in(1, 76, 1, 3), 1000, None);
+    assert!(!m.surfaces.zooms.is_empty(), "the entry ended the zoom");
+    let effects = reported(&mut m, placed_with_cursor_in(24, 27, 27, 3), 0, None);
+    assert!(
+        m.surfaces.zooms.is_empty(),
+        "the even-out left the zoom held"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::FitEntered { .. }))),
+        "a fit was sent for a window the even-out did not enter: {effects:?}"
+    );
+}
+
 /// The tree standing at 40 columns, off its 24-column share, beside two
 /// buffers, the first of them zoomed by the verb and shown zoomed.
 fn verb_zoomed_beside_a_tree_off_its_share() -> Model {

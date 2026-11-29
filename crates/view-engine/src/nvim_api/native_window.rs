@@ -1417,9 +1417,10 @@ pub(crate) const ZOOM_WINDOW_CHUNK: &str = concat!(
     layout_report_lua!(),
     row_set_lua!(),
     "\
--- each close noted with the screen's rows, once and in the order they ran
--- while the zoom stands: nvim's closes hand their cells on in that order,
--- and rows the screen gained go to the layout as it stood then
+-- each close of a window the zoom laid out noted with the screen's rows, in
+-- the order they ran while the zoom stands: nvim's closes hand their cells on
+-- in that order, and rows the screen gained go to the layout as it stood
+-- then; returns true, which deletes the autocmd, once no tabpage holds a zoom
 local function note_zoom_close(win)
   local ok, tab = pcall(vim.api.nvim_win_get_tabpage, win)
   if not ok then
@@ -1427,14 +1428,21 @@ local function note_zoom_close(win)
   end
   local zoom = vim.t[tab].view_zoom
   if type(zoom) ~= 'table' then
+    for _, other in ipairs(vim.api.nvim_list_tabpages()) do
+      if type(vim.t[other].view_zoom) == 'table' then
+        return
+      end
+    end
+    return true
+  end
+  local listed = false
+  for _, size in ipairs(zoom.sizes or {}) do
+    listed = listed or size[1] == win
+  end
+  if not listed then
     return
   end
   zoom.closes = zoom.closes or {}
-  for _, close in ipairs(zoom.closes) do
-    if close[1] == win then
-      return
-    end
-  end
   zoom.closes[#zoom.closes + 1] = { win, vim.o.lines }
   vim.t[tab].view_zoom = zoom
 end
@@ -2276,7 +2284,7 @@ local function press()
       api.nvim_create_autocmd('WinClosed', {
         group = api.nvim_create_augroup('view_zoom_closes', { clear = true }),
         callback = function(args)
-          note_zoom_close(tonumber(args.match))
+          return note_zoom_close(tonumber(args.match))
         end,
       })
       return
@@ -5491,7 +5499,8 @@ end",
     /// the column opened again, under every 'laststatus' and 'showtabline':
     /// the press lays the windows out as the toggles with no zoom do, under
     /// 'laststatus' 3 the row `P`'s separator stood on included, which nvim
-    /// keeps as a separator no window shows until the next split.
+    /// keeps as a separator no window shows until the next split, and with
+    /// the window autocommands the toggles fire and no more.
     #[test]
     fn the_press_after_a_bottom_panel_closed_past_a_held_window_lays_out_as_the_toggles() {
         let rows = paired(
@@ -5511,6 +5520,13 @@ for _, variant in ipairs({ 'closed', 'P back', 'tree back' }) do
         vim.o.laststatus, vim.o.showtabline = ls, stal
         vim.cmd('tabnew')
         vim.o.equalalways = false
+        local opened = 0
+        api.nvim_create_autocmd('WinNew', {
+          group = api.nvim_create_augroup('opened', { clear = true }),
+          callback = function()
+            opened = opened + 1
+          end,
+        })
         local x = api.nvim_get_current_win()
         local tree = variant == 'tree back'
           and side('topleft vertical new', 30) or nil
@@ -5538,6 +5554,8 @@ for _, variant in ipairs({ 'closed', 'P back', 'tree back' }) do
         api.nvim_set_current_win(x)
         if zoom then press(0, 2, true, again, false) end
         local seen = sizes() .. ' alt=' .. vim.fn.winnr('#')
+          .. ' opened=' .. opened
+        api.nvim_del_augroup_by_name('opened')
         vim.cmd('tabclose')
         vim.o.laststatus, vim.o.showtabline = 2, 1
         return seen
@@ -5552,12 +5570,13 @@ end",
         }
     }
 
-    /// `tree | (X over F)` over `P`, a panel along the bottom, `F` holding
-    /// its height or absent, `X` zoomed, the tree and `P` closed in either
-    /// order with the screen grown a row between the closes, then the tree
-    /// opened again or not: the press lays the windows out as the same steps
-    /// with no zoom, where the grown row went to the windows along the foot
-    /// and a close there handed it on.
+    /// `tree | (X over F)` over `P`, a panel along the bottom, the tree
+    /// holding both sizes as a surface does and `F` holding its height or
+    /// absent, `X` zoomed, the tree and `P` closed in either
+    /// order with the screen grown a row before, between or after the
+    /// closes, then the tree opened again or not: the press lays the windows
+    /// out as the same steps with no zoom, where the grown row went to the
+    /// windows along the foot and a close there handed it on.
     #[test]
     fn the_press_after_the_screen_grew_and_the_foot_window_closed_lays_out_as_the_steps() {
         let rows = paired(
@@ -5567,8 +5586,10 @@ for _, variant in ipairs({ 'closed', 'tree back' }) do
     for _, eq in ipairs({ false, true }) do
       for _, held in ipairs({ false, true }) do
       for _, first in ipairs({ 'tree', 'P' }) do
+      for grown = 0, 2 do
         cases[#cases + 1] = { variant .. ' ls=' .. ls .. ' ea=' .. tostring(eq)
-          .. ' held=' .. tostring(held) .. ' ' .. first .. ' first',
+          .. ' held=' .. tostring(held) .. ' ' .. first .. ' first'
+          .. ' grown=' .. grown,
           function(zoom)
           vim.o.laststatus = ls
           vim.cmd('tabnew')
@@ -5580,6 +5601,7 @@ for _, variant in ipairs({ 'closed', 'tree back' }) do
             api.nvim_set_current_win(x)
           end
           local tree = side('topleft vertical new', 30)
+          vim.wo[tree].winfixheight = true
           vim.cmd('botright split')
           local p = api.nvim_get_current_win()
           api.nvim_win_set_height(p, 8)
@@ -5589,12 +5611,16 @@ for _, variant in ipairs({ 'closed', 'tree back' }) do
             press(0, 1, false, { { tree, 30 }, { p, vim.NIL, 8 } }, false)
           end
           local closes = first == 'tree' and { tree, p } or { p, tree }
-          api.nvim_win_close(closes[1], true)
-          vim.o.lines = 31
-          api.nvim_win_close(closes[2], true)
+          for i, win in ipairs(closes) do
+            if grown == i - 1 then vim.o.lines = 31 end
+            api.nvim_win_close(win, true)
+          end
+          if grown == 2 then vim.o.lines = 31 end
           local again = {}
           if variant == 'tree back' then
-            again = { { side('topleft vertical new', 30), 30 } }
+            local back = side('topleft vertical new', 30)
+            vim.wo[back].winfixheight = true
+            again = { { back, 30 } }
           end
           api.nvim_set_current_win(x)
           if zoom then press(0, 2, true, again, false) end
@@ -5605,14 +5631,188 @@ for _, variant in ipairs({ 'closed', 'tree back' }) do
         end }
       end
       end
+      end
     end
   end
 end",
         );
-        assert_eq!(rows.len(), 32);
+        assert_eq!(rows.len(), 96);
+        let apart: Vec<_> = rows.iter().filter(|(_, view, nvim)| view != nvim).collect();
+        assert!(apart.is_empty(), "{apart:#?}");
+    }
+
+    /// `tree | (X over F)` over `P`, `X` zoomed and the tree and `P`
+    /// closed in either order from another tabpage, or with `WinClosed`
+    /// unannounced where the order of the ids is the order of the closes:
+    /// the press lays the windows out as the closes with no zoom. A close
+    /// nvim does not announce in another order is laid out in the order of
+    /// the ids.
+    #[test]
+    fn the_press_after_closes_from_another_tab_or_unannounced_lays_out_as_the_closes() {
+        let rows = paired(
+            "local cases = {}
+local hows = { 'plain', 'from another tab', 'noautocmd', 'eventignore' }
+for _, how in ipairs(hows) do
+  for _, held in ipairs({ false, true }) do
+    for _, first in ipairs({ 'tree', 'P' }) do
+      local unannounced = how == 'noautocmd' or how == 'eventignore'
+      if not unannounced or first == 'tree' then
+      local label = how .. ' held=' .. tostring(held) .. ' ' .. first
+        .. ' first'
+      cases[#cases + 1] = { label,
+        function(zoom)
+        vim.cmd('tabnew')
+        vim.o.equalalways = false
+        local x = api.nvim_get_current_win()
+        if held then
+          vim.cmd('belowright 10split')
+          vim.wo.winfixheight = true
+          api.nvim_set_current_win(x)
+        end
+        local tree = side('topleft vertical new', 30)
+        vim.cmd('botright split')
+        local p = api.nvim_get_current_win()
+        api.nvim_win_set_height(p, 8)
+        vim.wo[p].winfixheight = true
+        api.nvim_set_current_win(x)
+        if zoom then
+          press(0, 1, false, { { tree, 30 }, { p, vim.NIL, 8 } }, false)
+        end
+        local closes = first == 'tree' and { tree, p } or { p, tree }
+        local here = api.nvim_get_current_tabpage()
+        if how == 'from another tab' then vim.cmd('tabnew') end
+        for _, win in ipairs(closes) do
+          if how == 'noautocmd' then
+            vim.cmd(('noautocmd call nvim_win_close(%d, v:true)'):format(win))
+          elseif how == 'eventignore' then
+            vim.o.eventignore = 'WinClosed'
+            api.nvim_win_close(win, true)
+            vim.o.eventignore = ''
+          else
+            api.nvim_win_close(win, true)
+          end
+        end
+        if how == 'from another tab' then
+          vim.cmd('tabclose')
+          api.nvim_set_current_tabpage(here)
+        end
+        api.nvim_set_current_win(x)
+        if zoom then press(0, 2, true, {}, false) end
+        local seen = sizes() .. ' err=' .. vim.v.errmsg
+        vim.cmd('tabclose')
+        return seen
+      end }
+      end
+    end
+  end
+end",
+        );
+        assert_eq!(rows.len(), 12);
         for (label, view, nvim) in rows {
             assert_eq!(view, nvim, "{label}");
         }
+    }
+
+    /// A zoom notes the closes of the windows it laid out and no other,
+    /// floats included, and its `WinClosed` autocommand is gone after the
+    /// first close once no tabpage holds a zoom, whether the zoom ended at
+    /// the press or with its tabpage. A zoom standing on another tabpage
+    /// keeps it.
+    #[test]
+    fn the_zoom_notes_only_its_own_windows_and_drops_its_autocmd_once_none_stands() {
+        let seen = sized(
+            "local function count()
+  local ok, list = pcall(api.nvim_get_autocmds, { group = 'view_zoom_closes' })
+  return ok and #list or 0
+end
+local function closes()
+  return #((vim.t.view_zoom or {}).closes or {})
+end
+local function cycle(float)
+  local buf = api.nvim_create_buf(false, true)
+  local config = float
+      and { relative = 'editor', row = 1, col = 1, width = 5, height = 2 }
+    or { split = 'below' }
+  api.nvim_win_close(api.nvim_open_win(buf, false, config), true)
+end
+local out = {}
+vim.cmd('vsplit')
+local tree = side('topleft vertical new', 30)
+vim.cmd('wincmd l')
+out[#out + 1] = 'before ' .. count()
+press(0, 1, false, { { tree, 30 } }, false)
+cycle(true)
+cycle(false)
+out[#out + 1] = 'standing ' .. count() .. ' closes=' .. closes()
+press(0, 2, true, { { tree, 30 } }, false)
+out[#out + 1] = 'ended ' .. count()
+cycle(true)
+out[#out + 1] = 'closed after ' .. count()
+press(0, 3, false, { { tree, 30 } }, false)
+local home = api.nvim_get_current_tabpage()
+vim.cmd('tabnew')
+vim.cmd('vsplit')
+local other = side('topleft vertical new', 30)
+vim.cmd('wincmd l')
+press(0, 4, false, { { other, 30 } }, false)
+press(0, 5, true, { { other, 30 } }, false)
+cycle(false)
+out[#out + 1] = 'other ended ' .. count()
+vim.cmd('tabclose')
+api.nvim_set_current_tabpage(home)
+api.nvim_win_close(tree, true)
+out[#out + 1] = 'noted ' .. closes()
+vim.cmd('tabnew')
+vim.cmd('tabprevious')
+vim.cmd('tabclose')
+cycle(false)
+out[#out + 1] = 'tab closed ' .. count()
+io.write(table.concat(out, ', '))",
+        );
+        assert_eq!(
+            seen,
+            "before 0, standing 1 closes=0, ended 1, closed after 0, \
+             other ended 1, noted 1, tab closed 0"
+        );
+    }
+
+    /// The fit chunk's `entered` operation leaves the current window as it
+    /// is while a zoom stands on its tabpage and fits it once the zoom has
+    /// ended, as the fit on window entry does.
+    #[test]
+    fn the_fit_on_entry_run_for_the_current_window_skips_it_while_a_zoom_stands() {
+        let seen = sized(
+            "local fit = assert(loadstring([==[@FIT@]==]))
+local out = {}
+vim.cmd('vsplit')
+local tree = side('topleft vertical new', 30)
+vim.cmd('wincmd l')
+press(0, 1, false, { { tree, 30 } }, false)
+out[1] = sizes()
+fit('entered', 0)
+out[2] = sizes()
+press(0, 2, true, { { tree, 30 } }, false)
+out[3] = sizes()
+fit('entered', 0)
+out[4] = sizes()
+io.write(table.concat(out, ' | '))"
+                .replace("@FIT@", crate::nvim_api::fit::FIT_CHUNK)
+                .as_str(),
+        );
+        let steps: Vec<&str> = seen.split(" | ").collect();
+        assert_eq!(steps.len(), 4, "{seen}");
+        assert_eq!(steps[1], steps[0], "the zoomed window was fitted: {seen}");
+        assert_ne!(
+            steps[3], steps[2],
+            "the window was not fitted after the zoom: {seen}"
+        );
+        assert!(
+            steps[3]
+                .split(' ')
+                .nth(1)
+                .is_some_and(|w| w.starts_with("20x")),
+            "the window was fitted other than to 'winwidth': {seen}"
+        );
     }
 
     /// `A | F | P`, `P` a side panel and `F` holding its width or not, `A`

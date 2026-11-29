@@ -682,9 +682,14 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                 }
                 calls.extend(put_back);
                 // `[ui] fit_active` skips a window entered while the zoom
-                // stands, so the window the action left current is fitted
-                // once the zoom is gone, as its entry with no zoom was
-                if model.fit_active && report.current != record.win.0 {
+                // stands, so a window the action ending it entered is
+                // fitted once the zoom is gone, as its entry with no zoom
+                // was
+                if model.fit_active
+                    && previous
+                        .as_ref()
+                        .is_none_or(|before| before.current != report.current)
+                {
                     calls.push(Effect::Rpc(RpcCall::FitEntered {
                         inset_cols: model.look.inset().1,
                     }));
