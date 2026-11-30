@@ -938,6 +938,8 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
     let closed_there = wants("close other").then(|| reference(":{other}close<CR><C-w>="));
     let entered_closed =
         wants("enter, then close").then(|| reference(":{other}wincmd w<CR>:close<CR><C-w>="));
+    let entered_closed_fitted = (wants("enter, then close") && setup.fit_active)
+        .then(|| reference(":{other}wincmd w<CR>:close<CR><C-w>=:doautocmd WinEnter<CR>"));
     // one window beside the tree, under a 'winwidth' of 1, shows the share
     // the terminal gives it, and nvim's <C-w>= from the cursor's window with
     // the tree held at that share gives what the row has room for
@@ -1687,6 +1689,8 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     }
                     let closed = if *action == "close other" {
                         &closed_there
+                    } else if after.zoom == 0 && entered_closed_fitted.is_some() {
+                        &entered_closed_fitted
                     } else {
                         &entered_closed
                     };

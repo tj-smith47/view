@@ -24462,6 +24462,40 @@ fn a_width_a_zoom_leaves_the_tree_at_is_never_its_share() {
     );
 }
 
+/// A split made while the verb's zoom stood ends it with every window the
+/// zoom laid out still there and one more: the layout is put back as the
+/// split of the layout before the zoom, the tree among the windows put
+/// back, though the split's own evening out left it at no minimum.
+#[test]
+fn a_split_that_ends_the_zoom_puts_the_layout_back_with_the_tree() {
+    let mut m = verb_zoomed_beside_tree();
+    let Msg::Redraw(mut events) = tree_and_two_buffers_placed(19, 19, 20) else {
+        panic!("a layout is laid out by a redraw");
+    };
+    events.push(UiEvent::GridResize {
+        grid: 4,
+        width: 19,
+        height: 24,
+    });
+    events.push(UiEvent::WinPos {
+        grid: 4,
+        win: crate::events::WinHandle(1002),
+        startrow: 0,
+        startcol: 61,
+        width: 19,
+        height: 24,
+    });
+    let effects = reported(&mut m, Msg::Redraw(events), 0, None);
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Rpc(RpcCall::EvenOutZoom { sizes, .. })
+                if sizes.iter().any(|&(win, ..)| win == TREE_WIN.0)
+        )),
+        "the split's evened layout was taken as the put-back: {effects:?}"
+    );
+}
+
 /// A window that grew in width over the verb's zoom fills the screen only
 /// where each window beside it is at its minimum width: one beside it at
 /// its minimum height alone leaves the person's resize an ordinary one, and

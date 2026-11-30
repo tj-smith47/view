@@ -502,6 +502,21 @@ fn zoomed_elsewhere(record: &ZoomRecord, report: &LayoutReport) -> bool {
         })
 }
 
+/// Whether `report` carries every window the zoom `record` laid out and
+/// one window more: a split made while the zoom stood.
+fn split_since(record: &ZoomRecord, report: &LayoutReport) -> bool {
+    let came = report
+        .windows
+        .iter()
+        .filter(|window| size_in(&record.shown, window.win).is_none())
+        .count();
+    came == 1
+        && record
+            .shown
+            .iter()
+            .all(|&(win, ..)| report.windows.iter().any(|window| window.win == win))
+}
+
 /// The windows in `report` the zoom `record` made smaller and that are
 /// still where it left them.
 fn squeezed_by(record: &ZoomRecord, report: &LayoutReport) -> Vec<u64> {
@@ -551,7 +566,10 @@ fn squeezed_by(record: &ZoomRecord, report: &LayoutReport) -> Vec<u64> {
 /// by hand, a split, or a resize the config evened out, at once or from a
 /// scheduled callback) puts each surface it squeezed and that is still
 /// squeezed back at its share, and evens the windows around it out
-/// ([`put_back_calls`]). Closing the zoomed window evens out every window
+/// ([`put_back_calls`]). A split that ends it, with every window the zoom
+/// laid out still there ([`split_since`]), puts back every surface the zoom
+/// squeezed, since the split's own evening out can leave a surface at no
+/// minimum. Closing the zoomed window evens out every window
 /// left, with every surface on the tabpage at its share. When the person
 /// zoomed another window by hand, on width, on height or on both, or no
 /// surface is left squeezed, the zoom's saved layout is only dropped in
@@ -651,9 +669,10 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                     .windows
                     .iter()
                     .any(|window| window.win == record.win.0);
+                let split = split_since(&record, report);
                 let put_back = if closed {
                     put_back_after_close(model, report)
-                } else if zoomed_elsewhere(&record, report) {
+                } else if !split && zoomed_elsewhere(&record, report) {
                     Vec::new()
                 } else if screen_of(report) != record.screen {
                     // every window is larger than the zoom left it on a
@@ -667,7 +686,14 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                         .collect();
                     put_back_calls(model, &squeezed, model.grid_target())
                 } else {
-                    let squeezed = squeezed_by(&record, report);
+                    // a split's own evening out can give a surface the zoom
+                    // squeezed its cells, and nvim's split of the layout
+                    // before the zoom lays it out all the same
+                    let squeezed = if split {
+                        record.surfaces.clone()
+                    } else {
+                        squeezed_by(&record, report)
+                    };
                     let mut put_back =
                         put_back_calls(model, &squeezed, model.engine.grids().global().size());
                     for effect in &mut put_back {
@@ -688,7 +714,7 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                 if model.fit_active
                     && previous
                         .as_ref()
-                        .is_none_or(|before| before.current != report.current)
+                        .is_some_and(|before| before.current != report.current)
                 {
                     calls.push(Effect::Rpc(RpcCall::FitEntered {
                         inset_cols: model.look.inset().1,

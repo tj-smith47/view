@@ -1,18 +1,4 @@
 G1	s02	l16	unzoomed narrowing after a half closed	at 100 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
-G5	s02	l03	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l04	vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s04	l21	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
-G5	s13	l21	tree toggled	the tree closed and reopened while zoomed, then the zoom ended, left neither the layout before nor the same toggles with no zoom: <layout>
-G5	s01	l11	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s01	l12	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s01	l17	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s01	l19	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s01	l20	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s01	l21	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l03	float, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l04	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l04	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l04	float, then vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l06	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l07	enter, then split	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l08	enter, then split	the action laid out other than the same keys with no zoom: <layout>
@@ -23,51 +9,6 @@ G5	s02	l19	enter, then vsplit	the action laid out other than the same keys with 
 G5	s02	l20	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l21	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
 G5	s02	l23	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l02	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l03	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l04	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l05	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l06	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l09	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l10	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l10	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l11	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l11	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l12	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l13	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l14	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l15	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l16	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l17	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l17	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l19	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l19	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l20	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l20	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l21	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s03	l21	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s04	l07	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s04	l08	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s04	l11	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s04	l12	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s04	l17	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s04	l19	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s04	l20	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s04	l21	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l06	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l11	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l12	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l17	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l19	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l20	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l21	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s14	l23	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s16	l11	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s16	l12	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s16	l17	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s16	l19	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s16	l20	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s16	l21	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
 G6	s16	l07	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G6	s16	l08	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G7	s04	l07	laststatus=3	the press laid out other than the same change with no zoom: <layout>
@@ -408,11 +349,6 @@ G16	s26	l23	unzoomed round trip at 121	a shrink and a resize back left another l
 G20	s35	l07	both surfaces closed, the agent first, and the agent opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
 G20	s37	l07	both surfaces closed, the agent first, and the agent opened again	the surfaces closed and opened while zoomed, then the zoom ended, laid out other than the same toggles with no zoom: <layout>
 G21	s04	l20	enter, then =	the action laid out other than the same keys with no zoom: <layout>
-G21	s14	l03	enter, then close	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
-G21	s14	l04	enter, then close	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
-G21	s14	l09	enter, then close	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
-G21	s14	l10	enter, then close	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
-G21	s14	l11	enter, then close	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
 G21	s14	l23	enter, then close	closing another window put the layout back other than nvim's <C-w>= after the same close: <layout>
 G22	s38	l08	grow	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
 G22	s38	l12	grow	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
