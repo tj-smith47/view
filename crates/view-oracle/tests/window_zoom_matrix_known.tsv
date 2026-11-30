@@ -1,14 +1,4 @@
 G1	s02	l16	unzoomed narrowing after a half closed	at 100 columns view laid out other than nvim's <C-w>= held at each size in one session: <layout>
-G5	s02	l06	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l07	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l08	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l12	enter, then split	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l16	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l17	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l19	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l20	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l21	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
-G5	s02	l23	enter, then vsplit	the action laid out other than the same keys with no zoom: <layout>
 G6	s16	l07	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G6	s16	l08	<C-w>K	the press over a zoom that stood did not put the layout back: <layout>
 G7	s04	l07	laststatus=3	the press laid out other than the same change with no zoom: <layout>
