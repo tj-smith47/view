@@ -24496,6 +24496,64 @@ fn a_split_that_ends_the_zoom_puts_the_layout_back_with_the_tree() {
     );
 }
 
+/// A split that ends the verb's zoom on a tabpage with no surface is put
+/// back all the same: the press lays the split out as nvim's split of the
+/// layout before the zoom, where dropping the zoom alone would leave every
+/// other window at the one cell the zoom squeezed it to.
+#[test]
+fn a_split_that_ends_the_zoom_with_no_surface_is_put_back() {
+    let mut m = vsplit_model();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![UiEvent::GridCursorGoto {
+            grid: 6,
+            row: 0,
+            col: 0,
+        }]),
+    );
+    let _ = update(&mut m, window_invoke("zoom"));
+    let win = |grid, win, startcol, width| UiEvent::WinPos {
+        grid,
+        win: crate::events::WinHandle(win),
+        startrow: 0,
+        startcol,
+        width,
+        height: 24,
+    };
+    let _ = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            win(6, 1003, 0, 78),
+            win(5, 1002, 79, 1),
+            UiEvent::Flush,
+        ]),
+        1003,
+        None,
+    );
+    let effects = reported(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: 7,
+                width: 38,
+                height: 24,
+            },
+            win(7, 1004, 0, 38),
+            win(6, 1003, 39, 39),
+            win(5, 1002, 79, 1),
+            UiEvent::Flush,
+        ]),
+        0,
+        None,
+    );
+    assert!(
+        effects.iter().any(
+            |e| matches!(e, Effect::Rpc(RpcCall::EvenOutZoom { sizes, .. }) if sizes.is_empty())
+        ),
+        "no put-back was sent: {effects:?}"
+    );
+}
+
 /// A window that grew in width over the verb's zoom fills the screen only
 /// where each window beside it is at its minimum width: one beside it at
 /// its minimum height alone leaves the person's resize an ordinary one, and

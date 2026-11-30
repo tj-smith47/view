@@ -569,8 +569,9 @@ fn squeezed_by(record: &ZoomRecord, report: &LayoutReport) -> Vec<u64> {
 /// ([`put_back_calls`]). A split that ends it, with every window the zoom
 /// laid out still there ([`split_since`]), puts back every surface the zoom
 /// squeezed, since the split's own evening out can leave a surface at no
-/// minimum. Closing the zoomed window evens out every window
-/// left, with every surface on the tabpage at its share. When the person
+/// minimum, and is put back on a tabpage with no surface as well. Closing
+/// the zoomed window evens out every window left, with every surface on the
+/// tabpage at its share. When the person
 /// zoomed another window by hand, on width, on height or on both, or no
 /// surface is left squeezed, the zoom's saved layout is only dropped in
 /// nvim. A zoom over the one tiled window left, as `:only` leaves it, has
@@ -696,6 +697,14 @@ pub(super) fn on_layout(model: &mut Model, report: &LayoutReport) -> Vec<Effect>
                     };
                     let mut put_back =
                         put_back_calls(model, &squeezed, model.engine.grids().global().size());
+                    // the press puts back a split with no surface to size
+                    // all the same
+                    if split && put_back.is_empty() {
+                        put_back.push(Effect::Rpc(RpcCall::EvenOutZoom {
+                            generation: model.surfaces.next_layout_generation(),
+                            sizes: Vec::new(),
+                        }));
+                    }
                     for effect in &mut put_back {
                         if let Effect::Rpc(RpcCall::EvenOutZoom { sizes, .. }) = effect {
                             stood_before(&record, sizes);
