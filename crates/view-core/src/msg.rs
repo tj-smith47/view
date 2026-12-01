@@ -27,7 +27,7 @@ use std::time::Duration;
 use crate::events::UiEvent;
 use crate::grid::registry::GridId;
 use crate::model::MessageId;
-use crate::native::ai_event::{AiCommand, AiEvent};
+use crate::native::ai_event::{AgentId, AiCommand, AiEvent};
 use crate::native::mappings::{MappingClaim, MappingSpec};
 use crate::native::picker::{PickerItem, Source};
 
@@ -1081,6 +1081,12 @@ pub enum Msg {
     /// enum -- the same boundary [`Effect::Rpc`] draws in the other
     /// direction.
     Ai(AiEvent),
+    /// [`Msg::Ai`] from one named agent session. An untagged [`Msg::Ai`]
+    /// is the first session's.
+    AiFrom {
+        agent: AgentId,
+        event: AiEvent,
+    },
     /// The trust store's own answer to one [`Effect::AiTrustSet`], carried
     /// back by the bin's executor -- the only code with a `view-ai`
     /// dependency -- so `update()` can fold the durable fact into
@@ -2010,6 +2016,16 @@ pub enum Effect {
     /// on it -- see `EngineReadSnapshot`'s own doc for why an absent field
     /// and a failed read are the same state.
     AiPromptSubmit {
+        text: String,
+    },
+    /// [`Effect::Ai`] for one named agent session.
+    AiTo {
+        agent: AgentId,
+        command: AiCommand,
+    },
+    /// [`Effect::AiPromptSubmit`] for one named agent session.
+    AiSubmitTo {
+        agent: AgentId,
         text: String,
     },
 }

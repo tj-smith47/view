@@ -912,9 +912,9 @@ mod tests {
             // `initialize` request back is a malformed reply, so the
             // session reports `SessionCrashed` early and its watch is
             // correctly torn down. The slot still reads `Ready` here
-            // because that demotion is lazy while watch teardown is eager
-            // -- so this fixture can attest the worker and the child, and
-            // never the watch.
+            // because a closed slot is removed only by the next command
+            // while watch teardown is eager, so this fixture can attest
+            // the worker and the child, and never the watch.
             ai: crate::ai_worker::AiWorker::new(
                 view_ai::AgentSpec::Command(vec!["cat".to_string()]),
                 std::path::PathBuf::from("."),
@@ -937,12 +937,13 @@ mod tests {
         let ai_context_route = crate::ai_context_worker::OpsRoute::new(engine.handle.clone());
         let dead_pid = engine.pid();
 
-        channels
-            .ai
-            .dispatch(view_core::native::ai_event::AiCommand::Prompt {
+        channels.ai.dispatch_to(
+            view_core::native::ai_event::AgentId::FIRST,
+            view_core::native::ai_event::AiCommand::Prompt {
                 text: "hello".to_string(),
                 context: Vec::new(),
-            });
+            },
+        );
         wait_until(
             "the cat-backed AI session becomes Ready with a live child",
             || channels.ai.ready_pid_for_test().is_some(),
@@ -1061,7 +1062,7 @@ mod tests {
         // very same one `channels.ai` already held, not a fresh clone --
         // replacing `.with_ai(self.ai.clone())` with `.with_ai(AiWorker::new(...))`
         // in `LoopChannels::executor` would compile and pass every other
-        // assertion here, since a fresh worker's `Idle` slot never touches
+        // assertion here, since a fresh worker with no session never touches
         // the dying engine at all.
         let fresh_ai = fresh
             .executor

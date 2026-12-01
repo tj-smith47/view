@@ -4,14 +4,18 @@
 //! the piece `view-core` cannot own at all (it is pure, and provisioning
 //! does real I/O).
 //!
-//! An [`AiWorker`] is a handle two things share: `Executor::run`'s
-//! `Effect::Ai` arm, which forwards every command through [`AiWorker::dispatch`],
-//! and the background thread `dispatch` spawns the first time it is ever
-//! called with nothing running. Nothing here touches the loop thread beyond
-//! a channel send and a mutex lock around a handful of enum-variant swaps,
-//! both of which are the same non-blocking shape every other worker in this
-//! crate already uses (`clipboard.rs`, `tree-scan` in `runtime.rs`).
+//! An [`AiWorker`] is a handle two things share: the AI-context worker
+//! thread, which forwards every command through [`AiWorker::dispatch_to`],
+//! and the background thread `dispatch_to` spawns the first time an agent
+//! is asked for with nothing running. Every agent session the editor runs
+//! has its own slot in the one worker, and every event a session emits
+//! reaches the loop as [`Msg::AiFrom`], tagged with the agent it came from.
+//! Nothing here touches the loop thread beyond a channel send and a mutex
+//! lock around a handful of slot swaps, both of which are the same
+//! non-blocking shape every other worker in this crate already uses
+//! (`clipboard.rs`, `tree-scan` in `runtime.rs`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,14 +23,16 @@ use view_ai::{
     AgentLaunch, AgentSpec, AiError, AiSession, ClaudeCodeAdapter, ProvisionError, WatchHandle,
 };
 use view_core::msg::Msg;
-use view_core::native::ai_event::{AiCommand, AiEvent};
+use view_core::native::ai_event::{AgentId, AiCommand, AiEvent};
 
 use crate::runtime::spawn_or_log;
 use crate::wake::LoopSender;
 
-/// Where a project's one agent session stands.
+/// Where one agent session stands. An agent with no slot is idle: never
+/// asked for yet, or its last session ended or failed to start, and the
+/// next prompt for it spawns from there.
 ///
-/// `Spawning`'s `Vec<AiCommand>` is the only queue this module adds: once an
+/// `Spawning`'s `pending` is the only queue this module adds: once an
 /// [`AiSession`] exists, its own `send` already queues onto an unbounded
 /// channel the session task drains as soon as the protocol handshake lets
 /// it, so nothing here duplicates that. What `AiSession::send` cannot help
@@ -34,14 +40,25 @@ use crate::wake::LoopSender;
 /// provisioning and spawning run on a background thread precisely because
 /// they can block on a download, so a command that arrives while that
 /// thread is still working has nowhere else to wait.
+///
+/// `attempt` names the spawn that made the slot, and is the id of the
+/// slot's hold on the shared watch.
 enum AiSlot {
-    /// Never asked for yet, or the last spawn attempt failed and left
-    /// nothing running -- the next command tried again from here.
-    Idle,
     /// A background thread is resolving the agent and spawning it.
-    Spawning(Vec<AiCommand>),
+    Spawning {
+        attempt: u64,
+        pending: Vec<AiCommand>,
+    },
     /// A live session, taking every future command directly.
-    Ready(AiSession),
+    Ready { attempt: u64, session: AiSession },
+}
+
+impl AiSlot {
+    fn attempt(&self) -> u64 {
+        match self {
+            Self::Spawning { attempt, .. } | Self::Ready { attempt, .. } => *attempt,
+        }
+    }
 }
 
 /// Everything [`resolve_launch`] can fail with, folded into one type so
@@ -75,7 +92,7 @@ enum SpawnFailure {
 /// That indirection is what makes "provisioning never runs on the loop
 /// thread" a falsifiable claim instead of one only true of today's
 /// implementation: a resolver that sleeps for seconds, paired with an
-/// assertion that `dispatch` still returns in milliseconds, fails the
+/// assertion that `dispatch_to` still returns in milliseconds, fails the
 /// moment the resolve-and-spawn step is inlined onto the calling thread --
 /// a mutation a merely fast-failing fixture (a nonexistent program) cannot
 /// distinguish from the real off-thread behavior it is supposed to prove.
@@ -155,60 +172,108 @@ fn provisioning_notice(spec: &AgentSpec) -> Option<String> {
     ))
 }
 
-/// The one slot an [`AiWorker`] and every clone of it share for whichever
-/// out-of-band write watch is currently running.
+/// The out-of-band write watch every agent session of one worker shares.
+/// It runs while at least one spawn attempt holds it.
 ///
-/// `generation` and `stopped` are what make start-versus-stop ordering
-/// irrelevant instead of load-bearing. `AiSession::spawn` returns before
-/// its own async event loop has necessarily run, so a child that exits as
-/// fast as `true` can have the crash-forwarding closure ask for a stop
-/// before the spawning thread has published anything at all -- and a stop
-/// that arrives first must still be honoured, or the watch outlives the
-/// session it belonged to with nothing left to stop it. Recording the stop
-/// against the generation it was meant for gives that answer by
-/// construction, on any interleaving, with no ordering constraint left on
-/// the caller.
+/// A hold is taken by the attempt's id when its slot is made, and let go
+/// when that session ends, fails to start or is shut down. A hold kept by
+/// id is let go at most once, and a late one from a session that is
+/// already gone touches nothing but its own hold. A
+/// start that finds its own hold already let go tears the watch it just
+/// made down, so a session that ends before its watch has started cannot
+/// leave one running.
 #[derive(Default)]
-struct WatchSlot {
-    /// The live watch for [`Self::generation`], once one has been published
-    /// and not yet stopped.
+struct SharedWatch {
     handle: Option<WatchHandle>,
-    /// Which spawn attempt this slot currently belongs to. A stop or a
-    /// publish naming an older generation is a late message from a session
-    /// that is already gone, and is ignored rather than allowed to tear
-    /// down its successor's watch.
-    generation: u64,
-    /// Whether [`Self::generation`]'s watch has already been asked to stop.
-    stopped: bool,
+    holders: BTreeSet<u64>,
 }
 
-type Watch = Arc<Mutex<WatchSlot>>;
-
-fn lock(watch: &Watch) -> std::sync::MutexGuard<'_, WatchSlot> {
-    watch.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Claims the slot for a new spawn attempt, stopping whatever the previous
-/// one left running, and answers the generation every later [`start_watch`]
-/// and [`stop_watch`] call for that attempt must name.
-fn begin_watch(watch: &Watch) -> u64 {
-    let mut slot = lock(watch);
-    if let Some(handle) = slot.handle.take() {
-        handle.stop();
+impl SharedWatch {
+    /// Lets go of `attempt`'s hold, stopping the watch when no hold is left.
+    fn drop_hold(&mut self, attempt: u64) {
+        self.holders.remove(&attempt);
+        if self.holders.is_empty() {
+            if let Some(handle) = self.handle.take() {
+                handle.stop();
+            }
+        }
     }
-    slot.generation += 1;
-    slot.stopped = false;
-    slot.generation
+
+    /// Whether `attempt` still holds the watch and nothing has started it.
+    fn wants_start(&self, attempt: u64) -> bool {
+        self.holders.contains(&attempt) && self.handle.is_none()
+    }
 }
 
-/// Starts the out-of-band write watcher over `cwd` and publishes it into
-/// `watch` for `generation`.
+/// Everything an [`AiWorker`] and its clones share, behind the one lock
+/// this module takes. Nothing sends on the loop channel or waits on a
+/// child while holding it.
+#[derive(Default)]
+struct WorkerState {
+    agents: Vec<(AgentId, AiSlot)>,
+    watch: SharedWatch,
+    next_attempt: u64,
+    /// Set by [`AiWorker::shutdown`]: no session starts after it.
+    closed: bool,
+}
+
+impl WorkerState {
+    fn slot_mut(&mut self, agent: AgentId) -> Option<&mut AiSlot> {
+        self.agents
+            .iter_mut()
+            .find(|(id, _)| *id == agent)
+            .map(|(_, slot)| slot)
+    }
+
+    fn remove(&mut self, agent: AgentId) -> Option<AiSlot> {
+        let index = self.agents.iter().position(|(id, _)| *id == agent)?;
+        Some(self.agents.swap_remove(index).1)
+    }
+
+    /// Makes `agent`'s slot for a new spawn that owes `first` a reply, and
+    /// answers the attempt it holds the watch under.
+    fn begin_spawn(&mut self, agent: AgentId, first: AiCommand) -> u64 {
+        let attempt = self.next_attempt;
+        self.next_attempt += 1;
+        self.watch.holders.insert(attempt);
+        self.agents.push((
+            agent,
+            AiSlot::Spawning {
+                attempt,
+                pending: vec![first],
+            },
+        ));
+        attempt
+    }
+
+    /// Takes `agent`'s slot out while it is still spawning, answering the
+    /// commands queued on it. A spawning slot is only ever taken by the
+    /// thread spawning it or by shutdown, so an agent has at most one.
+    fn take_spawning(&mut self, agent: AgentId) -> Option<Vec<AiCommand>> {
+        let index = self.agents.iter().position(|(id, _)| *id == agent)?;
+        let AiSlot::Spawning { pending, .. } = &mut self.agents[index].1 else {
+            return None;
+        };
+        let pending = std::mem::take(pending);
+        self.agents.swap_remove(index);
+        Some(pending)
+    }
+}
+
+type Shared = Arc<Mutex<WorkerState>>;
+
+fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, WorkerState> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts the out-of-band write watcher over `cwd` for `attempt`, unless
+/// the watch is already running or `attempt` no longer holds it.
 ///
-/// A watch published into a slot that has already been stopped -- or that
-/// a newer spawn attempt has already claimed -- is torn down here and now
-/// rather than left running: that is the whole point of the generation, and
-/// it is why nothing outside this function has to care whether a start
-/// races its own session's crash.
+/// The watcher starts outside the lock, so a hold let go meanwhile, or a
+/// watch another attempt published first, is checked again before this
+/// one is published; a watch that lost either race is stopped here.
+/// `between` runs in that window, after the start and before the second
+/// check.
 ///
 /// Starting is best-effort in that a failure never fails the spawn: the
 /// watcher is the safety net for a write path ACP itself cannot see or
@@ -216,7 +281,16 @@ fn begin_watch(watch: &Watch) -> u64 {
 /// *can* route, which work with no watch running at all. It is not silent,
 /// though -- `docs/ai.md` tells the user detection is on, so a session
 /// running without it says so through `Msg::ExternalWatchDegraded`.
-fn start_watch(watch: &Watch, generation: u64, cwd: &Path, msg: &LoopSender) {
+fn start_watch(
+    shared: &Shared,
+    attempt: u64,
+    cwd: &Path,
+    msg: &LoopSender,
+    between: impl FnOnce(),
+) {
+    if !lock(shared).watch.wants_start(attempt) {
+        return;
+    }
     let emit = msg.clone();
     let handle = match view_ai::spawn_watch(cwd, move |m| {
         let _ = emit.send(m);
@@ -229,36 +303,39 @@ fn start_watch(watch: &Watch, generation: u64, cwd: &Path, msg: &LoopSender) {
             return;
         }
     };
-    let mut slot = lock(watch);
-    if slot.generation != generation || slot.stopped {
-        drop(slot);
+    between();
+    let mut state = lock(shared);
+    if !state.watch.wants_start(attempt) {
+        drop(state);
         handle.stop();
         return;
     }
-    slot.handle = Some(handle);
+    state.watch.handle = Some(handle);
 }
 
-/// Stops `generation`'s out-of-band write watch, whether or not it has been
-/// published yet. Idempotent, and a no-op for a generation the slot has
-/// already moved past.
-fn stop_watch(watch: &Watch, generation: u64) {
-    let mut slot = lock(watch);
-    if slot.generation != generation {
-        return;
-    }
-    slot.stopped = true;
-    if let Some(handle) = slot.handle.take() {
-        handle.stop();
+/// `msg` from `agent`'s session, its agent event tagged with `agent`.
+fn tagged(agent: AgentId, msg: Msg) -> Msg {
+    match msg {
+        Msg::Ai(event) => Msg::AiFrom { agent, event },
+        other => other,
     }
 }
 
-/// The bin's handle on one project's agent session.
+/// The crash `agent` reports with `message`.
+fn crashed(agent: AgentId, message: String) -> Msg {
+    Msg::AiFrom {
+        agent,
+        event: AiEvent::SessionCrashed { message },
+    }
+}
+
+/// The bin's handle on one project's agent sessions.
 ///
-/// Cheap to clone (an `Arc` and two owned small values): a restarted engine
-/// gets a fresh [`crate::runtime::Executor`] wired to the same worker, so a
-/// session already running (or already being spawned) survives an engine
-/// restart exactly the way the clipboard and picker workers do -- see
-/// `LoopChannels`'s own doc.
+/// Cheap to clone (an `Arc` and a few owned small values): a restarted
+/// engine gets a fresh [`crate::runtime::Executor`] wired to the same
+/// worker, so a session already running (or already being spawned) survives
+/// an engine restart exactly the way the clipboard and picker workers do --
+/// see `LoopChannels`'s own doc.
 #[derive(Clone)]
 pub(crate) struct AiWorker {
     agent_spec: AgentSpec,
@@ -266,16 +343,9 @@ pub(crate) struct AiWorker {
     /// The home directory each session writes paths under from `~`.
     home: Option<PathBuf>,
     msg: LoopSender,
-    slot: Arc<Mutex<AiSlot>>,
+    shared: Shared,
     resolver: Resolver,
     spawner: Spawner,
-    /// The out-of-band write watcher for whichever session is currently
-    /// `Ready`. Started as a spawn begins and stopped the moment that
-    /// session's own `SessionCrashed` is observed -- see
-    /// [`Self::spawn_in_background`]'s own doc for why that is eager, not
-    /// the lazy `Ready`-to-`Idle` demotion [`Self::dispatch`] does for the
-    /// slot itself, and [`WatchSlot`]'s for why the two never race.
-    watch: Watch,
 }
 
 impl AiWorker {
@@ -302,10 +372,9 @@ impl AiWorker {
             cwd,
             home: None,
             msg,
-            slot: Arc::new(Mutex::new(AiSlot::Idle)),
+            shared: Shared::default(),
             resolver,
             spawner,
-            watch: Watch::default(),
         }
     }
 
@@ -342,52 +411,74 @@ impl AiWorker {
         Self::with_seams(agent_spec, cwd, msg, Arc::new(resolve_launch), spawner)
     }
 
-    /// Hands `command` to the live session, buffers it for the one still
-    /// being spawned, or starts a spawn and buffers it as the first command
-    /// that spawn owes a reply to. Never blocks: the lock guards a handful
-    /// of enum swaps and, at most, one unbounded-channel send
+    /// Hands `command` to `agent`'s live session, buffers it for the one
+    /// still being spawned, or starts a spawn and buffers it as the first
+    /// command that spawn owes a reply to. Never blocks: the lock guards a
+    /// handful of slot swaps and, at most, one unbounded-channel send
     /// ([`AiSession::send`]), none of which wait on the agent itself.
     ///
-    /// Only [`AiCommand::Prompt`] against an [`AiSlot::Idle`] slot starts a
-    /// spawn: every other command has nothing to answer it yet, so
-    /// provisioning an agent only to hand it a `Cancel` (or a permission
-    /// answer to a request it never made) would be work with no purpose,
-    /// paid for by whichever command happened to arrive first. Those
-    /// commands instead surface "no active session" through the same
-    /// [`AiEvent::SessionCrashed`] path a genuine crash reports through
-    /// (see that event's own doc), rather than a silent no-op the user has
-    /// no way to notice.
+    /// Only [`AiCommand::Prompt`] for an idle agent starts a spawn: every
+    /// other command has nothing to answer it yet, so provisioning an agent
+    /// only to hand it a `Cancel` (or a permission answer to a request it
+    /// never made) would be work with no purpose, paid for by whichever
+    /// command happened to arrive first. Those commands instead surface "no
+    /// active session" through the same [`AiEvent::SessionCrashed`] path a
+    /// genuine crash reports through (see that event's own doc), rather
+    /// than a silent no-op the user has no way to notice. After
+    /// [`Self::shutdown`] every agent is idle and nothing spawns.
     ///
-    /// A [`AiSlot::Ready`] session whose channel has already closed is
-    /// treated the same as [`AiSlot::Idle`]: the session task exits only
-    /// after emitting its own crash event on every path (see
-    /// [`AiSession::is_closed`]'s doc), so falling through here is what
-    /// turns the next `Prompt` into a restart instead of a permanent silent
-    /// sink for every command sent to a session that is already gone.
-    pub(crate) fn dispatch(&self, command: AiCommand) {
-        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(&*slot, AiSlot::Ready(session) if session.is_closed()) {
-            *slot = AiSlot::Idle;
+    /// A `Ready` session whose channel has already closed is removed and
+    /// its watch hold let go, and the agent is then treated as idle: the
+    /// next `Prompt` restarts it instead of vanishing into a session that
+    /// is already gone. The session's channel closes before it reports its
+    /// crash, and dropping the session cancels that report, so the hold is
+    /// let go here as well as in the crash.
+    pub(crate) fn dispatch_to(&self, agent: AgentId, command: AiCommand) {
+        let mut state = lock(&self.shared);
+        let mut ended = None;
+        // a closed session may not have reported its crash yet, and dropping
+        // it cancels that report, so its hold is let go here
+        if matches!(state.slot_mut(agent), Some(AiSlot::Ready { session, .. }) if session.is_closed())
+        {
+            ended = state.remove(agent);
+            if let Some(slot) = &ended {
+                state.watch.drop_hold(slot.attempt());
+            }
         }
-        match &mut *slot {
-            AiSlot::Ready(session) => session.send(command),
-            AiSlot::Spawning(pending) => pending.push(command),
-            AiSlot::Idle if matches!(command, AiCommand::Prompt { .. }) => {
-                *slot = AiSlot::Spawning(vec![command]);
-                drop(slot);
-                self.spawn_in_background();
+        let closed = state.closed;
+        let spawn = match state.slot_mut(agent) {
+            Some(AiSlot::Ready { session, .. }) => {
+                session.send(command);
+                None
             }
-            AiSlot::Idle => {
-                drop(slot);
-                let _ = self.msg.send(Msg::Ai(AiEvent::SessionCrashed {
-                    message: "no active AI session for this command".to_string(),
-                }));
+            Some(AiSlot::Spawning { pending, .. }) => {
+                pending.push(command);
+                None
             }
+            None if !closed && matches!(command, AiCommand::Prompt { .. }) => {
+                Some(state.begin_spawn(agent, command))
+            }
+            None => {
+                drop(state);
+                drop(ended);
+                let _ = self.msg.send(crashed(
+                    agent,
+                    "no active AI session for this command".to_string(),
+                ));
+                return;
+            }
+        };
+        // outside the lock: dropping a session signals its child
+        drop(state);
+        drop(ended);
+        if let Some(attempt) = spawn {
+            self.spawn_in_background(agent, attempt);
         }
     }
 
-    /// Ends whatever session this worker holds, signalling the agent child
-    /// before the caller leaves.
+    /// Ends every session this worker holds, signalling each agent child
+    /// before the caller leaves, stops the shared watch, and refuses every
+    /// later spawn.
     ///
     /// Called from the loop thread on the way out rather than left to the
     /// `Arc`'s own refcount: `AiSession`'s `Drop` is what signals the child,
@@ -395,33 +486,44 @@ impl AiWorker {
     /// holds a clone and only drops it after its job channel closes, which
     /// is strictly after the loop has already gone. `main` then reaches
     /// `std::process::exit`, destructors are skipped, and the adapter
-    /// outlives the editor it was answering.
+    /// outlives the editor it was answering. That same thread can still
+    /// dispatch a prompt it read context for after this ran, which is why
+    /// nothing spawns afterwards; a spawn already running when this ran
+    /// drops the session it made.
     ///
-    /// One non-blocking kill syscall plus a background runtime shutdown (see
-    /// [`AiSession`]'s own `Drop`), so it costs the exit nothing measurable
-    /// and cannot hang it.
+    /// One non-blocking kill syscall per session plus a background runtime
+    /// shutdown (see [`AiSession`]'s own `Drop`), so it costs the exit
+    /// nothing measurable and cannot hang it.
     pub(crate) fn shutdown(&self) {
-        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        let ended = std::mem::replace(&mut *slot, AiSlot::Idle);
+        let mut state = lock(&self.shared);
+        state.closed = true;
+        let ended = std::mem::take(&mut state.agents);
+        for (_, slot) in &ended {
+            state.watch.drop_hold(slot.attempt());
+        }
         // outside the lock: the session task's own paths take it, and there
         // is no reason to hold it across a syscall
-        drop(slot);
+        drop(state);
         drop(ended);
     }
 
-    /// The live child's OS process id, if the slot is `Ready` and its
-    /// session still holds one -- `None` for `Idle`, `Spawning`, or a
-    /// `Ready` session whose child has already been reaped. Exists only for
-    /// the restart-survival test in `recovery.rs`: proof, from outside the
-    /// worker, that a session observed before some event and one observed
-    /// after it are the same live child, not one that quietly restarted in
-    /// between.
+    /// The first agent's live child process id, if its session is `Ready`
+    /// and still holds one. Exists only for the restart-survival test in
+    /// `recovery.rs`: proof, from outside the worker, that a session
+    /// observed before some event and one observed after it are the same
+    /// live child, not one that quietly restarted in between.
     #[cfg(all(test, unix))]
     pub(crate) fn ready_pid_for_test(&self) -> Option<u32> {
-        let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        match &*slot {
-            AiSlot::Ready(session) => session.pid(),
-            AiSlot::Idle | AiSlot::Spawning(_) => None,
+        self.ready_pid(AgentId::FIRST)
+    }
+
+    /// `agent`'s live child process id, if its session is `Ready` and
+    /// still holds one.
+    #[cfg(all(test, unix))]
+    fn ready_pid(&self, agent: AgentId) -> Option<u32> {
+        match lock(&self.shared).slot_mut(agent) {
+            Some(AiSlot::Ready { session, .. }) => session.pid(),
+            Some(AiSlot::Spawning { .. }) | None => None,
         }
     }
 
@@ -434,7 +536,7 @@ impl AiWorker {
     /// question.
     #[cfg(all(test, unix))]
     pub(crate) fn is_same_worker_as(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.slot, &other.slot) && Arc::ptr_eq(&self.watch, &other.watch)
+        Arc::ptr_eq(&self.shared, &other.shared)
     }
 
     /// Whether an out-of-band write watch is currently published for this
@@ -444,20 +546,28 @@ impl AiWorker {
     /// all one question asked from outside the worker.
     #[cfg(test)]
     pub(crate) fn watch_is_running(&self) -> bool {
-        lock(&self.watch).handle.is_some()
+        lock(&self.shared).watch.handle.is_some()
     }
 
-    /// Runs [`resolve_launch`] and [`AiSession::spawn`] on their own thread,
-    /// since provisioning may download an adapter and neither may ever run
-    /// on the loop thread (see `AiSession::spawn`'s own latency doc, carried
-    /// here for the resolve step ahead of it).
+    /// How many spawn attempts hold the shared watch.
+    #[cfg(test)]
+    fn watch_holders(&self) -> usize {
+        lock(&self.shared).watch.holders.len()
+    }
+
+    /// Runs [`resolve_launch`] and [`AiSession::spawn`] for `agent`'s
+    /// `attempt` on their own thread, since provisioning may download an
+    /// adapter and neither may ever run on the loop thread (see
+    /// `AiSession::spawn`'s own latency doc, carried here for the resolve
+    /// step ahead of it).
     ///
     /// On success, every command buffered while this ran is sent to the new
     /// session, in order, before the slot is published as `Ready` -- so
     /// nothing dispatched during the spawn is lost, and nothing sent after
-    /// it publishes can overtake what arrived first.
+    /// it publishes can overtake what arrived first. Every event the
+    /// session emits reaches the loop tagged with `agent`.
     ///
-    /// On failure, the slot returns to `Idle` (the next command tries again
+    /// On failure, the slot is removed (the next command tries again
     /// rather than being permanently refused by one bad attempt), and the
     /// failure is reported as [`AiEvent::SessionCrashed`] -- the same event
     /// a session that started and later died reports, which already reads
@@ -468,118 +578,94 @@ impl AiWorker {
     /// never carried out.
     ///
     /// If the OS itself refuses the worker thread (`self.spawner` returns
-    /// `false`), nothing will ever drain the `Spawning` slot `dispatch`
-    /// already published, so this resets it to `Idle` and reports
-    /// `SessionCrashed` right here, on the calling thread -- unlike
-    /// `Effect::TreeGitScan`'s own same-condition handling (`runtime.rs`),
-    /// which leaves its state permanently frozen because nothing there
-    /// depends on retrying; an AI turn a user is waiting on must not wedge
-    /// silently the same way.
+    /// `false`), nothing will ever drain the `Spawning` slot `dispatch_to`
+    /// already published, so this removes it and reports `SessionCrashed`
+    /// right here, on the calling thread -- unlike `Effect::TreeGitScan`'s
+    /// own same-condition handling (`runtime.rs`), which leaves its state
+    /// permanently frozen because nothing there depends on retrying; an AI
+    /// turn a user is waiting on must not wedge silently the same way.
     ///
     /// ## The watcher's own lifetime
     ///
     /// A successful resolve also starts [`view_ai::spawn_watch`] over `cwd`
-    /// -- already the trusted project root, since [`AiCommand::Prompt`]
-    /// cannot reach this worker until `view-core`'s own trust gate has
-    /// granted it (`update/mod.rs`'s `open_ai_trust_prompt` arm) -- so no
-    /// separate trust check belongs here. Which side of `AiSession::spawn`
-    /// it starts on is deliberately not load-bearing: the generation
-    /// [`begin_watch`] claims on the dispatching thread is what makes a
-    /// stop that arrives before the start still win (see [`WatchSlot`]),
-    /// so a child that exits as fast as `true` cannot leave a watch running
-    /// past the session it belonged to on any interleaving.
-    ///
-    /// The watch is stopped eagerly -- inside the per-event closure the
-    /// instant that session's own `SessionCrashed` is observed, and again
-    /// on this thread if resolving succeeded but the spawn itself failed --
-    /// rather than left to [`Self::dispatch`]'s lazy `Ready`-to-`Idle`
-    /// demotion: that demotion only runs on the *next* command, which may
-    /// be arbitrarily far in the future (or never), and a watcher left
-    /// running past its session's death would go on driving `checktime`
-    /// (and popping conflict prompts) for writes no agent is left to have
-    /// made.
+    /// when no other session already has -- `cwd` is already the trusted
+    /// project root, since [`AiCommand::Prompt`] cannot reach this worker
+    /// until `view-core`'s own trust gate has granted it (`update/mod.rs`'s
+    /// `open_ai_trust_prompt` arm) -- so no separate trust check belongs
+    /// here. The watch runs while any attempt holds it (see
+    /// [`SharedWatch`]), and `attempt` lets go of its hold eagerly: inside
+    /// the per-event closure the instant that session's own
+    /// `SessionCrashed` is observed, on this thread if the spawn failed,
+    /// when [`Self::dispatch_to`] drops a closed session, and in
+    /// [`Self::shutdown`]. Leaving it to that drop alone would wait for the
+    /// *next* command, which may be arbitrarily far in the future (or
+    /// never), and a watcher left running past the last session's death
+    /// would go on driving `checktime` (and popping conflict prompts) for
+    /// writes no agent is left to have made.
     ///
     /// Registering the tree is not on this path at all: `spawn_watch`
     /// returns as soon as the backend and its thread exist and walks the
     /// project on that thread (see `view_ai::watch::spawn`), so the user's
     /// first prompt never waits on it.
-    fn spawn_in_background(&self) {
+    fn spawn_in_background(&self, agent: AgentId, attempt: u64) {
         let agent_spec = self.agent_spec.clone();
         let cwd = self.cwd.clone();
         let home = self.home.clone();
-        let slot = Arc::clone(&self.slot);
-        let watch = Arc::clone(&self.watch);
-        let watch_generation = begin_watch(&watch);
+        let shared = Arc::clone(&self.shared);
         let msg = self.msg.clone();
         let resolver = Arc::clone(&self.resolver);
         let started = (self.spawner)(Box::new(move || {
-            let emit_tx = msg.clone();
-            let watch_for_events = Arc::clone(&watch);
-            let watch_for_start = Arc::clone(&watch);
-            let msg_for_start = msg.clone();
-            let cwd_for_start = cwd.clone();
             if let Some(detail) = provisioning_notice(&agent_spec) {
                 let _ = msg.send(Msg::AiProvisioning { detail });
             }
             let result = launch_for(&resolver, &agent_spec, &cwd, home).and_then(|launch| {
+                start_watch(&shared, attempt, &cwd, &msg, || {});
+                let shared = Arc::clone(&shared);
                 let emit_tx = msg.clone();
-                start_watch(
-                    &watch_for_start,
-                    watch_generation,
-                    &cwd_for_start,
-                    &msg_for_start,
-                );
                 AiSession::spawn(
                     launch,
                     Box::new(move |event| {
                         if matches!(&event, Msg::Ai(AiEvent::SessionCrashed { .. })) {
-                            stop_watch(&watch_for_events, watch_generation);
+                            lock(&shared).watch.drop_hold(attempt);
                         }
-                        let _ = emit_tx.send(event);
+                        let _ = emit_tx.send(tagged(agent, event));
                     }),
                 )
                 .map_err(SpawnFailure::from)
             });
-            let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-            let pending = match std::mem::replace(&mut *guard, AiSlot::Idle) {
-                AiSlot::Spawning(pending) => pending,
-                // only this thread ever moves the slot out of `Spawning`,
-                // and only one spawn runs per `Idle` -> `Spawning`
-                // transition, so every other shape here is unreachable;
-                // still handled rather than assumed, with nothing lost, in
-                // case a future caller changes that invariant
-                other => {
-                    *guard = other;
-                    Vec::new()
-                }
-            };
-            match result {
-                Ok(session) => {
+            let mut state = lock(&shared);
+            let pending = state.take_spawning(agent);
+            match (result, pending) {
+                (Ok(session), Some(pending)) => {
                     for command in pending {
                         session.send(command);
                     }
-                    *guard = AiSlot::Ready(session);
+                    state
+                        .agents
+                        .push((agent, AiSlot::Ready { attempt, session }));
                 }
-                Err(err) => {
-                    drop(guard);
-                    // idempotent whether or not the failure happened
-                    // before or after the `start_watch` call above (a
-                    // resolver failure never reaches it at all; a spawn
-                    // failure after a successful resolve did)
-                    stop_watch(&watch, watch_generation);
-                    let _ = emit_tx.send(Msg::Ai(AiEvent::SessionCrashed {
-                        message: format!("AI agent failed to start: {err}"),
-                    }));
+                // the worker shut down while this spawn ran, and let go of
+                // the spawn's watch hold as it did
+                (Ok(session), None) => {
+                    drop(state);
+                    drop(session);
+                }
+                (Err(err), _) => {
+                    state.watch.drop_hold(attempt);
+                    drop(state);
+                    let _ = msg.send(crashed(agent, format!("AI agent failed to start: {err}")));
                 }
             }
         }));
         if !started {
-            let mut guard = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-            *guard = AiSlot::Idle;
-            drop(guard);
-            let _ = self.msg.send(Msg::Ai(AiEvent::SessionCrashed {
-                message: "AI agent failed to start: could not create a worker thread".to_string(),
-            }));
+            let mut state = lock(&self.shared);
+            let _ = state.take_spawning(agent);
+            state.watch.drop_hold(attempt);
+            drop(state);
+            let _ = self.msg.send(crashed(
+                agent,
+                "AI agent failed to start: could not create a worker thread".to_string(),
+            ));
         }
     }
 }
@@ -669,22 +755,25 @@ mod tests {
     }
 
     /// The falsifiable half of "the paint loop never awaits RPC" extended to
-    /// agent traffic: `dispatch` returns to its caller immediately, on the
+    /// agent traffic: `dispatch_to` returns to its caller immediately, on the
     /// calling thread, even for the very first command this worker has ever
     /// seen -- the one that has to start a spawn from nothing. A regression
     /// that resolved the agent or spawned the child inline, on this thread,
     /// would turn this call into the exact stall the contract forbids; nothing
-    /// downstream of `dispatch` would ever observe the difference except a
+    /// downstream of `dispatch_to` would ever observe the difference except a
     /// hang here.
     #[test]
     fn dispatching_the_first_command_returns_before_the_spawn_finishes() {
         let (worker, rx) = worker_with(missing_program_spec());
 
         let started = Instant::now();
-        worker.dispatch(AiCommand::Prompt {
-            text: "hello".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        );
         let dispatch_elapsed = started.elapsed();
 
         assert!(
@@ -693,30 +782,36 @@ mod tests {
         );
 
         // the background thread's own failure is measured separately, below
-        // -- this assertion only pins that `dispatch` itself never becomes
+        // -- this assertion only pins that `dispatch_to` itself never becomes
         // the wait
         let _ = rx.recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)));
     }
 
     /// A spawn that cannot start (an absent program, standing in for a
     /// missing agent binary or a failed provisioning download) never
-    /// vanishes: it is reported as a crash event, and the slot returns to
-    /// `Idle` so the next command gets a fresh attempt rather than being
+    /// vanishes: it is reported as a crash event, and the slot is removed
+    /// so the next command gets a fresh attempt rather than being
     /// permanently refused by one bad one.
     #[test]
     fn a_spawn_failure_is_reported_as_a_session_crashed_event_and_the_slot_recovers() {
         let (worker, rx) = worker_with(missing_program_spec());
 
-        worker.dispatch(AiCommand::Prompt {
-            text: "hello".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        );
 
         let msg = rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("a spawn failure must report SessionCrashed, not silently vanish");
         match msg {
-            Msg::Ai(AiEvent::SessionCrashed { message }) => {
+            Msg::AiFrom {
+                agent: AgentId::FIRST,
+                event: AiEvent::SessionCrashed { message },
+            } => {
                 assert!(
                     message.contains("AI agent failed to start"),
                     "message should name that startup failed, got {message:?}"
@@ -725,9 +820,8 @@ mod tests {
             other => panic!("expected SessionCrashed, got {other:?}"),
         }
 
-        let slot = worker.slot.lock().unwrap();
         assert!(
-            matches!(&*slot, AiSlot::Idle),
+            worker.is_idle(AgentId::FIRST),
             "a failed spawn must leave the slot ready to retry, not stuck"
         );
     }
@@ -740,22 +834,25 @@ mod tests {
     fn an_unknown_adapter_id_reports_session_crashed() {
         let (worker, rx) = worker_with(AgentSpec::Id("not-a-real-adapter".to_string()));
 
-        worker.dispatch(AiCommand::Prompt {
-            text: "hello".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        );
 
         let msg = rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("an unknown adapter id must still report SessionCrashed");
         assert!(
-            matches!(&msg, Msg::Ai(AiEvent::SessionCrashed { message }) if message.contains("unknown AI agent id")),
+            matches!(&msg, Msg::AiFrom { agent: AgentId::FIRST, event: AiEvent::SessionCrashed { message } } if message.contains("unknown AI agent id")),
             "expected an unknown-adapter SessionCrashed, got {msg:?}"
         );
     }
 
-    /// Only `Prompt` may start a spawn against an `Idle` slot: `Cancel`
-    /// against a slot with nothing running has no session to cancel, so it
+    /// Only `Prompt` may start a spawn for an idle agent: `Cancel` for an
+    /// agent with nothing running has no session to cancel, so it
     /// must surface "no active session" rather than provisioning an agent
     /// only to hand it a command that was never waiting on one. The
     /// message distinguishes this from a genuine spawn failure (which would
@@ -766,13 +863,16 @@ mod tests {
     fn a_non_prompt_command_against_an_idle_slot_never_spawns() {
         let (worker, rx) = worker_with(missing_program_spec());
 
-        worker.dispatch(AiCommand::Cancel);
+        worker.dispatch_to(AgentId::FIRST, AiCommand::Cancel);
 
         let msg = rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("an idle Cancel must still report something visible");
         match msg {
-            Msg::Ai(AiEvent::SessionCrashed { message }) => {
+            Msg::AiFrom {
+                agent: AgentId::FIRST,
+                event: AiEvent::SessionCrashed { message },
+            } => {
                 assert_eq!(
                     message, "no active AI session for this command",
                     "an idle Cancel must not read as a spawn failure"
@@ -781,10 +881,9 @@ mod tests {
             other => panic!("expected SessionCrashed, got {other:?}"),
         }
 
-        let slot = worker.slot.lock().unwrap();
         assert!(
-            matches!(&*slot, AiSlot::Idle),
-            "a non-Prompt command against Idle must never start a spawn"
+            worker.is_idle(AgentId::FIRST),
+            "a non-Prompt command for an idle agent must never start a spawn"
         );
     }
 
@@ -797,10 +896,13 @@ mod tests {
     fn a_dead_ready_session_is_replaced_by_the_next_prompt() {
         let (worker, rx) = worker_with(exits_at_once_spec());
 
-        worker.dispatch(AiCommand::Prompt {
-            text: "first".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "first".to_string(),
+                context: Vec::new(),
+            },
+        );
 
         // the spec exits at once without ever completing the ACP
         // handshake, so the session task ends on end-of-file and reports
@@ -810,7 +912,13 @@ mod tests {
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("the first session must report its own end");
         assert!(
-            matches!(&first, Msg::Ai(AiEvent::SessionCrashed { .. })),
+            matches!(
+                &first,
+                Msg::AiFrom {
+                    agent: AgentId::FIRST,
+                    event: AiEvent::SessionCrashed { .. }
+                }
+            ),
             "expected the first session to crash, got {first:?}"
         );
 
@@ -822,8 +930,10 @@ mod tests {
         // again.
         let settled = wait_until(
             || {
-                let slot = worker.slot.lock().unwrap();
-                matches!(&*slot, AiSlot::Ready(session) if session.is_closed())
+                matches!(
+                    lock(&worker.shared).slot_mut(AgentId::FIRST),
+                    Some(AiSlot::Ready { session, .. }) if session.is_closed()
+                )
             },
             Duration::from_secs(5),
         );
@@ -832,24 +942,33 @@ mod tests {
             "the slot never settled into a dead Ready state after the crash"
         );
 
-        worker.dispatch(AiCommand::Prompt {
-            text: "second".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "second".to_string(),
+                context: Vec::new(),
+            },
+        );
 
         let second = rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("a Prompt against a dead session must restart, not vanish");
         assert!(
-            matches!(&second, Msg::Ai(AiEvent::SessionCrashed { .. })),
+            matches!(
+                &second,
+                Msg::AiFrom {
+                    agent: AgentId::FIRST,
+                    event: AiEvent::SessionCrashed { .. }
+                }
+            ),
             "expected the restarted session to also report its own end, got {second:?}"
         );
     }
 
     /// The OS refusing the spawn worker thread must not leave the slot
-    /// wedged in `Spawning` forever: `dispatch` drives the real
+    /// wedged in `Spawning` forever: `dispatch_to` drives the real
     /// `spawn_in_background` through an injected [`Spawner`] that always
-    /// refuses, and the slot must come back to `Idle` with the refusal
+    /// refuses, and the slot must be removed with the refusal
     /// reported the same way any other spawn failure is.
     #[test]
     fn a_worker_thread_spawn_refusal_resets_the_slot_and_reports_a_crash() {
@@ -862,21 +981,23 @@ mod tests {
             never_spawns,
         );
 
-        worker.dispatch(AiCommand::Prompt {
-            text: "hello".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        );
 
         let msg = rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("a thread-spawn refusal must still report SessionCrashed");
         assert!(
-            matches!(&msg, Msg::Ai(AiEvent::SessionCrashed { message }) if message.contains("worker thread")),
+            matches!(&msg, Msg::AiFrom { agent: AgentId::FIRST, event: AiEvent::SessionCrashed { message } } if message.contains("worker thread")),
             "expected a worker-thread SessionCrashed, got {msg:?}"
         );
-        let slot = worker.slot.lock().unwrap();
         assert!(
-            matches!(&*slot, AiSlot::Idle),
+            worker.is_idle(AgentId::FIRST),
             "a thread-spawn refusal must leave the slot ready to retry, not stuck in Spawning"
         );
     }
@@ -917,7 +1038,7 @@ mod tests {
     }
 
     /// The resolve-and-spawn step genuinely runs off the calling thread:
-    /// `dispatch` returns in milliseconds even when the resolver itself
+    /// `dispatch_to` returns in milliseconds even when the resolver itself
     /// blocks for seconds, which an inlined resolve+spawn (the mutation
     /// this guards against) cannot survive -- a merely fast-failing
     /// resolver, like `missing_program_spec`'s, cannot tell inline
@@ -938,10 +1059,13 @@ mod tests {
         );
 
         let started = Instant::now();
-        worker.dispatch(AiCommand::Prompt {
-            text: "hello".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        );
         let dispatch_elapsed = started.elapsed();
 
         assert!(
@@ -953,7 +1077,13 @@ mod tests {
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("the slow resolver's eventual failure must still be reported");
         assert!(
-            matches!(&msg, Msg::Ai(AiEvent::SessionCrashed { .. })),
+            matches!(
+                &msg,
+                Msg::AiFrom {
+                    agent: AgentId::FIRST,
+                    event: AiEvent::SessionCrashed { .. }
+                }
+            ),
             "expected SessionCrashed once the slow resolver finally returns, got {msg:?}"
         );
     }
@@ -987,13 +1117,21 @@ mod tests {
             LoopSender::new(tx),
         );
 
-        worker.dispatch(AiCommand::Prompt {
-            text: "hello".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        );
 
         let settled = wait_until(
-            || matches!(&*worker.slot.lock().unwrap(), AiSlot::Ready(session) if !session.is_closed()),
+            || {
+                matches!(
+                    lock(&worker.shared).slot_mut(AgentId::FIRST),
+                    Some(AiSlot::Ready { session, .. }) if !session.is_closed()
+                )
+            },
             Duration::from_secs(3),
         );
         assert!(settled, "the session never reached a live Ready state");
@@ -1024,10 +1162,13 @@ mod tests {
             LoopSender::new(tx),
         );
 
-        worker.dispatch(AiCommand::Prompt {
-            text: "hello".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        );
         assert!(
             wait_until(|| worker.watch_is_running(), Duration::from_secs(3)),
             "the live session never started its watch"
@@ -1046,52 +1187,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A stop that arrives BEFORE its own start still wins. This is the
-    /// whole TOCTOU property, asked synchronously: no child process, no
-    /// channel, no interleaving to be lucky about. The previous shape of
-    /// this guard read the slot at the instant a crash message arrived and
-    /// passed under both orderings, which is the "timing-shaped assertion
-    /// that fails open" class -- it protected nothing.
+    /// A hold let go BEFORE its own start still wins. This is the whole
+    /// TOCTOU property, asked synchronously: no child process, no channel,
+    /// no interleaving to be lucky about.
     #[test]
     fn a_watch_stopped_before_it_starts_never_ends_up_running() {
         let dir = watch_tempdir("stop-first");
         let (tx, _rx) = mpsc::sync_channel(8);
         let msg = LoopSender::new(tx);
-        let watch = Watch::default();
+        let shared = Shared::default();
 
-        let generation = begin_watch(&watch);
-        stop_watch(&watch, generation);
-        start_watch(&watch, generation, &dir, &msg);
+        let attempt = lock(&shared).begin_spawn(AgentId::FIRST, AiCommand::Cancel);
+        lock(&shared).watch.drop_hold(attempt);
+        start_watch(&shared, attempt, &dir, &msg, || {});
 
         assert!(
-            lock(&watch).handle.is_none(),
-            "a watch published into an already-stopped slot must be torn down, not left running"
+            lock(&shared).watch.handle.is_none(),
+            "a watch whose hold was already let go must not be left running"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A late stop from a session that is already gone never tears down its
-    /// successor's watch: the generation is what tells the two apart, and
+    /// A late release from a session that is already gone never tears down
+    /// its successor's watch: the attempt is what tells the two apart, and
     /// without it a slow crash-forwarding closure silently disables
     /// detection for the session the user just started.
     #[test]
-    fn a_stale_generations_stop_leaves_the_current_watch_alone() {
+    fn a_stale_attempts_stop_leaves_the_current_watch_alone() {
         let dir = watch_tempdir("stale-stop");
         let (tx, _rx) = mpsc::sync_channel(8);
         let msg = LoopSender::new(tx);
-        let watch = Watch::default();
+        let shared = Shared::default();
 
-        let first = begin_watch(&watch);
-        let second = begin_watch(&watch);
-        start_watch(&watch, second, &dir, &msg);
-        stop_watch(&watch, first);
+        let first = lock(&shared).begin_spawn(AgentId::FIRST, AiCommand::Cancel);
+        lock(&shared).watch.drop_hold(first);
+        let second = lock(&shared).begin_spawn(AgentId::FIRST, AiCommand::Cancel);
+        start_watch(&shared, second, &dir, &msg, || {});
+        lock(&shared).watch.drop_hold(first);
 
         assert!(
-            lock(&watch).handle.is_some(),
-            "a dead session's stop must not reach the watch of the one that replaced it"
+            lock(&shared).watch.handle.is_some(),
+            "a dead session's release must not reach the watch of the one that replaced it"
         );
-        stop_watch(&watch, second);
+        lock(&shared).watch.drop_hold(second);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hold let go while its watcher is starting still wins: the watcher
+    /// is torn down before it is published.
+    #[test]
+    fn a_watch_let_go_while_it_starts_is_torn_down() {
+        let dir = watch_tempdir("let-go-mid-start");
+        let (tx, _rx) = mpsc::sync_channel(8);
+        let msg = LoopSender::new(tx);
+        let shared = Shared::default();
+
+        let attempt = lock(&shared).begin_spawn(AgentId::FIRST, AiCommand::Cancel);
+        start_watch(&shared, attempt, &dir, &msg, || {
+            lock(&shared).watch.drop_hold(attempt);
+        });
+
+        assert!(
+            lock(&shared).watch.handle.is_none(),
+            "a watch whose last hold went while it started must not be published"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A second agent's session reuses the watch the first one started
+    /// instead of starting another.
+    #[test]
+    fn a_running_watch_is_shared_by_the_next_agent() {
+        let dir = watch_tempdir("shared");
+        let (tx, _rx) = mpsc::sync_channel(8);
+        let msg = LoopSender::new(tx);
+        let shared = Shared::default();
+
+        let first = lock(&shared).begin_spawn(AgentId::FIRST, AiCommand::Cancel);
+        let second = lock(&shared).begin_spawn(AgentId(1), AiCommand::Cancel);
+        start_watch(&shared, first, &dir, &msg, || {});
+        start_watch(&shared, second, &dir, &msg, || {
+            panic!("a running watch must not be started a second time")
+        });
+
+        assert!(lock(&shared).watch.handle.is_some());
+        lock(&shared).watch.drop_hold(first);
+        assert!(
+            lock(&shared).watch.handle.is_some(),
+            "the second agent still holds the watch"
+        );
+        lock(&shared).watch.drop_hold(second);
+        assert!(lock(&shared).watch.handle.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1112,7 +1299,7 @@ mod tests {
         );
 
         assert!(!worker.watch_is_running(), "an idle worker watches nothing");
-        worker.dispatch(AiCommand::Cancel);
+        worker.dispatch_to(AgentId::FIRST, AiCommand::Cancel);
         let _ = rx.recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)));
 
         assert!(
@@ -1127,31 +1314,36 @@ mod tests {
     /// crash: this is the falsifiable half of
     /// [`AiWorker::spawn_in_background`]'s own "## The watcher's own
     /// lifetime" doc. A spec that exits at once ([`exits_at_once_spec`]) is
-    /// gone before its own watch can finish starting, so the
-    /// crash-forwarding closure's `stop_watch` runs while
-    /// nothing is published yet -- the interleaving the generation slot
-    /// exists for, and the one a plain "take the handle out" teardown would
-    /// let a later `start_watch` walk straight past.
+    /// gone as soon as its watch has started.
     #[test]
     fn a_watch_never_outlives_its_own_crashed_session() {
         let dir = watch_tempdir("crashed");
         let (tx, rx) = mpsc::sync_channel(8);
         let worker = AiWorker::new(exits_at_once_spec(), dir.to_path_buf(), LoopSender::new(tx));
 
-        worker.dispatch(AiCommand::Prompt {
-            text: "hello".to_string(),
-            context: Vec::new(),
-        });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        );
 
         let msg = rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("a fast-exiting child must still report its own crash");
         assert!(
-            matches!(&msg, Msg::Ai(AiEvent::SessionCrashed { .. })),
+            matches!(
+                &msg,
+                Msg::AiFrom {
+                    agent: AgentId::FIRST,
+                    event: AiEvent::SessionCrashed { .. }
+                }
+            ),
             "expected SessionCrashed, got {msg:?}"
         );
 
-        // the crash-forwarding closure calls `stop_watch` strictly before
+        // the crash-forwarding closure lets go of its hold strictly before
         // it sends this event (sequential code, same closure), so by the
         // time the message above has been received, `watch` is already
         // settled -- no `wait_until` needed
@@ -1161,5 +1353,452 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    impl AiWorker {
+        /// Whether `agent` has no slot: never asked for, or its last session
+        /// ended or failed to start.
+        fn is_idle(&self, agent: AgentId) -> bool {
+            lock(&self.shared).slot_mut(agent).is_none()
+        }
+    }
+
+    fn prompt() -> AiCommand {
+        AiCommand::Prompt {
+            text: "hello".to_string(),
+            context: Vec::new(),
+        }
+    }
+
+    fn next_msg(rx: &mpsc::Receiver<Msg>) -> Msg {
+        rx.recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
+            .expect("the worker must report within the deadline")
+    }
+
+    fn assert_crashed(msg: &Msg, from: AgentId) {
+        assert!(
+            matches!(msg, Msg::AiFrom { agent, event: AiEvent::SessionCrashed { .. } } if *agent == from),
+            "expected a SessionCrashed from {from:?}, got {msg:?}"
+        );
+    }
+
+    /// A resolver answering each spawn, in the order the spawns resolve,
+    /// with the next command line in `launches`, or a failure for `None`.
+    fn scripted(launches: Vec<Option<&'static [&'static str]>>) -> Resolver {
+        let queue = Mutex::new(std::collections::VecDeque::from(launches));
+        Arc::new(move |_spec: &AgentSpec, cwd: &Path| {
+            match queue.lock().unwrap().pop_front().flatten() {
+                Some([program, args @ ..]) => {
+                    Ok(AgentLaunch::new(*program, cwd).with_args(args.iter().copied()))
+                }
+                Some([]) | None => Err(SpawnFailure::EmptyCommand),
+            }
+        })
+    }
+
+    fn scripted_worker(
+        dir: &Path,
+        launches: Vec<Option<&'static [&'static str]>>,
+    ) -> (AiWorker, mpsc::Receiver<Msg>) {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let worker = AiWorker::with_seams(
+            missing_program_spec(),
+            dir.to_path_buf(),
+            LoopSender::new(tx),
+            scripted(launches),
+            default_spawner(),
+        );
+        (worker, rx)
+    }
+
+    /// Spawns `agent` and waits until its session is live.
+    #[cfg(unix)]
+    fn start_live(worker: &AiWorker, agent: AgentId) -> u32 {
+        worker.dispatch_to(agent, prompt());
+        assert!(
+            wait_until(
+                || worker.ready_pid(agent).is_some(),
+                view_test_support::host_deadline(Duration::from_secs(5)),
+            ),
+            "{agent:?} never reached a live session"
+        );
+        worker.ready_pid(agent).unwrap()
+    }
+
+    /// Ends the agent child `pid` the way a crash would, with SIGKILL.
+    #[cfg(unix)]
+    fn end_abruptly(pid: u32) {
+        let status = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success(), "signalling {pid} failed: {status:?}");
+    }
+
+    #[cfg(unix)]
+    const LIVES: &[&str] = &["sleep", "30"];
+
+    /// The tag goes on an agent event and nowhere else.
+    #[test]
+    fn only_an_agent_event_is_tagged() {
+        let event = || AiEvent::TurnEnded {
+            stop_reason: view_core::native::ai_event::StopReason::EndTurn,
+        };
+        assert!(matches!(
+            tagged(AgentId(2), Msg::Ai(event())),
+            Msg::AiFrom {
+                agent: AgentId(2),
+                event: AiEvent::TurnEnded { .. }
+            }
+        ));
+        assert!(matches!(
+            tagged(
+                AgentId(2),
+                Msg::AiProvisioning {
+                    detail: "d".to_string()
+                }
+            ),
+            Msg::AiProvisioning { .. }
+        ));
+    }
+
+    /// Two agents each sent a prompt answer on their own ids: every event
+    /// reaches the loop tagged with the agent whose session sent it.
+    #[test]
+    fn two_agents_answer_on_their_own_ids() {
+        let (worker, rx) = worker_with(exits_at_once_spec());
+
+        worker.dispatch_to(AgentId::FIRST, prompt());
+        worker.dispatch_to(AgentId(1), prompt());
+
+        let mut from = [next_msg(&rx), next_msg(&rx)]
+            .iter()
+            .map(|msg| match msg {
+                Msg::AiFrom {
+                    agent,
+                    event: AiEvent::SessionCrashed { message },
+                } => {
+                    assert!(
+                        !message.contains("failed to start"),
+                        "each session must start and end on its own, got {message:?}"
+                    );
+                    *agent
+                }
+                other => panic!("expected a tagged SessionCrashed, got {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        from.sort();
+        assert_eq!(from, [AgentId::FIRST, AgentId(1)]);
+    }
+
+    /// A command for an agent with nothing running reports against that
+    /// agent.
+    #[test]
+    fn a_command_for_an_idle_agent_names_that_agent() {
+        let (worker, rx) = worker_with(missing_program_spec());
+
+        worker.dispatch_to(AgentId(3), AiCommand::Cancel);
+
+        let msg = next_msg(&rx);
+        assert!(
+            matches!(
+                &msg,
+                Msg::AiFrom { agent: AgentId(3), event: AiEvent::SessionCrashed { message } }
+                    if message == "no active AI session for this command"
+            ),
+            "expected agent 3's idle SessionCrashed, got {msg:?}"
+        );
+        assert!(worker.is_idle(AgentId(3)));
+    }
+
+    /// The watch every agent shares runs until the last of them ends: the
+    /// first agent crashing leaves the second one's watch running, and the
+    /// second one ending stops it.
+    #[cfg(unix)]
+    #[test]
+    fn the_watch_outlives_the_first_agent_to_end() {
+        let dir = watch_tempdir("outlives");
+        let (worker, rx) = scripted_worker(&dir, vec![Some(LIVES), Some(&["sh", "-c", "exit 3"])]);
+        let second = start_live(&worker, AgentId(1));
+
+        worker.dispatch_to(AgentId::FIRST, prompt());
+        assert_crashed(&next_msg(&rx), AgentId::FIRST);
+        assert_eq!(worker.watch_holders(), 1);
+        assert!(
+            worker.watch_is_running(),
+            "the second agent still needs the watch"
+        );
+
+        end_abruptly(second);
+        assert_crashed(&next_msg(&rx), AgentId(1));
+        assert_eq!(worker.watch_holders(), 0);
+        assert!(
+            !worker.watch_is_running(),
+            "no agent is left to need the watch"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent whose program exits by itself, with success, lets go of the
+    /// watch the way a crashed one does.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_that_exits_cleanly_lets_go_of_the_watch() {
+        let dir = watch_tempdir("clean-end");
+        let (worker, rx) = scripted_worker(&dir, vec![Some(LIVES), Some(&["true"])]);
+        start_live(&worker, AgentId::FIRST);
+
+        worker.dispatch_to(AgentId(1), prompt());
+        assert_crashed(&next_msg(&rx), AgentId(1));
+        assert_eq!(worker.watch_holders(), 1);
+        assert!(worker.watch_is_running());
+
+        worker.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Shutdown ends every agent's session and stops the watch they shared.
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_ends_every_agent_and_stops_the_watch() {
+        let dir = watch_tempdir("shutdown");
+        let (worker, _rx) = scripted_worker(&dir, vec![Some(LIVES), Some(LIVES)]);
+        start_live(&worker, AgentId::FIRST);
+        start_live(&worker, AgentId(1));
+        assert_eq!(worker.watch_holders(), 2);
+
+        worker.shutdown();
+
+        assert!(worker.is_idle(AgentId::FIRST) && worker.is_idle(AgentId(1)));
+        assert_eq!(worker.watch_holders(), 0);
+        assert!(!worker.watch_is_running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A spawn that fails beside a live agent lets go of its own hold and
+    /// leaves the live agent's watch running.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_spawn_lets_go_of_its_hold() {
+        let dir = watch_tempdir("failed-spawn");
+        let (worker, rx) = scripted_worker(&dir, vec![Some(LIVES), None]);
+        start_live(&worker, AgentId::FIRST);
+
+        worker.dispatch_to(AgentId(1), prompt());
+        let msg = next_msg(&rx);
+        assert!(
+            matches!(
+                &msg,
+                Msg::AiFrom { agent: AgentId(1), event: AiEvent::SessionCrashed { message } }
+                    if message.contains("AI agent failed to start")
+            ),
+            "expected agent 2's start failure, got {msg:?}"
+        );
+        assert!(worker.is_idle(AgentId(1)));
+        assert_eq!(worker.watch_holders(), 1);
+        assert!(worker.watch_is_running());
+
+        worker.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The OS refusing the spawn thread lets go of the hold the spawn took,
+    /// and reports against the agent that asked.
+    #[test]
+    fn a_refused_worker_thread_lets_go_of_its_hold() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let never_spawns: Spawner = Arc::new(|_f: Box<dyn FnOnce() + Send>| false);
+        let worker = AiWorker::new_with_spawner(
+            missing_program_spec(),
+            PathBuf::from("."),
+            LoopSender::new(tx),
+            never_spawns,
+        );
+
+        worker.dispatch_to(AgentId(2), prompt());
+
+        assert_crashed(&next_msg(&rx), AgentId(2));
+        assert!(worker.is_idle(AgentId(2)));
+        assert_eq!(worker.watch_holders(), 0);
+    }
+
+    /// A spawn still resolving when the worker shuts down leaves nothing
+    /// running once it finishes: no slot, no hold, no watch.
+    #[cfg(unix)]
+    #[test]
+    fn a_spawn_finishing_after_shutdown_leaves_nothing_running() {
+        let dir = watch_tempdir("late-spawn");
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate_rx);
+        let resolver: Resolver = Arc::new(move |_spec: &AgentSpec, cwd: &Path| {
+            let _ = gate.lock().unwrap().recv();
+            Ok(AgentLaunch::new("sleep", cwd).with_args(["30"]))
+        });
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let spawner: Spawner = Arc::new(move |f: Box<dyn FnOnce() + Send>| {
+            let done = done_tx.clone();
+            spawn_or_log("ai-spawn-test", move || {
+                f();
+                let _ = done.send(());
+            })
+        });
+        let (tx, _rx) = mpsc::sync_channel(8);
+        let worker = AiWorker::with_seams(
+            missing_program_spec(),
+            dir.to_path_buf(),
+            LoopSender::new(tx),
+            resolver,
+            spawner,
+        );
+
+        worker.dispatch_to(AgentId::FIRST, prompt());
+        worker.shutdown();
+        gate_tx.send(()).unwrap();
+        done_rx
+            .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
+            .expect("the spawn thread must finish");
+
+        assert!(worker.is_idle(AgentId::FIRST));
+        assert_eq!(worker.watch_holders(), 0);
+        assert!(!worker.watch_is_running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A closed session dropped by the next command lets go of its hold even
+    /// when its own crash was never reported: dropping the session cancels
+    /// the task that would have reported it. The session here is spawned
+    /// with an `emit` that reports nothing, which is that state exactly.
+    #[test]
+    fn a_closed_session_dropped_before_its_crash_lets_go_of_its_hold() {
+        let dir = watch_tempdir("closed-unreported");
+        let (tx, rx) = mpsc::sync_channel(8);
+        let worker = AiWorker::new(
+            missing_program_spec(),
+            dir.to_path_buf(),
+            LoopSender::new(tx),
+        );
+        let launch = resolve_launch(&exits_at_once_spec(), &dir).unwrap();
+        let session = AiSession::spawn(launch, Box::new(|_| {})).unwrap();
+        let deadline = view_test_support::host_deadline(Duration::from_secs(5));
+        assert!(
+            wait_until(|| session.is_closed(), deadline),
+            "the session never closed"
+        );
+        let attempt = lock(&worker.shared).begin_spawn(AgentId::FIRST, prompt());
+        *lock(&worker.shared).slot_mut(AgentId::FIRST).unwrap() =
+            AiSlot::Ready { attempt, session };
+        start_watch(&worker.shared, attempt, &dir, &worker.msg, || {});
+        assert!(worker.watch_is_running());
+
+        worker.dispatch_to(AgentId::FIRST, AiCommand::Cancel);
+
+        assert_crashed(&next_msg(&rx), AgentId::FIRST);
+        assert!(worker.is_idle(AgentId::FIRST));
+        assert_eq!(worker.watch_holders(), 0, "the dropped session's hold");
+        assert!(!worker.watch_is_running());
+        worker.shutdown();
+        assert_eq!(worker.watch_holders(), 0);
+        assert!(!worker.watch_is_running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Commands sent while an agent's spawn is in flight reach its session
+    /// in the order they were sent, once the session is published. The
+    /// spawner hook holds the spawn until both are queued. The agent is a
+    /// shell that answers the handshake and then records every line it
+    /// reads.
+    #[cfg(unix)]
+    #[test]
+    fn commands_sent_during_a_spawn_reach_the_session_in_order() {
+        const AGENT: &str = r#"read -r l
+printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\n'
+read -r l
+printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}\n'
+cat >"$0""#;
+        let dir = watch_tempdir("queued");
+        let record = dir.join("received");
+        let script = record.to_string_lossy().into_owned();
+        let resolver: Resolver = Arc::new(move |_spec: &AgentSpec, cwd: &Path| {
+            Ok(AgentLaunch::new("sh", cwd).with_args(["-c", AGENT, script.as_str()]))
+        });
+        let (held_tx, held) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let spawner: Spawner = Arc::new(move |f| held_tx.send(f).is_ok());
+        let (tx, _rx) = mpsc::sync_channel(64);
+        let worker = AiWorker::with_seams(
+            missing_program_spec(),
+            dir.to_path_buf(),
+            LoopSender::new(tx),
+            resolver,
+            spawner,
+        );
+
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "first".to_string(),
+                context: Vec::new(),
+            },
+        );
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::Prompt {
+                text: "second".to_string(),
+                context: Vec::new(),
+            },
+        );
+        worker.dispatch_to(AgentId::FIRST, AiCommand::Cancel);
+        let spawn = held.try_recv().expect("the spawn was handed to the hook");
+        spawn();
+
+        let received = || {
+            std::fs::read_to_string(&record)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| {
+                    if line.contains("session/cancel") {
+                        "cancel"
+                    } else if line.contains(r#""text":"first""#) {
+                        "first"
+                    } else if line.contains(r#""text":"second""#) {
+                        "second"
+                    } else {
+                        "other"
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        wait_until(
+            || received().len() >= 3,
+            view_test_support::host_deadline(Duration::from_secs(5)),
+        );
+        assert_eq!(received(), ["first", "second", "cancel"]);
+        worker.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No agent starts after shutdown.
+    #[test]
+    fn a_prompt_after_shutdown_starts_no_agent() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let spawns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&spawns);
+        let spawner: Spawner = Arc::new(move |_f: Box<dyn FnOnce() + Send>| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        });
+        let worker = AiWorker::new_with_spawner(
+            missing_program_spec(),
+            PathBuf::from("."),
+            LoopSender::new(tx),
+            spawner,
+        );
+
+        worker.shutdown();
+        worker.dispatch_to(AgentId(1), prompt());
+
+        assert_crashed(&next_msg(&rx), AgentId(1));
+        assert_eq!(spawns.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(worker.is_idle(AgentId(1)));
     }
 }

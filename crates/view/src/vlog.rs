@@ -290,6 +290,9 @@ pub fn log_msg(msg: &view_core::msg::Msg) {
         Msg::Ai(event) => {
             log_with("ai", || ai_payload(event));
         }
+        Msg::AiFrom { agent, event } => {
+            log_with("ai", || agent_ai_payload(*agent, event));
+        }
         // the sighting, not the verdict: a conflict notice that failed to
         // appear is either a float the watcher never reported or a rect the
         // table declined, and only a line carrying the geometry as it
@@ -526,6 +529,15 @@ fn capped(text: &str) -> String {
 /// capped `text` never sits between the two fields a reader (or a grep)
 /// identifies a chunk by -- so a reader of an older log is not learning a
 /// second format.
+/// [`ai_payload`] for an event from `agent`, led by the number a person
+/// sees for that agent.
+fn agent_ai_payload(
+    agent: view_core::native::ai_event::AgentId,
+    event: &view_core::native::ai_event::AiEvent,
+) -> String {
+    format!("agent={} {}", agent.shown(), ai_payload(event))
+}
+
 fn ai_payload(event: &view_core::native::ai_event::AiEvent) -> String {
     use view_core::native::ai_event::AiEvent;
     match event {
@@ -1776,6 +1788,18 @@ mod tests {
         assert!(model.engine.withhold_float(GridId(4), true));
         let held = layout_payload(&model, &float).unwrap();
         assert!(held.contains("withheld=true"), "{held}");
+    }
+
+    /// An event from a named agent is logged under the number a person sees
+    /// for that agent, ahead of the payload an untagged event logs.
+    #[test]
+    fn an_agents_event_is_logged_under_the_number_a_person_sees() {
+        use view_core::native::ai_event::{AgentId, AiEvent};
+        let event = AiEvent::SessionCrashed {
+            message: "gone".to_string(),
+        };
+        let line = agent_ai_payload(AgentId(1), &event);
+        assert_eq!(line, format!("agent=2 {}", ai_payload(&event)));
     }
 
     /// The payloads that have no bound of their own never reach the log at

@@ -3374,7 +3374,7 @@ mod tests {
     /// Spawns a real `ai_context_worker` behind `ai` so a runtime-level
     /// Ai-effect test exercises the whole pipeline `Effect::Ai`/
     /// `Effect::AiPromptSubmit` now share: `Executor::run` -> the wired job
-    /// channel -> this worker's own thread -> `AiWorker::dispatch`. `SlowOps`
+    /// channel -> this worker's own thread -> `AiWorker::dispatch_to`. `SlowOps`
     /// with `delay` stands in for the live engine a `Submit` job would
     /// otherwise read through; `Direct` jobs never touch it at all. Returns
     /// the job sender `Executor::with_ai_context` takes; the worker thread
@@ -3427,7 +3427,10 @@ mod tests {
         assert!(
             matches!(
                 &msg,
-                Msg::Ai(view_core::native::ai_event::AiEvent::SessionCrashed { message })
+                Msg::AiFrom {
+                    agent: view_core::native::ai_event::AgentId::FIRST,
+                    event: view_core::native::ai_event::AiEvent::SessionCrashed { message },
+                }
                     if message.contains("AI agent failed to start")
             ),
             "expected a spawn-failure SessionCrashed forwarded through the effect, got {msg:?}"
@@ -3437,7 +3440,7 @@ mod tests {
     /// The Cancel-shaped half of `ai_effect_forwards_to_the_wired_worker`:
     /// an `Effect::Ai(AiCommand::Cancel)` reaching an idle worker (`[ai]`
     /// wired but no session ever started) proves the effect really carries
-    /// through to `AiWorker::dispatch`'s own "no active AI session for this
+    /// through to `AiWorker::dispatch_to`'s own "no active AI session for this
     /// command" handling, which spawns nothing. The sibling test above
     /// covers the `Prompt` shape.
     #[test]
@@ -3465,10 +3468,121 @@ mod tests {
         assert!(
             matches!(
                 &msg,
-                Msg::Ai(view_core::native::ai_event::AiEvent::SessionCrashed { message })
+                Msg::AiFrom {
+                    agent: view_core::native::ai_event::AgentId::FIRST,
+                    event: view_core::native::ai_event::AiEvent::SessionCrashed { message },
+                }
                     if message == "no active AI session for this command"
             ),
             "expected the idle-Cancel SessionCrashed forwarded through the effect, got {msg:?}"
+        );
+    }
+
+    /// `Effect::AiTo` reaches the session of the agent it names, through
+    /// the same queue `Effect::Ai` takes.
+    #[test]
+    fn an_ai_to_effect_reaches_the_agent_it_names() {
+        use view_core::native::ai_event::{AgentId, AiCommand, AiEvent};
+        let ops = FakeOps::default();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let ai = crate::ai_worker::AiWorker::new(
+            view_ai::AgentSpec::Command(vec![
+                "runtime-ai-to-effect-test-nonexistent-program-xyz".to_string()
+            ]),
+            std::path::PathBuf::from("."),
+            crate::wake::LoopSender::new(tx),
+        );
+        let job_tx = spawn_test_ai_context_worker(ai, std::time::Duration::ZERO);
+        let executor = Executor::new(&ops).with_ai_context(job_tx);
+
+        let flow = executor.run(Effect::AiTo {
+            agent: AgentId(3),
+            command: AiCommand::Cancel,
+        });
+        assert!(matches!(flow, Flow::Continue));
+
+        let msg = rx
+            .recv_timeout(view_test_support::host_deadline(
+                std::time::Duration::from_secs(5),
+            ))
+            .expect("agent 4's worker slot must answer the Cancel");
+        assert!(
+            matches!(
+                &msg,
+                Msg::AiFrom { agent: AgentId(3), event: AiEvent::SessionCrashed { message } }
+                    if message == "no active AI session for this command"
+            ),
+            "expected agent 4's idle SessionCrashed, got {msg:?}"
+        );
+    }
+
+    /// `Effect::AiSubmitTo` assembles the prompt and starts the session of
+    /// the agent it names.
+    #[test]
+    fn an_ai_submit_to_effect_reaches_the_agent_it_names() {
+        use view_core::native::ai_event::{AgentId, AiEvent};
+        let ops = FakeOps::default();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let ai = crate::ai_worker::AiWorker::new(
+            view_ai::AgentSpec::Command(vec![
+                "runtime-ai-submit-to-effect-test-nonexistent-program-xyz".to_string(),
+            ]),
+            std::path::PathBuf::from("."),
+            crate::wake::LoopSender::new(tx),
+        );
+        let job_tx = spawn_test_ai_context_worker(ai, std::time::Duration::ZERO);
+        let executor = Executor::new(&ops).with_ai_context(job_tx);
+
+        let flow = executor.run(Effect::AiSubmitTo {
+            agent: AgentId(2),
+            text: "hello".to_string(),
+        });
+        assert!(matches!(flow, Flow::Continue));
+
+        let msg = rx
+            .recv_timeout(view_test_support::host_deadline(
+                std::time::Duration::from_secs(5),
+            ))
+            .expect("agent 3's spawn must report its failure");
+        assert!(
+            matches!(
+                &msg,
+                Msg::AiFrom { agent: AgentId(2), event: AiEvent::SessionCrashed { message } }
+                    if message.contains("AI agent failed to start")
+            ),
+            "expected agent 3's spawn failure, got {msg:?}"
+        );
+    }
+
+    /// With no context worker to queue on, an `Effect::AiTo` reports its
+    /// local error against the agent it named.
+    #[test]
+    fn an_unqueued_ai_to_effect_reports_against_the_agent_it_names() {
+        use view_core::native::ai_event::{AgentId, AiCommand, AiEvent};
+        let ops = FakeOps::default();
+        let (toast_tx, toast_rx) = mpsc::sync_channel(4);
+        let executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(toast_tx));
+
+        let flow = executor.run(Effect::AiTo {
+            agent: AgentId(5),
+            command: AiCommand::Cancel,
+        });
+        assert!(matches!(flow, Flow::Continue));
+
+        let msg = toast_rx
+            .recv_timeout(view_test_support::host_deadline(
+                std::time::Duration::from_secs(5),
+            ))
+            .expect("an unwired context worker must still surface a local error");
+        assert!(
+            matches!(
+                &msg,
+                Msg::AiFrom {
+                    agent: AgentId(5),
+                    event: AiEvent::SessionCrashed { .. }
+                }
+            ),
+            "expected agent 6's synthesized SessionCrashed, got {msg:?}"
         );
     }
 
@@ -3481,8 +3595,8 @@ mod tests {
     /// queue entirely, back on the calling thread) an unmissable head
     /// start -- the shape the mutation check below exercises.
     ///
-    /// A direct-dispatch `Effect::Ai` reaches the worker's still-`Idle`
-    /// slot before the queued Submit's reads resolve, reporting the
+    /// A direct-dispatch `Effect::Ai` reaches the worker while its agent
+    /// is still idle, before the queued Submit's reads resolve, reporting the
     /// spurious "no active AI session for this command" crash and leaving
     /// the Submit to spawn a session for a turn already cancelled. Queued
     /// through the shared channel instead, the ONLY crash reported is the
@@ -3525,7 +3639,10 @@ mod tests {
         assert!(
             matches!(
                 &first,
-                Msg::Ai(view_core::native::ai_event::AiEvent::SessionCrashed { message })
+                Msg::AiFrom {
+                    agent: view_core::native::ai_event::AgentId::FIRST,
+                    event: view_core::native::ai_event::AiEvent::SessionCrashed { message },
+                }
                     if message.contains("AI agent failed to start")
             ),
             "the FIRST crash reported must be the prompt's own genuine spawn failure, \
@@ -3562,10 +3679,10 @@ mod tests {
             ))
             .expect("the job must reach the wired context worker channel");
         match job {
-            crate::ai_context_worker::AiContextJob::Submit { text } => {
+            crate::ai_context_worker::AiContextJob::Submit { text, .. } => {
                 assert_eq!(text, "hello");
             }
-            crate::ai_context_worker::AiContextJob::Direct(_) => {
+            crate::ai_context_worker::AiContextJob::Direct { .. } => {
                 panic!("expected an AiContextJob::Submit, got a Direct job instead")
             }
         }
@@ -3576,7 +3693,7 @@ mod tests {
     /// own thread, never this one -- `SlowOps` blocked for 2s on every read
     /// is the falsifiable disconfirm, the same "slow resolver" shape
     /// `ai_worker.rs`'s own `dispatch_returns_before_a_genuinely_slow_resolver_finishes`
-    /// uses to pin `AiWorker::dispatch`'s off-thread spawn. `SlowOps` with
+    /// uses to pin `AiWorker::dispatch_to`'s off-thread spawn. `SlowOps` with
     /// the same 2s delay backs both the executor's own `ops` (what an
     /// inlined mutation would read through) and the context worker's route
     /// (what the correct, queued path reads through), so a mutation that
@@ -3635,7 +3752,10 @@ mod tests {
         assert!(
             matches!(
                 &msg,
-                Msg::Ai(view_core::native::ai_event::AiEvent::SessionCrashed { .. })
+                Msg::AiFrom {
+                    agent: view_core::native::ai_event::AgentId::FIRST,
+                    event: view_core::native::ai_event::AiEvent::SessionCrashed { .. },
+                }
             ),
             "expected a synthesized SessionCrashed, got {msg:?}"
         );
@@ -3679,7 +3799,10 @@ mod tests {
         assert!(
             matches!(
                 &msg,
-                Msg::Ai(view_core::native::ai_event::AiEvent::SessionCrashed { .. })
+                Msg::AiFrom {
+                    agent: view_core::native::ai_event::AgentId::FIRST,
+                    event: view_core::native::ai_event::AiEvent::SessionCrashed { .. },
+                }
             ),
             "expected a synthesized SessionCrashed, got {msg:?}"
         );

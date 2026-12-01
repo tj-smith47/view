@@ -27,7 +27,7 @@ use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use view_core::native::ai_context::EngineReadSnapshot;
-use view_core::native::ai_event::AiCommand;
+use view_core::native::ai_event::{AgentId, AiCommand};
 
 use crate::ai_worker::AiWorker;
 use crate::engine_ops::EngineOps;
@@ -40,7 +40,7 @@ use crate::engine_ops::EngineOps;
 /// in FIFO order by this worker's one thread, so "queued after" and
 /// "dispatched to the session after" are the same relation by construction.
 /// Before this type existed, `Effect::Ai` dispatched straight to
-/// [`AiWorker::dispatch`] from the loop thread while `Effect::AiPromptSubmit`
+/// `AiWorker::dispatch_to` from the loop thread while `Effect::AiPromptSubmit`
 /// queued here for the (slower, four-read) trip to the same call --
 /// overtaking was possible because they were two independent paths racing
 /// for the same destination. Total ordering is the deliberate point of
@@ -52,12 +52,23 @@ use crate::engine_ops::EngineOps;
 /// reaches the paint path.
 pub enum AiContextJob {
     /// A submitted prompt's raw text -- this worker reads the four context
-    /// sources and assembles [`AiCommand::Prompt`] before dispatching.
-    Submit { text: String },
+    /// sources and assembles [`AiCommand::Prompt`] before dispatching it to
+    /// `agent`.
+    Submit { agent: AgentId, text: String },
     /// A command that needs no context assembly (`Cancel`, a permission
-    /// answer, an already-assembled `Prompt`) -- dispatched to the session
-    /// as-is, with no read in between.
-    Direct(AiCommand),
+    /// answer, an already-assembled `Prompt`) -- dispatched to `agent`'s
+    /// session as-is, with no read in between.
+    Direct { agent: AgentId, command: AiCommand },
+}
+
+impl AiContextJob {
+    /// The agent session this job is for.
+    #[must_use]
+    pub fn agent(&self) -> AgentId {
+        match self {
+            Self::Submit { agent, .. } | Self::Direct { agent, .. } => *agent,
+        }
+    }
 }
 
 /// The engine-ops connection this worker reads through, re-pointable across
@@ -146,11 +157,11 @@ fn run<E: EngineOps + Clone>(
 ) {
     while let Ok(job) = jobs.recv() {
         match job {
-            AiContextJob::Submit { text } => {
+            AiContextJob::Submit { agent, text } => {
                 let ops = route.current();
-                ai.dispatch(build_prompt(&ops, text));
+                ai.dispatch_to(agent, build_prompt(&ops, text));
             }
-            AiContextJob::Direct(command) => ai.dispatch(command),
+            AiContextJob::Direct { agent, command } => ai.dispatch_to(agent, command),
         }
     }
 }

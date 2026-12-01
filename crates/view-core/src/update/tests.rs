@@ -19,7 +19,7 @@ use crate::msg::{
     BufferHandle, ExitInfo, MouseInput, RegisterType, ReplyToken, ReplyValue, TabpageDestination,
 };
 use crate::native::ai_event::{
-    AiCommand, PermissionOption, PermissionOptionKind, PermissionOutcome,
+    AgentId, AiCommand, AiEvent, PermissionOption, PermissionOptionKind, PermissionOutcome,
 };
 use crate::native::ai_panel::ReviewSync;
 use crate::native::ext::Ext;
@@ -10259,7 +10259,7 @@ fn a_view_chord_in_a_windowed_surface_runs_on_that_surface() {
 
 /// The cancel half of the same producer: `<C-c>` with nothing in flight has
 /// no turn to cancel, so it is a no-op rather than reaching
-/// `AiWorker::dispatch`'s own "no active session" surface for a key the
+/// `AiWorker::dispatch_to`'s own "no active session" surface for a key the
 /// panel itself could have refused instead.
 #[test]
 fn ctrl_c_with_no_turn_in_flight_cancels_nothing() {
@@ -29977,4 +29977,59 @@ fn a_new_buffer_path_queues_one_baseline() {
         requests.push(format!("{request:?}"));
     }
     assert_eq!(requests, [r#"Baseline("/w/a.rs")"#]);
+}
+
+/// An event with no agent named is the first agent's: the untagged form
+/// folds exactly as the tagged one does.
+#[test]
+fn an_untagged_ai_event_is_the_first_agents() {
+    let chunk = || AiEvent::MessageChunk {
+        message_id: Some("m1".to_string()),
+        text: "hello".to_string(),
+        from_agent: true,
+    };
+    let mut untagged = model();
+    let mut tagged = model();
+
+    let untagged_effects = update(&mut untagged, Msg::Ai(chunk()));
+    let tagged_effects = update(
+        &mut tagged,
+        Msg::AiFrom {
+            agent: AgentId::FIRST,
+            event: chunk(),
+        },
+    );
+
+    assert_eq!(
+        format!("{untagged_effects:?}"),
+        format!("{tagged_effects:?}")
+    );
+    assert_eq!(untagged.dirty, tagged.dirty);
+    assert_eq!(tagged.ai_panel().transcript.len(), 1);
+    assert_eq!(
+        untagged.ai_panel().view(64, 60, false).rows,
+        tagged.ai_panel().view(64, 60, false).rows
+    );
+}
+
+/// The panel in front belongs to the focused agent, so an event from any
+/// other agent leaves it as it was.
+#[test]
+fn an_event_from_an_agent_that_is_not_focused_reaches_no_panel() {
+    let mut m = model();
+
+    let effects = update(
+        &mut m,
+        Msg::AiFrom {
+            agent: AgentId(1),
+            event: AiEvent::MessageChunk {
+                message_id: Some("m1".to_string()),
+                text: "hello".to_string(),
+                from_agent: true,
+            },
+        },
+    );
+
+    assert!(effects.is_empty());
+    assert!(m.ai_panel().transcript.is_empty());
 }

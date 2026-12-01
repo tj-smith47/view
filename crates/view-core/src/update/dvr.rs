@@ -484,7 +484,11 @@ pub(super) fn fold_replayed(
         effects.retain(|effect| {
             !matches!(
                 effect,
-                Effect::Ai(_) | Effect::AiPromptSubmit { .. } | Effect::AiTrustSet { .. }
+                Effect::Ai(_)
+                    | Effect::AiTo { .. }
+                    | Effect::AiPromptSubmit { .. }
+                    | Effect::AiSubmitTo { .. }
+                    | Effect::AiTrustSet { .. }
             )
         });
     }
@@ -1226,7 +1230,11 @@ mod tests {
         effects.iter().any(|e| {
             matches!(
                 e,
-                Effect::Ai(_) | Effect::AiPromptSubmit { .. } | Effect::AiTrustSet { .. }
+                Effect::Ai(_)
+                    | Effect::AiTo { .. }
+                    | Effect::AiPromptSubmit { .. }
+                    | Effect::AiSubmitTo { .. }
+                    | Effect::AiTrustSet { .. }
             )
         })
     }
@@ -1244,6 +1252,33 @@ mod tests {
         let _ = update(&mut m, open);
         assert!(m.ai_panel().focused);
         m
+    }
+
+    /// A command or prompt named for one agent is held back during a replay
+    /// the way the unnamed ones are.
+    #[test]
+    fn a_replay_holds_back_what_names_an_agent() {
+        use crate::native::ai_event::{AgentId, AiCommand};
+        let named = [
+            || Effect::AiTo {
+                agent: AgentId(1),
+                command: AiCommand::Cancel,
+            },
+            || Effect::AiSubmitTo {
+                agent: AgentId(1),
+                text: "hi".to_owned(),
+            },
+        ];
+        let mut m = recorded();
+        for effect in named {
+            let live = fold_replayed(&mut m, false, |_| vec![effect()]);
+            assert!(reaches_agent(&live), "{live:?}");
+            let replayed = fold_replayed(&mut m, true, |_| vec![effect(), Effect::TreeClose]);
+            assert!(
+                matches!(replayed.as_slice(), [Effect::TreeClose]),
+                "{replayed:?}"
+            );
+        }
     }
 
     #[test]

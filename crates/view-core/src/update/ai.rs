@@ -2,7 +2,7 @@
 
 use crate::model::Model;
 use crate::msg::Effect;
-use crate::native::ai_event::{AiCommand, AiEvent, PermissionOutcome};
+use crate::native::ai_event::{AgentId, AiCommand, AiEvent, PermissionOutcome};
 use crate::native::ai_panel::{DiffReviewState, PermissionPrompt};
 use crate::native::keys::{Action, Resolved};
 
@@ -47,7 +47,9 @@ use super::{ai_scroll_for, reaches_past_a_panel_owner, review, scroll_ai_transcr
 /// its prompt are left exactly as they were: this is an answer to a
 /// different request, not an answer to the one the user is still looking
 /// at.
-pub(super) fn on_ai_event(model: &mut Model, event: AiEvent) -> Vec<Effect> {
+///
+/// `_agent` names the session `event` came from.
+pub(super) fn on_ai_event(model: &mut Model, _agent: AgentId, event: AiEvent) -> Vec<Effect> {
     // Unconditional on what is on screen, matching every fold below it: the
     // panel is session state, not overlay state. This adds no frame a
     // closed panel would not already have been given -- every event that
@@ -518,7 +520,7 @@ pub(super) fn ai_panel_key(
         // the same reason elsewhere in this codebase). Gated on
         // `turn_in_flight` so cancelling with nothing running
         // has no session to interrupt, rather than reaching
-        // `AiWorker::dispatch`'s own "no active session" surface
+        // `AiWorker::dispatch_to`'s own "no active session" surface
         // for a key the panel itself could have refused instead.
         if model.ai_panel().turn_in_flight {
             return vec![Effect::Ai(AiCommand::Cancel)];
@@ -630,6 +632,7 @@ mod tests {
         let mut model = model_with_open_panel();
         on_ai_event(
             &mut model,
+            AgentId::FIRST,
             AiEvent::MessageChunk {
                 message_id: Some("m1".to_string()),
                 text: "hello".to_string(),
@@ -650,6 +653,7 @@ mod tests {
         let mut model = model_with_open_panel();
         on_ai_event(
             &mut model,
+            AgentId::FIRST,
             AiEvent::ThoughtChunk {
                 message_id: Some("m1".to_string()),
                 text: "weighing it".to_string(),
@@ -676,6 +680,7 @@ mod tests {
         let mut model = Model::new();
         let effects = on_ai_event(
             &mut model,
+            AgentId::FIRST,
             AiEvent::MessageChunk {
                 message_id: None,
                 text: "hello".to_string(),

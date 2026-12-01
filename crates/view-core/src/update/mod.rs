@@ -2,6 +2,7 @@
 
 use crate::model::{Focus, Model, OverlayKind};
 use crate::msg::{DeleteConfirmOutcome, Effect, EngineRequest, Key, Msg, RpcCall};
+use crate::native::ai_event::AgentId;
 use crate::native::diff::BufTextChangedEvent;
 use crate::native::geometry::NativeSurface;
 use crate::native::supervision::WedgeKind;
@@ -63,6 +64,7 @@ mod ai;
 mod ai_fs;
 mod bridge;
 pub(crate) mod dvr;
+mod fleet;
 mod hand_off;
 pub(crate) mod image;
 mod invoke;
@@ -85,7 +87,6 @@ mod ui_event;
 mod watch;
 mod window_verbs;
 
-use ai::on_ai_event;
 #[cfg(test)]
 use invoke::feature_invoke_notice;
 use paste::{paste_into_agent_composer, paste_into_focused_surface};
@@ -1289,7 +1290,8 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         // none, which is what makes a later `AiEvent` arm impossible to add
         // without every consumer of it being recompiled against the
         // addition.
-        Msg::Ai(event) => on_ai_event(model, event),
+        Msg::Ai(event) => fleet::on_agent_event(model, AgentId::FIRST, event),
+        Msg::AiFrom { agent, event } => fleet::on_agent_event(model, agent, event),
         // A write that failed after an affirmative answer folds back to
         // `trusted: false` on the same terms a declined answer does (see
         // `Effect::AiTrustSet`'s own doc): either way the durable fact is

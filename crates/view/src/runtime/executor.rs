@@ -11,6 +11,7 @@ use crate::engine_ops::EngineOps;
 use crate::osc52::Osc52Job;
 use std::sync::mpsc;
 use view_core::msg::{Effect, Msg, RpcCall};
+use view_core::native::ai_event::AgentId;
 use view_engine::nvim_api::BufWriteOutcome;
 
 mod timer;
@@ -407,7 +408,7 @@ impl<E: EngineOps> Executor<E> {
     /// The worker `Effect::Ai` forwards to, if wired -- exposed only so a
     /// test can confirm restart survival's identity (see
     /// `crate::ai_worker::AiWorker::is_same_worker_as`'s own doc);
-    /// `Effect::Ai`'s own arm never needs a getter, only `dispatch`.
+    /// `Effect::Ai`'s own arm never needs a getter, only `dispatch_to`.
     #[cfg(all(test, unix))]
     pub(crate) fn ai_worker(&self) -> Option<&crate::ai_worker::AiWorker> {
         self.ai.as_ref()
@@ -424,9 +425,9 @@ impl<E: EngineOps> Executor<E> {
     /// (possibly slow) context reads ever running on this thread.
     ///
     /// A send that fails -- `ai_context` unwired, or the worker thread
-    /// already gone -- degrades through the same
-    /// `Msg::Ai(AiEvent::SessionCrashed)` local-error path a genuine session
-    /// crash reports through, injected via `toast_timer`'s non-blocking
+    /// already gone -- degrades through the same `AiEvent::SessionCrashed`
+    /// local-error path a genuine session crash reports through, tagged with
+    /// the job's agent and injected via `toast_timer`'s non-blocking
     /// `try_send`: the same "recurse a synthesized `Msg` back through the
     /// loop" shape `Effect::AiTrustSet`'s own degrade in `dispatch` uses,
     /// just reachable from inside `run` itself since `try_send` (unlike a
@@ -439,17 +440,19 @@ impl<E: EngineOps> Executor<E> {
     /// this is a silent no-op, the same degrade every other unwired-channel
     /// effect in this type falls back to.
     fn queue_ai_job(&self, job: crate::ai_context_worker::AiContextJob) {
+        let agent = job.agent();
         let queued = self
             .ai_context
             .as_ref()
             .is_some_and(|tx| tx.send(job).is_ok());
         if !queued {
             if let Some(toast_timer) = &self.toast_timer {
-                let _ = toast_timer.try_send(Msg::Ai(
-                    view_core::native::ai_event::AiEvent::SessionCrashed {
+                let _ = toast_timer.try_send(Msg::AiFrom {
+                    agent,
+                    event: view_core::native::ai_event::AiEvent::SessionCrashed {
                         message: "no AI worker wired for this command".to_string(),
                     },
-                ));
+                });
             }
         }
     }
@@ -1219,7 +1222,24 @@ impl<E: EngineOps> Executor<E> {
             // own doc.
             Effect::Ai(command) => {
                 crate::vlog::log_with("ai", || crate::vlog::ai_command_payload(&command));
-                self.queue_ai_job(crate::ai_context_worker::AiContextJob::Direct(command));
+                self.queue_ai_job(crate::ai_context_worker::AiContextJob::Direct {
+                    agent: AgentId::FIRST,
+                    command,
+                });
+                Flow::Continue
+            }
+            Effect::AiTo { agent, command } => {
+                crate::vlog::log_with("ai", || {
+                    format!(
+                        "agent={} {}",
+                        agent.shown(),
+                        crate::vlog::ai_command_payload(&command)
+                    )
+                });
+                self.queue_ai_job(crate::ai_context_worker::AiContextJob::Direct {
+                    agent,
+                    command,
+                });
                 Flow::Continue
             }
             // `update()` stays pure: it hands off the prompt's text, and
@@ -1231,7 +1251,21 @@ impl<E: EngineOps> Executor<E> {
             // doc for why the reads cannot run on this thread.
             Effect::AiPromptSubmit { text } => {
                 crate::vlog::log_with("ai", || crate::vlog::ai_prompt_submit_payload(&text));
-                self.queue_ai_job(crate::ai_context_worker::AiContextJob::Submit { text });
+                self.queue_ai_job(crate::ai_context_worker::AiContextJob::Submit {
+                    agent: AgentId::FIRST,
+                    text,
+                });
+                Flow::Continue
+            }
+            Effect::AiSubmitTo { agent, text } => {
+                crate::vlog::log_with("ai", || {
+                    format!(
+                        "agent={} {}",
+                        agent.shown(),
+                        crate::vlog::ai_prompt_submit_payload(&text)
+                    )
+                });
+                self.queue_ai_job(crate::ai_context_worker::AiContextJob::Submit { agent, text });
                 Flow::Continue
             }
             // Effect is #[non_exhaustive]: same degrade-to-no-op rule.
