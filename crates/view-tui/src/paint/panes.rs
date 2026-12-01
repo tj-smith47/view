@@ -325,9 +325,10 @@ fn native_pane_content(
                 // hint rows read the placement's own keyboard-holder; the
                 // field stays false for it
                 let has_keyboard = model.focus() == Focus::Pane(NativeSurface::Agent);
-                LayerKind::Ai(model.ai_panel().view(
-                    usize::from(height),
-                    usize::from(width),
+                LayerKind::Ai(view_surface::agent_panel_view(
+                    model,
+                    height,
+                    width,
                     has_keyboard,
                 ))
             })

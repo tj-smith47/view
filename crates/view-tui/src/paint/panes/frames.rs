@@ -13,6 +13,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use view_core::grid::registry::{GridId, Pane, GLOBAL_GRID};
 use view_core::model::{Look, Model, Panes, TileKind, WindowStatus};
 use view_core::native::geometry::{Anchor, NativeSurface};
@@ -236,11 +237,23 @@ pub(in crate::paint) fn name_of(names: &[TileName], surface: NativeSurface) -> &
 }
 
 /// Appends the name a native surface's tile edge carries to `out`: the
-/// agent panel's agent, the picture the viewer shows, and nothing for a
-/// surface holding no one thing.
+/// agent panel's agent, numbered while a second one runs, or the attention
+/// list's title while it is open; the picture the viewer shows; and nothing
+/// for a surface holding no one thing.
 pub(in crate::paint) fn write_native_name(model: &Model, surface: NativeSurface, out: &mut String) {
     match surface {
-        NativeSurface::Agent => out.push_str(model.ai_panel().name().unwrap_or_default()),
+        NativeSurface::Agent => {
+            let fleet = model.fleet();
+            if fleet.list_selected().is_some() {
+                out.push_str(view_core::native::fleet::LIST_TITLE);
+                return;
+            }
+            if fleet.count() > 1 {
+                // written into the slot's own buffer, which a frame reuses
+                let _ = write!(out, "Agent {} · ", fleet.focused().shown());
+            }
+            out.push_str(model.ai_panel().name().unwrap_or_default());
+        }
         NativeSurface::Image => {
             if let Some(viewer) = model.overlays().iter().find_map(|open| match &open.kind {
                 view_core::model::OverlayKind::Image(viewer) => Some(viewer),

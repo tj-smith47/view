@@ -1802,6 +1802,7 @@ fn the_counted_ai_header_is_as_long_as_the_built_one_for_every_row_group() {
     let empty_composer = AiPanelView::new("AI Agent").with_input_rows(Vec::new());
     let everything = AiPanelView::new("AI Agent")
         .with_input_rows(vec!["one".to_string(), "two".to_string()])
+        .with_hint(vec![vec![Span::plain("the agent list".to_string())]])
         .with_usage(vec![Span::plain("context 10/100".to_string())])
         .with_review(vec![vec![Span::plain("src/main.rs hunk 1/2".to_string())]])
         .with_pending_permission(vec![

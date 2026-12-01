@@ -30,18 +30,8 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
     model.log_invocation(&feature, &verb);
     // a replayed key or line may invoke any of them again, and its
     // source cannot be told from a person's
-    if model.dvr.draining()
-        && (feature == "review"
-            || feature == "dvr"
-            || (feature == "ai" && FLEET_VERBS.contains(&verb.as_str())))
-    {
-        if !model.dvr.first_drop() {
-            return Vec::new();
-        }
-        model.dirty = true;
-        return model
-            .engine
-            .record_native_notice(dvr::DRAIN_NOTICE.to_owned(), false);
+    if model.dvr.draining() && (feature == "review" || feature == "dvr") {
+        return dvr::refuse_while_draining(model);
     }
     // `ai_enabled` gates ahead of `ai_trusted`: a feature that is
     // off has nothing to trust it for, so prompting first would ask
@@ -81,6 +71,9 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
     }
     if feature == "ai" && verb == "new" {
         return fleet::new_agent(model);
+    }
+    if feature == "ai" && verb == "agents" {
+        return fleet::open_list(model);
     }
     if feature == "ai" && verb == "close" {
         if model.agent_is_windowed() {

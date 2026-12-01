@@ -10,13 +10,21 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use super::ai_event::AgentId;
+use super::ai_event::{AgentId, AgentLocation};
 use super::ai_panel::AiPanelState;
 use super::diff::Hunk;
+use super::views::{Span, StyleRole};
 
 /// The most agent sessions one editor runs at once, the one in front
 /// included.
 pub const MAX_AGENTS: usize = 8;
+
+/// The title the agent window carries while the attention list is open.
+pub const LIST_TITLE: &str = "Agents";
+
+/// The key that opens the attention list over a question in the agent
+/// panel, whose answers are digits.
+pub const LIST_KEY: &str = "a";
 
 /// The most proposals a parked agent holds until it is brought to the
 /// front.
@@ -36,6 +44,47 @@ pub enum AgentAttention {
     Working,
     /// Nothing is running and nothing waits.
     Idle,
+}
+
+impl AgentAttention {
+    /// The word the attention list and the pill draw for it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Blocked => super::pill::AGENT_WAITING,
+            Self::Crashed => super::pill::AGENT_CRASHED,
+            Self::Done => "done",
+            Self::Working => "running",
+            Self::Idle => super::pill::AGENT_IDLE,
+        }
+    }
+
+    /// The style its word is drawn in.
+    #[must_use]
+    pub fn role(self) -> StyleRole {
+        match self {
+            Self::Blocked => StyleRole::AiPermissionAsk,
+            Self::Crashed => StyleRole::NoticeError,
+            Self::Done => StyleRole::AiToolDone,
+            Self::Working => StyleRole::AiToolRunning,
+            Self::Idle => StyleRole::Plain,
+        }
+    }
+}
+
+/// One line of the attention list: the agent's number, its word, and its
+/// detail when it has one.
+#[must_use]
+pub fn row_spans(row: &AgentRow) -> Vec<Span> {
+    let word = row.attention.word();
+    let mut spans = vec![Span::plain(format!("{}  ", row.id.shown()))];
+    if row.detail.is_empty() {
+        spans.push(Span::new(word, row.attention.role()));
+    } else {
+        spans.push(Span::new(format!("{word:<7}"), row.attention.role()));
+        spans.push(Span::plain(format!("  {}", row.detail)));
+    }
+    spans
 }
 
 /// Where `panel`'s session stands. `held` is what it proposed while
@@ -144,12 +193,10 @@ impl Entry {
     /// all and so changes `reviewing` too.
     fn stamp(&self, reviewing: bool) -> RowStamp {
         let attention = attention(&self.panel, &self.held, reviewing);
-        let mut hasher = DefaultHasher::new();
-        detail(attention, &self.panel, &self.held, None).hash(&mut hasher);
         RowStamp {
             attention,
             edge: self.panel.attention_edge,
-            detail: hasher.finish(),
+            detail: hashed(&detail(attention, &self.panel, &self.held, None)),
         }
     }
 }
@@ -165,8 +212,9 @@ pub struct Fleet {
     taken: usize,
     /// The number of the last agent started after the first.
     issued: u16,
-    /// The attention list's selected row while the list is open.
-    list: Option<usize>,
+    /// The agent selected in the attention list while the list is open.
+    /// Rows re-sort under it, so its row is found again on each read.
+    list: Option<AgentId>,
     /// The last stamp [`Self::note_edge`] handed out.
     edges: u64,
     revision: u64,
@@ -215,15 +263,26 @@ impl Fleet {
         Some(id)
     }
 
-    /// Brings `id` to the front: its conversation goes into `live` and the
-    /// one `live` held is parked in its place. Returns what `id` proposed
-    /// while parked. Nothing changes when `id` is not parked.
+    /// Brings `id` to the front: its conversation goes into `live`, its last
+    /// turn read, and the one `live` held is parked in its place. Neither
+    /// question reads a key until a frame carries it again. Returns what
+    /// `id` proposed while parked. Nothing changes when `id` is not parked.
     pub fn focus(&mut self, id: AgentId, live: &mut AiPanelState) -> Vec<HeldProposal> {
         let behind = self.focused;
         let Some(entry) = self.parked.iter_mut().find(|entry| entry.id == id) else {
             return Vec::new();
         };
         live.exchange_conversation(&mut entry.panel);
+        live.unread_turn = false;
+        for prompt in [
+            &mut live.pending_permission,
+            &mut entry.panel.pending_permission,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            prompt.note_hidden();
+        }
         entry.id = behind;
         self.focused = id;
         let held = std::mem::take(&mut entry.held);
@@ -248,8 +307,8 @@ impl Fleet {
     /// Puts back a session [`Self::take_parked`] took out, with `reviewing`
     /// saying whether one of the editor's reviews is its proposal now. The
     /// revision moves only when its row changed while it was out, and a
-    /// change in what it waits on stamps its edge.
-    pub fn restore_parked(&mut self, parked: Parked, reviewing: bool) {
+    /// change in what it waits on stamps its edge and is returned.
+    pub fn restore_parked(&mut self, parked: Parked, reviewing: bool) -> Option<AgentAttention> {
         let Parked { mut entry, shown } = parked;
         self.taken = self.taken.saturating_sub(1);
         let now = entry.stamp(reviewing);
@@ -259,6 +318,22 @@ impl Fleet {
             self.bump();
         }
         self.parked.push(entry);
+        (now.attention != shown.attention).then_some(now.attention)
+    }
+
+    /// The most urgent attention of any agent session: `live` is the
+    /// conversation in front, and `reviewing` says whether one of the
+    /// editor's reviews is an agent's proposal.
+    #[must_use]
+    pub fn most_urgent(
+        &self,
+        live: &AiPanelState,
+        reviewing: &dyn Fn(AgentId) -> bool,
+    ) -> AgentAttention {
+        self.parked
+            .iter()
+            .map(|entry| attention(&entry.panel, &entry.held, reviewing(entry.id)))
+            .fold(attention(live, &[], reviewing(self.focused)), Ord::min)
     }
 
     /// Records `text` about a review in the transcript of the parked
@@ -295,33 +370,54 @@ impl Fleet {
         rows
     }
 
-    /// Opens the attention list on its top row.
-    pub fn list_open(&mut self) {
-        self.list = Some(0);
+    /// Opens the attention list with `at` selected.
+    pub fn list_open(&mut self, at: AgentId) {
+        self.list = Some(at);
         self.bump();
     }
 
     /// Closes the attention list.
     pub fn list_close(&mut self) {
-        self.list = None;
+        if self.list.take().is_some() {
+            self.bump();
+        }
+    }
+
+    /// Records that a row may have changed on its own, outside every
+    /// method above.
+    pub(crate) fn changed(&mut self) {
         self.bump();
     }
 
-    /// The selected row while the list is open.
+    /// The agent selected while the list is open.
     #[must_use]
-    pub fn list_selected(&self) -> Option<usize> {
+    pub fn list_selected(&self) -> Option<AgentId> {
         self.list
     }
 
-    /// Moves the selection `delta` rows within a list of `rows` rows,
-    /// stopping at either end. Nothing moves while the list is closed.
-    pub fn list_move(&mut self, delta: isize, rows: usize) {
-        let Some(at) = self.list else {
+    /// The selected row of `rows` while the list is open: the selected
+    /// agent's row, or the top one when no row is that agent's.
+    #[must_use]
+    pub fn list_row(&self, rows: &[AgentRow]) -> Option<usize> {
+        let at = self.list?;
+        Some(rows.iter().position(|row| row.id == at).unwrap_or(0))
+    }
+
+    /// Selects the agent `delta` rows away from the selected one in
+    /// `rows`, stopping at either end. Nothing moves while the list is
+    /// closed.
+    pub fn list_move(&mut self, delta: isize, rows: &[AgentRow]) {
+        let Some(at) = self.list_row(rows) else {
             return;
         };
-        let to = at.saturating_add_signed(delta).min(rows.saturating_sub(1));
-        if to != at {
-            self.list = Some(to);
+        let to = at
+            .saturating_add_signed(delta)
+            .min(rows.len().saturating_sub(1));
+        let Some(row) = rows.get(to) else {
+            return;
+        };
+        if self.list != Some(row.id) {
+            self.list = Some(row.id);
             self.bump();
         }
     }
@@ -358,6 +454,11 @@ fn row(
     let attention = attention(panel, held, review.is_some());
     let detail = match detail(attention, panel, held, review) {
         Detail::Text(text) => text.to_owned(),
+        Detail::Question(question, None) => question.to_owned(),
+        Detail::Question(question, Some(at)) => match at.line {
+            Some(line) => format!("{question}  {}:{line}", show(&at.path)),
+            None => format!("{question}  {}", show(&at.path)),
+        },
         Detail::Path(path) => show(path),
         Detail::Empty => String::new(),
     };
@@ -369,17 +470,37 @@ fn row(
     }
 }
 
+/// A hash of the detail of the row of the conversation in front, `panel`,
+/// standing at `attention` with `review` the file of the editor's review it
+/// proposed, so a change to it is seen without a copy of the text.
+#[must_use]
+pub(crate) fn front_detail_hash(
+    attention: AgentAttention,
+    panel: &AiPanelState,
+    review: Option<&Path>,
+) -> u64 {
+    hashed(&detail(attention, panel, &[], review))
+}
+
+fn hashed(detail: &Detail<'_>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    detail.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Where a row's detail comes from, borrowed from the session it describes.
 #[derive(Hash)]
 enum Detail<'a> {
     Text(&'a str),
+    /// A question and the first file and line it names.
+    Question(&'a str, Option<&'a AgentLocation>),
     Path(&'a Path),
     Empty,
 }
 
 /// The detail of a row whose session stands at `attention`: for a blocked
-/// one the question, else the file of the change it proposed; for a
-/// crashed one the error.
+/// one the question and the file and line it names, else the file of the
+/// change it proposed; for a crashed one the error.
 fn detail<'a>(
     attention: AgentAttention,
     panel: &'a AiPanelState,
@@ -390,7 +511,7 @@ fn detail<'a>(
         AgentAttention::Blocked => panel
             .pending_permission
             .as_ref()
-            .map(|prompt| Detail::Text(&prompt.prompt))
+            .map(|prompt| Detail::Question(&prompt.prompt, prompt.locations().first()))
             .or_else(|| {
                 held.first()
                     .map(|p| p.path.as_path())
@@ -408,7 +529,8 @@ fn detail<'a>(
 pub struct AgentRow {
     pub id: AgentId,
     pub attention: AgentAttention,
-    /// Blocked: the question, else the file of the change it proposed.
+    /// Blocked: the question and the file and line it names, else the file
+    /// of the change it proposed.
     /// Crashed: the error. Empty otherwise.
     pub detail: String,
     /// When the session last changed what it waits on (see

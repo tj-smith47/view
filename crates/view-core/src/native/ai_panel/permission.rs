@@ -87,6 +87,12 @@ impl PermissionPrompt {
         self.shown = true;
     }
 
+    /// Records that this question left the screen, so a key reads it again
+    /// only after the next frame carrying it.
+    pub(crate) fn note_hidden(&mut self) {
+        self.shown = false;
+    }
+
     /// Whether [`note_shown`](Self::note_shown) has run, so a key may
     /// answer this question.
     #[must_use]

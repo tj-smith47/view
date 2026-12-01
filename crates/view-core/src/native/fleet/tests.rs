@@ -237,25 +237,65 @@ fn an_agent_is_shown_counted_from_one() {
     assert_eq!(AgentId(u16::MAX).shown(), 65_536);
 }
 
+/// Idle rows for the agents `ids`, in that order.
+fn listed(ids: &[u16]) -> Vec<AgentRow> {
+    ids.iter()
+        .map(|&id| AgentRow {
+            id: AgentId(id),
+            attention: AgentAttention::Idle,
+            detail: String::new(),
+            edge: 0,
+        })
+        .collect()
+}
+
 #[test]
-fn the_list_opens_on_its_top_row_and_stops_at_either_end() {
+fn the_list_moves_by_rows_and_stops_at_either_end() {
+    let rows = listed(&[0, 1, 2]);
     let mut fleet = Fleet::default();
-    fleet.list_move(1, 3);
+    fleet.list_move(1, &rows);
     assert_eq!(
         fleet.list_selected(),
         None,
         "a closed list has no selection"
     );
-    fleet.list_open();
-    assert_eq!(fleet.list_selected(), Some(0));
-    fleet.list_move(-1, 3);
-    assert_eq!(fleet.list_selected(), Some(0));
-    fleet.list_move(2, 3);
-    assert_eq!(fleet.list_selected(), Some(2));
-    fleet.list_move(5, 3);
-    assert_eq!(fleet.list_selected(), Some(2));
+    fleet.list_open(AgentId(0));
+    assert_eq!(fleet.list_row(&rows), Some(0));
+    fleet.list_move(-1, &rows);
+    assert_eq!(fleet.list_selected(), Some(AgentId(0)));
+    fleet.list_move(2, &rows);
+    assert_eq!(fleet.list_selected(), Some(AgentId(2)));
+    fleet.list_move(5, &rows);
+    assert_eq!(fleet.list_selected(), Some(AgentId(2)));
     fleet.list_close();
     assert_eq!(fleet.list_selected(), None);
+    assert_eq!(fleet.list_row(&rows), None);
+}
+
+#[test]
+fn the_selection_follows_its_agent_when_the_rows_re_sort() {
+    let mut fleet = Fleet::default();
+    fleet.list_open(AgentId(1));
+    assert_eq!(fleet.list_row(&listed(&[0, 1, 2])), Some(1));
+
+    let re_sorted = listed(&[2, 0, 1]);
+    assert_eq!(fleet.list_row(&re_sorted), Some(2));
+    fleet.list_move(-1, &re_sorted);
+    assert_eq!(fleet.list_selected(), Some(AgentId(0)));
+}
+
+#[test]
+fn a_selection_no_row_names_reads_as_the_top_row() {
+    let rows = listed(&[0, 1, 2]);
+    let mut fleet = Fleet::default();
+    fleet.list_open(AgentId(9));
+    assert_eq!(fleet.list_row(&rows), Some(0));
+
+    fleet.list_move(1, &rows);
+    assert_eq!(fleet.list_selected(), Some(AgentId(1)));
+    fleet.list_open(AgentId(9));
+    fleet.list_move(-1, &[]);
+    assert_eq!(fleet.list_selected(), Some(AgentId(9)), "no row to move to");
 }
 
 #[test]
@@ -287,9 +327,9 @@ fn every_change_the_list_shows_moves_the_revision() {
     moved(&fleet);
     let _ = fleet.focus(id, &mut live);
     moved(&fleet);
-    fleet.list_open();
+    fleet.list_open(AgentId::FIRST);
     moved(&fleet);
-    fleet.list_move(1, 2);
+    fleet.list_move(1, &listed(&[0, 1]));
     moved(&fleet);
     fleet.list_close();
     moved(&fleet);
@@ -406,12 +446,13 @@ fn a_blocked_row_names_its_held_proposal_before_its_review() {
 
 #[test]
 fn a_list_move_that_stops_at_an_end_leaves_the_revision() {
+    let rows = listed(&[0, 1, 2]);
     let mut fleet = Fleet::default();
-    fleet.list_open();
+    fleet.list_open(AgentId(0));
     let revision = fleet.revision();
-    fleet.list_move(-1, 3);
+    fleet.list_move(-1, &rows);
     assert_eq!(fleet.revision(), revision);
-    fleet.list_move(1, 3);
+    fleet.list_move(1, &rows);
     assert_ne!(fleet.revision(), revision);
 }
 
@@ -472,4 +513,203 @@ fn a_parked_agent_holds_two_proposals_while_out_and_gives_them_back() {
     fleet.restore_parked(parked, false);
 
     assert_eq!(fleet.focus(id, &mut live), vec![proposal(4, "/w/d.rs")]);
+}
+
+fn asking_at(question: &str, path: &str, line: Option<u32>) -> AiPanelState {
+    let mut panel = asking(question);
+    panel.set_workspace(PathBuf::from("/w"), None);
+    panel.pending_permission = panel.pending_permission.take().map(|prompt| {
+        prompt.with_locations(vec![crate::native::ai_event::AgentLocation {
+            path: PathBuf::from(path),
+            line,
+        }])
+    });
+    panel
+}
+
+#[test]
+fn focusing_an_agent_marks_its_last_turn_read() {
+    let mut fleet = Fleet::default();
+    let id = fleet.add(done()).unwrap();
+    let mut live = AiPanelState::new();
+
+    let _ = fleet.focus(id, &mut live);
+
+    assert!(!live.unread_turn, "its conversation is on screen now");
+}
+
+#[test]
+fn focusing_an_agent_hides_both_questions_until_a_frame_carries_them() {
+    let mut fleet = Fleet::default();
+    let mut parked = asking("Edit a.rs");
+    parked.pending_permission.as_mut().unwrap().note_shown();
+    let id = fleet.add(parked).unwrap();
+    let mut live = asking("Run tests");
+    live.pending_permission.as_mut().unwrap().note_shown();
+
+    let _ = fleet.focus(id, &mut live);
+
+    assert!(!live.pending_permission.as_ref().unwrap().shown());
+    let mut back = fleet.take_parked(AgentId::FIRST, false).unwrap();
+    assert!(!back
+        .panel_mut()
+        .pending_permission
+        .as_ref()
+        .unwrap()
+        .shown());
+    let _ = fleet.restore_parked(back, false);
+}
+
+#[test]
+fn a_put_back_names_the_attention_its_agent_reached() {
+    let mut fleet = Fleet::default();
+    let id = fleet.add(working()).unwrap();
+
+    let mut parked = fleet.take_parked(id, false).unwrap();
+    parked.panel_mut().local_error = Some("adapter exited".to_owned());
+    assert_eq!(
+        fleet.restore_parked(parked, false),
+        Some(AgentAttention::Crashed)
+    );
+
+    let mut parked = fleet.take_parked(id, false).unwrap();
+    parked.panel_mut().local_error = Some("adapter exited again".to_owned());
+    assert_eq!(fleet.restore_parked(parked, false), None, "still crashed");
+}
+
+#[test]
+fn a_question_row_names_the_file_and_line_it_is_about() {
+    let mut fleet = Fleet::default();
+    let _ = fleet
+        .add(asking_at("Edit", "/w/src/wire.rs", Some(42)))
+        .unwrap();
+    let _ = fleet.add(asking_at("Read", "/w/src/lib.rs", None)).unwrap();
+    let mut live = AiPanelState::new();
+    live.set_workspace(PathBuf::from("/w"), None);
+
+    let details: Vec<String> = fleet
+        .rows(&live, &no_review)
+        .into_iter()
+        .filter(|row| row.attention == AgentAttention::Blocked)
+        .map(|row| row.detail)
+        .collect();
+
+    assert_eq!(
+        details,
+        [
+            "Permission requested for Edit  src/wire.rs:42",
+            "Permission requested for Read  src/lib.rs"
+        ]
+    );
+}
+
+#[test]
+fn a_location_attached_while_parked_moves_the_revision() {
+    let mut fleet = Fleet::default();
+    let id = fleet.add(asking("Edit")).unwrap();
+    let revision = fleet.revision();
+
+    let mut parked = fleet.take_parked(id, false).unwrap();
+    let located = asking_at("Edit", "/w/src/wire.rs", Some(42)).pending_permission;
+    parked.panel_mut().pending_permission = located;
+    let _ = fleet.restore_parked(parked, false);
+
+    assert_ne!(fleet.revision(), revision);
+}
+
+#[test]
+fn a_row_draws_its_number_word_and_detail() {
+    let row = AgentRow {
+        id: AgentId(1),
+        attention: AgentAttention::Blocked,
+        detail: "Edit  src/wire.rs:42".to_owned(),
+        edge: 3,
+    };
+    let texts = |spans: Vec<Span>| -> Vec<(String, StyleRole)> {
+        spans
+            .into_iter()
+            .map(|span| (span.text, span.role))
+            .collect()
+    };
+
+    assert_eq!(
+        texts(row_spans(&row)),
+        [
+            ("2  ".to_owned(), StyleRole::Plain),
+            ("waiting".to_owned(), StyleRole::AiPermissionAsk),
+            ("  Edit  src/wire.rs:42".to_owned(), StyleRole::Plain),
+        ]
+    );
+    let idle = AgentRow {
+        id: AgentId::FIRST,
+        attention: AgentAttention::Idle,
+        detail: String::new(),
+        edge: 0,
+    };
+    assert_eq!(
+        texts(row_spans(&idle)),
+        [
+            ("1  ".to_owned(), StyleRole::Plain),
+            ("idle".to_owned(), StyleRole::Plain),
+        ]
+    );
+}
+
+#[test]
+fn each_attention_draws_its_own_word_and_style() {
+    let drawn: Vec<(&str, StyleRole)> = [
+        AgentAttention::Blocked,
+        AgentAttention::Crashed,
+        AgentAttention::Done,
+        AgentAttention::Working,
+        AgentAttention::Idle,
+    ]
+    .into_iter()
+    .map(|attention| (attention.word(), attention.role()))
+    .collect();
+
+    assert_eq!(
+        drawn,
+        [
+            ("waiting", StyleRole::AiPermissionAsk),
+            ("crashed", StyleRole::NoticeError),
+            ("done", StyleRole::AiToolDone),
+            ("running", StyleRole::AiToolRunning),
+            ("idle", StyleRole::Plain),
+        ]
+    );
+}
+
+#[test]
+fn the_most_urgent_attention_is_read_off_every_agent() {
+    let mut fleet = Fleet::default();
+    let live = working();
+    assert_eq!(
+        fleet.most_urgent(&live, &|_| false),
+        AgentAttention::Working
+    );
+    let id = fleet.add(crashed("gone")).unwrap();
+    assert_eq!(
+        fleet.most_urgent(&live, &|_| false),
+        AgentAttention::Crashed
+    );
+    assert_eq!(
+        fleet.most_urgent(&live, &|agent| agent == id),
+        AgentAttention::Blocked,
+        "its own review waits on you"
+    );
+    assert_eq!(
+        fleet.most_urgent(&asking("Edit"), &|_| false),
+        AgentAttention::Blocked
+    );
+}
+
+#[test]
+fn closing_a_closed_list_leaves_the_revision() {
+    let mut fleet = Fleet::default();
+    let revision = fleet.revision();
+
+    fleet.list_close();
+
+    assert_eq!(fleet.revision(), revision);
 }

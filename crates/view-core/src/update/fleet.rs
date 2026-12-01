@@ -1,12 +1,15 @@
 //! Agent events on their way to the conversation they belong to.
 
-use crate::model::Model;
+use crate::model::{Focus, Model};
 use crate::msg::Effect;
 use crate::native::ai_event::{AgentId, AiEvent};
 use crate::native::ai_panel::AiPanelState;
-use crate::native::fleet::{attention, AgentAttention, HeldProposal, Parked};
+use crate::native::fleet::{AgentAttention, HeldProposal, Parked};
+use crate::native::geometry::NativeSurface;
 
-use super::ai::{dropped_for_full_slots, dropped_with_session, on_ai_event, proposal_hunks};
+use super::ai::{
+    dropped_for_full_slots, dropped_with_session, on_ai_event, proposal_hunks, propose,
+};
 use super::invoke::enter_ai_panel;
 
 /// What a fleet verb answers while `[ai] fleet` is off.
@@ -22,8 +25,16 @@ const FLEET_FULL: &str = "Eight agents are running, the most view runs at once";
 /// so it is opened as `:View ai open` opens it and no agent is added.
 /// Refused with a notice when `MAX_AGENTS` already run.
 pub(super) fn new_agent(model: &mut Model) -> Vec<Effect> {
+    let _ = close_list(model);
     if holds_nothing(model.ai_panel()) {
         return enter_ai_panel(model);
+    }
+    // the panel is still entered, so the keys recorded behind the
+    // command go to its composer, whose send a replay withholds
+    if model.dvr.draining() {
+        let mut effects = super::dvr::refuse_while_draining(model);
+        effects.extend(enter_ai_panel(model));
+        return effects;
     }
     let Some(id) = model.fleet_mut().add(AiPanelState::new()) else {
         return notice(model, FLEET_FULL);
@@ -37,7 +48,148 @@ pub(super) fn new_agent(model: &mut Model) -> Vec<Effect> {
     // the panel may already be open and entered, which opening it again
     // does not repaint
     model.dirty = true;
+    retitle(model);
     enter_ai_panel(model)
+}
+
+/// `:View ai agents`: opens the attention list in the agent panel with the
+/// keyboard in it, or closes it when it is already in front of the person.
+pub(super) fn open_list(model: &mut Model) -> Vec<Effect> {
+    if model.fleet().list_selected().is_some() {
+        return close_list(model);
+    }
+    let top = model
+        .agent_rows()
+        .first()
+        .map_or(model.fleet().focused(), |row| row.id);
+    model.fleet_mut().list_open(top);
+    if let Some(prompt) = model.ai_panel_mut().pending_permission.as_mut() {
+        prompt.note_hidden();
+    }
+    model.dirty = true;
+    retitle(model);
+    // the agent window holding the keyboard already shows the list
+    if model.focus() == Focus::Pane(NativeSurface::Agent) {
+        return Vec::new();
+    }
+    enter_ai_panel(model)
+}
+
+/// Closes the attention list, when it is open.
+pub(super) fn close_list(model: &mut Model) -> Vec<Effect> {
+    if model.fleet().list_selected().is_none() {
+        return Vec::new();
+    }
+    model.fleet_mut().list_close();
+    model.dirty = true;
+    retitle(model);
+    Vec::new()
+}
+
+/// Answers `notation` while the attention list is open, or `None` while it
+/// is closed. A key the list does not name is swallowed.
+pub(super) fn list_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
+    model.fleet().list_selected()?;
+    let delta = match notation {
+        "j" | "<Down>" => 1,
+        "k" | "<Up>" => -1,
+        "q" | "<Esc>" => return Some(close_list(model)),
+        // a replayed jump would switch the agent in front, which a replay
+        // never changes
+        "<CR>" if model.dvr.replaying() => return Some(close_list(model)),
+        "<CR>" => {
+            let rows = model.agent_rows();
+            let agent = model
+                .fleet()
+                .list_row(&rows)
+                .and_then(|at| rows.get(at))
+                .map_or(model.fleet().focused(), |row| row.id);
+            return Some(jump(model, agent));
+        }
+        _ => return Some(Vec::new()),
+    };
+    let revision = model.fleet().revision();
+    let rows = model.agent_rows();
+    model.fleet_mut().list_move(delta, &rows);
+    if model.fleet().revision() != revision {
+        model.dirty = true;
+    }
+    Some(Vec::new())
+}
+
+/// Brings `agent` to the front and closes the list over its conversation,
+/// which keeps the keyboard the list had. What it proposed while parked
+/// opens as a review, or is announced and dropped when both review slots
+/// are taken.
+fn jump(model: &mut Model, agent: AgentId) -> Vec<Effect> {
+    let mut effects = close_list(model);
+    if agent != model.fleet().focused() {
+        let Model {
+            fleet, ai_panel, ..
+        } = model;
+        for held in fleet.focus(agent, ai_panel) {
+            effects.extend(propose(
+                model,
+                agent,
+                held.request_id,
+                held.path,
+                held.hunks,
+            ));
+        }
+    }
+    effects
+}
+
+/// The agent window's frame edge carries the agent's number and, while it
+/// is open, the list's title, and nvim redraws nothing there.
+fn retitle(model: &mut Model) {
+    if let Some(win) = model.engine.grids().native_window(NativeSurface::Agent) {
+        super::bridge::damage_frame_edges(model, win);
+    }
+}
+
+/// What the row of the agent in front shows, reduced to values that need
+/// no copy: the agent, its attention, and a hash of its detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FrontMark {
+    agent: AgentId,
+    attention: AgentAttention,
+    detail: u64,
+}
+
+/// The row of the agent in front as it stands.
+pub(super) fn front_mark(model: &Model) -> FrontMark {
+    let agent = model.fleet().focused();
+    let review = model.review_path_of(agent);
+    let panel = model.ai_panel();
+    let attention = crate::native::fleet::attention(panel, &[], review.is_some());
+    FrontMark {
+        agent,
+        attention,
+        detail: crate::native::fleet::front_detail_hash(attention, panel, review),
+    }
+}
+
+/// Moves the list when whatever ran since `before` changed the row of the
+/// agent in front: a change in what it waits on stamps its edge. A change
+/// of the agent in front moved the list where it happened.
+pub(super) fn note_front(model: &mut Model, before: FrontMark) {
+    let now = front_mark(model);
+    if now == before || now.agent != before.agent {
+        return;
+    }
+    let Model {
+        fleet, ai_panel, ..
+    } = model;
+    if now.attention == before.attention {
+        fleet.changed();
+    } else {
+        fleet.note_edge(ai_panel);
+    }
+    // with one agent and the list closed nothing the row feeds is drawn
+    if fleet.count() > 1 || fleet.list_selected().is_some() {
+        model.dirty = true;
+    }
 }
 
 /// Whether `panel` has no session, no transcript, no typed text, no
@@ -64,39 +216,20 @@ fn notice(model: &mut Model, text: &str) -> Vec<Effect> {
 /// Folds `event` from `agent` into the conversation it belongs to: the one
 /// in front when `agent` is focused, else that agent's parked one. An event
 /// from an agent the fleet does not have is dropped.
+///
+/// The row of the agent in front is compared around every message in
+/// `update`, so this compares nothing for it.
 pub(super) fn on_agent_event(model: &mut Model, agent: AgentId, event: AiEvent) -> Vec<Effect> {
     if agent != model.fleet().focused() {
         return fold_parked(model, agent, event);
     }
-    let before = front_attention(model);
-    let effects = on_ai_event(model, agent, event);
-    if front_attention(model) != before {
-        let Model {
-            fleet, ai_panel, ..
-        } = model;
-        fleet.note_edge(ai_panel);
-    }
-    effects
-}
-
-/// What the agent in front waits on, its own reviews in the editor
-/// counted.
-fn front_attention(model: &Model) -> AgentAttention {
-    attention(
-        model.ai_panel(),
-        &[],
-        reviewing(model, model.fleet().focused()),
-    )
+    on_ai_event(model, agent, event)
 }
 
 /// Whether one of the editor's reviews, open or queued, is `agent`'s
 /// proposal.
 fn reviewing(model: &Model, agent: AgentId) -> bool {
-    let panel = model.ai_panel();
-    [&panel.pending_diff, &panel.pending_diff_next]
-        .into_iter()
-        .flatten()
-        .any(|review| review.agent() == agent)
+    model.review_path_of(agent).is_some()
 }
 
 /// Records `text` about a review in the conversation of `agent`, the one
@@ -160,17 +293,80 @@ fn fold_parked(model: &mut Model, agent: AgentId, event: AiEvent) -> Vec<Effect>
 /// `None` when `agent` is not parked. `fold` borrows the session and
 /// cannot keep it, so every way out of it, an early return included,
 /// passes the put-back.
+///
+/// Nothing of a parked conversation is on screen, so the fold repaints
+/// only when its row moved or a notice was raised. An agent that crashes
+/// or starts waiting on the person raises one notice, unless the fold
+/// raised its own.
 fn with_parked(
     model: &mut Model,
     agent: AgentId,
     fold: impl FnOnce(&mut Model, &mut Parked) -> Vec<Effect>,
 ) -> Option<Vec<Effect>> {
+    let painting = model.dirty;
+    let revision = model.fleet().revision();
+    let newest = newest_message(model);
     let before = reviewing(model, agent);
     let mut parked = model.fleet_mut().take_parked(agent, before)?;
-    let effects = fold(model, &mut parked);
+    let had_crashed = parked.panel_mut().local_error.is_some();
+    let mut effects = fold(model, &mut parked);
     let after = reviewing(model, agent);
-    model.fleet_mut().restore_parked(parked, after);
+    // a crash with its review still open leaves the row waiting, so the
+    // crash is told by the error appearing whatever the row shows
+    let crashed = parked
+        .panel_mut()
+        .local_error
+        .as_deref()
+        .filter(|_| !had_crashed)
+        .map(|error| format!("Agent {} crashed: {error}", agent.shown()));
+    let reached = model.fleet_mut().restore_parked(parked, after);
+    let raised = newest_message(model) != newest;
+    let notice = match reached {
+        _ if raised => None,
+        _ if crashed.is_some() => crashed,
+        Some(AgentAttention::Blocked) => Some(format!("Agent {} is waiting on you", agent.shown())),
+        _ => None,
+    };
+    let told = notice.is_some();
+    if let Some(text) = notice {
+        effects.extend(model.engine.record_native_notice(text, false));
+    }
+    model.dirty = painting || raised || told || model.fleet().revision() != revision;
     Some(effects)
+}
+
+/// Runs `close`, which may end the editor's reviews, and re-stamps the row
+/// of each parked agent that stopped being reviewed by it: its row moves
+/// though nothing of its own ran.
+pub(super) fn closing_reviews(
+    model: &mut Model,
+    close: impl FnOnce(&mut Model) -> Vec<Effect>,
+) -> Vec<Effect> {
+    let panel = model.ai_panel();
+    let open = panel.pending_diff.as_ref().map(|review| review.agent());
+    let queued = panel
+        .pending_diff_next
+        .as_ref()
+        .map(|review| review.agent());
+    let effects = close(model);
+    for agent in [open, queued.filter(|agent| Some(*agent) != open)]
+        .into_iter()
+        .flatten()
+    {
+        if agent == model.fleet().focused() || reviewing(model, agent) {
+            continue;
+        }
+        if let Some(parked) = model.fleet_mut().take_parked(agent, true) {
+            let _ = model.fleet_mut().restore_parked(parked, false);
+        }
+    }
+    effects
+}
+
+/// The newest entry of the notice stack, which moves whenever a notice is
+/// raised.
+fn newest_message(model: &Model) -> Option<crate::model::MessageId> {
+    model.engine.messages.entries.last().map(|entry| entry.id())
 }
 
 /// Folds `event` with `parked`'s conversation in front, then parks it

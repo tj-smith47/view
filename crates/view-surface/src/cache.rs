@@ -79,7 +79,9 @@ impl Frame {
 ///   `checktime_generation`, `pending_file_gone_probes`, `speculate`,
 ///   `submit_hold` (input kept from routing reaches a layer only once it
 ///   is replayed),
-///   `supervision`, `claimed_keys`, `key_bindings`, `key_profile_override`,
+///   `supervision`, `claimed_keys` (read by the agent panel's hint row,
+///   which is drawn in an overlay or in the agent window, both painted off
+///   the `Model` each frame), `key_bindings`, `key_profile_override`,
 ///   `key_profile_report_requested`
 ///   (`update()` only records a `:View keys profile` flip or bare report
 ///   request here; `NativeSession` is what reissues the registration or
@@ -205,10 +207,10 @@ struct Inputs {
 }
 
 /// The pill's agent word for `model`, or the empty string where the pill
-/// draws none. Read off `model.ai_panel`, `model.ai_trusted` and
-/// `model.ai_enabled`, the three fields it resolves.
+/// draws none. Read off `model.ai_panel`, `model.ai_trusted`,
+/// `model.ai_enabled` and `model.fleet`, the fields it resolves.
 fn agent_of(model: &Model) -> &'static str {
-    view_core::native::pill::agent_word(model.ai_panel(), model.ai_enabled, model.ai_trusted)
+    view_core::native::pill::fleet_word(model)
 }
 
 /// The grid the palette lists, that grid's revision and the border nvim
@@ -1203,10 +1205,21 @@ mod tests {
         let _ = cache.render(&model);
         assert_eq!((cache.frames, cache.rebuilds), (2, 1));
 
-        model.fleet_mut().list_open();
+        let front = model.fleet().focused();
+        model.fleet_mut().list_open(front);
+        let _ = cache.render(&model);
+        assert_eq!((cache.frames, cache.rebuilds), (3, 2));
+
+        let _ = model
+            .fleet_mut()
+            .add(view_core::native::ai_panel::AiPanelState::new());
+        let _ = cache.render(&model);
+        let rows = model.agent_rows();
+        model.fleet_mut().list_move(1, &rows);
+        let _ = cache.render(&model);
         let _ = cache.render(&model);
 
-        assert_eq!((cache.frames, cache.rebuilds), (3, 2));
+        assert_eq!((cache.frames, cache.rebuilds), (6, 4));
     }
 
     #[test]

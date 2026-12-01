@@ -852,8 +852,8 @@ impl PumpShared {
     /// Routes a `Msg::ReplayFlushed`, `Msg::ReplayRan`,
     /// `Msg::SettleStarted` or `Msg::StartupPrompt` on the never-drop,
     /// never-reorder terms [`route_ai_fs`](Self::route_ai_fs) states: a
-    /// dropped answer leaves the drain open, and every review and DVR verb
-    /// dropped, for the rest of the session, a dropped start leaves the
+    /// dropped answer leaves the drain open, and every review, DVR and
+    /// agent list verb dropped, for the rest of the session, a dropped start leaves the
     /// drain bounded from its send, and a dropped settle start or startup
     /// prompt leaves the replay to its ceiling.
     pub(crate) fn route_replay_flushed(&self, msg: Msg) {

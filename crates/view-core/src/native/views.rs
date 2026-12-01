@@ -1245,6 +1245,15 @@ pub struct AiPanelView {
     /// no longer be acted on. Empty when no review is open, on the same
     /// "empty means nothing extra to draw" terms above.
     pub review: Vec<Vec<Span>>,
+    /// The attention list's rows, one per agent session, drawn in place of
+    /// the conversation while the list is open. Empty otherwise.
+    pub fleet: Vec<Vec<Span>>,
+    /// The selected row of [`Self::fleet`] while the list is open.
+    pub fleet_selected: Option<usize>,
+    /// The row above the conversation that says how to reach the
+    /// attention list, drawn while a second agent runs and the panel holds
+    /// the keyboard. Empty otherwise.
+    pub hint: Vec<Vec<Span>>,
 }
 
 impl AiPanelView {
@@ -1323,6 +1332,24 @@ impl AiPanelView {
             review: rows,
             ..self
         }
+    }
+
+    /// The same panel drawing the attention list's `rows` with `selected`
+    /// in place of its conversation.
+    #[must_use]
+    pub fn with_fleet(self, rows: Vec<Vec<Span>>, selected: Option<usize>) -> Self {
+        Self {
+            fleet: rows,
+            fleet_selected: selected,
+            ..self
+        }
+    }
+
+    /// The same panel with `rows` above its conversation saying how to
+    /// reach the attention list.
+    #[must_use]
+    pub fn with_hint(self, rows: Vec<Vec<Span>>) -> Self {
+        Self { hint: rows, ..self }
     }
 
     /// Where the next character typed lands in the composer rows this view

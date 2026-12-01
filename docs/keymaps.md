@@ -19,6 +19,7 @@ The table below is generated from `default_maps()` in
 | `<leader>fp` | `notifications` | `:View notifications pause` |
 | `<leader>ai` | `ai` | `:View ai toggle` |
 | `<leader>an` | `ai` | `:View ai new` |
+| `<leader>aa` | `ai` | `:View ai agents` |
 | `<leader><leader>` | `palette` | `:View palette open` |
 | `<leader>ug` | `ui` | `:View ui gaps` |
 | `<leader>uw` | `ui` | `:View ui cycle_surfaces` |
@@ -1003,26 +1004,26 @@ of question, the replay answers it the way you did. Keys you press after `y`
 are typed after the replay, or into the editor as it started when the replay is
 dropped. `<C-c>` while the fresh editor starts drops the replay, and the keys
 pressed before it go to the editor as it started, in order. Review and
-recording commands do nothing until the replay has finished. The first one says
-so, and you press it again after. If the editor has not said the replay
-finished a few seconds after it ran the last replayed key, or it stops at a
-prompt before then, view says so once and keeps waiting. An editor still busy
-with the replayed keys gets up to ten times as long before view says so, and 33
-seconds at most from the start of the replay. The wait ends when the editor
-answers or is restarted. The frame stays on screen until the replay has
-finished. Six seconds after `y`, the bar under the frame says what the branch
-waits for, starting the editor or replaying the recorded input, and how many
-keys are queued. When the replay is dropped, the bar says so until the fresh
-editor draws its first screen. A branch takes at most 164.65 seconds from `y`
-to the end of its replay: up to 10 seconds to keep the unsaved text, 2.5
-seconds to stop the editor, 19.15 seconds to start the fresh one and connect to
-it, the 100 seconds the fresh editor has to be ready, and the 33 seconds the
-replay has to finish. The screen keeps drawing and `<C-c>` acts the whole time.
-If the fresh editor cannot start, view restarts the editor and offers the
-unsaved text back from its swap files, and a notice says when view could not
-keep one. If view quits during a branch, the next view you start puts the swap
-files back. Under `--remote` the swap files are on the other machine, so the
-confirm says the unsaved text is lost if the branch fails.
+recording commands, starting an agent and switching agents do nothing until the
+replay has finished. The first one says so, and you press it again after. If
+the editor has not said the replay finished a few seconds after it ran the last
+replayed key, or it stops at a prompt before then, view says so once and keeps
+waiting. An editor still busy with the replayed keys gets up to ten times as
+long before view says so, and 33 seconds at most from the start of the replay.
+The wait ends when the editor answers or is restarted. The frame stays on screen
+until the replay has finished. Six seconds after `y`, the bar under the frame
+says what the branch waits for, starting the editor or replaying the recorded
+input, and how many keys are queued. When the replay is dropped, the bar says so
+until the fresh editor draws its first screen. A branch takes at most 164.65
+seconds from `y` to the end of its replay: up to 10 seconds to keep the unsaved
+text, 2.5 seconds to stop the editor, 19.15 seconds to start the fresh one and
+connect to it, the 100 seconds the fresh editor has to be ready, and the 33
+seconds the replay has to finish. The screen keeps drawing and `<C-c>` acts the
+whole time. If the fresh editor cannot start, view restarts the editor and
+offers the unsaved text back from its swap files, and a notice says when view
+could not keep one. If view quits during a branch, the next view you start puts
+the swap files back. Under `--remote` the swap files are on the other machine,
+so the confirm says the unsaved text is lost if the branch fails.
 
 Once the input log reaches its share of `[dvr] max_mb`, view says so once,
 and frames painted after that point cannot be branched from.

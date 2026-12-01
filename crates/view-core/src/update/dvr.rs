@@ -248,11 +248,23 @@ fn agent_waits(model: &Model) -> Vec<&'static str> {
 /// What the first review, DVR or agent list verb dropped while a replay
 /// drains says.
 pub(super) const DRAIN_NOTICE: &str =
-    "view: review, DVR and agent list commands do nothing until the branch's replay finishes; press it again after";
+    "view: review and DVR commands, new agents and switching agents do nothing until the branch's replay finishes; press it again after";
 
 /// What a replay whose answer has not come within its bound says.
 pub(super) const UNANSWERED_NOTICE: &str =
-    "view: the branch's replay has not finished; review, DVR and agent list commands do nothing until it has";
+    "view: the branch's replay has not finished; review and DVR commands, new agents and switching agents do nothing until it has";
+
+/// Refuses a command that would change what the replay is redrawing,
+/// saying [`DRAIN_NOTICE`] once per drain.
+pub(super) fn refuse_while_draining(model: &mut Model) -> Vec<Effect> {
+    if !model.dvr.first_drop() {
+        return Vec::new();
+    }
+    model.dirty = true;
+    model
+        .engine
+        .record_native_notice(DRAIN_NOTICE.to_owned(), false)
+}
 
 /// What a replacement that has not settled within its bound says.
 pub(super) const START_NOTICE: &str =
@@ -1425,30 +1437,42 @@ mod tests {
         }
     }
 
+    /// While the replay drains `new` starts no agent and enters the panel
+    /// in front, and `agents` opens the list, whose `<CR>` switches to no
+    /// agent.
     #[test]
     fn a_fleet_verb_changes_no_agent_while_the_replay_drains() {
-        for verb in crate::native::mappings::FLEET_VERBS {
-            let mut m = recorded();
-            m.ai_enabled = true;
-            m.ai_trusted = true;
-            m.fleet_mut().set_enabled(true);
-            m.ai_panel_mut().session_id = Some("s1".to_owned());
-            let _ = update(&mut m, key("x"));
-            m.dvr.note_frame(10, 2);
+        let mut m = recorded();
+        m.ai_enabled = true;
+        m.ai_trusted = true;
+        m.fleet_mut().set_enabled(true);
+        m.ai_panel_mut().session_id = Some("s1".to_owned());
+        let ai = |verb: &str| Msg::FeatureInvoke {
+            generation: None,
+            feature: "ai".to_owned(),
+            verb: verb.to_owned(),
+        };
+        let _ = update(&mut m, ai("new"));
+        m.ai_panel_mut().session_id = Some("s2".to_owned());
+        let _ = update(&mut m, ai("close"));
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        let front = m.fleet().focused();
 
-            let _ = branched(&mut m, 10, 12);
-            assert!(m.dvr.draining(), "{verb}: drains until nvim answers");
-            let fleet = Msg::FeatureInvoke {
-                generation: None,
-                feature: "ai".to_owned(),
-                verb: (*verb).to_owned(),
-            };
-            let _ = update(&mut m, fleet.clone());
-            let again = update(&mut m, fleet);
-            assert!(again.is_empty(), "{verb}: {again:?}");
-            assert_eq!(m.fleet().count(), 1, "{verb}: no agent was started");
-            assert_eq!(told(&m, DRAIN_NOTICE), 1, "{verb}: said once for the drain");
-        }
+        let _ = branched(&mut m, 10, 12);
+        assert!(m.dvr.draining(), "drains until nvim answers");
+        let _ = update(&mut m, ai("new"));
+        let _ = update(&mut m, ai("new"));
+        assert_eq!(m.fleet().count(), 2, "no agent was started");
+        assert_eq!(told(&m, DRAIN_NOTICE), 1, "said once for the drain");
+        assert!(m.ai_panel().focused, "the panel in front is entered");
+
+        let _ = update(&mut m, ai("agents"));
+        assert!(m.fleet().list_selected().is_some(), "the list opens");
+        let _ = update(&mut m, Msg::Replayed(Box::new(key("j"))));
+        let _ = update(&mut m, Msg::Replayed(Box::new(key("<CR>"))));
+        assert_eq!(m.fleet().list_selected(), None, "the list closes");
+        assert_eq!(m.fleet().focused(), front, "no agent was switched to");
     }
 
     /// The bounds `effects` arm, each with the flush it was armed for.
@@ -2730,6 +2754,77 @@ mod tests {
                 assert_eq!(told(&m, UNANSWERED_NOTICE), 1);
                 assert!(m.dvr.draining());
             }
+        }
+    }
+
+    #[test]
+    fn a_recorded_agent_list_or_new_agent_types_nothing_on_replay() {
+        for (verb, last, keys) in [
+            (
+                "agents",
+                "a",
+                &["j", "<CR>", "t", "e", "x", "t", "<CR>"][..],
+            ),
+            ("new", "n", &["t", "e", "x", "t", "<CR>"][..]),
+        ] {
+            let mut m = recorded();
+            m.ai_enabled = true;
+            m.ai_trusted = true;
+            m.fleet_mut().set_enabled(true);
+            m.ai_panel_mut().session_id = Some("s1".to_owned());
+            let lhs = format!("<Space>a{last}");
+            let claimed = vec![
+                crate::native::mappings::MappingClaim::new("ai", &lhs, false)
+                    .with_keys(Some(lhs.clone()))
+                    .with_verb(verb),
+            ];
+            let _ = update(
+                &mut m,
+                Msg::MappingsClaimed {
+                    claimed,
+                    colon_mapped: false,
+                    generation: 0,
+                },
+            );
+            let ai = |verb: &str| Msg::FeatureInvoke {
+                generation: None,
+                feature: "ai".to_owned(),
+                verb: verb.to_owned(),
+            };
+            if verb == "agents" {
+                let _ = update(&mut m, ai("new"));
+                let _ = update(&mut m, ai("close"));
+            }
+            for k in ["<Space>", "a", last] {
+                let _ = update(&mut m, key(k));
+            }
+            let _ = update(&mut m, ai(verb));
+            for k in keys {
+                let _ = update(&mut m, key(k));
+            }
+            let _ = update(&mut m, ai("close"));
+            m.dvr.note_frame(10, 2);
+            let (count, front) = (m.fleet().count(), m.fleet().focused());
+
+            let mut replayed = branched(&mut m, 10, 12);
+            replayed.extend(update(&mut m, ai(verb)));
+
+            let typed: Vec<String> = replayed
+                .iter()
+                .filter_map(|effect| match effect {
+                    Effect::Rpc(RpcCall::Input { notation }) => Some(notation.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(typed, ["<Space>", "a", last], "{verb}");
+            assert!(!reaches_agent(&replayed), "{verb}: {replayed:?}");
+            assert_eq!(m.fleet().count(), count, "{verb}: no agent was started");
+            assert_eq!(
+                m.fleet().focused(),
+                front,
+                "{verb}: no agent was switched to"
+            );
+            assert_eq!(m.fleet().list_selected(), None, "{verb}");
         }
     }
 }

@@ -264,32 +264,7 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
                 Ok(hunks) => hunks,
                 Err(notice) => return notice,
             };
-            let panel = model.ai_panel_mut();
-            let shown = panel.display_path(&path);
-            if panel.pending_diff.is_some() && panel.pending_diff_next.is_some() {
-                return dropped_for_full_slots(model, agent, request_id, &path);
-            }
-            let generation = model.next_hidden_generation();
-            let review =
-                DiffReviewState::new(request_id, path, generation, hunks).with_agent(agent);
-            model.dirty = true;
-            // A review the user is part way through is never replaced out
-            // from under them: the arriving proposal waits in the queued
-            // slot and opens itself the moment that review ends (see
-            // `update::review::promote_queued`). Only the review that is
-            // actually opening binds now -- a queued one resolves and
-            // attaches when its turn comes, so nothing is subscribed to a
-            // buffer whose review is not on screen.
-            if model.ai_panel().pending_diff.is_some() {
-                model.ai_panel_mut().pending_diff_next = Some(review);
-                return model.engine.record_native_notice(
-                    format!("AI agent proposed changes to {shown}, queued behind the open review"),
-                    false,
-                );
-            }
-            let effects = vec![review.bind_effect()];
-            model.ai_panel_mut().pending_diff = Some(review);
-            return effects;
+            return propose(model, agent, request_id, path, hunks);
         }
         AiEvent::FsReadRequested {
             request_id,
@@ -317,13 +292,9 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
             // The slot is this agent's own conversation, so a request id
             // another session also issued never reaches it.
             let slot = &mut model.ai_panel_mut().pending_permission;
-            *slot = slot.take().map(|prompt| {
-                if prompt.request_id == request_id {
-                    prompt.with_locations(locations)
-                } else {
-                    prompt
-                }
-            });
+            if let Some(prompt) = slot.take_if(|prompt| prompt.request_id == request_id) {
+                *slot = Some(prompt.with_locations(locations));
+            }
         }
     }
     Vec::new()
@@ -358,6 +329,43 @@ pub(super) fn proposal_hunks(
         format!("AI agent proposed no change to {shown}. The file already matches"),
         false,
     ))
+}
+
+/// Opens the review of `agent`'s proposal `request_id` to `path`, or queues
+/// it behind the open one, or announces and drops it when both review
+/// slots are taken.
+pub(super) fn propose(
+    model: &mut Model,
+    agent: AgentId,
+    request_id: u64,
+    path: std::path::PathBuf,
+    hunks: Vec<Hunk>,
+) -> Vec<Effect> {
+    let panel = model.ai_panel_mut();
+    let shown = panel.display_path(&path);
+    if panel.pending_diff.is_some() && panel.pending_diff_next.is_some() {
+        return dropped_for_full_slots(model, agent, request_id, &path);
+    }
+    let generation = model.next_hidden_generation();
+    let review = DiffReviewState::new(request_id, path, generation, hunks).with_agent(agent);
+    model.dirty = true;
+    // A review the user is part way through is never replaced out from
+    // under them: the arriving proposal waits in the queued slot and opens
+    // itself the moment that review ends (see
+    // `update::review::promote_queued`). Only the review that is actually
+    // opening binds now -- a queued one resolves and attaches when its turn
+    // comes, so nothing is subscribed to a buffer whose review is not on
+    // screen.
+    if model.ai_panel().pending_diff.is_some() {
+        model.ai_panel_mut().pending_diff_next = Some(review);
+        return model.engine.record_native_notice(
+            format!("AI agent proposed changes to {shown}, queued behind the open review"),
+            false,
+        );
+    }
+    let effects = vec![review.bind_effect()];
+    model.ai_panel_mut().pending_diff = Some(review);
+    effects
 }
 
 /// Announces a proposal of `agent`'s that found no room, and drops it at
@@ -496,6 +504,18 @@ pub(super) fn ai_panel_key(
     notation: &str,
     binding: Option<Resolved>,
 ) -> Vec<Effect> {
+    if let Some(effects) = super::fleet::list_key(model, notation) {
+        return effects;
+    }
+    // the list answers nothing, so it is reached before the question has
+    // been painted as well
+    if notation == crate::native::fleet::LIST_KEY
+        && binding.is_none()
+        && model.ai_panel().pending_permission.is_some()
+        && model.fleet().count() > 1
+    {
+        return super::fleet::open_list(model);
+    }
     // a key read before the question was painted was typed at the
     // composer the question replaced, so it answers nothing and types
     // nothing

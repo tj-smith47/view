@@ -257,7 +257,8 @@ impl Model {
             prompt.note_shown();
         }
         let focused_at = self.focused_at();
-        // an overlay that takes the keys above the panel may cover it
+        // an overlay that takes the keys above the panel may cover it, and
+        // the agent list stands in the question's place
         let panel_uncovered = self
             .overlays
             .iter()
@@ -267,7 +268,7 @@ impl Model {
             .ai_panel
             .pending_permission
             .as_mut()
-            .filter(|_| panel_uncovered)
+            .filter(|_| panel_uncovered && self.fleet.list_selected().is_none())
         {
             permission.note_shown();
         }

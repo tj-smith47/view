@@ -1,11 +1,36 @@
 //! The agent sessions' place on the model: the conversation in front, the
 //! overlay that shows it, and the sessions parked behind it.
 
+use std::path::Path;
+
 use super::{Model, OverlayKind};
+use crate::native::ai_event::AgentId;
 use crate::native::ai_panel::AiPanelState;
-use crate::native::fleet::Fleet;
+use crate::native::fleet::{AgentRow, Fleet};
 
 impl Model {
+    /// Every agent session's row, the one waiting longest on the person
+    /// first.
+    #[must_use]
+    pub fn agent_rows(&self) -> Vec<AgentRow> {
+        self.fleet
+            .rows(&self.ai_panel, &|agent| self.review_path_of(agent))
+    }
+
+    /// The file of the editor's review, open or queued, that `agent`
+    /// proposed.
+    #[must_use]
+    pub fn review_path_of(&self, agent: AgentId) -> Option<&Path> {
+        [
+            &self.ai_panel.pending_diff,
+            &self.ai_panel.pending_diff_next,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|review| review.agent() == agent)
+        .map(|review| review.path.as_path())
+    }
+
     /// The agent session's persistent state: transcript, pending
     /// permission, pending edits, stats. Always present -- session lifetime
     /// is model lifetime, not overlay lifetime (see [`Model::ai_panel`]'s
@@ -55,8 +80,10 @@ impl Model {
         };
         self.take_overlay_at(pos);
         // the single authoritative closing point: every caller that closes
-        // the panel clears `AiPanelState::focused` here
+        // the panel clears `AiPanelState::focused` here, and the panel
+        // opens again on its conversation
         self.ai_panel.focused = false;
+        self.fleet.list_close();
         true
     }
 

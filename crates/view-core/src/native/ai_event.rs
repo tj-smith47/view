@@ -187,7 +187,7 @@ impl AgentId {
 }
 
 /// A file an agent names, and the 1-based line in it when it names one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AgentLocation {
     pub path: PathBuf,
     pub line: Option<u32>,

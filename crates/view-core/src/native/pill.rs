@@ -450,11 +450,25 @@ pub fn agent_word(panel: &AiPanelState, enabled: bool, trusted: bool) -> &'stati
     }
 }
 
-/// The agent word the row draws: [`agent_word`] with [`AGENT_IDLE`] drawn
+/// The agent word with every agent session counted: [`agent_word`] while
+/// one runs, else the word of the most urgent of them.
+#[must_use]
+pub fn fleet_word(model: &Model) -> &'static str {
+    let fleet = model.fleet();
+    let panel = model.ai_panel();
+    if fleet.count() == 1 || !model.ai_enabled {
+        return agent_word(panel, model.ai_enabled, model.ai_trusted);
+    }
+    fleet
+        .most_urgent(panel, &|agent| model.review_path_of(agent).is_some())
+        .word()
+}
+
+/// The agent word the row draws: [`fleet_word`] with [`AGENT_IDLE`] drawn
 /// as nothing, since an idle agent is nothing a person has to read.
 #[must_use]
 pub fn shown_agent(model: &Model) -> &'static str {
-    match agent_word(model.ai_panel(), model.ai_enabled, model.ai_trusted) {
+    match fleet_word(model) {
         AGENT_IDLE => "",
         word => word,
     }
@@ -1060,5 +1074,66 @@ mod tests {
             agent_word(model.ai_panel(), model.ai_enabled, model.ai_trusted),
             ""
         );
+    }
+
+    fn fleet_of_two() -> Model {
+        let mut model = Model::with_term_size(80, 24);
+        model.ai_trusted = true;
+        model.fleet_mut().set_enabled(true);
+        let _ = model
+            .fleet_mut()
+            .add(crate::native::ai_panel::AiPanelState::new());
+        model
+    }
+
+    #[test]
+    fn the_pill_reads_waiting_when_any_agent_waits() {
+        let mut model = fleet_of_two();
+        model.ai_panel_mut().turn_in_flight = true;
+        model.ai_panel_mut().session_id = Some("s".to_string());
+        assert_eq!(fleet_word(&model), "running");
+        let id = model.fleet().focused();
+        let mut asking = crate::native::ai_panel::AiPanelState::new();
+        asking.pending_permission = Some(crate::native::ai_panel::PermissionPrompt::new(
+            1,
+            "Edit",
+            None,
+            None,
+            Vec::new(),
+        ));
+        let parked = model.fleet_mut().add(asking).unwrap();
+        assert_ne!(parked, id);
+
+        assert_eq!(fleet_word(&model), AGENT_WAITING);
+        assert_eq!(shown_agent(&model), AGENT_WAITING);
+    }
+
+    #[test]
+    fn the_pill_with_one_agent_reads_as_before() {
+        let mut model = Model::with_term_size(80, 24);
+        model.ai_trusted = true;
+        for (turn, session) in [(false, None), (true, Some("s"))] {
+            model.ai_panel_mut().turn_in_flight = turn;
+            model.ai_panel_mut().session_id = session.map(str::to_string);
+            for enabled in [false, true] {
+                model.ai_enabled = enabled;
+                assert_eq!(
+                    fleet_word(&model),
+                    agent_word(model.ai_panel(), model.ai_enabled, model.ai_trusted)
+                );
+            }
+        }
+        model.ai_enabled = true;
+        model.ai_panel_mut().unread_turn = true;
+        assert_eq!(
+            fleet_word(&model),
+            agent_word(model.ai_panel(), true, true),
+            "one agent never reads done"
+        );
+        model.ai_enabled = false;
+        let _ = model
+            .fleet_mut()
+            .add(crate::native::ai_panel::AiPanelState::new());
+        assert_eq!(fleet_word(&model), "", "the agent turned off draws no word");
     }
 }

@@ -6078,6 +6078,73 @@ fn a_native_panes_frame_carries_its_surfaces_name() {
     );
 }
 
+fn ai_verb(verb: &str) -> Msg {
+    Msg::FeatureInvoke {
+        generation: None,
+        feature: "ai".to_string(),
+        verb: verb.to_string(),
+    }
+}
+
+/// The windowed agent tile's edge names the agent alone while one runs,
+/// numbers it once a second runs, and names the list while it is open, on
+/// every frame of a painter that keeps its last frame.
+#[test]
+fn the_agent_tile_title_numbers_its_agent_and_names_the_list() {
+    let mut model = agent_in_the_right_tile(true).model;
+    model.fleet_mut().set_enabled(true);
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+
+    let alone = shadow_frame(&mut shadow, &mut model);
+    assert!(
+        alone.contains("Stub") && !alone.contains("Agent 1"),
+        "{alone}"
+    );
+
+    let _ = update(&mut model, ai_verb("new"));
+    let second = shadow_frame(&mut shadow, &mut model);
+    assert!(second.contains("Agent 2 · "), "{second}");
+
+    let _ = update(&mut model, ai_verb("agents"));
+    let listed = shadow_frame(&mut shadow, &mut model);
+    assert!(
+        listed.contains("Agents") && !listed.contains("Agent 2 · "),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("<CR> open"),
+        "the tile draws the list: {listed}"
+    );
+
+    let _ = update(&mut model, ai_verb("agents"));
+    let back = shadow_frame(&mut shadow, &mut model);
+    assert!(
+        back.contains("Agent 2 · ") && !back.contains("Agents"),
+        "{back}"
+    );
+}
+
+/// One agent draws the windowed tile as the conversation's own view.
+#[test]
+fn one_agent_draws_the_agent_tile_exactly_as_before() {
+    let model = agent_in_the_right_tile(true).model;
+    let (_, _, width, height) = model
+        .engine
+        .painted_grids()
+        .native_pane_text(view_core::native::geometry::NativeSurface::Agent)
+        .expect("the agent tile is placed");
+    let has_keyboard = model.focus()
+        == view_core::model::Focus::Pane(view_core::native::geometry::NativeSurface::Agent);
+    assert_eq!(
+        view_surface::agent_panel_view(&model, height, width, has_keyboard),
+        model
+            .ai_panel()
+            .view(usize::from(height), usize::from(width), has_keyboard)
+    );
+}
+
 /// The gapless look has one edge row and no top run, so the name leads the
 /// segments there. The surface's name still has to be on it, and the
 /// segments still have to be gone.

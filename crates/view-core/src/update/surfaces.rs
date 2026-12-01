@@ -345,6 +345,12 @@ pub(super) fn focus_tree(model: &mut Model) -> Vec<Effect> {
 /// unchanged: only the plain "nothing else owns this key" `<Esc>` is
 /// reinterpreted as a window command here.
 pub(super) fn agent_pane_key(model: &mut Model, notation: &str) -> Vec<Effect> {
+    if notation == "<C-w>" {
+        let _ = super::fleet::close_list(model);
+    }
+    if let Some(effects) = super::fleet::list_key(model, notation) {
+        return effects;
+    }
     if notation == "<Esc>" && model.ai_panel().pending_permission.is_none() {
         return vec![Effect::Rpc(RpcCall::FocusPreviousWindow)];
     }

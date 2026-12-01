@@ -85,7 +85,7 @@ pub(super) fn on_hidden_buffer_loaded(
         // write it into. Said once in the transcript and discarded --
         // holding a review that can never be acted on open would leave the
         // user a decision with no way to make it.
-        return unbindable(model);
+        return super::fleet::closing_reviews(model, unbindable);
     }
     // The review comes to the user: the buffer is bound, so this is the
     // moment the file, the decision and the keys that answer it are all in
@@ -194,6 +194,11 @@ pub(super) fn on_buf_write_refused(
 /// status, no cursor, because there is nothing about the review it could
 /// have changed.
 pub(super) fn review_verb(model: &mut Model, verb: &str) -> Vec<Effect> {
+    super::fleet::closing_reviews(model, |model| decide(model, verb))
+}
+
+/// [`review_verb`] for a review that may end on it.
+fn decide(model: &mut Model, verb: &str) -> Vec<Effect> {
     if !VERBS.contains(&verb) {
         model.dirty = true;
         return model

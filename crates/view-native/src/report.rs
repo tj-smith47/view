@@ -166,11 +166,26 @@ pub fn report(
                 Some(Handover {
                     feature: id,
                     surface: Surface::Key { lhs: c.lhs.clone() },
-                    reverses_with: off_switch,
+                    reverses_with: reverses(&c.feature, &c.lhs, off_switch),
                 })
             }),
     );
     out
+}
+
+/// The switch that gives `lhs` back: `ai.fleet = false` for the key of a
+/// verb that exists only while the fleet is on, else `off_switch`, the
+/// feature's own.
+fn reverses(feature: &str, lhs: &str, off_switch: &'static str) -> &'static str {
+    let fleet_key = feature == "ai"
+        && mappings::default_maps().iter().any(|spec| {
+            spec.feature == feature && spec.lhs == lhs && mappings::FLEET_VERBS.contains(&spec.verb)
+        });
+    if fleet_key {
+        mappings::FLEET_OFF_SWITCH
+    } else {
+        off_switch
+    }
 }
 
 #[cfg(test)]
@@ -450,6 +465,27 @@ mod tests {
             registry::features(),
         );
         assert!(report.is_empty(), "{report:?}");
+    }
+
+    /// A fleet key is given back by the fleet's own switch, which leaves
+    /// the rest of the agent panel in place.
+    #[test]
+    fn a_claimed_fleet_key_names_the_fleet_switch() {
+        for (lhs, action, off_switch) in [
+            ("<leader>aa", "ai agents", "ai.fleet = false"),
+            ("<leader>an", "ai new", "ai.fleet = false"),
+            ("<leader>ai", "ai toggle", "ai.enabled = false"),
+        ] {
+            let report = report(&[], &[claim("ai", lhs, true)], registry::features());
+            assert_eq!(
+                report[0].taken(),
+                Taken::Key {
+                    lhs: lhs.to_string(),
+                    action: action.to_string(),
+                    off_switch,
+                }
+            );
+        }
     }
 
     /// A claim naming a feature the registry does not track (`ai`, which

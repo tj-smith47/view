@@ -236,7 +236,14 @@ fn load(name: &str) -> CorpusEntry {
 /// `lists_buffers` is whether opening the entry asks the engine for its
 /// buffer list, whose reply is then read and has to name a buffer.
 fn assert_no_interference(entry_name: &str, expect_feature: &str, lists_buffers: bool) {
-    assert_no_interference_with(entry_name, expect_feature, lists_buffers, |_| {}, &[]);
+    assert_no_interference_with(
+        entry_name,
+        expect_feature,
+        lists_buffers,
+        |_| {},
+        |_, _| {},
+        &[],
+    );
 }
 
 /// [`assert_no_interference`] on a model `prepare` has set up first, with
@@ -246,6 +253,7 @@ fn assert_no_interference_with(
     expect_feature: &str,
     lists_buffers: bool,
     prepare: fn(&mut Model),
+    opened: fn(&Model, &str),
     keys: &[&str],
 ) {
     let entry = load(entry_name);
@@ -257,7 +265,7 @@ fn assert_no_interference_with(
 
     let before = snapshot(&mut driver).unwrap();
 
-    let (invoked_feature, _verb) = driver.invoke(&entry.input);
+    let (invoked_feature, verb) = driver.invoke(&entry.input);
     assert_eq!(
         invoked_feature, expect_feature,
         "corpus/native/{entry_name}.toml's key must invoke the {expect_feature} feature"
@@ -281,6 +289,7 @@ fn assert_no_interference_with(
             "the picker's buffer list came back empty for {entry_name}"
         );
     }
+    opened(&driver.model, &verb);
     for key in keys {
         driver.apply(Msg::Key(Key {
             notation: (*key).to_string(),
@@ -338,8 +347,35 @@ fn opening_scrubbing_and_closing_the_dvr_leaves_the_engine_untouched() {
         "dvr",
         false,
         recorded,
+        |_, _| {},
         &[
             "h", "H", "g", "l", "G", "d", "d", "x", "p", "u", "m", "a", "\"", "a", "y",
         ],
+    );
+}
+
+/// The list's own keys and the editing keys it swallows alike: any of them
+/// reaching nvim would show in the snapshot or panic in `forward_effect`.
+#[test]
+fn the_agent_list_leaves_the_engine_untouched() {
+    fn fleet_on(model: &mut Model) {
+        model.ai_enabled = true;
+        model.ai_trusted = true;
+        model.fleet_mut().set_enabled(true);
+    }
+    fn listed(model: &Model, verb: &str) {
+        assert_eq!(verb, "agents");
+        assert!(
+            model.fleet().list_selected().is_some(),
+            "the key did not open the list"
+        );
+    }
+    assert_no_interference_with(
+        "native-agent-list",
+        "ai",
+        false,
+        fleet_on,
+        listed,
+        &["j", "k", "<Down>", "<Up>", "d", "d", "p", "u", "x", "q"],
     );
 }

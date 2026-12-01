@@ -31,6 +31,7 @@ use view_core::native::views::{
 
 use crate::{Layer, LayerKind, OpenSide};
 
+mod fleet;
 mod selection;
 use selection::standout_row;
 
@@ -1227,6 +1228,9 @@ fn stream_body(view: &PaletteView) -> Body {
 /// The composer is the footer, under the transcript and the rule, so the
 /// newest row the agent wrote sits directly above what the user types.
 fn ai_body(view: &AiPanelView) -> Body {
+    if !view.fleet.is_empty() {
+        return fleet::fleet_body(view);
+    }
     Body {
         title: view.title.clone(),
         header: ai_header(view),
@@ -1265,7 +1269,8 @@ const AI_RULE: bool = true;
 /// holds the two to each other -- a row group added here and not there is a
 /// caret one row off the text it belongs to.
 fn ai_header(view: &AiPanelView) -> Vec<Line> {
-    let mut header: Vec<Line> = view.usage.iter().cloned().map(Line::Text).collect();
+    let mut header: Vec<Line> = view.hint.iter().cloned().map(Line::Text).collect();
+    header.extend(view.usage.iter().cloned().map(Line::Text));
     header.extend(view.review.iter().cloned().map(Line::Text));
     header.extend(view.pending_permission.iter().cloned().map(Line::Text));
     header.extend(view.local_error.iter().cloned().map(Line::Text));
@@ -1282,8 +1287,9 @@ fn ai_header(view: &AiPanelView) -> Vec<Line> {
 /// honest statement of the arrangement: the two must agree, and the test is
 /// what fails when a future row group reaches one and not the other.
 fn ai_header_len(view: &AiPanelView) -> usize {
-    view.usage
+    view.hint
         .len()
+        .saturating_add(view.usage.len())
         .saturating_add(view.review.len())
         .saturating_add(view.pending_permission.len())
         .saturating_add(view.local_error.len())
@@ -1368,6 +1374,14 @@ fn ai_caret_at(
 ) -> Option<(u16, u16)> {
     if width == 0 || height == 0 {
         return None;
+    }
+    // the list's rows start at the top of the room, and the caret marks
+    // the selected one
+    if let Some(selected) = view.fleet_selected.filter(|_| !view.fleet.is_empty()) {
+        let row = u16::try_from(selected)
+            .unwrap_or(u16::MAX)
+            .min(interior.saturating_sub(1));
+        return Some((row.saturating_add(row_off), col_off));
     }
     let (target, cells) = ai_caret_target(view);
     let col = u16::try_from(cells)

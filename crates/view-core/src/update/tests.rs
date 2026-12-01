@@ -30496,8 +30496,11 @@ fn a_parked_agents_third_proposal_is_dropped_at_that_agent() {
                 event_of(diff_proposed(id, path, Some("x\n"), "y\n")),
             ),
         );
-        assert!(effects.is_empty(), "{effects:?}");
+        // the first one raises the notice that the agent waits on you
+        assert!(agent_commands(&effects).is_empty(), "{effects:?}");
+        assert!(rpc_calls(&effects).is_empty(), "{effects:?}");
     }
+    m.dirty = false;
 
     let effects = update(
         &mut m,
@@ -30507,6 +30510,7 @@ fn a_parked_agents_third_proposal_is_dropped_at_that_agent() {
         ),
     );
 
+    assert!(m.dirty, "the notice it raised is painted");
     assert_eq!(
         agent_commands(&effects),
         vec![(PARKED, AiCommand::DiscardProposal { request_id: 3 })]
@@ -31437,6 +31441,8 @@ fn new_agent_waits_for_trust_like_the_panel_does() {
 
 /// Everything about the agent in front that an event from another agent
 /// could reach.
+mod fleet_list;
+
 fn front_of(m: &Model) -> impl PartialEq + std::fmt::Debug {
     let panel = m.ai_panel();
     (

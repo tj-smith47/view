@@ -1,0 +1,981 @@
+//! The attention list: opening it, its keys, the agent each row reaches,
+//! and the changes a person makes that move what it shows.
+
+use super::*;
+use crate::native::fleet::AgentAttention;
+
+fn ai_agents() -> Msg {
+    Msg::FeatureInvoke {
+        generation: None,
+        feature: "ai".to_string(),
+        verb: "agents".to_string(),
+    }
+}
+
+fn invoke(feature: &str, verb: &str) -> Msg {
+    Msg::FeatureInvoke {
+        generation: None,
+        feature: feature.to_string(),
+        verb: verb.to_string(),
+    }
+}
+
+/// The text of the newest notice.
+fn last_notice(m: &Model) -> String {
+    m.engine
+        .messages
+        .entries
+        .last()
+        .map(|entry| {
+            entry
+                .content()
+                .iter()
+                .map(|(_, text)| text.as_str())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn chunk(text: &str) -> AiEvent {
+    AiEvent::MessageChunk {
+        message_id: Some("m".to_string()),
+        text: text.to_string(),
+        from_agent: true,
+    }
+}
+
+fn asked(request_id: u64) -> AiEvent {
+    event_of(permission_requested_msg(request_id, everyday_options()))
+}
+
+/// [`STARTED`] in front with an entered panel and the first agent parked
+/// behind it, holding an answer it gave earlier.
+fn listed_fleet() -> Model {
+    let mut m = fleet_model();
+    let _ = update(&mut m, Msg::Ai(chunk("earlier answer")));
+    let _ = update(&mut m, ai_new());
+    assert_eq!(m.fleet().focused(), STARTED);
+    m
+}
+
+/// Marks the parked first agent as having had a session once.
+fn ready_parked(m: &mut Model) {
+    let mut parked = m.fleet.take_parked(AgentId::FIRST, false).unwrap();
+    parked.panel_mut().ever_ready = true;
+    let _ = m.fleet.restore_parked(parked, false);
+}
+
+fn row_ids(m: &Model) -> Vec<AgentId> {
+    m.agent_rows().into_iter().map(|row| row.id).collect()
+}
+
+/// `agent`'s row as the list draws it, its reviews included.
+fn listed_row(m: &Model, agent: AgentId) -> crate::native::fleet::AgentRow {
+    m.agent_rows()
+        .into_iter()
+        .find(|row| row.id == agent)
+        .unwrap()
+}
+
+/// The list's selected row as drawn.
+fn selected_row(m: &Model) -> Option<usize> {
+    m.fleet().list_row(&m.agent_rows())
+}
+
+/// Opens the list and moves the selection onto `agent`'s row.
+fn select(m: &mut Model, agent: AgentId) {
+    let _ = update(m, ai_agents());
+    let at = row_ids(m).iter().position(|id| *id == agent).unwrap();
+    for _ in 0..at {
+        let _ = update(m, key("j"));
+    }
+}
+
+#[test]
+fn agents_opens_the_list_on_its_top_row_in_the_entered_panel() {
+    let mut m = listed_fleet();
+    m.dirty = false;
+
+    let _ = update(&mut m, ai_agents());
+
+    assert_eq!(selected_row(&m), Some(0));
+    assert!(m.ai_panel().focused, "the list takes the keyboard");
+    assert!(m.dirty);
+}
+
+#[test]
+fn agents_opens_the_list_with_the_panel_closed() {
+    let mut m = listed_fleet();
+    assert!(m.close_ai_panel());
+
+    let _ = update(&mut m, ai_agents());
+
+    assert!(m.ai_panel_overlay_open());
+    assert!(m.ai_panel().focused);
+    assert_eq!(selected_row(&m), Some(0));
+}
+
+#[test]
+fn agents_again_closes_the_list_and_keeps_the_panel() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, ai_agents());
+
+    let _ = update(&mut m, ai_agents());
+
+    assert_eq!(m.fleet().list_selected(), None);
+    assert!(m.ai_panel_overlay_open());
+}
+
+#[test]
+fn closing_the_panel_closes_the_list() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, ai_agents());
+
+    let _ = update(&mut m, invoke("ai", "close"));
+
+    assert_eq!(m.fleet().list_selected(), None);
+    let _ = update(&mut m, invoke("ai", "open"));
+    assert_eq!(
+        m.fleet().list_selected(),
+        None,
+        "the panel opens on its conversation"
+    );
+}
+
+#[test]
+fn enter_on_an_idle_agent_opens_its_conversation() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, ai_agents());
+    assert_eq!(row_ids(&m), [AgentId::FIRST, STARTED]);
+
+    let _ = update(&mut m, key("<CR>"));
+
+    assert_eq!(m.fleet().focused(), AgentId::FIRST);
+    assert_eq!(m.fleet().list_selected(), None);
+    assert!(m.ai_panel_overlay_open());
+    assert!(m.ai_panel().focused, "the conversation holds the keyboard");
+    assert!(!m.ai_panel().transcript.is_empty());
+    assert_eq!(m.ai_panel().input(), "", "<CR> typed nothing");
+}
+
+#[test]
+fn enter_on_the_agent_in_front_returns_to_its_conversation() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, ai_agents());
+    let _ = update(&mut m, key("j"));
+
+    let _ = update(&mut m, key("<CR>"));
+
+    assert_eq!(m.fleet().focused(), STARTED);
+    assert_eq!(m.fleet().list_selected(), None);
+}
+
+#[test]
+fn q_returns_to_the_focused_conversation() {
+    for leave in ["q", "<Esc>"] {
+        let mut m = listed_fleet();
+        let _ = update(&mut m, ai_agents());
+        m.dirty = false;
+
+        let _ = update(&mut m, key(leave));
+
+        assert_eq!(m.fleet().list_selected(), None, "{leave}");
+        assert_eq!(m.fleet().focused(), STARTED, "{leave}");
+        assert!(m.ai_panel().focused, "{leave} stays in the panel");
+        assert!(m.dirty, "{leave}");
+    }
+}
+
+/// [`listed_fleet`] with a third agent in front, so two agents are parked,
+/// with the agents listed first and last: a question from the last one
+/// moves the first one down a row.
+fn three_agents() -> (Model, AgentId, AgentId) {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(STARTED, chunk("second answer")));
+    let _ = update(&mut m, ai_new());
+    assert_eq!(m.fleet().count(), 3);
+    let rows = row_ids(&m);
+    (m, rows[0], rows[2])
+}
+
+#[test]
+fn enter_reaches_the_selected_agent_after_the_rows_re_sort() {
+    let (mut m, above, asker) = three_agents();
+    select(&mut m, above);
+    let at = row_ids(&m).iter().position(|id| *id == above);
+
+    let _ = update(&mut m, from_agent(asker, asked(5)));
+    assert_eq!(row_ids(&m)[0], asker, "the waiting agent sorts first");
+    assert_ne!(
+        row_ids(&m).iter().position(|id| *id == above),
+        at,
+        "the selected agent's row moved"
+    );
+    let _ = update(&mut m, key("<CR>"));
+
+    assert_eq!(m.fleet().focused(), above);
+}
+
+#[test]
+fn a_move_starts_from_the_selected_agents_row_after_the_rows_re_sort() {
+    let (mut m, selected, asker) = three_agents();
+    select(&mut m, selected);
+
+    let _ = update(&mut m, from_agent(asker, asked(5)));
+    let rows = row_ids(&m);
+    let below = rows[rows.iter().position(|id| *id == selected).unwrap() + 1];
+    let _ = update(&mut m, key("j"));
+    let _ = update(&mut m, key("<CR>"));
+
+    assert_eq!(m.fleet().focused(), below);
+}
+
+#[test]
+fn j_k_and_the_arrows_move_the_selection_and_stop_at_the_ends() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, ai_agents());
+    let mut seen = Vec::new();
+    for step in ["j", "j", "k", "k", "<Down>", "<Up>"] {
+        m.dirty = false;
+        let _ = update(&mut m, key(step));
+        seen.push((selected_row(&m), m.dirty));
+    }
+
+    assert_eq!(
+        seen,
+        [
+            (Some(1), true),
+            (Some(1), false),
+            (Some(0), true),
+            (Some(0), false),
+            (Some(1), true),
+            (Some(0), true),
+        ]
+    );
+}
+
+#[test]
+fn a_key_the_list_does_not_answer_types_nothing() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, ai_agents());
+
+    let effects = update(&mut m, key("x"));
+
+    assert!(effects.is_empty());
+    assert_eq!(m.ai_panel().input(), "");
+    assert_eq!(selected_row(&m), Some(0));
+}
+
+#[test]
+fn agents_is_refused_when_the_fleet_is_off() {
+    let mut m = entered_ai_panel_model();
+    let before = fleet_state_of(&m);
+    m.dirty = false;
+
+    let _ = update(&mut m, ai_agents());
+
+    assert_eq!(last_notice(&m), "Agent list is off: set [ai] fleet = true");
+    assert!(m.dirty);
+    assert_eq!(fleet_state_of(&m), before);
+    assert_eq!(m.fleet().list_selected(), None);
+}
+
+/// A windowed agent panel with a parked agent behind it, the list opened
+/// from the editor and nvim's cursor moved into the agent window.
+fn list_in_window() -> Model {
+    let mut m = windowed_agent_model();
+    m.fleet_mut().set_enabled(true);
+    add_parked(&mut m);
+    let effects = update(&mut m, ai_agents());
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation: opened_generation(&effects),
+            surface: crate::native::geometry::NativeSurface::Agent,
+            win: AGENT_WIN,
+        },
+    );
+    let _ = update(&mut m, agent_window_placed());
+    assert_eq!(
+        m.focus(),
+        crate::model::Focus::Pane(crate::native::geometry::NativeSurface::Agent)
+    );
+    assert_eq!(selected_row(&m), Some(0));
+    m
+}
+
+#[test]
+fn esc_in_the_agent_window_leaves_the_list_and_stays_in_the_window() {
+    let mut m = list_in_window();
+
+    let effects = update(&mut m, key("<Esc>"));
+
+    assert!(
+        !rpc_calls(&effects).contains(&RpcCall::FocusPreviousWindow),
+        "<Esc> leaves the list, not the window: {effects:?}"
+    );
+    assert_eq!(m.fleet().list_selected(), None);
+}
+
+#[test]
+fn the_list_reaches_a_parked_agent_in_the_agent_window() {
+    let mut m = list_in_window();
+
+    let _ = update(&mut m, key("j"));
+    let _ = update(&mut m, key("<CR>"));
+
+    assert_eq!(m.fleet().focused(), PARKED);
+    assert_eq!(m.fleet().list_selected(), None);
+}
+
+#[test]
+fn leader_keys_typed_in_the_entered_panel_go_into_the_composer() {
+    let mut m = listed_fleet();
+    for typed in [" ", "a", "a", " ", "a", "n"] {
+        let _ = update(&mut m, key(typed));
+    }
+
+    assert_eq!(m.ai_panel().input(), " aa an");
+    assert_eq!(m.fleet().list_selected(), None);
+    assert_eq!(m.fleet().count(), 2);
+}
+
+#[test]
+fn the_entered_panel_reaches_the_list_through_esc_then_agents() {
+    let mut m = listed_fleet();
+
+    let _ = update(&mut m, key("<Esc>"));
+    let _ = update(&mut m, ai_agents());
+
+    assert_eq!(selected_row(&m), Some(0));
+    assert!(m.ai_panel().focused);
+}
+
+#[test]
+fn opening_the_panel_reads_the_turn_and_moves_the_list() {
+    let mut m = listed_fleet();
+    assert!(m.close_ai_panel());
+    let _ = update(&mut m, from_agent(STARTED, turn_ended_event()));
+    assert_eq!(row_of(&m, STARTED).attention, AgentAttention::Done);
+    let (revision, edge) = (m.fleet().revision(), row_of(&m, STARTED).edge);
+
+    let _ = update(&mut m, invoke("ai", "open"));
+
+    assert_eq!(row_of(&m, STARTED).attention, AgentAttention::Idle);
+    assert_ne!(m.fleet().revision(), revision);
+    assert!(row_of(&m, STARTED).edge > edge);
+}
+
+#[test]
+fn submitting_a_prompt_moves_the_list() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, key("h"));
+    let revision = m.fleet().revision();
+
+    let _ = update(&mut m, key("<CR>"));
+
+    assert_eq!(row_of(&m, STARTED).attention, AgentAttention::Working);
+    assert_ne!(m.fleet().revision(), revision);
+}
+
+#[test]
+fn answering_a_question_moves_the_list() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(STARTED, asked(5)));
+    m.note_frame_painted();
+    let revision = m.fleet().revision();
+
+    let _ = update(&mut m, key("<Esc>"));
+
+    assert_ne!(row_of(&m, STARTED).attention, AgentAttention::Blocked);
+    assert_ne!(m.fleet().revision(), revision);
+}
+
+#[test]
+fn closing_a_review_moves_the_list() {
+    let mut m = listed_fleet();
+    open_review_from(&mut m, STARTED);
+    let revision = m.fleet().revision();
+
+    let _ = update(&mut m, invoke("review", "leave"));
+
+    assert!(m.ai_panel().pending_diff.is_none());
+    assert_ne!(m.fleet().revision(), revision);
+}
+
+#[test]
+fn a_keystroke_that_changes_no_row_leaves_the_list() {
+    let mut m = listed_fleet();
+    let revision = m.fleet().revision();
+
+    let _ = update(&mut m, key("h"));
+
+    assert_eq!(m.fleet().revision(), revision);
+}
+
+#[test]
+fn a_file_and_line_reaching_the_question_in_front_repaints() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(STARTED, asked(5)));
+    let revision = m.fleet().revision();
+    m.dirty = false;
+
+    let _ = update(
+        &mut m,
+        from_agent(
+            STARTED,
+            AiEvent::PermissionLocations {
+                request_id: 5,
+                locations: vec![crate::native::ai_event::AgentLocation {
+                    path: std::path::PathBuf::from(REVIEW_FILE),
+                    line: Some(3),
+                }],
+            },
+        ),
+    );
+
+    assert!(m.dirty);
+    assert_ne!(m.fleet().revision(), revision);
+}
+
+#[test]
+fn a_parked_agents_chunk_paints_nothing() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(AgentId::FIRST, chunk("more")));
+    m.dirty = false;
+    let revision = m.fleet().revision();
+
+    let _ = update(&mut m, from_agent(AgentId::FIRST, chunk(" and more")));
+
+    assert!(!m.dirty, "nothing on screen changed");
+    assert_eq!(m.fleet().revision(), revision);
+}
+
+#[test]
+fn a_parked_agent_that_starts_waiting_raises_one_notice_and_repaints() {
+    let mut m = listed_fleet();
+    m.dirty = false;
+    let before = m.engine.messages.entries.len();
+
+    let _ = update(&mut m, from_agent(AgentId::FIRST, asked(5)));
+
+    assert!(m.dirty);
+    assert_eq!(m.engine.messages.entries.len(), before + 1);
+    assert_eq!(last_notice(&m), "Agent 1 is waiting on you");
+    let _ = update(&mut m, from_agent(AgentId::FIRST, chunk("still asking")));
+    assert_eq!(
+        m.engine.messages.entries.len(),
+        before + 1,
+        "once per edge, never per chunk"
+    );
+}
+
+#[test]
+fn a_parked_agent_that_crashes_raises_one_notice() {
+    let mut m = listed_fleet();
+    ready_parked(&mut m);
+    let before = m.engine.messages.entries.len();
+
+    let _ = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
+
+    assert_eq!(m.engine.messages.entries.len(), before + 1);
+    assert_eq!(last_notice(&m), "Agent 1 crashed: agent exited");
+}
+
+#[test]
+fn a_parked_agent_that_never_started_raises_only_the_start_failure() {
+    let mut m = listed_fleet();
+    let before = m.engine.messages.entries.len();
+
+    let _ = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
+
+    assert_eq!(m.engine.messages.entries.len(), before + 1);
+    assert!(last_notice(&m).starts_with("AI agent failed to start"));
+}
+
+#[test]
+fn a_parked_question_reached_from_the_list_reads_keys_only_once_painted() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(AgentId::FIRST, asked(5)));
+    let _ = update(&mut m, ai_agents());
+    m.note_frame_painted();
+
+    let _ = update(&mut m, key("<CR>"));
+    assert_eq!(m.fleet().focused(), AgentId::FIRST);
+    let early = update(&mut m, key("1"));
+    assert!(
+        agent_commands(&early).is_empty(),
+        "read before it was painted"
+    );
+    assert!(m.ai_panel().pending_permission.is_some());
+
+    m.note_frame_painted();
+    let answered = update(&mut m, key("1"));
+    assert!(matches!(
+        agent_commands(&answered).as_slice(),
+        [(
+            AgentId::FIRST,
+            AiCommand::AnswerPermission { request_id: 5, .. }
+        )]
+    ));
+}
+
+#[test]
+fn the_list_hides_the_question_in_front_from_a_painted_frame() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(STARTED, asked(5)));
+    m.note_frame_painted();
+    let _ = update(&mut m, ai_agents());
+    m.note_frame_painted();
+
+    let _ = update(&mut m, key("q"));
+    let early = update(&mut m, key("1"));
+
+    assert!(agent_commands(&early).is_empty());
+    assert!(m.ai_panel().pending_permission.is_some());
+}
+
+#[test]
+fn a_parked_running_turn_is_cancelled_once_reached() {
+    let mut m = listed_fleet();
+    let mut parked = m.fleet.take_parked(AgentId::FIRST, false).unwrap();
+    parked.panel_mut().turn_in_flight = true;
+    let _ = m.fleet.restore_parked(parked, false);
+    let _ = update(&mut m, ai_agents());
+    let _ = update(&mut m, key("<CR>"));
+    assert_eq!(m.fleet().focused(), AgentId::FIRST);
+
+    let effects = update(&mut m, key("<C-c>"));
+
+    assert_eq!(
+        agent_commands(&effects),
+        [(AgentId::FIRST, AiCommand::Cancel)]
+    );
+}
+
+#[test]
+fn a_held_proposal_opens_its_review_when_its_agent_is_reached() {
+    let mut m = listed_fleet();
+    let _ = update(
+        &mut m,
+        from_agent(
+            AgentId::FIRST,
+            event_of(diff_proposed(4, REVIEW_FILE, Some(REVIEW_OLD), REVIEW_NEW)),
+        ),
+    );
+    assert!(m.ai_panel().pending_diff.is_none(), "held while parked");
+    let _ = update(&mut m, ai_agents());
+    assert_eq!(row_ids(&m)[0], AgentId::FIRST);
+
+    let effects = update(&mut m, key("<CR>"));
+
+    let review = m
+        .ai_panel()
+        .pending_diff
+        .as_ref()
+        .expect("the review opens");
+    assert_eq!(review.agent(), AgentId::FIRST);
+    assert_eq!(review.request_id, 4);
+    assert!(rpc_calls(&effects)
+        .iter()
+        .any(|call| matches!(call, RpcCall::LoadHidden { .. })));
+}
+
+#[test]
+fn a_held_proposal_with_no_slot_left_is_announced_and_dropped_at_its_agent() {
+    let mut m = listed_fleet();
+    open_review_from(&mut m, STARTED);
+    let _ = update(
+        &mut m,
+        from_agent(
+            STARTED,
+            event_of(diff_proposed(2, REVIEW_FILE, Some(REVIEW_OLD), REVIEW_NEW)),
+        ),
+    );
+    assert!(m.ai_panel().pending_diff_next.is_some());
+    let _ = update(
+        &mut m,
+        from_agent(
+            AgentId::FIRST,
+            event_of(diff_proposed(4, REVIEW_FILE, Some(REVIEW_OLD), REVIEW_NEW)),
+        ),
+    );
+    select(&mut m, AgentId::FIRST);
+
+    let effects = update(&mut m, key("<CR>"));
+
+    assert_eq!(m.fleet().focused(), AgentId::FIRST);
+    assert!(last_notice(&m).contains("dropped them"));
+    assert!(agent_commands(&effects)
+        .contains(&(AgentId::FIRST, AiCommand::DiscardProposal { request_id: 4 })));
+}
+
+#[test]
+fn a_crashed_parked_agent_is_reached_with_its_banner() {
+    let mut m = listed_fleet();
+    ready_parked(&mut m);
+    let _ = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
+    let _ = update(&mut m, ai_agents());
+    assert_eq!(row_ids(&m)[0], AgentId::FIRST);
+
+    let _ = update(&mut m, key("<CR>"));
+
+    assert_eq!(m.fleet().focused(), AgentId::FIRST);
+    assert_eq!(m.ai_panel().local_error.as_deref(), Some("agent exited"));
+}
+
+#[test]
+fn a_parked_agent_whose_review_is_open_is_reached_with_that_review() {
+    let mut m = listed_fleet();
+    bring_to_front(&mut m, AgentId::FIRST);
+    open_review_from(&mut m, AgentId::FIRST);
+    bring_to_front(&mut m, STARTED);
+    let _ = update(&mut m, ai_agents());
+    assert_eq!(row_ids(&m)[0], AgentId::FIRST);
+
+    let _ = update(&mut m, key("<CR>"));
+
+    assert_eq!(m.fleet().focused(), AgentId::FIRST);
+    assert_eq!(
+        m.ai_panel()
+            .pending_diff
+            .as_ref()
+            .map(|review| review.agent()),
+        Some(AgentId::FIRST)
+    );
+}
+
+#[test]
+fn a_parked_agent_whose_turn_ends_repaints() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(AgentId::FIRST, chunk("more")));
+    m.dirty = false;
+    let revision = m.fleet().revision();
+
+    let _ = update(
+        &mut m,
+        from_agent(
+            AgentId::FIRST,
+            AiEvent::TurnEnded {
+                stop_reason: crate::native::ai_event::StopReason::EndTurn,
+            },
+        ),
+    );
+
+    assert_ne!(m.fleet().revision(), revision);
+    assert!(m.dirty, "the pill and the list read the ended turn");
+}
+
+/// Reaching one of two waiting agents leaves it where waiting the longest
+/// put it, ahead of the one that started waiting after it.
+#[test]
+fn reaching_a_waiting_agent_keeps_its_place_in_the_list() {
+    let mut m = listed_fleet();
+    m.ai_panel_mut().push_input("typed");
+    let _ = update(&mut m, ai_new());
+    let third = m.fleet().focused();
+    let _ = update(&mut m, from_agent(AgentId::FIRST, asked(5)));
+    let _ = update(&mut m, from_agent(STARTED, asked(6)));
+    assert_eq!(row_ids(&m)[..2], [AgentId::FIRST, STARTED]);
+
+    select(&mut m, AgentId::FIRST);
+    let _ = update(&mut m, key("<CR>"));
+
+    assert_eq!(m.fleet().focused(), AgentId::FIRST);
+    assert_eq!(row_ids(&m), [AgentId::FIRST, STARTED, third]);
+}
+
+fn located(request_id: u64) -> AiEvent {
+    AiEvent::PermissionLocations {
+        request_id,
+        locations: vec![crate::native::ai_event::AgentLocation {
+            path: std::path::PathBuf::from(REVIEW_FILE),
+            line: Some(3),
+        }],
+    }
+}
+
+/// With one agent the list is the only thing that draws the file and line.
+/// Its arrival repaints while the list is open. With the list closed it
+/// paints as it did before the list existed.
+#[test]
+fn a_file_and_line_reaching_the_only_agent_repaints_only_while_listed() {
+    for listed in [false, true] {
+        let mut m = fleet_model();
+        let _ = update(&mut m, Msg::Ai(asked(5)));
+        if listed {
+            let _ = update(&mut m, key("<Esc>"));
+            let _ = update(&mut m, ai_agents());
+        }
+        m.dirty = false;
+
+        let _ = update(&mut m, Msg::Ai(located(5)));
+
+        assert_eq!(m.dirty, listed);
+    }
+}
+
+#[test]
+fn a_parked_agents_chunk_keeps_a_repaint_already_owed() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(AgentId::FIRST, chunk("more")));
+    m.dirty = true;
+
+    let _ = update(&mut m, from_agent(AgentId::FIRST, chunk(" and more")));
+
+    assert!(m.dirty);
+}
+
+/// With a question in the entered panel the first `<Esc>` declines it and
+/// the second leaves the panel, after which the list opens.
+#[test]
+fn the_entered_panel_with_a_question_reaches_the_list_after_declining_it() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(STARTED, asked(5)));
+    m.note_frame_painted();
+
+    let _ = update(&mut m, key("<Esc>"));
+    assert!(m.ai_panel().pending_permission.is_none());
+    assert!(m.ai_panel().focused);
+    let _ = update(&mut m, key("<Esc>"));
+    let _ = update(&mut m, ai_agents());
+
+    assert_eq!(selected_row(&m), Some(0));
+}
+
+/// With a question in front and a second agent running, `a` opens the list
+/// and answers nothing, whether or not the question has been painted, in
+/// the entered panel and in the agent window alike; `q` comes back to the
+/// question, which reads no key until it is painted again.
+#[test]
+fn a_opens_the_list_over_a_question_and_q_comes_back_to_it() {
+    for painted in [true, false] {
+        for windowed in [false, true] {
+            let mut m = if windowed {
+                list_in_window()
+            } else {
+                listed_fleet()
+            };
+            let _ = update(&mut m, key("q"));
+            let front = m.fleet().focused();
+            let _ = update(&mut m, from_agent(front, asked(5)));
+            if painted {
+                m.note_frame_painted();
+            }
+            let case = format!("painted {painted}, windowed {windowed}");
+
+            let opened = update(&mut m, key("a"));
+            assert_eq!(selected_row(&m), Some(0), "{case}");
+            assert!(agent_commands(&opened).is_empty(), "{case}: {opened:?}");
+            m.note_frame_painted();
+            let closed = update(&mut m, key("q"));
+
+            assert_eq!(m.fleet().list_selected(), None, "{case}");
+            assert!(agent_commands(&closed).is_empty(), "{case}: {closed:?}");
+            let prompt = m.ai_panel().pending_permission.as_ref();
+            assert_eq!(prompt.map(|p| p.shown()), Some(false), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_over_a_question_with_one_agent_opens_nothing() {
+    let mut m = entered_ai_panel_model();
+    m.fleet_mut().set_enabled(true);
+    let _ = update(&mut m, Msg::Ai(asked(5)));
+    m.note_frame_painted();
+
+    let effects = update(&mut m, key("a"));
+
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(m.fleet().list_selected(), None);
+    assert!(m.ai_panel().pending_permission.is_some());
+}
+
+/// A parked agent whose review stays open through its crash, and so stays
+/// listed as waiting, says that it crashed.
+#[test]
+fn a_parked_agent_that_crashes_with_its_review_open_raises_one_notice() {
+    let mut m = listed_fleet();
+    bring_to_front(&mut m, AgentId::FIRST);
+    open_review_from(&mut m, AgentId::FIRST);
+    bring_to_front(&mut m, STARTED);
+    ready_parked(&mut m);
+    m.dirty = false;
+    let before = m.engine.messages.entries.len();
+
+    let _ = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
+
+    assert_eq!(
+        listed_row(&m, AgentId::FIRST).attention,
+        AgentAttention::Blocked
+    );
+    assert_eq!(m.engine.messages.entries.len(), before + 1);
+    assert_eq!(last_notice(&m), "Agent 1 crashed: agent exited");
+    assert!(m.dirty);
+
+    let _ = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
+    assert_eq!(m.engine.messages.entries.len(), before + 1, "told twice");
+}
+
+/// Closing the review a crashed parked agent left open lists it as crashed,
+/// on an edge of its own, and says nothing more.
+#[test]
+fn closing_a_crashed_parked_agents_review_moves_its_row() {
+    let mut m = listed_fleet();
+    bring_to_front(&mut m, AgentId::FIRST);
+    open_review_from(&mut m, AgentId::FIRST);
+    bring_to_front(&mut m, STARTED);
+    ready_parked(&mut m);
+    let _ = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
+    let edge = listed_row(&m, AgentId::FIRST).edge;
+    let revision = m.fleet().revision();
+    let told = m.engine.messages.entries.len();
+
+    let _ = update(&mut m, invoke("review", "leave"));
+
+    let row = listed_row(&m, AgentId::FIRST);
+    assert_eq!(row.attention, AgentAttention::Crashed);
+    assert_ne!(row.edge, edge);
+    assert_ne!(m.fleet().revision(), revision);
+    assert_eq!(m.engine.messages.entries.len(), told);
+}
+
+#[test]
+fn a_new_agent_closes_the_open_list() {
+    let mut m = listed_fleet();
+    m.ai_panel_mut().session_id = Some("s1".to_owned());
+    let _ = update(&mut m, ai_agents());
+    assert!(m.fleet().list_selected().is_some());
+
+    let _ = update(&mut m, ai_new());
+
+    assert_eq!(m.fleet().count(), 3);
+    assert_eq!(m.fleet().list_selected(), None);
+}
+
+/// In the agent window `<C-w>` closes the open list and goes on to be the
+/// window command it starts.
+#[test]
+fn a_window_command_in_the_agent_window_closes_the_list() {
+    let mut m = list_in_window();
+    assert!(m.fleet().list_selected().is_some());
+
+    let _ = update(&mut m, key("<C-w>"));
+    let effects = update(&mut m, key("h"));
+
+    assert_eq!(m.fleet().list_selected(), None);
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::Input { notation }) if notation == "<C-w>h"
+        )),
+        "{effects:?}"
+    );
+}
+
+/// Opening and closing the list and starting an agent each retitle the
+/// agent window, so the frame that follows repaints its title row, which
+/// nvim sends nothing for.
+#[test]
+fn the_list_and_a_new_agent_repaint_the_agent_windows_title_row() {
+    let mut m = focused_windowed_agent();
+    m.fleet_mut().set_enabled(true);
+    add_parked(&mut m);
+    m.ai_panel_mut().session_id = Some("s1".to_owned());
+    m.look = crate::model::Look::new(crate::model::Panes::Tiles, true);
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: 1,
+                width: 80,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    let slot = m
+        .engine
+        .grids()
+        .window_filled(AGENT_WIN)
+        .expect("placed agent window");
+    let [top, _] = m.look.edge_rows(slot);
+
+    for (what, msg) in [
+        ("open", ai_agents()),
+        ("close", key("q")),
+        ("new", ai_new()),
+    ] {
+        let _ = m.take_paint_damage();
+        let _ = update(&mut m, msg);
+        let rows = m.take_paint_damage().rows;
+        assert!(
+            rows.contains(&top),
+            "{what}: title row {top} left: {rows:?}"
+        );
+    }
+}
+
+/// `<CR>` in the list leaves the keyboard where the list had it: in the
+/// agent window, which is not opened again, and in the entered panel.
+#[test]
+fn enter_on_another_agent_keeps_the_keyboard_in_its_conversation() {
+    let mut m = list_in_window();
+    let _ = update(&mut m, key("q"));
+    let other = row_ids(&m)
+        .into_iter()
+        .find(|id| *id != m.fleet().focused())
+        .unwrap();
+    select(&mut m, other);
+    let effects = update(&mut m, key("<CR>"));
+    assert_eq!(m.fleet().focused(), other);
+    assert_eq!(
+        m.focus(),
+        Focus::Pane(crate::native::geometry::NativeSurface::Agent)
+    );
+    assert!(rpc_calls(&effects).is_empty(), "{effects:?}");
+
+    let mut m = listed_fleet();
+    let other = row_ids(&m)
+        .into_iter()
+        .find(|id| *id != m.fleet().focused())
+        .unwrap();
+    select(&mut m, other);
+    let _ = update(&mut m, key("<CR>"));
+    assert_eq!(m.fleet().focused(), other);
+    assert!(m.ai_panel().focused);
+}
+
+/// A parked agent's review queued behind the open one lists it as waiting.
+#[test]
+fn a_parked_agents_queued_review_lists_it_as_waiting() {
+    let mut m = listed_fleet();
+    open_review_from(&mut m, STARTED);
+    bring_to_front(&mut m, AgentId::FIRST);
+    let _ = update(
+        &mut m,
+        Msg::AiFrom {
+            agent: AgentId::FIRST,
+            event: crate::native::ai_event::AiEvent::DiffProposed {
+                request_id: 7,
+                path: std::path::PathBuf::from("/w/queued.rs"),
+                old_text: Some("a\n".to_string()),
+                new_text: "b\n".to_string(),
+            },
+        },
+    );
+    bring_to_front(&mut m, STARTED);
+    assert_eq!(
+        m.ai_panel()
+            .pending_diff_next
+            .as_ref()
+            .map(|review| review.agent()),
+        Some(AgentId::FIRST)
+    );
+
+    let row = listed_row(&m, AgentId::FIRST);
+
+    assert_eq!(row.attention, AgentAttention::Blocked);
+    assert_eq!(row.detail, "/w/queued.rs");
+}

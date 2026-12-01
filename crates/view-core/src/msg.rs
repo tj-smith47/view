@@ -1785,8 +1785,9 @@ pub enum Effect {
     /// [`Effect::ScheduleSequenceExpiry`].
     ///
     /// The degrade when a runtime or harness drops this effect: a flush
-    /// nvim never answers keeps review and DVR commands doing nothing
-    /// until the engine restarts or the next branch.
+    /// nvim never answers keeps review and DVR commands, new agents and
+    /// switching agents doing nothing until the engine restarts or the next
+    /// branch.
     ScheduleReplayBound {
         after: Duration,
         generation: u64,

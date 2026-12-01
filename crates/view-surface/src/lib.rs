@@ -1138,16 +1138,59 @@ fn native_layers(model: &Model, open: &Overlay) -> impl Iterator<Item = Layer> {
     gutter.into_iter().chain(framed).chain(picture)
 }
 
-/// The agent panel's view at `height` x `width`. While a second agent
-/// runs, the title starts with the number of the agent in front.
+/// What the agent panel says about reaching the attention list while a
+/// second agent runs and the panel holds the keyboard with no question
+/// waiting: every key typed in it goes to the composer.
+const LIST_HINT: &str = "Esc, then <leader>aa: the agent list";
+
+/// [`LIST_HINT`] where `<leader>aa` is not the default key view
+/// registered, or was a mapping of the person's own.
+const LIST_HINT_VERB: &str = "Esc, then :View ai agents: the agent list";
+
+/// The hint while a question waits in front, whose answers are digits.
+const LIST_HINT_QUESTION: &str = "a: the agent list";
+
+/// The hint the agent panel draws for reaching the attention list.
+fn list_hint(model: &Model) -> &'static str {
+    if model.ai_panel().pending_permission.is_some() {
+        return LIST_HINT_QUESTION;
+    }
+    let registered = model
+        .claimed_keys()
+        .iter()
+        .any(|claim| claim.feature == "ai" && claim.verb == "agents" && !claim.had_user_mapping);
+    if registered {
+        LIST_HINT
+    } else {
+        LIST_HINT_VERB
+    }
+}
+
+/// The agent panel's view at `height` x `width`: the attention list while
+/// it is open, else the conversation in front. While a second agent runs,
+/// the conversation's title starts with the number of the agent in front
+/// and, with the keyboard in the panel, a row says how to reach the list
+/// from there.
 #[must_use]
 pub fn agent_panel_view(model: &Model, height: u16, width: u16, has_keyboard: bool) -> AiPanelView {
+    let fleet = model.fleet();
+    if fleet.list_selected().is_some() {
+        let rows = model.agent_rows();
+        let at = fleet.list_row(&rows);
+        let spans = rows
+            .iter()
+            .map(view_core::native::fleet::row_spans)
+            .collect();
+        return AiPanelView::new(view_core::native::fleet::LIST_TITLE).with_fleet(spans, at);
+    }
     let mut view = model
         .ai_panel()
         .view(usize::from(height), usize::from(width), has_keyboard);
-    let fleet = model.fleet();
     if fleet.count() > 1 {
         view.title = format!("Agent {} · {}", fleet.focused().shown(), view.title);
+        if has_keyboard {
+            view = view.with_hint(vec![vec![Span::plain(list_hint(model))]]);
+        }
     }
     view
 }
@@ -1461,14 +1504,16 @@ fn pane_cursor(model: &Model, origin: (u16, u16)) -> Option<CursorSpec> {
     if width == 0 || height == 0 {
         return None;
     }
-    let view = model
-        .ai_panel()
-        .view(usize::from(height), usize::from(width), true);
+    let view = agent_panel_view(model, height, width, true);
     let (local_row, local_col) = overlay::ai_caret_unframed(&view, width, height)?;
     Some(CursorSpec {
         row: row.saturating_add(local_row).saturating_add(origin.0),
         col: col.saturating_add(local_col).saturating_add(origin.1),
-        shape: text_field_shape(model),
+        shape: if view.fleet.is_empty() {
+            text_field_shape(model)
+        } else {
+            CursorShape::Block
+        },
     })
 }
 
@@ -1608,7 +1653,7 @@ fn ai_cursor(model: &Model, layers: &[Layer]) -> Option<CursorSpec> {
         _ => None,
     })?;
     let (row, col) = overlay::ai_caret(view, rect.width, rect.height)?;
-    let shape = if view.pending_permission.is_empty() {
+    let shape = if view.pending_permission.is_empty() && view.fleet.is_empty() {
         text_field_shape(model)
     } else {
         CursorShape::Block
@@ -3773,6 +3818,191 @@ mod tests {
             })
             .expect("the panel overlay is open");
         assert!(painted.starts_with("Agent 2 · "), "{painted}");
+    }
+
+    /// The panel with a second, parked agent behind the one in front.
+    /// `asking` gives the parked one an unanswered question.
+    fn panel_with_two_agents(asking: bool) -> Model {
+        let mut model = model_with_panel("");
+        model.fleet_mut().set_enabled(true);
+        let mut parked = view_core::native::ai_panel::AiPanelState::new();
+        if asking {
+            parked.pending_permission = Some(view_core::native::ai_panel::PermissionPrompt::new(
+                1,
+                "wire",
+                Some("Edit src/wire.rs".to_string()),
+                None,
+                Vec::new(),
+            ));
+        }
+        let _ = model.fleet_mut().add(parked).expect("a second agent fits");
+        model
+    }
+
+    /// The rendered agent layer's rows as text.
+    fn agent_layer_text(surface: &Surface) -> Vec<String> {
+        let layer = surface
+            .layers
+            .iter()
+            .find(|l| matches!(l.kind, LayerKind::Ai(_)))
+            .expect("the panel overlay is open");
+        overlay::layer_rows(layer)
+            .lines
+            .iter()
+            .map(|line| overlay::line_text(line))
+            .collect()
+    }
+
+    #[test]
+    fn the_list_shows_the_waiting_agent_first_with_its_question() {
+        let mut model = panel_with_two_agents(true);
+        let top = model.agent_rows()[0].id;
+        model.fleet_mut().list_open(top);
+
+        let text = agent_layer_text(&render(&model));
+
+        assert!(text[0].contains("Agents"), "{text:?}");
+        assert!(text[1].contains("> 2  waiting  Permis"), "{text:?}");
+        let first = &agent_panel_view(&model, 24, 60, true).fleet[0];
+        assert_eq!(
+            overlay::line_text(first),
+            "2  waiting  Permission requested for Edit src/wire.rs"
+        );
+        assert!(text[2].contains("  1  idle"), "{text:?}");
+        assert!(text[3].contains("   <CR> open  j/k mov"), "{text:?}");
+    }
+
+    /// The panel as the base tree drew it: the conversation's own view.
+    fn as_before(model: &Model) -> AiPanelView {
+        let open = model
+            .overlays()
+            .iter()
+            .find(|o| matches!(o.kind, OverlayKind::Ai))
+            .expect("the panel overlay is open");
+        let cells = model.overlay_rect(open);
+        let view = model.ai_panel().view(
+            cells.height.into(),
+            cells.width.into(),
+            model.ai_panel().focused,
+        );
+        assert_eq!(
+            agent_panel_view(model, cells.height, cells.width, model.ai_panel().focused),
+            view
+        );
+        let surface = render(model);
+        let layer = surface
+            .layers
+            .iter()
+            .find(|l| matches!(l.kind, LayerKind::Ai(_)))
+            .expect("the panel overlay is open");
+        let mut base = layer.clone();
+        base.kind = LayerKind::Ai(view.clone());
+        let rows = |layer: &Layer| -> Vec<String> {
+            overlay::layer_rows(layer)
+                .lines
+                .iter()
+                .map(|line| overlay::line_text(line))
+                .collect()
+        };
+        assert_eq!(rows(layer), rows(&base));
+        view
+    }
+
+    #[test]
+    fn one_agent_draws_the_panel_exactly_as_before() {
+        for enabled in [false, true] {
+            for focused in [false, true] {
+                let mut model = model_with_panel("typed");
+                model.fleet_mut().set_enabled(enabled);
+                model.ai_panel_mut().focused = focused;
+                let view = as_before(&model);
+                assert!(view.hint.is_empty() && view.fleet.is_empty());
+            }
+        }
+    }
+
+    /// The agent panel's hint row as text, when it has one.
+    fn hint_text(model: &Model, keyboard: bool) -> Option<String> {
+        agent_panel_view(model, 30, 100, keyboard)
+            .hint
+            .first()
+            .map(|row| overlay::line_text(row))
+    }
+
+    /// `model` with the agent list's default key registered, over a
+    /// mapping of the person's own when `over_theirs` is set.
+    fn list_key_claimed(model: &mut Model, over_theirs: bool) {
+        let claim = view_core::native::mappings::MappingClaim::new("ai", "<leader>aa", over_theirs)
+            .with_verb("agents");
+        model.record_claimed_keys(vec![claim]);
+    }
+
+    #[test]
+    fn the_hint_shows_only_with_a_second_agent_and_the_keyboard() {
+        let mut alone = model_with_panel("");
+        list_key_claimed(&mut alone, false);
+        assert_eq!(hint_text(&alone, true), None);
+        let mut two = panel_with_two_agents(false);
+        list_key_claimed(&mut two, false);
+        assert!(hint_text(&two, true).is_some());
+        assert_eq!(hint_text(&two, false), None);
+
+        let mut entered = panel_with_two_agents(false);
+        list_key_claimed(&mut entered, false);
+        entered.ai_panel_mut().focused = true;
+        entered.ai_panel_mut().push_input("hello");
+        let surface = render(&entered);
+        let (_, caret_row) = caret_row_text(&surface);
+        assert!(caret_row.contains("hello"), "{caret_row:?}");
+        let text = agent_layer_text(&surface);
+        assert!(text[1].contains("Esc, then <leader>aa"), "{text:?}");
+    }
+
+    #[test]
+    fn the_hint_names_the_way_to_the_list_that_works_from_the_panel() {
+        let mut model = panel_with_two_agents(false);
+        let other = view_core::native::mappings::MappingClaim::new("ai", "<leader>aa", false)
+            .with_verb("open");
+        model.record_claimed_keys(vec![other]);
+        assert_eq!(
+            hint_text(&model, true).as_deref(),
+            Some("Esc, then :View ai agents: the agent list"),
+            "no key registered"
+        );
+        list_key_claimed(&mut model, true);
+        assert_eq!(
+            hint_text(&model, true).as_deref(),
+            Some("Esc, then :View ai agents: the agent list"),
+            "the key was the person's own"
+        );
+        list_key_claimed(&mut model, false);
+        assert_eq!(
+            hint_text(&model, true).as_deref(),
+            Some("Esc, then <leader>aa: the agent list")
+        );
+        model.ai_panel_mut().pending_permission = Some(
+            view_core::native::ai_panel::PermissionPrompt::new(2, "edit", None, None, Vec::new()),
+        );
+        assert_eq!(
+            hint_text(&model, true).as_deref(),
+            Some("a: the agent list"),
+            "Esc declines the question in front"
+        );
+        assert!(LIST_HINT_QUESTION.starts_with(view_core::native::fleet::LIST_KEY));
+    }
+
+    #[test]
+    fn the_caret_stands_on_the_selected_row_of_the_list() {
+        let mut model = panel_with_two_agents(false);
+        model.ai_panel_mut().focused = true;
+        let rows = model.agent_rows();
+        model.fleet_mut().list_open(rows[0].id);
+        model.fleet_mut().list_move(1, &rows);
+
+        let (cursor, row) = caret_row_text(&render(&model));
+
+        assert!(row.contains("> 2  idle"), "{row:?}");
+        assert_eq!(cursor.shape, CursorShape::Block);
     }
 
     /// The cell the caret is on, and the text of the row it is on, read off
