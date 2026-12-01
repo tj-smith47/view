@@ -797,3 +797,30 @@ entry; over four hours of agent and machine time on this one field).
   `t10d-g5g-review.md`. A model of the keys cannot be complete; the lever
   with a bound is recording the window's view at each `WinScrolled` while
   the zoom stands, or making the split at its final height under the zoom.
+
+**T10d the rest of the zoom matrix** (2026-12-01, user ruling: fine tuning
+goes to this ledger and the remaining effort goes to features; the zoom
+chain ran from 2026-10-14 over more than a dozen changes and reviews).
+
+- *What it is.* `crates/view-oracle/tests/window_zoom_matrix_known.tsv`
+  lists 346 cells where view's layout after a zoom differs from nvim's own.
+  The gate fails on any cell outside the list, so the list cannot grow
+  unseen. No listed cell was reported from a live session.
+- *The listed rows by group.* G8 112, G15 92, G16 41, G9 39, G11 36,
+  G13 9 (the resize handler runs once per terminal resize), G7 4 (a
+  hand-resized tree that grows), G22 4 (`laststatus=3`), G6 2 (`<C-w>K`),
+  G12 2 (enter, then close or even), G20 2 (agent opened again), G21 2
+  (`tabclose`), G1 1. One trace per small group is in
+  `.superpowers/sdd/2026-10-03-s5-media-image/t10d-g5d-brief.md`.
+- *Open review items, seen in headless probes only.* A matrix setup with no
+  tree (`Layout::tree()` panics without one); a surface closed from inside
+  it while zoomed under `fit_active` leaves the entered window unfitted; a
+  split with a count and two splits under `noequalalways`; closes nvim does
+  not announce; `fixed()` for a gone window. The gate sample holds 19 of
+  122 actions in setup s01 only and has no test that each grading branch
+  has a gated cell. A window floated while a zoom stands is resized by the
+  press to its tiled size (30x8 becomes 37x28). A hidden empty buffer is
+  left behind on the quickfix rows.
+- *Where to start.* `t10d-g5h-brief.md` in the same directory orders the
+  items; the slice runner and probe populations are named in
+  `.claude/HANDOFF.md` section 0q.
