@@ -881,6 +881,7 @@ fn seed_ai_enabled(
     match view_ai::AiConfig::resolve_with(config_path, clean, env) {
         Ok(cfg) => {
             model.ai_enabled = cfg.enabled();
+            model.fleet_mut().set_enabled(cfg.fleet());
             model.ai_panel_width_pct = cfg.panel_width();
             // `view-native` cannot fold `[ai] panel_width` into the
             // agent's own `SurfaceLayout` -- `[ai]` is `view-ai`'s table,
@@ -4010,6 +4011,21 @@ mod tests {
             view_ai::AgentSpec::Id("claude-code".to_string()),
             "the absent-config default must resolve the same agent AiConfig::default names"
         );
+    }
+
+    #[test]
+    fn the_fleet_key_seeds_the_models_fleet() {
+        let mut absent = Model::with_term_size(80, 24);
+        let (_effects, _agent) = seed_ai_enabled(None, false, &no_env, &mut absent);
+        assert!(absent.fleet().is_enabled(), "no config leaves the fleet on");
+
+        let dir = view_test_support::ScratchDir::new("seed-ai-fleet-off").unwrap();
+        let path = dir.join("view.toml");
+        std::fs::write(&path, "[ai]\nfleet = false\n").unwrap();
+        let mut model = Model::with_term_size(80, 24);
+        let (_effects, _agent) = seed_ai_enabled(Some(&path), false, &no_env, &mut model);
+        assert!(model.ai_enabled, "the agent stays on");
+        assert!(!model.fleet().is_enabled(), "`fleet = false` turns it off");
     }
 
     /// The agent `ai_worker::AiWorker` is later built from is the same one

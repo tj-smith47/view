@@ -62,6 +62,7 @@ pub struct AiConfig {
     enabled: bool,
     agent: AgentSpec,
     panel_width: u16,
+    fleet: bool,
     panel_width_notice: Option<&'static str>,
     review_open_target: ReviewOpenTarget,
     review_open_target_notice: Option<&'static str>,
@@ -76,10 +77,11 @@ pub struct AiConfig {
 /// The keys of this table, as the key registry spells their paths, in the
 /// order that registry lists them. The registry lives a crate away and may
 /// not be named from here, so the bin holds the two lists to each other.
-pub const AI_KEYS: [(&str, &str); 4] = [
+pub const AI_KEYS: [(&str, &str); 5] = [
     ("ai", "enabled"),
     ("ai", "agent"),
     ("ai", "panel_width"),
+    ("ai", "fleet"),
     ("ai.review", "open_target"),
 ];
 
@@ -95,6 +97,7 @@ impl AiConfig {
             enabled: true,
             agent: AgentSpec::Id(DEFAULT_AGENT_ID.to_string()),
             panel_width: geometry::DEFAULT_PANEL_WIDTH_PCT,
+            fleet: true,
             panel_width_notice: None,
             review_open_target: ReviewOpenTarget::Current,
             review_open_target_notice: None,
@@ -126,6 +129,7 @@ impl AiConfig {
             file.ai.enabled.is_some(),
             file.ai.agent.is_some(),
             panel_width_spelled || surface_size_spelled,
+            file.ai.fleet.is_some(),
             file.ai.review.open_target.is_some(),
         ];
         let (panel_width, panel_width_notice) = resolve_panel_width(file.ai.panel_width);
@@ -158,6 +162,7 @@ impl AiConfig {
                 None => AgentSpec::Id(DEFAULT_AGENT_ID.to_string()),
             },
             panel_width: surface_size.unwrap_or(panel_width),
+            fleet: file.ai.fleet.unwrap_or(true),
             panel_width_notice,
             review_open_target,
             review_open_target_notice,
@@ -267,6 +272,11 @@ impl AiConfig {
                 cfg.panel_width = pct;
             });
         }
+        if let Some(value) = env_value(env, FLEET_ENV) {
+            resolved.apply_env(3, parse_bool(&value), &value, BOOL_EXPECTED, |cfg, on| {
+                cfg.fleet = on;
+            });
+        }
         if let Some(value) = env_value(env, OPEN_TARGET_ENV) {
             // the file layer answers an unreadable target with `current`
             // and a notice, because a review setting must never be what
@@ -274,7 +284,7 @@ impl AiConfig {
             // file's own answer standing, which is what every other
             // discarded environment value in this build does
             resolved.apply_env(
-                3,
+                4,
                 parse_open_target(&value),
                 &value,
                 OPEN_TARGET_EXPECTED,
@@ -333,6 +343,7 @@ impl AiConfig {
                         AgentSpec::Command(words) => words.join(" "),
                     },
                     2 => self.panel_width.to_string(),
+                    3 => self.fleet.to_string(),
                     _ => match self.review_open_target {
                         ReviewOpenTarget::Current => "current".to_string(),
                         ReviewOpenTarget::Split => "split".to_string(),
@@ -353,6 +364,13 @@ impl AiConfig {
     #[must_use]
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Whether more than one agent may run, with the agent list that
+    /// switches between them.
+    #[must_use]
+    pub fn fleet(&self) -> bool {
+        self.fleet
     }
 
     /// Which agent this config resolves to.
@@ -420,13 +438,22 @@ const AGENT_ENV: &str = "VIEW_AI_AGENT";
 /// The environment name for `[ai] panel_width`.
 const PANEL_WIDTH_ENV: &str = "VIEW_AI_PANEL_WIDTH";
 
+/// The environment name for `[ai] fleet`.
+const FLEET_ENV: &str = "VIEW_AI_FLEET";
+
 /// The environment name for `[ai.review] open_target`. A nested table nests
 /// in the name the same way it nests in the file: the dot between its
 /// segments is written as the underscore that separates every other segment.
 const OPEN_TARGET_ENV: &str = "VIEW_AI_REVIEW_OPEN_TARGET";
 
 /// Every name above, in [`AI_KEYS`] order.
-const ENV_NAMES: [&str; AI_KEYS.len()] = [ENABLED_ENV, AGENT_ENV, PANEL_WIDTH_ENV, OPEN_TARGET_ENV];
+const ENV_NAMES: [&str; AI_KEYS.len()] = [
+    ENABLED_ENV,
+    AGENT_ENV,
+    PANEL_WIDTH_ENV,
+    FLEET_ENV,
+    OPEN_TARGET_ENV,
+];
 
 /// The one adapter this build knows how to auto-provision, and what an
 /// absent `agent` resolves to.
@@ -632,6 +659,8 @@ struct WireAiTable {
     /// this table.
     #[serde(default)]
     panel_width: Option<toml::Value>,
+    #[serde(default)]
+    fleet: Option<bool>,
     #[serde(default)]
     review: WireReviewTable,
 }
@@ -1187,6 +1216,7 @@ agent = "claude-code"
             ENABLED_ENV => Some("false".to_string()),
             AGENT_ENV => Some("mycli".to_string()),
             PANEL_WIDTH_ENV => Some("45".to_string()),
+            FLEET_ENV => Some("false".to_string()),
             OPEN_TARGET_ENV => Some("split".to_string()),
             _ => None,
         }
@@ -1224,6 +1254,10 @@ agent = "claude-code"
             ReviewOpenTarget::Split,
             "VIEW_AI_REVIEW_OPEN_TARGET outranks the file's own target"
         );
+        assert!(
+            !resolved.fleet(),
+            "VIEW_AI_FLEET=false outranks the derived on"
+        );
         // the value and the reason, since a chain that is right for the
         // wrong reason answers correctly from the wrong layer
         for (table, key, _, source) in resolved.rows() {
@@ -1248,6 +1282,7 @@ agent = "claude-code"
         let env = |name: &str| match name {
             ENABLED_ENV => Some("off".to_string()),
             PANEL_WIDTH_ENV => Some("40%".to_string()),
+            FLEET_ENV => Some("off".to_string()),
             OPEN_TARGET_ENV => Some("floating".to_string()),
             _ => None,
         };
@@ -1260,13 +1295,23 @@ agent = "claude-code"
             ReviewOpenTarget::Current,
             "and the derived target, which no layer named"
         );
+        assert!(
+            resolved.fleet(),
+            "and the derived fleet, which no layer named"
+        );
         let notices = resolved.notices().join("\n");
-        for name in [ENABLED_ENV, PANEL_WIDTH_ENV, OPEN_TARGET_ENV] {
+        for name in [ENABLED_ENV, PANEL_WIDTH_ENV, FLEET_ENV, OPEN_TARGET_ENV] {
             assert!(notices.contains(name), "{name} was discarded in silence");
         }
-        // enabled and panel_width the file's, agent and open_target view's
-        // own: a discarded environment value must not read as an answer
-        let owed = [Source::File, Source::Derived, Source::File, Source::Derived];
+        // enabled and panel_width the file's, agent, fleet and open_target
+        // view's own: a discarded environment value must not read as an answer
+        let owed = [
+            Source::File,
+            Source::Derived,
+            Source::File,
+            Source::Derived,
+            Source::Derived,
+        ];
         for ((table, key, _, source), expected) in resolved.rows().into_iter().zip(owed) {
             assert_eq!(
                 source, expected,
@@ -1289,6 +1334,59 @@ agent = "claude-code"
                 "{name} reaches nothing this crate resolves"
             );
         }
+    }
+
+    /// The `[ai] fleet` row's rendered value and the layer that answered it.
+    fn fleet_row(cfg: &AiConfig) -> (String, Source) {
+        cfg.rows()
+            .into_iter()
+            .find(|(table, key, _, _)| (*table, *key) == ("ai", "fleet"))
+            .map(|(_, _, value, source)| (value, source))
+            .expect("[ai] fleet has a row")
+    }
+
+    #[test]
+    fn fleet_is_on_unless_turned_off() {
+        assert!(AiConfig::default().fleet());
+        let cfg = AiConfig::from_toml_str("[ai]\nenabled = true\n").expect("the fixture parses");
+        assert!(cfg.fleet(), "a table that leaves fleet out keeps it on");
+        assert_eq!(fleet_row(&cfg), ("true".to_string(), Source::Derived));
+    }
+
+    #[test]
+    fn fleet_reads_false_from_the_file() {
+        let cfg = AiConfig::from_toml_str("[ai]\nfleet = false\n").expect("the fixture parses");
+        assert!(!cfg.fleet());
+        assert!(cfg.enabled(), "turning the list off leaves the agent on");
+        assert_eq!(fleet_row(&cfg), ("false".to_string(), Source::File));
+        let spelled_on =
+            AiConfig::from_toml_str("[ai]\nfleet = true\n").expect("the fixture parses");
+        assert_eq!(fleet_row(&spelled_on), ("true".to_string(), Source::File));
+    }
+
+    #[test]
+    fn fleet_env_overrides_the_file() {
+        let dir = ScratchDir::new("ai-fleet-env").expect("a scratch dir");
+        let path = dir.join("view.toml");
+        std::fs::write(&path, "[ai]\nfleet = false\n").expect("the fixture must be written");
+        let on = |name: &str| (name == "VIEW_AI_FLEET").then(|| "true".to_string());
+        let resolved =
+            AiConfig::resolve_with(Some(&path), false, &on).expect("the fixture must resolve");
+        assert!(
+            resolved.fleet(),
+            "VIEW_AI_FLEET=true outranks `fleet = false`"
+        );
+        assert_eq!(fleet_row(&resolved), ("true".to_string(), Source::Env));
+
+        std::fs::write(&path, "[ai]\nfleet = true\n").expect("the fixture must be written");
+        let off = |name: &str| (name == "VIEW_AI_FLEET").then(|| "False".to_string());
+        let resolved =
+            AiConfig::resolve_with(Some(&path), false, &off).expect("the fixture must resolve");
+        assert!(
+            !resolved.fleet(),
+            "VIEW_AI_FLEET=False outranks `fleet = true`"
+        );
+        assert!(resolved.notices().is_empty(), "{:?}", resolved.notices());
     }
 
     #[test]

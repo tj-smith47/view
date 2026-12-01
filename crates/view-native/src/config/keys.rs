@@ -335,6 +335,12 @@ pub fn keys() -> &'static [ConfigKey] {
                 derived: Some("30"),
             },
             ConfigKey {
+                table: "ai",
+                key: "fleet",
+                flag: None,
+                derived: Some("true"),
+            },
+            ConfigKey {
                 table: "ai.review",
                 key: "open_target",
                 flag: None,
