@@ -1537,7 +1537,7 @@ fn matrix_in(setup: &Setup, shape: &Shape, actions: &[&str]) {
                     if after.zoom == shown.zoom && after.ids() == shown.ids() {
                         let hand = reference(&format!("<C-w>_<C-w>|{keys}"));
                         cell.check(
-                            after.cmdheight == hand.cmdheight && after.windows == hand.windows,
+                            same_windows(&after, &hand),
                             &format!(
                                 "the zoom stood where the same keys after the same zoom by \
                                  hand lay out other: {hand}"
@@ -3318,18 +3318,25 @@ fn known(setup: &Setup, shape: &Shape, action: &str) -> Option<&'static str> {
     })
 }
 
-/// One cell in this many is drawn by [`walked`]. `VIEW_ZOOM_MATRIX=full`
-/// (`task zoom:matrix`) runs them all: the whole population takes over an
-/// hour on twelve cores.
-const DRAWN_ONE_IN: u64 = 300;
+/// One cell in this many is drawn by [`sample`]'s walk.
+/// `VIEW_ZOOM_MATRIX=full` (`task zoom:matrix`) runs them all: the whole
+/// population takes over an hour on twelve cores.
+const DRAWN_ONE_IN: u64 = 600;
+
+/// One setup in this many, by the hash of its id with an action, gives that
+/// action a second cell in [`added`].
+const SPREAD_ONE_IN: u64 = 16;
+
+/// Cells gated by name, each the one cell of a grading the walk and
+/// [`added`] draw none for: a split refused for want of room under a zoom
+/// standing over a fitted window.
+const PINNED: &[Gated] = &[("s02", "l06", "enter, then vsplit")];
 
 /// One gated cell: a setup id, a layout id and an action.
 type Gated = (&'static str, &'static str, &'static str);
 
 /// Whether the gate runs `action` on `shape` under `setup`: the cells
-/// [`walked`] draws, and one cell more for each setup, each layout and
-/// each action ([`added`]), so the sample reaches every setup, every
-/// layout and every action.
+/// [`sample`] draws.
 fn gated(setup: &Setup, shape: &Shape, action: &str) -> bool {
     static SAMPLE: OnceLock<Vec<Gated>> = OnceLock::new();
     SAMPLE
@@ -3337,31 +3344,50 @@ fn gated(setup: &Setup, shape: &Shape, action: &str) -> bool {
         .contains(&(setup.id, shape.id, action))
 }
 
-/// The cells the gate runs from `setups`. A setup appended to `setups`
-/// adds its own cells and moves none of the others'.
-fn sample(setups: &[Setup]) -> Vec<Gated> {
-    let mut cells: Vec<Gated> = setups
+/// The cells of each of `setups` neither pruned nor known, setup by setup.
+fn open_cells(setups: &[Setup]) -> Vec<Vec<Gated>> {
+    setups
         .iter()
-        .flat_map(|s| SHAPES.iter().map(move |l| (s, l)))
-        .flat_map(|(s, l)| actions(s, l).into_iter().map(move |a| (s, l, a)))
-        .filter(|(s, l, a)| walked(s, l, a))
-        .map(|(s, l, a)| (s.id, l.id, a))
+        .map(|s| {
+            SHAPES
+                .iter()
+                .flat_map(|l| {
+                    actions(s, l)
+                        .into_iter()
+                        .filter(move |a| known(s, l, a).is_none())
+                        .map(move |a| (s.id, l.id, a))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The cells the gate runs from `setups`: those whose ids hash into one
+/// bucket in [`DRAWN_ONE_IN`], the cells [`added`] gives and the
+/// [`PINNED`] ones. A setup appended to `setups` adds its own cells and
+/// moves none of the others'.
+fn sample(setups: &[Setup]) -> Vec<Gated> {
+    sample_in(setups, &open_cells(setups))
+}
+
+/// [`sample`] of `setups`, whose [`open_cells`] are `open`.
+fn sample_in(setups: &[Setup], open: &[Vec<Gated>]) -> Vec<Gated> {
+    let mut cells: Vec<Gated> = open
+        .iter()
+        .flatten()
+        .filter(|c| drawn(c.0, c.1, c.2).is_multiple_of(DRAWN_ONE_IN))
+        .copied()
         .collect();
-    for cell in added(setups) {
+    let pinned = PINNED
+        .iter()
+        .filter(|c| setups.iter().any(|s| s.id == c.0))
+        .copied();
+    for cell in added(open).into_iter().chain(pinned) {
         if !cells.contains(&cell) {
             cells.push(cell);
         }
     }
     cells
-}
-
-/// Whether the walk of [`gated`] draws `action` on `shape` under `setup`:
-/// a cell neither pruned nor known whose ids hash into one bucket in
-/// [`DRAWN_ONE_IN`], which no other cell moves.
-fn walked(setup: &Setup, shape: &Shape, action: &str) -> bool {
-    drawn(setup.id, shape.id, action).is_multiple_of(DRAWN_ONE_IN)
-        && actions(setup, shape).contains(&action)
-        && known(setup, shape, action).is_none()
 }
 
 /// The FNV-1a hash of a cell's ids, the same on every build.
@@ -3373,48 +3399,44 @@ fn drawn(setup: &str, shape: &str, action: &str) -> u64 {
         })
 }
 
-/// One cell for each setup, each layout and each action of `setups`: the
-/// cell neither pruned nor known with the lowest [`drawn`] hash, taken
-/// from the setup itself, and for a layout or an action from the first
-/// setup that runs it, so a setup appended later moves none of them.
-fn added(setups: &[Setup]) -> Vec<Gated> {
-    fn open(s: &Setup, l: &Shape) -> Vec<Gated> {
-        actions(s, l)
-            .into_iter()
-            .filter(|a| known(s, l, a).is_none())
-            .map(|a| (s.id, l.id, a))
-            .collect()
-    }
-    let lowest = |cells: Vec<Gated>| cells.into_iter().min_by_key(|c| drawn(c.0, c.1, c.2));
+/// The cell of `cells` with the lowest [`drawn`] hash.
+fn lowest<'a>(cells: impl Iterator<Item = &'a Gated>) -> Option<Gated> {
+    cells.min_by_key(|c| drawn(c.0, c.1, c.2)).copied()
+}
+
+/// Cells for each setup, each layout and each action of `open`
+/// ([`open_cells`]), each the lowest [`drawn`] hash among the cells it is
+/// taken from: one from each setup itself, one for each layout from the
+/// first setup that runs it, and two for each action, from the first setup
+/// that runs it and from the first whose hash with the action falls into
+/// one bucket in [`SPREAD_ONE_IN`]. Each choice reads only the setups
+/// before it, so a setup appended later moves none of them; and since the
+/// first setup that runs an action holds a cell of it from the moment it
+/// is the only one, the spread comes from the second cell.
+fn added(open: &[Vec<Gated>]) -> Vec<Gated> {
     let mut cells = Vec::new();
-    for s in setups {
-        cells.extend(lowest(SHAPES.iter().flat_map(|l| open(s, l)).collect()));
+    for setup in open {
+        cells.extend(lowest(setup.iter()));
     }
     for l in &SHAPES {
-        let first = setups.iter().map(|s| open(s, l)).find(|c| !c.is_empty());
-        cells.extend(first.and_then(lowest));
+        let first = open.iter().find(|s| s.iter().any(|c| c.1 == l.id));
+        cells.extend(first.and_then(|s| lowest(s.iter().filter(|c| c.1 == l.id))));
     }
     let mut every: Vec<&str> = Vec::new();
-    for action in setups
-        .iter()
-        .flat_map(|s| SHAPES.iter().flat_map(|l| actions(s, l)))
-    {
-        if !every.contains(&action) {
-            every.push(action);
+    for cell in open.iter().flatten() {
+        if !every.contains(&cell.2) {
+            every.push(cell.2);
         }
     }
-    for action in &every {
-        let first = setups
-            .iter()
-            .map(|s| {
-                SHAPES
-                    .iter()
-                    .flat_map(|l| open(s, l))
-                    .filter(|c| c.2 == *action)
-                    .collect::<Vec<_>>()
-            })
-            .find(|c| !c.is_empty());
-        cells.extend(first.and_then(lowest));
+    for action in every {
+        let runs = |s: &&Vec<Gated>| s.iter().any(|c| c.2 == action);
+        let of = |s: &Vec<Gated>| lowest(s.iter().filter(|c| c.2 == action));
+        cells.extend(open.iter().find(runs).and_then(of));
+        let spread = open.iter().filter(runs).find(|s| {
+            s.first()
+                .is_some_and(|c| drawn(c.0, "", action).is_multiple_of(SPREAD_ONE_IN))
+        });
+        cells.extend(spread.and_then(of));
     }
     cells
 }
@@ -3439,49 +3461,27 @@ fn run(setup_id: &str, shape_id: &str) {
     }
 }
 
+/// Each setup appended in turn, from the first, adds its own cells to the
+/// sample and moves none of the others'.
 #[test]
 fn a_setup_appended_moves_no_gated_cell_of_the_others() {
-    let n = SETUPS.len();
-    let before = sample(&SETUPS[..n - 1]);
-    let after = sample(&SETUPS);
-    let kept: Vec<&Gated> = after.iter().filter(|c| c.0 != SETUPS[n - 1].id).collect();
-    let moved: Vec<&Gated> = before
-        .iter()
-        .filter(|c| !kept.contains(c))
-        .chain(kept.iter().copied().filter(|c| !before.contains(c)))
-        .collect();
-    assert!(
-        moved.is_empty(),
-        "appending {} moved {moved:?}",
-        SETUPS[n - 1].id
-    );
-}
-
-#[test]
-fn the_gate_reaches_every_setup_and_layout() {
-    let sample = sample(&SETUPS);
-    let runs =
-        |s: &Setup, l: &Shape, a: &str| actions(s, l).contains(&a) && known(s, l, a).is_none();
-    for s in &SETUPS {
-        let open = SHAPES
-            .iter()
-            .any(|l| actions(s, l).iter().any(|a| runs(s, l, a)));
-        assert!(
-            !open || sample.iter().any(|c| c.0 == s.id),
-            "{} is never gated",
-            s.id
+    let open = open_cells(&SETUPS);
+    let mut moved = Vec::new();
+    let mut before = sample_in(&SETUPS[..1], &open[..1]);
+    for n in 2..=SETUPS.len() {
+        let after = sample_in(&SETUPS[..n], &open[..n]);
+        let last = SETUPS[n - 1].id;
+        let kept: Vec<&Gated> = after.iter().filter(|c| c.0 != last).collect();
+        moved.extend(
+            before
+                .iter()
+                .filter(|c| !kept.contains(c))
+                .chain(kept.iter().copied().filter(|c| !before.contains(c)))
+                .map(|c| format!("appending {last} moved {c:?}")),
         );
+        before = after;
     }
-    for l in &SHAPES {
-        let open = SETUPS
-            .iter()
-            .any(|s| actions(s, l).iter().any(|a| runs(s, l, a)));
-        assert!(
-            !open || sample.iter().any(|c| c.1 == l.id),
-            "{} is never gated",
-            l.id
-        );
-    }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
 }
 
 #[test]
@@ -3596,6 +3596,15 @@ fn the_ids_number_the_tables_and_every_setup_layout_and_action_is_gated() {
         .collect();
     assert!(setups.is_empty(), "setups the gate never runs: {setups:?}");
     assert!(shapes.is_empty(), "layouts the gate never runs: {shapes:?}");
+    let open = open_cells(&SETUPS);
+    let stale: Vec<&Gated> = PINNED
+        .iter()
+        .filter(|c| !open.iter().flatten().any(|o| o == *c))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "pinned cells the gate cannot run: {stale:?}"
+    );
 }
 
 #[test]
