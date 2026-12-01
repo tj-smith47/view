@@ -171,6 +171,9 @@ struct Inputs {
     buffers: Vec<view_core::model::BufferEntry>,
     remote: Option<String>,
     agent: &'static str,
+    // the agent sessions behind the one in front, by the one number that
+    // moves whenever anything their list shows may have changed
+    fleet: u64,
     // `[ui] pill_caps` as forced; `"auto"` follows `caps`, which is here
     pill_caps: Option<view_core::native::pill::PillCaps>,
     cmdline: Option<view_core::model::CmdlineState>,
@@ -235,6 +238,7 @@ impl Inputs {
             remote: model.remote.clone(),
             pill_caps: model.pill_caps,
             agent: agent_of(model),
+            fleet: model.fleet().revision(),
             cmdline: engine.cmdline.clone(),
             cmdline_speculated: engine.cmdline_speculated.is_some(),
             popupmenu: engine.popupmenu.clone(),
@@ -267,6 +271,7 @@ impl Inputs {
             && self.remote == model.remote
             && self.pill_caps == model.pill_caps
             && self.agent == agent_of(model)
+            && self.fleet == model.fleet().revision()
             && self.cmdline == engine.cmdline
             && self.cmdline_speculated == engine.cmdline_speculated.is_some()
             && self.popupmenu == engine.popupmenu
@@ -1188,6 +1193,20 @@ mod tests {
             .iter()
             .any(|l| matches!(l.kind, LayerKind::Cmdline(_))));
         assert_eq!((cache.frames, cache.rebuilds), (2, 2));
+    }
+
+    #[test]
+    fn a_change_to_the_agent_sessions_rebuilds_the_frame() {
+        let mut model = model_with_grid(20, 6);
+        let mut cache = SurfaceCache::new();
+        let _ = cache.render(&model);
+        let _ = cache.render(&model);
+        assert_eq!((cache.frames, cache.rebuilds), (2, 1));
+
+        model.fleet_mut().list_open();
+        let _ = cache.render(&model);
+
+        assert_eq!((cache.frames, cache.rebuilds), (3, 2));
     }
 
     #[test]

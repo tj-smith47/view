@@ -603,6 +603,13 @@ fn ai_payload(event: &view_core::native::ai_event::AiEvent) -> String {
         AiEvent::PlanUpdated { entries } => {
             format!("PlanUpdated {{ entries: {} item(s) }}", entries.len())
         }
+        AiEvent::PermissionLocations {
+            request_id,
+            locations,
+        } => format!(
+            "PermissionLocations {{ request_id: {request_id}, locations: {} item(s) }}",
+            locations.len()
+        ),
         AiEvent::DiffProposed {
             request_id,
             path,
@@ -1871,7 +1878,7 @@ mod tests {
         let plan = ai_payload(&AiEvent::PlanUpdated {
             entries: vec![
                 view_core::native::ai_event::PlanEntry {
-                    content: huge,
+                    content: huge.clone(),
                     priority: view_core::native::ai_event::PlanEntryPriority::High,
                     status: view_core::native::ai_event::PlanEntryStatus::Pending,
                 };
@@ -1879,6 +1886,23 @@ mod tests {
             ],
         });
         assert_eq!(plan, "PlanUpdated { entries: 4 item(s) }");
+
+        // How many locations a question names, and how long each path is,
+        // are both the agent's to choose.
+        let located = ai_payload(&AiEvent::PermissionLocations {
+            request_id: 5,
+            locations: vec![
+                view_core::native::ai_event::AgentLocation {
+                    path: std::path::PathBuf::from(huge),
+                    line: Some(1),
+                };
+                40
+            ],
+        });
+        assert_eq!(
+            located,
+            "PermissionLocations { request_id: 5, locations: 40 item(s) }"
+        );
 
         // ... and a payload that is already bounded is logged whole, or the
         // cap would be answering a triage question with a truncation.

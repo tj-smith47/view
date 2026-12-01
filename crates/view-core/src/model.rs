@@ -393,6 +393,9 @@ pub struct Model {
     /// when the sidebar closed would leave the agent waiting on an answer
     /// nothing was left to send.
     pub(crate) ai_fs: crate::native::ai_fs::AiFsState,
+    /// The agent sessions behind the one in front. Read through
+    /// [`Model::fleet`].
+    pub(crate) fleet: crate::native::fleet::Fleet,
     /// The next `request_id` for a `RpcCall::Checktime` this crate issues.
     ///
     /// Its own counter, not [`Model::next_hidden_generation`]'s: that one is
@@ -511,6 +514,7 @@ impl Model {
             speculate: crate::native::speculate::SpeculateState::default(),
             ai_panel: crate::native::ai_panel::AiPanelState::new(),
             ai_fs: crate::native::ai_fs::AiFsState::default(),
+            fleet: crate::native::fleet::Fleet::default(),
             checktime_generation: 0,
             pending_file_gone_probes: Vec::new(),
         }
@@ -1163,61 +1167,6 @@ impl Model {
         );
         let at = self.overlays.len() - usize::from(beneath_prompt);
         self.overlays.insert(at, tree);
-        true
-    }
-
-    /// The agent session's persistent state: transcript, pending
-    /// permission, pending edits, stats. Always present -- session lifetime
-    /// is model lifetime, not overlay lifetime (see [`Model::ai_panel`]'s
-    /// doc) -- so a streamed `session/update` chunk always has somewhere to
-    /// fold, whether or not the sidebar is currently shown.
-    ///
-    /// No `#[must_use]` of its own: [`crate::native::ai_panel::AiPanelState`]
-    /// already carries one, and a second on the accessor that returns it is
-    /// clippy's own `double_must_use`.
-    pub fn ai_panel_mut(&mut self) -> &mut crate::native::ai_panel::AiPanelState {
-        &mut self.ai_panel
-    }
-
-    /// Read-only counterpart to [`Model::ai_panel_mut`], for reading the
-    /// session without asserting mutable access to it. See that method's
-    /// doc for why this carries no `#[must_use]` of its own either.
-    pub fn ai_panel(&self) -> &crate::native::ai_panel::AiPanelState {
-        &self.ai_panel
-    }
-
-    /// Whether the agent sidebar overlay is currently on the stack -- the
-    /// overlay's own visibility, distinct from [`Model::ai_panel`], which
-    /// answers whether a session exists at all (always, once
-    /// [`Model::new`] has run). [`open_ai_panel`](crate::update)'s no-op
-    /// check and the interleave tests both need this narrower question:
-    /// the session can be live while the sidebar is closed.
-    #[must_use]
-    pub fn ai_panel_overlay_open(&self) -> bool {
-        self.overlays
-            .iter()
-            .any(|overlay| matches!(overlay.kind, OverlayKind::Ai))
-    }
-
-    /// Closes the agent panel overlay, wherever it sits in the stack, and
-    /// reports whether one was found to close. See [`Model::close_tree`]'s
-    /// doc for why this searches by kind rather than closing only the
-    /// topmost overlay. Hides the sidebar only: the session state in
-    /// [`Model::ai_panel`] is untouched, so reopening finds it exactly as
-    /// it was left.
-    pub fn close_ai_panel(&mut self) -> bool {
-        let Some(pos) = self
-            .overlays
-            .iter()
-            .position(|overlay| matches!(overlay.kind, OverlayKind::Ai))
-        else {
-            return false;
-        };
-        self.take_overlay_at(pos);
-        // the single authoritative closing point: every caller that closes
-        // the panel clears `AiPanelState::focused` here, the same way
-        // `mouse_capture` above already does
-        self.ai_panel.focused = false;
         true
     }
 
@@ -2233,6 +2182,7 @@ impl CmdlineState {
     }
 }
 
+mod agents;
 mod buffers;
 mod caps;
 mod focus;

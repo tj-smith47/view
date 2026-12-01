@@ -12,6 +12,8 @@
 
 use std::path::PathBuf;
 
+use super::ai_event::AgentId;
+
 /// How many agent filesystem requests may be part way through at once.
 ///
 /// Each one holds a hidden-buffer hold until it answers, so an unbounded
@@ -58,6 +60,8 @@ pub(crate) struct PendingFsOp {
     pub(crate) path: PathBuf,
     /// What this request does once the resolve answers.
     pub(crate) intent: FsIntent,
+    /// The agent session that asked.
+    pub(crate) agent: AgentId,
 }
 
 /// Every agent filesystem request this session is part way through.
@@ -112,13 +116,18 @@ impl AiFsState {
         Some(self.open.remove(at))
     }
 
-    /// Empties the whole list, returning every request that was still in
-    /// flight so the caller can release each one's hold. Used when the
-    /// session that raised them is gone: nothing is left to answer, but the
-    /// holds they took are this process's own and still have to come back.
+    /// Removes and returns every request `agent` still has in flight, so
+    /// the caller can release each one's hold, and leaves every other
+    /// agent's requests where they were. Used when that agent's session is
+    /// gone: nothing is left to answer, but the holds its requests took are
+    /// this process's own and still have to come back.
     #[must_use]
-    pub(crate) fn drain(&mut self) -> Vec<PendingFsOp> {
-        std::mem::take(&mut self.open)
+    pub(crate) fn drain_agent(&mut self, agent: AgentId) -> Vec<PendingFsOp> {
+        let (drained, kept) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|op| op.agent == agent);
+        self.open = kept;
+        drained
     }
 
     /// How many requests are in flight.
@@ -171,6 +180,10 @@ mod tests {
     use super::*;
 
     fn op(request_id: u64, generation: u64) -> PendingFsOp {
+        op_for(AgentId::FIRST, request_id, generation)
+    }
+
+    fn op_for(agent: AgentId, request_id: u64, generation: u64) -> PendingFsOp {
         PendingFsOp {
             request_id,
             generation,
@@ -179,6 +192,7 @@ mod tests {
                 line: None,
                 limit: None,
             },
+            agent,
         }
     }
 
@@ -216,9 +230,25 @@ mod tests {
         let mut state = AiFsState::default();
         assert!(state.open(op(1, 1)));
         assert!(state.open(op(2, 2)));
-        let drained = state.drain();
+        let drained = state.drain_agent(AgentId::FIRST);
         assert_eq!(drained.len(), 2);
         assert!(state.is_empty());
+    }
+
+    #[test]
+    fn draining_one_agent_leaves_the_other_agents_requests() {
+        let mut state = AiFsState::default();
+        assert!(state.open(op_for(AgentId(1), 1, 1)));
+        assert!(state.open(op_for(AgentId(2), 2, 2)));
+        assert!(state.open(op_for(AgentId(1), 3, 3)));
+        let drained: Vec<u64> = state
+            .drain_agent(AgentId(1))
+            .iter()
+            .map(|op| op.request_id)
+            .collect();
+        assert_eq!(drained, vec![1, 3]);
+        assert_eq!(state.by_generation(2).map(|op| op.agent), Some(AgentId(2)));
+        assert_eq!(state.len(), 1);
     }
 
     /// The trailing-newline half of `split_content`: every case that

@@ -19,6 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::super::ai_event::AgentId;
 use super::super::diff::{rebase, BufTextChangedEvent, Hunk, HunkStatus};
 use super::super::views::Span;
 use crate::msg::{BufferHandle, Effect, HunkMark, ReviewOpenTarget, RpcCall};
@@ -169,6 +170,8 @@ pub struct DiffReviewState {
     /// [`Self::written`] was before it -- everything needed to put the
     /// review back the way it was if nvim refuses that write.
     pub in_flight: Option<InFlight>,
+    /// The agent session that proposed it.
+    agent: AgentId,
 }
 
 /// One issued [`RpcCall::BufSetText`]'s undo state, kept until nvim either
@@ -198,7 +201,20 @@ impl DiffReviewState {
             written: false,
             changedtick: 0,
             in_flight: None,
+            agent: AgentId::FIRST,
         }
+    }
+
+    /// This review, proposed by `agent`.
+    #[must_use]
+    pub fn with_agent(self, agent: AgentId) -> Self {
+        Self { agent, ..self }
+    }
+
+    /// The agent session that proposed this review.
+    #[must_use]
+    pub fn agent(&self) -> AgentId {
+        self.agent
     }
 
     /// The effect that starts the binding: nvim owns buffer identity, so
@@ -846,6 +862,19 @@ mod tests {
         );
         assert_eq!(state.bind(3, Some(BufferHandle(9)), 11).len(), 1);
         state
+    }
+
+    #[test]
+    fn a_review_built_without_an_agent_belongs_to_the_first() {
+        let state = DiffReviewState::new(1, PathBuf::from("/tmp/a.rs"), 3, Vec::new());
+        assert_eq!(state.agent(), AgentId::FIRST);
+    }
+
+    #[test]
+    fn a_review_names_the_agent_that_proposed_it() {
+        let state = DiffReviewState::new(1, PathBuf::from("/tmp/a.rs"), 3, Vec::new())
+            .with_agent(AgentId(2));
+        assert_eq!(state.agent(), AgentId(2));
     }
 
     #[test]

@@ -162,6 +162,35 @@ pub enum AiEvent {
         size: u64,
         cost: Option<Cost>,
     },
+    /// The files and lines the permission request `request_id` is about,
+    /// in the order the agent listed them.
+    PermissionLocations {
+        request_id: u64,
+        locations: Vec<AgentLocation>,
+    },
+}
+
+/// One agent session in this editor. The first session is
+/// [`AgentId::FIRST`]; each one started after it takes the next number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AgentId(pub u16);
+
+impl AgentId {
+    /// The session view starts with.
+    pub const FIRST: AgentId = AgentId(0);
+
+    /// The number a person sees for this session, counted from 1.
+    #[must_use]
+    pub fn shown(self) -> u32 {
+        u32::from(self.0) + 1
+    }
+}
+
+/// A file an agent names, and the 1-based line in it when it names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentLocation {
+    pub path: PathBuf,
+    pub line: Option<u32>,
 }
 
 /// Everything this session can ask of the agent.
@@ -402,6 +431,7 @@ mod tests {
                 AiEvent::FsWriteRequested { .. } => "fs_write_requested",
                 AiEvent::PlanUpdated { .. } => "plan_updated",
                 AiEvent::UsageUpdated { .. } => "usage_updated",
+                AiEvent::PermissionLocations { .. } => "permission_locations",
             }
         }
 
@@ -474,6 +504,13 @@ mod tests {
                     currency: "USD".to_string(),
                 }),
             },
+            AiEvent::PermissionLocations {
+                request_id: 5,
+                locations: vec![AgentLocation {
+                    path: PathBuf::from("/tmp/a.rs"),
+                    line: Some(3),
+                }],
+            },
         ];
 
         let seen: Vec<&'static str> = events.iter().map(describe).collect();
@@ -492,6 +529,7 @@ mod tests {
                 "fs_write_requested",
                 "plan_updated",
                 "usage_updated",
+                "permission_locations",
             ]
         );
     }

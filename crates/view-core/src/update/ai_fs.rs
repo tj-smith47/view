@@ -15,7 +15,7 @@
 
 use crate::model::Model;
 use crate::msg::{BufferHandle, Effect, RpcCall};
-use crate::native::ai_event::{AiCommand, FsError};
+use crate::native::ai_event::{AgentId, AiCommand, FsError};
 use crate::native::ai_fs::{split_content, FsIntent, PendingFsOp};
 use std::path::PathBuf;
 
@@ -103,6 +103,7 @@ fn start(
         generation,
         path: path.clone(),
         intent,
+        agent: AgentId::FIRST,
     };
     if !model.ai_fs.open(op) {
         return vec![refuse(
@@ -200,7 +201,12 @@ pub(super) fn on_write_reply(
 /// holds are this process's own and have to come back regardless, or the
 /// buffers they pin outlive every session for the rest of the run.
 pub(super) fn on_session_ended(model: &mut Model) -> Vec<Effect> {
-    model.ai_fs.drain().iter().map(release).collect()
+    model
+        .ai_fs
+        .drain_agent(AgentId::FIRST)
+        .iter()
+        .map(release)
+        .collect()
 }
 
 fn release(op: &PendingFsOp) -> Effect {

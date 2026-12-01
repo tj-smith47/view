@@ -319,6 +319,7 @@ pub(super) fn on_ai_event(model: &mut Model, event: AiEvent) -> Vec<Effect> {
             );
             model.dirty = true;
         }
+        AiEvent::PermissionLocations { .. } => {}
     }
     Vec::new()
 }

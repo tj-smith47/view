@@ -7,7 +7,7 @@
 //! every wire string, and stamps them onto this vocabulary before an event
 //! ever reaches here.
 
-use crate::native::ai_event::{PermissionOption, PermissionOptionKind};
+use crate::native::ai_event::{AgentLocation, PermissionOption, PermissionOptionKind};
 use crate::native::text::wrap_line;
 use crate::native::views::{Span, StyleRole};
 
@@ -34,6 +34,8 @@ pub struct PermissionPrompt {
     /// Whether a frame carrying this question has reached the terminal.
     /// See [`PermissionPrompt::note_shown`].
     shown: bool,
+    /// The files and lines the question is about, in the agent's order.
+    locations: Vec<AgentLocation>,
 }
 
 impl PermissionPrompt {
@@ -60,7 +62,21 @@ impl PermissionPrompt {
             tool_kind,
             options,
             shown: false,
+            locations: Vec::new(),
         }
+    }
+
+    /// This prompt, about the files and lines in `locations`.
+    #[must_use]
+    pub fn with_locations(self, locations: Vec<AgentLocation>) -> Self {
+        Self { locations, ..self }
+    }
+
+    /// The files and lines the question is about; empty when the agent
+    /// named none.
+    #[must_use]
+    pub fn locations(&self) -> &[AgentLocation] {
+        &self.locations
     }
 
     /// Records that a frame carrying this question reached the terminal.
@@ -219,6 +235,18 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn a_prompt_carries_the_locations_it_was_built_with() {
+        let bare = PermissionPrompt::new(1, "call-1", None, None, Vec::new());
+        assert!(bare.locations().is_empty());
+        let at = AgentLocation {
+            path: std::path::PathBuf::from("/w/src/a.rs"),
+            line: Some(42),
+        };
+        let located = bare.with_locations(vec![at.clone()]);
+        assert_eq!(located.locations(), [at]);
+    }
 
     /// Wide enough that no row in these tests wraps.
     const WIDE: usize = 80;

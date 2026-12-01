@@ -14,6 +14,7 @@ pub mod devicons;
 pub mod diff;
 pub mod dvr;
 pub mod ext;
+pub mod fleet;
 pub mod geometry;
 pub mod image_view;
 pub mod key_log;

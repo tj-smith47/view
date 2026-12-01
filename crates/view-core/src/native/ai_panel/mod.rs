@@ -288,6 +288,13 @@ pub struct AiPanelState {
     /// The home directory a path outside the workspace is written relative
     /// to, when the process has one ([`crate::model::Model::with_home`]).
     pub(crate) home: Option<PathBuf>,
+    /// Whether a turn ended while this conversation was off screen, so its
+    /// last answer has not been read yet.
+    pub(crate) unread_turn: bool,
+    /// When this conversation last changed what it is waiting on, as a
+    /// stamp from [`crate::native::fleet::Fleet::note_edge`]. A lower stamp
+    /// has waited longer.
+    pub(crate) attention_edge: u64,
 }
 
 /// Two panels holding the same state are equal whatever their caches hold:
@@ -320,6 +327,8 @@ impl PartialEq for AiPanelState {
             configured_agent,
             cwd,
             home,
+            unread_turn,
+            attention_edge,
             row_starts: _,
             row_width: _,
         } = self;
@@ -342,6 +351,8 @@ impl PartialEq for AiPanelState {
             && *configured_agent == other.configured_agent
             && *cwd == other.cwd
             && *home == other.home
+            && *unread_turn == other.unread_turn
+            && *attention_edge == other.attention_edge
     }
 }
 
@@ -382,7 +393,56 @@ impl AiPanelState {
             configured_agent: String::new(),
             cwd: PathBuf::new(),
             home: None,
+            unread_turn: false,
+            attention_edge: 0,
         }
+    }
+
+    /// Swaps every conversation field with `other` and leaves the
+    /// editor-side ones in place: the keyboard, the two review slots, the
+    /// hidden-buffer counter, the configured agent and the workspace.
+    pub(crate) fn exchange_conversation(&mut self, other: &mut Self) {
+        let Self {
+            session_id,
+            ever_ready,
+            transcript,
+            input,
+            breaks,
+            non_ascii,
+            row_starts,
+            row_width,
+            pending_permission,
+            turn_in_flight,
+            local_error,
+            usage,
+            transcript_top,
+            agent_name,
+            unread_turn,
+            attention_edge,
+            focused: _,
+            pending_diff: _,
+            pending_diff_next: _,
+            hidden_generation: _,
+            configured_agent: _,
+            cwd: _,
+            home: _,
+        } = self;
+        std::mem::swap(session_id, &mut other.session_id);
+        std::mem::swap(ever_ready, &mut other.ever_ready);
+        std::mem::swap(transcript, &mut other.transcript);
+        std::mem::swap(input, &mut other.input);
+        std::mem::swap(breaks, &mut other.breaks);
+        std::mem::swap(non_ascii, &mut other.non_ascii);
+        std::mem::swap(row_starts, &mut other.row_starts);
+        std::mem::swap(row_width, &mut other.row_width);
+        std::mem::swap(pending_permission, &mut other.pending_permission);
+        std::mem::swap(turn_in_flight, &mut other.turn_in_flight);
+        std::mem::swap(local_error, &mut other.local_error);
+        std::mem::swap(usage, &mut other.usage);
+        std::mem::swap(transcript_top, &mut other.transcript_top);
+        std::mem::swap(agent_name, &mut other.agent_name);
+        std::mem::swap(unread_turn, &mut other.unread_turn);
+        std::mem::swap(attention_edge, &mut other.attention_edge);
     }
 
     /// Sets the directories the panel's paths are printed relative to,
@@ -3190,5 +3250,100 @@ mod tests {
                  {limit}, so it is not the *last* boundary"
             );
         }
+    }
+
+    /// A panel with every field, the caches included, moved off the value
+    /// [`AiPanelState::new`] gives it.
+    fn panel_with_everything_set() -> AiPanelState {
+        let mut panel = AiPanelState::new();
+        panel.session_id = Some("session-1".to_owned());
+        panel.ever_ready = true;
+        panel
+            .transcript
+            .append_or_extend(Some("m1"), "hello", TranscriptRole::Agent);
+        panel.push_input("caf\u{e9}\nsecond line");
+        panel.row_starts.borrow_mut().push(3);
+        panel.row_width.set(7);
+        panel.pending_permission = Some(PermissionPrompt::new(4, "call-4", None, None, Vec::new()));
+        panel.turn_in_flight = true;
+        panel.local_error = Some("the agent exited".to_owned());
+        panel.usage = Some(UsageStats {
+            used: 10,
+            size: 100,
+            cost: None,
+        });
+        panel.transcript_top = Some(panel.transcript.tail_anchor(1, 40));
+        panel.agent_name = Some("Claude".to_owned());
+        panel.unread_turn = true;
+        panel.attention_edge = 9;
+        panel.focused = true;
+        panel.pending_diff = Some(DiffReviewState::new(
+            1,
+            PathBuf::from("/w/a.rs"),
+            1,
+            Vec::new(),
+        ));
+        panel.pending_diff_next = Some(DiffReviewState::new(
+            2,
+            PathBuf::from("/w/b.rs"),
+            2,
+            Vec::new(),
+        ));
+        panel.next_hidden_generation();
+        panel.configured_agent = "claude-code".to_owned();
+        panel.set_workspace(PathBuf::from("/w"), Some(PathBuf::from("/h")));
+        panel
+    }
+
+    /// `conversation` with the editor-side fields of `editor`.
+    fn with_editor_side_of(conversation: &AiPanelState, editor: &AiPanelState) -> AiPanelState {
+        let mut panel = conversation.clone();
+        panel.focused = editor.focused;
+        panel.pending_diff = editor.pending_diff.clone();
+        panel.pending_diff_next = editor.pending_diff_next.clone();
+        panel.hidden_generation = editor.hidden_generation;
+        panel.configured_agent = editor.configured_agent.clone();
+        panel.cwd = editor.cwd.clone();
+        panel.home = editor.home.clone();
+        panel
+    }
+
+    #[test]
+    fn exchange_conversation_swaps_the_transcript_and_keeps_the_review() {
+        let mut front = panel_with_everything_set();
+        let mut back = AiPanelState::new();
+        let (was_front, was_back) = (front.clone(), back.clone());
+
+        front.exchange_conversation(&mut back);
+
+        assert_eq!(back.transcript, was_front.transcript);
+        assert_eq!(back.usage, was_front.usage);
+        assert_eq!(back.pending_permission, was_front.pending_permission);
+        assert_eq!(front.pending_diff, was_front.pending_diff);
+        assert_eq!(front.hidden_generation, was_front.hidden_generation);
+        assert_eq!(front.cwd, was_front.cwd);
+        assert!(front.focused, "the keyboard stays with the editor");
+        assert_eq!(back, with_editor_side_of(&was_front, &was_back));
+        assert_eq!(front, with_editor_side_of(&was_back, &was_front));
+        assert_eq!(*back.row_starts.borrow(), vec![3]);
+        assert_eq!(back.row_width.get(), 7);
+        assert!(front.row_starts.borrow().is_empty());
+        assert_eq!(front.row_width.get(), 0);
+    }
+
+    #[test]
+    fn exchanging_twice_restores_both_conversations() {
+        let mut front = panel_with_everything_set();
+        let mut back = AiPanelState::new();
+        back.push_input("other");
+        let (was_front, was_back) = (front.clone(), back.clone());
+
+        front.exchange_conversation(&mut back);
+        front.exchange_conversation(&mut back);
+
+        assert_eq!(front, was_front);
+        assert_eq!(back, was_back);
+        assert_eq!(*front.row_starts.borrow(), vec![3]);
+        assert_eq!(front.row_width.get(), 7);
     }
 }
