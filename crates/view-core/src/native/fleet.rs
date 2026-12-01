@@ -7,6 +7,7 @@
 //! `AiPanelState::exchange_conversation`, which moves fields and copies
 //! nothing.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use super::ai_event::AgentId;
@@ -75,7 +76,7 @@ pub struct HeldProposal {
 ///
 /// let mut fleet = Fleet::default();
 /// let id = fleet.add(AiPanelState::new()).unwrap();
-/// let mut parked = fleet.take_parked(id).unwrap();
+/// let mut parked = fleet.take_parked(id, false).unwrap();
 /// parked.held.clear();
 /// ```
 #[derive(Debug)]
@@ -84,7 +85,7 @@ pub struct Parked {
     entry: Entry,
     /// Its row as it stood when taken out, so a put-back that changes
     /// nothing on the list leaves the revision.
-    shown: AgentRow,
+    shown: RowStamp,
 }
 
 impl Parked {
@@ -98,6 +99,31 @@ impl Parked {
     pub fn panel_mut(&mut self) -> &mut AiPanelState {
         &mut self.entry.panel
     }
+
+    /// Keeps `proposal` until this session is in front. Refused, with the
+    /// proposal handed back, when it already holds two.
+    pub fn hold(&mut self, proposal: HeldProposal) -> Result<(), HeldProposal> {
+        if self.entry.held.len() >= MAX_HELD {
+            return Err(proposal);
+        }
+        self.entry.held.push(proposal);
+        Ok(())
+    }
+
+    /// Takes back everything this session proposed while parked, oldest
+    /// first.
+    pub fn take_held(&mut self) -> Vec<HeldProposal> {
+        std::mem::take(&mut self.entry.held)
+    }
+}
+
+/// What a row shows, reduced to values a comparison needs no copy of the
+/// text for.
+#[derive(Debug, PartialEq, Eq)]
+struct RowStamp {
+    attention: AgentAttention,
+    edge: u64,
+    detail: u64,
 }
 
 /// A parked session as the fleet keeps it.
@@ -111,13 +137,20 @@ struct Entry {
 }
 
 impl Entry {
-    /// Its row, with no review of the editor's counted as its own. A review
-    /// only adds to what a row shows when nothing here already blocks it,
-    /// so any change it would show also changes this row.
-    fn bare_row(&self) -> AgentRow {
-        row(self.id, &self.panel, &self.held, None, &|path| {
-            path.display().to_string()
-        })
+    /// Its row's stamp. `reviewing` says whether one of the editor's
+    /// reviews is its proposal. The file that review names is left out:
+    /// between a take and a put-back only this session's own events run,
+    /// and the one of them that touches its reviews, its crash, closes them
+    /// all and so changes `reviewing` too.
+    fn stamp(&self, reviewing: bool) -> RowStamp {
+        let attention = attention(&self.panel, &self.held, reviewing);
+        let mut hasher = DefaultHasher::new();
+        detail(attention, &self.panel, &self.held, None).hash(&mut hasher);
+        RowStamp {
+            attention,
+            edge: self.panel.attention_edge,
+            detail: hasher.finish(),
+        }
     }
 }
 
@@ -200,41 +233,41 @@ impl Fleet {
 
     /// Takes the parked session `id` out until [`Self::restore_parked`]
     /// puts it back, or `None` when `id` is not parked. It still counts
-    /// toward [`MAX_AGENTS`] while out.
-    pub fn take_parked(&mut self, id: AgentId) -> Option<Parked> {
+    /// toward [`MAX_AGENTS`] while out. `reviewing` says whether one of the
+    /// editor's reviews is its proposal now.
+    pub fn take_parked(&mut self, id: AgentId, reviewing: bool) -> Option<Parked> {
         let at = self.parked.iter().position(|entry| entry.id == id)?;
         let entry = self.parked.remove(at);
         self.taken += 1;
         Some(Parked {
-            shown: entry.bare_row(),
+            shown: entry.stamp(reviewing),
             entry,
         })
     }
 
-    /// Puts back a session [`Self::take_parked`] took out. The revision
-    /// moves only when its row changed while it was out.
-    pub fn restore_parked(&mut self, parked: Parked) {
-        let Parked { entry, shown } = parked;
+    /// Puts back a session [`Self::take_parked`] took out, with `reviewing`
+    /// saying whether one of the editor's reviews is its proposal now. The
+    /// revision moves only when its row changed while it was out, and a
+    /// change in what it waits on stamps its edge.
+    pub fn restore_parked(&mut self, parked: Parked, reviewing: bool) {
+        let Parked { mut entry, shown } = parked;
         self.taken = self.taken.saturating_sub(1);
-        let changed = entry.bare_row() != shown;
-        self.parked.push(entry);
-        if changed {
+        let now = entry.stamp(reviewing);
+        if now.attention != shown.attention {
+            self.note_edge(&mut entry.panel);
+        } else if now != shown {
             self.bump();
         }
+        self.parked.push(entry);
     }
 
-    /// Keeps `proposal` on the parked session `id`. Refused, with the
-    /// proposal handed back, when `id` is not parked or already holds two.
-    pub fn hold(&mut self, id: AgentId, proposal: HeldProposal) -> Result<(), HeldProposal> {
-        let Some(entry) = self.parked.iter_mut().find(|entry| entry.id == id) else {
-            return Err(proposal);
-        };
-        if entry.held.len() >= MAX_HELD {
-            return Err(proposal);
+    /// Records `text` about a review in the transcript of the parked
+    /// session `id`. A row shows nothing of the transcript, so the revision
+    /// stays. Nothing happens when `id` is not parked.
+    pub fn record_review(&mut self, id: AgentId, text: String) {
+        if let Some(entry) = self.parked.iter_mut().find(|entry| entry.id == id) {
+            entry.panel.transcript.record_review(text);
         }
-        entry.held.push(proposal);
-        self.bump();
-        Ok(())
     }
 
     /// One row per agent session, the one waiting longest on the person
@@ -323,18 +356,10 @@ fn row(
     show: &dyn Fn(&Path) -> String,
 ) -> AgentRow {
     let attention = attention(panel, held, review.is_some());
-    let detail = match attention {
-        AgentAttention::Blocked => panel
-            .pending_permission
-            .as_ref()
-            .map(|prompt| prompt.prompt.clone())
-            .or_else(|| {
-                let path = held.first().map(|p| p.path.as_path()).or(review)?;
-                Some(show(path))
-            })
-            .unwrap_or_default(),
-        AgentAttention::Crashed => panel.local_error.clone().unwrap_or_default(),
-        AgentAttention::Done | AgentAttention::Working | AgentAttention::Idle => String::new(),
+    let detail = match detail(attention, panel, held, review) {
+        Detail::Text(text) => text.to_owned(),
+        Detail::Path(path) => show(path),
+        Detail::Empty => String::new(),
     };
     AgentRow {
         id,
@@ -342,6 +367,40 @@ fn row(
         detail,
         edge: panel.attention_edge,
     }
+}
+
+/// Where a row's detail comes from, borrowed from the session it describes.
+#[derive(Hash)]
+enum Detail<'a> {
+    Text(&'a str),
+    Path(&'a Path),
+    Empty,
+}
+
+/// The detail of a row whose session stands at `attention`: for a blocked
+/// one the question, else the file of the change it proposed; for a
+/// crashed one the error.
+fn detail<'a>(
+    attention: AgentAttention,
+    panel: &'a AiPanelState,
+    held: &'a [HeldProposal],
+    review: Option<&'a Path>,
+) -> Detail<'a> {
+    let found = match attention {
+        AgentAttention::Blocked => panel
+            .pending_permission
+            .as_ref()
+            .map(|prompt| Detail::Text(&prompt.prompt))
+            .or_else(|| {
+                held.first()
+                    .map(|p| p.path.as_path())
+                    .or(review)
+                    .map(Detail::Path)
+            }),
+        AgentAttention::Crashed => panel.local_error.as_deref().map(Detail::Text),
+        AgentAttention::Done | AgentAttention::Working | AgentAttention::Idle => None,
+    };
+    found.unwrap_or(Detail::Empty)
 }
 
 /// One line of the attention list.

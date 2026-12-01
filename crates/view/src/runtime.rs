@@ -2331,7 +2331,7 @@ mod tests {
             &executor,
             &mut follow_ups,
             Msg::AiFsReadReply {
-                request_id: 3,
+                request_id: generation,
                 result: Ok("fn main() {}\n".to_string()),
             },
         );
@@ -2340,7 +2340,7 @@ mod tests {
             ops.calls.borrow().as_slice(),
             [
                 format!("load_hidden({path},{generation})"),
-                "ai_fs_read(3,7,None,None)".to_string(),
+                format!("ai_fs_read({generation},7,None,None)"),
                 format!("release_hidden({path})"),
             ]
         );
@@ -3372,8 +3372,8 @@ mod tests {
     }
 
     /// Spawns a real `ai_context_worker` behind `ai` so a runtime-level
-    /// Ai-effect test exercises the whole pipeline `Effect::Ai`/
-    /// `Effect::AiPromptSubmit` now share: `Executor::run` -> the wired job
+    /// Ai-effect test exercises the whole pipeline `Effect::AiTo`/
+    /// `Effect::AiSubmitTo` share: `Executor::run` -> the wired job
     /// channel -> this worker's own thread -> `AiWorker::dispatch_to`. `SlowOps`
     /// with `delay` stands in for the live engine a `Submit` job would
     /// otherwise read through; `Direct` jobs never touch it at all. Returns
@@ -3391,7 +3391,7 @@ mod tests {
         tx
     }
 
-    /// Proves `Executor::run`'s `Effect::Ai` arm genuinely reaches a wired
+    /// Proves `Executor::run`'s `Effect::AiTo` arm genuinely reaches a wired
     /// [`crate::ai_worker::AiWorker`] through the context worker's shared
     /// queue, not just that the worker itself behaves correctly in
     /// isolation (`ai_worker.rs`'s own suite already covers that): deleting
@@ -3413,10 +3413,13 @@ mod tests {
         let job_tx = spawn_test_ai_context_worker(ai, std::time::Duration::ZERO);
         let executor = Executor::new(&ops).with_ai_context(job_tx);
 
-        let flow = executor.run(Effect::Ai(view_core::native::ai_event::AiCommand::Prompt {
-            text: "hello".to_string(),
-            context: Vec::new(),
-        }));
+        let flow = executor.run(Effect::AiTo {
+            agent: view_core::native::ai_event::AgentId::FIRST,
+            command: view_core::native::ai_event::AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        });
         assert!(matches!(flow, Flow::Continue));
 
         let msg = rx
@@ -3437,49 +3440,9 @@ mod tests {
         );
     }
 
-    /// The Cancel-shaped half of `ai_effect_forwards_to_the_wired_worker`:
-    /// an `Effect::Ai(AiCommand::Cancel)` reaching an idle worker (`[ai]`
-    /// wired but no session ever started) proves the effect really carries
-    /// through to `AiWorker::dispatch_to`'s own "no active AI session for this
-    /// command" handling, which spawns nothing. The sibling test above
-    /// covers the `Prompt` shape.
-    #[test]
-    fn ai_effect_forwards_a_cancel_to_the_wired_worker_with_no_session_running() {
-        let ops = FakeOps::default();
-        let (tx, rx) = mpsc::sync_channel(4);
-        let ai = crate::ai_worker::AiWorker::new(
-            view_ai::AgentSpec::Command(vec![
-                "runtime-ai-cancel-effect-test-nonexistent-program-xyz".to_string(),
-            ]),
-            std::path::PathBuf::from("."),
-            crate::wake::LoopSender::new(tx),
-        );
-        let job_tx = spawn_test_ai_context_worker(ai, std::time::Duration::ZERO);
-        let executor = Executor::new(&ops).with_ai_context(job_tx);
-
-        let flow = executor.run(Effect::Ai(view_core::native::ai_event::AiCommand::Cancel));
-        assert!(matches!(flow, Flow::Continue));
-
-        let msg = rx
-            .recv_timeout(view_test_support::host_deadline(
-                std::time::Duration::from_secs(5),
-            ))
-            .expect("a Cancel with nothing running must still report something visible");
-        assert!(
-            matches!(
-                &msg,
-                Msg::AiFrom {
-                    agent: view_core::native::ai_event::AgentId::FIRST,
-                    event: view_core::native::ai_event::AiEvent::SessionCrashed { message },
-                }
-                    if message == "no active AI session for this command"
-            ),
-            "expected the idle-Cancel SessionCrashed forwarded through the effect, got {msg:?}"
-        );
-    }
-
-    /// `Effect::AiTo` reaches the session of the agent it names, through
-    /// the same queue `Effect::Ai` takes.
+    /// `Effect::AiTo` reaches the session of the agent it names, and a
+    /// `Cancel` with no session running there reports so against that
+    /// agent.
     #[test]
     fn an_ai_to_effect_reaches_the_agent_it_names() {
         use view_core::native::ai_event::{AgentId, AiCommand, AiEvent};
@@ -3586,16 +3549,16 @@ mod tests {
         );
     }
 
-    /// A `Cancel` (`Effect::Ai`) issued the instant after a `Submit`
-    /// (`Effect::AiPromptSubmit`) must never overtake it: both now funnel
+    /// A `Cancel` (`Effect::AiTo`) issued the instant after a `Submit`
+    /// (`Effect::AiSubmitTo`) must never overtake it: both now funnel
     /// through the one FIFO queue `AiContextJob` describes, so the worker
     /// drains the prompt first regardless of how slow its context reads
     /// are. `SlowOps` delayed 200ms stands in for a live engine's reads,
-    /// giving a reverted, direct-dispatch `Effect::Ai` (bypassing the
+    /// giving a reverted, direct-dispatch `Effect::AiTo` (bypassing the
     /// queue entirely, back on the calling thread) an unmissable head
     /// start -- the shape the mutation check below exercises.
     ///
-    /// A direct-dispatch `Effect::Ai` reaches the worker while its agent
+    /// A direct-dispatch `Effect::AiTo` reaches the worker while its agent
     /// is still idle, before the queued Submit's reads resolve, reporting the
     /// spurious "no active AI session for this command" crash and leaving
     /// the Submit to spawn a session for a turn already cancelled. Queued
@@ -3617,17 +3580,21 @@ mod tests {
         );
         // wired alongside `ai_context`, matching production
         // (`LoopChannels::executor` wires both from the same clone): a
-        // mutation reverting `Effect::Ai` to dispatch straight to `self.ai`
+        // mutation reverting `Effect::AiTo` to dispatch straight to `self.ai`
         // must find a live worker here to race against the queued Submit,
         // not silently no-op on an unwired field.
         let job_tx =
             spawn_test_ai_context_worker(ai.clone(), std::time::Duration::from_millis(200));
         let executor = Executor::new(&ops).with_ai(ai).with_ai_context(job_tx);
 
-        let flow1 = executor.run(Effect::AiPromptSubmit {
+        let flow1 = executor.run(Effect::AiSubmitTo {
+            agent: view_core::native::ai_event::AgentId::FIRST,
             text: "hello".to_string(),
         });
-        let flow2 = executor.run(Effect::Ai(view_core::native::ai_event::AiCommand::Cancel));
+        let flow2 = executor.run(Effect::AiTo {
+            agent: view_core::native::ai_event::AgentId::FIRST,
+            command: view_core::native::ai_event::AiCommand::Cancel,
+        });
         assert!(matches!(flow1, Flow::Continue));
         assert!(matches!(flow2, Flow::Continue));
 
@@ -3655,10 +3622,10 @@ mod tests {
         );
     }
 
-    /// Proves `Executor::run`'s `Effect::AiPromptSubmit` arm genuinely
+    /// Proves `Executor::run`'s `Effect::AiSubmitTo` arm genuinely
     /// forwards to the wired context worker's job channel, carrying the
     /// text through unchanged -- `update()`'s own `<CR>` arm never carries
-    /// context itself (see `Effect::AiPromptSubmit`'s doc for why that
+    /// context itself (see `Effect::AiSubmitTo`'s doc for why that
     /// assembly cannot happen in `view-core`), so this is the one place
     /// that hand-off from the pure model to the executor is provable
     /// without a live engine.
@@ -3668,7 +3635,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let executor = Executor::new(&ops).with_ai_context(tx);
 
-        let flow = executor.run(Effect::AiPromptSubmit {
+        let flow = executor.run(Effect::AiSubmitTo {
+            agent: view_core::native::ai_event::AgentId::FIRST,
             text: "hello".to_string(),
         });
         assert!(matches!(flow, Flow::Continue));
@@ -3688,7 +3656,7 @@ mod tests {
         }
     }
 
-    /// `Effect::AiPromptSubmit` must return well before the context
+    /// `Effect::AiSubmitTo` must return well before the context
     /// worker's four reads resolve, since those reads run on the worker's
     /// own thread, never this one -- `SlowOps` blocked for 2s on every read
     /// is the falsifiable disconfirm, the same "slow resolver" shape
@@ -3716,7 +3684,8 @@ mod tests {
         let executor = Executor::new(&ops).with_ai(ai).with_ai_context(job_tx);
 
         let started = std::time::Instant::now();
-        let flow = executor.run(Effect::AiPromptSubmit {
+        let flow = executor.run(Effect::AiSubmitTo {
+            agent: view_core::native::ai_event::AgentId::FIRST,
             text: "hello".to_string(),
         });
         let elapsed = started.elapsed();
@@ -3724,12 +3693,12 @@ mod tests {
         assert!(matches!(flow, Flow::Continue));
         assert!(
             elapsed < view_test_support::host_deadline(std::time::Duration::from_millis(50)),
-            "Effect::AiPromptSubmit must return well before the 2s-blocked reads finish, \
+            "Effect::AiSubmitTo must return well before the 2s-blocked reads finish, \
              took {elapsed:?}"
         );
     }
 
-    /// With no context worker wired at all, `Effect::Ai`'s
+    /// With no context worker wired at all, `Effect::AiTo`'s
     /// failed queue attempt degrades through the same local-error path a
     /// genuine session crash reports through -- and that synthesized
     /// message, fed through `update()` exactly as the real loop would, must
@@ -3741,7 +3710,10 @@ mod tests {
         let (toast_tx, toast_rx) = mpsc::sync_channel(4);
         let executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(toast_tx));
 
-        let flow = executor.run(Effect::Ai(view_core::native::ai_event::AiCommand::Cancel));
+        let flow = executor.run(Effect::AiTo {
+            agent: view_core::native::ai_event::AgentId::FIRST,
+            command: view_core::native::ai_event::AiCommand::Cancel,
+        });
         assert!(matches!(flow, Flow::Continue));
 
         let msg = toast_rx
@@ -3786,7 +3758,8 @@ mod tests {
             .with_toast_timer(crate::wake::LoopSender::new(toast_tx))
             .with_ai_context(job_tx);
 
-        let flow = executor.run(Effect::AiPromptSubmit {
+        let flow = executor.run(Effect::AiSubmitTo {
+            agent: view_core::native::ai_event::AgentId::FIRST,
             text: "hello".to_string(),
         });
         assert!(matches!(flow, Flow::Continue));
@@ -3819,7 +3792,7 @@ mod tests {
     /// The unwired-channel degrade every other effect in this type
     /// documents for itself: with no context worker wired (every bare
     /// `FakeOps`-only `Executor::new`, the shape every test above this one
-    /// uses), `Effect::AiPromptSubmit` is a silent no-op rather than a
+    /// uses), `Effect::AiSubmitTo` is a silent no-op rather than a
     /// panic -- there is nothing to forward the job to, and the loop
     /// must keep running regardless.
     #[test]
@@ -3827,7 +3800,8 @@ mod tests {
         let ops = FakeOps::default();
         let executor = Executor::new(&ops);
 
-        let flow = executor.run(Effect::AiPromptSubmit {
+        let flow = executor.run(Effect::AiSubmitTo {
+            agent: view_core::native::ai_event::AgentId::FIRST,
             text: "hello".to_string(),
         });
 

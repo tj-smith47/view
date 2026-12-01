@@ -637,7 +637,7 @@ mod tests {
     /// a flow, and a takeover or a theme write would only add traffic to the
     /// recorder they assert on.
     /// An `AiWorker` these tests never dispatch through: `[ai]` is off in
-    /// every fixture here, so no `Effect::Ai` is ever produced for it to
+    /// every fixture here, so no `Effect::AiTo` is ever produced for it to
     /// answer, and building a real one only needs a `LoopSender` clone --
     /// see `ai_worker::AiWorker::new`'s own doc for why it never touches
     /// the network until `dispatch` is actually called.

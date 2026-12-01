@@ -823,12 +823,14 @@ pub enum Msg {
     /// The decoded answer to one `RpcCall::AiFsRead`: the text nvim holds
     /// for the buffer that call named, or why it could not be read.
     ///
-    /// Correlated on `request_id` rather than generation-gated, unlike
-    /// every picker and tree reply beside it: an agent's request is never
-    /// superseded by a later one the way a keystroke supersedes a query, so
-    /// there is no stale answer to drop -- every one of these is owed an
-    /// answer back to the agent that asked, and dropping one leaves the
-    /// agent waiting forever.
+    /// `request_id` echoes the call's own, which carries the generation of
+    /// the resolve the request rode: two agents can use the same request
+    /// id, and the generation is unique across the process. Never
+    /// superseded the way a picker reply is, unlike every picker and tree
+    /// reply beside it: an agent's request is not replaced by a later one
+    /// the way a keystroke replaces a query, so there is no stale answer to
+    /// drop -- every one of these is owed an answer back to the agent that
+    /// asked, and dropping one leaves the agent waiting forever.
     AiFsReadReply {
         request_id: u64,
         result: Result<String, crate::native::ai_event::FsError>,
@@ -1974,12 +1976,6 @@ pub enum Effect {
         path: std::path::PathBuf,
         generation: u64,
     },
-    /// Hands one [`AiCommand`] to the agent session off the loop thread.
-    /// Non-blocking like every other effect: the session queues the command
-    /// onto its own channel and returns, so a busy or wedged agent can
-    /// never stall the executor -- the same contract "the paint loop never
-    /// awaits RPC" states for [`Rpc`](Self::Rpc), extended to agent traffic.
-    Ai(AiCommand),
     /// Persists the user's answer to the per-project AI trust gate
     /// (`update/invoke.rs`'s `feature_invoke`) through
     /// `view_ai::TrustStore::set_trusted`, the one crossing point plain data
@@ -1997,10 +1993,21 @@ pub enum Effect {
         trusted: bool,
         verb: String,
     },
-    /// A prompt the user submitted from the AI panel's composer, carrying
-    /// only `text` -- never a pre-assembled [`AiCommand::Prompt`], and never
-    /// this crate's own [`Effect::Ai`]. `view-core` is pure (no I/O, no RPC),
-    /// so it cannot itself perform the four context reads
+    /// Hands one [`AiCommand`] to the session of `agent` off the loop
+    /// thread. Non-blocking like every other effect: the session queues the
+    /// command onto its own channel and returns, so a busy or wedged agent
+    /// can never stall the executor -- the same contract "the paint loop
+    /// never awaits RPC" states for [`Rpc`](Self::Rpc), extended to agent
+    /// traffic.
+    AiTo {
+        agent: AgentId,
+        command: AiCommand,
+    },
+    /// A prompt the user submitted from the AI panel's composer for the
+    /// session of `agent`, carrying only `text` -- never a pre-assembled
+    /// [`AiCommand::Prompt`], and never this crate's own [`Effect::AiTo`].
+    /// `view-core` is pure (no I/O, no RPC), so it cannot itself perform the
+    /// four context reads
     /// (`current_buffer`, `selection`, `cursor`, `diagnostics`, `quickfix`)
     /// a submitted prompt is owed; nor can it depend on `view-ai` to turn
     /// their results into [`crate::native::ai_event::ContextBlock`]s (the
@@ -2015,15 +2022,6 @@ pub enum Effect {
     /// nothing to report, omits its block rather than blocking the prompt
     /// on it -- see `EngineReadSnapshot`'s own doc for why an absent field
     /// and a failed read are the same state.
-    AiPromptSubmit {
-        text: String,
-    },
-    /// [`Effect::Ai`] for one named agent session.
-    AiTo {
-        agent: AgentId,
-        command: AiCommand,
-    },
-    /// [`Effect::AiPromptSubmit`] for one named agent session.
     AiSubmitTo {
         agent: AgentId,
         text: String,
@@ -3199,7 +3197,8 @@ pub enum RpcCall {
         buf: BufferHandle,
     },
     /// Reads `buf`'s text for an agent's `fs/read_text_file`, answering
-    /// `Msg::AiFsReadReply` correlated on `request_id`.
+    /// `Msg::AiFsReadReply` correlated on `request_id`, which carries the
+    /// generation of the `RpcCall::LoadHidden` the request rode.
     ///
     /// Names a buffer rather than a path because the resolve already
     /// happened: a `RpcCall::LoadHidden` ran first and took the hold this
@@ -3224,7 +3223,8 @@ pub enum RpcCall {
     },
     /// Replaces `buf`'s whole text with `lines` and saves it, for an
     /// agent's `fs/write_text_file`, answering `Msg::AiFsWriteReply`
-    /// correlated on `request_id`.
+    /// correlated on `request_id`, which carries the generation of the
+    /// `RpcCall::LoadHidden` the request rode.
     ///
     /// `expected_changedtick` carries `RpcCall::LoadHidden`'s own reported
     /// tick and is checked inside the same chunk that writes, exactly as

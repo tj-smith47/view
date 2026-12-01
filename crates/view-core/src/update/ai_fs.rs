@@ -4,7 +4,7 @@
 //! executor carries out: resolve the path onto a buffer
 //! (`RpcCall::LoadHidden`), read or write that buffer
 //! (`RpcCall::AiFsRead`/`AiFsWrite`), release the hold and answer the agent
-//! (`RpcCall::ReleaseHidden` plus `Effect::Ai`). Nothing here awaits
+//! (`RpcCall::ReleaseHidden` plus `Effect::AiTo`). Nothing here awaits
 //! anything, so a slow or wedged nvim costs the agent its answer and the
 //! paint loop nothing at all.
 //!
@@ -12,6 +12,11 @@
 //! session may not answer is refused while it is still a value -- no
 //! generation allocated, no hold taken, no buffer touched -- so a refusal
 //! cannot leak what the path it named contains.
+//!
+//! Two agents number their requests independently and can use the same
+//! id, so every hop after the first is matched on the resolve's
+//! generation, which is unique across the process, and the answer goes to
+//! the agent the request recorded.
 
 use crate::model::Model;
 use crate::msg::{BufferHandle, Effect, RpcCall};
@@ -19,10 +24,11 @@ use crate::native::ai_event::{AgentId, AiCommand, FsError};
 use crate::native::ai_fs::{split_content, FsIntent, PendingFsOp};
 use std::path::PathBuf;
 
-/// Answers an `AiEvent::FsReadRequested` by starting its round trip, or
-/// refuses it outright.
+/// Answers `agent`'s `AiEvent::FsReadRequested` by starting its round
+/// trip, or refuses it outright.
 pub(super) fn on_read_requested(
     model: &mut Model,
+    agent: AgentId,
     request_id: u64,
     path: PathBuf,
     line: Option<u32>,
@@ -30,6 +36,7 @@ pub(super) fn on_read_requested(
 ) -> Vec<Effect> {
     start(
         model,
+        agent,
         request_id,
         path,
         FsIntent::Read { line, limit },
@@ -37,10 +44,11 @@ pub(super) fn on_read_requested(
     )
 }
 
-/// Answers an `AiEvent::FsWriteRequested` by starting its round trip, or
-/// refuses it outright.
+/// Answers `agent`'s `AiEvent::FsWriteRequested` by starting its round
+/// trip, or refuses it outright.
 pub(super) fn on_write_requested(
     model: &mut Model,
+    agent: AgentId,
     request_id: u64,
     path: PathBuf,
     content: &str,
@@ -48,6 +56,7 @@ pub(super) fn on_write_requested(
     let (lines, eol) = split_content(content);
     start(
         model,
+        agent,
         request_id,
         path,
         FsIntent::Write { lines, eol },
@@ -60,17 +69,18 @@ pub(super) fn on_write_requested(
 /// may not, so neither the checks nor their order differ between them.
 fn start(
     model: &mut Model,
+    agent: AgentId,
     request_id: u64,
     path: PathBuf,
     intent: FsIntent,
-    refuse: fn(u64, FsError) -> Effect,
+    refuse: fn(AgentId, u64, FsError) -> Effect,
 ) -> Vec<Effect> {
     // An untrusted project is one no agent may read or write through this
     // client at all. Checked here rather than only where the session is
     // launched: trust can be revoked while a session is running, and a
     // request already in the agent's tool loop must not outlive it.
     if !model.ai_trusted {
-        return vec![refuse(request_id, FsError::PermissionDenied)];
+        return vec![refuse(agent, request_id, FsError::PermissionDenied)];
     }
     // The wire states `path` is absolute for both methods
     // (`docs/acp-v1-wire-capture.md`, `fs/read_text_file` case 1). A
@@ -91,6 +101,7 @@ fn start(
     // refuse a path nvim would have opened.
     if !path.is_absolute() {
         return vec![refuse(
+            agent,
             request_id,
             FsError::Other {
                 message: "the path must be absolute".to_owned(),
@@ -103,10 +114,11 @@ fn start(
         generation,
         path: path.clone(),
         intent,
-        agent: AgentId::FIRST,
+        agent,
     };
     if !model.ai_fs.open(op) {
         return vec![refuse(
+            agent,
             request_id,
             FsError::Other {
                 message: "too many filesystem requests are already in flight".to_owned(),
@@ -132,7 +144,7 @@ pub(super) fn on_hidden_buffer_loaded(
     changedtick: u64,
 ) -> Option<Vec<Effect>> {
     let op = model.ai_fs.by_generation(generation)?;
-    let (request_id, intent) = (op.request_id, op.intent.clone());
+    let intent = op.intent.clone();
     let Some(buf) = buf else {
         // nvim named no buffer: the path is a directory, unreadable, or a
         // spelling the engine refuses. The hold still has to come back --
@@ -143,17 +155,22 @@ pub(super) fn on_hidden_buffer_loaded(
             FsIntent::Read { .. } => read_refusal,
             FsIntent::Write { .. } => write_refusal,
         };
-        return Some(vec![release(&op), refuse(request_id, FsError::NotFound)]);
+        return Some(vec![
+            release(&op),
+            refuse(op.agent, op.request_id, FsError::NotFound),
+        ]);
     };
+    // The read and the write carry the generation in their `request_id`,
+    // since the agent's own id is not unique across agents.
     Some(vec![Effect::Rpc(match intent {
         FsIntent::Read { line, limit } => RpcCall::AiFsRead {
-            request_id,
+            request_id: generation,
             buf,
             line,
             limit,
         },
         FsIntent::Write { lines, eol } => RpcCall::AiFsWrite {
-            request_id,
+            request_id: generation,
             buf,
             lines,
             eol,
@@ -162,51 +179,62 @@ pub(super) fn on_hidden_buffer_loaded(
     })])
 }
 
-/// Answers the agent's read and gives back the hold it rode.
+/// Answers the read whose resolve carried `generation` and gives back the
+/// hold it rode. A reply nothing is waiting on is dropped.
 pub(super) fn on_read_reply(
     model: &mut Model,
-    request_id: u64,
+    generation: u64,
     result: Result<String, FsError>,
 ) -> Vec<Effect> {
-    let Some(op) = model.ai_fs.take_by_request(request_id) else {
+    let Some(op) = model.ai_fs.take_by_generation(generation) else {
         return Vec::new();
+    };
+    let command = AiCommand::FsReadReply {
+        request_id: op.request_id,
+        result,
     };
     vec![
         release(&op),
-        Effect::Ai(AiCommand::FsReadReply { request_id, result }),
+        Effect::AiTo {
+            agent: op.agent,
+            command,
+        },
     ]
 }
 
-/// Answers the agent's write and gives back the hold it rode.
+/// Answers the write whose resolve carried `generation` and gives back the
+/// hold it rode. A reply nothing is waiting on is dropped.
 pub(super) fn on_write_reply(
     model: &mut Model,
-    request_id: u64,
+    generation: u64,
     result: Result<(), FsError>,
 ) -> Vec<Effect> {
-    let Some(op) = model.ai_fs.take_by_request(request_id) else {
+    let Some(op) = model.ai_fs.take_by_generation(generation) else {
         return Vec::new();
+    };
+    let command = AiCommand::FsWriteReply {
+        request_id: op.request_id,
+        result,
     };
     vec![
         release(&op),
-        Effect::Ai(AiCommand::FsWriteReply { request_id, result }),
+        Effect::AiTo {
+            agent: op.agent,
+            command,
+        },
     ]
 }
 
-/// Gives back every hold still outstanding when the session that raised
-/// them ends.
+/// Gives back every hold `agent` still has outstanding when its session
+/// ends, and leaves every other agent's alone.
 ///
-/// No `Effect::Ai` accompanies them: the session those answers would cross
+/// No `Effect::AiTo` accompanies them: the session those answers would cross
 /// into is gone, and its own correlation map drops the channels the agent
 /// is waiting on, which the transport reports as a cancelled request. The
 /// holds are this process's own and have to come back regardless, or the
 /// buffers they pin outlive every session for the rest of the run.
-pub(super) fn on_session_ended(model: &mut Model) -> Vec<Effect> {
-    model
-        .ai_fs
-        .drain_agent(AgentId::FIRST)
-        .iter()
-        .map(release)
-        .collect()
+pub(super) fn on_session_ended(model: &mut Model, agent: AgentId) -> Vec<Effect> {
+    model.ai_fs.drain_agent(agent).iter().map(release).collect()
 }
 
 fn release(op: &PendingFsOp) -> Effect {
@@ -220,18 +248,24 @@ fn release(op: &PendingFsOp) -> Effect {
 /// Carries the reason and nothing else -- there is no shape in which a
 /// refused read reports content, so no byte of the file it named can travel
 /// on it (`docs/acp-v1-wire-capture.md`, `fs/read_text_file` case 2).
-fn read_refusal(request_id: u64, error: FsError) -> Effect {
-    Effect::Ai(AiCommand::FsReadReply {
-        request_id,
-        result: Err(error),
-    })
+fn read_refusal(agent: AgentId, request_id: u64, error: FsError) -> Effect {
+    Effect::AiTo {
+        agent,
+        command: AiCommand::FsReadReply {
+            request_id,
+            result: Err(error),
+        },
+    }
 }
 
-fn write_refusal(request_id: u64, error: FsError) -> Effect {
-    Effect::Ai(AiCommand::FsWriteReply {
-        request_id,
-        result: Err(error),
-    })
+fn write_refusal(agent: AgentId, request_id: u64, error: FsError) -> Effect {
+    Effect::AiTo {
+        agent,
+        command: AiCommand::FsWriteReply {
+            request_id,
+            result: Err(error),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -303,7 +337,7 @@ mod tests {
         effects
             .iter()
             .filter_map(|effect| match effect {
-                Effect::Ai(command) => Some(command.clone()),
+                Effect::AiTo { command, .. } => Some(command.clone()),
                 _ => None,
             })
             .collect()
@@ -339,7 +373,7 @@ mod tests {
         assert_eq!(
             rpcs(&resolved),
             vec![RpcCall::AiFsRead {
-                request_id: 7,
+                request_id: generation,
                 buf: BufferHandle(4),
                 line: None,
                 limit: None,
@@ -349,7 +383,7 @@ mod tests {
         let answered = update(
             &mut model,
             Msg::AiFsReadReply {
-                request_id: 7,
+                request_id: generation,
                 result: Ok("edited\n".to_owned()),
             },
         );
@@ -386,12 +420,13 @@ mod tests {
                 limit: Some(5),
             }),
         );
-        let resolved = update(&mut model, loaded(generation_of(&started), 2, 0));
+        let generation = generation_of(&started);
+        let resolved = update(&mut model, loaded(generation, 2, 0));
 
         assert_eq!(
             rpcs(&resolved),
             vec![RpcCall::AiFsRead {
-                request_id: 1,
+                request_id: generation,
                 buf: BufferHandle(2),
                 line: Some(10),
                 limit: Some(5),
@@ -408,12 +443,13 @@ mod tests {
         let mut model = trusted();
 
         let started = update(&mut model, write_request(3, FILE_A, "one\ntwo\n"));
-        let resolved = update(&mut model, loaded(generation_of(&started), 9, 42));
+        let generation = generation_of(&started);
+        let resolved = update(&mut model, loaded(generation, 9, 42));
 
         assert_eq!(
             rpcs(&resolved),
             vec![RpcCall::AiFsWrite {
-                request_id: 3,
+                request_id: generation,
                 buf: BufferHandle(9),
                 lines: vec!["one".to_owned(), "two".to_owned()],
                 eol: true,
@@ -424,7 +460,7 @@ mod tests {
         let answered = update(
             &mut model,
             Msg::AiFsWriteReply {
-                request_id: 3,
+                request_id: generation,
                 result: Ok(()),
             },
         );
@@ -563,7 +599,7 @@ mod tests {
         let release = RpcCall::ReleaseHidden {
             path: FILE_A.to_owned(),
         };
-        for request_id in [2, 1] {
+        for request_id in [second, first] {
             let answered = update(
                 &mut model,
                 Msg::AiFsReadReply {
@@ -603,7 +639,7 @@ mod tests {
         let _ = update(&mut model, read_request(1, FILE_A));
         let _ = update(&mut model, write_request(2, FILE_B, "x\n"));
 
-        let effects = on_session_ended(&mut model);
+        let effects = on_session_ended(&mut model, AgentId::FIRST);
 
         assert_eq!(
             rpcs(&effects),

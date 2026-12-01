@@ -11,7 +11,6 @@ use crate::engine_ops::EngineOps;
 use crate::osc52::Osc52Job;
 use std::sync::mpsc;
 use view_core::msg::{Effect, Msg, RpcCall};
-use view_core::native::ai_event::AgentId;
 use view_engine::nvim_api::BufWriteOutcome;
 
 mod timer;
@@ -198,7 +197,7 @@ pub struct Executor<E: EngineOps> {
     /// The project's agent session worker, or `None` when `[ai]` is
     /// disabled -- the one degrade in this type that is never reachable in
     /// practice rather than merely untested: `update()`'s own
-    /// `Msg::FeatureInvoke` gate refuses to ever produce an `Effect::Ai`
+    /// `Msg::FeatureInvoke` gate refuses to ever produce an `Effect::AiTo`
     /// while `model.ai_enabled` is false (see `notice_ai_disabled`), so no
     /// command can arrive here with nothing wired to take it.
     ai: Option<crate::ai_worker::AiWorker>,
@@ -209,7 +208,7 @@ pub struct Executor<E: EngineOps> {
     /// The context worker's job channel
     /// (`crate::ai_context_worker::spawn`), or `None` when no worker is
     /// wired -- every test `Executor` built via plain `new`.
-    /// `Effect::AiPromptSubmit` carries no reply token (assembly happens
+    /// `Effect::AiSubmitTo` carries no reply token (assembly happens
     /// entirely off this thread; the worker calls straight into `ai` once
     /// it has read a snapshot), so an unwired channel degrades to a silent
     /// no-op the same way `PickerQuery` does, not the must-answer-the-token
@@ -370,7 +369,7 @@ impl<E: EngineOps> Executor<E> {
         self
     }
 
-    /// Wires the agent session worker; `Effect::Ai` forwards to it instead
+    /// Wires the agent session worker; `Effect::AiTo` forwards to it instead
     /// of silently no-oping.
     #[must_use]
     pub(crate) fn with_ai(mut self, worker: crate::ai_worker::AiWorker) -> Self {
@@ -378,7 +377,7 @@ impl<E: EngineOps> Executor<E> {
         self
     }
 
-    /// Wires the context worker's job channel; `AiPromptSubmit` effects
+    /// Wires the context worker's job channel; `AiSubmitTo` effects
     /// forward to it instead of silently no-oping.
     #[must_use]
     pub(crate) fn with_ai_context(
@@ -405,17 +404,17 @@ impl<E: EngineOps> Executor<E> {
         self.ops
     }
 
-    /// The worker `Effect::Ai` forwards to, if wired -- exposed only so a
+    /// The worker `Effect::AiTo` forwards to, if wired -- exposed only so a
     /// test can confirm restart survival's identity (see
     /// `crate::ai_worker::AiWorker::is_same_worker_as`'s own doc);
-    /// `Effect::Ai`'s own arm never needs a getter, only `dispatch_to`.
+    /// `Effect::AiTo`'s own arm never needs a getter, only `dispatch_to`.
     #[cfg(all(test, unix))]
     pub(crate) fn ai_worker(&self) -> Option<&crate::ai_worker::AiWorker> {
         self.ai.as_ref()
     }
 
     /// Queues `job` on the wired context worker's one channel -- the single
-    /// FIFO both `Effect::Ai` and `Effect::AiPromptSubmit` funnel through
+    /// FIFO both `Effect::AiTo` and `Effect::AiSubmitTo` funnel through
     /// (see [`crate::ai_context_worker::AiContextJob`]'s own doc for why a
     /// shared queue, not two, is what makes a `Cancel` overtaking its own
     /// `Submit` unrepresentable). `mpsc::Sender::send` never blocks the loop
@@ -1208,7 +1207,7 @@ impl<E: EngineOps> Executor<E> {
                 }
                 Flow::Continue
             }
-            // Queued onto the same single worker channel `Effect::AiPromptSubmit`
+            // Queued onto the same single worker channel `Effect::AiSubmitTo`
             // below uses, never dispatched to `self.ai` directly from this
             // thread: a direct dispatch here raced the context worker's
             // (slower, four-read) trip for a `Submit` queued moments
@@ -1220,14 +1219,6 @@ impl<E: EngineOps> Executor<E> {
             // one FIFO channel makes that overtake unrepresentable rather
             // than merely unlikely. See [`crate::ai_context_worker::AiContextJob`]'s
             // own doc.
-            Effect::Ai(command) => {
-                crate::vlog::log_with("ai", || crate::vlog::ai_command_payload(&command));
-                self.queue_ai_job(crate::ai_context_worker::AiContextJob::Direct {
-                    agent: AgentId::FIRST,
-                    command,
-                });
-                Flow::Continue
-            }
             Effect::AiTo { agent, command } => {
                 crate::vlog::log_with("ai", || {
                     format!(
@@ -1246,17 +1237,9 @@ impl<E: EngineOps> Executor<E> {
             // the context worker (off this thread) performs the four
             // reads, assembles the context, and dispatches the resulting
             // `AiCommand::Prompt` to the agent session itself -- see
-            // `Effect::AiPromptSubmit`'s own doc for why `view-core` cannot
+            // `Effect::AiSubmitTo`'s own doc for why `view-core` cannot
             // do this assembly itself, and `ai_context_worker`'s module
             // doc for why the reads cannot run on this thread.
-            Effect::AiPromptSubmit { text } => {
-                crate::vlog::log_with("ai", || crate::vlog::ai_prompt_submit_payload(&text));
-                self.queue_ai_job(crate::ai_context_worker::AiContextJob::Submit {
-                    agent: AgentId::FIRST,
-                    text,
-                });
-                Flow::Continue
-            }
             Effect::AiSubmitTo { agent, text } => {
                 crate::vlog::log_with("ai", || {
                     format!(

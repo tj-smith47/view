@@ -1179,7 +1179,7 @@ mod tests {
     }
 
     /// An untrusted project is never watched, asserted at the only place
-    /// this crate can assert it: no `Effect::Ai` leaves an untrusted
+    /// this crate can assert it: no `Effect::AiTo` leaves an untrusted
     /// project, and the watch starts nowhere else (the bin's own
     /// `AiWorker` starts one only from an `AiCommand::Prompt` it receives,
     /// which is what this gate withholds). Its counterpart at the watcher
@@ -1197,7 +1197,7 @@ mod tests {
             },
         );
         assert!(
-            !effects.iter().any(|e| matches!(e, Effect::Ai(_))),
+            !effects.iter().any(|e| matches!(e, Effect::AiTo { .. })),
             "an untrusted project must reach no agent command at all, got {effects:?}"
         );
     }

@@ -37,6 +37,15 @@ fn proposal(request_id: u64, path: &str) -> HeldProposal {
     }
 }
 
+/// Keeps `proposal` on the parked session `id` through a take and a
+/// put-back.
+fn hold(fleet: &mut Fleet, id: AgentId, proposal: HeldProposal) -> Result<(), HeldProposal> {
+    let mut parked = fleet.take_parked(id, false).unwrap();
+    let held = parked.hold(proposal);
+    fleet.restore_parked(parked, false);
+    held
+}
+
 fn no_review(_: AgentId) -> Option<&'static Path> {
     None
 }
@@ -104,22 +113,11 @@ fn the_fleet_refuses_a_ninth_agent() {
 fn a_parked_agent_holds_at_most_two_proposals() {
     let mut fleet = Fleet::default();
     let id = fleet.add(AiPanelState::new()).unwrap();
-    assert_eq!(fleet.hold(id, proposal(1, "/w/a.rs")), Ok(()));
-    assert_eq!(fleet.hold(id, proposal(2, "/w/b.rs")), Ok(()));
+    assert_eq!(hold(&mut fleet, id, proposal(1, "/w/a.rs")), Ok(()));
+    assert_eq!(hold(&mut fleet, id, proposal(2, "/w/b.rs")), Ok(()));
     assert_eq!(
-        fleet.hold(id, proposal(3, "/w/c.rs")),
+        hold(&mut fleet, id, proposal(3, "/w/c.rs")),
         Err(proposal(3, "/w/c.rs"))
-    );
-}
-
-#[test]
-fn only_a_parked_agent_holds_a_proposal() {
-    let mut fleet = Fleet::default();
-    assert!(fleet.add(AiPanelState::new()).is_some());
-    assert_eq!(
-        fleet.hold(AgentId::FIRST, proposal(1, "/w/a.rs")),
-        Err(proposal(1, "/w/a.rs")),
-        "the agent in front opens its proposals in the editor"
     );
 }
 
@@ -142,7 +140,7 @@ fn a_row_names_what_its_agent_waits_on() {
     let ask = fleet.add(asking("call-1")).unwrap();
     let crash = fleet.add(crashed("the agent exited")).unwrap();
     let holder = fleet.add(AiPanelState::new()).unwrap();
-    assert_eq!(fleet.hold(holder, proposal(1, "/w/src/a.rs")), Ok(()));
+    assert_eq!(hold(&mut fleet, holder, proposal(1, "/w/src/a.rs")), Ok(()));
     let reviewer = fleet.add(AiPanelState::new()).unwrap();
     let finished = fleet.add(done()).unwrap();
     let review = Path::new("/w/src/b.rs");
@@ -168,7 +166,7 @@ fn focusing_an_agent_swaps_its_conversation_in_and_hands_over_its_proposals() {
     let mut fleet = Fleet::default();
     let mut live = working();
     let id = fleet.add(asking("call-1")).unwrap();
-    assert_eq!(fleet.hold(id, proposal(1, "/w/a.rs")), Ok(()));
+    assert_eq!(hold(&mut fleet, id, proposal(1, "/w/a.rs")), Ok(()));
 
     let held = fleet.focus(id, &mut live);
 
@@ -200,16 +198,16 @@ fn focusing_an_agent_that_is_not_parked_changes_nothing() {
 fn a_parked_agent_taken_out_comes_back_as_itself() {
     let mut fleet = Fleet::default();
     let id = fleet.add(AiPanelState::new()).unwrap();
-    assert!(fleet.take_parked(AgentId(7)).is_none());
+    assert!(fleet.take_parked(AgentId(7), false).is_none());
 
-    let mut parked = fleet.take_parked(id).unwrap();
+    let mut parked = fleet.take_parked(id, false).unwrap();
     assert_eq!(parked.id(), id);
     assert_eq!(
         order(&fleet, &AiPanelState::new()),
         vec![(AgentId::FIRST, AgentAttention::Idle)]
     );
     parked.panel_mut().turn_in_flight = true;
-    fleet.restore_parked(parked);
+    fleet.restore_parked(parked, false);
 
     assert_eq!(fleet.count(), 2);
     assert_eq!(
@@ -278,12 +276,12 @@ fn every_change_the_list_shows_moves_the_revision() {
     assert!(fleet.is_enabled());
     let id = fleet.add(AiPanelState::new()).unwrap();
     moved(&fleet);
-    fleet.hold(id, proposal(1, "/w/a.rs")).unwrap();
+    hold(&mut fleet, id, proposal(1, "/w/a.rs")).unwrap();
     moved(&fleet);
-    let mut parked = fleet.take_parked(id).unwrap();
+    let mut parked = fleet.take_parked(id, false).unwrap();
     parked.panel_mut().pending_permission =
         Some(PermissionPrompt::new(2, "call-2", None, None, Vec::new()));
-    fleet.restore_parked(parked);
+    fleet.restore_parked(parked, false);
     moved(&fleet);
     fleet.note_edge(&mut live);
     moved(&fleet);
@@ -302,11 +300,11 @@ fn a_parked_agent_hands_over_at_most_two_proposals_across_a_take_and_restore() {
     let mut fleet = Fleet::default();
     let mut live = AiPanelState::new();
     let id = fleet.add(AiPanelState::new()).unwrap();
-    assert_eq!(fleet.hold(id, proposal(1, "/w/a.rs")), Ok(()));
-    let parked = fleet.take_parked(id).unwrap();
-    fleet.restore_parked(parked);
-    assert_eq!(fleet.hold(id, proposal(2, "/w/b.rs")), Ok(()));
-    assert!(fleet.hold(id, proposal(3, "/w/c.rs")).is_err());
+    assert_eq!(hold(&mut fleet, id, proposal(1, "/w/a.rs")), Ok(()));
+    let parked = fleet.take_parked(id, false).unwrap();
+    fleet.restore_parked(parked, false);
+    assert_eq!(hold(&mut fleet, id, proposal(2, "/w/b.rs")), Ok(()));
+    assert!(hold(&mut fleet, id, proposal(3, "/w/c.rs")).is_err());
     assert_eq!(
         fleet.focus(id, &mut live),
         vec![proposal(1, "/w/a.rs"), proposal(2, "/w/b.rs")]
@@ -320,10 +318,10 @@ fn an_agent_taken_out_still_counts_toward_the_cap() {
     for _ in 1..MAX_AGENTS {
         last = fleet.add(AiPanelState::new()).unwrap();
     }
-    let parked = fleet.take_parked(last).unwrap();
+    let parked = fleet.take_parked(last, false).unwrap();
     assert_eq!(fleet.count(), MAX_AGENTS);
     assert_eq!(fleet.add(AiPanelState::new()), None);
-    fleet.restore_parked(parked);
+    fleet.restore_parked(parked, false);
     assert_eq!(fleet.count(), MAX_AGENTS);
 }
 
@@ -331,11 +329,11 @@ fn an_agent_taken_out_still_counts_toward_the_cap() {
 fn taking_a_parked_agent_out_and_back_unchanged_leaves_the_revision() {
     let mut fleet = Fleet::default();
     let id = fleet.add(asking("call-1")).unwrap();
-    assert_eq!(fleet.hold(id, proposal(1, "/w/a.rs")), Ok(()));
+    assert_eq!(hold(&mut fleet, id, proposal(1, "/w/a.rs")), Ok(()));
     let revision = fleet.revision();
-    let mut parked = fleet.take_parked(id).unwrap();
+    let mut parked = fleet.take_parked(id, false).unwrap();
     parked.panel_mut().session_id = Some("s-2".to_owned());
-    fleet.restore_parked(parked);
+    fleet.restore_parked(parked, false);
     assert_eq!(fleet.revision(), revision);
 }
 
@@ -347,22 +345,22 @@ fn a_parked_agent_whose_row_changed_while_out_moves_the_revision() {
     let ask = fleet.add(asking("call-1")).unwrap();
 
     let revision = fleet.revision();
-    let mut parked = fleet.take_parked(working_id).unwrap();
+    let mut parked = fleet.take_parked(working_id, false).unwrap();
     parked.panel_mut().turn_in_flight = false;
-    fleet.restore_parked(parked);
+    fleet.restore_parked(parked, false);
     assert_ne!(fleet.revision(), revision, "Working became Idle");
 
     let revision = fleet.revision();
-    let mut parked = fleet.take_parked(crash).unwrap();
+    let mut parked = fleet.take_parked(crash, false).unwrap();
     parked.panel_mut().local_error = Some("the agent was killed".to_owned());
-    fleet.restore_parked(parked);
+    fleet.restore_parked(parked, false);
     assert_ne!(fleet.revision(), revision, "the error it shows changed");
 
     let revision = fleet.revision();
-    let mut parked = fleet.take_parked(ask).unwrap();
+    let mut parked = fleet.take_parked(ask, false).unwrap();
     parked.panel_mut().pending_permission =
         Some(PermissionPrompt::new(2, "call-2", None, None, Vec::new()));
-    fleet.restore_parked(parked);
+    fleet.restore_parked(parked, false);
     assert_ne!(fleet.revision(), revision, "the question it shows changed");
 }
 
@@ -373,8 +371,8 @@ fn rows_waiting_equally_long_keep_their_order_across_a_take_and_restore() {
     let first = fleet.add(AiPanelState::new()).unwrap();
     let second = fleet.add(AiPanelState::new()).unwrap();
     let before = order(&fleet, &live);
-    let parked = fleet.take_parked(first).unwrap();
-    fleet.restore_parked(parked);
+    let parked = fleet.take_parked(first, false).unwrap();
+    fleet.restore_parked(parked, false);
     assert_eq!(order(&fleet, &live), before);
     assert_eq!(
         before,
@@ -399,7 +397,7 @@ fn a_blocked_row_names_its_held_proposal_before_its_review() {
     let mut live = AiPanelState::new();
     live.set_workspace(PathBuf::from("/w"), None);
     let id = fleet.add(AiPanelState::new()).unwrap();
-    assert_eq!(fleet.hold(id, proposal(1, "/w/src/held.rs")), Ok(()));
+    assert_eq!(hold(&mut fleet, id, proposal(1, "/w/src/held.rs")), Ok(()));
     let review = Path::new("/w/src/review.rs");
     let rows = fleet.rows(&live, &|_| Some(review));
     let row = rows.iter().find(|row| row.id == id).unwrap();
@@ -415,4 +413,63 @@ fn a_list_move_that_stops_at_an_end_leaves_the_revision() {
     assert_eq!(fleet.revision(), revision);
     fleet.list_move(1, 3);
     assert_ne!(fleet.revision(), revision);
+}
+
+fn edge_of(fleet: &Fleet, live: &AiPanelState, id: AgentId) -> u64 {
+    fleet
+        .rows(live, &no_review)
+        .into_iter()
+        .find(|row| row.id == id)
+        .map(|row| row.edge)
+        .unwrap()
+}
+
+#[test]
+fn a_parked_agent_that_starts_waiting_while_out_is_stamped() {
+    let mut fleet = Fleet::default();
+    let live = AiPanelState::new();
+    let id = fleet.add(working()).unwrap();
+    assert_eq!(edge_of(&fleet, &live, id), 0);
+
+    let mut parked = fleet.take_parked(id, false).unwrap();
+    parked.panel_mut().pending_permission =
+        Some(PermissionPrompt::new(2, "call-2", None, None, Vec::new()));
+    fleet.restore_parked(parked, false);
+    let stamped = edge_of(&fleet, &live, id);
+    assert_ne!(stamped, 0, "Working became Blocked");
+
+    let mut parked = fleet.take_parked(id, false).unwrap();
+    parked.panel_mut().pending_permission =
+        Some(PermissionPrompt::new(3, "call-3", None, None, Vec::new()));
+    let revision = fleet.revision();
+    fleet.restore_parked(parked, false);
+    assert_eq!(
+        edge_of(&fleet, &live, id),
+        stamped,
+        "a new question while blocked is still the same wait"
+    );
+    assert_ne!(fleet.revision(), revision, "the question it shows changed");
+}
+
+#[test]
+fn a_parked_agent_holds_two_proposals_while_out_and_gives_them_back() {
+    let mut fleet = Fleet::default();
+    let mut live = AiPanelState::new();
+    let id = fleet.add(AiPanelState::new()).unwrap();
+
+    let mut parked = fleet.take_parked(id, false).unwrap();
+    assert_eq!(parked.hold(proposal(1, "/w/a.rs")), Ok(()));
+    assert_eq!(parked.hold(proposal(2, "/w/b.rs")), Ok(()));
+    assert_eq!(
+        parked.hold(proposal(3, "/w/c.rs")),
+        Err(proposal(3, "/w/c.rs"))
+    );
+    assert_eq!(
+        parked.take_held(),
+        vec![proposal(1, "/w/a.rs"), proposal(2, "/w/b.rs")]
+    );
+    assert_eq!(parked.hold(proposal(4, "/w/d.rs")), Ok(()));
+    fleet.restore_parked(parked, false);
+
+    assert_eq!(fleet.focus(id, &mut live), vec![proposal(4, "/w/d.rs")]);
 }

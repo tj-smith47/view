@@ -484,11 +484,7 @@ pub(super) fn fold_replayed(
         effects.retain(|effect| {
             !matches!(
                 effect,
-                Effect::Ai(_)
-                    | Effect::AiTo { .. }
-                    | Effect::AiPromptSubmit { .. }
-                    | Effect::AiSubmitTo { .. }
-                    | Effect::AiTrustSet { .. }
+                Effect::AiTo { .. } | Effect::AiSubmitTo { .. } | Effect::AiTrustSet { .. }
             )
         });
     }
@@ -1230,11 +1226,7 @@ mod tests {
         effects.iter().any(|e| {
             matches!(
                 e,
-                Effect::Ai(_)
-                    | Effect::AiTo { .. }
-                    | Effect::AiPromptSubmit { .. }
-                    | Effect::AiSubmitTo { .. }
-                    | Effect::AiTrustSet { .. }
+                Effect::AiTo { .. } | Effect::AiSubmitTo { .. } | Effect::AiTrustSet { .. }
             )
         })
     }
@@ -1254,8 +1246,7 @@ mod tests {
         m
     }
 
-    /// A command or prompt named for one agent is held back during a replay
-    /// the way the unnamed ones are.
+    /// A command or prompt for any agent is held back during a replay.
     #[test]
     fn a_replay_holds_back_what_names_an_agent() {
         use crate::native::ai_event::{AgentId, AiCommand};

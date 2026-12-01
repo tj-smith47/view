@@ -1,11 +1,11 @@
 //! Off-loop worker that performs a submitted prompt's four context reads
 //! and hands the assembled command to the agent session -- and, since both
-//! `Effect::Ai` and `Effect::AiPromptSubmit` queue onto this same worker's
+//! `Effect::AiTo` and `Effect::AiSubmitTo` queue onto this same worker's
 //! one channel (see [`AiContextJob`]'s own doc), the single point every
 //! command bound for the agent session passes through, in the order the
 //! loop thread queued them.
 //!
-//! `Effect::AiPromptSubmit` carries only the prompt's text -- `view-core` is
+//! `Effect::AiSubmitTo` carries only the prompt's text -- `view-core` is
 //! pure and cannot itself issue RPC or depend on `view-ai` (see that
 //! effect's own doc). The four reads
 //! [`EngineOps`] exposes for this
@@ -34,13 +34,13 @@ use crate::engine_ops::EngineOps;
 
 /// One job queued by [`crate::runtime::Executor::run`] onto this worker's
 /// single channel. `Submit` and `Direct` share the one queue deliberately --
-/// not two separate channels -- so a `Cancel` (`Effect::Ai`) issued right
-/// after a `Submit` (`Effect::AiPromptSubmit`) can never overtake the prompt
+/// not two separate channels -- so a `Cancel` (`Effect::AiTo`) issued right
+/// after a `Submit` (`Effect::AiSubmitTo`) can never overtake the prompt
 /// it means to cancel: both funnel through the same `mpsc::Sender`, drained
 /// in FIFO order by this worker's one thread, so "queued after" and
 /// "dispatched to the session after" are the same relation by construction.
-/// Before this type existed, `Effect::Ai` dispatched straight to
-/// `AiWorker::dispatch_to` from the loop thread while `Effect::AiPromptSubmit`
+/// Before this type existed, a command dispatched straight to
+/// `AiWorker::dispatch_to` from the loop thread while a submitted prompt
 /// queued here for the (slower, four-read) trip to the same call --
 /// overtaking was possible because they were two independent paths racing
 /// for the same destination. Total ordering is the deliberate point of

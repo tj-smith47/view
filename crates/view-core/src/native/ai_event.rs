@@ -407,6 +407,90 @@ pub enum FsError {
     Other { message: String },
 }
 
+/// One event of every variant, in declaration order. The vocabulary test
+/// below holds it to the whole enum, so a walk over it reaches a variant
+/// added later.
+#[cfg(test)]
+pub(crate) fn one_of_each_event() -> Vec<AiEvent> {
+    vec![
+        AiEvent::SessionReady {
+            session_id: "sess_abc123def456".to_string(),
+            agent: Some("Stub".to_string()),
+        },
+        AiEvent::MessageChunk {
+            message_id: Some("m1".to_string()),
+            text: "hello".to_string(),
+            from_agent: true,
+        },
+        AiEvent::ThoughtChunk {
+            message_id: None,
+            text: "considering".to_string(),
+        },
+        AiEvent::ToolCallUpdate {
+            tool_call_id: "call_001".to_string(),
+            title: "Read file".to_string(),
+            status: ToolCallStatus::InProgress,
+            content: Some(vec!["fn main() {}".to_string()]),
+        },
+        AiEvent::PermissionRequested {
+            request_id: 5,
+            tool_call_id: "call_001".to_string(),
+            title: Some("Read file".to_string()),
+            tool_kind: Some("read".to_string()),
+            options: vec![PermissionOption {
+                option_id: "allow-once".to_string(),
+                name: "Allow once".to_string(),
+                kind: PermissionOptionKind::AllowOnce,
+            }],
+        },
+        AiEvent::DiffProposed {
+            request_id: 6,
+            path: PathBuf::from("/tmp/a.rs"),
+            old_text: None,
+            new_text: "fn main() {}".to_string(),
+        },
+        AiEvent::TurnEnded {
+            stop_reason: StopReason::EndTurn,
+        },
+        AiEvent::SessionCrashed {
+            message: "agent exited".to_string(),
+        },
+        AiEvent::FsReadRequested {
+            request_id: 7,
+            path: PathBuf::from("/tmp/a.rs"),
+            line: Some(10),
+            limit: Some(50),
+        },
+        AiEvent::FsWriteRequested {
+            request_id: 8,
+            path: PathBuf::from("/tmp/a.rs"),
+            content: "fn main() {}".to_string(),
+        },
+        AiEvent::PlanUpdated {
+            entries: vec![PlanEntry {
+                content: "Read the file".to_string(),
+                priority: PlanEntryPriority::High,
+                status: PlanEntryStatus::InProgress,
+            }],
+        },
+        AiEvent::UsageUpdated {
+            used: 100,
+            size: 1000,
+            cost: Some(Cost {
+                amount: 0.05,
+                currency: "USD".to_string(),
+            }),
+        },
+        AiEvent::PermissionLocations {
+            request_id: 5,
+            locations: vec![AgentLocation {
+                path: PathBuf::from("/tmp/a.rs"),
+                line: Some(3),
+            }],
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,83 +519,7 @@ mod tests {
             }
         }
 
-        let events = vec![
-            AiEvent::SessionReady {
-                session_id: "sess_abc123def456".to_string(),
-                agent: Some("Stub".to_string()),
-            },
-            AiEvent::MessageChunk {
-                message_id: Some("m1".to_string()),
-                text: "hello".to_string(),
-                from_agent: true,
-            },
-            AiEvent::ThoughtChunk {
-                message_id: None,
-                text: "considering".to_string(),
-            },
-            AiEvent::ToolCallUpdate {
-                tool_call_id: "call_001".to_string(),
-                title: "Read file".to_string(),
-                status: ToolCallStatus::InProgress,
-                content: Some(vec!["fn main() {}".to_string()]),
-            },
-            AiEvent::PermissionRequested {
-                request_id: 5,
-                tool_call_id: "call_001".to_string(),
-                title: Some("Read file".to_string()),
-                tool_kind: Some("read".to_string()),
-                options: vec![PermissionOption {
-                    option_id: "allow-once".to_string(),
-                    name: "Allow once".to_string(),
-                    kind: PermissionOptionKind::AllowOnce,
-                }],
-            },
-            AiEvent::DiffProposed {
-                request_id: 6,
-                path: PathBuf::from("/tmp/a.rs"),
-                old_text: None,
-                new_text: "fn main() {}".to_string(),
-            },
-            AiEvent::TurnEnded {
-                stop_reason: StopReason::EndTurn,
-            },
-            AiEvent::SessionCrashed {
-                message: "agent exited".to_string(),
-            },
-            AiEvent::FsReadRequested {
-                request_id: 7,
-                path: PathBuf::from("/tmp/a.rs"),
-                line: Some(10),
-                limit: Some(50),
-            },
-            AiEvent::FsWriteRequested {
-                request_id: 8,
-                path: PathBuf::from("/tmp/a.rs"),
-                content: "fn main() {}".to_string(),
-            },
-            AiEvent::PlanUpdated {
-                entries: vec![PlanEntry {
-                    content: "Read the file".to_string(),
-                    priority: PlanEntryPriority::High,
-                    status: PlanEntryStatus::InProgress,
-                }],
-            },
-            AiEvent::UsageUpdated {
-                used: 100,
-                size: 1000,
-                cost: Some(Cost {
-                    amount: 0.05,
-                    currency: "USD".to_string(),
-                }),
-            },
-            AiEvent::PermissionLocations {
-                request_id: 5,
-                locations: vec![AgentLocation {
-                    path: PathBuf::from("/tmp/a.rs"),
-                    line: Some(3),
-                }],
-            },
-        ];
+        let events = one_of_each_event();
 
         let seen: Vec<&'static str> = events.iter().map(describe).collect();
         assert_eq!(

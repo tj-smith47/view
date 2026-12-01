@@ -723,7 +723,7 @@ fn fs_error_payload(error: &view_core::native::ai_event::FsError) -> String {
 /// a submission happened at all, and roughly what it said.
 #[must_use]
 pub fn ai_prompt_submit_payload(text: &str) -> String {
-    format!("AiPromptSubmit {{ text: {} }}", capped(text))
+    format!("AiSubmitTo {{ text: {} }}", capped(text))
 }
 
 /// Whether `ev` is one of the box-moving events the `layout` topic

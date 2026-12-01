@@ -2,8 +2,11 @@
 
 use crate::model::Model;
 use crate::msg::Effect;
+use std::path::Path;
+
 use crate::native::ai_event::{AgentId, AiCommand, AiEvent, PermissionOutcome};
 use crate::native::ai_panel::{DiffReviewState, PermissionPrompt};
+use crate::native::diff::Hunk;
 use crate::native::keys::{Action, Resolved};
 
 use super::{ai_scroll_for, reaches_past_a_panel_owner, review, scroll_ai_transcript};
@@ -48,8 +51,10 @@ use super::{ai_scroll_for, reaches_past_a_panel_owner, review, scroll_ai_transcr
 /// different request, not an answer to the one the user is still looking
 /// at.
 ///
-/// `_agent` names the session `event` came from.
-pub(super) fn on_ai_event(model: &mut Model, _agent: AgentId, event: AiEvent) -> Vec<Effect> {
+/// `agent` names the session `event` came from, whose conversation is the
+/// one in [`Model::ai_panel`] for the length of the call. Every command
+/// this sends goes back to `agent`.
+pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> Vec<Effect> {
     // Unconditional on what is on screen, matching every fold below it: the
     // panel is session state, not overlay state. This adds no frame a
     // closed panel would not already have been given -- every event that
@@ -69,10 +74,13 @@ pub(super) fn on_ai_event(model: &mut Model, _agent: AgentId, event: AiEvent) ->
             options,
         } => {
             if model.ai_panel().pending_permission.is_some() {
-                return vec![Effect::Ai(AiCommand::AnswerPermission {
-                    request_id,
-                    outcome: PermissionOutcome::Cancelled,
-                })];
+                return vec![Effect::AiTo {
+                    agent,
+                    command: AiCommand::AnswerPermission {
+                        request_id,
+                        outcome: PermissionOutcome::Cancelled,
+                    },
+                }];
             }
             model.ai_panel_mut().pending_permission = Some(PermissionPrompt::new(
                 request_id,
@@ -82,6 +90,10 @@ pub(super) fn on_ai_event(model: &mut Model, _agent: AgentId, event: AiEvent) ->
                 options,
             ));
             model.dirty = true;
+            // A parked agent's question waits on its row in the agent list.
+            if agent != model.fleet().focused() {
+                return Vec::new();
+            }
             // a request arriving while the panel is closed must be visible
             // immediately without stealing focus, since the panel is
             // non-modal and must never redirect the engine's own
@@ -139,7 +151,9 @@ pub(super) fn on_ai_event(model: &mut Model, _agent: AgentId, event: AiEvent) ->
         // `pending_permission` set here would show a question the agent is
         // no longer waiting on an answer to
         AiEvent::TurnEnded { .. } => {
+            let unread = !conversation_on_screen(model, agent);
             let panel = model.ai_panel_mut();
+            panel.unread_turn = unread;
             panel.transcript.end_turn();
             let had_pending = panel.pending_permission.take().is_some();
             let was_in_flight = std::mem::take(&mut panel.turn_in_flight);
@@ -178,26 +192,25 @@ pub(super) fn on_ai_event(model: &mut Model, _agent: AgentId, event: AiEvent) ->
             // The review already on screen is not touched -- the user is
             // mid-decision on it, and every accept it can still honour is
             // written to nvim, which needs no agent at all.
-            let abandoned = panel.pending_diff_next.take();
+            // The queued slot is the editor's, so only a proposal of this
+            // agent's own goes.
+            let abandoned = panel
+                .pending_diff_next
+                .take_if(|queued| queued.agent() == agent);
             panel.local_error = Some(message.clone());
             model.dirty = true;
             // Every filesystem request the dead session left in flight owes
             // a hold back. No answer goes with them: the session those
             // answers would cross into is gone, and the hidden buffers they
             // pin would otherwise outlive it for the rest of the run.
-            let mut effects = super::ai_fs::on_session_ended(model);
+            let mut effects = super::ai_fs::on_session_ended(model, agent);
             if let Some(queued) = abandoned {
-                let shown = model.ai_panel().display_path(&queued.path);
-                effects.extend(model.engine.record_native_notice(
-                    format!(
-                        "AI agent's queued changes to {shown} were dropped. The session ended \
-                         before that review opened"
-                    ),
-                    false,
+                effects.extend(dropped_with_session(
+                    model,
+                    agent,
+                    queued.request_id,
+                    &queued.path,
                 ));
-                effects.push(Effect::Ai(AiCommand::DiscardProposal {
-                    request_id: queued.request_id,
-                }));
             }
             if never_became_ready {
                 effects.extend(
@@ -247,42 +260,18 @@ pub(super) fn on_ai_event(model: &mut Model, _agent: AgentId, event: AiEvent) ->
             old_text,
             new_text,
         } => {
-            let hunks = crate::native::diff::hunk::diff(old_text.as_deref(), &new_text);
-            if hunks.is_empty() {
-                // Nothing to decide: the proposal's "after" is what the
-                // file already holds, or differs from it only by a
-                // trailing newline (see `hunk::diff`'s own doc for why
-                // that is the same thing to nvim). Announced rather than
-                // dropped in silence: the agent believes it changed the
-                // file, and a review that never opened would otherwise
-                // look like a lost proposal.
-                let shown = model.ai_panel().display_path(&path);
-                return model.engine.record_native_notice(
-                    format!("AI agent proposed no change to {shown}. The file already matches"),
-                    false,
-                );
-            }
+            let hunks = match proposal_hunks(model, &path, old_text.as_deref(), &new_text) {
+                Ok(hunks) => hunks,
+                Err(notice) => return notice,
+            };
             let panel = model.ai_panel_mut();
             let shown = panel.display_path(&path);
             if panel.pending_diff.is_some() && panel.pending_diff_next.is_some() {
-                // Both slots full. This is the one proposal that is
-                // announced and dropped, and it is dropped at the driver
-                // too so the agent restating it later reaches the user
-                // instead of being deduplicated against a proposal nobody
-                // ever saw.
-                let notice = model.engine.record_native_notice(
-                    format!(
-                        "AI agent proposed changes to {shown} and dropped them. Two reviews are \
-                         already waiting"
-                    ),
-                    false,
-                );
-                let mut effects = notice;
-                effects.push(Effect::Ai(AiCommand::DiscardProposal { request_id }));
-                return effects;
+                return dropped_for_full_slots(model, agent, request_id, &path);
             }
             let generation = model.next_hidden_generation();
-            let review = DiffReviewState::new(request_id, path, generation, hunks);
+            let review =
+                DiffReviewState::new(request_id, path, generation, hunks).with_agent(agent);
             model.dirty = true;
             // A review the user is part way through is never replaced out
             // from under them: the arriving proposal waits in the queued
@@ -307,12 +296,12 @@ pub(super) fn on_ai_event(model: &mut Model, _agent: AgentId, event: AiEvent) ->
             path,
             line,
             limit,
-        } => return super::ai_fs::on_read_requested(model, request_id, path, line, limit),
+        } => return super::ai_fs::on_read_requested(model, agent, request_id, path, line, limit),
         AiEvent::FsWriteRequested {
             request_id,
             path,
             content,
-        } => return super::ai_fs::on_write_requested(model, request_id, path, &content),
+        } => return super::ai_fs::on_write_requested(model, agent, request_id, path, &content),
         AiEvent::ThoughtChunk { message_id, text } => {
             model.ai_panel_mut().transcript.append_or_extend(
                 message_id.as_deref(),
@@ -324,6 +313,84 @@ pub(super) fn on_ai_event(model: &mut Model, _agent: AgentId, event: AiEvent) ->
         AiEvent::PermissionLocations { .. } => {}
     }
     Vec::new()
+}
+
+/// Whether the conversation of `agent` is on screen: it is the one in
+/// front and the agent panel is open. A panel in a window is open too.
+fn conversation_on_screen(model: &Model, agent: AgentId) -> bool {
+    agent == model.fleet().focused() && model.ai_panel_overlay_open()
+}
+
+/// The hunks `agent`'s proposal for `path` asks the person to decide, or
+/// the notice that says it changes nothing.
+///
+/// Nothing to decide means the proposal's "after" is what the file already
+/// holds, or differs from it only by a trailing newline (see `hunk::diff`'s
+/// own doc for why that is the same thing to nvim). Announced rather than
+/// dropped in silence: the agent believes it changed the file, and a
+/// review that never opened would otherwise look like a lost proposal.
+pub(super) fn proposal_hunks(
+    model: &mut Model,
+    path: &Path,
+    old_text: Option<&str>,
+    new_text: &str,
+) -> Result<Vec<Hunk>, Vec<Effect>> {
+    let hunks = crate::native::diff::hunk::diff(old_text, new_text);
+    if !hunks.is_empty() {
+        return Ok(hunks);
+    }
+    let shown = model.ai_panel().display_path(path);
+    Err(model.engine.record_native_notice(
+        format!("AI agent proposed no change to {shown}. The file already matches"),
+        false,
+    ))
+}
+
+/// Announces a proposal of `agent`'s that found no room, and drops it at
+/// that agent too, so the agent restating it later reaches the person
+/// instead of being deduplicated against a proposal nobody ever saw.
+pub(super) fn dropped_for_full_slots(
+    model: &mut Model,
+    agent: AgentId,
+    request_id: u64,
+    path: &Path,
+) -> Vec<Effect> {
+    let shown = model.ai_panel().display_path(path);
+    let mut effects = model.engine.record_native_notice(
+        format!("AI agent proposed changes to {shown} and dropped them. Two reviews are already waiting"),
+        false,
+    );
+    effects.push(discard(agent, request_id));
+    effects
+}
+
+/// Announces a proposal of `agent`'s that nobody saw before its session
+/// ended, and drops it at that agent, so the same diff restated by a
+/// recovered session reaches the person again.
+pub(super) fn dropped_with_session(
+    model: &mut Model,
+    agent: AgentId,
+    request_id: u64,
+    path: &Path,
+) -> Vec<Effect> {
+    let shown = model.ai_panel().display_path(path);
+    let mut effects = model.engine.record_native_notice(
+        format!(
+            "AI agent's queued changes to {shown} were dropped. The session ended before that \
+             review opened"
+        ),
+        false,
+    );
+    effects.push(discard(agent, request_id));
+    effects
+}
+
+/// Tells `agent` to forget its proposal `request_id`.
+pub(super) fn discard(agent: AgentId, request_id: u64) -> Effect {
+    Effect::AiTo {
+        agent,
+        command: AiCommand::DiscardProposal { request_id },
+    }
 }
 
 /// Whether `event` is the agent putting its own content in front of the
@@ -435,10 +502,13 @@ pub(super) fn ai_panel_key(
         if notation == "<Esc>" {
             model.ai_panel_mut().pending_permission = None;
             model.dirty = true;
-            return vec![Effect::Ai(AiCommand::AnswerPermission {
-                request_id: prompt.request_id,
-                outcome: PermissionOutcome::Cancelled,
-            })];
+            return vec![Effect::AiTo {
+                agent: model.fleet().focused(),
+                command: AiCommand::AnswerPermission {
+                    request_id: prompt.request_id,
+                    outcome: PermissionOutcome::Cancelled,
+                },
+            }];
         }
         // An unmapped printable is swallowed rather than
         // forwarded, the same way an unmatched key on a
@@ -454,12 +524,15 @@ pub(super) fn ai_panel_key(
             if model.ai_panel().pending_diff.is_some() {
                 review::take_panel_focus_off(model);
             }
-            return vec![Effect::Ai(AiCommand::AnswerPermission {
-                request_id: prompt.request_id,
-                outcome: PermissionOutcome::Selected {
-                    option_id: option.option_id,
+            return vec![Effect::AiTo {
+                agent: model.fleet().focused(),
+                command: AiCommand::AnswerPermission {
+                    request_id: prompt.request_id,
+                    outcome: PermissionOutcome::Selected {
+                        option_id: option.option_id,
+                    },
                 },
-            })];
+            }];
         }
         // Only the ways out fall through, and they fall
         // through for every state the panel can be in. A turn
@@ -523,7 +596,10 @@ pub(super) fn ai_panel_key(
         // `AiWorker::dispatch_to`'s own "no active session" surface
         // for a key the panel itself could have refused instead.
         if model.ai_panel().turn_in_flight {
-            return vec![Effect::Ai(AiCommand::Cancel)];
+            return vec![Effect::AiTo {
+                agent: model.fleet().focused(),
+                command: AiCommand::Cancel,
+            }];
         }
     } else if notation == "<C-d>" {
         // The crash banner's reader is by construction inside an
@@ -587,12 +663,15 @@ pub(super) fn ai_panel_key(
             // could turn into a `ContextBlock` is read over RPC,
             // and this crate does neither I/O nor `view-ai` (see
             // `scripts/audit-deps.sh`'s dependency direction).
-            // `Effect::AiPromptSubmit` carries only the text; the
+            // `Effect::AiSubmitTo` carries only the text; the
             // bin's executor performs the four reads, assembles
             // the context, and only then hands the agent session
             // the completed `AiCommand::Prompt` -- see that
             // effect's own doc.
-            return vec![Effect::AiPromptSubmit { text }];
+            return vec![Effect::AiSubmitTo {
+                agent: model.fleet().focused(),
+                text,
+            }];
         }
     } else if notation == "<BS>" {
         if model.ai_panel_mut().pop_input() {
@@ -956,10 +1035,14 @@ mod tests {
             permission_requested(2, "call_2", "allow-once-2"),
         );
 
-        let [Effect::Ai(AiCommand::AnswerPermission {
-            request_id: answered_id,
-            outcome: PermissionOutcome::Cancelled,
-        })] = second_effects.as_slice()
+        let [Effect::AiTo {
+            command:
+                AiCommand::AnswerPermission {
+                    request_id: answered_id,
+                    outcome: PermissionOutcome::Cancelled,
+                },
+            ..
+        }] = second_effects.as_slice()
         else {
             panic!("expected one AnswerPermission{{outcome: Cancelled}}, got {second_effects:?}")
         };
@@ -1000,9 +1083,13 @@ mod tests {
         );
 
         assert!(
-            !effects
-                .iter()
-                .any(|e| matches!(e, Effect::Ai(AiCommand::AnswerPermission { .. }))),
+            !effects.iter().any(|e| matches!(
+                e,
+                Effect::AiTo {
+                    command: AiCommand::AnswerPermission { .. },
+                    ..
+                }
+            )),
             "an unscoped request must be asked about: {effects:?}"
         );
         assert!(model.ai_panel().pending_permission.is_some());
@@ -1188,7 +1275,7 @@ mod tests {
         assert!(
             matches!(
                 submitted.as_slice(),
-                [Effect::AiPromptSubmit { text }] if text == "try again"
+                [Effect::AiSubmitTo { text, .. }] if text == "try again"
             ),
             "the prompt still submits toward the new spawn: {submitted:?}"
         );

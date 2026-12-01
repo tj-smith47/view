@@ -9,7 +9,6 @@
 
 use crate::model::Model;
 use crate::msg::{BufferHandle, Effect};
-use crate::native::ai_event::AiCommand;
 use crate::native::ai_panel::{Refusal, ReviewSync};
 use crate::native::diff::BufTextChangedEvent;
 
@@ -108,13 +107,11 @@ fn unbindable(model: &mut Model) -> Vec<Effect> {
         panel.display_path(&review.path),
         ReviewSync::Unbindable.notice().unwrap_or_default()
     );
-    panel.transcript.record_review(notice);
+    super::fleet::record_review(model, review.agent(), notice);
     let mut effects: Vec<Effect> = review
         .close_effects()
         .into_iter()
-        .chain(Some(Effect::Ai(AiCommand::DiscardProposal {
-            request_id: review.request_id,
-        })))
+        .chain(Some(super::ai::discard(review.agent(), review.request_id)))
         .collect();
     effects.extend(promote_queued(model));
     effects
@@ -238,12 +235,10 @@ pub(super) fn review_verb(model: &mut Model, verb: &str) -> Vec<Effect> {
             // again rather than be deduplicated against this one.
             let abandoned = review
                 .is_open()
-                .then_some(Effect::Ai(AiCommand::DiscardProposal {
-                    request_id: review.request_id,
-                }));
-            let panel = model.ai_panel_mut();
-            panel.pending_diff = None;
-            panel.transcript.record_review(outcome);
+                .then(|| super::ai::discard(review.agent(), review.request_id));
+            let agent = review.agent();
+            model.ai_panel_mut().pending_diff = None;
+            super::fleet::record_review(model, agent, outcome);
             model.dirty = true;
             let mut effects: Vec<Effect> = closing.into_iter().chain(abandoned).collect();
             effects.extend(promote_queued(model));
@@ -288,7 +283,7 @@ pub(super) fn review_verb(model: &mut Model, verb: &str) -> Vec<Effect> {
         if let Some(finished) = panel.pending_diff.take() {
             effects.extend(finished.close_effects());
             let outcome = finished.outcome(&panel.cwd, panel.home.as_deref());
-            panel.transcript.record_review(outcome);
+            super::fleet::record_review(model, finished.agent(), outcome);
         }
         effects.extend(promote_queued(model));
     } else if let Some(review) = model.ai_panel().pending_diff.as_ref() {
@@ -360,10 +355,9 @@ fn promote_queued(model: &mut Model) -> Vec<Effect> {
     };
     let effects = vec![queued.bind_effect()];
     let shown = panel.display_path(&queued.path);
-    panel
-        .transcript
-        .record_review(format!("now reviewing {shown}"));
+    let agent = queued.agent();
     panel.pending_diff = Some(queued);
+    super::fleet::record_review(model, agent, format!("now reviewing {shown}"));
     model.dirty = true;
     effects
 }

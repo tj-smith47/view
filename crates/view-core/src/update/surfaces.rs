@@ -1005,6 +1005,7 @@ pub(super) fn native_window_open_failed(
 /// only pushes or hides the sidebar overlay that renders the session state
 /// already sitting in [`Model::ai_panel`], see [`OverlayKind::Ai`]'s doc.
 pub(super) fn open_ai_panel(model: &mut Model) -> Vec<Effect> {
+    model.ai_panel_mut().unread_turn = false;
     if model.ai_panel_overlay_open() {
         return Vec::new();
     }

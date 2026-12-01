@@ -49,7 +49,8 @@ pub(crate) enum FsIntent {
 /// command that answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingFsOp {
-    /// The boundary id the answering `AiCommand` is correlated against.
+    /// The agent's own id for the request, which the answering `AiCommand`
+    /// carries back. Unique only within one agent's session.
     pub(crate) request_id: u64,
     /// The `RpcCall::LoadHidden` generation this request's resolve is
     /// tagged with. Drawn from the same counter a diff review's own resolve
@@ -94,25 +95,15 @@ impl AiFsState {
         self.open.iter().find(|op| op.generation == generation)
     }
 
-    /// Removes and returns the request whose resolve carries `generation`.
+    /// Removes and returns the request whose resolve carries `generation`,
+    /// or `None` for a generation nothing is waiting on -- a duplicate or
+    /// invented answer, which is dropped rather than acted on.
     #[must_use]
     pub(crate) fn take_by_generation(&mut self, generation: u64) -> Option<PendingFsOp> {
         let at = self
             .open
             .iter()
             .position(|op| op.generation == generation)?;
-        Some(self.open.remove(at))
-    }
-
-    /// Removes and returns the request correlated on `request_id`, or
-    /// `None` for an id nothing is waiting on -- a duplicate or invented
-    /// answer, which is dropped rather than acted on.
-    #[must_use]
-    pub(crate) fn take_by_request(&mut self, request_id: u64) -> Option<PendingFsOp> {
-        let at = self
-            .open
-            .iter()
-            .position(|op| op.request_id == request_id)?;
         Some(self.open.remove(at))
     }
 
@@ -197,15 +188,15 @@ mod tests {
     }
 
     #[test]
-    fn a_request_is_found_by_its_generation_and_removed_by_its_id() {
+    fn a_request_is_found_and_removed_by_its_generation() {
         let mut state = AiFsState::default();
         assert!(state.open(op(7, 3)));
         assert!(state.open(op(8, 4)));
         assert_eq!(state.by_generation(4).map(|op| op.request_id), Some(8));
-        assert_eq!(state.take_by_request(7).map(|op| op.generation), Some(3));
+        assert_eq!(state.take_by_generation(3).map(|op| op.request_id), Some(7));
         assert!(
-            state.take_by_request(7).is_none(),
-            "a second answer to the same id finds nothing waiting"
+            state.take_by_generation(3).is_none(),
+            "a second answer to the same generation finds nothing waiting"
         );
         assert_eq!(state.len(), 1);
     }

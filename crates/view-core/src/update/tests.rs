@@ -3128,7 +3128,7 @@ fn a_pasted_trailing_newline_leaves_the_prompt_in_the_composer() {
     assert!(
         matches!(
             &effects[..],
-            [Effect::AiPromptSubmit { text }] if text == "first line\nsecond line\n"
+            [Effect::AiSubmitTo { text, .. }] if text == "first line\nsecond line\n"
         ),
         "the key the user presses still sends what they pasted: {effects:?}"
     );
@@ -6118,10 +6118,14 @@ fn the_first_digit_answers_the_first_offered_option_and_clears_the_slot() {
         }),
     );
     match effects.as_slice() {
-        [Effect::Ai(AiCommand::AnswerPermission {
-            request_id: 7,
-            outcome: PermissionOutcome::Selected { option_id },
-        })] => {
+        [Effect::AiTo {
+            command:
+                AiCommand::AnswerPermission {
+                    request_id: 7,
+                    outcome: PermissionOutcome::Selected { option_id },
+                },
+            ..
+        }] => {
             assert_eq!(option_id, "allow-once");
         }
         other => panic!("expected one AnswerPermission{{Selected: allow-once}}, got {other:?}"),
@@ -6177,9 +6181,13 @@ fn with_a_review_and_a_permission_both_pending_the_question_keeps_the_panels_key
         "the review's own verb reaches the review, not the prompt: {effects:?}"
     );
     assert!(
-        !effects
-            .iter()
-            .any(|e| matches!(e, Effect::Ai(AiCommand::AnswerPermission { .. }))),
+        !effects.iter().any(|e| matches!(
+            e,
+            Effect::AiTo {
+                command: AiCommand::AnswerPermission { .. },
+                ..
+            }
+        )),
         "a review verb must never answer a permission request: {effects:?}"
     );
     assert!(
@@ -6194,10 +6202,14 @@ fn with_a_review_and_a_permission_both_pending_the_question_keeps_the_panels_key
         }),
     );
     match effects.as_slice() {
-        [Effect::Ai(AiCommand::AnswerPermission {
-            request_id: 7,
-            outcome: PermissionOutcome::Selected { option_id },
-        })] => assert_eq!(option_id, "allow-always"),
+        [Effect::AiTo {
+            command:
+                AiCommand::AnswerPermission {
+                    request_id: 7,
+                    outcome: PermissionOutcome::Selected { option_id },
+                },
+            ..
+        }] => assert_eq!(option_id, "allow-always"),
         other => panic!("expected the digit to answer the permission, got {other:?}"),
     }
     assert!(
@@ -6225,18 +6237,26 @@ fn an_always_allow_answer_leaves_the_next_request_of_that_kind_asking() {
         }),
     );
     match effects.as_slice() {
-        [Effect::Ai(AiCommand::AnswerPermission {
-            outcome: PermissionOutcome::Selected { option_id },
+        [Effect::AiTo {
+            command:
+                AiCommand::AnswerPermission {
+                    outcome: PermissionOutcome::Selected { option_id },
+                    ..
+                },
             ..
-        })] => assert_eq!(option_id, "allow-always"),
+        }] => assert_eq!(option_id, "allow-always"),
         other => panic!("expected the always-allow answer, got {other:?}"),
     }
 
     let effects = update(&mut m, permission_requested_msg(8, everyday_options()));
     assert!(
-        !effects
-            .iter()
-            .any(|e| matches!(e, Effect::Ai(AiCommand::AnswerPermission { .. }))),
+        !effects.iter().any(|e| matches!(
+            e,
+            Effect::AiTo {
+                command: AiCommand::AnswerPermission { .. },
+                ..
+            }
+        )),
         "view must answer nothing on the user's behalf: {effects:?}"
     );
     assert_eq!(
@@ -6267,18 +6287,26 @@ fn an_always_reject_answer_leaves_the_next_request_of_that_kind_asking() {
 
     let effects = update(&mut m, key("3"));
     match effects.as_slice() {
-        [Effect::Ai(AiCommand::AnswerPermission {
-            outcome: PermissionOutcome::Selected { option_id },
+        [Effect::AiTo {
+            command:
+                AiCommand::AnswerPermission {
+                    outcome: PermissionOutcome::Selected { option_id },
+                    ..
+                },
             ..
-        })] => assert_eq!(option_id, "reject-always"),
+        }] => assert_eq!(option_id, "reject-always"),
         other => panic!("expected the always-reject answer, got {other:?}"),
     }
 
     let effects = update(&mut m, permission_requested_msg(8, refusing_options()));
     assert!(
-        !effects
-            .iter()
-            .any(|e| matches!(e, Effect::Ai(AiCommand::AnswerPermission { .. }))),
+        !effects.iter().any(|e| matches!(
+            e,
+            Effect::AiTo {
+                command: AiCommand::AnswerPermission { .. },
+                ..
+            }
+        )),
         "view must refuse nothing on the user's behalf: {effects:?}"
     );
     assert_eq!(
@@ -6311,9 +6339,13 @@ fn a_plain_reject_leaves_the_next_request_of_that_kind_still_asking() {
     let effects = update(&mut m, permission_requested_msg(8, refusing_options()));
 
     assert!(
-        !effects
-            .iter()
-            .any(|e| matches!(e, Effect::Ai(AiCommand::AnswerPermission { .. }))),
+        !effects.iter().any(|e| matches!(
+            e,
+            Effect::AiTo {
+                command: AiCommand::AnswerPermission { .. },
+                ..
+            }
+        )),
         "rejecting once must answer nothing later: {effects:?}"
     );
     assert_eq!(
@@ -6355,7 +6387,13 @@ fn ctrl_c_cancels_the_turn_a_pending_permission_is_holding_open() {
         }),
     );
     assert!(
-        matches!(effects.as_slice(), [Effect::Ai(AiCommand::Cancel)]),
+        matches!(
+            effects.as_slice(),
+            [Effect::AiTo {
+                command: AiCommand::Cancel,
+                ..
+            }]
+        ),
         "an unanswered permission is exactly the turn the wire's cancellation \
          contract is written for, so the interrupt must reach it: {effects:?}"
     );
@@ -6565,7 +6603,7 @@ fn submitting_a_prompt_puts_it_in_the_transcript_and_still_sends_it() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::AiPromptSubmit { text }] if text == "what changed here?"
+            [Effect::AiSubmitTo { text, .. }] if text == "what changed here?"
         ),
         "the prompt still goes to the agent: {effects:?}"
     );
@@ -7165,10 +7203,13 @@ fn esc_on_a_focused_pending_permission_cancels_it_even_with_only_allow_options_o
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Ai(AiCommand::AnswerPermission {
-                request_id: 9,
-                outcome: PermissionOutcome::Cancelled,
-            })]
+            [Effect::AiTo {
+                command: AiCommand::AnswerPermission {
+                    request_id: 9,
+                    outcome: PermissionOutcome::Cancelled,
+                },
+                ..
+            }]
         ),
         "expected one AnswerPermission{{Cancelled}}, got {effects:?}"
     );
@@ -7311,11 +7352,11 @@ fn enter_on_an_empty_composer_submits_nothing() {
     assert!(!m.ai_panel().turn_in_flight);
 }
 
-/// `<CR>` on a non-empty composer emits `Effect::AiPromptSubmit`, clears the
+/// `<CR>` on a non-empty composer emits `Effect::AiSubmitTo`, clears the
 /// input line so the next turn starts from empty, and sets `turn_in_flight`
 /// so the cancel key below has something to gate on. `update()` hands off
 /// only the text -- `view-core` cannot assemble context itself (see
-/// `Effect::AiPromptSubmit`'s own doc); the executor's context worker
+/// `Effect::AiSubmitTo`'s own doc); the executor's context worker
 /// performs the four reads and assembles `AiCommand::Prompt` off this pure
 /// path entirely, proved end-to-end against a live engine in
 /// `view::ai_context_worker`'s own
@@ -7330,8 +7371,8 @@ fn enter_on_a_non_empty_composer_submits_a_prompt_and_clears_the_input() {
 
     let effects = update(&mut m, key("<CR>"));
 
-    let [Effect::AiPromptSubmit { text }] = effects.as_slice() else {
-        panic!("expected one AiPromptSubmit, got {effects:?}");
+    let [Effect::AiSubmitTo { text, .. }] = effects.as_slice() else {
+        panic!("expected one AiSubmitTo, got {effects:?}");
     };
     assert_eq!(text, "hi");
     assert_eq!(m.ai_panel().input(), "", "the composer clears on submit");
@@ -7371,8 +7412,8 @@ fn a_typed_line_break_opens_a_row_and_enter_still_submits() {
     assert_eq!(view.input, vec!["one".to_string(), "two".to_string()]);
 
     let effects = update(&mut m, key("<CR>"));
-    let [Effect::AiPromptSubmit { text }] = effects.as_slice() else {
-        panic!("expected one AiPromptSubmit, got {effects:?}");
+    let [Effect::AiSubmitTo { text, .. }] = effects.as_slice() else {
+        panic!("expected one AiSubmitTo, got {effects:?}");
     };
     assert_eq!(text, "one\ntwo", "the agent is sent the break as typed");
     assert_eq!(m.ai_panel().input(), "");
@@ -7525,9 +7566,13 @@ fn a_view_chord_at_a_pending_permission_reaches_nvim_and_answers_nothing() {
         let effects = update(&mut m, key("<M-1>"));
         assert_eq!(meta_inputs(&effects), ["<M-1>"], "{placement}: {effects:?}");
         assert!(
-            !effects
-                .iter()
-                .any(|effect| matches!(effect, Effect::Ai(AiCommand::AnswerPermission { .. }))),
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::AiTo {
+                    command: AiCommand::AnswerPermission { .. },
+                    ..
+                }
+            )),
             "{placement}: {effects:?}"
         );
         assert!(m.ai_panel().pending_permission.is_some(), "{placement}");
@@ -8162,10 +8207,10 @@ const QUESTIONS: [Question; 5] = [
             effects.iter().any(|e| {
                 matches!(
                     e,
-                    Effect::Ai(AiCommand::AnswerPermission {
+                    Effect::AiTo { command: AiCommand::AnswerPermission {
                         request_id: 7,
                         outcome: PermissionOutcome::Selected { option_id },
-                    }) if option_id == "allow-once"
+                    }, .. } if option_id == "allow-once"
                 )
             })
         },
@@ -10268,7 +10313,7 @@ fn ctrl_c_with_no_turn_in_flight_cancels_nothing() {
     assert!(effects.is_empty());
 }
 
-/// `<C-c>` while a turn is in flight emits `Effect::Ai(AiCommand::Cancel)`
+/// `<C-c>` while a turn is in flight emits `Effect::AiTo { command: AiCommand::Cancel, .. }`
 /// -- the key `<Esc>` cannot serve, since `<Esc>` already un-enters the
 /// panel on this same match arm.
 #[test]
@@ -10281,7 +10326,13 @@ fn ctrl_c_with_a_turn_in_flight_emits_cancel() {
     let effects = update(&mut m, key("<C-c>"));
 
     assert!(
-        matches!(effects.as_slice(), [Effect::Ai(AiCommand::Cancel)]),
+        matches!(
+            effects.as_slice(),
+            [Effect::AiTo {
+                command: AiCommand::Cancel,
+                ..
+            }]
+        ),
         "expected one AiCommand::Cancel, got {effects:?}"
     );
 }
@@ -10419,9 +10470,13 @@ fn a_y_typed_while_another_overlay_holds_focus_reaches_that_overlay_not_the_perm
     );
 
     assert!(
-        !effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Ai(AiCommand::AnswerPermission { .. }))),
+        !effects.iter().any(|effect| matches!(
+            effect,
+            Effect::AiTo {
+                command: AiCommand::AnswerPermission { .. },
+                ..
+            }
+        )),
         "a key reaching another focus-taking overlay must never answer the \
          permission underneath it: {effects:?}"
     );
@@ -16116,14 +16171,22 @@ fn live_review_model() -> Model {
 
 /// Drives one proposal through to a bound, decorated review on `m`.
 fn open_review(m: &mut Model) {
+    open_review_from(m, AgentId::FIRST);
+}
+
+/// [`open_review`] for a proposal from `agent`, which is in front.
+fn open_review_from(m: &mut Model, agent: AgentId) {
     let effects = update(
         m,
-        Msg::Ai(crate::native::ai_event::AiEvent::DiffProposed {
-            request_id: 1,
-            path: std::path::PathBuf::from(REVIEW_FILE),
-            old_text: Some(REVIEW_OLD.to_string()),
-            new_text: REVIEW_NEW.to_string(),
-        }),
+        Msg::AiFrom {
+            agent,
+            event: crate::native::ai_event::AiEvent::DiffProposed {
+                request_id: 1,
+                path: std::path::PathBuf::from(REVIEW_FILE),
+                old_text: Some(REVIEW_OLD.to_string()),
+                new_text: REVIEW_NEW.to_string(),
+            },
+        },
     );
     let generation = match rpc_calls(&effects).as_slice() {
         [RpcCall::LoadHidden { path, generation }] => {
@@ -16316,7 +16379,7 @@ fn an_agent_read_of_a_reviewed_path_neither_folds_nor_ends_the_review() {
     assert!(
         matches!(
             rpc_calls(&resolved).as_slice(),
-            [RpcCall::AiFsRead { request_id: 44, .. }]
+            [RpcCall::AiFsRead { request_id, .. }] if *request_id == generation
         ),
         "the read's resolve must be folded by the read, got {resolved:?}"
     );
@@ -16329,7 +16392,7 @@ fn an_agent_read_of_a_reviewed_path_neither_folds_nor_ends_the_review() {
     let answered = update(
         &mut m,
         Msg::AiFsReadReply {
-            request_id: 44,
+            request_id: generation,
             result: Ok(REVIEW_OLD.to_string()),
         },
     );
@@ -16845,9 +16908,13 @@ fn an_unresolvable_path_leaves_the_review_unbindable() {
          review's own bind took is given back: {effects:?}"
     );
     assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::Ai(AiCommand::DiscardProposal { request_id: 1 }))),
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::AiTo {
+                command: AiCommand::DiscardProposal { request_id: 1 },
+                ..
+            }
+        )),
         "a proposal that could never be shown is not one the session may \
          deduplicate a later restatement against: {effects:?}"
     );
@@ -17196,7 +17263,7 @@ fn closing_a_review_with_hunks_left_discards_the_proposal_at_the_session() {
     assert!(
         effects.iter().any(|effect| matches!(
             effect,
-            Effect::Ai(AiCommand::DiscardProposal { request_id: id }) if *id == request_id
+            Effect::AiTo { command: AiCommand::DiscardProposal { request_id: id }, .. } if *id == request_id
         )),
         "expected the proposal discarded at the driver, got {effects:?}"
     );
@@ -17219,9 +17286,13 @@ fn a_fully_decided_review_is_not_discarded_at_the_session() {
     let effects = update(&mut m, review_msg("reject"));
 
     assert!(
-        !effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Ai(AiCommand::DiscardProposal { .. }))),
+        !effects.iter().any(|effect| matches!(
+            effect,
+            Effect::AiTo {
+                command: AiCommand::DiscardProposal { .. },
+                ..
+            }
+        )),
         "a decided review must stay deduplicated: {effects:?}"
     );
 }
@@ -17244,7 +17315,10 @@ fn a_third_proposal_is_announced_and_discarded_at_the_session() {
     assert!(
         effects.iter().any(|effect| matches!(
             effect,
-            Effect::Ai(AiCommand::DiscardProposal { request_id: 3 })
+            Effect::AiTo {
+                command: AiCommand::DiscardProposal { request_id: 3 },
+                ..
+            }
         )),
         "a dropped proposal must stop being deduplicated: {effects:?}"
     );
@@ -17286,7 +17360,10 @@ fn a_queued_proposal_is_discarded_when_the_session_crashes() {
     assert!(
         effects.iter().any(|effect| matches!(
             effect,
-            Effect::Ai(AiCommand::DiscardProposal { request_id: 2 })
+            Effect::AiTo {
+                command: AiCommand::DiscardProposal { request_id: 2 },
+                ..
+            }
         )),
         "the queued proposal must stop being deduplicated: {effects:?}"
     );
@@ -17327,9 +17404,13 @@ fn a_queued_proposal_survives_the_turn_that_proposed_it_ending() {
     );
 
     assert!(
-        !effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Ai(AiCommand::DiscardProposal { .. }))),
+        !effects.iter().any(|effect| matches!(
+            effect,
+            Effect::AiTo {
+                command: AiCommand::DiscardProposal { .. },
+                ..
+            }
+        )),
         "a queued proposal is still the user's to review: {effects:?}"
     );
     assert_eq!(
@@ -30032,4 +30113,863 @@ fn an_event_from_an_agent_that_is_not_focused_reaches_no_panel() {
 
     assert!(effects.is_empty());
     assert!(m.ai_panel().transcript.is_empty());
+}
+
+/// The parked agent beside the first one in [`two_agents`].
+const PARKED: AgentId = AgentId(1);
+
+/// Two absolute files of this platform's own shape, for the agents' reads.
+#[cfg(unix)]
+const FLEET_FILE_A: &str = "/w/a.rs";
+#[cfg(unix)]
+const FLEET_FILE_B: &str = "/w/b.rs";
+#[cfg(not(unix))]
+const FLEET_FILE_A: &str = r"C:\w\a.rs";
+#[cfg(not(unix))]
+const FLEET_FILE_B: &str = r"C:\w\b.rs";
+
+/// A trusted project with the first agent in front and [`PARKED`] behind
+/// it.
+fn two_agents() -> Model {
+    let mut m = model();
+    m.ai_trusted = true;
+    add_parked(&mut m);
+    m
+}
+
+fn add_parked(m: &mut Model) {
+    let id = m
+        .fleet_mut()
+        .add(crate::native::ai_panel::AiPanelState::new());
+    assert_eq!(id, Some(PARKED));
+}
+
+fn from_agent(agent: AgentId, event: AiEvent) -> Msg {
+    Msg::AiFrom { agent, event }
+}
+
+fn event_of(msg: Msg) -> AiEvent {
+    match msg {
+        Msg::Ai(event) | Msg::AiFrom { event, .. } => event,
+        other => panic!("not an agent event: {other:?}"),
+    }
+}
+
+fn read_event(request_id: u64, path: &str) -> AiEvent {
+    AiEvent::FsReadRequested {
+        request_id,
+        path: std::path::PathBuf::from(path),
+        line: None,
+        limit: None,
+    }
+}
+
+fn crash_event() -> AiEvent {
+    AiEvent::SessionCrashed {
+        message: "agent exited".to_string(),
+    }
+}
+
+fn turn_ended_event() -> AiEvent {
+    AiEvent::TurnEnded {
+        stop_reason: crate::native::ai_event::StopReason::EndTurn,
+    }
+}
+
+fn row_of(m: &Model, agent: AgentId) -> crate::native::fleet::AgentRow {
+    m.fleet()
+        .rows(m.ai_panel(), &|_| None)
+        .into_iter()
+        .find(|row| row.id == agent)
+        .unwrap()
+}
+
+/// The commands an effect list sends, each with the agent it names.
+fn agent_commands(effects: &[Effect]) -> Vec<(AgentId, AiCommand)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::AiTo { agent, command } => Some((*agent, command.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The generation a read's resolve was issued under.
+fn load_generation(effects: &[Effect]) -> u64 {
+    match rpc_calls(effects).as_slice() {
+        [RpcCall::LoadHidden { generation, .. }] => *generation,
+        other => panic!("expected one LoadHidden, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_parked_agents_question_does_not_open_the_panel() {
+    let mut m = two_agents();
+
+    let effects = update(
+        &mut m,
+        from_agent(
+            PARKED,
+            event_of(permission_requested_msg(7, everyday_options())),
+        ),
+    );
+
+    assert!(!m.ai_panel_overlay_open(), "{effects:?}");
+    assert!(m.ai_panel().pending_permission.is_none());
+    assert_eq!(
+        row_of(&m, PARKED).attention,
+        crate::native::fleet::AgentAttention::Blocked
+    );
+}
+
+#[test]
+fn a_parked_agents_crash_leaves_the_focused_agents_review() {
+    let mut m = two_agents();
+    open_review(&mut m);
+    let _ = update(
+        &mut m,
+        diff_proposed(2, "/tmp/second.rs", Some("x\n"), "y\n"),
+    );
+
+    let effects = update(&mut m, from_agent(PARKED, crash_event()));
+
+    assert_eq!(
+        m.ai_panel()
+            .pending_diff_next
+            .as_ref()
+            .map(|queued| queued.path.clone()),
+        Some(std::path::PathBuf::from("/tmp/second.rs")),
+        "{effects:?}"
+    );
+    assert!(m.ai_panel().pending_diff.is_some());
+    assert!(agent_commands(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        row_of(&m, PARKED).attention,
+        crate::native::fleet::AgentAttention::Crashed
+    );
+}
+
+#[test]
+fn a_crash_drains_only_that_agents_file_reads() {
+    let mut m = two_agents();
+    let _ = update(&mut m, Msg::Ai(read_event(1, FLEET_FILE_A)));
+    let _ = update(&mut m, from_agent(PARKED, read_event(1, FLEET_FILE_B)));
+    assert_eq!(m.ai_fs.len(), 2);
+
+    let effects = update(&mut m, from_agent(PARKED, crash_event()));
+
+    assert_eq!(
+        rpc_calls(&effects),
+        vec![RpcCall::ReleaseHidden {
+            path: FLEET_FILE_B.to_string()
+        }]
+    );
+    assert_eq!(m.ai_fs.len(), 1);
+}
+
+#[test]
+fn two_agents_reading_with_the_same_request_id_get_their_own_replies() {
+    let mut m = two_agents();
+    let first = load_generation(&update(&mut m, Msg::Ai(read_event(7, FLEET_FILE_A))));
+    let parked = load_generation(&update(
+        &mut m,
+        from_agent(PARKED, read_event(7, FLEET_FILE_B)),
+    ));
+    let read_id = |m: &mut Model, generation: u64, buf: u64| {
+        let effects = update(
+            m,
+            Msg::HiddenBufferLoaded {
+                generation,
+                buf: Some(BufferHandle(buf)),
+                created: true,
+                changedtick: 1,
+            },
+        );
+        match rpc_calls(&effects).as_slice() {
+            [RpcCall::AiFsRead { request_id, .. }] => *request_id,
+            other => panic!("expected one AiFsRead, got {other:?}"),
+        }
+    };
+    let first_read = read_id(&mut m, first, 1);
+    let parked_read = read_id(&mut m, parked, 2);
+
+    let parked_reply = update(
+        &mut m,
+        Msg::AiFsReadReply {
+            request_id: parked_read,
+            result: Ok("b".to_string()),
+        },
+    );
+    let first_reply = update(
+        &mut m,
+        Msg::AiFsReadReply {
+            request_id: first_read,
+            result: Ok("a".to_string()),
+        },
+    );
+
+    assert_eq!(
+        agent_commands(&parked_reply),
+        vec![(
+            PARKED,
+            AiCommand::FsReadReply {
+                request_id: 7,
+                result: Ok("b".to_string())
+            }
+        )]
+    );
+    assert_eq!(
+        agent_commands(&first_reply),
+        vec![(
+            AgentId::FIRST,
+            AiCommand::FsReadReply {
+                request_id: 7,
+                result: Ok("a".to_string())
+            }
+        )]
+    );
+    assert!(m.ai_fs.is_empty());
+}
+
+#[test]
+fn a_parked_agents_proposal_waits_on_its_entry() {
+    let mut m = two_agents();
+
+    let effects = update(
+        &mut m,
+        from_agent(
+            PARKED,
+            event_of(diff_proposed(1, REVIEW_FILE, Some(REVIEW_OLD), REVIEW_NEW)),
+        ),
+    );
+
+    assert!(rpc_calls(&effects).is_empty(), "{effects:?}");
+    assert!(m.ai_panel().pending_diff.is_none());
+    assert!(m.ai_panel().pending_diff_next.is_none());
+    let row = row_of(&m, PARKED);
+    assert_eq!(row.attention, crate::native::fleet::AgentAttention::Blocked);
+    assert!(row.detail.contains("review.rs"), "{row:?}");
+    let held = m.fleet.focus(PARKED, &mut m.ai_panel);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].request_id, 1);
+    assert_eq!(held[0].hunks.len(), 2);
+}
+
+/// A parked agent holds two proposals, so a third is announced and dropped
+/// at that agent.
+#[test]
+fn a_parked_agents_third_proposal_is_dropped_at_that_agent() {
+    let mut m = two_agents();
+    for (id, path) in [(1, "/tmp/a.rs"), (2, "/tmp/b.rs")] {
+        let effects = update(
+            &mut m,
+            from_agent(
+                PARKED,
+                event_of(diff_proposed(id, path, Some("x\n"), "y\n")),
+            ),
+        );
+        assert!(effects.is_empty(), "{effects:?}");
+    }
+
+    let effects = update(
+        &mut m,
+        from_agent(
+            PARKED,
+            event_of(diff_proposed(3, "/tmp/c.rs", Some("x\n"), "y\n")),
+        ),
+    );
+
+    assert_eq!(
+        agent_commands(&effects),
+        vec![(PARKED, AiCommand::DiscardProposal { request_id: 3 })]
+    );
+    assert!(
+        visible_texts(&m)
+            .iter()
+            .any(|line| line.contains("c.rs") && line.contains("dropped them")),
+        "{:?}",
+        visible_texts(&m)
+    );
+    assert_eq!(m.fleet.focus(PARKED, &mut m.ai_panel).len(), 2);
+}
+
+/// A proposal from a parked agent that changes nothing is announced the
+/// way the agent in front's is, and nothing is held.
+#[test]
+fn a_parked_agents_empty_proposal_is_announced_and_not_held() {
+    let mut m = two_agents();
+
+    let effects = update(
+        &mut m,
+        from_agent(
+            PARKED,
+            event_of(diff_proposed(1, "/tmp/same.rs", Some("x\n"), "x\n")),
+        ),
+    );
+
+    assert!(agent_commands(&effects).is_empty(), "{effects:?}");
+    assert!(
+        visible_texts(&m)
+            .iter()
+            .any(|line| line.contains("same.rs") && line.contains("proposed no change")),
+        "{:?}",
+        visible_texts(&m)
+    );
+    assert!(m.fleet.focus(PARKED, &mut m.ai_panel).is_empty());
+}
+
+/// What a parked agent proposed and nobody saw goes with its session, and
+/// is discarded at that agent.
+#[test]
+fn a_parked_agents_crash_drops_what_it_held() {
+    let mut m = two_agents();
+    let _ = update(
+        &mut m,
+        from_agent(
+            PARKED,
+            event_of(diff_proposed(4, "/tmp/held.rs", Some("x\n"), "y\n")),
+        ),
+    );
+
+    let effects = update(&mut m, from_agent(PARKED, crash_event()));
+
+    assert_eq!(
+        agent_commands(&effects),
+        vec![(PARKED, AiCommand::DiscardProposal { request_id: 4 })]
+    );
+    assert!(
+        visible_texts(&m)
+            .iter()
+            .any(|line| line.contains("held.rs") && line.contains("were dropped")),
+        "{:?}",
+        visible_texts(&m)
+    );
+    assert_eq!(
+        row_of(&m, PARKED).attention,
+        crate::native::fleet::AgentAttention::Crashed
+    );
+    assert!(m.fleet.focus(PARKED, &mut m.ai_panel).is_empty());
+}
+
+/// Brings `agent` to the front of `m`.
+fn bring_to_front(m: &mut Model, agent: AgentId) {
+    let _ = m.fleet.focus(agent, &mut m.ai_panel);
+    assert_eq!(m.fleet().focused(), agent);
+}
+
+#[test]
+fn a_rejected_review_answers_the_agent_that_proposed_it() {
+    let mut m = entered_ai_panel_model();
+    add_parked(&mut m);
+    bring_to_front(&mut m, PARKED);
+    open_review_from(&mut m, PARKED);
+    bring_to_front(&mut m, AgentId::FIRST);
+
+    let effects = update(&mut m, review_msg("leave"));
+
+    assert_eq!(
+        agent_commands(&effects),
+        vec![(PARKED, AiCommand::DiscardProposal { request_id: 1 })]
+    );
+}
+
+/// A review nvim gives no buffer for is discarded at the agent that
+/// proposed it.
+#[test]
+fn an_unbindable_review_is_discarded_at_the_agent_that_proposed_it() {
+    let mut m = entered_ai_panel_model();
+    add_parked(&mut m);
+    bring_to_front(&mut m, PARKED);
+    let generation = load_generation(&update(
+        &mut m,
+        from_agent(
+            PARKED,
+            event_of(diff_proposed(5, REVIEW_FILE, Some(REVIEW_OLD), REVIEW_NEW)),
+        ),
+    ));
+    bring_to_front(&mut m, AgentId::FIRST);
+
+    let effects = update(
+        &mut m,
+        Msg::HiddenBufferLoaded {
+            generation,
+            buf: None,
+            created: false,
+            changedtick: 0,
+        },
+    );
+
+    assert_eq!(
+        agent_commands(&effects),
+        vec![(PARKED, AiCommand::DiscardProposal { request_id: 5 })]
+    );
+}
+
+#[test]
+fn a_turn_that_ends_off_screen_reads_done() {
+    use crate::native::fleet::AgentAttention::{Done, Idle};
+    let ended = |mut m: Model, agent: AgentId| {
+        let _ = update(&mut m, from_agent(agent, turn_ended_event()));
+        row_of(&m, agent).attention
+    };
+    let open = || {
+        let mut m = entered_ai_panel_model();
+        add_parked(&mut m);
+        m
+    };
+    let windowed = || {
+        let mut m = focused_windowed_agent();
+        add_parked(&mut m);
+        m
+    };
+
+    assert_eq!(ended(two_agents(), AgentId::FIRST), Done, "panel closed");
+    assert_eq!(ended(open(), AgentId::FIRST), Idle, "panel open");
+    assert_eq!(ended(windowed(), AgentId::FIRST), Idle, "panel in a window");
+    assert_eq!(ended(open(), PARKED), Done, "another agent's panel open");
+}
+
+/// A turn read as done stops reading so once its conversation is opened,
+/// so the next turn it runs reads as working.
+#[test]
+fn opening_the_conversation_clears_its_done_turn() {
+    use crate::native::fleet::AgentAttention::{Done, Idle, Working};
+    let mut m = two_agents();
+    let _ = update(&mut m, from_agent(AgentId::FIRST, turn_ended_event()));
+    assert_eq!(row_of(&m, AgentId::FIRST).attention, Done);
+
+    let _ = update(
+        &mut m,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "ai".to_string(),
+            verb: "open".to_string(),
+        },
+    );
+    assert_eq!(row_of(&m, AgentId::FIRST).attention, Idle);
+
+    let _ = update(&mut m, key("h"));
+    let _ = update(&mut m, key("<CR>"));
+    assert_eq!(row_of(&m, AgentId::FIRST).attention, Working);
+}
+
+/// A chunk that changes nothing the front agent waits on leaves its row
+/// and the list's revision as they were.
+#[test]
+fn a_chunk_from_the_agent_in_front_leaves_its_row() {
+    let mut m = two_agents();
+    let revision = m.fleet().revision();
+    let edge = row_of(&m, AgentId::FIRST).edge;
+
+    let _ = update(
+        &mut m,
+        from_agent(
+            AgentId::FIRST,
+            AiEvent::MessageChunk {
+                message_id: Some("m1".to_string()),
+                text: "hello".to_string(),
+                from_agent: true,
+            },
+        ),
+    );
+
+    assert_eq!(m.fleet().revision(), revision);
+    assert_eq!(row_of(&m, AgentId::FIRST).edge, edge);
+}
+
+/// A parked agent whose review is open in the editor keeps its place on
+/// the list while its turn ends underneath, ahead of an agent that started
+/// waiting later.
+#[test]
+fn a_parked_agent_reviewing_keeps_its_place_when_its_turn_ends() {
+    let mut m = entered_ai_panel_model();
+    add_parked(&mut m);
+    bring_to_front(&mut m, PARKED);
+    open_review_from(&mut m, PARKED);
+    bring_to_front(&mut m, AgentId::FIRST);
+    let _ = update(
+        &mut m,
+        from_agent(
+            AgentId::FIRST,
+            event_of(permission_requested_msg(7, everyday_options())),
+        ),
+    );
+
+    let _ = update(&mut m, from_agent(PARKED, turn_ended_event()));
+
+    let review = std::path::Path::new(REVIEW_FILE);
+    let order: Vec<AgentId> = m
+        .fleet()
+        .rows(m.ai_panel(), &|id| (id == PARKED).then_some(review))
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(order, vec![PARKED, AgentId::FIRST]);
+}
+
+/// The review lines the conversation of `agent` shows, read with that
+/// agent in front.
+fn review_lines_of(m: &mut Model, agent: AgentId) -> Vec<String> {
+    bring_to_front(m, agent);
+    panel_transcript_texts_at(m, 120)
+}
+
+#[test]
+fn leaving_a_parked_agents_review_is_recorded_in_its_conversation() {
+    let mut m = entered_ai_panel_model();
+    add_parked(&mut m);
+    bring_to_front(&mut m, PARKED);
+    open_review_from(&mut m, PARKED);
+    bring_to_front(&mut m, AgentId::FIRST);
+
+    let _ = update(&mut m, review_msg("leave"));
+
+    let said = |line: &String| line.contains("discarded the proposal");
+    let front = review_lines_of(&mut m, AgentId::FIRST);
+    assert!(!front.iter().any(said), "{front:?}");
+    let parked = review_lines_of(&mut m, PARKED);
+    assert!(parked.iter().any(said), "{parked:?}");
+}
+
+#[test]
+fn deciding_a_parked_agents_whole_review_is_recorded_in_its_conversation() {
+    let mut m = entered_ai_panel_model();
+    add_parked(&mut m);
+    bring_to_front(&mut m, PARKED);
+    open_review_from(&mut m, PARKED);
+    bring_to_front(&mut m, AgentId::FIRST);
+
+    let _ = update(&mut m, review_msg("reject_all"));
+
+    let said = |line: &String| line.contains("rejected 2 hunks");
+    let front = review_lines_of(&mut m, AgentId::FIRST);
+    assert!(!front.iter().any(said), "{front:?}");
+    let parked = review_lines_of(&mut m, PARKED);
+    assert!(parked.iter().any(said), "{parked:?}");
+}
+
+#[test]
+fn a_parked_agents_unbindable_review_is_recorded_in_its_conversation() {
+    let mut m = entered_ai_panel_model();
+    add_parked(&mut m);
+    bring_to_front(&mut m, PARKED);
+    let generation = load_generation(&update(
+        &mut m,
+        from_agent(
+            PARKED,
+            event_of(diff_proposed(5, REVIEW_FILE, Some(REVIEW_OLD), REVIEW_NEW)),
+        ),
+    ));
+    bring_to_front(&mut m, AgentId::FIRST);
+
+    let _ = update(
+        &mut m,
+        Msg::HiddenBufferLoaded {
+            generation,
+            buf: None,
+            created: false,
+            changedtick: 0,
+        },
+    );
+
+    let said = |line: &String| line.contains("could not be opened");
+    let front = review_lines_of(&mut m, AgentId::FIRST);
+    assert!(!front.iter().any(said), "{front:?}");
+    let parked = review_lines_of(&mut m, PARKED);
+    assert!(parked.iter().any(said), "{parked:?}");
+}
+
+#[test]
+fn a_parked_agents_queued_review_announces_itself_in_its_conversation() {
+    let mut m = entered_ai_panel_model();
+    open_review(&mut m);
+    add_parked(&mut m);
+    bring_to_front(&mut m, PARKED);
+    let _ = update(
+        &mut m,
+        from_agent(
+            PARKED,
+            event_of(diff_proposed(2, "/tmp/second.rs", Some("x\n"), "y\n")),
+        ),
+    );
+    bring_to_front(&mut m, AgentId::FIRST);
+
+    let _ = update(&mut m, review_msg("leave"));
+
+    let said = |line: &String| line.contains("now reviewing");
+    let front = review_lines_of(&mut m, AgentId::FIRST);
+    assert!(!front.iter().any(said), "{front:?}");
+    let parked = review_lines_of(&mut m, PARKED);
+    assert!(parked.iter().any(said), "{parked:?}");
+}
+
+/// The rows of one attention class run oldest first, whichever agent was
+/// in front when it started waiting.
+#[test]
+fn the_agent_that_started_waiting_first_is_listed_first() {
+    let ask = |m: &mut Model, agent: AgentId| {
+        let _ = update(
+            m,
+            from_agent(
+                agent,
+                event_of(permission_requested_msg(7, everyday_options())),
+            ),
+        );
+    };
+    let order = |m: &Model| -> Vec<AgentId> {
+        m.fleet()
+            .rows(m.ai_panel(), &|_| None)
+            .iter()
+            .map(|row| row.id)
+            .collect()
+    };
+
+    let mut parked_first = two_agents();
+    ask(&mut parked_first, PARKED);
+    ask(&mut parked_first, AgentId::FIRST);
+    assert_eq!(order(&parked_first), vec![PARKED, AgentId::FIRST]);
+
+    let mut front_first = two_agents();
+    ask(&mut front_first, AgentId::FIRST);
+    ask(&mut front_first, PARKED);
+    assert_eq!(order(&front_first), vec![AgentId::FIRST, PARKED]);
+}
+
+/// A parked agent's write, and a read nvim finds no buffer for, are both
+/// answered at that agent.
+#[test]
+fn a_parked_agents_write_and_refused_read_are_answered_at_that_agent() {
+    let mut m = two_agents();
+    let write = load_generation(&update(
+        &mut m,
+        from_agent(
+            PARKED,
+            AiEvent::FsWriteRequested {
+                request_id: 4,
+                path: std::path::PathBuf::from(FLEET_FILE_A),
+                content: "a\n".to_string(),
+            },
+        ),
+    ));
+    let read = load_generation(&update(
+        &mut m,
+        from_agent(PARKED, read_event(5, FLEET_FILE_B)),
+    ));
+
+    let _ = update(
+        &mut m,
+        Msg::HiddenBufferLoaded {
+            generation: write,
+            buf: Some(BufferHandle(1)),
+            created: true,
+            changedtick: 1,
+        },
+    );
+    let written = update(
+        &mut m,
+        Msg::AiFsWriteReply {
+            request_id: write,
+            result: Ok(()),
+        },
+    );
+    let refused = update(
+        &mut m,
+        Msg::HiddenBufferLoaded {
+            generation: read,
+            buf: None,
+            created: false,
+            changedtick: 0,
+        },
+    );
+
+    assert_eq!(
+        agent_commands(&written),
+        vec![(
+            PARKED,
+            AiCommand::FsWriteReply {
+                request_id: 4,
+                result: Ok(())
+            }
+        )]
+    );
+    assert_eq!(
+        agent_commands(&refused),
+        vec![(
+            PARKED,
+            AiCommand::FsReadReply {
+                request_id: 5,
+                result: Err(crate::native::ai_event::FsError::NotFound)
+            }
+        )]
+    );
+}
+
+/// A parked agent's second question while its first is unanswered is
+/// cancelled at that agent.
+#[test]
+fn a_parked_agents_second_question_is_cancelled_at_that_agent() {
+    let mut m = two_agents();
+    let ask = |m: &mut Model, request_id: u64| {
+        update(
+            m,
+            from_agent(
+                PARKED,
+                event_of(permission_requested_msg(request_id, everyday_options())),
+            ),
+        )
+    };
+    let _ = ask(&mut m, 7);
+
+    assert_eq!(
+        agent_commands(&ask(&mut m, 8)),
+        vec![(
+            PARKED,
+            AiCommand::AnswerPermission {
+                request_id: 8,
+                outcome: PermissionOutcome::Cancelled
+            }
+        )]
+    );
+}
+
+/// The panel's keys answer, prompt and cancel the agent in front.
+#[test]
+fn the_panel_keys_reach_the_agent_in_front() {
+    let mut m = entered_ai_panel_model();
+    add_parked(&mut m);
+    bring_to_front(&mut m, PARKED);
+    let ask = |m: &mut Model, request_id: u64| {
+        let _ = update(
+            m,
+            from_agent(
+                PARKED,
+                event_of(permission_requested_msg(request_id, everyday_options())),
+            ),
+        );
+        m.note_frame_painted();
+    };
+    let agents = |effects: Vec<Effect>| -> Vec<AgentId> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::AiTo { agent, .. } | Effect::AiSubmitTo { agent, .. } => Some(*agent),
+                _ => None,
+            })
+            .collect()
+    };
+
+    ask(&mut m, 7);
+    assert_eq!(agents(update(&mut m, key("1"))), vec![PARKED], "an option");
+    ask(&mut m, 8);
+    assert_eq!(
+        agents(update(&mut m, key("<Esc>"))),
+        vec![PARKED],
+        "a decline"
+    );
+    let _ = update(&mut m, key("h"));
+    assert_eq!(
+        agents(update(&mut m, key("<CR>"))),
+        vec![PARKED],
+        "a prompt"
+    );
+    assert_eq!(
+        agents(update(&mut m, key("<C-c>"))),
+        vec![PARKED],
+        "a cancel"
+    );
+}
+
+/// A review the agent in front opens is a wait of its own, stamped when it
+/// opens.
+#[test]
+fn a_review_the_agent_in_front_opens_is_listed_after_an_older_wait() {
+    let mut m = entered_ai_panel_model();
+    add_parked(&mut m);
+    let _ = update(
+        &mut m,
+        from_agent(
+            PARKED,
+            event_of(permission_requested_msg(7, everyday_options())),
+        ),
+    );
+    open_review_from(&mut m, AgentId::FIRST);
+
+    let order: Vec<AgentId> = m
+        .fleet()
+        .rows(m.ai_panel(), &|agent| {
+            (agent == AgentId::FIRST).then_some(std::path::Path::new(REVIEW_FILE))
+        })
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(order, vec![PARKED, AgentId::FIRST]);
+}
+
+/// Everything about the agent in front that an event from another agent
+/// could reach.
+fn front_of(m: &Model) -> impl PartialEq + std::fmt::Debug {
+    let panel = m.ai_panel();
+    (
+        (
+            panel.transcript.clone(),
+            panel.input().to_string(),
+            panel.pending_permission.clone(),
+            panel.focused,
+            panel.turn_in_flight,
+            panel.local_error.clone(),
+            panel.session_id.clone(),
+            panel.agent_name.clone(),
+            panel.unread_turn,
+        ),
+        (
+            panel.pending_diff.clone(),
+            panel.pending_diff_next.clone(),
+            panel.view(64, 40, true).rows,
+            m.ai_panel_overlay_open(),
+            m.focus(),
+        ),
+    )
+}
+
+/// No event a parked agent sends changes what the agent in front shows, the
+/// editor's two reviews, or the file reads the agent in front has in
+/// flight.
+#[test]
+fn no_event_from_a_parked_agent_reaches_the_agent_in_front() {
+    for event in crate::native::ai_event::one_of_each_event() {
+        let mut m = live_review_model();
+        let _ = update(
+            &mut m,
+            diff_proposed(2, "/tmp/second.rs", Some("x\n"), "y\n"),
+        );
+        let _ = update(
+            &mut m,
+            Msg::Ai(AiEvent::MessageChunk {
+                message_id: Some("front".to_string()),
+                text: "in front".to_string(),
+                from_agent: true,
+            }),
+        );
+        m.ai_panel_mut().turn_in_flight = true;
+        let read = load_generation(&update(&mut m, Msg::Ai(read_event(3, FLEET_FILE_A))));
+        add_parked(&mut m);
+        let before = front_of(&m);
+        let name = format!("{event:?}");
+
+        let effects = update(&mut m, from_agent(PARKED, event));
+
+        assert_eq!(front_of(&m), before, "{name}: {effects:?}");
+        assert_eq!(
+            m.ai_fs.by_generation(read).map(|op| op.agent),
+            Some(AgentId::FIRST),
+            "{name}"
+        );
+        assert!(
+            agent_commands(&effects)
+                .iter()
+                .all(|(agent, _)| *agent == PARKED),
+            "{name}: {effects:?}"
+        );
+    }
 }
