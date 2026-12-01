@@ -413,6 +413,7 @@ fn a_disabled_feature_leaves_the_users_own_mapping_firing() {
         registered,
         vec![
             "<leader>ai".to_string(),
+            "<leader>an".to_string(),
             "<leader>ug".to_string(),
             "<leader>uw".to_string(),
             "<leader>wn".to_string(),
@@ -434,20 +435,21 @@ fn a_disabled_feature_leaves_the_users_own_mapping_firing() {
             "<leader>fv".to_string(),
         ],
         "a disabled feature must contribute no key of its own; the survivors \
-             are ai's default key, the two ui actions, window's own tile \
+             are ai's two keys, the two ui actions, window's own tile \
              keys, the key log and the DVR scrub, none of which [native] has \
              a switch for, got {registered:?}"
     );
     let claimed = session.claims();
     assert_eq!(
         claimed.len(),
-        20,
+        21,
         "only the keys no [native] entry here names may be claimed: {claimed:?}"
     );
     assert_eq!(
         claimed.iter().map(|c| c.lhs.as_str()).collect::<Vec<_>>(),
         vec![
             "<leader>ai",
+            "<leader>an",
             "<leader>ug",
             "<leader>uw",
             "<leader>wn",
@@ -499,8 +501,8 @@ fn the_view_command_is_a_way_in_whatever_the_user_turned_off() {
     session.register(&cfg);
     assert_eq!(
         session.claims().len(),
-        20,
-        "only ai's key, the two ui actions, window's own tile keys, the key \
+        21,
+        "only ai's two keys, the two ui actions, window's own tile keys, the key \
              log and the DVR scrub, none of which [native] can turn off, \
              survive every other feature being disabled"
     );
@@ -534,7 +536,7 @@ fn the_view_command_is_a_way_in_whatever_the_user_turned_off() {
     );
     assert_eq!(
         session.eval("join(getcompletion('View ai ', 'cmdline'), ',')"),
-        "close,dismiss,focus,open,toggle",
+        "close,dismiss,focus,new,open,toggle",
         "every ai form the dispatch answers"
     );
     assert_eq!(

@@ -245,13 +245,14 @@ fn agent_waits(model: &Model) -> Vec<&'static str> {
     .collect()
 }
 
-/// What the first review or DVR verb dropped while a replay drains says.
+/// What the first review, DVR or agent list verb dropped while a replay
+/// drains says.
 pub(super) const DRAIN_NOTICE: &str =
-    "view: review and DVR commands do nothing until the branch's replay finishes; press it again after";
+    "view: review, DVR and agent list commands do nothing until the branch's replay finishes; press it again after";
 
 /// What a replay whose answer has not come within its bound says.
 pub(super) const UNANSWERED_NOTICE: &str =
-    "view: the branch's replay has not finished; review and DVR commands do nothing until it has";
+    "view: the branch's replay has not finished; review, DVR and agent list commands do nothing until it has";
 
 /// What a replacement that has not settled within its bound says.
 pub(super) const START_NOTICE: &str =
@@ -1421,6 +1422,32 @@ mod tests {
                     "{verb}: the live review is untouched"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_fleet_verb_changes_no_agent_while_the_replay_drains() {
+        for verb in crate::native::mappings::FLEET_VERBS {
+            let mut m = recorded();
+            m.ai_enabled = true;
+            m.ai_trusted = true;
+            m.fleet_mut().set_enabled(true);
+            m.ai_panel_mut().session_id = Some("s1".to_owned());
+            let _ = update(&mut m, key("x"));
+            m.dvr.note_frame(10, 2);
+
+            let _ = branched(&mut m, 10, 12);
+            assert!(m.dvr.draining(), "{verb}: drains until nvim answers");
+            let fleet = Msg::FeatureInvoke {
+                generation: None,
+                feature: "ai".to_owned(),
+                verb: (*verb).to_owned(),
+            };
+            let _ = update(&mut m, fleet.clone());
+            let again = update(&mut m, fleet);
+            assert!(again.is_empty(), "{verb}: {again:?}");
+            assert_eq!(m.fleet().count(), 1, "{verb}: no agent was started");
+            assert_eq!(told(&m, DRAIN_NOTICE), 1, "{verb}: said once for the drain");
         }
     }
 

@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use view_core::msg::RpcCall;
 use view_core::native::chords::{desktop_chord, DesktopModifier, KeyProfile, DESKTOP_CHORD_COUNT};
 use view_core::native::keys::{lhs_keys, Action, KeyBindings};
-use view_core::native::mappings::MappingSpec;
+use view_core::native::mappings::{MappingSpec, FLEET_VERBS};
 
 use crate::config::{
     profile, ConfigKey, NativeConfig, Resolved, ResolvedConfig, Source, KEY_ACTIONS, UI_KEYS,
@@ -36,6 +36,9 @@ pub struct Inputs<'a> {
     pub modifier: DesktopModifier,
     /// Whether the agent panel is on.
     pub ai: bool,
+    /// Whether more than one agent may run, which holds the keys of
+    /// `FLEET_VERBS`.
+    pub fleet: bool,
     /// Whether the recording is on.
     pub dvr: bool,
     /// The key `<leader>` stands for, or `None` before nvim has said, when
@@ -98,9 +101,16 @@ pub fn settle(inputs: &Inputs<'_>) -> Settled {
 
 impl ResolvedConfig {
     /// The keys this configuration holds once every collision is settled,
-    /// under `modifier` and `leader`, with the agent panel on when `ai` is.
+    /// under `modifier` and `leader`, with the agent panel on when `ai` is
+    /// and more than one agent allowed when `fleet` is.
     #[must_use]
-    pub fn held_keys(&self, modifier: DesktopModifier, ai: bool, leader: Option<&str>) -> Settled {
+    pub fn held_keys(
+        &self,
+        modifier: DesktopModifier,
+        ai: bool,
+        fleet: bool,
+        leader: Option<&str>,
+    ) -> Settled {
         settle(&Inputs {
             cfg: &self.tables.native,
             ui_lhs: self.tables.keys.ui_lhs(),
@@ -109,6 +119,7 @@ impl ResolvedConfig {
             profile: self.profile.value,
             modifier,
             ai,
+            fleet,
             dvr: self.tables.dvr.enabled,
             leader,
         })
@@ -123,9 +134,10 @@ impl ResolvedConfig {
         &self,
         modifier: DesktopModifier,
         ai: bool,
+        fleet: bool,
         leader: Option<&str>,
     ) -> (Vec<(&'static ConfigKey, String, Source)>, Vec<String>) {
-        let held = self.held_keys(modifier, ai, leader);
+        let held = self.held_keys(modifier, ai, fleet, leader);
         let rows = self
             .rows()
             .into_iter()
@@ -230,13 +242,13 @@ fn claimants(inputs: &Inputs<'_>) -> Vec<Claimant> {
     };
     // `[ai]` has no `[native]` switch and the recording's lives in `[dvr]`,
     // so both are applied here, to the chords as well
-    let on = |feature: &str| match feature {
-        "ai" => inputs.ai,
+    let on = |spec: &MappingSpec| match spec.feature {
+        "ai" => inputs.ai && (inputs.fleet || !FLEET_VERBS.contains(&spec.verb)),
         "dvr" => inputs.dvr,
         _ => true,
     };
     let mut claimants = Vec::with_capacity(specs.len() + DESKTOP_CHORD_COUNT + KEY_ACTIONS.len());
-    for spec in specs.into_iter().filter(|spec| on(spec.feature)) {
+    for spec in specs.into_iter().filter(|spec| on(spec)) {
         let ui = UI_KEYS
             .iter()
             .zip(inputs.ui_lhs)
@@ -263,7 +275,7 @@ fn claimants(inputs: &Inputs<'_>) -> Vec<Claimant> {
         claimants.push(claimant);
     }
     let chords = profile::chord_rows(inputs.desktop, inputs.profile, inputs.modifier, inputs.cfg);
-    for (chord, spec) in chords.into_iter().filter(|(_, spec)| on(spec.feature)) {
+    for (chord, spec) in chords.into_iter().filter(|(_, spec)| on(spec)) {
         let keys = vec![spec.lhs.to_string()];
         claimants.push(Claimant {
             defaults: vec![chord.lhs(inputs.modifier).to_string()],

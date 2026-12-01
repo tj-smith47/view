@@ -919,6 +919,7 @@ impl NativeSession {
             profile: self.profile,
             modifier,
             ai: self.ai_enabled,
+            fleet: model.fleet().is_enabled(),
             dvr: model.dvr.is_recording(),
             leader: Some(&self.leader),
         });
@@ -1654,6 +1655,25 @@ mod tests {
     }
 
     #[test]
+    fn the_fleet_keys_register_only_while_the_fleet_is_on() {
+        let fleet_key =
+            |s: &view_core::native::mappings::MappingSpec| s.feature == "ai" && s.verb == "new";
+        for on in [false, true] {
+            let mut session = NativeSession::all_enabled(16, None);
+            let mut m = model();
+            m.fleet_mut().set_enabled(on);
+            let specs = startup_specs(&mut session, &mut m);
+            assert_eq!(specs.iter().any(fleet_key), on, "fleet {on}: {specs:?}");
+            assert!(
+                specs
+                    .iter()
+                    .any(|s| s.feature == "ai" && s.verb == "toggle"),
+                "fleet {on}: {specs:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_disabled_dvr_registers_no_key_and_refuses_the_verb() {
         let mut session = NativeSession::all_enabled(14, None);
         let mut m = model();
@@ -2271,8 +2291,10 @@ dvr_scrub = \"<F5>\"
                 NativeSession::all_enabled(7, None)
             };
             let mut m = model();
-            // the DVR key is registered only while the session is recorded
+            // the DVR key is registered only while the session is recorded,
+            // and the fleet's only while the fleet is on
             m.dvr.enable(1 << 20);
+            m.fleet_mut().set_enabled(true);
             let specs_of = |effects: &[Effect]| -> Vec<view_core::native::mappings::MappingSpec> {
                 effects
                     .iter()
@@ -2890,8 +2912,10 @@ dvr_scrub = \"<F5>\"
             ..NativeSession::all_enabled(7, None)
         };
         let mut m = model();
-        // the DVR key is registered only while the session is recorded
+        // the DVR key is registered only while the session is recorded,
+        // and the fleet's only while the fleet is on
         m.dvr.enable(1 << 20);
+        m.fleet_mut().set_enabled(true);
         m.key_profile_override = Some(KeyProfile::Desktop);
         let effects = unbatched(session.follow_up(&mut m, Stage::ProfileFlip));
         let specs = effects

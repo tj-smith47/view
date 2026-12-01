@@ -6,9 +6,10 @@ use super::surfaces::{
     self, notice_ai_disabled, open_ai_panel, open_picker, picker_source_for_verb, toggle_ai_panel,
     toggle_notifications_stream, toggle_tree_sidebar,
 };
-use super::{dvr, key_log, look, resize, review};
+use super::{dvr, fleet, key_log, look, resize, review};
 use crate::model::Model;
 use crate::msg::{Effect, RpcCall};
+use crate::native::mappings::FLEET_VERBS;
 
 /// Answers one `Msg::FeatureInvoke`.
 pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -> Vec<Effect> {
@@ -27,9 +28,13 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
         verb
     };
     model.log_invocation(&feature, &verb);
-    // a replayed key or line may invoke either one again, and its
+    // a replayed key or line may invoke any of them again, and its
     // source cannot be told from a person's
-    if model.dvr.draining() && (feature == "review" || feature == "dvr") {
+    if model.dvr.draining()
+        && (feature == "review"
+            || feature == "dvr"
+            || (feature == "ai" && FLEET_VERBS.contains(&verb.as_str())))
+    {
         if !model.dvr.first_drop() {
             return Vec::new();
         }
@@ -44,6 +49,10 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
     // disabled check runs anyway.
     if feature == "ai" && !model.ai_enabled {
         return notice_ai_disabled(model);
+    }
+    // the fleet is checked ahead of trust for the same reason
+    if feature == "ai" && FLEET_VERBS.contains(&verb.as_str()) && !model.fleet().is_enabled() {
+        return fleet::refuse_fleet_off(model);
     }
     // Ahead of the trust gate below on purpose: dismissing a crash
     // banner launches no agent and asks no permission of its own,
@@ -68,36 +77,10 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
         return toggle_ai_panel(model);
     }
     if feature == "ai" && (verb == "open" || verb == "focus") {
-        // a windowed panel has no "entered" state of its own to
-        // claim (see `Model::takes_focus_now`'s `agent_windowed`
-        // arm) -- entering its window is what nvim's own cursor
-        // move already does, so "open" and "focus" both reduce to
-        // opening or entering the tile
-        if model.agent_is_windowed() {
-            return surfaces::open_windowed_agent(model);
-        }
-        // an explicit user invoke, unlike a `PermissionRequested`
-        // auto-open (`update::ai::on_ai_event`), is the one action
-        // that claims the panel's keyboard focus -- see
-        // `AiPanelState::focused`'s own doc. "open" and "focus" do
-        // the identical thing (open if closed, then claim focus
-        // either way): "focus" exists as the name a discoverability
-        // hint can point at that still reads correctly when the
-        // panel is already open (an agent's own auto-open leaves it
-        // unentered), where "open" would read oddly.
-        let effects = open_ai_panel(model);
-        // `open_ai_panel` already dirties on a push; this only adds
-        // a repaint for the case it does not cover -- an
-        // already-open, not-yet-entered panel (auto-opened by a
-        // permission request) taking focus for the first time.
-        // Re-invoking on an already-entered panel is a true no-op:
-        // nothing about the paint frame depends on `focused` beyond
-        // whether it is set at all.
-        if !model.ai_panel().focused {
-            model.dirty = true;
-        }
-        model.ai_panel_mut().focused = true;
-        return effects;
+        return enter_ai_panel(model);
+    }
+    if feature == "ai" && verb == "new" {
+        return fleet::new_agent(model);
     }
     if feature == "ai" && verb == "close" {
         if model.agent_is_windowed() {
@@ -286,4 +269,39 @@ pub(super) fn feature_invoke_notice(feature: &str, verb: &str, known: bool) -> S
     } else {
         crate::native::mappings::render_usage()
     }
+}
+
+/// Opens the agent panel and gives it the keyboard, or enters its window
+/// when it sits in one.
+pub(super) fn enter_ai_panel(model: &mut Model) -> Vec<Effect> {
+    // a windowed panel has no "entered" state of its own to
+    // claim (see `Model::takes_focus_now`'s `agent_windowed`
+    // arm) -- entering its window is what nvim's own cursor
+    // move already does, so "open" and "focus" both reduce to
+    // opening or entering the tile
+    if model.agent_is_windowed() {
+        return surfaces::open_windowed_agent(model);
+    }
+    // an explicit user invoke, unlike a `PermissionRequested`
+    // auto-open (`update::ai::on_ai_event`), is the one action
+    // that claims the panel's keyboard focus -- see
+    // `AiPanelState::focused`'s own doc. "open" and "focus" do
+    // the identical thing (open if closed, then claim focus
+    // either way): "focus" exists as the name a discoverability
+    // hint can point at that still reads correctly when the
+    // panel is already open (an agent's own auto-open leaves it
+    // unentered), where "open" would read oddly.
+    let effects = open_ai_panel(model);
+    // `open_ai_panel` already dirties on a push; this only adds
+    // a repaint for the case it does not cover -- an
+    // already-open, not-yet-entered panel (auto-opened by a
+    // permission request) taking focus for the first time.
+    // Re-invoking on an already-entered panel is a true no-op:
+    // nothing about the paint frame depends on `focused` beyond
+    // whether it is set at all.
+    if !model.ai_panel().focused {
+        model.dirty = true;
+    }
+    model.ai_panel_mut().focused = true;
+    effects
 }

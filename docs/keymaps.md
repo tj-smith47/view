@@ -18,6 +18,7 @@ The table below is generated from `default_maps()` in
 | `<leader>fm` | `notifications` | `:View notifications history` |
 | `<leader>fp` | `notifications` | `:View notifications pause` |
 | `<leader>ai` | `ai` | `:View ai toggle` |
+| `<leader>an` | `ai` | `:View ai new` |
 | `<leader><leader>` | `palette` | `:View palette open` |
 | `<leader>ug` | `ui` | `:View ui gaps` |
 | `<leader>uw` | `ui` | `:View ui cycle_surfaces` |

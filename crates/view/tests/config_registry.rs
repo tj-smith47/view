@@ -75,7 +75,7 @@ fn the_ai_registry_rows_and_view_ais_own_rows_are_the_same_keys() {
 fn the_two_resolvers_answer_the_whole_registry_between_them() {
     let resolved = resolve_with(&ViewConfig::defaults(), &Overrides::default(), &|_| None);
     let native: Vec<(&str, &str)> = resolved
-        .held_rows(DesktopModifier::Alt, true, None)
+        .held_rows(DesktopModifier::Alt, true, true, None)
         .0
         .into_iter()
         .map(|(key, _, _)| (key.table, key.key))

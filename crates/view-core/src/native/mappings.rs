@@ -180,7 +180,7 @@ impl MappingOwner {
 // spelled to match the ecosystem's own default keys, the way a switching
 // user already has them in muscle memory; a claim over a user's own
 // `<leader>f` or `<leader>e` prefix is reported so it stays visible.
-static DEFAULT_MAPS: [MappingSpec; 28] = [
+static DEFAULT_MAPS: [MappingSpec; 29] = [
     MappingSpec {
         feature: "picker",
         lhs: Cow::Borrowed("<leader>ff"),
@@ -221,6 +221,12 @@ static DEFAULT_MAPS: [MappingSpec; 28] = [
         feature: "ai",
         lhs: Cow::Borrowed("<leader>ai"),
         verb: "toggle",
+        rhs: Rhs::Invoke,
+    },
+    MappingSpec {
+        feature: "ai",
+        lhs: Cow::Borrowed("<leader>an"),
+        verb: "new",
         rhs: Rhs::Invoke,
     },
     MappingSpec {
@@ -365,6 +371,11 @@ static DEFAULT_MAPS: [MappingSpec; 28] = [
 pub fn default_maps() -> &'static [MappingSpec] {
     &DEFAULT_MAPS
 }
+
+/// The `ai` verbs that exist only while `[ai] fleet` is on: no key
+/// registers for them and `:View ai <verb>` answers with a notice while it
+/// is off.
+pub const FLEET_VERBS: [&str; 1] = ["new"];
 
 /// One `:View feature verb` form that no default key reaches, so the
 /// command line is the whole of its discoverability.
@@ -918,6 +929,16 @@ mod tests {
         assert!(usage.contains("ai toggle"), "{usage}");
         let table = render_table();
         assert!(table.contains(&format!(":{COMMAND} ai toggle")), "{table}");
+    }
+
+    #[test]
+    fn every_fleet_verb_is_an_ai_form_the_command_offers() {
+        for verb in FLEET_VERBS {
+            assert!(
+                invocations().contains(&format!("ai {verb}")),
+                "ai {verb} is turned off with the fleet but :{COMMAND} never offers it"
+            );
+        }
     }
 
     #[test]

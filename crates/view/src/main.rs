@@ -950,13 +950,14 @@ fn seed_ai_enabled(
 /// function is the first caller to hold. A key the run puts back on its
 /// default prints that default, and the notice saying why follows the
 /// rows. `ai` is whether the agent panel is on, whose keys a collision
-/// counts.
+/// counts, and `fleet` whether its fleet keys are held beside them.
 fn caps_notice(
     cli: &Cli,
     resolved: &ResolvedConfig,
     caps: TermCaps,
     source: CapsSource,
     ai: bool,
+    fleet: bool,
 ) -> Option<String> {
     let tier = &resolved.ui.tier;
     (cli.print_caps || tier.value.is_some()).then(|| {
@@ -979,7 +980,7 @@ fn caps_notice(
         );
         // `mapleader` is the nvim config's, which runs only in the engine,
         // so a key written with `<leader>` is compared as written
-        let (held, notices) = resolved.held_rows(modifier, ai, None);
+        let (held, notices) = resolved.held_rows(modifier, ai, fleet, None);
         let mut rows: Vec<(String, String, &'static str)> = held
             .into_iter()
             .map(|(key, value, row_source)| {
@@ -1025,8 +1026,8 @@ fn print_caps_and_exit(
     // `[ai]` is resolved by the crate that owns it, the same way a session
     // seeds it, so the report counts the agent panel's keys exactly when
     // the session would
-    let ai = view_ai::AiConfig::resolve(config_path.as_deref(), cli.clean)
-        .is_ok_and(|cfg| cfg.enabled());
+    let (ai, fleet) = view_ai::AiConfig::resolve(config_path.as_deref(), cli.clean)
+        .map_or((false, false), |cfg| (cfg.enabled(), cfg.fleet()));
     let mut term = Term::init_bare(resolved.ui.tier.value.map(Tier::from))
         .context("failed to initialize terminal backend")?;
     let _probe = term
@@ -1036,7 +1037,7 @@ fn print_caps_and_exit(
     // tier override is set, and `cli.print_caps` is this function's own
     // reason for running -- the fallback line covers the branch the type
     // still requires without asserting the one this call site never sees.
-    let report = caps_notice(cli, resolved, term.caps(), term.caps_source(), ai)
+    let report = caps_notice(cli, resolved, term.caps(), term.caps_source(), ai, fleet)
         .unwrap_or_else(|| String::from("view: terminal capabilities: unavailable"));
     term.restore_now();
     println!("{report}");
@@ -1551,6 +1552,7 @@ fn main() -> Result<()> {
         model.caps,
         term.caps_source(),
         model.ai_enabled,
+        model.fleet().is_enabled(),
     ) {
         pre_executor_effects.extend(model.engine.record_native_notice(notice, false));
     }
@@ -1893,7 +1895,7 @@ mod tests {
         resolved: &ResolvedConfig,
     ) -> Vec<(&'static view_native::config::ConfigKey, String, Source)> {
         let alt = view_core::native::chords::DesktopModifier::Alt;
-        resolved.held_rows(alt, true, None).0
+        resolved.held_rows(alt, true, true, None).0
     }
 
     /// [`super::engine_config`] for a command line alone, resolved the
@@ -2838,6 +2840,7 @@ mod tests {
             model.caps,
             CapsSource::Probed,
             true,
+            true,
         )
         .expect("--print-caps asks for the capability line");
         assert!(
@@ -2862,6 +2865,7 @@ mod tests {
             model.caps,
             CapsSource::Override,
             true,
+            true,
         )
         .expect("--tier implies the capability line");
         assert!(
@@ -2884,7 +2888,7 @@ mod tests {
         let resolved = resolved_for(&cli);
         let mut caps = Model::new().caps;
         caps.kitty_kbd = true;
-        let notice = caps_notice(&cli, &resolved, caps, CapsSource::Probed, true)
+        let notice = caps_notice(&cli, &resolved, caps, CapsSource::Probed, true, true)
             .expect("--print-caps asks for the capability line");
         for (key, _, _) in held_rows(&resolved) {
             let needle = format!("{}.{}", key.table, key.key);
@@ -2913,8 +2917,15 @@ mod tests {
         )
         .expect("the fixture must parse");
         let resolved = view_native::config::resolve_with(&file, &Overrides::from(&cli), &|_| None);
-        let notice = caps_notice(&cli, &resolved, Model::new().caps, CapsSource::Probed, true)
-            .expect("--print-caps asks for the capability line");
+        let notice = caps_notice(
+            &cli,
+            &resolved,
+            Model::new().caps,
+            CapsSource::Probed,
+            true,
+            true,
+        )
+        .expect("--print-caps asks for the capability line");
         let row = notice
             .lines()
             .find(|line| line.starts_with("keys.dvr_scrub "))
@@ -2926,6 +2937,32 @@ mod tests {
             last.contains("dvr_scrub = \"<leader>ug\" is the key `ui gaps` already holds"),
             "{notice}"
         );
+    }
+
+    /// The fleet's key collides only while the fleet is on, so the report
+    /// puts a row moved onto it back exactly when the session would.
+    #[test]
+    fn print_caps_counts_the_fleet_key_only_while_the_fleet_is_on() {
+        let cli = Cli::parse_from(["view", "--print-caps"]);
+        let file = ViewConfig::from_toml_str("[keys]\ntoggle_gaps = \"<leader>an\"\n")
+            .expect("the fixture must parse");
+        let resolved = view_native::config::resolve_with(&file, &Overrides::from(&cli), &|_| None);
+        for (fleet, held) in [(true, "<leader>ug"), (false, "<leader>an")] {
+            let notice = caps_notice(
+                &cli,
+                &resolved,
+                Model::new().caps,
+                CapsSource::Probed,
+                true,
+                fleet,
+            )
+            .expect("--print-caps asks for the capability line");
+            let row = notice
+                .lines()
+                .find(|line| line.starts_with("keys.toggle_gaps "))
+                .expect("the row is printed");
+            assert!(row.contains(held), "fleet {fleet}: {notice}");
+        }
     }
 
     /// A tier override names the layer that set it, not the fact that one
@@ -2947,6 +2984,7 @@ mod tests {
             model.caps,
             view_tui::tiers::CapsSource::Override,
             true,
+            true,
         )
         .expect("a resolved tier implies the capability line");
         assert!(
@@ -2961,6 +2999,7 @@ mod tests {
             &from_env,
             model.caps,
             view_tui::tiers::CapsSource::Probed,
+            true,
             true,
         )
         .expect("--print-caps asks for the capability line");
@@ -2979,6 +3018,7 @@ mod tests {
             &resolved_for(&cli),
             model.caps,
             CapsSource::Probed,
+            true,
             true,
         );
         assert!(

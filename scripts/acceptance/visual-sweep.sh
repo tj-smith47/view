@@ -1511,6 +1511,9 @@ marker_for() {
     (tree/toggle) marker=$(basename -- "$ROOT") ;;
     (notifications/history) marker=$HISTORY_TITLE ;;
     (ai/toggle) marker=$PANEL_TITLE ;;
+    # in a session whose agent has said nothing the key opens that agent's
+    # own panel, which is what a leg pressing it once sees
+    (ai/new) marker=$PANEL_TITLE ;;
     # not an entry point of its own: the pair form is how every marker in
     # this script is asked for, and a narrow pane's panel is a different
     # thing on screen from the same panel on a wide one
@@ -1542,7 +1545,7 @@ marker_for() {
 # every default key through this on `task ci`.
 entry_shape() {
     case "$1/$2" in
-    (picker/* | tree/toggle | notifications/history | ai/toggle | ai/focus-narrow | palette/open | keys/log)
+    (picker/* | tree/toggle | notifications/history | ai/toggle | ai/new | ai/focus-narrow | palette/open | keys/log)
         printf 'surface' ;;
     (notifications/pause) printf 'pause' ;;
     (notifications/dismiss) printf 'dismiss' ;;

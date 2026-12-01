@@ -31033,6 +31033,408 @@ fn a_review_the_agent_in_front_opens_is_listed_after_an_older_wait() {
     assert_eq!(order, vec![PARKED, AgentId::FIRST]);
 }
 
+fn ai_new() -> Msg {
+    Msg::FeatureInvoke {
+        generation: None,
+        feature: "ai".to_string(),
+        verb: "new".to_string(),
+    }
+}
+
+/// The agent the first `:View ai new` starts.
+const STARTED: AgentId = AgentId(1);
+
+/// An entered panel on a trusted project with the fleet on, its agent
+/// running a session.
+fn fleet_model() -> Model {
+    let mut m = entered_ai_panel_model();
+    m.fleet_mut().set_enabled(true);
+    m.ai_panel_mut().session_id = Some("s1".to_string());
+    m
+}
+
+/// What a refused `:View ai new` must leave as it was: the agent in front,
+/// the fleet, and the overlays.
+fn fleet_state_of(m: &Model) -> impl PartialEq + std::fmt::Debug {
+    (
+        front_of(m),
+        m.fleet().count(),
+        m.fleet().focused(),
+        m.fleet().revision(),
+        m.overlays().len(),
+    )
+}
+
+#[test]
+fn new_agent_parks_the_conversation_and_focuses_an_empty_one() {
+    let mut m = fleet_model();
+    let _ = update(
+        &mut m,
+        Msg::Ai(AiEvent::MessageChunk {
+            message_id: Some("m1".to_string()),
+            text: "earlier answer".to_string(),
+            from_agent: true,
+        }),
+    );
+    for ch in ["h", "a", "l", "f"] {
+        let _ = update(&mut m, key(ch));
+    }
+    m.ai_panel_mut().turn_in_flight = true;
+    let _ = update(&mut m, permission_requested_msg(9, everyday_options()));
+    m.dirty = false;
+
+    let effects = update(&mut m, ai_new());
+
+    assert!(effects.is_empty(), "the session starts on its first prompt");
+    assert_eq!(m.fleet().count(), 2);
+    assert_eq!(m.fleet().focused(), STARTED);
+    let front = m.ai_panel();
+    assert!(front.transcript.is_empty());
+    assert_eq!(front.input(), "");
+    assert!(front.pending_permission.is_none());
+    assert!(!front.turn_in_flight);
+    assert!(front.focused, "the new conversation holds the keyboard");
+    assert!(m.ai_panel_overlay_open());
+    assert!(m.dirty, "the panel shows another conversation");
+    assert_eq!(
+        row_of(&m, AgentId::FIRST).attention,
+        crate::native::fleet::AgentAttention::Blocked,
+        "the question waits on the parked agent"
+    );
+
+    bring_to_front(&mut m, AgentId::FIRST);
+    let back = m.ai_panel();
+    assert_eq!(back.input(), "half");
+    assert!(!back.transcript.is_empty());
+    assert_eq!(
+        back.pending_permission.as_ref().map(|p| p.request_id),
+        Some(9)
+    );
+    assert!(back.turn_in_flight);
+}
+
+#[test]
+fn the_started_agents_first_prompt_goes_to_it() {
+    let mut m = fleet_model();
+    let _ = update(&mut m, ai_new());
+
+    let _ = update(&mut m, key("x"));
+    let effects = update(&mut m, key("<CR>"));
+
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::AiSubmitTo { agent, text }] if *agent == STARTED && text == "x"
+        ),
+        "{effects:?}"
+    );
+}
+
+/// A turn the parked agent ends after `:View ai new` reads as done, and so
+/// does one that ended unseen before it.
+#[test]
+fn new_agent_leaves_the_parked_agents_turn_to_it() {
+    use crate::native::fleet::AgentAttention::{Done, Working};
+    let mut running = fleet_model();
+    running.ai_panel_mut().turn_in_flight = true;
+    let _ = update(&mut running, ai_new());
+    assert_eq!(row_of(&running, AgentId::FIRST).attention, Working);
+    let _ = update(&mut running, from_agent(AgentId::FIRST, turn_ended_event()));
+    assert_eq!(row_of(&running, AgentId::FIRST).attention, Done);
+
+    let mut unseen = closed_fleet_model();
+    let _ = update(&mut unseen, Msg::Ai(turn_ended_event()));
+    assert_eq!(row_of(&unseen, AgentId::FIRST).attention, Done);
+    let _ = update(&mut unseen, ai_new());
+    assert_eq!(
+        row_of(&unseen, AgentId::FIRST).attention,
+        Done,
+        "opening the new conversation must not mark the parked one read"
+    );
+}
+
+/// A trusted project with the fleet on and the panel closed, its agent
+/// running a session.
+fn closed_fleet_model() -> Model {
+    let mut m = model();
+    m.ai_trusted = true;
+    m.fleet_mut().set_enabled(true);
+    m.ai_panel_mut().session_id = Some("s1".to_string());
+    m
+}
+
+#[test]
+fn new_agent_leaves_the_editors_reviews_with_the_agent_that_proposed_them() {
+    let mut m = live_review_model();
+    m.fleet_mut().set_enabled(true);
+    m.ai_panel_mut().session_id = Some("s1".to_string());
+    let _ = update(
+        &mut m,
+        diff_proposed(2, "/tmp/second.rs", Some("x\n"), "y\n"),
+    );
+    let (open, queued) = (
+        m.ai_panel().pending_diff.clone(),
+        m.ai_panel().pending_diff_next.clone(),
+    );
+
+    let _ = update(&mut m, ai_new());
+
+    assert_eq!(m.ai_panel().pending_diff, open);
+    assert_eq!(m.ai_panel().pending_diff_next, queued);
+    let effects = update(&mut m, review_msg("leave"));
+    assert_eq!(
+        agent_commands(&effects),
+        vec![(AgentId::FIRST, AiCommand::DiscardProposal { request_id: 1 })]
+    );
+    let said = |line: &String| line.contains("discarded the proposal");
+    let started = panel_transcript_texts_at(&m, 120);
+    assert!(!started.iter().any(said), "{started:?}");
+    let first = review_lines_of(&mut m, AgentId::FIRST);
+    assert!(first.iter().any(said), "{first:?}");
+}
+
+#[test]
+fn a_file_read_in_flight_is_answered_at_its_agent_after_new_agent() {
+    let mut m = fleet_model();
+    let generation = load_generation(&update(&mut m, Msg::Ai(read_event(4, FLEET_FILE_A))));
+
+    let _ = update(&mut m, ai_new());
+    let effects = update(
+        &mut m,
+        Msg::HiddenBufferLoaded {
+            generation,
+            buf: Some(BufferHandle(3)),
+            created: true,
+            changedtick: 1,
+        },
+    );
+    let read = match rpc_calls(&effects).as_slice() {
+        [RpcCall::AiFsRead { request_id, .. }] => *request_id,
+        other => panic!("expected one AiFsRead, got {other:?}"),
+    };
+    let reply = update(
+        &mut m,
+        Msg::AiFsReadReply {
+            request_id: read,
+            result: Ok("a".to_string()),
+        },
+    );
+
+    assert_eq!(
+        agent_commands(&reply),
+        vec![(
+            AgentId::FIRST,
+            AiCommand::FsReadReply {
+                request_id: 4,
+                result: Ok("a".to_string())
+            }
+        )]
+    );
+}
+
+/// The started agent is the one that changed what it waits on last, so
+/// the list puts it after the agent that was there first.
+#[test]
+fn the_started_agent_is_listed_after_the_one_before_it() {
+    let mut m = fleet_model();
+    let revision = m.fleet().revision();
+
+    let _ = update(&mut m, ai_new());
+
+    assert_ne!(m.fleet().revision(), revision);
+    assert!(row_of(&m, STARTED).edge > row_of(&m, AgentId::FIRST).edge);
+    let order: Vec<AgentId> = m
+        .fleet()
+        .rows(m.ai_panel(), &|_| None)
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(order, vec![AgentId::FIRST, STARTED]);
+}
+
+#[test]
+fn new_agent_with_the_panel_closed_opens_it_on_the_new_conversation() {
+    let mut m = closed_fleet_model();
+    assert!(!m.ai_panel_overlay_open());
+
+    let _ = update(&mut m, ai_new());
+
+    assert_eq!(m.fleet().focused(), STARTED);
+    assert!(m.ai_panel_overlay_open());
+    assert!(m.ai_panel().focused);
+}
+
+#[test]
+fn new_agent_in_a_windowed_panel_opens_its_window() {
+    let mut m = windowed_agent_model();
+    m.fleet_mut().set_enabled(true);
+    m.ai_panel_mut().session_id = Some("s1".to_string());
+
+    let effects = update(&mut m, ai_new());
+
+    assert_eq!(m.fleet().focused(), STARTED);
+    let _ = opened_generation(&effects);
+}
+
+#[test]
+fn new_agent_is_refused_at_eight() {
+    let mut m = fleet_model();
+    while m.fleet().count() < crate::native::fleet::MAX_AGENTS {
+        let _ = m
+            .fleet_mut()
+            .add(crate::native::ai_panel::AiPanelState::new());
+    }
+    m.ai_panel_mut().push_input("typed");
+    let before = fleet_state_of(&m);
+    m.dirty = false;
+
+    let _ = update(&mut m, ai_new());
+
+    assert_eq!(fleet_state_of(&m), before);
+    assert!(m.dirty, "the notice is painted");
+    let shown = visible_texts(&m);
+    assert!(
+        shown
+            .iter()
+            .any(|t| t.contains("Eight agents are running, the most view runs at once")),
+        "{shown:?}"
+    );
+}
+
+/// An empty conversation with no session is the agent to use: pressing
+/// the key again on it opens that conversation, as `:View ai open` does,
+/// and starts no other.
+#[test]
+fn new_agent_on_an_empty_conversation_opens_it_and_starts_no_other() {
+    let fresh = || {
+        let mut m = model();
+        m.ai_trusted = true;
+        m.fleet_mut().set_enabled(true);
+        m
+    };
+    let (mut opened, mut started) = (fresh(), fresh());
+    let open = Msg::FeatureInvoke {
+        generation: None,
+        feature: "ai".to_string(),
+        verb: "open".to_string(),
+    };
+
+    let by_open = update(&mut opened, open);
+    let by_new = update(&mut started, ai_new());
+
+    assert_eq!(format!("{by_new:?}"), format!("{by_open:?}"));
+    assert_eq!(front_of(&started), front_of(&opened));
+    assert_eq!(fleet_state_of(&started), fleet_state_of(&opened));
+    for _ in 0..6 {
+        let _ = update(&mut started, ai_new());
+    }
+    assert_eq!(started.fleet().count(), 1);
+    assert_eq!(started.fleet().focused(), AgentId::FIRST);
+}
+
+/// Each part of a conversation that is not empty makes the key start
+/// another agent and park that conversation.
+#[test]
+fn new_agent_beside_any_conversation_that_holds_something_starts_one() {
+    type Setup = (&'static str, fn(&mut Model));
+    let setups: [Setup; 6] = [
+        ("a session", |m| {
+            m.ai_panel_mut().session_id = Some("s1".to_string());
+        }),
+        ("a transcript", |m| {
+            m.ai_panel_mut()
+                .transcript
+                .record_review("kept".to_string());
+        }),
+        ("one typed character", |m| {
+            let _ = update(m, key("x"));
+        }),
+        ("a question", |m| {
+            let _ = update(m, permission_requested_msg(9, everyday_options()));
+        }),
+        ("a running turn", |m| m.ai_panel_mut().turn_in_flight = true),
+        ("a crash banner", |m| {
+            m.ai_panel_mut().local_error = Some("crashed".to_string());
+        }),
+    ];
+    for (holding, setup) in setups {
+        let mut m = entered_ai_panel_model();
+        m.fleet_mut().set_enabled(true);
+        setup(&mut m);
+        let parked = front_of(&m);
+
+        let _ = update(&mut m, ai_new());
+
+        assert_eq!(m.fleet().count(), 2, "{holding}");
+        assert_eq!(m.fleet().focused(), STARTED, "{holding}");
+        bring_to_front(&mut m, AgentId::FIRST);
+        assert_eq!(front_of(&m), parked, "{holding}: parked whole");
+    }
+}
+
+#[test]
+fn new_agent_is_refused_when_the_fleet_is_off() {
+    for trusted in [true, false] {
+        let mut m = model();
+        m.ai_trusted = trusted;
+        m.ai_panel_mut().push_input("typed");
+        let before = fleet_state_of(&m);
+        m.dirty = false;
+
+        let _ = update(&mut m, ai_new());
+
+        assert_eq!(fleet_state_of(&m), before, "trusted: {trusted}");
+        assert!(m.dirty, "trusted: {trusted}: the notice is painted");
+        let shown = visible_texts(&m);
+        assert!(
+            shown
+                .iter()
+                .any(|t| t.contains("Agent list is off: set [ai] fleet = true")),
+            "trusted: {trusted}: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn new_agent_waits_for_trust_like_the_panel_does() {
+    let mut m = model();
+    m.fleet_mut().set_enabled(true);
+    m.ai_panel_mut().session_id = Some("s1".to_string());
+
+    let _ = update(&mut m, ai_new());
+
+    assert!(
+        matches!(
+            m.overlays().last().map(|o| &o.kind),
+            Some(OverlayKind::Prompt(_))
+        ),
+        "{:?}",
+        m.overlays()
+    );
+    assert_eq!(m.fleet().count(), 1);
+    assert_eq!(m.fleet().focused(), AgentId::FIRST);
+
+    let _ = update(
+        &mut m,
+        Msg::AiTrustResolved {
+            trusted: false,
+            verb: "new".to_string(),
+        },
+    );
+    assert_eq!(m.fleet().count(), 1, "declined");
+
+    let _ = update(
+        &mut m,
+        Msg::AiTrustResolved {
+            trusted: true,
+            verb: "new".to_string(),
+        },
+    );
+    assert_eq!(m.fleet().count(), 2);
+    assert_eq!(m.fleet().focused(), STARTED);
+    assert!(m.ai_panel_overlay_open());
+}
+
 /// Everything about the agent in front that an event from another agent
 /// could reach.
 fn front_of(m: &Model) -> impl PartialEq + std::fmt::Debug {

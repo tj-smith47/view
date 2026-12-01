@@ -4,6 +4,7 @@ use super::*;
 use crate::config::KeysConfig;
 use view_core::native::chords::{desktop_chord, desktop_chords};
 use view_core::native::keys::{key_tokens, lhs_keys, Direction};
+use view_core::native::mappings::FLEET_VERBS;
 
 /// The owned half of an [`Inputs`], for a test to move keys on.
 #[derive(Clone)]
@@ -15,6 +16,7 @@ struct Fixture {
     profile: KeyProfile,
     modifier: DesktopModifier,
     ai: bool,
+    fleet: bool,
     dvr: bool,
     leader: Option<String>,
 }
@@ -30,6 +32,7 @@ impl Fixture {
             profile,
             modifier,
             ai: true,
+            fleet: true,
             dvr: true,
             leader: None,
         }
@@ -44,6 +47,7 @@ impl Fixture {
             profile: self.profile,
             modifier: self.modifier,
             ai: self.ai,
+            fleet: self.fleet,
             dvr: self.dvr,
             leader: self.leader.as_deref(),
         }
@@ -335,6 +339,30 @@ fn the_sidebar_keys_are_held_exactly_while_a_surface_answers_them() {
 }
 
 #[test]
+fn the_fleet_keys_are_held_only_while_the_agent_panel_and_the_fleet_are_on() {
+    let fleet_key = |spec: &MappingSpec| spec.feature == "ai" && FLEET_VERBS.contains(&spec.verb);
+    for (ai, fleet, held) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let mut case = Fixture::new(KeyProfile::Editor, DesktopModifier::Alt);
+        case.ai = ai;
+        case.fleet = fleet;
+        let specs = case.settle().specs;
+        let name = format!("ai {ai}, fleet {fleet}");
+        assert_eq!(specs.iter().any(fleet_key), held, "{name}: {specs:?}");
+        assert_eq!(
+            specs
+                .iter()
+                .any(|spec| (spec.feature, spec.verb) == ("ai", "toggle")),
+            ai,
+            "{name}: {specs:?}"
+        );
+    }
+}
+
+#[test]
 fn swapped_keys_a_disabled_feature_s_key_and_a_chain_settle_as_written() {
     let at = |key: &str| UI_KEYS.iter().position(|ui| ui.key == key).unwrap();
     let defaults = KeysConfig::default().ui_lhs().clone();
@@ -396,7 +424,7 @@ fn every_row_a_run_puts_back_prints_its_default_with_the_notice_under_it() {
     let defaults = resolved(ON);
     let printed = |config: &ResolvedConfig, row: (&str, &str)| {
         config
-            .held_rows(DesktopModifier::Alt, true, None)
+            .held_rows(DesktopModifier::Alt, true, true, None)
             .0
             .into_iter()
             .find(|(key, _, _)| (key.table, key.key) == row)
@@ -416,7 +444,9 @@ fn every_row_a_run_puts_back_prints_its_default_with_the_notice_under_it() {
             .find_map(|key| {
                 let toml = format!("{ON}{}.{} = {key:?}\n", row.0, row.1);
                 let config = resolved(&toml);
-                let put_back = config.held_keys(DesktopModifier::Alt, true, None).put_back;
+                let put_back = config
+                    .held_keys(DesktopModifier::Alt, true, true, None)
+                    .put_back;
                 put_back
                     .iter()
                     .any(|back| (back.table, back.key) == row)
@@ -425,7 +455,7 @@ fn every_row_a_run_puts_back_prints_its_default_with_the_notice_under_it() {
         let Some((key, config)) = held else {
             panic!("[{}] {} takes no key another feature holds", row.0, row.1);
         };
-        let notices = config.held_rows(DesktopModifier::Alt, true, None).1;
+        let notices = config.held_rows(DesktopModifier::Alt, true, true, None).1;
         assert_eq!(
             printed(&config, row),
             Some((moved.defaults.join(", "), Source::Derived)),
@@ -454,7 +484,7 @@ fn every_row_a_run_puts_back_prints_its_default_with_the_notice_under_it() {
 #[test]
 fn dvr_scrub_on_the_gaps_key_prints_its_own_default() {
     let config = resolved("[dvr]\nenabled = true\n[keys]\ndvr_scrub = \"<leader>ug\"\n");
-    let (rows, notices) = config.held_rows(DesktopModifier::Alt, true, None);
+    let (rows, notices) = config.held_rows(DesktopModifier::Alt, true, true, None);
     let row = rows
         .iter()
         .find(|(key, _, _)| (key.table, key.key) == ("keys", "dvr_scrub"))
@@ -502,7 +532,7 @@ fn a_row_on_one_of_its_own_defaults_keeps_it_against_a_row_moved_onto_it() {
     let config = resolved(
         "[keys]\nsidebar_wider = \"<C-w><lt>\"\nsidebar_narrower = [\"<C-w><lt>\", \"<M-.>\"]\n",
     );
-    let settled = config.held_keys(DesktopModifier::Alt, true, None);
+    let settled = config.held_keys(DesktopModifier::Alt, true, true, None);
     let rows: Vec<_> = settled.put_back.iter().map(|p| (p.table, p.key)).collect();
     assert_eq!(rows, [("keys", "sidebar_wider")], "{:?}", settled.notices);
     assert_eq!(settled.notices.len(), 1, "{:?}", settled.notices);
@@ -573,7 +603,7 @@ fn a_listing_spells_every_unmoved_chord_with_the_modifier_the_run_holds() {
         let config = resolved(&format!(
             "[keys]\nprofile = \"desktop\"\ntoggle_gaps = {chord:?}\n"
         ));
-        let (rows, notices) = config.held_rows(modifier, true, None);
+        let (rows, notices) = config.held_rows(modifier, true, true, None);
         assert_eq!(notices.len(), 1, "{modifier:?}: {notices:?}");
         let mut chords = 0;
         for (key, value, source) in rows
@@ -600,7 +630,7 @@ fn a_keys_value_the_resolver_refused_prints_as_the_default_it_is() {
     let defaults = resolved("");
     let row = |config: &ResolvedConfig, key: &str| {
         config
-            .held_rows(DesktopModifier::Alt, true, None)
+            .held_rows(DesktopModifier::Alt, true, true, None)
             .0
             .into_iter()
             .find(|(row, _, _)| (row.table, row.key) == ("keys", key))

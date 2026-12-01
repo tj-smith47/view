@@ -1138,6 +1138,20 @@ fn native_layers(model: &Model, open: &Overlay) -> impl Iterator<Item = Layer> {
     gutter.into_iter().chain(framed).chain(picture)
 }
 
+/// The agent panel's view at `height` x `width`. While a second agent
+/// runs, the title starts with the number of the agent in front.
+#[must_use]
+pub fn agent_panel_view(model: &Model, height: u16, width: u16, has_keyboard: bool) -> AiPanelView {
+    let mut view = model
+        .ai_panel()
+        .view(usize::from(height), usize::from(width), has_keyboard);
+    let fleet = model.fleet();
+    if fleet.count() > 1 {
+        view.title = format!("Agent {} · {}", fleet.focused().shown(), view.title);
+    }
+    view
+}
+
 /// The paint-facing layer content for one overlay's feature state, or
 /// `None` for an overlay with nothing to paint.
 ///
@@ -1177,9 +1191,10 @@ fn layer_kind(model: &Model, kind: &OverlayKind, height: u16, width: u16) -> Opt
         // to the whole terminal would page past rows the panel never
         // showed. The width is what its composer wraps at, and one taken
         // from the terminal would break the prompt past the frame's edge.
-        OverlayKind::Ai => Some(LayerKind::Ai(model.ai_panel().view(
-            usize::from(height),
-            usize::from(width),
+        OverlayKind::Ai => Some(LayerKind::Ai(agent_panel_view(
+            model,
+            height,
+            width,
             model.ai_panel().focused,
         ))),
         _ => None,
@@ -3720,6 +3735,44 @@ mod tests {
         // configuration (`set guicursor=`) where a bar is forbidden.
         model.engine.mode.cursor_style_enabled = true;
         model
+    }
+
+    /// The title names the agent in front only while a second agent runs.
+    #[test]
+    fn the_panel_title_numbers_its_agent_once_a_second_one_runs() {
+        let mut model = model_with_panel("");
+        let alone = model.ai_panel().view(24, 30, false).title;
+        assert_eq!(agent_panel_view(&model, 24, 30, false).title, alone);
+
+        let second = model
+            .fleet_mut()
+            .add(view_core::native::ai_panel::AiPanelState::new())
+            .expect("a second agent fits");
+
+        assert_eq!(
+            agent_panel_view(&model, 24, 30, false).title,
+            format!("Agent 1 · {alone}")
+        );
+        let mut front = std::mem::replace(
+            &mut model.ai_panel,
+            view_core::native::ai_panel::AiPanelState::new(),
+        );
+        let _ = model.fleet_mut().focus(second, &mut front);
+        model.ai_panel = front;
+        assert_eq!(
+            agent_panel_view(&model, 24, 30, false).title,
+            format!("Agent 2 · {alone}")
+        );
+        let surface = render(&model);
+        let painted = surface
+            .layers
+            .iter()
+            .find_map(|l| match &l.kind {
+                LayerKind::Ai(view) => Some(view.title.clone()),
+                _ => None,
+            })
+            .expect("the panel overlay is open");
+        assert!(painted.starts_with("Agent 2 · "), "{painted}");
     }
 
     /// The cell the caret is on, and the text of the row it is on, read off

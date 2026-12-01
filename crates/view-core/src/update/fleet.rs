@@ -3,9 +3,63 @@
 use crate::model::Model;
 use crate::msg::Effect;
 use crate::native::ai_event::{AgentId, AiEvent};
+use crate::native::ai_panel::AiPanelState;
 use crate::native::fleet::{attention, AgentAttention, HeldProposal, Parked};
 
 use super::ai::{dropped_for_full_slots, dropped_with_session, on_ai_event, proposal_hunks};
+use super::invoke::enter_ai_panel;
+
+/// What a fleet verb answers while `[ai] fleet` is off.
+const FLEET_OFF: &str = "Agent list is off: set [ai] fleet = true";
+
+/// What `:View ai new` answers when `MAX_AGENTS` already run.
+const FLEET_FULL: &str = "Eight agents are running, the most view runs at once";
+
+/// `:View ai new`: parks the conversation in front, typed prompt and
+/// unanswered question included, and opens an empty one for a new agent
+/// session with the keyboard in it. The session starts on its first
+/// prompt. A conversation in front that holds nothing is the one to use,
+/// so it is opened as `:View ai open` opens it and no agent is added.
+/// Refused with a notice when `MAX_AGENTS` already run.
+pub(super) fn new_agent(model: &mut Model) -> Vec<Effect> {
+    if holds_nothing(model.ai_panel()) {
+        return enter_ai_panel(model);
+    }
+    let Some(id) = model.fleet_mut().add(AiPanelState::new()) else {
+        return notice(model, FLEET_FULL);
+    };
+    let Model {
+        fleet, ai_panel, ..
+    } = model;
+    // a session started this instant has proposed nothing
+    let _held = fleet.focus(id, ai_panel);
+    fleet.note_edge(ai_panel);
+    // the panel may already be open and entered, which opening it again
+    // does not repaint
+    model.dirty = true;
+    enter_ai_panel(model)
+}
+
+/// Whether `panel` has no session, no transcript, no typed text, no
+/// question, no running turn and no crash banner.
+fn holds_nothing(panel: &AiPanelState) -> bool {
+    panel.session_id.is_none()
+        && panel.transcript.is_empty()
+        && panel.input().is_empty()
+        && panel.pending_permission.is_none()
+        && !panel.turn_in_flight
+        && panel.local_error.is_none()
+}
+
+/// Refuses a fleet verb while `[ai] fleet` is off.
+pub(super) fn refuse_fleet_off(model: &mut Model) -> Vec<Effect> {
+    notice(model, FLEET_OFF)
+}
+
+fn notice(model: &mut Model, text: &str) -> Vec<Effect> {
+    model.dirty = true;
+    model.engine.record_native_notice(text.to_owned(), false)
+}
 
 /// Folds `event` from `agent` into the conversation it belongs to: the one
 /// in front when `agent` is focused, else that agent's parked one. An event
