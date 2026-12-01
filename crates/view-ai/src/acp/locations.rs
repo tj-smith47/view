@@ -14,29 +14,32 @@ pub(crate) const MAX_LOCATIONS: usize = 16;
 /// The locations `tool_call` names, in its order, at most [`MAX_LOCATIONS`].
 ///
 /// An entry is dropped when its `path` is not a string, is not absolute,
-/// holds a NUL byte, or climbs with a `..` component: ACP paths are
-/// absolute, no file's name holds a NUL, and a path that climbs names a
-/// file other than the one it spells. A `line` that is not
-/// a whole number from 1 to `u32::MAX` leaves the path without a line.
-pub(crate) fn decode_locations(tool_call: Option<&Value>) -> Vec<AgentLocation> {
+/// names a device or a share other than the one `root` is on (see
+/// [`view_core::path::is_on_root_volume`]), holds a NUL byte, or climbs
+/// with a `..` component: ACP paths are absolute, opening another share or
+/// a device reaches another host or the device, no file's name holds a
+/// NUL, and a path that climbs names a file other than the one it spells.
+/// A `line` that is not a whole number from 1 to `u32::MAX` leaves the path
+/// without a line.
+pub(crate) fn decode_locations(tool_call: Option<&Value>, root: &Path) -> Vec<AgentLocation> {
     tool_call
         .and_then(|call| call.get("locations"))
         .and_then(Value::as_array)
         .map(|entries| {
             entries
                 .iter()
-                .filter_map(location)
+                .filter_map(|raw| location(raw, root))
                 .take(MAX_LOCATIONS)
                 .collect()
         })
         .unwrap_or_default()
 }
 
-fn location(raw: &Value) -> Option<AgentLocation> {
+fn location(raw: &Value, root: &Path) -> Option<AgentLocation> {
     let spelled = raw.get("path")?.as_str()?;
     let path = Path::new(spelled);
     if spelled.contains('\0')
-        || !path.is_absolute()
+        || !view_core::path::is_on_root_volume(path, root)
         || path.components().any(|part| part == Component::ParentDir)
     {
         return None;
@@ -72,7 +75,14 @@ mod tests {
     }
 
     fn decode(locations: Value) -> Vec<AgentLocation> {
-        decode_locations(Some(&json!({ "toolCallId": "c", "locations": locations })))
+        decode_under(locations, &absolute(""))
+    }
+
+    fn decode_under(locations: Value, root: &Path) -> Vec<AgentLocation> {
+        decode_locations(
+            Some(&json!({ "toolCallId": "c", "locations": locations })),
+            root,
+        )
     }
 
     #[test]
@@ -106,6 +116,46 @@ mod tests {
                 line: None
             }]
         );
+    }
+
+    /// A device, or a share other than the root's, names no file the
+    /// session reaches, and opening one reaches another host or a device.
+    /// A drive path, and a path on the root's own share, is kept.
+    #[cfg(windows)]
+    #[test]
+    fn a_device_or_foreign_share_location_is_dropped() {
+        use view_test_support::{
+            WINDOWS_DEVICE_PATHS, WINDOWS_DRIVE_PATHS, WINDOWS_OTHER_SHARE_PATHS,
+            WINDOWS_SHARE_PATHS, WINDOWS_SHARE_ROOT,
+        };
+        let share_root = Path::new(WINDOWS_SHARE_ROOT);
+        for device in WINDOWS_DEVICE_PATHS {
+            for spelled in [device.to_owned(), device.replace('\\', "/")] {
+                let entry = json!([{ "path": spelled, "line": 3 }]);
+                assert!(decode_under(entry, share_root).is_empty(), "{spelled:?}");
+            }
+        }
+        for other in WINDOWS_OTHER_SHARE_PATHS {
+            assert!(
+                decode_under(json!([{ "path": other }]), share_root).is_empty(),
+                "{other:?}"
+            );
+        }
+        for share in WINDOWS_SHARE_PATHS {
+            assert!(decode(json!([{ "path": share }])).is_empty(), "{share:?}");
+            assert_eq!(
+                decode_under(json!([{ "path": share }]), share_root).len(),
+                1,
+                "{share:?}"
+            );
+        }
+        for drive in WINDOWS_DRIVE_PATHS {
+            assert_eq!(
+                decode_under(json!([{ "path": drive }]), share_root).len(),
+                1,
+                "{drive:?}"
+            );
+        }
     }
 
     #[test]
@@ -197,8 +247,9 @@ mod tests {
 
     #[test]
     fn no_locations_or_a_list_of_another_type_decodes_to_none() {
-        assert!(decode_locations(None).is_empty());
-        assert!(decode_locations(Some(&json!({ "toolCallId": "c" }))).is_empty());
+        let root = absolute("");
+        assert!(decode_locations(None, &root).is_empty());
+        assert!(decode_locations(Some(&json!({ "toolCallId": "c" })), &root).is_empty());
         assert!(decode(json!(null)).is_empty());
         assert!(decode(json!({ "path": text(&absolute("a.rs")) })).is_empty());
         assert!(decode(json!("a.rs")).is_empty());

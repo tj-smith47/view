@@ -1,6 +1,117 @@
 //! The spelling of a resolved path that nvim and a user write.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf, Prefix};
+
+/// Whether an agent may name `path` in a session rooted at `root`. `path`
+/// is absolute and, on Windows, starts with a drive letter (`C:\`,
+/// `\\?\C:\`) or with the share `root` is on, and is no device (see
+/// [`names_a_device`]). Opening another share reaches another host, and
+/// opening a device reaches the device. `\\?\UNC\host\share` and
+/// `\\host\share` are one share. Server and share names are compared
+/// ignoring ASCII case, as Windows compares them; a name that differs
+/// only in non-ASCII case is refused. On unix this is [`Path::is_absolute`].
+#[must_use]
+pub fn is_on_root_volume(path: &Path, root: &Path) -> bool {
+    if !path.is_absolute() || names_a_device(path) {
+        return false;
+    }
+    match prefix(path) {
+        None | Some(Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => true,
+        Some(path) => match (share(path), prefix(root).and_then(share)) {
+            (Some((server, share)), Some((root_server, root_share))) => {
+                server.eq_ignore_ascii_case(root_server) && share.eq_ignore_ascii_case(root_share)
+            }
+            _ => false,
+        },
+    }
+}
+
+/// Whether `path` names a Windows device: a `\\.\` path, a `\\?\` path
+/// that is neither a drive (`\\?\C:\`) nor a share (`\\?\UNC\`), a
+/// share whose server is `.` or `?` (`\\?\UNC\.\pipe`, and `//?/`, which
+/// std reads as a share whose server is `?` and Windows opens as a
+/// device), or a path with a component whose stem is a reserved DOS device
+/// name (`C:\x\NUL`, `C:\x\COM1.txt`). Never true on unix.
+#[must_use]
+pub fn names_a_device(path: &Path) -> bool {
+    let prefixed = match prefix(path) {
+        Some(Prefix::DeviceNS(_) | Prefix::Verbatim(_)) => true,
+        Some(prefix) => share(prefix).is_some_and(|(server, _)| server == "." || server == "?"),
+        None => false,
+    };
+    prefixed
+        || cfg!(windows)
+            && path.components().any(
+                |part| matches!(part, Component::Normal(name) if is_reserved_device_name(name)),
+            )
+}
+
+/// The names Windows opens as a device in any directory, with any
+/// extension.
+const RESERVED_DEVICE_NAMES: [&str; 32] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM0",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT0",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
+    "CONIN$",
+    "CONOUT$",
+];
+
+/// Whether Windows opens a file named `name` as a device: its stem, cut at
+/// the first `.` or `:` with trailing spaces trimmed, is one of
+/// [`RESERVED_DEVICE_NAMES`] in any ASCII case.
+fn is_reserved_device_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let stem = name
+        .split(['.', ':'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    RESERVED_DEVICE_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(stem))
+}
+
+/// The server and share of a share prefix in either spelling.
+fn share(prefix: Prefix<'_>) -> Option<(&std::ffi::OsStr, &std::ffi::OsStr)> {
+    match prefix {
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => Some((server, share)),
+        _ => None,
+    }
+}
+
+fn prefix(path: &Path) -> Option<Prefix<'_>> {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => Some(prefix.kind()),
+        _ => None,
+    }
+}
 
 /// `path` without the `\\?\` or `\\?\UNC\` prefix Windows puts on a path
 /// [`std::fs::canonicalize`] resolves, where what follows is a drive or a
@@ -27,6 +138,7 @@ pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use std::ffi::OsStr;
 
     /// A resolved directory is spelled as its own unresolved spelling is, so
     /// the two name the directory alike wherever it has no link or short
@@ -37,5 +149,133 @@ mod tests {
         let resolved = without_verbatim_prefix(std::fs::canonicalize(&*dir).unwrap());
         assert_eq!(resolved, dir.path());
         assert!(!resolved.to_string_lossy().starts_with(r"\\?\"));
+    }
+
+    /// A name is a device when its stem, cut at the first `.` or `:` with
+    /// trailing spaces trimmed, is a reserved DOS device name in any ASCII
+    /// case. A longer name that starts with one is a file.
+    #[test]
+    fn a_reserved_device_name_is_read_from_its_stem() {
+        for reserved in [
+            "COM1",
+            "LPT1.txt",
+            "aux",
+            "CONIN$",
+            "conout$",
+            "PRN",
+            "NUL",
+            "nul",
+            "con.tar.gz",
+            "COM1 .txt",
+            "COM1 ",
+            "AUX:stream",
+            "COM0",
+            "LPT9",
+            "COM\u{b9}",
+            "lpt\u{b3}.log",
+            "aux.d",
+        ] {
+            assert!(
+                is_reserved_device_name(OsStr::new(reserved)),
+                "{reserved:?}"
+            );
+        }
+        for file in [
+            "console.rs",
+            "COM10",
+            "nul_check.rs",
+            "CONIN",
+            "COM",
+            "LPT",
+            "xcon",
+            "COM\u{b9}0",
+            ".con",
+            "",
+            " CONX",
+        ] {
+            assert!(!is_reserved_device_name(OsStr::new(file)), "{file:?}");
+        }
+    }
+
+    /// On unix a doubled leading slash is an ordinary local path, so only
+    /// absoluteness decides whatever the root, and nothing is a device.
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_path_is_on_the_root_volume_whenever_it_is_absolute() {
+        for root in ["/view", "//host/share"] {
+            for local in ["/view/a.rs", "//host/share/f", "//other/x", "//./pipe/x"] {
+                assert!(
+                    is_on_root_volume(Path::new(local), Path::new(root)),
+                    "{local:?} {root:?}"
+                );
+            }
+            for relative in ["view/a.rs", "./a.rs", ""] {
+                assert!(
+                    !is_on_root_volume(Path::new(relative), Path::new(root)),
+                    "{relative:?}"
+                );
+            }
+        }
+        for path in [
+            "//./pipe/x",
+            "//?/GLOBALROOT/f",
+            "/dev/sda",
+            "/x/COM1",
+            "/x/nul.txt",
+        ] {
+            assert!(!names_a_device(Path::new(path)), "{path:?}");
+        }
+    }
+
+    /// A drive-letter path is accepted under any root, a path on the root's
+    /// own share is accepted in either spelling and any ASCII case, and
+    /// another share, another server or a device is refused.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_is_on_the_root_volume_only_on_a_drive_or_the_roots_share() {
+        use view_test_support::{
+            WINDOWS_DEVICE_PATHS, WINDOWS_DRIVE_PATHS, WINDOWS_OTHER_SHARE_PATHS,
+            WINDOWS_SHARE_PATHS, WINDOWS_SHARE_ROOT,
+        };
+        for root in [r"C:\view", WINDOWS_SHARE_ROOT, r"\\?\UNC\host\share\proj"] {
+            let root = Path::new(root);
+            for device in WINDOWS_DEVICE_PATHS {
+                for spelled in [device.to_owned(), device.replace('\\', "/")] {
+                    assert!(names_a_device(Path::new(&spelled)), "{spelled:?}");
+                    assert!(!is_on_root_volume(Path::new(&spelled), root), "{spelled:?}");
+                }
+            }
+            for other in WINDOWS_OTHER_SHARE_PATHS {
+                assert!(
+                    !is_on_root_volume(Path::new(other), root),
+                    "{other:?} {root:?}"
+                );
+            }
+            for drive in WINDOWS_DRIVE_PATHS {
+                assert!(
+                    is_on_root_volume(Path::new(drive), root),
+                    "{drive:?} {root:?}"
+                );
+            }
+            for relative in [r"view\a.rs", r"\view\a.rs", "C:view.rs"] {
+                assert!(
+                    !is_on_root_volume(Path::new(relative), root),
+                    "{relative:?}"
+                );
+            }
+        }
+        for share in WINDOWS_SHARE_PATHS {
+            assert!(!names_a_device(Path::new(share)), "{share:?}");
+            assert!(
+                !is_on_root_volume(Path::new(share), Path::new(r"C:\view")),
+                "{share:?}"
+            );
+            for root in [WINDOWS_SHARE_ROOT, r"\\?\UNC\host\share\proj"] {
+                assert!(
+                    is_on_root_volume(Path::new(share), Path::new(root)),
+                    "{share:?} {root:?}"
+                );
+            }
+        }
     }
 }

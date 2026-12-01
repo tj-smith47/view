@@ -1013,6 +1013,11 @@ pub enum HiddenPathRefusal {
     /// boundaries, so a set keyed to this build's separator would refuse
     /// different spellings on either side of the wire.
     TrailingSeparator,
+    /// A Windows device (see `view_core::path::names_a_device`). `bufadd`
+    /// on one opens the device. A share passes: a workspace on a share
+    /// names its files on that share, and every path an agent sends was
+    /// already held to the workspace root's own share upstream.
+    Device,
 }
 
 impl std::fmt::Display for HiddenPathRefusal {
@@ -1021,6 +1026,7 @@ impl std::fmt::Display for HiddenPathRefusal {
             Self::Blank => "a blank path",
             Self::Relative => "a relative path",
             Self::TrailingSeparator => "a path ending in a separator",
+            Self::Device => "a device path",
         })
     }
 }
@@ -1035,9 +1041,12 @@ impl std::fmt::Display for HiddenPathRefusal {
 /// Mirrored on the nvim side by `LOAD_HIDDEN_CHUNK`'s own blank and
 /// trailing-separator refusals (the relative case has no mirror by design:
 /// nvim's cwd is the *correct* authority for a relative spelling, and the
-/// divergence is entirely on this side), and upstream of both by
-/// `view_ai`'s ACP boundary, which drops a proposal whose path is off the
-/// wire's own absolute-path contract before either is reached.
+/// divergence is entirely on this side). The device case has no mirror
+/// either: the chunk reaches nvim only through `load_hidden`, after
+/// this refusal, and a Lua copy would have to parse Windows prefixes from
+/// the string. Upstream of both, `view_ai`'s ACP boundary drops a proposal
+/// whose path is off the wire's own absolute-path contract before either is
+/// reached.
 #[must_use]
 pub fn hidden_path_refusal(path: &str) -> Option<HiddenPathRefusal> {
     if path.trim().is_empty() {
@@ -1048,6 +1057,9 @@ pub fn hidden_path_refusal(path: &str) -> Option<HiddenPathRefusal> {
     }
     if !std::path::Path::new(path).is_absolute() {
         return Some(HiddenPathRefusal::Relative);
+    }
+    if view_core::path::names_a_device(std::path::Path::new(path)) {
+        return Some(HiddenPathRefusal::Device);
     }
     None
 }
@@ -5375,6 +5387,30 @@ mod tests {
         }
     }
 
+    /// A device is refused. A drive path in any spelling and a share path
+    /// load, since a workspace on a share names its files there and the
+    /// agent's spelling was held to that share upstream.
+    #[cfg(windows)]
+    #[test]
+    fn a_device_spelling_is_refused() {
+        for device in view_test_support::WINDOWS_DEVICE_PATHS {
+            for spelled in [device.to_owned(), device.replace('\\', "/")] {
+                assert_eq!(
+                    hidden_path_refusal(&spelled),
+                    Some(HiddenPathRefusal::Device),
+                    "{spelled:?}"
+                );
+            }
+        }
+        for usable in view_test_support::WINDOWS_DRIVE_PATHS
+            .into_iter()
+            .chain(view_test_support::WINDOWS_SHARE_PATHS)
+            .chain(view_test_support::WINDOWS_OTHER_SHARE_PATHS)
+        {
+            assert_eq!(hidden_path_refusal(usable), None, "{usable:?}");
+        }
+    }
+
     /// A refused spelling never becomes a hold: `load_hidden` answers
     /// before it takes one, and `release_hidden` answers before it looks
     /// for one, so the two can never disagree about whether a hold exists.
@@ -5386,6 +5422,8 @@ mod tests {
             ("rel.rs", HiddenPathRefusal::Relative),
             ("/tmp/a/b.rs/", HiddenPathRefusal::TrailingSeparator),
             ("/tmp/a/b.rs\\", HiddenPathRefusal::TrailingSeparator),
+            #[cfg(windows)]
+            (r"\\.\pipe\x", HiddenPathRefusal::Device),
         ] {
             let err = h
                 .load_hidden(path, 7)

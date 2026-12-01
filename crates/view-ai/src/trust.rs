@@ -321,7 +321,8 @@ pub(crate) fn env_dir(var: &str) -> Option<PathBuf> {
 /// canonicalize-then-use pattern carries and no path-containment check can
 /// close outright. `Ok(None)` is the answer for "resolves outside `root`,"
 /// for a tail that cannot be safely resolved (see above), or for a relative
-/// `candidate` (see precondition below) -- never an `Err` for either.
+/// or non-local `candidate` (see precondition below) -- never an `Err` for
+/// either.
 ///
 /// `candidate` must be absolute. The ACP wire shapes this gates (an agent's
 /// read/write requests) always carry absolute paths, so a relative
@@ -329,8 +330,10 @@ pub(crate) fn env_dir(var: &str) -> Option<PathBuf> {
 /// filesystem fact to report -- resolving it against this process's cwd
 /// would answer a question about the wrong directory, and refusing it as
 /// `Err` would read as a filesystem problem rather than the policy refusal
-/// it is. A relative `candidate` therefore returns `Ok(None)` deterministically,
-/// without touching the filesystem at all.
+/// it is. A relative `candidate` therefore returns `Ok(None)`
+/// deterministically, without touching the filesystem at all, and so does a
+/// Windows `candidate` that names a device or a share other than the one
+/// `root` is on (see [`view_core::path::is_on_root_volume`]).
 ///
 /// Free function, not a `TrustStore` method: no store state is needed, and
 /// both the read and the write side of an agent's file access run this on
@@ -348,7 +351,9 @@ pub(crate) fn env_dir(var: &str) -> Option<PathBuf> {
 /// cannot answer the question, not that this function found an answer and
 /// it was "outside."
 pub fn path_is_contained(root: &Path, candidate: &Path) -> Result<Option<PathBuf>, TrustError> {
-    if !candidate.is_absolute() {
+    // another share or a device is refused before the lookup below, which
+    // would already contact the host or open the device
+    if !view_core::path::is_on_root_volume(candidate, root) {
         return Ok(None);
     }
     let root = std::fs::canonicalize(root).map_err(|source| TrustError::Canonicalize {
@@ -748,6 +753,30 @@ mod tests {
             None,
             "a relative candidate must be refused, not resolved against the process cwd"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A device, or a share other than the root's, is refused before any
+    /// lookup, since the lookup alone contacts the host or opens the device.
+    #[cfg(windows)]
+    #[test]
+    fn path_is_contained_refuses_a_device_or_foreign_share_candidate_without_a_lookup() {
+        use view_test_support::{
+            WINDOWS_DEVICE_PATHS, WINDOWS_OTHER_SHARE_PATHS, WINDOWS_SHARE_PATHS,
+        };
+        let root = scratch_dir("non-disk-candidate-root");
+        let refused = WINDOWS_DEVICE_PATHS
+            .into_iter()
+            .flat_map(|device| [device.to_owned(), device.replace('\\', "/")])
+            .chain(WINDOWS_OTHER_SHARE_PATHS.map(str::to_owned))
+            .chain(WINDOWS_SHARE_PATHS.map(str::to_owned));
+        for spelled in refused {
+            assert_eq!(
+                path_is_contained(&root, Path::new(&spelled)).expect("must refuse"),
+                None,
+                "{spelled:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

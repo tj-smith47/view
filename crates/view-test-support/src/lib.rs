@@ -35,6 +35,60 @@ pub mod wide_term;
 
 pub use wide_term::{widening_residue, WideTerm, Widening, WIDE_HALF};
 
+/// Windows spellings that name a device, each written with backslashes. A
+/// test refusing them also refuses each with every `\` replaced by `/`,
+/// which names a device too. std matches the `UNC` of `\\?\UNC\`
+/// case-sensitively, so `\\?\unc\` is a verbatim path that is no share.
+pub const WINDOWS_DEVICE_PATHS: [&str; 16] = [
+    r"\\.\pipe\x",
+    r"\\.\PhysicalDrive0",
+    r"\\?\GLOBALROOT\Device\HarddiskVolume1\f",
+    r"\\.\C:\f",
+    r"\\?\1:\x",
+    r"\\?\C:x",
+    r"\\?\UNC\.\pipe\x",
+    r"\\?\UNC\?\GLOBALROOT\x",
+    r"\\?\unc\host\share\f",
+    r"C:\x\COM1",
+    r"C:\x\LPT1.txt",
+    "C:/x/aux",
+    r"C:\x\CONIN$",
+    r"C:\x\PRN",
+    r"C:\x\NUL",
+    r"C:\x\aux.d\f",
+];
+
+/// A workspace root on the Windows share `\\host\share`.
+pub const WINDOWS_SHARE_ROOT: &str = r"\\host\share\proj";
+
+/// Spellings of a file on the share [`WINDOWS_SHARE_ROOT`] is on: plain,
+/// verbatim, forward-slash and in other ASCII case.
+pub const WINDOWS_SHARE_PATHS: [&str; 4] = [
+    r"\\host\share\f",
+    r"\\?\UNC\host\share\f",
+    "//host/share/f",
+    r"\\HOST\Share\f",
+];
+
+/// Files on another share of the same server and on another server.
+pub const WINDOWS_OTHER_SHARE_PATHS: [&str; 4] = [
+    r"\\host\other\f",
+    r"\\elsewhere\share\f",
+    r"\\?\UNC\elsewhere\share\f",
+    "//elsewhere/share/f",
+];
+
+/// Spellings of a file on a drive letter, accepted under any root, the last
+/// three named like a reserved device name without being one.
+pub const WINDOWS_DRIVE_PATHS: [&str; 6] = [
+    r"C:\view\a.rs",
+    "c:/view/a.rs",
+    r"\\?\C:\view\a.rs",
+    r"C:\x\console.rs",
+    r"C:\x\COM10",
+    r"C:\x\nul_check.rs",
+];
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ops::Deref;

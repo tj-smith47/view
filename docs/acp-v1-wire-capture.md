@@ -534,7 +534,10 @@ Pinned facts, as `view-ai`'s `acp::locations::decode_locations` reads them:
   drops an invalid item.
 - The schema describes `path` as the absolute file path. An entry whose
   `path` is relative, has a `..` component or holds a NUL byte is dropped
-  as well. That is view's own rule.
+  as well. On Windows an entry whose `path` names a device (a `\\.\` path,
+  `\\?\GLOBALROOT`, or a reserved name such as `NUL` or `COM1.txt`) or a
+  share other than the one the session's directory is on is dropped too.
+  That is view's own rule, and the `Diff` and `fs/*` paths follow it.
 - `line` is optional, nullable and a `uint32`. The schema's floor is 0, and
   the adapter writes 1-based lines (its `Read` location defaults to line 1),
   so a line of 0, a negative or fractional number, a value past `u32::MAX`

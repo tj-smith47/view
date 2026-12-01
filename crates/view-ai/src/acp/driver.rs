@@ -632,7 +632,7 @@ impl Driver {
         // the user decides on. The transcript entry above is emitted first
         // so the call the proposal belongs to is already on screen when the
         // review opens over it.
-        for proposal in diff_proposals(update) {
+        for proposal in diff_proposals(update, &self.cwd) {
             let fingerprint = fingerprint(&proposal);
             if proposed.iter().any(|(_, seen)| *seen == fingerprint) {
                 continue;
@@ -739,7 +739,7 @@ impl Driver {
             tool_kind,
             options,
         });
-        let locations = decode_locations(tool_call);
+        let locations = decode_locations(tool_call, &self.cwd);
         if !locations.is_empty() {
             self.shared.emit(AiEvent::PermissionLocations {
                 request_id,
@@ -1225,7 +1225,11 @@ struct DiffProposal {
 ///   *second* buffer over the same file (case 18). Both characters count on
 ///   every platform: the engine and its Lua both refuse the pair
 ///   unconditionally, and this string crossed a process boundary from an
-///   agent whose host need not be view's (case 21).
+///   agent whose host need not be view's (case 21);
+/// - on Windows, a share other than the one the session's root is on, or a
+///   device, which nvim would reach over the network or open as a device
+///   the moment the review loads its buffer (see
+///   [`view_core::path::is_on_root_volume`]).
 ///
 /// Refused here, at the boundary the agent's text crosses, rather than
 /// normalized into something plausible: a proposal names a file the user is
@@ -1239,8 +1243,8 @@ struct DiffProposal {
 /// rather than by the workspace root. An `fs/*` call has no such reader --
 /// it is the agent acting directly -- which is why that path takes the
 /// stricter test and this one does not.
-fn usable_path(path: &&str) -> bool {
-    !path.ends_with(['/', '\\']) && std::path::Path::new(path).is_absolute()
+fn usable_path(path: &str, root: &Path) -> bool {
+    !path.ends_with(['/', '\\']) && view_core::path::is_on_root_volume(Path::new(path), root)
 }
 
 /// Every decodable `"diff"` item of one tool call's content, in wire
@@ -1249,22 +1253,27 @@ fn usable_path(path: &&str) -> bool {
 /// rather than degraded to a placeholder the way rendered content is: a
 /// proposal is something the user writes into a buffer, and there is no
 /// partial version of it that is safe to offer.
-fn diff_proposals(update: &Value) -> Vec<DiffProposal> {
+fn diff_proposals(update: &Value, root: &Path) -> Vec<DiffProposal> {
     update
         .get("content")
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(diff_proposal).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| diff_proposal(item, root))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
-fn diff_proposal(item: &Value) -> Option<DiffProposal> {
+fn diff_proposal(item: &Value, root: &Path) -> Option<DiffProposal> {
     if item.get("type").and_then(Value::as_str) != Some("diff") {
         return None;
     }
     let path = item
         .get("path")
         .and_then(Value::as_str)
-        .filter(usable_path)?;
+        .filter(|path| usable_path(path, root))?;
     let new_text = item.get("newText").and_then(Value::as_str)?;
     Some(DiffProposal {
         path: std::path::PathBuf::from(path),
@@ -2750,6 +2759,35 @@ mod tests {
             proposals(&events_rx).is_empty(),
             "every off-contract spelling must be dropped at the boundary"
         );
+    }
+
+    /// A device, or a share other than the root's, names no file the
+    /// session reaches, and a review over one reaches another host or a
+    /// device the moment its buffer is loaded. A drive path, and a path on
+    /// the root's own share, is proposed.
+    #[cfg(windows)]
+    #[test]
+    fn a_diff_item_naming_a_device_or_foreign_share_is_not_proposed() {
+        use view_test_support::{
+            WINDOWS_DEVICE_PATHS, WINDOWS_DRIVE_PATHS, WINDOWS_OTHER_SHARE_PATHS,
+            WINDOWS_SHARE_PATHS, WINDOWS_SHARE_ROOT,
+        };
+        let share_root = Path::new(WINDOWS_SHARE_ROOT);
+        for device in WINDOWS_DEVICE_PATHS {
+            for spelled in [device.to_owned(), device.replace('\\', "/")] {
+                assert!(!usable_path(&spelled, share_root), "{spelled:?}");
+            }
+        }
+        for other in WINDOWS_OTHER_SHARE_PATHS {
+            assert!(!usable_path(other, share_root), "{other:?}");
+        }
+        for share in WINDOWS_SHARE_PATHS {
+            assert!(!usable_path(share, Path::new(r"C:\work")), "{share:?}");
+            assert!(usable_path(share, share_root), "{share:?}");
+        }
+        for drive in WINDOWS_DRIVE_PATHS {
+            assert!(usable_path(drive, share_root), "{drive:?}");
+        }
     }
 
     /// The refusal above must not swallow the ordinary case it sits in
