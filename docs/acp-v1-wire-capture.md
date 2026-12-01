@@ -469,6 +469,81 @@ Pinned facts this settles, both load-bearing in `view-ai`'s
   interface could ever answer).
 - `x-method` pins the wire method name verbatim: `session/request_permission`.
 
+## `ToolCallLocation`
+
+The `schema-v1.json` fetched at the commit pinned above is not kept on the
+machine this section was captured on. `ToolCallLocation` is read from the
+schema the `@agentclientprotocol/sdk` package ships, as installed under the
+`claude-code` adapter view provisions (`claude-agent-acp` 0.81.2, see
+`crates/view-ai/src/provision.rs`). Captured 2026-12-01, from the adapter's
+extracted directory:
+
+```
+$ sha256sum package/node_modules/@agentclientprotocol/sdk/schema/schema.json
+2a920d3c0f76443e07ffa7801443e3cdf008e2a3095e565581a0433fd728ce41  package/node_modules/@agentclientprotocol/sdk/schema/schema.json
+$ python3 -I -c "
+import json
+p = 'package/node_modules/@agentclientprotocol/sdk/'
+print(json.load(open(p + 'package.json'))['version'])
+d = json.load(open(p + 'schema/schema.json'))
+print(json.dumps(d['\$defs']['ToolCallLocation'], indent=2))
+"
+1.5.0
+{
+  "description": "A file location being accessed or modified by a tool.\n\nEnables clients to implement \"follow-along\" features that track\nwhich files the agent is working with in real-time.\n\nSee protocol docs: [Following the Agent](https://agentclientprotocol.com/protocol/tool-calls#following-the-agent)",
+  "type": "object",
+  "properties": {
+    "path": {
+      "description": "The absolute file path being accessed or modified.",
+      "type": "string"
+    },
+    "line": {
+      "description": "Optional line number within the file.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0,
+      "x-deserialize-default-on-error": true
+    },
+    "_meta": {
+      "description": "The _meta property is reserved by ACP to allow clients and agents to attach additional\nmetadata to their interactions. Implementations MUST NOT make assumptions about values at\nthese keys.\n\nSee protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/extensibility)",
+      "type": [
+        "object",
+        "null"
+      ],
+      "x-deserialize-default-on-error": true,
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "path"
+  ]
+}
+```
+
+The same file's `ToolCallUpdate.locations` property is identical to the one
+the `RequestPermissionRequest` section above prints from the pinned schema,
+`x-deserialize-default-on-error` and `x-deserialize-skip-invalid-items`
+included.
+
+Pinned facts, as `view-ai`'s `acp::locations::decode_locations` reads them:
+- `path` is required and is a string. An entry whose `path` is missing or
+  is not a string is dropped, the way `x-deserialize-skip-invalid-items`
+  drops an invalid item.
+- The schema describes `path` as the absolute file path. An entry whose
+  `path` is relative, has a `..` component or holds a NUL byte is dropped
+  as well. That is view's own rule.
+- `line` is optional, nullable and a `uint32`. The schema's floor is 0, and
+  the adapter writes 1-based lines (its `Read` location defaults to line 1),
+  so a line of 0, a negative or fractional number, a value past `u32::MAX`
+  or a string leaves the path with no line, the way
+  `x-deserialize-default-on-error` defaults a bad field.
+- `locations` itself is optional and nullable. A request carries at most
+  `MAX_LOCATIONS` (16) of them to the editor, the first ones the agent
+  listed.
+
 ## `RequestPermissionOutcome`
 
 ```

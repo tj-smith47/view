@@ -6457,6 +6457,133 @@ fn a_second_prompt_cannot_be_submitted_into_a_turn_already_in_flight() {
     );
 }
 
+fn located(path: &str, line: u32) -> crate::native::ai_event::AgentLocation {
+    crate::native::ai_event::AgentLocation {
+        path: std::path::PathBuf::from(path),
+        line: Some(line),
+    }
+}
+
+fn locations_msg(
+    agent: AgentId,
+    request_id: u64,
+    locations: Vec<crate::native::ai_event::AgentLocation>,
+) -> Msg {
+    Msg::AiFrom {
+        agent,
+        event: AiEvent::PermissionLocations {
+            request_id,
+            locations,
+        },
+    }
+}
+
+/// The locations of the question `agent`'s conversation holds, or `None`
+/// when it holds no question.
+fn question_locations(
+    m: &mut Model,
+    agent: AgentId,
+) -> Option<Vec<crate::native::ai_event::AgentLocation>> {
+    if agent == m.fleet().focused() {
+        return m
+            .ai_panel()
+            .pending_permission
+            .as_ref()
+            .map(|prompt| prompt.locations().to_vec());
+    }
+    let mut parked = m
+        .fleet_mut()
+        .take_parked(agent, false)
+        .expect("a parked agent");
+    let found = parked
+        .panel_mut()
+        .pending_permission
+        .as_ref()
+        .map(|prompt| prompt.locations().to_vec());
+    m.fleet_mut().restore_parked(parked, false);
+    found
+}
+
+#[test]
+fn locations_attach_to_the_question_they_name() {
+    let mut m = auto_opened_permission_model();
+    let effects = update(
+        &mut m,
+        locations_msg(AgentId::FIRST, 7, vec![located(FLEET_FILE_A, 42)]),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(
+        question_locations(&mut m, AgentId::FIRST),
+        Some(vec![located(FLEET_FILE_A, 42)])
+    );
+}
+
+#[test]
+fn locations_for_another_request_are_ignored() {
+    let mut m = auto_opened_permission_model();
+    let effects = update(
+        &mut m,
+        locations_msg(AgentId::FIRST, 8, vec![located(FLEET_FILE_A, 42)]),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(question_locations(&mut m, AgentId::FIRST), Some(Vec::new()));
+}
+
+#[test]
+fn locations_for_an_answered_question_are_ignored() {
+    let mut m = pending_permission_model();
+    let _ = update(
+        &mut m,
+        Msg::Key(Key {
+            notation: "1".to_string(),
+        }),
+    );
+    assert!(m.ai_panel().pending_permission.is_none());
+    let effects = update(
+        &mut m,
+        locations_msg(AgentId::FIRST, 7, vec![located(FLEET_FILE_A, 42)]),
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(question_locations(&mut m, AgentId::FIRST), None);
+}
+
+/// Each session numbers its own requests, so two agents ask under the same
+/// id, and each question keeps the locations its own agent sent.
+#[test]
+fn locations_for_another_agents_question_with_the_same_id_are_ignored() {
+    let mut m = two_agents();
+    for agent in [AgentId::FIRST, PARKED] {
+        let _ = update(
+            &mut m,
+            from_agent(
+                agent,
+                event_of(permission_requested_msg(7, everyday_options())),
+            ),
+        );
+    }
+    let _ = update(
+        &mut m,
+        locations_msg(PARKED, 7, vec![located(FLEET_FILE_B, 9)]),
+    );
+    assert_eq!(question_locations(&mut m, AgentId::FIRST), Some(Vec::new()));
+    assert_eq!(
+        question_locations(&mut m, PARKED),
+        Some(vec![located(FLEET_FILE_B, 9)])
+    );
+    let _ = update(
+        &mut m,
+        locations_msg(AgentId::FIRST, 7, vec![located(FLEET_FILE_A, 42)]),
+    );
+    assert_eq!(
+        question_locations(&mut m, AgentId::FIRST),
+        Some(vec![located(FLEET_FILE_A, 42)])
+    );
+    assert_eq!(
+        question_locations(&mut m, PARKED),
+        Some(vec![located(FLEET_FILE_B, 9)])
+    );
+}
+
 /// An entered panel on a 24-row terminal, holding `lines` one-row agent
 /// messages. The panel takes the terminal's full height, so its transcript
 /// window is twenty rows and a page moves by exactly that.

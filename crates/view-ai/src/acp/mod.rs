@@ -8,6 +8,7 @@
 
 mod driver;
 pub(crate) mod fs;
+mod locations;
 mod permission;
 pub(crate) mod session;
 pub(crate) mod wire;

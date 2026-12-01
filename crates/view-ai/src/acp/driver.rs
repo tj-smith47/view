@@ -44,6 +44,7 @@ use view_core::native::ai_panel::display_path;
 use view_core::native::diff::hunk::{diff, split_lines};
 
 use crate::acp::fs::PendingReply;
+use crate::acp::locations::decode_locations;
 use crate::acp::permission::{permission_option, permission_outcome};
 use crate::acp::session::{
     reap, signal_and_collect, signal_stop, AgentStdin, AgentStdout, ChildSlot, SessionShared,
@@ -738,6 +739,13 @@ impl Driver {
             tool_kind,
             options,
         });
+        let locations = decode_locations(tool_call);
+        if !locations.is_empty() {
+            self.shared.emit(AiEvent::PermissionLocations {
+                request_id,
+                locations,
+            });
+        }
     }
 
     /// Settles every `session/request_permission` this client is still

@@ -53,6 +53,9 @@
 //!   sampling window rather than stopping after the first frame.
 //! - `ask` -- send a `session/request_permission` request, then end the turn
 //!   once it is answered.
+//! - `ask-at PATH:LINE` -- `ask`, with `toolCall.locations` naming `PATH`
+//!   inside this process's working directory and `LINE` in it. Without
+//!   `:LINE` the location names no line.
 //! - `ask-twice` -- send a second `session/request_permission` while the
 //!   first is still unanswered, and report what came back for it as a
 //!   message chunk. The overlap degrade is a client-side policy with no
@@ -453,6 +456,25 @@ fn main() {
                     "refuse-always" => {
                         pending_prompt = Some(id);
                         ask_permission_refuse(&mut stdout, "perm-refuse-1", "call_201");
+                    }
+                    ask_at if ask_at.starts_with("ask-at ") => {
+                        pending_prompt = Some(id);
+                        let target = &ask_at["ask-at ".len()..];
+                        let location = match target.rsplit_once(':') {
+                            Some((path, line)) => serde_json::json!({
+                                "path": named_inside_cwd(path),
+                                "line": line.parse::<u32>().unwrap_or_default()
+                            }),
+                            None => serde_json::json!({ "path": named_inside_cwd(target) }),
+                        };
+                        ask_permission_with(
+                            &mut stdout,
+                            "perm-1",
+                            serde_json::json!({
+                                "toolCallId": "call_001",
+                                "locations": [location]
+                            }),
+                        );
                     }
                     "ask-twice" => {
                         pending_prompt = Some(id);
@@ -859,13 +881,26 @@ fn tool_call_status(stdout: &mut std::io::Stdout, status: &str, result: Option<&
 /// One `session/request_permission` with the two options every permission
 /// leg here offers, under the request id the answer is matched back on.
 fn ask_permission(stdout: &mut std::io::Stdout, request_id: &str, tool_call_id: &str) {
+    ask_permission_with(
+        stdout,
+        request_id,
+        serde_json::json!({ "toolCallId": tool_call_id }),
+    );
+}
+
+/// [`ask_permission`] about the tool call `tool_call` describes.
+fn ask_permission_with(
+    stdout: &mut std::io::Stdout,
+    request_id: &str,
+    tool_call: serde_json::Value,
+) {
     request(
         stdout,
         serde_json::json!(request_id),
         "session/request_permission",
         serde_json::json!({
             "sessionId": "sess_stub",
-            "toolCall": { "toolCallId": tool_call_id },
+            "toolCall": tool_call,
             "options": [
                 { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
                 { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }

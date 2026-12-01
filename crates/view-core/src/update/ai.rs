@@ -310,7 +310,21 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
             );
             model.dirty = true;
         }
-        AiEvent::PermissionLocations { .. } => {}
+        AiEvent::PermissionLocations {
+            request_id,
+            locations,
+        } => {
+            // The slot is this agent's own conversation, so a request id
+            // another session also issued never reaches it.
+            let slot = &mut model.ai_panel_mut().pending_permission;
+            *slot = slot.take().map(|prompt| {
+                if prompt.request_id == request_id {
+                    prompt.with_locations(locations)
+                } else {
+                    prompt
+                }
+            });
+        }
     }
     Vec::new()
 }

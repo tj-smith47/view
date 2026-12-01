@@ -1,0 +1,206 @@
+//! Decodes `toolCall.locations` on a `session/request_permission` into the
+//! files and lines the question is about, per the `ToolCallLocation` shape
+//! pinned in `docs/acp-v1-wire-capture.md`.
+
+use std::path::{Component, Path};
+
+use serde_json::Value;
+use view_core::native::ai_event::AgentLocation;
+
+/// The most locations one question carries. An agent names the file it is
+/// about first, and a list past this is input no person reads.
+pub(crate) const MAX_LOCATIONS: usize = 16;
+
+/// The locations `tool_call` names, in its order, at most [`MAX_LOCATIONS`].
+///
+/// An entry is dropped when its `path` is not a string, is not absolute,
+/// holds a NUL byte, or climbs with a `..` component: ACP paths are
+/// absolute, no file's name holds a NUL, and a path that climbs names a
+/// file other than the one it spells. A `line` that is not
+/// a whole number from 1 to `u32::MAX` leaves the path without a line.
+pub(crate) fn decode_locations(tool_call: Option<&Value>) -> Vec<AgentLocation> {
+    tool_call
+        .and_then(|call| call.get("locations"))
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(location)
+                .take(MAX_LOCATIONS)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn location(raw: &Value) -> Option<AgentLocation> {
+    let spelled = raw.get("path")?.as_str()?;
+    let path = Path::new(spelled);
+    if spelled.contains('\0')
+        || !path.is_absolute()
+        || path.components().any(|part| part == Component::ParentDir)
+    {
+        return None;
+    }
+    let line = raw
+        .get("line")
+        .and_then(Value::as_u64)
+        .and_then(|line| u32::try_from(line).ok())
+        .filter(|&line| line > 0);
+    Some(AgentLocation {
+        path: path.to_path_buf(),
+        line,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    /// An absolute path under a root no test creates: the decoder reads
+    /// the spelling and never the disk.
+    fn absolute(name: &str) -> PathBuf {
+        let root = if cfg!(windows) { r"C:\view" } else { "/view" };
+        PathBuf::from(root).join(name)
+    }
+
+    fn text(path: &std::path::Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    fn decode(locations: Value) -> Vec<AgentLocation> {
+        decode_locations(Some(&json!({ "toolCallId": "c", "locations": locations })))
+    }
+
+    #[test]
+    fn a_location_with_a_line_keeps_both() {
+        let path = absolute("a.rs");
+        assert_eq!(
+            decode(json!([{ "path": text(&path), "line": 42 }])),
+            [AgentLocation {
+                path,
+                line: Some(42)
+            }]
+        );
+    }
+
+    #[test]
+    fn a_location_without_a_line_keeps_the_path() {
+        let path = absolute("a.rs");
+        assert_eq!(
+            decode(json!([{ "path": text(&path) }])),
+            [AgentLocation { path, line: None }]
+        );
+    }
+
+    #[test]
+    fn a_relative_location_is_dropped() {
+        let kept = absolute("b.rs");
+        assert_eq!(
+            decode(json!([{ "path": "src/a.rs", "line": 3 }, { "path": text(&kept) }])),
+            [AgentLocation {
+                path: kept,
+                line: None
+            }]
+        );
+    }
+
+    #[test]
+    fn a_location_that_climbs_is_dropped() {
+        let climbs = absolute("..").join("a.rs");
+        assert!(climbs.is_absolute());
+        assert!(decode(json!([{ "path": text(&climbs), "line": 3 }])).is_empty());
+    }
+
+    #[test]
+    fn a_location_whose_path_holds_a_nul_is_dropped() {
+        let nul = format!("{}\0b", text(&absolute("a")));
+        assert!(decode(json!([{ "path": nul, "line": 3 }])).is_empty());
+    }
+
+    #[test]
+    fn two_dots_inside_a_file_name_do_not_climb() {
+        let path = absolute("a..rs");
+        assert_eq!(
+            decode(json!([{ "path": text(&path) }])),
+            [AgentLocation { path, line: None }]
+        );
+    }
+
+    #[test]
+    fn a_location_whose_path_is_not_a_string_is_dropped() {
+        let kept = absolute("b.rs");
+        assert_eq!(
+            decode(json!([
+                { "path": 7, "line": 3 },
+                { "line": 3 },
+                "not an object",
+                { "path": text(&kept), "line": 1 }
+            ])),
+            [AgentLocation {
+                path: kept,
+                line: Some(1)
+            }]
+        );
+    }
+
+    #[test]
+    fn a_line_outside_one_to_u32_max_leaves_the_path_without_a_line() {
+        let path = absolute("a.rs");
+        for line in [
+            json!(0),
+            json!(-4),
+            json!(u64::from(u32::MAX) + 1),
+            json!(u64::from(u32::MAX) + 2),
+            json!(1.5),
+            json!("42"),
+            json!(null),
+        ] {
+            assert_eq!(
+                decode(json!([{ "path": text(&path), "line": line }])),
+                [AgentLocation {
+                    path: path.clone(),
+                    line: None
+                }],
+                "line {line}"
+            );
+        }
+        assert_eq!(
+            decode(json!([{ "path": text(&path), "line": u32::MAX }])),
+            [AgentLocation {
+                path,
+                line: Some(u32::MAX)
+            }]
+        );
+    }
+
+    #[test]
+    fn a_long_list_keeps_its_first_entries_up_to_the_bound() {
+        let entries: Vec<Value> = (1..=5000)
+            .map(|line| json!({ "path": text(&absolute("a.rs")), "line": line }))
+            .collect();
+        let decoded = decode(Value::Array(entries));
+        assert_eq!(decoded.len(), MAX_LOCATIONS);
+        assert_eq!(decoded[0].line, Some(1));
+        assert_eq!(decoded[MAX_LOCATIONS - 1].line, Some(16));
+    }
+
+    #[test]
+    fn dropped_entries_do_not_count_against_the_bound() {
+        let mut entries = vec![json!({ "path": "relative.rs" }); MAX_LOCATIONS];
+        entries.push(json!({ "path": text(&absolute("a.rs")) }));
+        assert_eq!(decode(Value::Array(entries)).len(), 1);
+    }
+
+    #[test]
+    fn no_locations_or_a_list_of_another_type_decodes_to_none() {
+        assert!(decode_locations(None).is_empty());
+        assert!(decode_locations(Some(&json!({ "toolCallId": "c" }))).is_empty());
+        assert!(decode(json!(null)).is_empty());
+        assert!(decode(json!({ "path": text(&absolute("a.rs")) })).is_empty());
+        assert!(decode(json!("a.rs")).is_empty());
+    }
+}

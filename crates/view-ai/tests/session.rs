@@ -365,6 +365,72 @@ fn a_permission_request_crosses_out_and_its_answer_crosses_back() {
     );
 }
 
+/// The stub's `ask` leg with `ask_text`, answered once asked: the event
+/// the driver sent right after `PermissionRequested`, and the request id
+/// it named.
+fn ask_and_answer(ask_text: &str) -> (u64, AiEvent) {
+    let (session, rx) = session();
+    ready(&rx);
+    session.send(AiCommand::Prompt {
+        text: ask_text.to_string(),
+        context: Vec::new(),
+    });
+    let AiEvent::PermissionRequested { request_id, .. } = next_event(&rx, "PermissionRequested")
+    else {
+        panic!("expected PermissionRequested")
+    };
+    // Both events are sent before the agent can see an answer, so the one
+    // after the request is read once the answer has gone out.
+    session.send(AiCommand::AnswerPermission {
+        request_id,
+        outcome: PermissionOutcome::Selected {
+            option_id: "allow-once".to_string(),
+        },
+    });
+    (
+        request_id,
+        next_event(&rx, "the event after PermissionRequested"),
+    )
+}
+
+#[test]
+fn locations_on_a_permission_request_reach_the_editor() {
+    let (request_id, next) = ask_and_answer("ask-at src/a.rs:42");
+    let AiEvent::PermissionLocations {
+        request_id: located,
+        locations,
+    } = next
+    else {
+        panic!("expected PermissionLocations, got {next:?}")
+    };
+    assert_eq!(located, request_id);
+    let [location] = locations.as_slice() else {
+        panic!("expected one location, got {locations:?}")
+    };
+    assert_eq!(location.line, Some(42));
+    assert!(location.path.is_absolute(), "{:?}", location.path);
+    assert!(
+        location
+            .path
+            .ends_with(std::path::Path::new("src").join("a.rs")),
+        "{:?}",
+        location.path
+    );
+}
+
+#[test]
+fn a_permission_request_without_locations_sends_none() {
+    let (_, next) = ask_and_answer("ask");
+    assert_eq!(
+        next,
+        AiEvent::MessageChunk {
+            message_id: Some("msg_1".to_string()),
+            text: "chose allow-once".to_string(),
+            from_agent: true,
+        }
+    );
+}
+
 /// The file the stub's `read`/`write` legs name, as this side spells it.
 fn stub_fs_path() -> std::path::PathBuf {
     std::fs::canonicalize(std::env::temp_dir())
