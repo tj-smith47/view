@@ -2245,7 +2245,6 @@ local function resplit(win, back, noted)
     local view = vim.fn.winsaveview()
     vim.fn.winrestview({ topline = first[1], lnum = first[2], col = 0 })
     api.nvim_win_set_cursor(0, { view.lnum, view.col })
-    vim.fn.winline()
     local line = vim.fn.line('w0')
     vim.fn.winrestview(view)
     return line
@@ -2395,10 +2394,23 @@ local function resplit(win, back, noted)
   -- float closed while current
   if alt == entered then
     vim.cmd('noautocmd call win_gotoid(' .. entered .. ')')
+    -- the close of a float steps past a preview or quickfix window, so the
+    -- window is neither while the float closes
+    local preview, kind = vim.wo.previewwindow, vim.bo.buftype
+    vim.cmd('noautocmd setlocal nopreviewwindow')
+    if kind == 'quickfix' then
+      vim.cmd('noautocmd setlocal buftype=')
+    end
     local gone = api.nvim_open_win(api.nvim_get_current_buf(), true, {
       relative = 'editor', row = 0, col = 0, width = 1, height = 1,
       focusable = false, noautocmd = true })
     vim.cmd('noautocmd call nvim_win_close(' .. gone .. ', v:true)')
+    if preview then
+      vim.cmd('noautocmd setlocal previewwindow')
+    end
+    if kind == 'quickfix' then
+      vim.cmd('noautocmd setlocal buftype=quickfix')
+    end
   else
     vim.cmd('noautocmd call win_gotoid(' .. alt .. ')')
     vim.cmd('noautocmd call win_gotoid(' .. entered .. ')')
@@ -5475,7 +5487,8 @@ io.write(table.concat(seen, ' | '))"
     /// Each window reads `id:columnsxrows`, `F` for a float, its window-local
     /// winbar in brackets and its top line after `@`; then the current and
     /// the alternate window, the global winbar, `cmdheight`, the current
-    /// window's `scroll`, `equalalways`, and the errors the keys and the
+    /// window's `scroll`, `previewwindow` and `buftype`, `equalalways`, and
+    /// the errors the keys and the
     /// press raised. `long()` makes every seventh line of the buffer longer
     /// than the screen is wide.
     fn split_after(opts: &str, build: &str, keys: &str, zoom: bool) -> String {
@@ -5493,6 +5506,7 @@ local function sizes()
   return table.concat(out, ' ') .. ' cur=' .. api.nvim_get_current_win()
     .. ' alt=' .. vim.fn.win_getid(vim.fn.winnr('#')) .. ' winbar='
     .. vim.go.winbar .. ' ch=' .. vim.o.cmdheight .. ' scroll=' .. vim.wo.scroll
+    .. ' pvw=' .. tostring(vim.wo.previewwindow) .. ' bt=' .. vim.bo.buftype
     .. ' ea=' .. tostring(vim.o.equalalways)
 end
 vim.cmd('topleft vertical new')
@@ -5538,8 +5552,10 @@ io.write(sizes() .. (ok and '' or ' ' .. tostring(err):match('E%d+'))
     /// global winbar, a winbar of the window's own, a tabpage with no
     /// surface, long lines under 'nowrap', the cursor taken past the new
     /// window and the new window moved to the far edge among them, another
-    /// buffer or a short one in the new window, scrolled there by hand, and
-    /// an exchange that moves it from the window it was split from. Each
+    /// buffer or a short one in the new window, scrolled there by hand, an
+    /// exchange that moves it from the window it was split from, the window
+    /// split from floated or moved to another tabpage, `'splitkeep'`, and a
+    /// close that leaves the cursor in a preview or quickfix window. Each
     /// window's own winbar, the alternate window, the top lines, the global
     /// winbar, `cmdheight` and `scroll` come out as the split alone leaves
     /// them. A split nvim alone refuses for want of room is closed, unless
@@ -5551,6 +5567,8 @@ io.write(sizes() .. (ok and '' or ' ' .. tostring(err):match('E%d+'))
         const COL: &str = "vim.cmd('split | split | wincmd j | wincmd j | wincmd k')";
         const NOWRAP_COL: &str = "vim.wo.wrap = false long() vim.cmd('normal! 40G') \
                                   vim.cmd('split | split | wincmd j | wincmd j | wincmd k')";
+        const NOWRAP_ROW: &str = "vim.wo.wrap = false long() vim.cmd('normal! 40G') \
+                                  vim.cmd('vsplit | vsplit | wincmd l | wincmd l | wincmd h | wincmd h')";
         const NO_TREE: &str = "api.nvim_win_close(tree, true) \
                                vim.cmd('vsplit | split | wincmd l | vsplit')";
         const HELD: &str = "vim.cmd('rightbelow vsplit | vertical resize 30') \
@@ -5807,7 +5825,7 @@ io.write(sizes() .. (ok and '' or ' ' .. tostring(err):match('E%d+'))
                 "another buffer, a line far down, then back to the window split from",
                 "",
                 OTHER_ROW,
-                "split | buffer other | normal! 70G | wincmd p",
+                "split | buffer other | exe \"normal! 70G\" | wincmd p",
             ),
             (
                 "a vsplit of the new window closed again",
@@ -5834,6 +5852,51 @@ io.write(sizes() .. (ok and '' or ' ' .. tostring(err):match('E%d+'))
                 "split | wincmd k | wincmd b | lua vim.api.nvim_win_close( \
                  vim.fn.win_getid(vim.fn.winnr('#')), true)",
             ),
+            (
+                "a vsplit of the new window closed, then made the preview window",
+                "",
+                ROW,
+                "split | vsplit | close | setlocal previewwindow",
+            ),
+            (
+                "a vsplit of the new window closed, then its buffer a quickfix list",
+                "",
+                NOWRAP_COL,
+                "split | vsplit | close | setlocal buftype=quickfix",
+            ),
+            (
+                "split of long lines wrapped after the build, the cursor moved",
+                "vim.wo.wrap = true",
+                NOWRAP_COL,
+                "split | normal! 39G",
+            ),
+            (
+                "another buffer in the new window, a line in the middle",
+                "",
+                OTHER_ROW,
+                "split | buffer other | normal! 40G",
+            ),
+            (
+                "split under splitkeep=topline",
+                "vim.o.splitkeep = 'topline'",
+                NOWRAP_COL,
+                "split",
+            ),
+            (
+                "split under splitkeep=topline, then back to the window split from",
+                "vim.o.splitkeep = 'topline'",
+                NOWRAP_COL,
+                "split | wincmd p",
+            ),
+            (
+                "split, the window split from moved to another tabpage",
+                "",
+                NOWRAP_ROW,
+                "split | wincmd p | let g:s = win_getid() | wincmd p | tabnew \
+                 | let g:t = win_getid() | tabprevious \
+                 | call nvim_win_set_config(g:s, {'win': g:t, \
+                 'split': 'left'}) | wincmd h | wincmd p",
+            ),
         ];
         let mut wrong = Vec::new();
         for &(name, opts, build, keys) in rows {
@@ -5842,6 +5905,34 @@ io.write(sizes() .. (ok and '' or ' ' .. tostring(err):match('E%d+'))
             if zoomed != alone {
                 wrong.push(format!(
                     "{name}: {zoomed} where the split alone gives {alone}"
+                ));
+            }
+        }
+        // a window floated while zoomed is laid out again by the press, so
+        // these rows read every tiled window and leave the float out
+        let float = "call nvim_win_set_config(0, {'relative': 'editor', \
+                     'row': 1, 'col': 1, 'width': 30, 'height': 8})";
+        let tiled_only = |out: &str| {
+            out.split(' ')
+                .filter(|w| !w.contains("F:"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for (build, keys) in [
+            (
+                ROW,
+                format!("split | wincmd p | {float} | wincmd p | wincmd h | wincmd p"),
+            ),
+            (
+                COL,
+                format!("vsplit | wincmd p | {float} | wincmd p | wincmd k | wincmd p"),
+            ),
+        ] {
+            let zoomed = split_after("", build, &keys, true);
+            let alone = split_after("", build, &keys, false);
+            if tiled_only(&zoomed) != tiled_only(&alone) {
+                wrong.push(format!(
+                    "{keys}: {zoomed} where the split alone gives {alone}"
                 ));
             }
         }
@@ -5876,14 +5967,16 @@ io.write(sizes() .. (ok and '' or ' ' .. tostring(err):match('E%d+'))
         // the windows are laid out as the refused split alone leaves them
         let cramped = "vim.o.equalalways = false vim.cmd('vsplit | vertical resize 1')";
         let rowless = "vim.o.winminheight = 0 vim.cmd('resize 0')";
-        for keys in [
-            "split",
-            "new",
-            "split | wincmd p",
-            "split | call setline(1, 'typed')",
+        let unhidden = "vim.o.winminheight = 0 vim.cmd('resize 0') vim.o.hidden = false";
+        for (opts, keys) in [
+            (rowless, "split"),
+            (rowless, "new"),
+            (rowless, "split | wincmd p"),
+            (rowless, "split | call setline(1, 'typed')"),
+            (unhidden, "new | setlocal buftype=nofile bufhidden=hide"),
         ] {
-            let zoomed = split_after(rowless, cramped, keys, true);
-            let alone = split_after(rowless, cramped, keys, false);
+            let zoomed = split_after(opts, cramped, keys, true);
+            let alone = split_after(opts, cramped, keys, false);
             let windows = |out: &str| out.split(" cur=").next().unwrap_or("").to_owned();
             if windows(&zoomed) != windows(&alone) || !zoomed.contains("ea=false") {
                 wrong.push(format!(
@@ -5908,7 +6001,6 @@ io.write(sizes() .. (ok and '' or ' ' .. tostring(err):match('E%d+'))
                 .and_then(|s| s.split(' ').next())
                 .map(str::to_owned)
         };
-        let unhidden = "vim.o.winminheight = 0 vim.cmd('resize 0') vim.o.hidden = false";
         let barred = "vim.o.winminheight = 0 vim.cmd('resize 0') vim.o.winbar = 'G'";
         for (opts, keys) in [
             (rowless, "new | call setline(1, 'typed')"),
