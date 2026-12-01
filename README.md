@@ -66,8 +66,9 @@ agent panel can open beside your code as windows of their own, and your
 buffers make room for them.
 
 **Beside your code or floating over it.** The tree, the agent panel, the
-command palette and the notifications each open as a window beside your code
-or float over it. One key moves all four between the two.
+command palette, the notifications and the picture viewer each open as a
+window beside your code or float over it. One key moves all five between the
+two.
 
 **Desktop keys where there is no desktop.** Over SSH or on a bare console,
 view answers a tiling desktop's window keys: move between windows, zoom one,
@@ -107,12 +108,21 @@ from any moment still in the recording, export a clip, and play it back.
 
 ![lines typed into a file, the scrub stepping back through them, then the editor branched from the earlier frame](assets/tapes/session-rewind.gif)
 
+**Pictures in the editor.** Open a PNG, JPEG, GIF or WebP from the command
+line, the tree or the picker, or rest on one in the tree to preview it. Sharp
+on kitty, ghostty and other terminals that show pictures, blocky elsewhere.
+
+**Videos in mpv.** `view talk.mp4`, or a video picked in the tree or the
+picker, hands the terminal to `mpv` and takes it back when you quit. Install
+`mpv` yourself; view tells you when it is missing.
+
 **Fast where you feel it.** Launch, keypress and scroll are measured with
 your config loaded. See [Performance](#performance).
 
 **Everyday details.** Looks right in every terminal, from kitty and ghostty
 down to 16 colors. The config is small: `[ui]` for the theme, `[engine]`
-for your own nvim or `NVIM_APPNAME`, everything else optional.
+for your own nvim or `NVIM_APPNAME`, everything else optional. Ctrl-Z
+suspends to the shell.
 
 ## Performance
 
@@ -165,11 +175,6 @@ view brings together ideas from across the open-source community:
 
 ### Next
 
-- **Image viewing.** Open an image in a pane, or preview one from the
-  picker or the tree. Sharp on terminals that can show pictures, blocky
-  elsewhere.
-- **Media handoff.** `view talk.mp4`, `:e talk.mp4`, or a video picked in
-  the tree, hands the terminal to `mpv` and takes it back on exit.
 - **`view doctor`.** Which terminal you are in and what it can show,
   whether tmux is in the way, whether `mpv` is installed, and a report to
   paste into an issue.
