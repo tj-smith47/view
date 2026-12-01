@@ -4011,10 +4011,15 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
         // the socket directory is held until the editor is reaped below,
         // so the default-address socket nvim would otherwise leave in the
         // runtime directory is never made
-        let socket = crate::SocketDir::create().expect("a socket directory");
-        let mut child = Command::new("nvim")
-            .args(["--clean", "--headless", "--listen"])
-            .arg(socket.socket())
+        let socket = crate::SocketDir::create();
+        let mut command = Command::new("nvim");
+        command.args(["--clean", "--headless"]);
+        // no directory is made where the server is a named pipe, and the
+        // editor then leaves no socket file to keep out
+        if let Some(socket) = &socket {
+            command.arg("--listen").arg(socket.socket());
+        }
+        let mut child = command
             // under `-l` a change to 'columns' or 'lines' resizes no window,
             // so the script runs from `-c`
             .args(if entered {
@@ -4061,7 +4066,10 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        String::from_utf8(out.stdout).expect("utf-8")
+        // Windows writes a script's `\n` to a pipe as `\r\n`
+        String::from_utf8(out.stdout)
+            .expect("utf-8")
+            .replace("\r\n", "\n")
     }
 
     /// Waits for `child` to exit and returns its output, killing it once
