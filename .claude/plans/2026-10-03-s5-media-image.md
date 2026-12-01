@@ -756,3 +756,44 @@ of machine time in the last one for two full recordings of the population).
   that already differs passes it; `c8b`'s 344 captures were found by
   comparing recordings, and a check that compares values needs the
   scratch paths and process ids scrubbed from them first.
+
+**T10d the top line of a split put back after a zoom** (2026-12-02, three
+changes, ea9e2fa3, 21ec2ead and 55b81b7e, and four reviews before this
+entry; over four hours of agent and machine time on this one field).
+
+- *What it is.* A split made while a window is zoomed is made at the zoomed
+  height. When the zoom ends, the new window is put back at the size the
+  same split gives with no zoom, and its top line is set to what the same
+  keys would have left at that size. nvim keeps no record of the keys, so
+  the chunk reconstructs it: a window still where the split put its cursor
+  keeps the top line of a probe split, a view one jump explains is replayed
+  at the final height, and anything else keeps the cursor at the same share
+  of the height.
+- *What remains.* Graded at chunk level against the same keys with no zoom
+  (headless nvim, reviewer's populations under
+  `~/.claude/tmp/s5b/t10d-g/RG5G/probes/`, grader `grade.py`): 307 of 480
+  rows of `mine.tsv` group T equal nvim alone, and 1938 of 3420 rows of
+  `mine2.tsv`. On `mine2.tsv` 55b81b7e fixes 541 rows against its parent
+  and loses 60 the parent had right (28 under the jump rule, such as two
+  jumps in a row; 32 under the share rule, such as `10k`, `50%`, `L`).
+  Under `splitkeep=screen` 27 of 228 rows are right; the clause
+  `or same and vim.o.splitkeep ~= 'cursor'` overrides every motion made
+  after the split there, and removing it gains 79 rows and loses 5.
+  Entering the alternate window on the way back applies its `scrolloff`,
+  which leaves that window 3 lines off in two rows of the 857. The replay
+  leaves `skipcol` and `leftcol` changed in 20 rows with no visible
+  difference. No row was reproduced in a view session or a matrix cell;
+  every matrix slice run reads worse 0.
+- *Cost.* The press that ends a zoom after a split takes about 160 us
+  against 143 us before the top-line work (median of 300, load 0.4).
+- *Tried and ruled out.* Keeping the zoomed top while the cursor line shows
+  (`RG5F/probes/route-top-kept-while-the-cursor-shows.lua.diff`): 61 rows
+  lost. Holding `scrolloff` at 0 across the hop
+  (`RG5G/probes/route-the-alternate-is-entered-with-scrolloff-held.lua.diff`):
+  77 rows closer, 1 further, none gained. Probe top only where the noted
+  source still stands beside (`G5F/zoom.n2.lua`, `zoom.n2b.lua`): 8 and 2
+  regressions.
+- *Where to start.* Findings F1, F2, F4, F6 and N1 of
+  `t10d-g5g-review.md`. A model of the keys cannot be complete; the lever
+  with a bound is recording the window's view at each `WinScrolled` while
+  the zoom stands, or making the split at its final height under the zoom.
