@@ -8,7 +8,7 @@
 //!
 //! `PickerState` never reuses a generation across an open/close cycle: every
 //! generation this module hands out comes from one process-wide monotonic
-//! counter ([`next_generation`]), not from a per-`PickerState` sequence
+//! counter (`next_generation`), not from a per-`PickerState` sequence
 //! starting at zero. A per-instance counter would let a reply the matcher
 //! worker is still in flight to answer -- issued by a picker session that
 //! has since closed -- land on a brand-new session whose own counter

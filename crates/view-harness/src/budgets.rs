@@ -905,7 +905,7 @@ pub fn check_run(
 ///
 /// `baseline` arrives whole for the same reason, one level up: the recorded
 /// value is what tells a reading past the bound on a noisy class apart from
-/// a bound the project stopped meeting (see [`excursion_ceiling`]), and it
+/// a bound the project stopped meeting (see `excursion_ceiling`), and it
 /// is looked up here under the measured cell's own id. Handing this function
 /// the recorded metrics directly would make "the wrong cell's numbers" and
 /// "no numbers at all" both spellable, and both are silent: the first
@@ -987,7 +987,7 @@ pub fn check_cell(
 /// 0.974-1.251 across clean same-commit runs against a 1.1 bound) would
 /// otherwise flip between a stale entry on a low draw and a missing one on
 /// a high draw, with no ledger state that passes both. The spread is the
-/// same one [`shortfall_ceiling`] grants above the bound, so the two
+/// same one `shortfall_ceiling` grants above the bound, so the two
 /// directions agree about what one sample can prove.
 ///
 /// A shortfall whose cell produced no finding this run is unvisited, not

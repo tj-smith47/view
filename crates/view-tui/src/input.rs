@@ -589,10 +589,10 @@ impl InputSource {
     ///
     /// While armed, ready bytes are read here first and matched against the
     /// grammars the query batch can be answered with
-    /// ([`scan_replies`](crate::tiers::scan_replies)). A run that completes
+    /// (`scan_replies`). A run that completes
     /// one is the terminal's: its bytes are kept off the key path, and what
     /// it answered is folded into `settled` and handed to the loop as
-    /// [`Msg::CapsUpgraded`](view_core::msg::Msg::CapsUpgraded) whenever
+    /// [`Msg::CapsUpgraded`] whenever
     /// that changes the session's capabilities. This is what lets the probe
     /// stop waiting: the answer it would have blocked the first frame for
     /// arrives here instead, and upgrades a session that is already
@@ -603,7 +603,7 @@ impl InputSource {
     /// byte
     /// that leaves every grammar ends the answer there: everything from
     /// that byte on is the user's and is decoded
-    /// ([`decode_residue`](crate::keys::decode_residue)) into the keys it
+    /// (`decode_residue`) into the keys it
     /// is, and where the run in front of it was provably the terminal's --
     /// `ESC [ ?` is a shape no keyboard emits -- that stalled answer is
     /// dropped without taking the keypress with it.
@@ -1050,7 +1050,7 @@ impl InputSource {
     ///
     /// A terminal that has *hung up* is the one case that ends more than
     /// input: there is nothing left to paint to and nothing left to read, so
-    /// it is reported through [`note_hangup`](Self::note_hangup) and the
+    /// it is reported through `note_hangup` and the
     /// session leaves by the fatal-signal path.
     ///
     /// Reads nothing while the terminal is lent ([`set_lent`]): its bytes

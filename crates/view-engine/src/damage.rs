@@ -84,7 +84,7 @@
 //! that ignores them ([`DamagePump::take_damage`]) moves a barrier it
 //! passes to the front of the buffer, so the pairing holds for a consumer
 //! that uses both. Compaction never crosses a flushed prefix
-//! ([`DamageBuffer::compaction_start`]), and a barrier always stands at
+//! (`DamageBuffer::compaction_start`), and a barrier always stands at
 //! the end of one, so no event past a barrier marks one before it dead.
 
 use std::collections::{HashMap, VecDeque};
@@ -461,7 +461,7 @@ struct Route {
     /// The `Msg::StartupMessages` an attached-but-full sink refused, held
     /// for the next routing attempt to retry.
     ///
-    /// Its own slot for the reason [`Route::route_startup_messages`] gives:
+    /// Its own slot for the reason [`PumpShared::route_startup_messages`] gives:
     /// it and the claim report arrive from one reply, and nvim is asked for
     /// the startup messages exactly once.
     deferred_startup_messages: Option<Msg>,
@@ -1240,11 +1240,11 @@ pub struct DamagePump {
     shared: Arc<PumpShared>,
 }
 
-/// What [`PumpShared::attach_sink`] found already staged before `sink`
+/// What `PumpShared::attach_sink` found already staged before `sink`
 /// existed, returned instead of sent so the caller can resolve it through
 /// its own dispatch path against a channel that may not have a consumer
 /// running yet. `presink` is in arrival order; `redraw_pending` mirrors
-/// [`DamageBuffer::is_pending`] at the moment of the call, for the caller to
+/// `DamageBuffer::is_pending` at the moment of the call, for the caller to
 /// resolve via [`DamagePump::take_damage`] the same way `runtime::run`'s
 /// loop resolves a live `Msg::RedrawReady`.
 pub struct SinkCutover {

@@ -21,7 +21,7 @@
 //! frame carrying a predicted cell, and a sample is attributed only when
 //! such an announced write landed inside its own window and ahead of the
 //! redraw answering the keystroke (see
-//! [`taps::answered_by_prediction`](crate::scenarios::taps::answered_by_prediction)).
+//! [`taps::answered_by_prediction`]).
 //! The attributed share is reported every run, and a run that attributed
 //! nothing refuses its numbers instead of publishing the round trip under a
 //! speculated name.

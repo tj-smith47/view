@@ -61,7 +61,7 @@ pub use stall::{OutboxStallWatch, WRITER_STALL_THRESHOLD};
 /// call site and nothing formatted.
 static DIAGNOSTICS: OnceLock<fn(&str)> = OnceLock::new();
 
-/// Installs the writer [`diagnose`] hands its lines to, under whatever
+/// Installs the writer `diagnose` hands its lines to, under whatever
 /// topic the caller logs them at.
 ///
 /// Called only by a process that has somewhere to put the lines: this is

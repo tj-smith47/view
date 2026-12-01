@@ -89,7 +89,7 @@ macro_rules! chrome_groups {
         /// never persisted, leaving cold start painting a stale default for
         /// that one element.
         ///
-        /// `#[repr(usize)]` is load-bearing: [`index`](Self::index) is the
+        /// `#[repr(usize)]` is load-bearing: `index` is the
         /// discriminant cast, so slot assignment is declaration order by
         /// construction and no separate table can disagree with it.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,7 +100,7 @@ macro_rules! chrome_groups {
         }
 
         impl ChromeGroup {
-            /// Every chrome group, in the order [`index`](Self::index)
+            /// Every chrome group, in the order `index`
             /// assigns.
             pub const ALL: [Self; chrome_group_count!($($variant)+)] =
                 [$(Self::$variant),+];
@@ -192,7 +192,7 @@ chrome_groups! {
     /// diagnostic group is among them (`ErrorMsg` and `WarningMsg` both
     /// are), so those two slots sat on their declared fallback for the life
     /// of every session and no colorscheme could ever move them.
-    /// [`every_group_is_one_nvim_broadcasts`] is the pin that keeps a group
+    /// `every_group_is_one_nvim_broadcasts` is the pin that keeps a group
     /// nvim never names from being declared here again.
     ErrorMsg => "ErrorMsg", Emphasis;
     /// nvim's builtin incremental-search group (`:h hl-IncSearch`). The
@@ -384,7 +384,7 @@ impl Theme {
     }
 
     /// One chrome group's resolved style: an array read keyed by
-    /// [`ChromeGroup::index`], so a per-frame paint pays no string compare
+    /// `ChromeGroup::index`, so a per-frame paint pays no string compare
     /// and allocates nothing.
     ///
     /// Total by construction rather than by indexing: a group whose slot

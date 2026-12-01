@@ -234,7 +234,7 @@ impl SurfaceState {
     }
 
     /// Replaces every layout, which is what a config read answers with, and
-    /// re-captures [`Self::configured`] from it -- a config reload (`:View`
+    /// re-captures `Self::configured` from it -- a config reload (`:View`
     /// has none today, but a session that gains one owes the ring the new
     /// file's own answer) moves the ring's `config` stop along with
     /// everything else. `sized` says which surfaces had their `size`
@@ -250,7 +250,7 @@ impl SurfaceState {
         self.layouts = layouts;
     }
 
-    /// Replaces one surface's layout. Leaves [`Self::configured`] alone: a
+    /// Replaces one surface's layout. Leaves `Self::configured` alone: a
     /// resize or a cycle step is runtime drift from the file's own answer,
     /// never a new one. A size other than the current one is kept across
     /// later ring steps and toggles.

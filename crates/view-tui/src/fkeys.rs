@@ -150,7 +150,7 @@ impl FunctionKeys {
         Self::for_term_with_erase(term, path, None)
     }
 
-    /// [`for_term`](Self::for_term) with the tty's erase character, which
+    /// `for_term` with the tty's erase character, which
     /// nvim reads as Backspace whatever the entry says, and which moves
     /// Delete off a `kdch1` that equals it (`tui_tk_ti_getstr`).
     pub(crate) fn for_term_with_erase(

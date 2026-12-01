@@ -35,6 +35,8 @@ pub(crate) struct LoopState {
     /// The connection is gone and its stop was resolved as a death worth
     /// recovering from, so the supervision fold may finally reach
     /// [`WedgeKind::Dead`]. Cleared by the restart that answers it.
+    ///
+    /// [`WedgeKind::Dead`]: view_core::native::supervision::WedgeKind::Dead
     pub(crate) connection_lost: bool,
     /// A write to the engine failed while its child was still running: the
     /// path out is broken, the process is not.
@@ -59,6 +61,8 @@ pub(crate) struct LoopState {
     /// out to be dead after all still resolves, on the reader's own
     /// `Msg::EngineStopped` rather than on a write -- this flag suppresses
     /// the write-error shortcut, never the stop itself.
+    ///
+    /// [`WedgeKind::WriteSide`]: view_core::native::supervision::WedgeKind::WriteSide
     pub(crate) write_lost: bool,
     /// A restart is owed at the top of the next pass. Deferred rather than
     /// performed where it is asked for, so the replacement happens once,
@@ -107,6 +111,9 @@ pub(crate) fn reconnects(engine: &Engine, connection_lost: bool) -> bool {
 /// Nothing here sleeps. The schedule answers *when*, and the loop's own
 /// bounded wait is what gets there: the paint loop is exactly the thread
 /// that must not be parked while a banner it owns is counting attempts.
+///
+/// [`REMOTE_RECONNECT_MAX_ATTEMPTS`]: view_engine::process::REMOTE_RECONNECT_MAX_ATTEMPTS
+/// [`remote_reconnect_backoff`]: view_engine::process::remote_reconnect_backoff
 pub(crate) struct ReconnectSchedule {
     /// The wait before the first attempt of a backoff sequence, doubled per
     /// attempt already spent.
@@ -299,6 +306,9 @@ impl LoopChannels {
 /// second spawn needs a second duplicate of, not a clone of the first. So a
 /// restart asks for a fresh config instead of holding one it could not
 /// copy.
+///
+/// [`EngineConfig`]: view_engine::process::EngineConfig
+/// [`run`]: crate::runtime::run
 pub struct EngineSession<'a> {
     pub engine: &'a mut Engine,
     pub pump: view_engine::DamagePump,
@@ -356,6 +366,8 @@ pub(crate) struct Restarted {
 /// painting and counting through them.
 ///
 /// Neither the steady-state pass nor a healthy session reaches any of this.
+///
+/// [`REMOTE_RECONNECT_MAX_ATTEMPTS`]: view_engine::process::REMOTE_RECONNECT_MAX_ATTEMPTS
 pub(crate) fn restart_engine(
     engine: &mut Engine,
     respawn: &dyn Fn(&[String]) -> view_engine::EngineConfig,
@@ -528,6 +540,8 @@ pub(crate) struct EngineStop {
 /// that sends `qa!` to find out would quit the editor it was asking about.
 /// A bounded (up to the reader's own settle) block on a transition that
 /// happens at most once per engine, never on a steady-state pass.
+///
+/// [`run`]: crate::runtime::run
 pub(crate) fn step<E: EngineOps>(
     model: &mut Model,
     executor: &Executor<E>,

@@ -112,7 +112,7 @@ pub(super) fn decode_clipboard_get(token: ReplyToken, params: &[Value]) -> Optio
 
 /// Decodes a `"+yy`/`"*yy` copy's `(register, lines, regtype)` positional
 /// params -- `regtype` is the injected `copy` closure's second argument,
-/// forwarded by [`REGISTER_CLIPBOARD_CHUNK`] alongside `lines`. `lines`
+/// forwarded by `REGISTER_CLIPBOARD_CHUNK` alongside `lines`. `lines`
 /// must decode to an array of strings in full -- one undecodable line
 /// drops the whole request rather than silently copying a truncated
 /// selection. `regtype` must be present and a string, or the request drops

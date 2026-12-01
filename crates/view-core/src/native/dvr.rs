@@ -749,12 +749,12 @@ impl Dvr {
     }
 
     /// What asking the engine attached just now to settle owes the
-    /// executor ([`Self::ask_settle`]): the settle, held to
+    /// executor (`Self::ask_settle`): the settle, held to
     /// [`Self::start_bound_after`], and at a branch's first attach the
     /// ceiling on its replay's wait, [`BUSY_BOUND_CEILING`] times that,
     /// measured from here. A replacement restarted before it settled is
     /// held to the same ceiling. The start bound itself is measured from
-    /// the settle starting to run ([`Self::note_settle_started`]), once
+    /// the settle starting to run (`Self::note_settle_started`), once
     /// the engine's startup has run. Every attach asks it once its replay,
     /// if any, is staged, whoever performed the attach.
     pub fn settle_attached(&mut self) -> Vec<Effect> {
@@ -938,7 +938,7 @@ impl Dvr {
     }
 
     /// The replayed inputs that answer the prompt a replacement stopped at
-    /// while starting ([`Self::note_startup_prompt`]), once, each a
+    /// while starting (`Self::note_startup_prompt`), once, each a
     /// [`Msg::Replayed`]. The rest of the replay stays staged.
     pub fn take_answers(&mut self) -> Vec<Msg> {
         let release = std::mem::take(&mut self.release).min(self.replay.len());

@@ -47,7 +47,7 @@ pub struct ProbedDefaults {
 /// methods below, and each of them records that the resolved styles moved.
 /// [`crate::model::Model::take_paint_damage`] folds that record into the
 /// frame's damage, which is what keeps a colorscheme change from repainting
-/// one damaged row over an otherwise stale screen. See [`HlTable::take_dirty`].
+/// one damaged row over an otherwise stale screen. See `HlTable::take_dirty`.
 #[derive(Debug, Clone)]
 pub struct HlTable {
     /// Default foreground, or `None` if nvim has not set one yet. Wire-

@@ -1,14 +1,14 @@
 //! Config: the key registry, the file this build parses, and the
 //! precedence chain that turns the two into one answer per key.
 //!
-//! Three parts, in the order a value travels them. [`keys`] is the
+//! Three parts, in the order a value travels them. `keys` is the
 //! registry -- every key a user may set, as plain data, which is what the
 //! environment names, the flag mapping and the doctor's provenance rows are
 //! all generated from rather than transcribed. This file is the parse: the
 //! tables of `view.toml` this build reads, `[native]` for the native
 //! features a user has turned off, `[keys]` for which keys resize the
 //! sidebars, and `[supervision]` for how far view may go on its own to
-//! recover a failed engine. [`resolve`] is the chain, which layers a flag
+//! recover a failed engine. `resolve` is the chain, which layers a flag
 //! over an environment variable over that parse over view's own answer, and
 //! carries the layer each answer came from.
 //!
@@ -265,7 +265,7 @@ pub struct UiTokens {
 ///
 /// Doubly optional on both keys, and the two `None`s say different things:
 /// the outer one is the file naming nothing this layer can answer with (an
-/// absent key, or a value view could not read -- see [`Self::notice`]), and
+/// absent key, or a value view could not read -- see [`KeysConfig::notices`]), and
 /// the inner one is the file naming `auto`, which is a choice the user did
 /// make and which resolves to view deciding. A single `Option` would
 /// collapse those, and the collapse is visible: a mistyped tier would
@@ -890,7 +890,7 @@ pub struct UiKey {
 }
 
 /// Every single-notation `[keys]` action, in the order
-/// [`KeysTable::ui_values`] and [`KeysConfig::lhs`] hold them.
+/// `KeysTable::ui_values` and [`KeysConfig::lhs`] hold them.
 pub const UI_KEYS: [UiKey; 4] = [
     UiKey {
         key: "toggle_gaps",
@@ -931,7 +931,7 @@ impl KeysTable {
 }
 
 /// Every `[keys]` entry that rebinds a [`KeyBindings`] action, and the
-/// action, in the order [`resolve_key_bindings`] reads them.
+/// action, in the order `resolve_key_bindings` reads them.
 pub const KEY_ACTIONS: [(&str, Action); 4] = [
     ("sidebar_wider", Action::Resize(Direction::Wider)),
     ("sidebar_narrower", Action::Resize(Direction::Narrower)),
@@ -1053,7 +1053,7 @@ impl KeysConfig {
     }
 
     /// One notice per action whose value named no key, or empty when the
-    /// table was absent or usable. See [`resolve_key_bindings`] for why such
+    /// table was absent or usable. See `resolve_key_bindings` for why such
     /// a value is a notice rather than the parse error it looks like.
     #[must_use]
     pub fn notices(&self) -> &[&'static str] {
@@ -1416,7 +1416,7 @@ impl NativeConfig {
     }
 
     /// What a `tree_width` that is not a whole number owes the user, or
-    /// `None` when the key was absent or usable. See [`resolve_tree_width`]
+    /// `None` when the key was absent or usable. See `resolve_tree_width`
     /// for why such a value is a notice rather than the parse error it
     /// looks like.
     #[must_use]

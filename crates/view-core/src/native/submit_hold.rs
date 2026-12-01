@@ -336,7 +336,7 @@ pub struct SubmitHold {
     /// may be one nvim read as text in insert mode.
     armed_unshown: bool,
     /// The newest lines whose hold ended at its bound or a prompt with no
-    /// report, at most [`TIMED_OUT_KEPT`], oldest first, kept until nvim
+    /// report, at most `TIMED_OUT_KEPT`, oldest first, kept until nvim
     /// reports them or a line armed after them. The first report of one of
     /// their texts is that line's.
     timed_out: std::collections::VecDeque<line_report::Unreported>,

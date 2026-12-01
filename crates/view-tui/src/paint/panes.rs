@@ -18,6 +18,8 @@
 //! Single-grid sessions come through here unchanged: nvim places no window
 //! of its own, so [`GridRegistry::has_panes`] is false and this reduces to
 //! the one [`super::paint_grid`] call the compositor always made.
+//!
+//! [`GridRegistry::has_panes`]: view_core::grid::registry::GridRegistry::has_panes
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect as TermRect;

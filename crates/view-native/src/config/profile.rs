@@ -122,6 +122,8 @@ pub fn modifier_for(
 /// own rows: a chord whose feature `cfg` turned off contributes nothing, so
 /// a feature disabled in `[native]` stays disabled whether its key comes
 /// from `DEFAULT_MAPS` or from a desktop chord.
+///
+/// [`Source::Derived`]: view_core::config::Source::Derived
 #[must_use]
 pub fn chord_plan(
     desktop: &[Resolved<String>; DESKTOP_CHORD_COUNT],

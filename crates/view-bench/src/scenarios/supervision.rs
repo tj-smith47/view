@@ -20,7 +20,7 @@
 //!   engine drains everything view writes, so nothing but the heartbeat can
 //!   notice, and the ceiling is the heartbeat's own:
 //!   [`view_oracle::hang::DETECTION_BOUND`], which every sample is swept
-//!   across (see [`wedge_phase`]) so the recorded tail is the worst phase
+//!   across (see `wedge_phase`) so the recorded tail is the worst phase
 //!   of the probe interval rather than one arbitrary point inside it.
 //! - **restart rehydrate** -- the engine killed out of band until the
 //!   unsaved line it was holding is painted again by its replacement. That

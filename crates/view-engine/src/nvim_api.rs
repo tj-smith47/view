@@ -910,7 +910,7 @@ end
 return { loaded = false }";
 
 /// The `canon()` both [`LOAD_HIDDEN_CHUNK`] and
-/// [`HIDDEN_CANON_PROBE_CHUNK`] embed, as one literal rather than two
+/// `HIDDEN_CANON_PROBE_CHUNK` embed, as one literal rather than two
 /// copies: the probe exists to pin [`canonical_hidden_key`] against the
 /// resolution the shipped chunk actually uses, and a second copy of the
 /// algorithm would let the two drift apart in exactly the way the pin is
@@ -980,7 +980,7 @@ pub(crate) fn canonical_hidden_key(path: &str) -> String {
 }
 
 /// Why a path can never name a hidden buffer. Each member is a spelling
-/// whose identity `vim.fn.bufadd` and [`canonical_hidden_key`] would answer
+/// whose identity `vim.fn.bufadd` and `canonical_hidden_key` would answer
 /// differently, so the pair is refused outright instead of normalized: one
 /// authority decides hidden-buffer identity, and every spelling it cannot
 /// decide unambiguously is off-contract.
@@ -1004,7 +1004,7 @@ pub enum HiddenPathRefusal {
     /// separator names a directory, and a directory is already refused.
     ///
     /// Both characters are refused on every platform, not just the ones
-    /// `std::path::is_separator` answers for. [`LOAD_HIDDEN_CHUNK`] has no
+    /// `std::path::is_separator` answers for. `LOAD_HIDDEN_CHUNK` has no
     /// portable separator predicate to consult and so refuses both
     /// unconditionally; a platform-keyed rule here would leave a Linux
     /// file named `b.rs\` -- an ordinary readable file `bufadd` binds
@@ -1032,7 +1032,7 @@ impl std::fmt::Display for HiddenPathRefusal {
 /// consult, so a spelling that cannot take a hold can never issue a release
 /// that looks for one either.
 ///
-/// Mirrored on the nvim side by [`LOAD_HIDDEN_CHUNK`]'s own blank and
+/// Mirrored on the nvim side by `LOAD_HIDDEN_CHUNK`'s own blank and
 /// trailing-separator refusals (the relative case has no mirror by design:
 /// nvim's cwd is the *correct* authority for a relative spelling, and the
 /// divergence is entirely on this side), and upstream of both by
@@ -1574,7 +1574,7 @@ return { applied = true, saved = true,
 /// `docs/checktime-wire-capture.md`'s production chunk (reproduced here
 /// byte-for-byte -- that doc is the source of truth this const must never
 /// drift from, which
-/// [`every_wire_capture_fence_matches_its_chunk_byte_for_byte`] is what
+/// `every_wire_capture_fence_matches_its_chunk_byte_for_byte` is what
 /// keeps checkable). Takes `paths` and `force` as its two positional
 /// varargs and answers a positional `results` array.
 ///
@@ -1901,6 +1901,8 @@ return out";
 /// `severity` is nvim's own `vim.diagnostic.severity` integer (`1`=Error ..
 /// `4`=Hint), mapped onto [`DiagnosticSeverity`] by
 /// [`decode_diagnostic_entries_reply`].
+///
+/// [`DiagnosticSeverity`]: view_core::native::ai_context::DiagnosticSeverity
 const DIAGNOSTIC_ENTRIES_CHUNK: &str = "\
 local out = {}
 for _, d in ipairs(vim.diagnostic.get(0)) do
@@ -2072,7 +2074,7 @@ macro_rules! review_ns_lua {
 /// the chunk, exactly as [`REGISTER_MAPPINGS_CHUNK`] builds its own and for
 /// the same reasons: `:map` and every plugin that introspects mappings show
 /// what view did, and the only interpolated tokens are
-/// [`review_keys`](view_core::native::mappings::review_keys)'s static
+/// [`review_keys`]'s static
 /// `[a-z_]` verbs. Buffer-local, so the file under review is the only place
 /// these words mean anything.
 ///
@@ -2388,7 +2390,7 @@ fn attach_options(surfaces: &[&str]) -> Vec<(Value, Value)> {
         .collect()
 }
 
-/// The child descriptor [`crate::process::EngineConfig::with_stdin_relay`]
+/// The child descriptor `crate::process::EngineConfig::with_stdin_relay`
 /// duplicates the caller's own stdin onto, and the value
 /// [`EngineHandle::ui_attach_with_stdin_relay`] sends as `nvim_ui_attach`'s
 /// `stdin_fd` option. Fixed at 3 rather than discovered at runtime: child
@@ -2432,10 +2434,10 @@ impl EngineHandle {
     }
 
     /// Identical to [`ui_attach`](Self::ui_attach), plus the `stdin_fd`
-    /// option naming [`STDIN_RELAY_CHILD_FD`] as the descriptor nvim should
+    /// option naming `STDIN_RELAY_CHILD_FD` as the descriptor nvim should
     /// read piped stdin content from (`:help ui-startup-stdin`), for a
     /// caller whose `EngineConfig` was built with
-    /// [`with_stdin_relay`](crate::process::EngineConfig::with_stdin_relay).
+    /// `with_stdin_relay`.
     ///
     /// A second, additive method rather than a parameter on `ui_attach`
     /// itself: every other caller across this workspace (the oracle, every
@@ -2515,9 +2517,9 @@ impl EngineHandle {
 
     /// Registers the `view_bridge` autocmd group -- the one channel every
     /// editor-state change view reacts to arrives on -- and, beside it, the
-    /// per-window group of [`REGISTER_WINDOW_STATUS_CHUNK`]. What each
+    /// per-window group of `REGISTER_WINDOW_STATUS_CHUNK`. What each
     /// hooks, and why the session-wide triggers share one group, is in
-    /// [`REGISTER_BRIDGE_CHUNK`]. Each trigger answers asynchronously with a
+    /// `REGISTER_BRIDGE_CHUNK`. Each trigger answers asynchronously with a
     /// `view_bridge` notification carrying an event name and the event's
     /// `match`; `colorscheme` becomes `Msg::ColorSchemeChanged`.
     ///
@@ -2527,7 +2529,7 @@ impl EngineHandle {
     /// switch nothing observes -- the cold-start cache then keeps whatever it
     /// was seeded with until the user changes scheme a second time. view's
     /// own startup therefore does not call this at all: it hands
-    /// [`REGISTER_BRIDGE_CHUNK`] to the child on the spawn's own `--cmd`
+    /// `REGISTER_BRIDGE_CHUNK` to the child on the spawn's own `--cmd`
     /// (`crate::process::EngineConfig::with_late_attach`), which runs ahead
     /// of `init.lua` rather than racing it. This method is what a caller that
     /// already has a running child uses to reach the same state.
@@ -2539,7 +2541,7 @@ impl EngineHandle {
     /// same trait the paint loop drives.
     ///
     /// The cost of a notify is that a chunk nvim rejects fails silently.
-    /// [`REGISTER_BRIDGE_CHUNK`] is constant, so the only way it can fail is
+    /// `REGISTER_BRIDGE_CHUNK` is constant, so the only way it can fail is
     /// an engine that is already gone -- which the very next call reports --
     /// and the arrival of a real notification is asserted end-to-end against
     /// a live engine rather than inferred from a reply.
@@ -2583,7 +2585,7 @@ impl EngineHandle {
     }
 
     /// Arms the reading that answers whether a notifier other than the
-    /// engine's own stands at `vim.notify` (see [`NOTIFY_SINK_CHUNK`]).
+    /// engine's own stands at `vim.notify` (see `NOTIFY_SINK_CHUNK`).
     /// Answers arrive asynchronously as `view_bridge` `notify_sink`
     /// notifications.
     ///
@@ -2621,7 +2623,7 @@ impl EngineHandle {
     }
 
     /// Injects view's `g:clipboard` provider (see
-    /// [`REGISTER_CLIPBOARD_CHUNK`]). A `notify`, like `register_bridge`:
+    /// `REGISTER_CLIPBOARD_CHUNK`). A `notify`, like `register_bridge`:
     /// this only needs to be *ordered*, never *live before `ui_attach`
     /// returns* -- and in fact cannot be issued that early at all, since the
     /// user's config has not sourced yet at that point. The precedence check
@@ -2855,7 +2857,7 @@ impl EngineHandle {
     }
 
     /// Declares this UI's stdout a real terminal, so nvim starts delivering
-    /// `ui_send` here (see [`STDOUT_TTY_OPTION`] for what that carries and
+    /// `ui_send` here (see `STDOUT_TTY_OPTION` for what that carries and
     /// why the declaration waits until after startup).
     ///
     /// A notification, not a request, for the same reason
@@ -2952,7 +2954,7 @@ impl EngineHandle {
 
     /// Sets `name` to `value`, installs a session-lifetime guard that puts
     /// it back whenever anything else changes it, and reports the value it
-    /// displaced: the durable takeover [`crate::RpcCall::HoldOption`]
+    /// displaced: the durable takeover [`view_core::msg::RpcCall::HoldOption`]
     /// describes.
     ///
     /// One `nvim_exec_lua` chunk rather than a set call followed by an
@@ -2968,7 +2970,7 @@ impl EngineHandle {
     /// so re-applying a plan replaces both of its autocommands rather than
     /// stacking a second pair, and it compares before it writes, so an
     /// unrelated event costs one option read. Why it takes two events, and
-    /// which write each one catches, is in [`HOLD_OPTION_CHUNK`].
+    /// which write each one catches, is in `HOLD_OPTION_CHUNK`.
     ///
     /// Two more arguments: view's own channel, which is the chunk's route
     /// back -- what it displaces crosses as `Msg::ChannelHeld`, so the
@@ -3001,8 +3003,8 @@ impl EngineHandle {
 
     /// Takes down the hold [`hold_option`](Self::hold_option) installed on
     /// `name` and puts back the value its first hold displaced: the
-    /// release [`crate::RpcCall::ReleaseOption`] describes. `name` rides
-    /// as an argument to the constant [`RELEASE_OPTION_CHUNK`].
+    /// release [`view_core::msg::RpcCall::ReleaseOption`] describes. `name` rides
+    /// as an argument to the constant `RELEASE_OPTION_CHUNK`.
     ///
     /// A notification, like the hold it undoes.
     ///
@@ -3023,11 +3025,11 @@ impl EngineHandle {
     /// Sets `name` to `value` in every window, keeps it there for every
     /// window that opens afterwards, and reports the value each window was
     /// holding: the window-scoped takeover
-    /// [`crate::RpcCall::HoldWindowOption`] describes.
+    /// [`view_core::msg::RpcCall::HoldWindowOption`] describes.
     ///
     /// Its own call rather than a scope field on
     /// [`hold_option`](Self::hold_option), because the mechanisms differ:
-    /// see [`HOLD_WINDOW_OPTION_CHUNK`] for the per-window walk and the
+    /// see `HOLD_WINDOW_OPTION_CHUNK` for the per-window walk and the
     /// three events it re-runs on. `name`, `value`, view's channel and the
     /// covered channels the table gives this option ride as arguments to a
     /// constant chunk, like every other hold.
@@ -3057,7 +3059,7 @@ impl EngineHandle {
 
     /// Re-points `vim.notify` at the engine's own default and installs a
     /// session-lifetime guard that puts it back whenever a plugin patches
-    /// it: the durable takeover [`crate::RpcCall::HoldNotify`] describes.
+    /// it: the durable takeover [`view_core::msg::RpcCall::HoldNotify`] describes.
     ///
     /// One `nvim_exec_lua` chunk rather than an assignment followed by an
     /// autocmd call, for the same reason [`hold_option`](Self::hold_option)
@@ -3067,7 +3069,7 @@ impl EngineHandle {
     /// every plugin that owns this surface patches the function after the
     /// plan has run. What the function is re-pointed at, and why the guard
     /// has only the idle arm its option sibling's has two of, is in
-    /// [`HOLD_NOTIFY_CHUNK`].
+    /// `HOLD_NOTIFY_CHUNK`.
     ///
     /// One argument, view's own channel, which is the chunk's route back:
     /// the function it displaces is reported as `Msg::ChannelHeld`, so the
@@ -3092,7 +3094,7 @@ impl EngineHandle {
     }
 
     /// Raises `text` through whatever `vim.notify` this session is left
-    /// with, the notice [`crate::RpcCall::Notify`] describes.
+    /// with, the notice [`view_core::msg::RpcCall::Notify`] describes.
     ///
     /// The mirror image of [`hold_notify`](Self::hold_notify), for the
     /// session that issues that call and this one never together: a
@@ -3121,7 +3123,7 @@ impl EngineHandle {
         )
     }
 
-    /// Runs nvim's own `:colorscheme name` (see [`COLORSCHEME_CHUNK`] for
+    /// Runs nvim's own `:colorscheme name` (see `COLORSCHEME_CHUNK` for
     /// why it is wrapped, and [`view_core::msg::RpcCall::Colorscheme`] for
     /// why the command rather than a palette).
     ///
@@ -3157,7 +3159,7 @@ impl EngineHandle {
     /// argument, a msgpack `Object` result of whatever type the expression
     /// itself evaluates to -- `getline(1)` returns a String, `line('.')`
     /// returns an Integer, `mode()` returns a String). Rendered by
-    /// [`value_to_string`] into a plain `String` rather than leaking
+    /// `value_to_string` into a plain `String` rather than leaking
     /// `rmpv::Value` past the engine boundary: `scripts/audit-deps.sh`
     /// confines `rmpv` to `view-engine`, and this is the sanctioned way a
     /// typed caller (the oracle's `EngineSession`) reaches the same result
@@ -3224,7 +3226,7 @@ impl EngineHandle {
     /// # Errors
     ///
     /// Returns the `EngineError` from the underlying request if it fails,
-    /// the reply does not arrive within [`GET_MODE_TIMEOUT`], or the reply
+    /// the reply does not arrive within `GET_MODE_TIMEOUT`, or the reply
     /// is not the documented map shape (surfaced as
     /// [`RpcError::Malformed`] rather than degraded to a placeholder a
     /// differential comparison could silently accept on both sides).
@@ -3298,7 +3300,7 @@ impl EngineHandle {
     }
 
     /// Every takeover call in `steps` as one `nvim_exec_lua` request
-    /// ([`TAKEOVER_CHUNK`]), answering with the mapping claims and nvim's
+    /// (`TAKEOVER_CHUNK`), answering with the mapping claims and nvim's
     /// own startup messages.
     ///
     /// One message rather than one per step because of where the takeover
@@ -3330,7 +3332,7 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`BUFFER_LIST_CHUNK`] as an async request tagged with
+    /// Issues `BUFFER_LIST_CHUNK` as an async request tagged with
     /// `generation`, resolving `Source::Buffers`'s corpus. Async by
     /// construction, like [`probe_default_hl`](Self::probe_default_hl): this
     /// issues the request through [`EngineHandle::request_buffer_list`] and
@@ -3373,7 +3375,7 @@ impl EngineHandle {
         self.request_async(method, params, waiter)
     }
 
-    /// Issues [`PREVIEW_WINDOW_CHUNK`] as an async request tagged with
+    /// Issues `PREVIEW_WINDOW_CHUNK` as an async request tagged with
     /// `generation`, resolving the picker preview pane's text for
     /// `line_count` lines of `path` from the 1-based `first_line` on: the
     /// reply holds those lines only, fewer where the buffer ends first, each
@@ -3416,7 +3418,7 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`LOAD_HIDDEN_CHUNK`] as an async request tagged with
+    /// Issues `LOAD_HIDDEN_CHUNK` as an async request tagged with
     /// `generation`, resolving `path` to the buffer handle a diff review (or
     /// any other holder) attaches to and writes into -- creating an
     /// unlisted, file-backed hidden buffer for it when nothing already
@@ -3424,7 +3426,7 @@ impl EngineHandle {
     /// regardless of which branch resolved it.
     ///
     /// The hold is recorded before the request is even sent, keyed by
-    /// [`canonical_hidden_key`] -- not after a reply decodes a handle, and
+    /// `canonical_hidden_key` -- not after a reply decodes a handle, and
     /// not keyed by the raw `path` string. Taking it here, synchronously, on
     /// whichever thread called this method, is what keeps a
     /// [`release_hidden`](Self::release_hidden) call that overtakes this
@@ -3485,7 +3487,7 @@ impl EngineHandle {
     /// Releases one hold this connection's [`load_hidden`](Self::load_hidden)
     /// acquired for `path`: decrements `path`'s in-flight holder count and,
     /// only if that decrement brings it to zero and the buffer it resolved
-    /// to is already known, issues [`RELEASE_HIDDEN_CHUNK`] for it -- and
+    /// to is already known, issues `RELEASE_HIDDEN_CHUNK` for it -- and
     /// only when this connection created that buffer itself, never for one
     /// an earlier `load_hidden` call found already open (a real window's own
     /// buffer, or another connection's). No reply is awaited or needed -- a
@@ -3495,7 +3497,7 @@ impl EngineHandle {
     /// buffer simply outlives this release rather than losing content, or a
     /// window's own display, nobody asked to discard.
     ///
-    /// `path` is canonicalized through the same [`canonical_hidden_key`]
+    /// `path` is canonicalized through the same `canonical_hidden_key`
     /// [`load_hidden`](Self::load_hidden) keyed its hold with, so a release
     /// spelled differently than its matching load still finds the same
     /// entry.
@@ -3538,7 +3540,7 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`AI_FS_READ_CHUNK`] as an async request correlated on
+    /// Issues `AI_FS_READ_CHUNK` as an async request correlated on
     /// `request_id`, reading `buf`'s text for an agent's
     /// `fs/read_text_file`. Async on the same terms as
     /// [`preview_buffer_window`](Self::preview_buffer_window): the answer
@@ -3578,7 +3580,7 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`AI_FS_WRITE_CHUNK`] as an async request correlated on
+    /// Issues `AI_FS_WRITE_CHUNK` as an async request correlated on
     /// `request_id`, replacing `buf`'s whole text with `lines` and saving
     /// it for an agent's `fs/write_text_file`. Async on the same terms as
     /// [`ai_fs_read`](Self::ai_fs_read), answering `Msg::AiFsWriteReply`.
@@ -3621,13 +3623,13 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`CHECKTIME_CHUNK`] as an async request correlated on
+    /// Issues `CHECKTIME_CHUNK` as an async request correlated on
     /// `request_id`, driving nvim's own out-of-band-write disposition for
     /// `path` and answering `Msg::CheckTimeReply`. Async on the same terms
     /// as [`ai_fs_read`](Self::ai_fs_read).
     ///
     /// `force: false` is the watcher's own probe -- always safe to issue,
-    /// per the scoped one-shot autocmd [`CHECKTIME_CHUNK`]'s own doc
+    /// per the scoped one-shot autocmd `CHECKTIME_CHUNK`'s own doc
     /// describes -- and carries however many paths one detection batch
     /// collected, so nvim resolves its buffer set once for all of them.
     /// `force: true` is issued only in answer to the user's "reload,
@@ -3664,7 +3666,7 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`READ_FLOAT_ROWS_CHUNK`] as an async request correlated on
+    /// Issues `READ_FLOAT_ROWS_CHUNK` as an async request correlated on
     /// `win`, reading the lines a withheld float was drawing. Async by
     /// construction, like
     /// [`preview_buffer_window`](Self::preview_buffer_window): this returns
@@ -3687,7 +3689,7 @@ impl EngineHandle {
         )
     }
 
-    /// Closes `win` via [`CLOSE_FLOAT_CHUNK`], for a holder's own startup
+    /// Closes `win` via `CLOSE_FLOAT_CHUNK`, for a holder's own startup
     /// complaint whose text view has already taken into the
     /// notification history. Fire-and-forget, and issued at most once per
     /// window.
@@ -3706,7 +3708,7 @@ impl EngineHandle {
         )
     }
 
-    /// Arms one float scan via [`SCAN_FLOATS_CHUNK`], for the moment view
+    /// Arms one float scan via `SCAN_FLOATS_CHUNK`, for the moment view
     /// learns from a probe reply that a claiming plugin is loaded.
     /// Fire-and-forget: the scan reports through the bridge like every
     /// other one.
@@ -3722,7 +3724,7 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`RENAME_CHUNK`] as an async request tagged with `generation`,
+    /// Issues `RENAME_CHUNK` as an async request tagged with `generation`,
     /// renaming `old_path` to `new_path` and retargeting any open buffer
     /// along with it. Async by construction, like
     /// [`preview_buffer_window`](Self::preview_buffer_window): this issues
@@ -3752,7 +3754,7 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`TREE_INPUT_PROMPT_CHUNK`] with an empty `default`, as an
+    /// Issues `TREE_INPUT_PROMPT_CHUNK` with an empty `default`, as an
     /// async request tagged with `generation`, asking for the name of a new
     /// entry to create beneath the tree's current directory. Async by
     /// construction, like [`rename_file`](Self::rename_file): the typed name
@@ -3776,7 +3778,7 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`TREE_INPUT_PROMPT_CHUNK`] with `current_name` as `default`,
+    /// Issues `TREE_INPUT_PROMPT_CHUNK` with `current_name` as `default`,
     /// as an async request tagged with `generation`, asking for the tree's
     /// selected entry's new name. Async by construction, like
     /// [`tree_create_prompt`](Self::tree_create_prompt): the typed name (or
@@ -3807,7 +3809,7 @@ impl EngineHandle {
         )
     }
 
-    /// Issues [`TREE_DELETE_CONFIRM_CHUNK`] as an async request tagged with
+    /// Issues `TREE_DELETE_CONFIRM_CHUNK` as an async request tagged with
     /// `generation`, asking the user to confirm deleting `path`. Async by
     /// construction, like [`tree_rename_prompt`](Self::tree_rename_prompt):
     /// the choice crosses back as `Msg::TreeDeleteConfirmReply` through the
@@ -3834,7 +3836,7 @@ impl EngineHandle {
         )
     }
 
-    /// Applies `edits` to `buf` via [`BUF_SET_TEXT_CHUNK`], the only path
+    /// Applies `edits` to `buf` via `BUF_SET_TEXT_CHUNK`, the only path
     /// that ever writes agent-proposed text (hard rule: nvim owns all buffer
     /// text -- see [`view_core::msg::RpcCall::BufSetText`]'s own doc for the
     /// per-hunk undo contract `undojoin` implements).
@@ -3852,14 +3854,14 @@ impl EngineHandle {
     /// A request, not a notify, deliberately: a stale `buf` (closed between
     /// an agent's proposal and the user's accept) must surface as this
     /// call's `Err` rather than a silently dropped edit -- `notify` has no
-    /// reply to carry that on. See [`BUF_SET_TEXT_CHUNK`]'s own doc for the
+    /// reply to carry that on. See `BUF_SET_TEXT_CHUNK`'s own doc for the
     /// live-captured error shape a stale handle produces.
     ///
     /// # Errors
     ///
     /// Returns the `EngineError` from the underlying request if it fails,
     /// nvim rejects the edit (including `buf` no longer existing), or the
-    /// reply does not arrive within [`BUF_SET_TEXT_TIMEOUT`].
+    /// reply does not arrive within `BUF_SET_TEXT_TIMEOUT`.
     pub fn set_buf_text(
         &self,
         buf: BufferHandle,
@@ -3917,7 +3919,7 @@ impl EngineHandle {
     /// A notify, not a request: nothing here blocks on nvim's boolean
     /// success reply, matching every other fire-and-forget call in this
     /// crate. `generation` is recorded locally
-    /// ([`EngineHandle::note_buf_attach`]) only after this notify itself
+    /// (`EngineHandle::note_buf_attach`) only after this notify itself
     /// succeeds, not once nvim's own boolean reply could confirm the attach
     /// -- there is still nothing to gain by waiting on that reply (a
     /// rejected attach for a stale `buf` simply means no
@@ -3956,7 +3958,7 @@ impl EngineHandle {
 
     /// Unsubscribes from `buf`'s edit stream via `nvim_buf_detach`, for
     /// `RpcCall::BufDetach`. Removes the locally recorded generation
-    /// ([`EngineHandle::note_buf_detach`]) before the notify is even sent,
+    /// (`EngineHandle::note_buf_detach`) before the notify is even sent,
     /// so a `nvim_buf_lines_event` already in flight from before this call
     /// finds no generation to stamp and is dropped rather than reaching a
     /// hunk-rebase state machine the user already dismissed -- live-verified
@@ -3973,7 +3975,7 @@ impl EngineHandle {
     }
 
     /// This connection carrying the channel id nvim's own handshake
-    /// answered with, for [`EngineHandle::channel_id`]'s readers.
+    /// answered with, for `EngineHandle::channel_id`'s readers.
     ///
     /// Consuming rather than a setter: the id is learned once, between the
     /// handshake and the first clone the handle hands out
@@ -3986,7 +3988,7 @@ impl EngineHandle {
         self
     }
 
-    /// Draws the whole open review inside `buf` via [`REVIEW_SHOW_CHUNK`]:
+    /// Draws the whole open review inside `buf` via `REVIEW_SHOW_CHUNK`:
     /// the rows each hunk replaces, the lines it proposes, and the review's
     /// own buffer-local keys, plus the cursor when `focus` asks for it.
     ///
@@ -4065,7 +4067,7 @@ impl EngineHandle {
     }
 
     /// Takes the review's decoration and its buffer-local keys back off
-    /// `buf` via [`REVIEW_CLEAR_CHUNK`], on the same fire-and-forget terms
+    /// `buf` via `REVIEW_CLEAR_CHUNK`, on the same fire-and-forget terms
     /// as [`review_show`](Self::review_show).
     ///
     /// # Errors
@@ -4087,12 +4089,12 @@ impl EngineHandle {
     }
 
     /// Reads the current buffer's path and nvim-authoritative text via
-    /// [`CURRENT_BUFFER_TEXT_CHUNK`], for the context an agent prompt carries.
+    /// `CURRENT_BUFFER_TEXT_CHUNK`, for the context an agent prompt carries.
     ///
     /// # Errors
     ///
     /// Returns the `EngineError` from the underlying request if it fails,
-    /// the reply does not arrive within [`CONTEXT_READ_TIMEOUT`], or the
+    /// the reply does not arrive within `CONTEXT_READ_TIMEOUT`, or the
     /// reply is not the documented map shape (surfaced as
     /// `EngineError::Rpc(RpcError::Malformed(_))`, the same convention
     /// [`EngineHandle::get_mode`] uses).
@@ -4106,7 +4108,7 @@ impl EngineHandle {
     }
 
     /// Reads the buffer-space cursor and, when one is active, the visual
-    /// selection via [`CURSOR_CONTEXT_CHUNK`], on the same terms.
+    /// selection via `CURSOR_CONTEXT_CHUNK`, on the same terms.
     ///
     /// # Errors
     ///
@@ -4121,7 +4123,7 @@ impl EngineHandle {
     }
 
     /// Reads every current entry from `vim.diagnostic.get(0)` via
-    /// [`DIAGNOSTIC_ENTRIES_CHUNK`], on the same terms.
+    /// `DIAGNOSTIC_ENTRIES_CHUNK`, on the same terms.
     ///
     /// # Errors
     ///
@@ -4136,7 +4138,7 @@ impl EngineHandle {
     }
 
     /// Reads every current entry from `getqflist()` via
-    /// [`QUICKFIX_ENTRIES_CHUNK`], on the same terms.
+    /// `QUICKFIX_ENTRIES_CHUNK`, on the same terms.
     ///
     /// # Errors
     ///

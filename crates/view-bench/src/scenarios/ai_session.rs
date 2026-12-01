@@ -133,7 +133,7 @@ pub struct LiveTurn {
 /// # Errors
 ///
 /// Returns [`BenchError::Desync`] when no chunk is rendered within
-/// [`TURN_DEADLINE`], which is the one failure this preamble has: every
+/// `TURN_DEADLINE`, which is the one failure this preamble has: every
 /// step before it (the panel, the trust answer, the agent spawn, the
 /// prompt) can only fail by leaving that chunk unrendered.
 /// Opens the agent panel and answers the trust prompt, leaving focus in
@@ -296,8 +296,8 @@ impl LiveTurn {
     /// # Errors
     ///
     /// Returns [`BenchError::Desync`] when the fixture stopped on its own
-    /// ceiling, when fewer than [`SUSTAINED_MINIMUM`] chunks were added, or
-    /// when the last chunk is older than [`STREAM_STALE`] -- a turn that
+    /// ceiling, when fewer than `SUSTAINED_MINIMUM` chunks were added, or
+    /// when the last chunk is older than `STREAM_STALE` -- a turn that
     /// ended partway through a run whose whole subject is what a live turn
     /// costs.
     pub fn still_streaming(&self) -> Result<u64, BenchError> {

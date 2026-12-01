@@ -148,7 +148,7 @@ pub enum ProvisionError {
     /// `$HOME`, and `%LOCALAPPDATA%` all absent).
     #[error("could not resolve a platform cache directory to provision AI adapters into")]
     NoCacheDir,
-    /// [`resolve_node`] found no `node`/`node.exe` on `PATH`. Surfaced
+    /// `resolve_node` found no `node`/`node.exe` on `PATH`. Surfaced
     /// before a spawn is ever attempted: an adapter whose entry script is
     /// JavaScript cannot run without an interpreter, and failing here says
     /// so directly instead of letting the eventual `Command::new("node")`
@@ -918,7 +918,7 @@ fn extract_dir(dir: &Path) -> PathBuf {
 /// The platform cache directory: `$XDG_CACHE_HOME`, falling back to the
 /// unix convention (`~/.cache`) or the Windows convention
 /// (`%LOCALAPPDATA%`, which doubles as both the cache and state root
-/// there -- the same fallback [`crate::trust::store_path`] resolves its own
+/// there -- the same fallback `crate::trust::store_path` resolves its own
 /// state directory through, reused via `env_dir` rather than duplicated).
 fn cache_root() -> Result<PathBuf, ProvisionError> {
     env_dir("XDG_CACHE_HOME")
@@ -947,7 +947,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Writes `bytes` to `path` atomically as a data file (`0o644`): a temp
 /// file in the same directory, mode-bit'd before the rename rather than
 /// after, then renamed over `path`. The same temp+rename shape
-/// [`crate::trust::persist`] uses for the trust store, for the same reason
+/// `crate::trust::persist` uses for the trust store, for the same reason
 /// -- a crash mid-write must never leave a half-written file for the next
 /// call's cache-hit check to trust.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), ProvisionError> {

@@ -69,7 +69,7 @@ pub const RATIO_HEADROOM: f64 = 1.25;
 /// class has not measured its own.
 ///
 /// Absolute tails on a shared dev host move with ambient load, which is
-/// why [`derives_from_tail`] metrics do not gate on a shared class at all;
+/// why `derives_from_tail` metrics do not gate on a shared class at all;
 /// what remains under this constant on such a class is the sizes, which do
 /// not move with load. On a controlled class the tails gate here too.
 pub const ABSOLUTE_HEADROOM: f64 = 1.5;
@@ -248,10 +248,10 @@ pub fn is_controlled_class(class: &str) -> bool {
 /// recorded for reference but never gated on this mechanism.
 ///
 /// Three families are exempt on a shared class: every statistic that
-/// [`derives_from_tail`], every [`is_cold_start_absolute`] metric, whose
+/// `derives_from_tail`, every `is_cold_start_absolute` metric, whose
 /// value is set by cross-boot state a shared host cannot hold fixed
 /// rather than by run-to-run scheduler noise, and every
-/// [`is_host_regime_absolute`] metric, set by the host's ambient memory
+/// `is_host_regime_absolute` metric, set by the host's ambient memory
 /// regime the same way. A size or a median ratio is none of the three, and
 /// gates everywhere. Ratios take [`RATIO_HEADROOM`] and everything else
 /// [`ABSOLUTE_HEADROOM`], except a paired delta, which is signed and so

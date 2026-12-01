@@ -166,6 +166,8 @@ fn min_distinguishable_rtt_ms() -> f64 {
 /// Whatever [`echo_speculated_rtt::round_trip_through_relay`] reports, or
 /// [`BenchError::Desync`]'s anyhow-wrapped equivalent if any trial's probe
 /// line comes back altered.
+///
+/// [`BenchError::Desync`]: view_bench::BenchError::Desync
 fn median_probe(cat: &str, rtt_ms: u64, trials: usize) -> Result<Duration> {
     let mut samples = Vec::with_capacity(trials);
     for _ in 0..trials {

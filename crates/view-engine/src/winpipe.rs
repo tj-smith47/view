@@ -141,7 +141,7 @@ impl From<SyncPipe> for std::fs::File {
 /// # Errors
 ///
 /// Returns the OS error `CreatePipe` failed with, or an
-/// [`io::Error::other`] if it reports success while handing back something
+/// `io::Error::other` if it reports success while handing back something
 /// that is not a handle.
 pub(crate) fn child_stdin_pipe() -> io::Result<(OwnedHandle, SyncPipe)> {
     let mut read: HANDLE = std::ptr::null_mut();

@@ -368,6 +368,8 @@ fn rename_checked(part: &Path, path: &Path) -> io::Result<()> {
 /// [`write`], running `created` once the part file exists and before the
 /// encode, and `synced` once the whole clip sits synced under its part
 /// name, ahead of `link`, which publishes it.
+///
+/// [`write`]: fn@write
 fn write_paced(
     export: Export,
     created: impl FnOnce(),

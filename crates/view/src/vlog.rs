@@ -1530,7 +1530,7 @@ fn palette_shown(model: &view_core::model::Model) -> bool {
 /// float, a message grid) falls back to the first placed window carrying
 /// text, and a session with no placed window at all has its file on the
 /// global grid and is read there, which is the split
-/// [`window_text_painted`](view_core::grid::GridRegistry::window_text_painted)
+/// [`window_text_painted`](view_core::grid::registry::GridRegistry::window_text_painted)
 /// already makes.
 ///
 /// Latency consequence: one pass over that one window's cells per flush,

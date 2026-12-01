@@ -127,7 +127,7 @@ pub fn today_date_string() -> String {
 
 /// Howard Hinnant's days-since-epoch -> proleptic Gregorian civil date
 /// algorithm (public domain: <http://howardhinnant.github.io/date_algorithms.html>),
-/// pinned by [`civil_from_days_matches_known_dates`] against independently
+/// pinned by `civil_from_days_matches_known_dates` against independently
 /// computed reference values rather than trusted from transcription alone.
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;

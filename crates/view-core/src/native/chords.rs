@@ -3,11 +3,11 @@
 //!
 //! View's keys are omarchy's keys on a machine with no desktop of its own,
 //! and nvim's leader keys on one that has one (`docs/keymaps.md`, Key
-//! profiles). [`DESKTOP_CHORDS`] is the 47-row table that decision produces:
+//! profiles). `DESKTOP_CHORDS` is the 47-row table that decision produces:
 //! every chord a session under [`KeyProfile::Desktop`] registers, both the
 //! `Super`-modifier spelling a kitty-protocol terminal delivers and the
 //! `Alt`-modifier spelling every terminal delivers.
-//! [`UNBOUND`] is every remaining omarchy chord, with the reason a terminal
+//! `UNBOUND` is every remaining omarchy chord, with the reason a terminal
 //! session has nothing to bind it to.
 
 use crate::native::mappings::Rhs;
@@ -794,13 +794,13 @@ pub fn desktop_chord(id: &str) -> Option<&'static DesktopChord> {
     DESKTOP_CHORDS.iter().find(|chord| chord.id == id)
 }
 
-/// Every omarchy chord [`DESKTOP_CHORDS`] does not bind, with the grounds.
+/// Every omarchy chord `DESKTOP_CHORDS` does not bind, with the grounds.
 #[must_use]
 pub fn unbound() -> &'static [(&'static str, &'static str)] {
     &UNBOUND
 }
 
-/// [`DESKTOP_CHORDS`] as a markdown table, so `docs/keymaps.md` and the
+/// `DESKTOP_CHORDS` as a markdown table, so `docs/keymaps.md` and the
 /// chords this build actually registers cannot disagree: both read
 /// [`desktop_chords`]. The same reason [`super::mappings::render_table`]
 /// exists for [`super::mappings::default_maps`].
@@ -823,7 +823,7 @@ pub fn render_chord_table() -> String {
     out
 }
 
-/// [`UNBOUND`] as a markdown table, for the same reason
+/// `UNBOUND` as a markdown table, for the same reason
 /// [`render_chord_table`] exists.
 #[must_use]
 pub fn render_unbound_table() -> String {

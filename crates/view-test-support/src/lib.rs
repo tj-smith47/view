@@ -421,7 +421,7 @@ impl Drop for Watchdog {
 }
 
 /// Ends the process, non-zero, if the test that armed this has not finished
-/// within [`WEDGE_BOUND`] scaled by the load this run started under.
+/// within `WEDGE_BOUND` scaled by the load this run started under.
 ///
 /// For the tests whose own failure mode is a block rather than a wrong
 /// answer: a drain that never returns reports nothing at all, and the suite

@@ -287,7 +287,7 @@ const KITTY_GRAPHICS: CapabilityRow = CapabilityRow {
 /// every listing of these bits has printed since before this table existed.
 static REGISTER: [CapabilityRow; 5] = [SYNC, TRUECOLOR, KITTY_KBD, UNICODE_BOXES, KITTY_GRAPHICS];
 
-/// Every capability row -- see [`REGISTER`].
+/// Every capability row -- see `REGISTER`.
 #[must_use]
 pub fn register() -> &'static [CapabilityRow] {
     &REGISTER
@@ -380,7 +380,7 @@ pub struct ProbeOutcome {
     /// owed replies the probe stopped waiting for. True does not mean
     /// nothing follows: a fence answered by something between view and the
     /// terminal leaves the terminal's own answers behind it, and
-    /// [`InputSource::open_after_probe`](crate::input::InputSource::open_after_probe)
+    /// `InputSource::open_after_probe`
     /// keeps those off the input path either way.
     pub fence_seen: bool,
     /// Whether the box-glyph question has been answered, and so must not be
@@ -407,7 +407,7 @@ pub struct ProbeOutcome {
     /// The settle takes no wait at all, which puts this seam at the first
     /// probe window rather than at the hard cap -- exactly where a reply a
     /// network round trip away is mid-flight. Handed to
-    /// [`InputSource::open_after_probe`](crate::input::InputSource::open_after_probe),
+    /// `InputSource::open_after_probe`,
     /// which seeds the guard with it so the read that completes an answer
     /// completes it rather than scanning a tail with no head. What is never
     /// completed is separated there, at the guard's expiry, by
@@ -1314,7 +1314,7 @@ pub enum CapsSource {
     /// a non-tty stdin: that is "probed, got nothing", the same all-false
     /// floor an unresponsive real terminal produces.
     Probed,
-    /// No escape probe was attempted at all -- see [`probe_real_terminal`]'s
+    /// No escape probe was attempted at all -- see `probe_real_terminal`'s
     /// `cfg(not(unix))` arm -- so calling the result probed would claim a
     /// negotiation that never happened.
     Assumed,

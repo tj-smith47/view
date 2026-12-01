@@ -23,8 +23,8 @@
 //! here closes it three ways:
 //!
 //! - the predicted row is masked *while* the layer is up, and unmasked the
-//!   moment it comes down ([`SpecReport::masked_while_pending`] and
-//!   [`SpecReport::masked_after_settle`]) -- the mask can never outlive the
+//!   moment it comes down ([`Painted::masked`] and
+//!   [`Settled::masked`]) -- the mask can never outlive the
 //!   layer, because it is derived from the layer list itself;
 //! - the settled diff runs over that row UNMASKED
 //!   ([`SpecReport::divergences`]), so an answered prediction that left a

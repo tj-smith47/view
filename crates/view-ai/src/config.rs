@@ -229,7 +229,7 @@ impl AiConfig {
     ///
     /// Returns [`AiConfigError`] for anything [`AiConfig::load`] does; an
     /// environment value this crate cannot read is never an error, for the
-    /// reason [`resolve_panel_width`] states about a mistyped width.
+    /// reason `resolve_panel_width` states about a mistyped width.
     pub fn resolve(config_path: Option<&Path>, clean: bool) -> Result<Self, AiConfigError> {
         Self::resolve_with(config_path, clean, &|name| std::env::var(name).ok())
     }
@@ -373,7 +373,7 @@ impl AiConfig {
 
     /// What a `panel_width` that is not a whole number owes the user, or
     /// `None` when the key was absent or usable. See
-    /// [`resolve_panel_width`] for why such a value is a notice rather than
+    /// `resolve_panel_width` for why such a value is a notice rather than
     /// the parse error it looks like.
     #[must_use]
     pub fn panel_width_notice(&self) -> Option<&'static str> {
@@ -389,7 +389,7 @@ impl AiConfig {
 
     /// What an `[ai.review] open_target` naming neither target owes the
     /// user, or `None` when the key was absent or usable -- a notice
-    /// rather than a parse error, for the reason [`resolve_panel_width`]
+    /// rather than a parse error, for the reason `resolve_panel_width`
     /// states.
     #[must_use]
     pub fn review_open_target_notice(&self) -> Option<&'static str> {

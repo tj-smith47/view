@@ -139,7 +139,7 @@ impl PromptState {
     /// `"confirm"` kind -- see `MessageEntry::is_prompt`), `None` for every
     /// other message. The returned state answers no keys yet: its choices
     /// arrive separately, from the `cmdline_show` `update` feeds through
-    /// [`PromptState::learn_cmdline`].
+    /// `PromptState::learn_cmdline`.
     #[must_use]
     pub fn from_entry(e: &MessageEntry) -> Option<Self> {
         if !e.is_prompt() {
@@ -164,7 +164,7 @@ impl PromptState {
     /// `open_ai_trust_prompt`) so this module carries no AI-specific prose
     /// of its own. `verb` is the pending `Msg::FeatureInvoke`'s own field,
     /// carried through so an affirmative answer can re-dispatch the
-    /// invocation this gate interrupted -- see [`PromptState::ai_trust_verb`].
+    /// invocation this gate interrupted -- see `PromptState::ai_trust_verb`.
     #[must_use]
     pub fn ai_trust_prompt(project_root: PathBuf, verb: String, message: String) -> Self {
         Self {
@@ -384,7 +384,7 @@ impl PromptState {
 
     /// Whether this prompt is one whose answer is typed text -- the
     /// `vim.fn.input()` shape the tree's create and rename prompts use (see
-    /// [`Answer::FreeText`]).
+    /// `Answer::FreeText`).
     ///
     /// `inputlist()` is deliberately not one: it accepts a digit and the
     /// keys its own prompt text documents, so text pasted into it is not an
@@ -505,9 +505,9 @@ impl PromptState {
 
     /// Where this prompt sits on the terminal: a centered modal no wider
     /// than the text it actually holds, and never more than
-    /// [`PROMPT_WIDTH_PCT`] of the terminal however long the question runs.
+    /// `PROMPT_WIDTH_PCT` of the terminal however long the question runs.
     /// A question wider than that wraps, and `Model::overlay_rect` grows
-    /// the box past [`PROMPT_HEIGHT_PCT`] when the wrapped rows need it.
+    /// the box past `PROMPT_HEIGHT_PCT` when the wrapped rows need it.
     ///
     /// The one place a prompt's placement is decided, so every raiser
     /// (nvim's own `confirm`, the AI trust gate, the external-write

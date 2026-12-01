@@ -32,7 +32,7 @@ pub struct Supersession {
     /// has to make for it: a takeover that has to survive the superseded
     /// plugin re-asserting its option carries that durability inside this
     /// one call rather than in a second field a caller could forget (see
-    /// [`takeover_call`]).
+    /// `takeover_call`).
     ///
     /// Always an API call, never `RpcCall::Input`: see that variant's own
     /// note on mode dependence.
@@ -143,7 +143,7 @@ struct Takeover {
     /// pointing at nothing.
     feature: &'static str,
     /// The surface this row takes, and whatever that kind of surface needs
-    /// naming. Its [`claims`](TakeoverKind::claims) is unique across the
+    /// naming. Its `claims` is unique across the
     /// whole table, not merely within one feature: the guard a takeover
     /// installs is keyed on that name alone, so a second row naming it
     /// replaces the first row's guard whatever feature wrote it

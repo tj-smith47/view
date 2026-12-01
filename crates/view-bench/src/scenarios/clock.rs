@@ -1,6 +1,6 @@
 //! A monotonic nanosecond clock shared by the measurement scenarios.
 //!
-//! On unix the tap channel ([`super::taps`]) compares harness timestamps
+//! On unix the tap channel (`super::taps`) compares harness timestamps
 //! against the raw `CLOCK_MONOTONIC` nanoseconds the instrumented view child
 //! writes across a FIFO, so the harness must read that same clock rather than
 //! std's opaque `Instant`. Off unix there is no tap channel (it is

@@ -701,7 +701,7 @@ impl DiffReviewState {
     ///
     /// The anchor term is the one a second edit inside an already-stale
     /// hunk's anchor moves. The status is `Stale` before and after, but
-    /// [`Self::header`] stops offering the re-diff key that
+    /// `Self::header` stops offering the re-diff key that
     /// [`Self::re_diff`] would now refuse, and a header advertising a key
     /// nothing answers is the one thing this gate must never leave
     /// standing on screen.

@@ -470,7 +470,7 @@ pub struct RunSpec<'a> {
 /// # Errors
 ///
 /// Returns [`BenchError::Desync`] if a producer never scrolls the terminal
-/// or a session misbehaves, and propagates every refusal [`aggregate`]
+/// or a session misbehaves, and propagates every refusal `aggregate`
 /// raises.
 pub fn run(run_spec: &RunSpec<'_>) -> Result<FloodOutcome, BenchError> {
     aggregate(run_spec.plan, |trial| {

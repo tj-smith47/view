@@ -146,24 +146,24 @@ impl StatuslineState {
     /// Clears the segments the engine both raises and retracts, for a
     /// connection being replaced.
     ///
-    /// [`Self::mode`], [`Self::showcmd`], [`Self::ruler`] and
-    /// [`Self::search_count`] arrive as `msg_showmode`/`msg_showcmd`/
+    /// `Self::mode`, `Self::showcmd`, `Self::ruler` and
+    /// `Self::search_count` arrive as `msg_showmode`/`msg_showcmd`/
     /// `msg_ruler`/`search_count` and are taken back by the same events
     /// carrying empty content -- which an engine that was killed mid-`d2` or
     /// mid-macro never sends, so the pending operator stays painted on the
     /// replacement's own bar. The replacement re-raises whatever is true of
     /// it, so clearing costs a frame of nothing.
     ///
-    /// The other five ([`Self::file`], [`Self::modified`],
-    /// [`Self::filetype`], [`Self::diagnostics`], [`Self::git_branch`]) are
+    /// The other five (`Self::file`, `Self::modified`,
+    /// `Self::filetype`, `Self::diagnostics`, `Self::git_branch`) are
     /// kept: they come from view's own bridge with no redraw event behind
     /// them, they still describe the buffers a restart recovers, and the
     /// replacement's bridge install re-fires them.
     ///
-    /// [`Self::resizing`] is kept as well: it follows view's own resize
+    /// `Self::resizing` is kept as well: it follows view's own resize
     /// mode, which a restart leaves standing.
     ///
-    /// [`Self::dirty`] is set here, because this clears four segments the
+    /// `Self::dirty` is set here, because this clears four segments the
     /// next frame has to repaint.
     pub fn forget_engine_segments(&mut self) {
         self.dirty = true;

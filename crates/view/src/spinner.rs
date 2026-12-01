@@ -18,7 +18,7 @@ use view_core::native::ai_panel::SPINNER_INTERVAL;
 /// holds the instant the next one does.
 ///
 /// The loop's own deadline rather than a timer thread per frame: the wait
-/// below already bounds itself on [`watch_deadline`], so an animation is a
+/// below already bounds itself on `watch_deadline`, so an animation is a
 /// deadline to fold into that, and a spinner that stops simply stops
 /// contributing one. `due` is the loop's, for the same reason
 /// speculation's expiry is: `view-core` has no clock, and the wall time an

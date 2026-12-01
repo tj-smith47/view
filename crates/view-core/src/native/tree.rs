@@ -41,7 +41,7 @@ fn next_generation() -> u64 {
 /// `view_native::tree::fs::scan` sorts its output depth-first, so a
 /// directory's entry is always immediately followed by every one of its
 /// descendants before the next sibling appears -- the exact invariant
-/// [`TreeState::visible_indices`] depends on to fold an ancestor's collapsed
+/// `TreeState::visible_indices` depends on to fold an ancestor's collapsed
 /// state into every descendant in one linear pass rather than an
 /// ancestor-chain walk per row.
 #[non_exhaustive]

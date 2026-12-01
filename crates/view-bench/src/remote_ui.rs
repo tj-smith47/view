@@ -99,7 +99,7 @@ impl RemoteUiServer {
     /// # Errors
     ///
     /// Returns [`BenchError::Desync`] if the server cannot be spawned, or
-    /// if it never binds `socket` within [`LISTEN_TIMEOUT`].
+    /// if it never binds `socket` within `LISTEN_TIMEOUT`.
     pub fn start(nvim: &SpawnSpec, socket: PathBuf) -> Result<Self, BenchError> {
         let mut command = Command::new(&nvim.program);
         command.args(server_args(nvim, &socket));

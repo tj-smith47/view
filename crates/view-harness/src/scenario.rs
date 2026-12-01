@@ -244,7 +244,7 @@ pub struct ScenarioFile {
 /// needs to drive this state (`name`/`steps` already `view-oracle` types)
 /// plus the `native`/`fixture` overrides the runner materializes into a
 /// hermetic `view.toml` and spawns `view --config` against. See
-/// [`RawState`]'s doc comment for what `native: None` means for a
+/// `RawState`'s doc comment for what `native: None` means for a
 /// `present` state versus every other one.
 #[derive(Debug, Clone)]
 pub struct ScenarioStateEntry {
@@ -252,7 +252,7 @@ pub struct ScenarioStateEntry {
     pub native: Option<BTreeMap<String, bool>>,
     pub fixture: Option<String>,
     /// Whether this state runs the fixture's accommodations (`true` unless
-    /// the file says otherwise). See [`RawState`] for why this is a field
+    /// the file says otherwise). See `RawState` for why this is a field
     /// and not a property of the state's name.
     pub accommodations: bool,
     /// The layout this state runs under: [`Panes::Nvim`] unless the file
@@ -290,7 +290,7 @@ pub enum ScenarioError {
         #[source]
         source: std::io::Error,
     },
-    /// The file's content is not valid TOML for the [`RawScenario`] shape --
+    /// The file's content is not valid TOML for the `RawScenario` shape --
     /// covers both a malformed document and a `deny_unknown_fields`
     /// rejection of an unrecognized key.
     #[error("failed to parse scenario TOML")]
@@ -336,7 +336,7 @@ pub enum ScenarioError {
     TwinDiverges { state: String, what: String },
     /// A `ui-owning` scenario (one whose plugin the engine can supersede,
     /// and that is not exempted by `cold_bootstrap`) declared fewer than
-    /// the four states [`REQUIRED_UI_OWNING_STATES`] names: a ui-owning
+    /// the four states `REQUIRED_UI_OWNING_STATES` names: a ui-owning
     /// plugin's coverage is incomplete until
     /// unaccommodated/superseded/deferred/native-only are all asserted.
     #[error(
@@ -345,7 +345,7 @@ pub enum ScenarioError {
     )]
     IncompleteUiOwningStates { missing: Vec<String> },
     /// `cold_bootstrap = true` was set on a scenario file whose stem is not
-    /// [`COLD_BOOTSTRAP_STEM`]: the exemption from the three-state
+    /// `COLD_BOOTSTRAP_STEM`: the exemption from the three-state
     /// completeness gate is reserved for that one file, so no other
     /// `ui-owning` scenario can self-exempt.
     #[error(
@@ -356,7 +356,7 @@ pub enum ScenarioError {
     UnauthorizedColdBootstrap,
     /// A state other than `unaccommodated` set `accommodations = false`
     /// without its `(file stem, state)` pair appearing in
-    /// [`UNADJUSTED_STATES`]: the differential epilogue that flag selects is
+    /// `UNADJUSTED_STATES`: the differential epilogue that flag selects is
     /// the weaker of the two bars, so which states run under it is an
     /// enumerated population rather than a per-file choice.
     #[error(
@@ -387,7 +387,7 @@ pub enum ScenarioError {
     /// `expect` was set on a step whose action is not `probe`.
     #[error("step {index} sets expect but is not a probe step")]
     ExpectWithoutProbe { index: usize },
-    /// A `wait_for_probe` step expects one of [`NEGATIVE_SENTINELS`], which
+    /// A `wait_for_probe` step expects one of `NEGATIVE_SENTINELS`, which
     /// its own polling makes vacuous.
     #[error(
         "step {index} polls wait_for_probe for expect = \"{sentinel}\", which passes on its \
@@ -439,7 +439,7 @@ pub enum ScenarioError {
     #[error("step {index} sets confirm_probe/confirm_expect but not both")]
     ConfirmMissingPartner { index: usize },
     /// A `send` step's key text opens with an invocation of nvim's
-    /// `:silent` ex command (see [`starts_with_silent_command`] for exactly
+    /// `:silent` ex command (see `starts_with_silent_command` for exactly
     /// which spellings that covers), the codebase's own idiom for a send
     /// that produces no screen delta, but sets no `confirm_probe`:
     /// unconfirmed, `Step::Send`'s screen-based wait can never observe this
@@ -884,7 +884,7 @@ fn parse_from(raw_toml: &str, source_stem: Option<&str>) -> Result<ScenarioFile,
 /// Parses and validates one scenario from its raw TOML text.
 ///
 /// Carries no filename, so `cold_bootstrap = true` is always rejected here
-/// -- see [`check_cold_bootstrap_authorization`]. A scenario that
+/// -- see `check_cold_bootstrap_authorization`. A scenario that
 /// legitimately needs the exemption is only ever read through
 /// [`load_file`].
 ///
@@ -894,7 +894,7 @@ fn parse_from(raw_toml: &str, source_stem: Option<&str>) -> Result<ScenarioFile,
 ///
 /// - [`ScenarioError::Toml`] on malformed TOML or an unrecognized field;
 /// - [`ScenarioError::UnsupportedSchema`] if `schema` is not
-///   [`SUPPORTED_SCHEMA`];
+///   `SUPPORTED_SCHEMA`;
 /// - [`ScenarioError::UnknownClass`] or
 ///   [`ScenarioError::UnsupportedState`] if `class` or a state's `name`
 ///   does not name a recognized value;
@@ -910,14 +910,14 @@ fn parse_from(raw_toml: &str, source_stem: Option<&str>) -> Result<ScenarioFile,
 ///   [`ScenarioError::TwinWithoutNvimState`] or
 ///   [`ScenarioError::TwinDiverges`] if a state's `panes` is invalid or a
 ///   tiles twin does not repeat its nvim state;
-/// - any of the per-step errors [`validate_step`] can raise.
+/// - any of the per-step errors `validate_step` can raise.
 pub fn parse(raw_toml: &str) -> Result<ScenarioFile, ScenarioError> {
     parse_from(raw_toml, None)
 }
 
 /// Reads `path` from disk and parses it, the same as [`parse`] but with
 /// `path`'s own file stem available to authorize `cold_bootstrap = true`
-/// (see [`check_cold_bootstrap_authorization`]).
+/// (see `check_cold_bootstrap_authorization`).
 ///
 /// # Errors
 ///

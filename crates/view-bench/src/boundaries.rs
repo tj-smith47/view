@@ -101,7 +101,7 @@ pub fn single_new_position(before: &[CellPos], now: &[CellPos]) -> Option<CellPo
 /// runs nvim as a child and paints its own placeholder chrome well before
 /// the engine attaches, while bare nvim's first visible cell is the buffer
 /// window itself. Timing the two to this predicate times two different
-/// events. Use [`row_holds`] against known fixture content for that.
+/// events. Use [`screen_holds`] against known fixture content for that.
 #[must_use]
 pub fn any_visible_cell(screen: &vt100::Screen) -> bool {
     every_cell(screen)

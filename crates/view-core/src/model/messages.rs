@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use crate::native::views::{NoticeLevel, Span, StyleRole};
 
 /// A locally-assigned identity for one [`MessageEntry`], stamped by
-/// [`Messages::push`] from a monotonic per-session counter. Exists to name
+/// `Messages::push` from a monotonic per-session counter. Exists to name
 /// "the same entry, later": `Msg::ToastExpired`'s idle-timeout callback
 /// fires well after the push that scheduled it, by which time
 /// `Messages::push` may have appended or replaced other entries at
@@ -270,6 +270,10 @@ impl MessageEntry {
     /// `"native_sticky"` is not a wire kind and can arrive only through
     /// [`EngineModel::record_native_notice_sticky_once`], whose doc carries
     /// the argument for why that notice cannot be transient.
+    ///
+    /// [`EngineModel::record_native_notice_sticky_once`]:
+    /// crate::model::EngineModel::record_native_notice_sticky_once
+    /// [`is_persistent`]: Self::is_persistent
     #[must_use]
     pub fn is_persistent_kind(kind: &str) -> bool {
         matches!(kind_level(kind), NoticeLevel::Error | NoticeLevel::Warn)
@@ -303,6 +307,10 @@ impl MessageEntry {
     /// Both are reachable from outside `model.rs` only through
     /// [`EngineModel::record_native_notice`] and its siblings and
     /// [`Messages::set_native_condition`], so no wire message can wear one.
+    ///
+    /// [`EngineModel::record_native_notice`]: crate::model::EngineModel::record_native_notice
+    /// [`EngineModel::record_native_notice_sticky_once`]:
+    /// crate::model::EngineModel::record_native_notice_sticky_once
     #[must_use]
     pub fn is_native(&self) -> bool {
         Self::is_native_kind(&self.kind)
@@ -421,7 +429,7 @@ impl Default for Messages {
 }
 
 /// `at` shifted by `offset_secs` (seconds east of UTC, see
-/// [`Messages::set_utc_offset`]) and rendered `YYYY-MM-DD HH:MM:SS` -- the
+/// `Messages::set_utc_offset`) and rendered `YYYY-MM-DD HH:MM:SS` -- the
 /// one format the history overlay and the windowed notification stream both
 /// show beside an entry's text.
 ///
@@ -495,7 +503,7 @@ fn keep_within(items: &[(u8, usize)], budget: usize) -> Vec<bool> {
 
 impl Messages {
     /// Whether `other` holds the same stack, apart from the clock
-    /// ([`Self::set_now`]) and the offset ([`Self::set_utc_offset`]) the
+    /// (`Self::set_now`) and the offset (`Self::set_utc_offset`) the
     /// runtime sets before every fold. Neither reaches a toast: the clock
     /// stamps the next entry pushed, which then differs in `entries`, and
     /// the offset is read only where a stamp is rendered, in the history
@@ -576,6 +584,8 @@ impl Messages {
     /// and `Messages::push_native`/`set_native_condition` are the only
     /// callers, all inside this crate, so nothing outside it can reach a
     /// `MessageEntry` without also going through classification.
+    ///
+    /// [`EngineModel::record_message`]: crate::model::EngineModel::record_message
     pub(crate) fn push(
         &mut self,
         kind: String,
@@ -817,11 +827,11 @@ impl Messages {
 
     /// Flips the pause key.
     ///
-    /// While [`Self::paused`] is on, [`Self::arm_top_slot`] hands out no
+    /// While [`Self::paused`] is on, `Self::arm_top_slot` hands out no
     /// dismissal timer and `Msg::ToastExpired` obeys none -- the one timer,
     /// held (spec 7.1, motion rule 5). The edge that takes `paused()` false
     /// forgets which slot was armed, which is what makes the next
-    /// [`Self::arm_top_slot`] give the top slot a whole timeout, from the
+    /// `Self::arm_top_slot` give the top slot a whole timeout, from the
     /// start: a notice paused mid-read has not been read yet.
     ///
     /// Only the timing is frozen. A motion already in flight plays to its
@@ -918,6 +928,8 @@ impl Messages {
     /// Whether the startup hold is still parking foreign transient
     /// messages. Read by [`EngineModel::record_message`] on every message,
     /// which is why it is a `Copy` enum read and nothing more.
+    ///
+    /// [`EngineModel::record_message`]: crate::model::EngineModel::record_message
     #[must_use]
     pub fn startup_hold(&self) -> crate::native::toast::StartupHold {
         self.startup_hold
@@ -949,6 +961,8 @@ impl Messages {
     /// startup progress line that nvim coalesced into one toast would drain
     /// as one toast per step. The hold decides *when* a message is shown,
     /// never how many of it there are.
+    ///
+    /// [`EngineModel::record_message`]: crate::model::EngineModel::record_message
     pub(crate) fn hold(&mut self, id: MessageId, replace_last: bool) {
         let Some(index) = self.entries.iter().position(|e| e.id == id) else {
             return;
@@ -1048,6 +1062,8 @@ impl Messages {
     /// | `foreign_notifier` | cleared: it named a `vim.notify` inside a process that is gone, and a notice raised in the restart window would be spoken to it |
     /// | `now` (`Self::set_now`) | kept: it is the loop thread's wall clock and no fact about the dead connection, and the very next fold stamps it again regardless |
     /// | `utc_offset_secs` (`Self::set_utc_offset`) | kept: it is the host's own clock offset and no fact about the dead connection, and the very next fold sets it again regardless |
+    ///
+    /// [`EngineModel::forget_overlays`]: crate::model::EngineModel::forget_overlays
     pub(crate) fn forget_engine(&mut self) {
         // the restart marks the model dirty on either outcome of the attach
         // that follows, and `update()` arms the top slot on the next fold
@@ -1325,7 +1341,7 @@ impl Messages {
     /// side while the ones under it slide up: two boxes moving in different
     /// directions are two rects.
     ///
-    /// Eviction is [`keep_within`]'s: an error, a warning or an unanswered
+    /// Eviction is `keep_within`'s: an error, a warning or an unanswered
     /// question stays up however many messages arrive after it, and only
     /// when those alone overflow the stack does eviction reach them, oldest
     /// first. A single box too tall for the whole stack is still shown and

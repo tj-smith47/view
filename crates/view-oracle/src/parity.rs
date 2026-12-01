@@ -224,9 +224,9 @@ pub struct StateSnapshot {
 
 /// Probes `probe` for a full [`StateSnapshot`]: the fast `nvim_get_mode`
 /// probe for the mode name and blocked flag, then one `nvim_eval` round
-/// trip for the buffer, one for the cursor, one per [`REGISTER_NAMES`]
-/// entry, two for marks (buffer-local, then global -- see [`marks_expr`]),
-/// and one for `state()`, projected by [`pending_input_of`] down to the
+/// trip for the buffer, one for the cursor, one per `REGISTER_NAMES`
+/// entry, two for marks (buffer-local, then global -- see `marks_expr`),
+/// and one for `state()`, projected by `pending_input_of` down to the
 /// half-typed command the session is holding open.
 ///
 /// That last probe is what keeps an *unblocked* key-wait a compared state:
@@ -256,7 +256,7 @@ pub struct StateSnapshot {
 /// than disappearing into asymmetric handling.
 ///
 /// Every list-shaped probe (buffer lines, marks) is
-/// joined vimscript-side with [`FIELD_SEP`]/[`RECORD_SEP`] (or, for buffer
+/// joined vimscript-side with `FIELD_SEP`/`RECORD_SEP` (or, for buffer
 /// lines, a literal newline -- no nvim buffer line can ever contain an
 /// embedded `\n`, since that byte is exactly what separates lines in nvim's
 /// own model) rather than shipped as a raw `nvim_eval` array/dict result:
@@ -269,10 +269,10 @@ pub struct StateSnapshot {
 /// # Errors
 ///
 /// Returns [`OracleError`] if any of the underlying `get_mode`/`eval_str`
-/// calls fail, if a blocked session stays blocked past [`UNBLOCK_DEADLINE`]
+/// calls fail, if a blocked session stays blocked past `UNBLOCK_DEADLINE`
 /// after the `<Esc>` dismissal ([`OracleError::Blocked`], naming the mode),
-/// or if a cursor/marks reply does not parse (see [`parse_cursor`],
-/// [`parse_marks`]) -- a malformed reply is a loud probe failure, not a
+/// or if a cursor/marks reply does not parse (see `parse_cursor`,
+/// `parse_marks`) -- a malformed reply is a loud probe failure, not a
 /// value degraded to a placeholder that could compare equal against an
 /// identically malformed reply from the other side.
 pub fn snapshot(probe: &mut dyn Probe) -> Result<StateSnapshot, OracleError> {
@@ -476,7 +476,7 @@ pub enum Divergence {
     /// Rendered highlight row `row` disagreed and was not in the caller's
     /// mask: the two sides painted the same (or a masked-away) glyph but a
     /// cell's resolved attributes differ. `view`/`reference` carry the two
-    /// sides' [`crate::attr::ResolvedAttr`] row fingerprints, so a report
+    /// sides' `crate::attr::ResolvedAttr` row fingerprints, so a report
     /// names what differed rather than only that something did -- a
     /// glyph-equal-but-styled-differently row is exactly the class the
     /// text-only [`Divergence::Grid`] diff cannot see.
@@ -549,7 +549,7 @@ impl Divergence {
 pub struct Screen {
     /// One glyph string per canvas row (from `screen_rows`).
     pub rows: Vec<String>,
-    /// One [`crate::attr::ResolvedAttr`] fingerprint string per canvas row
+    /// One `crate::attr::ResolvedAttr` fingerprint string per canvas row
     /// (from `attr_rows`), aligned cell-for-cell with `rows`.
     pub attr_rows: Vec<String>,
 }
@@ -675,7 +675,7 @@ pub struct ReferenceGrids<'a> {
 /// instead of over one composited image.
 ///
 /// A grid present on only one side is diffed against an empty one rather
-/// than skipped, the same way [`diff_rows`] treats a row the shorter side
+/// than skipped, the same way `diff_rows` treats a row the shorter side
 /// does not have: a side that stopped receiving (or stopped keeping) a whole
 /// grid is the loudest thing this comparison can find, and skipping it would
 /// make an oracle that compares nothing look identical to one that compares

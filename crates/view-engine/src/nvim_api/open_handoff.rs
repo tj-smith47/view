@@ -828,7 +828,7 @@ pub(crate) fn handoff_patterns(image: bool, media: bool) -> Vec<String> {
 }
 
 impl EngineHandle {
-    /// Registers [`OPEN_HANDOFF_CHUNK`] for the classes `image` and `media`
+    /// Registers `OPEN_HANDOFF_CHUNK` for the classes `image` and `media`
     /// turn on, replacing any earlier registration. Fire-and-forget: each
     /// hand-off arrives later as a `view_bridge` `open` notification.
     ///

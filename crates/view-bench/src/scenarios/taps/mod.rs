@@ -814,7 +814,7 @@ const OUTPUT_WAKE_BRACKET_START: usize = 4;
 /// Index of the `B` (draw start) match.
 const OUTPUT_WAKE_BRACKET_END: usize = 6;
 
-/// A paired echo round trip decomposed into [`ECHO_LABELS`] stages.
+/// A paired echo round trip decomposed into `ECHO_LABELS` stages.
 #[derive(Debug)]
 pub struct EchoPathOutcome {
     pub trials: Vec<PairedSummary>,
@@ -855,11 +855,11 @@ pub struct EchoPathOutcome {
     /// [`Self::ambiguous_input_wakes`].
     pub ambiguous_output_wakes: usize,
     /// Per-tag count of resolved samples whose window held that
-    /// [`SINGLE_ROUND_TAGS`] entry more than once, in that table's order.
+    /// `SINGLE_ROUND_TAGS` entry more than once, in that table's order.
     /// Any non-zero entry means some published stages describe a redraw
     /// round the chain cannot prove the keystroke caused.
     pub repeated_round_tags: Vec<(u8, usize)>,
-    /// Resolved samples carrying a repeat of any [`SINGLE_ROUND_TAGS`]
+    /// Resolved samples carrying a repeat of any `SINGLE_ROUND_TAGS`
     /// entry. The per-sample rollup of [`Self::repeated_round_tags`]: one
     /// spurious round repeats several tags at once, so the per-tag counts
     /// do not add.
@@ -943,7 +943,7 @@ fn accumulate_chain(
 
 /// Drives the echo scenario against the instrumented build with bare nvim
 /// paired in the same run, decomposing every measured view sample into the
-/// [`ECHO_LABELS`] stages.
+/// `ECHO_LABELS` stages.
 ///
 /// The view side is driven by the echo scenario's own typing state, so the
 /// measured boundary here is the echo row's boundary and not a second,
@@ -1299,7 +1299,7 @@ const OVERHEAD_PACE_CAP: Duration = Duration::from_millis(1);
 /// # Errors
 ///
 /// Returns [`BenchError::Desync`] if full delivery is not achieved by
-/// [`OVERHEAD_PACE_CAP`], naming the best delivery seen and the pace it was
+/// `OVERHEAD_PACE_CAP`, naming the best delivery seen and the pace it was
 /// seen at -- a host that cannot deliver every write at that spacing has
 /// something wrong with it that a slower pace will not fix, and the row
 /// must not report a number measured through a lossy pipe.

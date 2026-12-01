@@ -300,7 +300,7 @@ impl FloatSighting {
     /// answers what to call it. A floating window records no authorship,
     /// so the mark read here is the one its author set on the widget's own
     /// buffer -- the filetype. A filetype naming what the buffer *holds*
-    /// is not that mark ([`CONTENT_FILETYPES`]), and neither is the
+    /// is not that mark (`CONTENT_FILETYPES`), and neither is the
     /// buffer's name: every float in `docs/surface-float-wire-capture.md`
     /// carries `name = ""`, and a window floating a real file would put a
     /// path where a name belongs, plus a fresh family per file. A filetype
@@ -503,7 +503,7 @@ pub fn over_notice_column(
 /// Whether a float over this rect, its top-left corner at `row` and `col`,
 /// shares a cell with the grid's own notifier corner column: the
 /// full-height column on the notice anchor's side, as wide as
-/// [`notice_column_width`].
+/// `notice_column_width`.
 ///
 /// Overlap is enough, since a notifier that opens a box at full width
 /// reaches past the column's inner side.
@@ -615,7 +615,7 @@ fn owned(surface: Surface, model: &Model) -> Option<Surface> {
 
 /// Whether this session actually draws `surface` and would fight a second
 /// renderer for it: the table says [`Policy::Own`], and the row's own
-/// `[native]` answer ([`owned`]) left it with view.
+/// `[native]` answer (`owned`) left it with view.
 ///
 /// The one predicate a notice is gated on, wherever the notice comes from.
 /// A surface this session handed back is not view's to complain about.

@@ -13,9 +13,9 @@ use view_core::msg::MouseInput;
 /// units nvim's redraw events use. `update()` is what maps them into engine
 /// grid coordinates (subtracting reserved chrome rows), since only it has
 /// that model state; this function stays chrome-agnostic like
-/// [`crate::keys::encode_key`] stays engine-agnostic.
+/// `crate::keys::encode_key` stays engine-agnostic.
 ///
-/// Total over every [`MouseEventKind`], unlike [`crate::keys::encode_key`]
+/// Total over every [`MouseEventKind`], unlike `crate::keys::encode_key`
 /// (which returns `None` for key codes with no nvim equivalent): every
 /// mouse event kind has an nvim button/action pair, so there is no "no
 /// encoding" case for this function to signal, and it returns a plain

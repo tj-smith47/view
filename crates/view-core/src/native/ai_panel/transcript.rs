@@ -560,7 +560,7 @@ impl Transcript {
     /// per-chunk cost this method exists to avoid. An id is only ever
     /// allocated when a new entry actually starts.
     ///
-    /// Looked up by [`Self::message_index`] rather than only the last
+    /// Looked up by `Self::message_index` rather than only the last
     /// entry: the wire's own contract for `messageId`
     /// (`docs/acp-v1-wire-capture.md`'s `ContentChunk` pin) is "a change in
     /// `messageId` indicates a new message", which bounds when a *new*
@@ -606,7 +606,7 @@ impl Transcript {
     /// title, and result content rather than appending a new row -- an
     /// update is a state transition on one call, not a new call.
     ///
-    /// Looked up by [`Self::tool_call_index`] for the same reason
+    /// Looked up by `Self::tool_call_index` for the same reason
     /// [`Self::append_or_extend`] looks up `message_index`: a message chunk
     /// can stream between a tool call's announcement and its next update,
     /// so the call an update names is not always the most recent entry.
@@ -683,14 +683,14 @@ impl Transcript {
     /// A tick moves one glyph on an entry's first row, so it rewrites that
     /// glyph in the cached rows rather than dropping the slot: an entry is
     /// wrapped now, and re-rendering one would re-walk all of its text --
-    /// a whole [`ROW_PAINT_CEILING`] in the worst case -- every 80ms, to
-    /// paint a marker. The cost of a tick is the size of [`Self::animating`],
+    /// a whole `ROW_PAINT_CEILING` in the worst case -- every 80ms, to
+    /// paint a marker. The cost of a tick is the size of `Self::animating`,
     /// never the length of the session and never the size of what an entry
     /// holds -- a prompt pasted whole or a call answering with ten thousand
     /// result lines each cost the one glyph their marker is.
     ///
     /// An entry with no cached rows is left alone: it renders from
-    /// [`Self::frame_at`] on its next paint, which reads the same counter.
+    /// `Self::frame_at` on its next paint, which reads the same counter.
     pub fn advance_spinner(&mut self) {
         self.spinner_frame = (self.spinner_frame + 1) % SPINNER_FRAMES.len();
         let frame = SPINNER_FRAMES[self.spinner_frame];
@@ -728,13 +728,13 @@ impl Transcript {
     /// on a thinking model is seconds, and an unmoving panel through that is
     /// indistinguishable from a prompt that never left. It rides the marker
     /// the echoed entry already owns -- the transcript's vocabulary is one
-    /// glyph per entry with [`MARK_INDENT`] under it on the rows the entry
+    /// glyph per entry with `MARK_INDENT` under it on the rows the entry
     /// wrapped onto, and a synthetic spinner row would be an entry with no
     /// content, which that vocabulary has no marker for and which every
     /// anchor, fold and index map here would then have to survive being
     /// removed again. The prompt's own marker moving says the thing that is
     /// true -- *this* is what is being answered -- and [`Self::agent_answered`]
-    /// puts [`USER_MARK`] back the moment it is.
+    /// puts `USER_MARK` back the moment it is.
     pub fn echo_user_prompt(&mut self, text: &str) {
         // Only ever one prompt is unanswered: the composer refuses a second
         // submit while a turn is in flight, so a prompt reaching here
@@ -777,7 +777,7 @@ impl Transcript {
 
     /// Folds one `from_agent: false` chunk, dropping it when it is the
     /// adapter restating the prompt this panel already echoed (see
-    /// [`LocalEcho`]) and appending it when it is something else -- an
+    /// `LocalEcho`) and appending it when it is something else -- an
     /// adapter that injects context of its own into the user's turn has
     /// said something the user has not seen, and dropping that would hide
     /// it.
@@ -843,7 +843,7 @@ impl Transcript {
     /// cancel, a crash -- is the other way the submitted prompt's own
     /// spinner stops, and the drain below is what stops it: nothing is
     /// coming to answer that prompt, so its marker settles back to
-    /// [`USER_MARK`] here rather than spinning for the rest of the run.
+    /// `USER_MARK` here rather than spinning for the rest of the run.
     pub fn end_turn(&mut self) {
         self.echo = None;
         self.awaiting_reply = None;
@@ -1030,7 +1030,7 @@ impl EntryRows {
     /// row after the first.
     ///
     /// Wrapped rather than clipped, and through
-    /// [`super::wrap`](super::wrap) rather than a second measure of its
+    /// [`super::wrap`] rather than a second measure of its
     /// own: a prompt is composed against that wrap, so anything else here
     /// would reflow the user's own text the moment they sent it. The *one*
     /// line ending closing the text comes off because an entry is a log line

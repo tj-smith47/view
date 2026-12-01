@@ -288,7 +288,7 @@ pub fn run(view_spec: ViewSpec<'_>, protocol: &Protocol) -> Result<MemoryOutcome
 /// Same workload and sampling as [`run`], reading view's memory plus its
 /// embedded nvim engine child's, summed -- the equivalence-matrix leg's
 /// apples-to-apples reading against [`run_nvim`]'s whole-process number.
-/// See [`read_tree_memory_mb`] for what each platform actually sums.
+/// See `read_tree_memory_mb` for what each platform actually sums.
 ///
 /// # Errors
 ///

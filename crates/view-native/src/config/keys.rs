@@ -45,7 +45,7 @@ pub struct ConfigKey {
 ///
 /// The split between the two resolvers is a contract rather than an
 /// accident: the rows whose table this crate parses are answered by
-/// [`super::ResolvedConfig::rows`], and the `[ai]`/`[ai.review]` rows are
+/// `super::ResolvedConfig::rows`, and the `[ai]`/`[ai.review]` rows are
 /// metadata only -- that table is parsed and resolved by the crate that
 /// owns it, and the bin holds the two to each other, because `view-native`
 /// and `view-ai` may not name each other's types.

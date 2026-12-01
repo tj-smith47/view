@@ -18,6 +18,8 @@ use crate::native::diff::BufTextChangedEvent;
 /// outside every anchor (see [`crate::native::diff::rebase`]), so this
 /// holds the O(edit size) contract `RpcCall::BufAttach` states rather than
 /// adding a term in buffer size on top of it.
+///
+/// [`crate::native::diff::rebase`]: fn@crate::native::diff::rebase
 pub(super) fn on_buf_text_changed(model: &mut Model, change: BufTextChangedEvent) -> Vec<Effect> {
     let target = model.ai_review_open_target;
     model.dirty = true;

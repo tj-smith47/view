@@ -176,12 +176,12 @@ pub fn restart_bound() -> Duration {
 /// not completes thousands.
 const SURVIVAL_WINDOW: Duration = HEARTBEAT_PROBE_INTERVAL;
 
-/// The fewest folds inside [`SURVIVAL_WINDOW`] that still read as an
+/// The fewest folds inside `SURVIVAL_WINDOW` that still read as an
 /// observing side that kept running.
 ///
 /// Derived from the window and the largest stall this module allows a
 /// single observation to cost: at one [`OBSERVATION_SLACK`] per cycle --
-/// a hundred times the [`FOLD_INTERVAL`] the loop actually asks for -- the
+/// a hundred times the `FOLD_INTERVAL` the loop actually asks for -- the
 /// window still holds this many folds. Under it, the average cycle spent
 /// more than the whole headroom a gated run has, which describes a host
 /// that stopped scheduling the thread rather than a harness that hung with
@@ -192,7 +192,7 @@ const SURVIVAL_WINDOW: Duration = HEARTBEAT_PROBE_INTERVAL;
 /// magnitude past this bar, and none of that distance is the fold's own
 /// work. Over this window an idle 10-core macOS host completes a few
 /// hundred folds while spending a couple of milliseconds inside `fold()`
-/// itself -- the rest is the [`FOLD_INTERVAL`] sleep, which costs half
+/// itself -- the rest is the `FOLD_INTERVAL` sleep, which costs half
 /// again the wall clock it asks for -- and a 3-core runner executing the
 /// whole `--lib` suite at once completes a fraction of that count, the same
 /// sleep costing several times its ask there.
@@ -330,7 +330,7 @@ pub struct HangReport {
     /// How many folds the harness completed between the schedule firing and
     /// the run ending, across every phase of the run.
     pub folds: u64,
-    /// How many of those folds landed inside [`SURVIVAL_WINDOW`], the run's
+    /// How many of those folds landed inside `SURVIVAL_WINDOW`, the run's
     /// last phase and the only one whose length is fixed. This is the
     /// evidence that the observing side kept running while the engine did
     /// not, and [`SURVIVAL_FOLD_FLOOR`] is the bar it is read against: a

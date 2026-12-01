@@ -564,7 +564,7 @@ impl EngineConfig {
     /// [`RemoteSpec::remote_nvim_bin`] names it there.
     ///
     /// Also mutually exclusive with
-    /// [`with_stdin_relay`](Self::with_stdin_relay), which describes a
+    /// `with_stdin_relay`, which describes a
     /// descriptor of this host's own that a remote child cannot be handed,
     /// and refused the same way.
     #[must_use]
@@ -576,7 +576,7 @@ impl EngineConfig {
     /// Starts the child at `width` x `height` with the one `--cmd` chunk
     /// that gives init-time layout code the real terminal size and registers
     /// every hook that has to exist before the user's config is sourced (see
-    /// [`late_attach_cmd`]), and -- unless a stdin relay is armed -- with
+    /// `late_attach_cmd`), and -- unless a stdin relay is armed -- with
     /// `--headless`, so that startup runs ahead of the UI (`:help --embed`,
     /// "startup will continue without waiting for `nvim_ui_attach`").
     ///
@@ -611,8 +611,8 @@ impl EngineConfig {
     ///
     /// nvim loads only the first file of its argument list at startup, and
     /// a swap is recovered only for a buffer nvim loads, so each later file
-    /// is edited in turn at `VimEnter` by [`SWAP_RECOVERY_CMD`] itself,
-    /// armed with [`REOPEN_ARM`], inside the window that chunk reads. The
+    /// is edited in turn at `VimEnter` by `SWAP_RECOVERY_CMD` itself,
+    /// armed with `REOPEN_ARM`, inside the window that chunk reads. The
     /// launch's own `-c` arguments are kept, and the reopen spends none.
     #[must_use]
     pub fn reopening(mut self, open: &[String]) -> Self {
@@ -652,7 +652,7 @@ impl EngineConfig {
     /// ui-startup-stdin`) -- so a child that did not wait for that UI reads
     /// its own RPC descriptor instead and opens an empty buffer.
     ///
-    /// A caller's own [`RECOVERY_ARG`] is the second, and it is the
+    /// A caller's own `RECOVERY_ARG` is the second, and it is the
     /// destructive one. `create_windows` runs the recovery and leaves
     /// through `getout(1)` when it produced no buffer, and the prompt that
     /// stands between those two on an interactive startup is a prompt only
@@ -662,7 +662,7 @@ impl EngineConfig {
     /// its caller read what the recovery raised. A recovery that ends the
     /// child has nobody left to tell the user their buffer came up empty,
     /// which is the whole account view owes on that path. view adds the
-    /// flag to no spawn of its own ([`RECOVERY_ARG`]), so what reaches here
+    /// flag to no spawn of its own (`RECOVERY_ARG`), so what reaches here
     /// is what the user typed.
     #[must_use]
     pub fn attaches_late(&self) -> bool {
@@ -716,7 +716,7 @@ impl EngineConfig {
         self
     }
 
-    /// Whether a caller armed [`with_stdin_relay`](Self::with_stdin_relay).
+    /// Whether a caller armed `with_stdin_relay`.
     /// Always `false` off Unix, where no relay mechanism exists yet.
     ///
     /// The caller must read this *before* passing `self` to
@@ -1202,7 +1202,7 @@ impl From<std::io::Error> for SpawnAttempt {
 impl Engine {
     /// Spawns `nvim --embed` per `cfg` and performs the `nvim_get_api_info`
     /// handshake. The child carries the swap-prompt autocommand every spawn
-    /// is given (see [`SWAP_RECOVERY_CMD`]).
+    /// is given (see `SWAP_RECOVERY_CMD`).
     ///
     /// # Errors
     ///
@@ -1221,7 +1221,7 @@ impl Engine {
     /// presents as a successful exec and an immediate `SIGKILL` rather than
     /// as the `ETXTBSY` Linux refuses the exec with -- is respawned up to
     /// [`BUSY_TEXT_ATTEMPTS`] times before its handshake failure is
-    /// reported. See [`killed_at_spawn`] for what separates that from a
+    /// reported. See `killed_at_spawn` for what separates that from a
     /// death worth reporting.
     ///
     /// A local child listens in a [`SocketDir`], and a remote one in the far
@@ -1451,7 +1451,7 @@ impl Engine {
 
     /// Tears the current child down and brings a fresh one up from `cfg`,
     /// which opens what its predecessor left in a swap file rather than what
-    /// is on disk: the replacement carries [`SWAP_RECOVERY_CMD`] like every
+    /// is on disk: the replacement carries `SWAP_RECOVERY_CMD` like every
     /// other spawn, and that answers the swap prompt with "recover" the
     /// moment nvim opens a file that still has one.
     ///
@@ -1509,7 +1509,7 @@ impl Engine {
     /// most notably, plus whether damage was already pending), returned
     /// rather than sent into `sink`. `sink` has no guaranteed consumer yet
     /// at the moment this call is made, so nothing here performs a send at
-    /// all -- see [`PumpShared::attach_sink`]'s doc comment for why. The
+    /// all -- see `PumpShared::attach_sink`'s doc comment for why. The
     /// caller resolves the returned state through its own dispatch path
     /// once a consumer is guaranteed (see `view`'s `startup::run_cutover`).
     ///
@@ -1565,7 +1565,7 @@ impl Engine {
     /// wait that follows is what makes the announcement's absence mean
     /// "there was none" rather than "the reader had not got to it yet".
     ///
-    /// A bounded (up to `shutdown_timeout` plus [`READER_SETTLE`]) block, on
+    /// A bounded (up to `shutdown_timeout` plus `READER_SETTLE`) block, on
     /// a transition that happens at most once per engine.
     pub fn stop_report(&mut self) -> (ExitInfo, bool) {
         let exit = self.wait_exit();
@@ -1809,7 +1809,7 @@ impl Engine {
     /// name first: read off the `Command` at spawn time, never re-derived
     /// from the config.
     ///
-    /// The one place [`build_command`]'s argument shaping can be asserted
+    /// The one place `build_command`'s argument shaping can be asserted
     /// for what it actually delivered on every platform. Reading
     /// it back out of the OS process table instead is a Linux-only luxury
     /// (`/proc/<pid>/cmdline`), and a test written against that alone proves
@@ -2133,9 +2133,9 @@ const SWAP_RECOVERY_CMD: &str = "lua \
 ///
 /// The two chunks are loaded verbatim through `load` rather than pasted in,
 /// so what runs here is byte for byte what
-/// [`EngineHandle::register_bridge`](crate::nvim_api::EngineHandle::register_bridge)
+/// [`EngineHandle::register_bridge`](crate::handle::EngineHandle::register_bridge)
 /// and
-/// [`EngineHandle::read_notify_sink`](crate::nvim_api::EngineHandle::read_notify_sink)
+/// [`EngineHandle::read_notify_sink`](crate::handle::EngineHandle::read_notify_sink)
 /// send over the channel for a caller that does not spawn this way.
 ///
 /// `g:view` is set for a config that wants to branch on which editor is
@@ -2323,7 +2323,7 @@ const SWAP_RECOVERY_CMD: &str = "lua \
 /// The `stdout_tty` reading is masked for the length of that event,
 /// because nvim's own OSC 52 plugin queries the terminal from `UIEnter`
 /// whenever it finds a `stdout_tty` UI.
-/// [`crate::nvim_api::EngineHandle::claim_stdout_tty`] travels in the same
+/// [`crate::handle::EngineHandle::claim_stdout_tty`] travels in the same
 /// read as the attach and is therefore in force by the time this event
 /// fires, where nvim firing it itself would have fired it on a UI that had
 /// not claimed the option yet -- and view answers no terminal query, so
@@ -2475,14 +2475,14 @@ fn late_attach_cmd(width: u16, height: u16) -> String {
 /// back and why the others did not. `entered` marks the final reading, taken
 /// after `VimEnter`.
 ///
-/// Almost every field is a read of what [`SWAP_RECOVERY_CMD`]'s autocommands
+/// Almost every field is a read of what `SWAP_RECOVERY_CMD`'s autocommands
 /// recorded while the recovery was happening, rather than a reconstruction
 /// afterwards from session-wide state. `recovered` is the buffers that came
 /// back holding work the file on disk does not have, `reported` says nvim
 /// replayed a swap at all -- and therefore wrote the multi-line report that
 /// sits over the buffer until something redraws it, which is view's own call
 /// wherever `ext_messages` routes that report to view rather than to the grid
-/// (see [`SWAP_RECOVERY_CMD`]) -- and `failure` is the
+/// (see `SWAP_RECOVERY_CMD`) -- and `failure` is the
 /// error the recovery raised, or empty.
 ///
 /// Asked twice per connection, and the two readings answer different halves.
@@ -2511,11 +2511,11 @@ fn late_attach_cmd(width: u16, height: u16) -> String {
 /// That park is the one place this reads `v:errmsg` directly, under three
 /// conditions -- no file read ever started (`g:view_swap_read` unset), the
 /// startup never finished, and the spawn asked for a recovery by carrying
-/// [`RECOVERY_ARG`] -- and a fourth that does the discriminating: what the
+/// `RECOVERY_ARG` -- and a fourth that does the discriminating: what the
 /// error says.
 ///
 /// The three conditions alone do not settle whose error it is. A config that
-/// parks a [`RECOVERY_ARG`] startup meets every one of them while the
+/// parks a `RECOVERY_ARG` startup meets every one of them while the
 /// recovery has not begun, so an error it raised reads exactly like one the
 /// recovery raised.
 ///
@@ -2561,7 +2561,7 @@ fn late_attach_cmd(width: u16, height: u16) -> String {
 /// satisfies, and a directory operand is an ordinary way to start the editor.
 ///
 /// An ordinary launch says nothing about this: it is excluded by the
-/// [`RECOVERY_ARG`] term long before the code is looked at, so measuring
+/// `RECOVERY_ARG` term long before the code is looked at, so measuring
 /// `E303` on one establishes nothing about whether a recovery raises it too.
 ///
 /// # What `empty` is for
@@ -2675,7 +2675,7 @@ fn swap_recovery_cmd(cfg: &EngineConfig) -> std::borrow::Cow<'static, str> {
 /// # Errors
 ///
 /// Only the remote branch can fail, and only over a token it cannot forward
-/// without altering it (see [`remote::token_bytes`]). The local branch is
+/// without altering it (see `remote::token_bytes`). The local branch is
 /// infallible: `Command` carries an `OsStr` to the child verbatim.
 fn build_command(
     cfg: &EngineConfig,
@@ -2849,6 +2849,8 @@ fn remote_command(
 /// closes it anyway; `dup3` rejects equal descriptors with `EINVAL`
 /// outright), so this case is handled separately: the descriptor is
 /// already the right one, and only its close-on-exec flag needs clearing.
+///
+/// [`std::process::Command::pre_exec`]: std::os::unix::process::CommandExt::pre_exec
 #[cfg(unix)]
 fn relay_stdin_fd(source: std::os::fd::RawFd) -> std::io::Result<()> {
     use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd};

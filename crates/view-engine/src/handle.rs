@@ -111,7 +111,7 @@ pub fn byte_count(count: u64) -> String {
 ///
 /// Notifications are fire-and-forget messages that do not correlate to any
 /// specific request. They are delivered on the receiver returned by
-/// [`EngineHandle::start`] in the order they arrive from the engine.
+/// `EngineHandle::start` in the order they arrive from the engine.
 #[derive(Debug)]
 pub struct EngineNotification {
     /// The name of the RPC method being notified.
@@ -261,7 +261,7 @@ pub(crate) enum Waiter {
     /// since `vim.fn.confirm`'s reply carries only the chosen button index).
     DeleteConfirm { generation: u64, path: String },
     /// An agent's own file read or write (see
-    /// [`EngineHandle::ai_fs_read`](crate::nvim_api::EngineHandle::ai_fs_read)):
+    /// [`EngineHandle::ai_fs_read`](crate::handle::EngineHandle::ai_fs_read)):
     /// nothing is blocked on this `msgid`, so its `Response` is decoded and
     /// routed to `pump` as `Msg::AiFsReadReply`/`Msg::AiFsWriteReply`.
     ///
@@ -274,7 +274,7 @@ pub(crate) enum Waiter {
     /// carry the same correlation and differ only in the shape they decode.
     AiFs { request_id: u64, write: bool },
     /// A `RpcCall::Checktime` probe or forced reload (see
-    /// [`EngineHandle::checktime`](crate::nvim_api::EngineHandle::checktime)):
+    /// [`EngineHandle::checktime`](crate::handle::EngineHandle::checktime)):
     /// nothing is blocked on this `msgid`, so its `Response` is decoded and
     /// routed to `pump` as `Msg::CheckTimeReply`.
     ///
@@ -333,8 +333,8 @@ type Pending = Arc<Mutex<PendingState>>;
 
 /// What one in-flight `RpcCall::Checktime` needs to decode its own reply.
 ///
-/// `paths` are echoed back the same way [`Waiter::Preview`] and
-/// [`Waiter::LoadHidden`] carry their own: the chunk's reply is positional
+/// `paths` are echoed back the same way `Waiter::Preview` and
+/// `Waiter::LoadHidden` carry their own: the chunk's reply is positional
 /// and carries no path of its own (see
 /// `nvim_api::decode_checktime_reply`'s doc). `forced` records which kind
 /// of call this answers, for the one case the reply itself cannot say: an
@@ -355,14 +355,14 @@ pub struct CheckTimeCall {
 /// and `Send`, so requests can be issued from several threads while another
 /// thread owns the notification receiver. Cloning does not spawn new
 /// threads; every clone shares the same reader/writer pair created by
-/// [`start`](Self::start).
+/// `start`.
 ///
-/// [`start`](Self::start) spawns two internal threads:
+/// `start` spawns two internal threads:
 /// - A reader thread that decodes incoming messages, correlates responses
 ///   to requests, forwards notifications to a receiver, and dispatches the
 ///   one nvim-to-client request the runtime understands
 ///   (`view_vim_enter`, routed to the runtime loop as
-///   [`Msg::EngineRequest`](view_core::msg::Msg::EngineRequest) and answered
+///   [`Msg::EngineRequest`] and answered
 ///   once the runtime replies). Every other incoming `Request` gets an
 ///   immediate `"method not supported"` error, since the msgpack-RPC
 ///   contract requires a reply of some kind or the peer's main loop blocks
@@ -381,7 +381,7 @@ pub struct CheckTimeCall {
 /// lands before the flag (and gets drained) or after it (and is rejected
 /// before it ever touches the pipe).
 ///
-/// A connection started via [`start`](Self::start) routes notifications
+/// A connection started via `start` routes notifications
 /// through an unbounded channel, ensuring that a flood of notifications
 /// (e.g., a large `redraw` burst) never blocks the delivery of pending
 /// responses. A connection started via `start_pumped` routes `redraw`
@@ -543,7 +543,7 @@ impl EngineHandle {
         (handle, notif_rx)
     }
 
-    /// Same as [`start`](Self::start), but the reader thread also decodes
+    /// Same as `start`, but the reader thread also decodes
     /// every `redraw` notification and folds it into `pump`'s
     /// [`DamageBuffer`](crate::damage::DamageBuffer), and dispatches known
     /// engine-initiated requests (currently `view_vim_enter`) as
@@ -555,7 +555,7 @@ impl EngineHandle {
     /// Crate-private: only [`Engine::spawn`](crate::process::Engine::spawn)
     /// needs the pump wired up. Direct `EngineHandle` construction (tests,
     /// or any future caller with no damage/runtime loop) uses plain
-    /// [`start`](Self::start) and keeps the as-built auto-error-every-request
+    /// `start` and keeps the as-built auto-error-every-request
     /// behavior, since there is nowhere to route a dispatched request
     /// without a pump.
     /// [`start_pumped`](Self::start_pumped) for a writer whose pipe this
@@ -1137,7 +1137,7 @@ impl EngineHandle {
     /// Records `buf`'s attach generation for the reader thread's
     /// `nvim_buf_lines_event` decode to stamp onto `Msg::BufTextChanged`
     /// (see [`decode_buf_lines_event`]). Called from
-    /// [`crate::nvim_api::EngineHandle::buf_attach`] only after the
+    /// [`crate::handle::EngineHandle::buf_attach`] only after the
     /// `nvim_buf_attach` notify itself returns `Ok` -- there is still no
     /// reply to wait for (a plain notify, like every other fire-and-forget
     /// call in this crate), but a notify that itself fails
@@ -1173,7 +1173,7 @@ impl EngineHandle {
     }
 
     /// Removes `buf`'s attach generation, called from
-    /// [`crate::nvim_api::EngineHandle::buf_detach`] the moment the
+    /// [`crate::handle::EngineHandle::buf_detach`] the moment the
     /// `nvim_buf_detach` notify is issued -- proactively, on the caller's
     /// own intent, rather than waiting for nvim's `nvim_buf_detach_event`
     /// confirmation (the reader thread clears the same entry on that event
@@ -1261,14 +1261,14 @@ impl EngineHandle {
 
     /// Issues `method`/`params` as a request, but registers no synchronous
     /// waiter and returns as soon as it is queued for the writer thread --
-    /// the async counterpart to [`send_request`](Self::send_request), used
+    /// the async counterpart to `send_request`, used
     /// where the caller must never block on a reply (the paint loop). The
     /// eventual `Response` is decoded and routed to the connection's pump as
-    /// `Msg::HlProbeReply` (see [`Waiter::HlProbe`]), tagged with
+    /// `Msg::HlProbeReply` (see `Waiter::HlProbe`), tagged with
     /// `generation` so a stale reply can be dropped by `update()` rather
     /// than clobbering a newer probe's result. Only meaningful on a pumped
     /// connection ([`Engine::spawn`](crate::process::Engine::spawn)'s only
-    /// production connection kind); on a bare [`EngineHandle::start`]
+    /// production connection kind); on a bare `EngineHandle::start`
     /// connection (test-only), the reply is decoded but has nowhere to
     /// route, so it is silently dropped once it arrives.
     ///
@@ -1287,7 +1287,7 @@ impl EngineHandle {
     }
 
     /// Issues `method`/`params` as an async probe whose reply is routed to
-    /// the pump as `Msg::AccentProbeReply` (see [`Waiter::AccentProbe`]).
+    /// the pump as `Msg::AccentProbeReply` (see `Waiter::AccentProbe`).
     ///
     /// # Errors
     ///
@@ -1305,7 +1305,7 @@ impl EngineHandle {
     /// Issues `nvim_get_mode` as a fire-and-forget liveness probe tagged
     /// with `generation`, whose acknowledgement is routed to the
     /// connection's pump as `Msg::HeartbeatReply` (see
-    /// [`Waiter::Heartbeat`]). Async on the same terms as
+    /// `Waiter::Heartbeat`). Async on the same terms as
     /// [`request_probe`](Self::request_probe).
     ///
     /// `nvim_get_mode` rather than any other method because the pinned
@@ -1325,7 +1325,7 @@ impl EngineHandle {
 
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into every claimed key and routed to the connection's pump as
-    /// `Msg::MappingsClaimed` (see [`Waiter::MappingClaims`]). Async on the
+    /// `Msg::MappingsClaimed` (see `Waiter::MappingClaims`). Async on the
     /// same terms as [`request_probe`](Self::request_probe): the caller is
     /// the runtime loop, which must never block on a reply.
     ///
@@ -1340,7 +1340,7 @@ impl EngineHandle {
 
     /// Issues `method`/`params` as the takeover's one request, whose
     /// `Response` is decoded into `Msg::StartupMessages` and
-    /// `Msg::MappingsClaimed` (see [`Waiter::Takeover`]). Async on the same
+    /// `Msg::MappingsClaimed` (see `Waiter::Takeover`). Async on the same
     /// terms as [`request_probe`](Self::request_probe).
     ///
     /// # Errors
@@ -1355,7 +1355,7 @@ impl EngineHandle {
     /// Issues `method`/`params` as a request whose `Response` is decoded into
     /// a swap-recovery reading and routed to the connection's pump as
     /// `Msg::SwapRecovered`, tagged with `generation` (see
-    /// [`Waiter::SwapRecovery`]). Async on the same terms as
+    /// `Waiter::SwapRecovery`). Async on the same terms as
     /// [`request_probe`](Self::request_probe).
     ///
     /// # Errors
@@ -1376,7 +1376,7 @@ impl EngineHandle {
     /// into a window handle and routed to the connection's pump as
     /// `Msg::NativeWindowOpened`, or as `Msg::NativeWindowOpenFailed` when
     /// the reply carries an error or decodes to no handle (see
-    /// [`Waiter::NativeWindow`]) -- either answer has to reach `update` so
+    /// `Waiter::NativeWindow`) -- either answer has to reach `update` so
     /// `SurfaceState::pending_open` clears; a call this crate ever dropped
     /// silently on the error branch would leave that surface refusing
     /// every later open request. Async on the same terms as
@@ -1408,7 +1408,7 @@ impl EngineHandle {
 
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into a buffer handle and routed to the connection's pump as
-    /// `Msg::HiddenBufferLoaded` (see [`Waiter::LoadHidden`]). Async on the
+    /// `Msg::HiddenBufferLoaded` (see `Waiter::LoadHidden`). Async on the
     /// same terms as [`request_buffer_list`](Self::request_buffer_list): a
     /// diff review opens from the runtime loop, which must never block on a
     /// reply. Takes `path` in addition to `generation` (the same reason
@@ -1434,7 +1434,7 @@ impl EngineHandle {
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into the picker preview pane's text for `path` and routed to the
     /// connection's pump as `Msg::PickerPreviewReply` (see
-    /// [`Waiter::Preview`]). Async on the same terms as
+    /// `Waiter::Preview`). Async on the same terms as
     /// [`request_probe`](Self::request_probe). Takes `path` in addition to
     /// `generation` (unlike [`request_buffer_list`](Self::request_buffer_list)):
     /// the eventual reply carries no path of its own, so the waiter must
@@ -1457,7 +1457,7 @@ impl EngineHandle {
 
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into one absorbed float's rows and routed to the connection's pump
-    /// as `Msg::FloatRows` (see [`Waiter::FloatRows`]). Async on the same
+    /// as `Msg::FloatRows` (see `Waiter::FloatRows`). Async on the same
     /// terms as [`request_probe`](Self::request_probe); `win` is echoed
     /// back for the reason [`request_preview`](Self::request_preview) echoes
     /// its path.
@@ -1479,7 +1479,7 @@ impl EngineHandle {
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into an agent's file read or write answer and routed to the
     /// connection's pump as `Msg::AiFsReadReply`/`Msg::AiFsWriteReply` (see
-    /// [`Waiter::AiFs`]). Async on the same terms as
+    /// `Waiter::AiFs`). Async on the same terms as
     /// [`request_probe`](Self::request_probe).
     ///
     /// # Errors
@@ -1497,7 +1497,7 @@ impl EngineHandle {
     }
 
     /// Issues `method`/`params` as the arming of the `vim.notify` reading
-    /// (see [`Waiter::NotifySinkProbe`]). Async on the same terms as
+    /// (see `Waiter::NotifySinkProbe`). Async on the same terms as
     /// [`request_probe`](Self::request_probe): nothing blocks on it, and
     /// only a failure to arm is routed anywhere.
     ///
@@ -1515,7 +1515,7 @@ impl EngineHandle {
 
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into an out-of-band write's disposition and routed to the
-    /// connection's pump as `Msg::CheckTimeReply` (see [`Waiter::Checktime`]).
+    /// connection's pump as `Msg::CheckTimeReply` (see `Waiter::Checktime`).
     /// Async on the same terms as [`request_probe`](Self::request_probe).
     ///
     /// # Errors
@@ -1533,7 +1533,7 @@ impl EngineHandle {
 
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into a rename's success flag and routed to the connection's pump as
-    /// `Msg::TreeRenameReply` (see [`Waiter::Rename`]). Async on the same
+    /// `Msg::TreeRenameReply` (see `Waiter::Rename`). Async on the same
     /// terms as [`request_probe`](Self::request_probe): the tree overlay's
     /// rename is issued from the runtime loop, which must never block on a
     /// reply.
@@ -1555,7 +1555,7 @@ impl EngineHandle {
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into the typed name (or `None` on cancel) and routed to the
     /// connection's pump as `Msg::TreeCreatePromptReply` (see
-    /// [`Waiter::CreatePrompt`]). Async on the same terms as
+    /// `Waiter::CreatePrompt`). Async on the same terms as
     /// [`request_probe`](Self::request_probe): the tree overlay's create
     /// prompt is issued from the runtime loop, which must never block on a
     /// reply.
@@ -1577,7 +1577,7 @@ impl EngineHandle {
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into the typed name (or `None` on cancel) and routed to the
     /// connection's pump as `Msg::TreeRenamePromptReply` (see
-    /// [`Waiter::RenamePrompt`]). Async on the same terms as
+    /// `Waiter::RenamePrompt`). Async on the same terms as
     /// [`request_probe`](Self::request_probe). Takes `old_path` in addition
     /// to `generation` (the same reason [`request_preview`](Self::request_preview)
     /// takes `path`): the eventual reply carries only the typed name, and the
@@ -1608,7 +1608,7 @@ impl EngineHandle {
 
     /// Issues `method`/`params` as a request whose `Response` is decoded
     /// into a confirmed flag and routed to the connection's pump as
-    /// `Msg::TreeDeleteConfirmReply` (see [`Waiter::DeleteConfirm`]). Async
+    /// `Msg::TreeDeleteConfirmReply` (see `Waiter::DeleteConfirm`). Async
     /// on the same terms as [`request_probe`](Self::request_probe). Takes
     /// `path` in addition to `generation` (the same reason
     /// [`request_preview`](Self::request_preview) takes `path`): the

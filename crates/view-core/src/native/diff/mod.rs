@@ -6,6 +6,8 @@
 //! `view-core`: nothing here reads a buffer, issues an RPC, or holds
 //! authoritative text. A hunk describes an edit; only
 //! [`crate::msg::RpcCall::BufSetText`] ever performs one.
+//!
+//! [`rebase`]: mod@rebase
 
 pub mod hunk;
 pub mod rebase;

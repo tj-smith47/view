@@ -332,7 +332,7 @@ pub trait EngineOps {
     /// `RpcCall::LoadHidden`).
     ///
     /// A path
-    /// [`view_engine::nvim_api::hidden_path_refusal`](view_engine::nvim_api::hidden_path_refusal)
+    /// [`view_engine::nvim_api::hidden_path_refusal`]
     /// refuses answers `EngineError::UnusablePath` instead, before taking a
     /// hold and before anything reaches the wire -- a refusal of the path,
     /// never a lost connection, which the runtime stands in for with a

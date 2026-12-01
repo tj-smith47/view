@@ -270,7 +270,7 @@ const KNOWN_UNMODELED_EVENTS: &[&str] = &[
 ];
 
 /// Engine-attached headless driver applying the decoded redraw stream with
-/// [`RefGrid`] instead of view's own `Model`/`Grid`: the independent second
+/// `RefGrid` instead of view's own `Model`/`Grid`: the independent second
 /// opinion that parity harnesses diff against `EngineSession`'s decoded
 /// screen.
 pub struct ReferenceSession {
@@ -418,7 +418,7 @@ impl ReferenceSession {
     /// nvim's typeahead as one `feedkeys()` payload, in that order, and
     /// records the marker for the next [`quiesce`](Self::quiesce) call to
     /// wait on. The way a script under test must be driven; see
-    /// [`crate::settle::arm_and_input`] for why the fusion into a single
+    /// `crate::settle::arm_and_input` for why the fusion into a single
     /// payload is the whole settle argument, and for the already-settled
     /// contract a caller owes it.
     ///
@@ -436,7 +436,7 @@ impl ReferenceSession {
     }
 
     /// Waits until everything typed into this session has been fully
-    /// processed, per the shared marker protocol [`crate::settle::settle`]
+    /// processed, per the shared marker protocol `crate::settle::settle`
     /// documents in full. Returns whether the session settled before
     /// `deadline`.
     ///
@@ -466,7 +466,7 @@ impl ReferenceSession {
     /// shape on the view side so a [`crate::masked_rows`] row index lines up
     /// against both sides' row vectors identically.
     ///
-    /// Prepends [`chrome_rows`](Self::chrome_rows) empty placeholder rows
+    /// Prepends `chrome_rows` empty placeholder rows
     /// ahead of `grid`'s own content: `view_surface::render` offsets its
     /// `EngineGrid` layer down by the same count to make room for the
     /// tabline (see that function's doc comment), so without a matching
@@ -490,7 +490,7 @@ impl ReferenceSession {
     /// dump that [`crate::compare`] diffs against the view side's
     /// `attr_rows`. Each cell's `hl_id` is resolved through this session's
     /// own highlight table, so the two sides' per-session id assignments
-    /// never enter the comparison (see [`crate::attr`]'s docs).
+    /// never enter the comparison (see `crate::attr`'s docs).
     #[must_use]
     pub fn attr_rows(&self) -> Vec<String> {
         let chrome = self.chrome_rows();
@@ -585,7 +585,7 @@ impl ReferenceSession {
     }
 
     /// Names of every `UiEvent::Unknown` event observed so far that are
-    /// *not* in [`KNOWN_UNMODELED_EVENTS`], in arrival order. A real
+    /// *not* in `KNOWN_UNMODELED_EVENTS`, in arrival order. A real
     /// `--clean` nvim session emits several event names view-engine's
     /// decoder does not model as structured `UiEvent` variants on every
     /// healthy run (`option_set`, `chdir`, `set_title`, and the rest
@@ -607,7 +607,7 @@ impl ReferenceSession {
     }
 
     /// The unfiltered arrival-order log [`unknown_events`](Self::unknown_events)
-    /// filters against [`KNOWN_UNMODELED_EVENTS`]. Kept as a separate
+    /// filters against `KNOWN_UNMODELED_EVENTS`. Kept as a separate
     /// accessor for tests and diagnostics that want to see every
     /// `UiEvent::Unknown` name a run actually produced, known-unmodeled or
     /// not (e.g. pinning that `KNOWN_UNMODELED_EVENTS` still matches a live

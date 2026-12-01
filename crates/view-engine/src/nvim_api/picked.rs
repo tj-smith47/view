@@ -156,7 +156,7 @@ fn command(how: OpenIn) -> &'static str {
 }
 
 impl super::EngineHandle {
-    /// Opens `target` in the window `how` names via [`OPEN_PICKED_CHUNK`]:
+    /// Opens `target` in the window `how` names via `OPEN_PICKED_CHUNK`:
     /// a file by its path, the cursor on its line when it has one, and a
     /// listed buffer by its handle. A choice made while the cursor is in
     /// one of the `claimed` windows, or in a window nvim's record of view's

@@ -291,7 +291,7 @@ pub struct AiPanelState {
 }
 
 /// Two panels holding the same state are equal whatever their caches hold:
-/// [`AiPanelState::row_starts`] and [`AiPanelState::row_width`] hold row
+/// `AiPanelState::row_starts` and `AiPanelState::row_width` hold row
 /// boundaries of the text and the width they were folded at, derivable from
 /// the text at any moment.
 ///
@@ -434,7 +434,7 @@ impl AiPanelState {
     /// bracketed paste.
     ///
     /// Verbatim, control characters and all -- what a paste reads as is the
-    /// wrap's question, never this one -- and [`Self::breaks`] is carried
+    /// wrap's question, never this one -- and `Self::breaks` is carried
     /// forward by scanning only the appended text.
     pub fn push_input(&mut self, text: &str) {
         let base = self.input.len();
@@ -456,10 +456,10 @@ impl AiPanelState {
     ///
     /// The removed character is the composer's last, so the break it may
     /// have been is the last one recorded: nothing is re-derived and
-    /// nothing is scanned. [`Self::non_ascii`] is deliberately left alone
+    /// nothing is scanned. `Self::non_ascii` is deliberately left alone
     /// for the same reason -- re-deriving either end of it is the scan this
     /// avoids, and an offset that outlives its character only widens the
-    /// stretch [`wrap_window`]'s grid is refused on.
+    /// stretch `wrap_window`'s grid is refused on.
     pub fn pop_input(&mut self) -> bool {
         let Some(ch) = self.input.pop() else {
             return false;
@@ -490,7 +490,7 @@ impl AiPanelState {
         std::mem::take(&mut self.input)
     }
 
-    /// The prompt as composed so far. Read-only: [`Self::breaks`] holds
+    /// The prompt as composed so far. Read-only: `Self::breaks` holds
     /// where its rows start, and a text written past these three methods
     /// would leave that answer describing a prompt nobody typed.
     #[must_use]
@@ -522,7 +522,7 @@ impl AiPanelState {
     /// chrome has had its share.
     ///
     /// This is the room, not the distance a page moves: a held window
-    /// spends one of these rows on [`MORE_BELOW`], and paging by the room
+    /// spends one of these rows on `MORE_BELOW`, and paging by the room
     /// rather than by what was drawn would step over the line that row
     /// displaced. [`Self::scroll_transcript`] takes that off, in the one
     /// place both it and [`Self::view`] read.
@@ -728,7 +728,7 @@ impl AiPanelState {
     /// A prompt sitting on an un-entered panel (auto-opened, see
     /// [`Self::focused`]'s doc) is otherwise unanswerable -- nothing on
     /// screen would say how a blocked agent gets its reply -- so this is
-    /// the one place that appends [`ENTER_HINT`] to the prompt's own rows;
+    /// the one place that appends `ENTER_HINT` to the prompt's own rows;
     /// [`PermissionPrompt::render_rows`] stays unaware of focus, since the
     /// hint depends on this state, not on the prompt's own content.
     /// An entered panel also announces itself in its title: entry swallows
@@ -737,7 +737,7 @@ impl AiPanelState {
     /// one always-visible place to say how to get back out.
     ///
     /// `panel_height` and `panel_width` are the overlay's own size in
-    /// terminal cells; [`Self::composer_rows`] turns the width into the
+    /// terminal cells; `Self::composer_rows` turns the width into the
     /// composer's painted rows and
     /// [`Self::transcript_viewport`] turns what is left into the row budget
     /// this frame renders and clones. Bounded because a transcript grows without
@@ -858,7 +858,7 @@ pub const PROMPT_COLS: usize = 2;
 /// [`interior_text_width`]) less the prompt mark's own columns.
 ///
 /// Zero at a panel too narrow to paint a prompt character at all -- the
-/// honest answer, and the one [`AiPanelState::composer_rows`] reads to stop
+/// honest answer, and the one `AiPanelState::composer_rows` reads to stop
 /// the composer growing where nothing of it could show.
 ///
 /// ```
@@ -917,7 +917,7 @@ pub fn transcript_width(panel_width: usize) -> usize {
 /// actually painted ([`crate::native::views::AiPanelView::composer_cursor`]),
 /// instead of re-wrapping the input a second time and placing a caret from a
 /// derivation the painted panel never saw. A caller holding the state asks
-/// [`AiPanelState::composer_rows`] for those rows first.
+/// `AiPanelState::composer_rows` for those rows first.
 #[must_use]
 pub fn composer_cursor_of(rows: &[String]) -> (usize, usize) {
     let column = rows

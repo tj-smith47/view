@@ -158,7 +158,7 @@ pub enum OverlayKind {
     /// active buffer rather than centered over it. Pushed like a picker or
     /// tree, with the identical beneath-a-blocked-prompt fallback. Unlike
     /// every other overlay here it does not take focus merely by being open
-    /// (see [`Model::takes_focus`]): a running agent session and the engine
+    /// (see `Model::takes_focus`): a running agent session and the engine
     /// the user is editing in are two peers the user works with at once,
     /// not a question blocking one or the other, so an engine keystroke
     /// while the panel is only visible still reaches the engine.
@@ -166,7 +166,7 @@ pub enum OverlayKind {
     /// It does take focus, the same as any other overlay here, once the
     /// user has deliberately entered it (`open`/`focus`/`toggle`, see
     /// [`crate::native::ai_panel::AiPanelState::focused`]) -- consulted by
-    /// [`Model::takes_focus_now`], not by this static form. A permission
+    /// `Model::takes_focus_now`, not by this static form. A permission
     /// request blocking the issuing agent's own turn answers through that
     /// real focus (`route_key`'s `Focus::Native(OverlayKind::Ai)` arm),
     /// never through a side channel ahead of the ordinary routing that

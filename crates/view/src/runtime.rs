@@ -5,7 +5,7 @@
 //! waiting for the next poll.
 //!
 //! The wait carries a deadline in exactly one state: output queued for the
-//! engine and not yet delivered (see [`wait_for_msg`]) -- the one state in
+//! engine and not yet delivered (see `wait_for_msg`) -- the one state in
 //! which, were that output wedged, no wakeup would otherwise come. An idle
 //! editor still sleeps until
 //! something happens, and the cost of the exception is bounded by the stall
@@ -633,8 +633,10 @@ struct Wakeups<'a> {
     /// would otherwise wake the loop to take the attempt.
     reconnect: Option<std::time::Duration>,
     /// When the agent panel's spinner owes its next frame
-    /// ([`expire_ai_spinner`]) -- the one wakeup here that exists to move
+    /// ([`spinner::expire`]) -- the one wakeup here that exists to move
     /// something on screen rather than to re-read something off the wire.
+    ///
+    /// [`spinner::expire`]: crate::spinner::expire
     spinner: Option<std::time::Duration>,
     /// What is left of [`ATTACH_DEADLINE`], for the one pass that has to
     /// happen without the engine sending anything: a child parked at a
@@ -649,7 +651,7 @@ struct Wakeups<'a> {
     pictures: Option<std::time::Duration>,
     /// What is left of nvim's `ttimeoutlen` for a key code the terminal has
     /// only half delivered
-    /// ([`view_tui::input::InputSource::next_deadline`]). The terminal
+    /// (`view_tui::input::InputSource::next_deadline`). The terminal
     /// sends nothing more until the user presses another key, so a loop
     /// woken only by traffic would hold the `<M-[>` a bare `ESC [` resolves
     /// to until the next keystroke -- and then deliver it behind that one.
@@ -795,7 +797,7 @@ fn seeded_with(opens: Vec<std::path::PathBuf>) -> std::collections::VecDeque<Msg
     pending
 }
 
-/// [`wait_for_msg`]'s unix counterpart: sleeps in the fd readiness poll
+/// `wait_for_msg`'s unix counterpart: sleeps in the fd readiness poll
 /// over the terminal fd, the SIGWINCH pipe, the fatal-signal pipe (whose
 /// delivery becomes [`Msg::Terminated`], so an exit view did not choose
 /// still leaves through the one teardown), and the wake pipe, so a
@@ -811,7 +813,7 @@ fn seeded_with(opens: Vec<std::path::PathBuf>) -> std::collections::VecDeque<Msg
 /// runs *before* the final queue re-check, so a send consumed by an
 /// earlier check can never leave a stale byte, and a send landing after
 /// the re-check writes a fresh byte the poll sees. `None` means the stall
-/// deadline elapsed, exactly as in [`wait_for_msg`].
+/// deadline elapsed, exactly as in `wait_for_msg`.
 ///
 /// [`LoopWaker::clear`]: crate::wake::LoopWaker::clear
 ///
@@ -1136,7 +1138,7 @@ fn attach_wait_left(model: &Model, started: Instant, now: Instant) -> Option<std
 }
 
 /// `update()` marks `model.dirty`, and the loop blocks in
-/// [`wait_for_msg`], which a redraw, a keystroke, or an engine request
+/// `wait_for_msg`, which a redraw, a keystroke, or an engine request
 /// wakes directly.
 ///
 /// The loop body runs no timer of its own, but an idle session is not a
@@ -1184,7 +1186,7 @@ fn attach_wait_left(model: &Model, started: Instant, now: Instant) -> Option<std
 ///
 /// The read-side liveness watch runs on this thread too, and costs this
 /// loop seven atomic loads and one monotonic clock read per steady-state
-/// pass: three in [`note_engine_liveness`] (the connection's closed flag,
+/// pass: three in `note_engine_liveness` (the connection's closed flag,
 /// plus the sent and acknowledged generations) and four more when
 /// [`watch_deadline`] asks the same watch what deadline to arm -- that
 /// generation pair again, the paused flag, and the cadence anchor the

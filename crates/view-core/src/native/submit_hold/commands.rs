@@ -43,7 +43,7 @@ fn abbreviates(word: &str, full: &str, shortest: usize) -> bool {
 
 /// The commands `:help :bar` lists as reading a `|` as their argument,
 /// with the fewest characters nvim accepts for each. `:read !`,
-/// `:write !`, `:[range]!` and user commands are read by [`takes_bar`].
+/// `:write !`, `:[range]!` and user commands are read by `takes_bar`.
 pub const TAKES_BAR: [(&str, usize); 29] = [
     ("argdo", 5),
     ("autocmd", 2),

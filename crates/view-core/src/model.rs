@@ -51,6 +51,8 @@ pub struct Model {
     /// representable state -- "auto" resets to `None`, the same absence a
     /// session that never flipped starts in -- so [`KeyProfile`] itself
     /// carries the flip in a single `Option`.
+    ///
+    /// [`KeyProfile`]: crate::native::chords::KeyProfile
     pub key_profile_override: Option<crate::native::chords::KeyProfile>,
     /// `:View keys profile` with no argument: `update()` sets this and
     /// leaves [`Self::key_profile_override`] alone, since a bare report
@@ -102,7 +104,8 @@ pub struct Model {
     /// frame (`EngineModel::painted_grids`), which is what a person was
     /// looking at.
     ///
-    /// [`GridRegistry::window_text_painted`]: crate::grid::GridRegistry::window_text_painted
+    /// [`GridRegistry::window_text_painted`]:
+    /// crate::grid::registry::GridRegistry::window_text_painted
     pub chrome_painted: bool,
     /// Whether the UI attach has been issued for the engine this session
     /// holds.
@@ -1417,7 +1420,7 @@ impl Model {
     ///
     /// The one place damage is drained, because it is the one place that
     /// sees every input a composite reads: every visible pane's own changed
-    /// rows ([`crate::grid::registry::GridRegistry::take_damage`]), the
+    /// rows (`crate::grid::registry::GridRegistry::take_damage`), the
     /// highlight table behind every cell's resolved style, and the
     /// statusline segments. A highlight change has no rows of its own -- it
     /// can restyle the whole screen at once -- so it collapses to
@@ -1425,7 +1428,7 @@ impl Model {
     /// every frame's own edge carries the segments, and none under
     /// `panes = "nvim"`, where the bar is a layer of its own. Draining a
     /// paint input anywhere else would clip a frame against a subset of
-    /// what it paints from, which is why [`crate::grid::Grid::take_dirty`]
+    /// what it paints from, which is why `crate::grid::Grid::take_dirty`
     /// is crate-private.
     #[must_use]
     pub fn take_paint_damage(&mut self) -> crate::grid::GridDamage {
@@ -1746,7 +1749,7 @@ impl EngineModel {
     /// | `hl` | the replacement's own table replaces it | no |
     /// | `mode` | the replacement announces its modes on attach | no |
     /// | `messages`' `entries`, `toast_history` | scrollback, not a point-in-time state | no |
-    /// | `messages`' `startup_hold` and `held` | the replacement is a launch, and its first redraw batch is what the hold exists to catch | yes, via [`Messages::forget_engine`] |
+    /// | `messages`' `startup_hold` and `held` | the replacement is a launch, and its first redraw batch is what the hold exists to catch | yes, via `Messages::forget_engine` |
     ///
     /// `mouse_on` is in the list because nvim only emits `mouse_on`/
     /// `mouse_off` when its own view of the mouse state changes, and that
@@ -1773,7 +1776,7 @@ impl EngineModel {
     /// The one place a [`MessageEntry`] is created that also classifies it
     /// (`native::toast::route`), records it to scrollback
     /// (`toast_history`), and arms the toast stack's one dismissal timer
-    /// ([`Messages::arm_top_slot`]) if this message changed which entry holds
+    /// (`Messages::arm_top_slot`) if this message changed which entry holds
     /// the top slot.
     /// `Messages::push` alone only stamps an id; a caller that reaches past
     /// this method straight to `messages.push` produces an entry with no
@@ -1958,7 +1961,7 @@ impl EngineModel {
     /// A locally-synthesized notice -- never from nvim's own `msg_show` --
     /// through the same [`Self::record_message`] every wire-decoded message
     /// goes through, so a native notice gets the same scrollback/expiry
-    /// treatment a wire one does. [`Messages::push_native`] itself stays
+    /// treatment a wire one does. `Messages::push_native` itself stays
     /// crate-private: `Messages::set_native_condition` is its one remaining
     /// caller, where persistence comes from the condition flag it sets
     /// after pushing rather than from `route()`'s kind-based

@@ -608,14 +608,14 @@ vim.api.nvim_create_autocmd("BufReadPost", {
 /// `XDG_DATA_HOME` off the lockfile's own hash, so a copy resolves to the
 /// already-installed plugin set instead of cloning a second one.
 ///
-/// Every file lands by rename (see [`write_generated`]), so a peer session
+/// Every file lands by rename (see `write_generated`), so a peer session
 /// generating the same tree at the same time cannot hand this one a
 /// half-written config.
 ///
 /// Idempotent rather than torn down and rebuilt: two sides of one pair
 /// resolve their fixture directory independently, and a rebuild between
 /// them would delete the tree the first side is still reading. A stalled
-/// generation writes a tree of its own (see [`user_fixture_dir_name`]), so
+/// generation writes a tree of its own (see `user_fixture_dir_name`), so
 /// a run without the knob can neither inherit a stall nor take one away
 /// from a proof run beside it.
 ///

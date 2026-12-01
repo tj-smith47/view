@@ -78,7 +78,7 @@ const EDITOR_PROCESS: &str = "Embedded";
 /// nvim appends a whole timing section per run to the file it is given, so
 /// one log per side holds one figure per sample of that side's series, in
 /// sample order -- and one figure per *process*, which is what
-/// [`EDITOR_PROCESS`] selects between: reading both would give a tty side
+/// `EDITOR_PROCESS` selects between: reading both would give a tty side
 /// twice the samples of an embedded one, alternating two figures an order
 /// of magnitude apart, and a median over the pair is a number neither
 /// process ever took.
@@ -94,7 +94,7 @@ const EDITOR_PROCESS: &str = "Embedded";
 /// `Embedded` header and be read as the editor's -- a cell whose fixture
 /// sources enough scripts to cross 8 KiB (`heavy`, `user`) is where that
 /// happens. The structure says so on its own: one editor section is one
-/// run and writes exactly one [`STARTED_LINE`], so a section that yields
+/// run and writes exactly one `STARTED_LINE`, so a section that yields
 /// two figures has taken one from the process interleaved into it and a
 /// section that yields none has lost its own to a split. Both are refused
 /// here, where the attribution is made, rather than inferred downstream
@@ -103,14 +103,14 @@ const EDITOR_PROCESS: &str = "Embedded";
 /// and the published median mixing the UI client's own figure, an order of
 /// magnitude the smaller of the two, into the editor ones.
 ///
-/// The figure is the first field of the line carrying [`STARTED_LINE`]:
+/// The figure is the first field of the line carrying `STARTED_LINE`:
 /// `clock` in `--startuptime`'s own `clock  self+sourced self` header,
 /// which for this line is the elapsed milliseconds since the process began.
 ///
 /// # Errors
 ///
 /// [`BenchError::Desync`] if an editor section holds anything other than
-/// exactly one [`STARTED_LINE`].
+/// exactly one `STARTED_LINE`.
 pub fn started_times_ms(log: &str) -> Result<Vec<f64>, BenchError> {
     let mut editor_section = true;
     let mut headed = false;

@@ -450,7 +450,7 @@ impl MessageHistoryState {
     }
 
     /// The same rows [`Self::view`] builds, with the timestamp shortened to
-    /// `HH:MM:SS` below [`NARROW_STREAM_STAMP_WIDTH`] -- the windowed
+    /// `HH:MM:SS` below `NARROW_STREAM_STAMP_WIDTH` -- the windowed
     /// notification stream and ticker's tile can be narrower than the full
     /// `YYYY-MM-DD HH:MM:SS` stamp leaves room for a message beside, while
     /// the history overlay always has the whole terminal width and keeps
@@ -522,7 +522,7 @@ impl MessageHistoryState {
 
 /// One history entry's text, verbatim: its `content` chunks joined the same
 /// way `typed_text` joins a cmdline's -- nothing downstream repaints a
-/// history row's internal highlighting either. What [`Self::selected_text`]
+/// history row's internal highlighting either. What [`MessageHistoryState::selected_text`]
 /// hands the copy key, byte for byte; see [`entry_label_for`] for the row
 /// the overlay actually draws.
 fn entry_text(entry: &MessageEntry) -> String {

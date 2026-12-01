@@ -412,7 +412,7 @@ pub struct PredictedCell {
     /// The grid this prediction was made against -- the cursor's grid at
     /// the moment of the keystroke. Every event that could answer or
     /// invalidate the prediction names its own grid on the wire, so this is
-    /// scoped the same way: [`GLOBAL_GRID`](crate::grid::registry::GLOBAL_GRID)
+    /// scoped the same way: [`GLOBAL_GRID`]
     /// for a single-grid session and for a multigrid one before any window
     /// has claimed the cursor, the window's own grid id once one has.
     pub grid: GridId,

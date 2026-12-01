@@ -329,10 +329,10 @@ struct Cli {
     /// gating them
     #[arg(long, required_unless_present = "list", default_value = "")]
     class: String,
-    /// Record measured values into baselines/<class>.toml
+    /// Record measured values into `baselines/<class>.toml`
     #[arg(long, conflicts_with = "gate")]
     record: bool,
-    /// Gate measured values against baselines/<class>.toml; exits 1 on
+    /// Gate measured values against `baselines/<class>.toml`; exits 1 on
     /// any breach, and refuses to start if the class has no baseline
     #[arg(long)]
     gate: bool,
@@ -372,7 +372,7 @@ struct Cli {
     #[arg(long, default_value_t = 3)]
     trials: usize,
     /// Run this many included replicates of the selected cell(s) and write
-    /// baselines/<class>.campaign.toml: the seats their medians propose,
+    /// `baselines/<class>.campaign.toml`: the seats their medians propose,
     /// the headroom factors those seats and draws size, and the `[draws]`
     /// tables the characterization walk re-checks a factor against. Every
     /// replicate is a full gate-grade measurement, so this neither records
@@ -712,7 +712,7 @@ impl Bins {
     ///
     /// The tap rows that close on the frame rendering the engine's redraw
     /// take this arm with the tap channel added
-    /// ([`Bins::taps_nospec_bins`]). The rest keep the shipped binary,
+    /// (`Bins::taps_nospec_bins`). The rest keep the shipped binary,
     /// because their boundaries are startup, resident size, scroll
     /// staleness, engine output cadence, view's own picker and a restart
     /// the supervisor drives, none of which a prediction can answer. The

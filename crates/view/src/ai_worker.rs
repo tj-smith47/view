@@ -4,7 +4,7 @@
 //! the piece `view-core` cannot own at all (it is pure, and provisioning
 //! does real I/O).
 //!
-//! An [`AiWorker`] is a handle two things share: [`Executor::run`]'s
+//! An [`AiWorker`] is a handle two things share: `Executor::run`'s
 //! `Effect::Ai` arm, which forwards every command through [`AiWorker::dispatch`],
 //! and the background thread `dispatch` spawns the first time it is ever
 //! called with nothing running. Nothing here touches the loop thread beyond

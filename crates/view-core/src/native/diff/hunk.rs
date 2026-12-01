@@ -33,6 +33,8 @@ impl HunkStatus {
     /// Whether the review still owes the user a decision on a hunk in this
     /// state. The count the panel's own summary row shows, and the set
     /// [`crate::native::diff::rebase`] keeps anchored.
+    ///
+    /// [`crate::native::diff::rebase`]: fn@crate::native::diff::rebase
     #[must_use]
     pub fn is_open(self) -> bool {
         matches!(self, Self::Fresh | Self::Stale)

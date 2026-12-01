@@ -128,7 +128,7 @@ impl GridDamage {
 /// All mutation happens through [`Grid::apply`]; every [`GridOp`] is bounds-checked
 /// and ignored rather than panicking when it falls outside the current grid size.
 ///
-/// Each mutation also records which rows it touched (see [`Grid::take_dirty`])
+/// Each mutation also records which rows it touched (see `Grid::take_dirty`)
 /// so the compositor can clip a repaint to the changed region. Damage is
 /// biased toward over-reporting, never under: a mutation that writes nothing
 /// (a fully out-of-bounds run) may still mark its row, since repainting an
@@ -145,7 +145,7 @@ pub struct Grid {
     /// [`Grid::take_dirty`]; supersedes `dirty_rows`.
     dirty_full: bool,
     /// Per-row changed flags accumulated since the last [`Grid::take_dirty`],
-    /// one entry per grid row (kept `height`-long by [`Grid::resize`]).
+    /// one entry per grid row (kept `height`-long by [`Grid::resize_cells`]).
     dirty_rows: Vec<bool>,
     /// Bumped by every method that writes cells: a reader that keeps a
     /// copy of something drawn from these cells compares it to tell

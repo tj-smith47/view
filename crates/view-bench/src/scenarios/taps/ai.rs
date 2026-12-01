@@ -164,7 +164,7 @@ type Sampler = fn(&mut BenchSession, &TapPipe, &Protocol) -> Result<TapsOutcome,
 /// than asserted.
 ///
 /// Everything but the session state is shared with [`run_input_path`] --
-/// the same preparation, the same [`sample_input_path`] -- so a difference
+/// the same preparation, the same `sample_input_path` -- so a difference
 /// between the two rows is a difference in what the session was doing,
 /// which is the only thing this row exists to price.
 ///

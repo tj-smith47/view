@@ -31,11 +31,11 @@ mod graphics;
 /// that detection now runs on the alternate screen. Everything restores
 /// together, whether entry finished or not: [`Drop`] and
 /// [`restore_now`](Self::restore_now) both call the same unconditional
-/// [`restore`] that undoes every effect regardless of how far entry got.
+/// `restore` that undoes every effect regardless of how far entry got.
 ///
 /// This is the only place in the crate that enables raw mode or enters the
 /// alternate screen, and the only one whose panic hook restores them
-/// ([`StderrGuard`] chains one that restores fd 2 and nothing else):
+/// (`StderrGuard` chains one that restores fd 2 and nothing else):
 /// [`Term::init`] holds one of
 /// these as a field rather than repeating the setup (`ratatui::try_init`
 /// does its own raw-mode/alt-screen/panic-hook dance, which would otherwise
@@ -90,7 +90,7 @@ impl TerminalGuard {
     /// the alternate screen only to leave it again blinks the host
     /// terminal for a flag that never draws a frame, and teardown then
     /// writes `EnterAlternateScreen`/`LeaveAlternateScreen` and the rest of
-    /// [`restore_bytes`]'s frame-shaped bytes into whatever `--print-caps`'s
+    /// `restore_bytes`'s frame-shaped bytes into whatever `--print-caps`'s
     /// stdout is redirected to, ahead of the capability table.
     ///
     /// # Errors
@@ -136,8 +136,8 @@ impl TerminalGuard {
     ///
     /// `kitty_kbd` is `Model.caps.kitty_kbd` -- the startup probe's answer,
     /// or what a `--tier` override asserted. When it holds, the push lands
-    /// here and [`restore_bytes`] pops it, so `<S-CR>`, `<C-i>` and `<Esc>`
-    /// reach [`crate::keys::encode_key`] as keys distinct from `<CR>`,
+    /// here and `restore_bytes` pops it, so `<S-CR>`, `<C-i>` and `<Esc>`
+    /// reach `crate::keys::encode_key` as keys distinct from `<CR>`,
     /// `<Tab>` and an Alt prefix.
     ///
     /// # Errors
@@ -199,7 +199,7 @@ const KITTY_KBD_POP: &[u8] = b"\x1b[<u";
 
 /// Whether [`KITTY_KBD_PUSH`] is currently on the terminal's stack.
 ///
-/// Held process-wide, like [`SAVED_STDERR`], because it describes the one
+/// Held process-wide, like `SAVED_STDERR`, because it describes the one
 /// terminal this process owns rather than any value's state, and because
 /// [`restore`] -- the pop -- is a free function the panic hook runs with no
 /// guard in scope. Written only where the push and the pop bytes are, so
@@ -348,6 +348,8 @@ fn push_kitty_keyboard<W: Write>(
 /// that does, so a session ending from such a frame would hand the host
 /// shell an invisible or insert-mode caret at its own prompt -- which reads
 /// to a user as a terminal that has stopped responding.
+///
+/// [`LeaveAlternateScreen`]: crossterm::terminal::LeaveAlternateScreen
 fn restore_bytes<W: Write>(out: &mut W, rows: u16) -> std::io::Result<()> {
     // popped unconditionally, for the same reason the ESU close is written
     // unconditionally: `restore` is a free function reachable from the
@@ -487,13 +489,13 @@ static SAVED_STDERR: std::sync::OnceLock<std::os::fd::OwnedFd> = std::sync::Once
 /// where this is observed: an AppKit pasteboard write that the OS refuses
 /// logs one such line, and the frame under it does not come back.
 ///
-/// Restoring is idempotent and reachable three ways on purpose: [`restore`]
+/// Restoring is idempotent and reachable three ways on purpose: `restore`
 /// puts fd 2 back before the panic hook prints, so a panic message reaches
 /// the terminal the same hook just restored; this value's [`Drop`] covers
 /// every ordinary return out of the session; and [`redirect`](Self::redirect)
 /// chains a hook of its own, so a panic between the redirect and
 /// [`TerminalGuard::enter`] -- which is where the hook that calls
-/// [`restore`] is installed -- still prints where a user can read it.
+/// `restore` is installed -- still prints where a user can read it.
 ///
 /// Unix only. The mechanism is `dup2` on fd 2, which rustix exposes under
 /// `cfg(not(windows))`; the Windows equivalent is `SetStdHandle` on a
@@ -681,7 +683,7 @@ fn write_cursor_shape<W: Write>(writer: &mut W, shape: CursorShape) -> std::io::
 /// Writes an OSC 52 clipboard-set escape (`ESC ] 5 2 ; {selection} ;
 /// {base64} ESC \`, `:help clipboard-osc52`) for `text` to `writer`. The
 /// escape itself is formed by
-/// [`view_core::osc52::clipboard_escape`](view_core::osc52::clipboard_escape),
+/// [`view_core::osc52::clipboard_escape`],
 /// which the clipboard worker's paste answer shares, so a copy leaving
 /// through the terminal and a paste answered back through nvim speak one
 /// wire form. Generic over `Write` for the same testability reason as
@@ -906,9 +908,9 @@ impl Term {
     /// whether it can be: a terminal that has not answered yet is painted
     /// for at the conservative capabilities resolved so far, and the
     /// caller opens
-    /// [`InputSource::open_after_probe`](crate::input::InputSource::open_after_probe)
+    /// `InputSource::open_after_probe`
     /// so a reply still in flight is recognized on the input path and delivered as
-    /// [`Msg::CapsUpgraded`](view_core::msg::Msg::CapsUpgraded) instead.
+    /// [`Msg::CapsUpgraded`] instead.
     /// Waiting here is what put an ssh session's first frame behind
     /// [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP) -- 400ms of empty
     /// editor for a decision no frame needs to be blocked on.
@@ -1005,7 +1007,7 @@ impl Term {
     ///
     /// `surface` describes *where* to paint and *what kind* of content goes
     /// there; the grid's own per-cell content still comes from `model`
-    /// directly (see [`composite`]), so a `Surface` never needs to clone the
+    /// directly (see `composite`), so a `Surface` never needs to clone the
     /// grid to be paintable.
     ///
     /// When `model.caps.sync` is set, the whole write (paint plus cursor
@@ -1380,7 +1382,7 @@ impl Term {
     /// driving `Term` speak on the worker's behalf (see
     /// `view_core::msg::Effect::Osc52Copy`'s doc).
     ///
-    /// Mirrors the free [`restore`] function's direct-write pattern rather
+    /// Mirrors the free `restore` function's direct-write pattern rather
     /// than `draw_surface`'s buffered one: an OSC 52 write is not part of
     /// any frame's damage and has no shadow state to reconcile against, so
     /// routing it through `frame_buf` would only delay it to the next
@@ -1695,7 +1697,7 @@ pub fn size_now() -> std::io::Result<(u16, u16)> {
 
 /// Spawns a dedicated thread that waits on `crossterm::event::poll()`, reads
 /// with `crossterm::event::read()` and forwards every key, resize, paste, or
-/// mouse event to `tx` as a core [`Msg`] (see [`crate::input::event_to_msg`]
+/// mouse event to `tx` as a core [`Msg`] (see `crate::input::event_to_msg`
 /// for the translation both platforms share). Reads nothing while the
 /// terminal is lent ([`crate::input::set_lent`]). Exits once crossterm
 /// errors or `tx`'s receiver is gone.

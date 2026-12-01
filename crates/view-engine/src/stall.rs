@@ -162,7 +162,7 @@ impl OutboxStallWatch {
         self.fold_lazily(queued, delivered, || now)
     }
 
-    /// [`fold`](Self::fold) with the clock supplied as a source rather than
+    /// `fold` with the clock supplied as a source rather than
     /// a value, so the empty-queue path can decline to read it at all and a
     /// test can prove that it declined.
     fn fold_lazily(

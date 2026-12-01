@@ -60,7 +60,7 @@ const COALESCE_WINDOW: Duration = Duration::from_millis(50);
 /// stats the path itself rather than waiting for the batch that would carry
 /// the rewrite.
 ///
-/// Two [`COALESCE_WINDOW`]s rather than a number of its own, because the
+/// Two `COALESCE_WINDOW`s rather than a number of its own, because the
 /// window is what sets how long that absence can last while still being one
 /// ordinary save: the unlink is nominated by the window it falls in, and
 /// the rewrite is a save that has not finished until the window after that
@@ -97,7 +97,7 @@ const NEVER_WATCHED: [&str; 4] = [".git", "target", "node_modules", ".venv"];
 /// Ordered by the precedence the walk gives them, highest first.
 const IGNORE_FILES: [&str; 2] = [".ignore", ".gitignore"];
 
-/// How long the index read (see [`index_paths`]) is given to answer. Paid
+/// How long the index read (see [`index_listing`]) is given to answer. Paid
 /// once by the registration walk and once per ignore-file change, both on
 /// the watch's own thread -- but a `git` that never answers at all (a wedged
 /// filesystem, a network home directory) must cost this watch a bounded
@@ -109,7 +109,7 @@ const INDEX_READ_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// Registering the tree is deliberately absent: it happens on the watch's
 /// own thread, after this returns, and reports through
-/// [`Msg::ExternalWatchDegraded`] instead (see [`register`]).
+/// [`Msg::ExternalWatchDegraded`] instead (see `register`).
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum WatchError {
@@ -1015,14 +1015,14 @@ fn flush(pending: &mut BTreeSet<PathBuf>, window_closes: &mut Option<Instant>, e
 
 /// Starts watching `root` for out-of-band writes, calling `emit` once per
 /// batch of detected write paths (already coalesced and filtered, see
-/// [`pump`]'s own doc). `emit` must not block, on the same terms every
+/// `pump`'s own doc). `emit` must not block, on the same terms every
 /// other cross-crate `Msg` emitter in this crate carries (see
 /// `AiSession::spawn`'s own doc): it runs on this watch's own thread, which
 /// has nothing else to do but keep draining the platform watcher's event
 /// channel.
 ///
 /// Returns as soon as the backend and the thread exist -- registering the
-/// tree happens on that thread (see [`register`]), so this never sits on
+/// tree happens on that thread (see `register`), so this never sits on
 /// the caller's own path. A caller that dispatches a user-visible action
 /// right after this call therefore pays microseconds for it, not the
 /// seconds a full-tree registration takes.

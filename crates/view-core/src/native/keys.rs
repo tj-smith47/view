@@ -12,7 +12,7 @@
 //! Every spelling here is the notation `view-tui`'s `encode_key` emits,
 //! since that is the only spelling the update loop ever sees: `<S-Right>`,
 //! `<C-w>`, `>`, `<lt>` for a literal `<`, and `M-` for Alt, which is why
-//! [`split_keys`] reads a configured `A-` as the same modifier.
+//! `split_keys` reads a configured `A-` as the same modifier.
 
 /// One binding: a key, and the key that has to follow it for the binding
 /// to be a chord rather than a single press.

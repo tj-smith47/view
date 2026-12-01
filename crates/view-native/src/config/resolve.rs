@@ -899,7 +899,7 @@ const fn profile_label(profile: KeyProfile) -> &'static str {
     }
 }
 
-/// The value [`ResolvedConfig::rows`] would print for `keys.profile`, for a
+/// The value `ResolvedConfig::rows` would print for `keys.profile`, for a
 /// caller that already holds the profile and its marker (`:View keys
 /// profile`'s bare-verb report) and has no `ResolvedConfig` left to read it
 /// from.

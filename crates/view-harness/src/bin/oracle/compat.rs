@@ -33,6 +33,9 @@ use view_oracle::compat::{
 /// compat scenario is driving real plugin UI (a statusline, a floating
 /// picker) rather than a bare grid comparison and needs realistic room to
 /// render in.
+///
+/// [`COLS`]: super::COLS
+/// [`ROWS`]: super::ROWS
 const COMPAT_COLS: u16 = 100;
 const COMPAT_ROWS: u16 = 30;
 
@@ -1304,6 +1307,8 @@ fn run_scenario(
 
 /// Resolves `path` into a sorted list of `(file path, parsed scenario)`
 /// pairs, mirroring [`collect_entries`]'s own non-recursive directory walk.
+///
+/// [`collect_entries`]: super::collect_entries
 fn collect_scenarios(path: &Path) -> Result<Vec<(PathBuf, ScenarioFile)>> {
     let mut files: Vec<PathBuf> = if path.is_dir() {
         std::fs::read_dir(path)

@@ -89,14 +89,14 @@ type Canvas<'a> = [Vec<Cow<'a, str>>];
 /// Renders each canvas row's per-cell highlight identity to one string,
 /// row-indexed to line up cell-for-cell with [`screen_rows`]: the attr-parity
 /// counterpart of the text dump, so [`crate::compare`] can diff a
-/// [`crate::attr::ResolvedAttr`] fingerprint per cell alongside the glyph.
+/// `crate::attr::ResolvedAttr` fingerprint per cell alongside the glyph.
 /// Only the `EngineGrid` layer contributes -- overlay layers
 /// (cmdline/messages/tabline/popupmenu) carry no grid `hl_id` of their own and
 /// their rows are excluded by [`crate::masked_rows`] anyway -- so every other
 /// canvas row renders empty, holding its index slot the same way
 /// [`crate::ReferenceSession::screen_rows`]'s chrome placeholders do. Each
 /// cell's `hl_id` is resolved through `hl` into the semantic attributes it
-/// stands for (never the raw per-session id: see [`crate::attr`]'s docs).
+/// stands for (never the raw per-session id: see `crate::attr`'s docs).
 #[must_use]
 pub fn attr_rows(surface: &Surface, grid: &Grid, hl: &HlTable) -> Vec<String> {
     let (width, height) = canvas_size(surface);
@@ -126,7 +126,7 @@ pub fn grid_rows(grid: &Grid) -> Vec<String> {
 }
 
 /// The attr-parity counterpart of [`grid_rows`]: one
-/// [`crate::attr::ResolvedAttr`] fingerprint string per grid row, resolving
+/// `crate::attr::ResolvedAttr` fingerprint string per grid row, resolving
 /// each cell's `hl_id` through `hl` exactly as [`attr_rows`] does for the
 /// composited canvas.
 #[must_use]

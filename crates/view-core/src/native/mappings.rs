@@ -61,7 +61,7 @@ pub struct MappingSpec {
     /// Owned because a `[keys.desktop]` row supplies it for a chord: the
     /// resolved override (or the derived spelling under whichever modifier
     /// the session settled on) has nowhere `'static` to live the way a
-    /// compiled-in [`DEFAULT_MAPS`] row does.
+    /// compiled-in `DEFAULT_MAPS` row does.
     pub lhs: Cow<'static, str>,
     /// Which of the feature's entry points the key invokes, e.g. `files`.
     /// Also the second word of the ex-command form (`:View picker files`).
@@ -510,7 +510,7 @@ pub struct ReviewKey {
     /// in [`MappingSpec::lhs`].
     pub lhs: &'static str,
     /// The verb `Msg::FeatureInvoke { feature: "review", .. }` carries when
-    /// this key is pressed, spelled as [`COMMAND_ONLY_FORMS`] spells it.
+    /// this key is pressed, spelled as `COMMAND_ONLY_FORMS` spells it.
     pub verb: &'static str,
     /// What pressing it does, as the docs pages say it. Carried in the table
     /// rather than written into the pages because the same sentence is on
@@ -755,7 +755,7 @@ fn render_overlay_table(keys: &[(&str, &str)]) -> String {
     out
 }
 
-/// Display metadata for a feature in [`REGISTRY_EXEMPT_FEATURES`] -- the same
+/// Display metadata for a feature in `REGISTRY_EXEMPT_FEATURES` -- the same
 /// facts [`registry::FeatureDesc`] carries for a feature the registry
 /// tracks. A claim on an exempt feature's key needs exactly these to report
 /// through the same mechanism a registry feature's claim does, rather than
@@ -763,10 +763,12 @@ fn render_overlay_table(keys: &[(&str, &str)]) -> String {
 /// `view_native::report::report`, which now checks this table as a fallback).
 ///
 /// Deliberately NOT `#[non_exhaustive]`: the only place this type is ever
-/// built is its own static table, [`REGISTRY_EXEMPT_FEATURES`], right below
+/// built is its own static table, `REGISTRY_EXEMPT_FEATURES`, right below
 /// -- there is no caller outside this module for a hidden field to protect
 /// against, and closing it off would just make that one table literal
 /// unbuildable.
+///
+/// [`registry::FeatureDesc`]: crate::native::registry::FeatureDesc
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExemptFeatureDesc {
     /// Stable id, spelled identically to the id [`MappingSpec::feature`]
@@ -775,12 +777,16 @@ pub struct ExemptFeatureDesc {
     /// The exact config line that turns this feature off, verbatim in a
     /// claim's notice, the same contract [`registry::FeatureDesc::off_switch`]
     /// holds.
+    ///
+    /// [`registry::FeatureDesc::off_switch`]: crate::native::registry::FeatureDesc::off_switch
     pub off_switch: &'static str,
 }
 
 /// Features that reach a key in [`DEFAULT_MAPS`] without a
 /// [`registry::FeatureDesc`] row -- see [`is_reachable_feature`]'s doc on why
 /// a feature lands here.
+///
+/// [`registry::FeatureDesc`]: crate::native::registry::FeatureDesc
 static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 7] = [
     ExemptFeatureDesc {
         id: "ai",
@@ -828,7 +834,7 @@ static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 7] = [
 
 /// Whether `feature` is reachable from somewhere a reviewer, and a
 /// `[native]` config loader deciding what to register, can both find it:
-/// the registry itself, or [`REGISTRY_EXEMPT_FEATURES`] for a feature that
+/// the registry itself, or `REGISTRY_EXEMPT_FEATURES` for a feature that
 /// deliberately has no registry row.
 ///
 /// `ai` has no `[native]` entry: its enabled state lives in its own `[ai]`
@@ -846,7 +852,7 @@ pub fn is_reachable_feature(feature: &str) -> bool {
 }
 
 /// The exemption metadata for `feature`, when it is one of
-/// [`REGISTRY_EXEMPT_FEATURES`] -- what a claim report needs to announce a
+/// `REGISTRY_EXEMPT_FEATURES` -- what a claim report needs to announce a
 /// takeover the registry itself has no row for.
 #[must_use]
 pub fn exempt_feature(feature: &str) -> Option<&'static ExemptFeatureDesc> {

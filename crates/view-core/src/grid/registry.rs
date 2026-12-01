@@ -926,7 +926,7 @@ impl GridRegistry {
     /// window grid to ask; the global grid answers for it.
     ///
     /// Visible means both flags: a withheld pane paints no cell either, and
-    /// [`place`](Self::place) carries `withheld` across a re-place that
+    /// `place` carries `withheld` across a re-place that
     /// changes the kind, so a withheld float nvim re-places as a window
     /// would otherwise answer yes while showing nothing.
     ///
@@ -1275,7 +1275,7 @@ impl GridRegistry {
     }
 
     /// The grid of the window the keyboard is in: the cursor's, or while a
-    /// hand-off [`Self::hand_off_focus`] recorded stands, the window the
+    /// hand-off `Self::hand_off_focus` recorded stands, the window the
     /// cursor stood in before the one it is leaving, which is where nvim
     /// puts it. A hand-off with no such window on screen answers `None`, so
     /// a hidden window is never a target: one on another tabpage, or a float

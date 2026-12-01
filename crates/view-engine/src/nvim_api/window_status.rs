@@ -34,7 +34,7 @@
 //! nvim runs a window-local `OptionSet` with that window made current, and
 //! a tree plugin sets or clears the option after its window has reported.
 
-/// The lua chunk [`register_window_status`] runs inside nvim, taking view's
+/// The lua chunk [`EngineHandle::register_bridge`] runs inside nvim, taking view's
 /// channel id as its single vararg.
 ///
 /// Constant by construction, for the same reason
@@ -73,6 +73,8 @@
 /// producer sets or clears fires `DiagnosticChanged`, and this group is
 /// registered off the spawn's `--cmd`, ahead of any config, so a session
 /// that has not fired it holds no diagnostics to count.
+///
+/// [`EngineHandle::register_bridge`]: crate::handle::EngineHandle::register_bridge
 pub(crate) const REGISTER_WINDOW_STATUS_CHUNK: &str = "\
 local channel = ...
 local group = vim.api.nvim_create_augroup('view_window_status',

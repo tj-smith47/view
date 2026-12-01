@@ -34,7 +34,7 @@ pub(super) fn same_line(armed: &str, reported: &str) -> bool {
 
 /// Whether `event` shows a prompt nvim waits at for an answer: a command
 /// line carrying a prompt (`input()`, a dialog's choices) or a question of
-/// a [`PROMPT_KINDS`] kind.
+/// a `PROMPT_KINDS` kind.
 #[must_use]
 pub fn shows_a_prompt(event: &UiEvent) -> bool {
     match event {
@@ -133,7 +133,7 @@ impl SubmitHold {
 /// registration back, which a running line does not notice. The count
 /// rides the registration, which answers with it where the report had
 /// been cleared or no line is left waiting to report
-/// ([`SubmitHold::note_report_restored`]).
+/// (`SubmitHold::note_report_restored`).
 #[must_use]
 pub fn note_line_msg(model: &mut Model, msg: &Msg) -> Option<u64> {
     let hold = &mut model.submit_hold;

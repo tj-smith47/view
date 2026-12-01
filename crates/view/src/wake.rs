@@ -1,8 +1,8 @@
 //! The runtime loop's wake seam. On unix the loop sleeps in an fd
 //! readiness poll (terminal fd, SIGWINCH pipe, and the wake pipe here)
 //! rather than in `Receiver::recv`, so a bare channel send can no longer
-//! wake it: [`LoopSender`] pairs every send with a [`LoopWaker`] signal,
-//! and [`poll_readiness`] is the poll itself. Off unix the loop still
+//! wake it: [`LoopSender`] pairs every send with a `LoopWaker` signal,
+//! and `poll_readiness` is the poll itself. Off unix the loop still
 //! blocks in `recv` and [`LoopSender`] degrades to a plain forwarding
 //! wrapper.
 
@@ -141,7 +141,7 @@ impl LoopWaker {
 /// The producer half every thread that feeds the runtime loop holds: the
 /// bounded channel's sender plus (on unix) the wake signal that interrupts
 /// the loop's readiness poll. Send-then-wake ordering is what makes the
-/// loop's clear-then-recheck rearm race-free; see [`LoopWaker::clear`].
+/// loop's clear-then-recheck rearm race-free; see `LoopWaker::clear`.
 #[derive(Clone)]
 pub struct LoopSender {
     tx: mpsc::SyncSender<Msg>,

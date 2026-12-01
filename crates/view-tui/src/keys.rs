@@ -134,11 +134,11 @@ fn modifier_prefix(mods: KeyModifiers, shift: bool) -> String {
 /// probe's window caught, and there is no later read to resolve a run left
 /// half-arrived, so this entry point forces one rather than waiting.
 /// Printable ASCII passes through as literal characters (matching
-/// [`encode_key`]'s plain-char case, including `<` becoming `<lt>`);
+/// `encode_key`'s plain-char case, including `<` becoming `<lt>`);
 /// `\r` maps to `<CR>`, `\t` to `<Tab>`, `0x7f` to `<BS>`, and the
 /// remaining C0 controls to the `<C-...>` chord they spell -- `\n`
 /// included, because the terminal is in raw mode and `Enter` sends `\r`
-/// there ([`plain_key`]). A run of continuous non-ASCII bytes (`0x80..`) is
+/// there (`plain_key`). A run of continuous non-ASCII bytes (`0x80..`) is
 /// decoded as one UTF-8 str and forwarded char-by-char if valid, dropped
 /// if not (a mid-codepoint chunk boundary can produce invalid UTF-8 here,
 /// and guessing at a replacement is worse than dropping a still-rare
@@ -148,7 +148,7 @@ fn modifier_prefix(mods: KeyModifiers, shift: bool) -> String {
 /// an arrow, a function key, a keypad key, a keyboard-protocol report (SS3
 /// is what a DECCKM application-cursor mode inherited from the spawning
 /// shell encodes arrows as, e.g. `ESC O A` for Up). One the tables below
-/// name decodes into the key it is, through the same [`encode_key`] every
+/// name decodes into the key it is, through the same `encode_key` every
 /// keystroke after startup goes through.
 ///
 /// One they do not is consumed whole and typed as nothing: the bytes it
@@ -167,7 +167,7 @@ fn modifier_prefix(mods: KeyModifiers, shift: bool) -> String {
 /// A sequence whose final byte has not arrived is unfinished rather than
 /// unknown, and the difference is a whole keystroke: dropped now, its tail
 /// arrives alone in the next read and types an arrow's `A` into the buffer.
-/// [`decode_residue`] reports the length of such a tail so a caller that
+/// `decode_residue` reports the length of such a tail so a caller that
 /// can wait for the rest does; this one has no read left to wait for and
 /// so reads it as the chord its bytes spell -- `<M-[>` for a run that
 /// stopped after its introducer, the same reading the engine's own timer
@@ -182,7 +182,7 @@ fn modifier_prefix(mods: KeyModifiers, shift: bool) -> String {
 ///
 /// `registered` is the keys the session registers in nvim, as
 /// [`registered_keys`] writes them, which a kitty report may reach by its
-/// base-layout key (see [`kitty_notation`]).
+/// base-layout key (see `kitty_notation`).
 #[must_use]
 pub fn encode_residue_bytes(residue: &[u8], registered: &[String]) -> Vec<String> {
     decode_residue_forced(residue, registered)
@@ -1382,7 +1382,7 @@ fn console_bytes(ev: &KeyEvent) -> Option<Vec<u8>> {
     Some(sequence.into_bytes())
 }
 
-/// [`encode_key`] names the key the event says it is; this repairs the one
+/// `encode_key` names the key the event says it is; this repairs the one
 /// place crossterm's legacy-byte table disagrees with nvim's before it
 /// does. A terminal with no keyboard protocol in force spells `<C-\>`,
 /// `<C-]>`, `<C-^>` and `<C-_>` as the bare bytes `0x1c..=0x1f`, which

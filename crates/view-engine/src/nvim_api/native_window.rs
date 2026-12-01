@@ -18,6 +18,8 @@ use view_core::msg::{TabpageDestination, WinSplit};
 /// answer. The same five seconds every other blocking call in this crate
 /// allows: an engine that has not answered a window open in that long is
 /// wedged.
+///
+/// [`EngineHandle::open_native_window_sync`]: crate::handle::EngineHandle::open_native_window_sync
 const OPEN_NATIVE_WINDOW_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The three things both chunks have to agree on, as the Lua they are
@@ -3079,7 +3081,7 @@ impl super::EngineHandle {
     ///
     /// Returns `EngineError::Closed` if the connection is already closed,
     /// or a timeout error if nvim does not answer within
-    /// [`OPEN_NATIVE_WINDOW_TIMEOUT`].
+    /// `OPEN_NATIVE_WINDOW_TIMEOUT`.
     pub fn open_native_window_sync(
         &self,
         surface: view_core::native::geometry::NativeSurface,
@@ -3123,7 +3125,7 @@ impl super::EngineHandle {
     }
 
     /// Sets `win`'s width, its height, or both, then reports the layout
-    /// with `generation` as nvim's answer ([`SET_WINDOW_SIZE_CHUNK`]). A
+    /// with `generation` as nvim's answer (`SET_WINDOW_SIZE_CHUNK`). A
     /// notify on [`close_native_window`](Self::close_native_window)'s terms.
     ///
     /// # Errors
@@ -3154,7 +3156,7 @@ impl super::EngineHandle {
 
     /// [`set_window_size`](Self::set_window_size), with the cells the
     /// window gains or gives up shared over the other windows of its row
-    /// or column as [`SPREAD_WINDOW_SIZE_CHUNK`] shares them: by count as
+    /// or column as `SPREAD_WINDOW_SIZE_CHUNK` shares them: by count as
     /// nvim's `<C-w>=` shares them where they stand as it lays them out,
     /// and in proportion to their sizes otherwise.
     ///
@@ -3187,7 +3189,7 @@ impl super::EngineHandle {
     /// Ends a zoom that ended outside the press: evens the tabpage out
     /// with each of `sizes` set to its size, a window holding
     /// `winfixwidth` or `winfixheight` back at the size the zoom saved, and
-    /// never the saved layout itself ([`ZOOM_WINDOW_CHUNK`]). A notify on
+    /// never the saved layout itself (`ZOOM_WINDOW_CHUNK`). A notify on
     /// [`close_native_window`](Self::close_native_window)'s terms.
     ///
     /// # Errors
@@ -3219,7 +3221,7 @@ impl super::EngineHandle {
     /// saved layout no longer fits, or one whose zoom ended, is evened out
     /// with each of `sizes` (a surface window, its columns and its rows)
     /// set to its size. The layout is then reported with `generation` as
-    /// nvim's answer ([`ZOOM_WINDOW_CHUNK`]). A notify on
+    /// nvim's answer (`ZOOM_WINDOW_CHUNK`). A notify on
     /// [`close_native_window`](Self::close_native_window)'s terms.
     ///
     /// # Errors
@@ -3327,7 +3329,7 @@ impl super::EngineHandle {
     ///
     /// Returns `EngineError::Closed` if the connection is already closed,
     /// or a timeout error if nvim does not answer within
-    /// [`OPEN_NATIVE_WINDOW_TIMEOUT`].
+    /// `OPEN_NATIVE_WINDOW_TIMEOUT`.
     pub fn confirm_window_leave_sync(
         &self,
     ) -> Result<Option<view_core::events::WinHandle>, EngineError> {

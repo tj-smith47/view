@@ -44,6 +44,8 @@ use std::sync::Arc;
 ///
 /// Off Unix, a token that is not valid Unicode has no byte view to forward
 /// and is refused by name rather than transcoded (see [`token_bytes`]).
+///
+/// [`Command::arg`]: std::process::Command::arg
 pub(super) fn remote_command_line(
     remote: &RemoteSpec,
     cfg: &EngineConfig,

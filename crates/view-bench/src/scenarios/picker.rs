@@ -163,7 +163,7 @@ const REQUIRED_INODES: u64 = 1_300_000;
 
 /// Generates (or reuses) both corpora under `root`, returning their
 /// paths. Generation is idempotent and stamped: a directory whose stamp
-/// matches [`LAYOUT_VERSION`] is trusted as-is, anything else is wiped
+/// matches `LAYOUT_VERSION` is trusted as-is, anything else is wiped
 /// and rebuilt, so an interrupted generation can never be half-measured.
 ///
 /// # Errors

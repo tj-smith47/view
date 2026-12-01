@@ -378,7 +378,7 @@ impl Surface {
     /// The predicted glyphs are written once and then sit unchanged in the
     /// painter's shadow, so a later frame taken while the same prediction is
     /// still pending emits no glyph bytes for it at all -- only the cursor
-    /// escape, which [`cursor_spec`] has standing one past the last predicted
+    /// escape, which `cursor_spec` has standing one past the last predicted
     /// cell. That write is still the prediction's doing (it names a column
     /// the engine's own cursor is not at), it still reaches the terminal, and
     /// it is counted: an attribution that ignored it would report a paint
@@ -1546,7 +1546,7 @@ fn overlay_cursor(model: &Model, layers: &[Layer]) -> Option<CursorSpec> {
 /// Where the caret stands in a `{PROMPT_MARK} {query}` header row -- the
 /// picker's typed query -- given the overlay's own rect: past the mark and
 /// past what has been typed, on the first interior row, which is where
-/// [`overlay::picker_body`] puts that header.
+/// `overlay::picker_body` puts that header.
 ///
 /// The picker is not a selection-only surface: its query is a text field
 /// that grows and backspaces on every key, and a caret left on the buffer
@@ -1606,7 +1606,7 @@ fn ai_cursor(model: &Model, layers: &[Layer]) -> Option<CursorSpec> {
 }
 
 /// The confirm-prompt's own cursor position. It stands on the input row
-/// [`overlay::prompt_body`] draws before its choice list: the question rows
+/// `overlay::prompt_body` draws before its choice list: the question rows
 /// [`PromptView::fit`] kept come first, then `"> "` plus the answer typed
 /// so far. The caret sits past the end of what has been typed.
 /// [`PromptState::accepts`] permits only append, backspace, submit and

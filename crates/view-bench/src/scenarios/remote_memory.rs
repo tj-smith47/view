@@ -48,11 +48,11 @@
 //! a second instance of any sufficiently large binary and re-reading
 //! `/proc/<pid>/smaps_rollup` for the first with and without the second
 //! alive. [`run_paired`] instead runs `protocol.trials` ABBA-alternating
-//! trial pairs ([`abba_trials`], which rounds an odd count up to even --
+//! trial pairs (`abba_trials`, which rounds an odd count up to even --
 //! see below): each
-//! trial spawns one leg through [`memory::prepare_workload_session`] and
-//! [`memory::sample_distribution`], tears it down synchronously
-//! ([`run_one_leg`]), then does the same for the other leg, so a second
+//! trial spawns one leg through `memory::prepare_workload_session` and
+//! `memory::sample_distribution`, tears it down synchronously
+//! (`run_one_leg`), then does the same for the other leg, so a second
 //! `view` process never exists to deflate the first's reading.
 //!
 //! The two legs never overlap, so there is no idle-aging hazard to cancel
@@ -66,12 +66,12 @@
 //! samples remote then local, trial 1 local then remote, and so on --
 //! spreads it across both legs in opposite trials instead. Alternation
 //! only fully cancels across an even number of trials (each leg samples
-//! first in exactly half of them), so [`abba_trials`] rounds an odd
+//! first in exactly half of them), so `abba_trials` rounds an odd
 //! request up by one rather than running it uncancelled or silently
 //! dropping a trial -- a caller-side precondition would let some future
 //! caller forget it, so the rounding lives with the loop it protects
 //! instead. Each trial's ratio comes from that trial's
-//! own pair of readings ([`remote_local_ratio`]), and the three reported
+//! own pair of readings (`remote_local_ratio`), and the three reported
 //! statistics -- both absolutes and the ratio -- are each the median
 //! across trials of that trial's own value, never a value pooled from
 //! every trial's raw samples (the discipline
@@ -211,7 +211,7 @@ pub struct RemoteLocalSpecs<'a> {
 }
 
 /// One ABBA trial's pair of readings: the remote leg's distribution, the
-/// local leg's, and the ratio between them ([`remote_local_ratio`]),
+/// local leg's, and the ratio between them (`remote_local_ratio`),
 /// computed while both are still in scope so a later change cannot pair
 /// one trial's remote reading against a different trial's local one.
 #[derive(Debug)]
@@ -333,9 +333,9 @@ fn even_trial_count(requested: usize) -> usize {
 }
 
 /// The paired driver: runs `protocol.trials` ABBA-alternating trial pairs
-/// ([`abba_trials`], which rounds an odd count up to even itself -- see
+/// (`abba_trials`, which rounds an odd count up to even itself -- see
 /// that function's doc), each spawning [`RemoteLocalSpecs::remote`] and
-/// [`RemoteLocalSpecs::local`] one at a time ([`run_one_leg`]), and
+/// [`RemoteLocalSpecs::local`] one at a time (`run_one_leg`), and
 /// aggregates every reported statistic as the median across trials. See
 /// this module's doc for why the gated statistic is the ratio rather than
 /// either absolute, and for why no two `view` processes from this driver

@@ -145,6 +145,8 @@ const ALPHABET: &[(&str, u32)] = &[
 
 /// `ALPHABET`'s total weight, computed once at compile time: [`below`]'s
 /// bound for [`pick_token`]'s weighted draw.
+///
+/// [`below`]: SplitMix64::below
 const fn total_weight() -> u64 {
     let mut total: u64 = 0;
     let mut i = 0;

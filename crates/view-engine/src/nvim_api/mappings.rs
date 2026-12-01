@@ -103,7 +103,7 @@ use view_core::native::mappings::{
 /// with `string.format` from the spec's own fields inside the chunk, never
 /// interpolated into the chunk source, and every token reaching it is
 /// `[a-z0-9_-]` by [`is_spellable`], applied in
-/// [`register_mappings`](EngineHandle::register_mappings).
+/// [`register_mappings`](crate::handle::EngineHandle::register_mappings).
 ///
 /// Normal mode is the whole scope of the *claims*, matching
 /// [`MappingSpec`]'s own normal-mode-only contract: the snapshot reads `'n'`
@@ -167,6 +167,8 @@ use view_core::native::mappings::{
 ///
 /// The command registers unconditionally, outside the spec loop: a user who
 /// turned every default key off, or every feature, still has a way in.
+///
+/// [`EngineHandle::register_mappings`]: crate::handle::EngineHandle::register_mappings
 pub(crate) const REGISTER_MAPPINGS_CHUNK: &str = "\
 local channel, specs, entries, command, command_chunk = ...
 local previous = vim.g.view_registered_keys or {}
@@ -611,7 +613,7 @@ pub(crate) const MAPPINGS_CMDLINE_KEY: &str = "cmdline_maps";
 
 impl super::EngineHandle {
     /// Registers `specs` as real nvim mappings and the `:View` command in
-    /// one [`REGISTER_MAPPINGS_CHUNK`] pass, notifying back to `channel_id`
+    /// one `REGISTER_MAPPINGS_CHUNK` pass, notifying back to `channel_id`
     /// when either is used.
     ///
     /// Async by construction, like
@@ -643,6 +645,8 @@ impl super::EngineHandle {
     ///
     /// Returns `EngineError::Closed` if the connection is already closed or
     /// the writer thread has already exited.
+    ///
+    /// [`EngineHandle::request_mappings`]: crate::handle::EngineHandle::request_mappings
     pub fn register_mappings(
         &self,
         specs: &[MappingSpec],
@@ -657,7 +661,7 @@ impl super::EngineHandle {
         )
     }
 
-    /// Runs [`REGISTER_COMMAND_CHUNK`] alone over this connection once
+    /// Runs `REGISTER_COMMAND_CHUNK` alone over this connection once
     /// view's holds have armed `armed` lines, which puts back the `:View`
     /// command and its line report after a config has cleared nvim's
     /// autocmds. Where the report was gone, or no line is left waiting to

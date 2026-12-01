@@ -32,7 +32,7 @@
 //! equivalent command into the pty itself instead.
 //!
 //! Every probe subprocess is spawned with an explicit bounded wait
-//! ([`wait_with_timeout`]), not `Child::wait`'s unbounded block: nvim
+//! (`wait_with_timeout`), not `Child::wait`'s unbounded block: nvim
 //! defers non-fast requests while blocked in a key-wait (the embed-channel
 //! `nvim_eval` wedge `corpus/fuzz-42-6.toml` once reproduced, fixed in the
 //! corpus stack by [`crate::snapshot`]'s blocked-state dismissal), and this
@@ -142,7 +142,7 @@ pub enum PluginClass {
 /// regardless of `[native]`, has exactly one entry ([`Self::Present`]); a
 /// ui-owning scenario's plugin occupies a surface the engine can supersede,
 /// so its coverage is only complete once all four reconciliation states are
-/// asserted -- [`view_harness::scenario`]'s loader enforces that completeness
+/// asserted -- `view_harness::scenario`'s loader enforces that completeness
 /// at load time, not here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScenarioState {
@@ -266,7 +266,7 @@ pub enum Step {
 /// A [`Step::Send`]'s opt-in delivery confirmation for keys known to produce
 /// no screen delta. `expr` is retried over the probe channel (the same
 /// content-aware, positively-confirmed pattern [`Step::WaitForProbe`] uses)
-/// until its trimmed result equals `expect` or [`SEND_CONFIRM_DEADLINE`]
+/// until its trimmed result equals `expect` or `SEND_CONFIRM_DEADLINE`
 /// elapses; unlike the screen-based path, reaching the deadline here is a
 /// hard [`CompatError::SendConfirmTimedOut`], not a best-effort return --
 /// the author asserted this expression proves delivery, so a probe that
@@ -343,7 +343,7 @@ pub enum CompatError {
     /// expression, or the connection was refused.
     #[error("probe {expr:?} failed: {stderr}")]
     ProbeFailed { expr: String, stderr: String },
-    /// The probe subprocess did not exit within [`PROBE_TIMEOUT`] and was
+    /// The probe subprocess did not exit within `PROBE_TIMEOUT` and was
     /// killed -- the target is wedged (e.g. a blocking hit-enter prompt)
     /// rather than merely slow. `status` is the probe's own exit status
     /// where it exited in time and a process it started held its output
@@ -364,7 +364,7 @@ pub enum CompatError {
     ProbeChannelNeverOpened(Duration),
     /// A `send` step's key text contains a `<...>` token shaped like real
     /// vim key notation (a modifier prefix, an `<F\d+>` form) that
-    /// [`resolve_key_token`] does not implement, rather than either a
+    /// `resolve_key_token` does not implement, rather than either a
     /// recognized token or an author's own literal `<...>` text. Caught at
     /// scenario load time too (`view_harness::scenario`'s `Send`-step
     /// validation calls this same translator), not first discovered
@@ -630,7 +630,7 @@ impl CompatSession {
     ///
     /// Returns [`CompatError::Io`] if the subprocess cannot be spawned,
     /// [`CompatError::ProbeTimedOut`] if it does not exit within
-    /// [`PROBE_TIMEOUT`], or [`CompatError::ProbeFailed`] if it exits
+    /// `PROBE_TIMEOUT`, or [`CompatError::ProbeFailed`] if it exits
     /// non-zero.
     pub fn probe(&self, expr: &str) -> Result<String, CompatError> {
         let child = spawn_in_own_group(
@@ -722,7 +722,7 @@ impl CompatSession {
     /// as settled here, which is the right reading for "has this session's
     /// startup content finished rendering" -- there is nothing upstream of
     /// this call whose delivery is still in flight, unlike
-    /// [`wait_for_send_delivery`](Self::wait_for_send_delivery)'s narrower
+    /// `wait_for_send_delivery`'s narrower
     /// question.
     ///
     /// Returns whether the screen was observed to settle before `deadline`.
@@ -984,12 +984,14 @@ impl CompatSession {
 
     /// Snapshots the two error surfaces [`zero_error_check`]
     /// (`Self::zero_error_check`) probes, for a caller that will later hand
-    /// the snapshot to [`zero_error_check_since`]
+    /// the snapshot to [`zero_error_check_since`](Self::zero_error_check_since)
     /// (`Self::zero_error_check_since`).
     ///
     /// # Errors
     ///
     /// Returns any [`CompatError`] the two probes themselves can raise.
+    ///
+    /// [`zero_error_check`]: Self::zero_error_check
     pub fn error_baseline(&self) -> Result<ErrorBaseline, CompatError> {
         Ok(ErrorBaseline {
             messages: self.probe("execute('messages')")?,
@@ -1055,7 +1057,7 @@ pub struct ErrorBaseline {
 impl ErrorBaseline {
     /// The error-looking lines this baseline will subtract, so a caller can
     /// report exactly what a run excused rather than leaving the
-    /// subtraction invisible. Derived through the same [`is_error_line`]
+    /// subtraction invisible. Derived through the same `is_error_line`
     /// predicate the epilogue itself applies, never a second spelling of
     /// what counts as an error.
     #[must_use]
@@ -1134,7 +1136,7 @@ const REFERENCE_TIMEOUT: Duration = Duration::from_secs(120);
 /// of its marked captures, [`CompatError::EngineReferenceUnsettled`] if the
 /// two captures disagree on which errors the config raised, and
 /// [`CompatError::EngineReferenceTimedOut`] if it does not exit within
-/// [`REFERENCE_TIMEOUT`].
+/// `REFERENCE_TIMEOUT`.
 pub fn engine_error_reference(mut cmd: Command) -> Result<ErrorBaseline, CompatError> {
     crate::pty::make_hermetic(&mut cmd)?;
     let early = REFERENCE_SETTLE_EARLY.as_millis();
@@ -1480,7 +1482,7 @@ fn starts_error_token(line: &str, i: usize) -> bool {
 /// # Errors
 ///
 /// Returns [`CompatError::UnsupportedKeyNotation`] if `text` contains a
-/// `<...>` token shaped like real vim key notation that [`resolve_key_token`]
+/// `<...>` token shaped like real vim key notation that `resolve_key_token`
 /// does not implement. A `<...>` token that is not notation-shaped at all
 /// (an author's own literal angle-bracket text, e.g. `<Nonsense>`) is a
 /// legitimate use of `send` and passes through unchanged rather than

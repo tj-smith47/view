@@ -317,7 +317,7 @@ const LISTEN_REFUSED: &[u8] = b"Failed to --listen";
 const KEPT_STDERR: usize = 4096;
 
 /// How long a child whose handshake failed is given to exit and finish its
-/// standard error before it is read for [`LISTEN_REFUSED`].
+/// standard error before it is read for `LISTEN_REFUSED`.
 pub const REFUSAL_WAIT: Duration = Duration::from_millis(500);
 
 /// The latest bytes of a child's standard error, read on a thread of its

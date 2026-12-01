@@ -11,13 +11,13 @@
 //!   actual `nvim_eval` state probes, but never touches a pty or the real
 //!   terminal. Corpus and fuzz runs script it through
 //!   [`EngineSession::arm_and_input`], whose `feedkeys()` delivery is what
-//!   makes a settle point provable (see [`settle`]); the raw
+//!   makes a settle point provable (see `settle`); the raw
 //!   [`EngineSession::input`] leg stays for single interactive keystrokes
 //!   and for the driver tests that exercise `nvim_input` itself.
 //! - [`PtySession`] (in [`pty`]): the full stack through a real pty. The
 //!   integration path, the only leg that proves terminal input decode and
 //!   real-process behavior end to end.
-//! - [`ReferenceSession`] (in [`reference`]): a second embedded engine, applying
+//! - [`ReferenceSession`] (in `reference`): a second embedded engine, applying
 //!   the identical decoded redraw stream `EngineSession` consumes with an
 //!   independent, deliberately naive grid applier instead of view's own
 //!   `Model`/`Grid`. Not another fidelity tier: a differential second
@@ -42,7 +42,7 @@
 //!   `nvim_buf_set_text` write, the reference's by typing -- so that the
 //!   write's row/column arithmetic is held against what a person's own
 //!   edit would have produced.
-//! - [`parity`]: the comparison layer a corpus runner drives -- state
+//! - `parity`: the comparison layer a corpus runner drives -- state
 //!   probes ([`StateSnapshot`]/[`snapshot`]) plus a masked row-by-row grid
 //!   diff ([`compare`]/[`masked_rows`]) between any two [`Probe`] sources,
 //!   most usefully `EngineSession` against `ReferenceSession`.
@@ -50,7 +50,7 @@
 //! Dependency direction: this crate takes no dependency on `view-tui` ([`raster`]
 //! is pure `Surface` + `Grid` -> text, no ratatui/crossterm) and stays
 //! `rmpv`-free at its own API surface -- only `view-engine` speaks `rmpv`;
-//! every probe here returns a typed value ([`Surface`](view_surface::Surface),
+//! every probe here returns a typed value ([`Surface`],
 //! `String`), never a raw wire `Value`. `scripts/audit-deps.sh` enforces
 //! both.
 
@@ -442,7 +442,7 @@ pub enum OracleError {
     /// divergence report about the driver rather than about view.
     #[error("the effect loop was still producing follow-ups after {rounds} rounds")]
     PumpUnsettled {
-        /// The bound that was reached ([`MAX_FOLLOW_UP_ROUNDS`]).
+        /// The bound that was reached (`MAX_FOLLOW_UP_ROUNDS`).
         rounds: usize,
     },
 }
@@ -852,7 +852,7 @@ impl EngineSession {
     /// nvim's typeahead as one `feedkeys()` payload, in that order, and
     /// records the marker for the next [`quiesce`](Self::quiesce) call to
     /// wait on. The way a script under test must be driven; see
-    /// [`crate::settle::arm_and_input`] for why the fusion into a single
+    /// `crate::settle::arm_and_input` for why the fusion into a single
     /// payload is the whole settle argument, and for the already-settled
     /// contract a caller owes it.
     ///
@@ -870,7 +870,7 @@ impl EngineSession {
     }
 
     /// Waits until everything typed into this session has been fully
-    /// processed, per the shared marker protocol [`crate::settle::settle`]
+    /// processed, per the shared marker protocol `crate::settle::settle`
     /// documents in full. Returns whether the session settled before
     /// `deadline`.
     ///
@@ -919,7 +919,7 @@ impl EngineSession {
     /// deadline-bounded only while engine-bound output is pending).
     ///
     /// Every `Effect::Rpc` `update` returns is forwarded back to the real
-    /// engine via [`apply_effects`](Self::apply_effects), the same way the
+    /// engine via `apply_effects`, the same way the
     /// production runtime's `Executor` closes the loop -- a headless
     /// driver that discarded these would let `Model` silently believe an
     /// RPC fired (e.g. the `nvim_ui_try_resize` a `TablineUpdate` crossing
@@ -930,7 +930,7 @@ impl EngineSession {
     /// # Errors
     ///
     /// Returns [`OracleError::PumpUnsettled`] if one of those forwards left
-    /// the effect loop still producing follow-ups (see [`pump_rpc`]).
+    /// the effect loop still producing follow-ups (see `pump_rpc`).
     pub fn pump_until_flush(&mut self, deadline: Duration) -> Result<bool, OracleError> {
         let start = Instant::now();
         loop {
@@ -1015,7 +1015,7 @@ impl EngineSession {
     /// so the two dumps can never come from different frames. The
     /// highlight rows resolve each grid cell's `hl_id` through this session's
     /// own `HlTable`, the id-independent form the differential compares (see
-    /// [`crate::attr`]'s docs).
+    /// `crate::attr`'s docs).
     #[must_use]
     pub fn screen(&mut self) -> Screen {
         let surface = self.surface();

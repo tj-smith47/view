@@ -51,6 +51,12 @@ tasks:
       # binary that ships
       - cargo clippy --workspace --bins -- -D warnings
 
+  doc:
+    desc: Build the workspace's rustdoc, private items included, with every rustdoc warning an error
+    env:
+      RUSTDOCFLAGS: -D warnings
+    cmd: cargo doc --workspace --no-deps --document-private-items
+
   lint:shell:
     desc: shellcheck at warning level over every script under scripts/ and every other .sh git lists, untracked ones included, failing when shellcheck is missing, and the case matrix of the disable-directive rule
     cmds:
@@ -179,6 +185,7 @@ tasks:
     cmds:
       - task: fmt-check
       - task: lint
+      - task: doc
       - task: lint:cross
       - task: audit
       - task: style

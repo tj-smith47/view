@@ -1,7 +1,7 @@
 //! Native text written into buffer cells one grapheme cluster at a time.
 //!
 //! The walk and the measure are
-//! [`view_core::native::text`](view_core::native::text)'s, so a name
+//! [`view_core::native::text`]'s, so a name
 //! measured where a click is routed and a name painted here can never
 //! disagree about how many cells it takes. What lives here is the one
 //! thing that is not pure: putting a cluster into a terminal cell.

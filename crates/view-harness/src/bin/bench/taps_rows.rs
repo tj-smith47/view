@@ -54,7 +54,7 @@ const TAP_OVERHEAD_BAR_US: f64 = 5.0;
 /// The rate above is what this counter measures *now* as well, because the
 /// predicted paint speculation produces between a keypress and its
 /// authoritative redraw is counted separately
-/// ([`taps::PaintSplit`](view_bench::scenarios::taps::PaintSplit)) rather
+/// ([`taps::PaintSplit`]) rather
 /// than here. It is a per-keystroke event by design, so counting it here
 /// would refuse the row on every accelerated burst -- and would raise the
 /// bar so far that the chrome-answered regime this share exists to catch

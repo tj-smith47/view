@@ -315,7 +315,7 @@ impl AiSession {
     /// The child process's OS process id, if this session still holds it.
     ///
     /// `None` once the session task has taken the child out of
-    /// [`ChildSlot`] to reap it, matching [`Drop`]'s own "nothing left to
+    /// `ChildSlot` to reap it, matching [`Drop`]'s own "nothing left to
     /// signal" state. Exists for the one thing nothing else exposes: proof,
     /// from outside the session task, that a later observation is still the
     /// *same* child rather than a second one quietly spawned in its place.

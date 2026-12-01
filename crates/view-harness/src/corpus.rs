@@ -76,7 +76,7 @@ pub const SHIPPED_EXT_SET: &str = "shipped";
 static SHIPPED_OPTIONS: LazyLock<Vec<&'static str>> =
     LazyLock::new(view_oracle::ui_ext_options_shipped_multigrid);
 
-/// [`SHIPPED_OPTIONS`] as the runners take it.
+/// `SHIPPED_OPTIONS` as the runners take it.
 #[must_use]
 pub fn shipped_ext_options() -> &'static [&'static str] {
     &SHIPPED_OPTIONS
@@ -161,7 +161,7 @@ pub enum CorpusError {
         #[source]
         source: std::io::Error,
     },
-    /// The file's content is not valid TOML for the [`RawEntry`] shape --
+    /// The file's content is not valid TOML for the `RawEntry` shape --
     /// covers both a malformed document and a `deny_unknown_fields`
     /// rejection of an unrecognized key.
     #[error("failed to parse corpus TOML")]
@@ -190,7 +190,7 @@ pub enum CorpusError {
 /// field (missing `ext_set` included: it is a required `RawEntry` field,
 /// so `toml`'s own missing-field error covers it without a second check
 /// here), [`CorpusError::UnsupportedSchema`] if `schema` is not
-/// [`SUPPORTED_SCHEMA`], [`CorpusError::UnknownExtSet`] if `ext_set`
+/// `SUPPORTED_SCHEMA`, [`CorpusError::UnknownExtSet`] if `ext_set`
 /// does not name a recognized set, or
 /// [`CorpusError::UnknownDiffReviewCase`] if `diff_review` names a case
 /// that does not exist.

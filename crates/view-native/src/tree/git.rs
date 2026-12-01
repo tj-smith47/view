@@ -60,7 +60,7 @@ pub fn status(root: &Path) -> Vec<GitEntry> {
 }
 
 /// [`status`], plus a second element that is `true` when the `git` child
-/// was killed for outliving [`GIT_STATUS_TIMEOUT`] rather than exiting on
+/// was killed for outliving `GIT_STATUS_TIMEOUT` rather than exiting on
 /// its own -- the one case among this module's empty-result degrades that a
 /// caller may want to surface to the user instead of rendering identically
 /// to "nothing to decorate".

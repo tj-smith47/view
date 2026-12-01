@@ -384,7 +384,7 @@ fn content_rows(
 
 /// The first column of a picker's preview pane and its width, counted in
 /// the `width` text columns of the picker's interior, or `None` below
-/// [`MIN_PREVIEW_SPLIT_WIDTH`].
+/// `MIN_PREVIEW_SPLIT_WIDTH`.
 #[must_use]
 pub fn picker_preview_columns(width: u16) -> Option<(u16, u16)> {
     if width < MIN_PREVIEW_SPLIT_WIDTH {

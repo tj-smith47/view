@@ -48,7 +48,7 @@ type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 #[non_exhaustive]
 pub enum QueryPolicy {
     /// Answer the DA1 fence and nothing optional beyond the three queries
-    /// [`BACKGROUND`], [`DSR`] and [`CPR`] every answering terminal replies
+    /// `BACKGROUND`, `DSR` and `CPR` every answering terminal replies
     /// to, as a VT100-class terminal does. The child is granted no optional
     /// capability and derives its most conservative tier, which keeps an
     /// assertion about *content* free of the escapes a richer tier would
@@ -501,7 +501,7 @@ impl SpawnEnv for std::process::Command {
 }
 
 /// Applies the hermetic-environment rule to any spawn builder: see
-/// [`hermetic_env`] for what it drops and why every editor process in this
+/// `hermetic_env` for what it drops and why every editor process in this
 /// tree passes through it.
 ///
 /// A swept name is dropped only while the builder still holds the host's own
@@ -674,7 +674,7 @@ impl PtySession {
     /// configuration is neutralized here, after whatever the caller
     /// configured, so no caller can spawn a *pty session* that answers to
     /// the machine it runs on (see [`view_engine::env`], and
-    /// [`hermetic_env`] for why this is the funnel that applies it).
+    /// `hermetic_env` for why this is the funnel that applies it).
     ///
     /// One editor process in this tree is started outside this funnel and
     /// outside `EngineConfig::isolated`'s: the `nvim --server ...
@@ -697,7 +697,7 @@ impl PtySession {
     ///
     /// Returns [`OracleError::Pty`] if the pty cannot be opened or the
     /// command fails to spawn, or [`OracleError::Io`] if the hermetic empty
-    /// search path cannot be established (see [`hermetic_env`]).
+    /// search path cannot be established (see `hermetic_env`).
     pub fn spawn_configured(
         cmd: CommandBuilder,
         cols: u16,
@@ -811,7 +811,7 @@ impl PtySession {
     }
 
     /// Starts keeping the child's raw output bytes, up to
-    /// [`RAW_RECORD_LIMIT`], alongside the parsed screen -- see
+    /// `RAW_RECORD_LIMIT`, alongside the parsed screen -- see
     /// [`record_raw_output_up_to`](Self::record_raw_output_up_to) for a
     /// caller that needs more.
     ///

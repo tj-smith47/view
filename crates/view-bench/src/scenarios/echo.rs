@@ -30,7 +30,7 @@ const SAMPLE_CHAR: &str = "x";
 /// must widen this the same way it widens `probe_timeout`, since a fixed
 /// span this small is satisfied by the pre-attach shell frame's own static
 /// paint before a slow attach's real content ever lands; see
-/// [`SideState::prepare`]'s doc comment.
+/// `SideState::prepare`'s doc comment.
 pub const DEFAULT_STARTUP_QUIET: Duration = Duration::from_millis(500);
 
 /// One side's typing state: where the next character will land.
@@ -409,7 +409,7 @@ pub struct EchoOutcome {
 /// `protocol.trials` interleaved trials of `warmup + samples` keypresses
 /// per side, buffer reset between trials.
 ///
-/// `startup_quiet` is [`SideState::prepare`]'s first-settle quiet span; see
+/// `startup_quiet` is `SideState::prepare`'s first-settle quiet span; see
 /// its doc comment for why a caller under injected transport latency must
 /// widen it rather than pass the local-spawn default.
 ///

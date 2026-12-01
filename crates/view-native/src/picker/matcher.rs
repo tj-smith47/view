@@ -7,7 +7,7 @@
 //!
 //! # Session reuse
 //!
-//! One [`Session`] (a `Nucleo<PickerItem>` plus the `Source` it was built
+//! One `Session` (a `Nucleo<PickerItem>` plus the `Source` it was built
 //! for) stays alive across requests: a keystroke against an already-open
 //! picker only reparses the query pattern, it never re-walks the
 //! filesystem or re-lists buffers. A session is rebuilt from scratch only

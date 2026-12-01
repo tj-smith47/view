@@ -212,7 +212,7 @@ pub const HERMETIC_HOME_VAR: &str = "HOME";
 /// whatever names it. Passed through, that is the operator's own profile:
 /// the file runs inside the child and leaves their account. It is pointed
 /// at the same directory as `XDG_DATA_HOME` so the path the migration
-/// reads lands under the one root [`vet_data_root`] already scans -- on
+/// reads lands under the one root `vet_data_root` already scans -- on
 /// Windows `stdpath('data')` is `<data>/nvim-data`, so the migration's
 /// `<data>/nvim` is a foreign entry there and refused by name. Anything
 /// else a child writes through `%LOCALAPPDATA%` lands under the same scan,
@@ -503,7 +503,7 @@ pub fn env_names_eq(left: &OsStr, right: &OsStr) -> bool {
 /// Windows collapses the names in a process environment with
 /// `CompareStringOrdinal(bIgnoreCase = TRUE)`, which applies the system's
 /// *simple* uppercase mapping -- one code unit to one code unit, never an
-/// expansion. [`simple_uppercase`] is that mapping: `char::to_uppercase`
+/// expansion. `simple_uppercase` is that mapping: `char::to_uppercase`
 /// where it yields a single character, and the character unchanged where it
 /// would expand, so `ss` and the sharp s stay distinct here exactly as they
 /// do to the operating system.
@@ -638,7 +638,7 @@ pub fn hermetic_home() -> PathBuf {
 /// Emptiness is the wrong invariant for a home -- its holders write state
 /// under it, see [`hermetic_home`] -- so the check tolerates exactly the
 /// entries a child leaves behind (`.cache`, `.local/state`, and the data
-/// root [`vet_data_root`] vets) and refuses everything else. The entries
+/// root `vet_data_root` vets) and refuses everything else. The entries
 /// that must never appear are the ones a subprocess resolves *inputs*
 /// through (`.netrc`, `.gitconfig`, `.ssh/`, `.config/`, and any `site/`
 /// under the data root, which sits on 'runtimepath'), and rather than
@@ -648,7 +648,7 @@ pub fn hermetic_home() -> PathBuf {
 /// # Errors
 ///
 /// Returns the underlying `std::io::Error` if the directory cannot be
-/// created or read, and an [`io::Error::other`] naming the offending entry
+/// created or read, and an `io::Error::other` naming the offending entry
 /// and the recovery if it holds anything outside the tolerated state.
 pub fn prepare_hermetic_home() -> io::Result<PathBuf> {
     let path = hermetic_home();
@@ -700,7 +700,7 @@ const ENGINE_DATA_READS: &[&str] = &["rplugin.vim", "site"];
 /// # Errors
 ///
 /// Returns the underlying `std::io::Error` if the root cannot be read, and
-/// an [`io::Error::other`] naming the offending path otherwise.
+/// an `io::Error::other` naming the offending path otherwise.
 fn vet_data_root(home: &Path) -> io::Result<()> {
     let share = Path::new(".local").join("share");
     // the root itself before anything under it: `read_dir` follows a
@@ -898,7 +898,7 @@ fn home_refusal(home: &Path, entry: &Path) -> io::Error {
 ///
 /// Returns the underlying `std::io::Error` if the directory cannot be
 /// created, read, or have its permissions set, and an
-/// [`io::Error::other`] naming the offending entry if it is not empty.
+/// `io::Error::other` naming the offending entry if it is not empty.
 pub fn prepare_empty_search_path() -> io::Result<PathBuf> {
     let path = empty_search_path();
     prepare_empty_dir(&path)?;

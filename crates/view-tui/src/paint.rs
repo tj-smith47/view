@@ -113,7 +113,7 @@ impl Damage {
     /// Whether this frame repaints the buffer row `row` rows below `area`'s
     /// own top -- the row-level clip every painter that writes more than one
     /// row applies, so a layer only ever writes inside the rows
-    /// [`composite_layers`] cleared for it.
+    /// `composite_layers` cleared for it.
     #[must_use]
     pub fn covers_row_of(&self, area: ratatui::layout::Rect, row: u16) -> bool {
         self.covers(area.y.saturating_add(row))
@@ -230,7 +230,7 @@ fn clipping_pays(runs: &[(u16, u16)], height: u16) -> bool {
 /// rules, same absolute coordinates out; only the input is clipped.
 ///
 /// Diffing a subset of rows is exact because no cell ever overflows its
-/// row (see [`fitted_symbol`]), which leaves the diff carrying
+/// row (see `fitted_symbol`), which leaves the diff carrying
 /// no state across a row boundary, and because a row the frame did not
 /// repaint cannot differ between the two buffers: `back` holds the frame
 /// before last there, which the previous frame's damage having missed it
@@ -1091,6 +1091,8 @@ fn set_border_cell(buf: &mut ratatui::buffer::Buffer, x: u16, y: u16, ch: char, 
 /// completion candidate shorter than the widest one leaves columns the menu
 /// still covers, and an unpainted column shows the buffer straight through
 /// the middle of the popup.
+///
+/// [`PmItem::display_text`]: view_core::events::PmItem::display_text
 fn paint_popupmenu(
     state: &PopupmenuState,
     theme: &Theme,

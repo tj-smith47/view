@@ -197,7 +197,7 @@ pub(crate) fn decode_load_hidden_reply(
 
 impl EngineHandle {
     /// Takes one hold on `path`'s hidden buffer, called from
-    /// [`crate::nvim_api::EngineHandle::load_hidden`] before its request
+    /// [`crate::handle::EngineHandle::load_hidden`] before its request
     /// even reaches the wire. Inserts a fresh entry (`buf: None, owned:
     /// false, count: 1`) the first time `path` is held, or increments an
     /// existing one -- either way, the entry exists the instant this method
@@ -217,7 +217,7 @@ impl EngineHandle {
 
     /// Reverses [`note_hidden_acquire`](Self::note_hidden_acquire) for a
     /// `load_hidden` call whose own request never reached the wire, called
-    /// from [`crate::nvim_api::EngineHandle::load_hidden`] only on that
+    /// from [`crate::handle::EngineHandle::load_hidden`] only on that
     /// `Err` path. That one call's own request has no reply coming, but
     /// `path`'s entry can still be shared with a concurrent `load_hidden`
     /// call whose request *did* reach the wire and whose reply has not
@@ -243,7 +243,7 @@ impl EngineHandle {
     }
 
     /// Decrements `path`'s hidden-buffer hold count, called from
-    /// [`crate::nvim_api::EngineHandle::release_hidden`]. Returns the
+    /// [`crate::handle::EngineHandle::release_hidden`]. Returns the
     /// buffer to delete iff this decrement brought the count to zero, the
     /// matching `load_hidden` call's reply has already landed, and that
     /// reply named a buffer this connection owns -- `None` for a `path` with
