@@ -175,6 +175,12 @@ pub fn keys() -> &'static [ConfigKey] {
                 flag: Some("--single-grid"),
                 derived: Some("false"),
             },
+            ConfigKey {
+                table: "engine",
+                key: "detachable",
+                flag: Some("--detachable"),
+                derived: Some("false"),
+            },
         ]);
         // direction `[native]`'s own resolution walks: a feature this build
         // ships is a config key by construction
@@ -543,8 +549,8 @@ mod tests {
         let flagged: Vec<Option<&str>> = keys().iter().map(|row| row.flag).collect();
         assert_eq!(
             flagged.iter().filter(|flag| flag.is_some()).count(),
-            6,
-            "six flags, and a row without one is a stated state: {flagged:?}"
+            7,
+            "seven flags, and a row without one is a stated state: {flagged:?}"
         );
         for row in keys().iter().filter(|row| row.flag.is_some()) {
             assert!(

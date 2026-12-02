@@ -185,6 +185,9 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
     if feature == "dvr" {
         return dvr::invoke(model, &verb);
     }
+    if feature == "session" && verb == "detach" {
+        return session_detach(model);
+    }
     // a bare `:View` asks for nothing, and nvim's completion for
     // `:View` lists every registered form, so the line reopened
     // with the command name puts that list one `<Tab>` away. Any
@@ -302,4 +305,17 @@ pub(super) fn enter_ai_panel(model: &mut Model) -> Vec<Effect> {
     }
     model.ai_panel_mut().focused = true;
     effects
+}
+
+/// `:View session detach`: a detachable session asks nvim to detach, which
+/// ends view and leaves the server running; a default one says it cannot.
+fn session_detach(model: &mut Model) -> Vec<Effect> {
+    if model.supervision.detachable_session().is_some() {
+        return vec![Effect::Rpc(RpcCall::Detach)];
+    }
+    model.dirty = true;
+    model.engine.record_native_notice(
+        crate::native::supervision::SESSION_NOT_DETACHABLE_NOTICE.to_owned(),
+        false,
+    )
 }

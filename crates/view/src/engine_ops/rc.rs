@@ -86,6 +86,9 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     fn redraw(&self) -> Result<(), EngineError> {
         (**self).redraw()
     }
+    fn detach(&self) -> Result<(), EngineError> {
+        (**self).detach()
+    }
     fn colorscheme(&self, name: &str) -> Result<(), EngineError> {
         (**self).colorscheme(name)
     }

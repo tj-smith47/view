@@ -16,9 +16,12 @@ rustix = { version = "1", default-features = false, features = [
     # prctl(PR_SET_PDEATHSIG) and the getppid that closes its fork/exec
     # race, both raw syscalls a pre_exec closure may make, and kill(pid, 0)
     "process",
+    # SO_PEERCRED, which names the pid at the other end of a socket
+    "net",
 ] }
 # `signal`, which restores the default `SIGCHLD` action. rustix exposes no
-# signal disposition outside its unstable runtime module.
+# signal disposition outside its unstable runtime module, and no peer pid
+# off Linux: `LOCAL_PEERPID` and `LOCAL_PEERCRED` are read from here.
 libc = "0.2"
 
 # The job object the children are tied by. Scoped to Windows for the reason

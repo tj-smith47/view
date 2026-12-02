@@ -2359,6 +2359,8 @@ pub enum TabpageDestination {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RpcCall {
+    /// `:detach`: the engine closes this channel and keeps running.
+    Detach,
     Input {
         notation: String,
     },

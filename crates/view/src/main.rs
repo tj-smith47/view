@@ -21,6 +21,7 @@ mod reattach;
 mod recovery;
 mod remote_guard;
 mod runtime;
+mod sessions;
 mod speculate;
 mod spinner;
 mod startup;
@@ -131,6 +132,7 @@ impl From<&Cli> for Overrides {
             // leaving it off, not by writing `--single-grid false`
             single_grid: cli.single_grid.then_some(true),
             panes: cli.panes.map(Option::<Panes>::from),
+            detachable: (cli.detachable || cli.session.is_some()).then_some(true),
         }
     }
 }
@@ -141,7 +143,8 @@ impl From<&Cli> for Overrides {
     version = VERSION,
     disable_version_flag = true,
     about = "A modern terminal editor powered by Neovim",
-    after_help = "view's own flags (--tier, --theme, --panes, --single-grid, --clean, --appname, \
+    after_help = "view's own flags (--tier, --theme, --panes, --single-grid, --detachable, \
+                  --session, --clean, --appname, \
                   --config, --nvim-bin, --remote, ...) \
                   must appear before the first argument meant for nvim: once a token does \
                   not match one of view's flags, every remaining token, a later \
@@ -221,6 +224,13 @@ struct Cli {
     /// differently than nvim would.
     #[arg(long)]
     single_grid: bool,
+    /// Runs the editor as a session that keeps running when view detaches
+    /// from it or loses its terminal, named after the working directory.
+    #[arg(long)]
+    detachable: bool,
+    /// Runs the editor as the detachable session `NAME`.
+    #[arg(long, value_name = "NAME")]
+    session: Option<String>,
     /// Reports the terminal capabilities this session resolved and where
     /// they came from, the whole config registry and the desktop chord
     /// modifier row, to stdout, and exits without opening a session.
@@ -1162,6 +1172,8 @@ fn main() -> Result<()> {
         return print_caps_and_exit(&cli, &resolved, &config_path);
     }
     let cfg = engine_config(&cli, &resolved.engine);
+    let detachable = resolved.engine.detachable.value;
+    let (cfg, session) = sessions::Session::place(cfg, cli.session.as_deref(), detachable)?;
     // read off the config rather than re-derived from `cli`: the client this
     // resolves is the client the spawn below runs, and the spec is gone once
     // `attach_in_background` consumes the config it belongs to
@@ -1340,6 +1352,7 @@ fn main() -> Result<()> {
         .with_tree_icons(resolved.ui.tree_icons.value)
         .with_tile_titles(resolved.ui.tile_titles.value.clone());
     model.open = open;
+    session.mark(&mut model);
     if resolved.tables.dvr.enabled {
         model
             .dvr
@@ -1723,13 +1736,14 @@ fn main() -> Result<()> {
         // requirement on the read side.
         persist_theme(&model, &config_path);
         report_fatal_reason(&model);
+        session.finish(&mut model, &engine.handle.leave(), engine.pid());
         vlog::log_with("exit", || format!("leaving code={code}"));
         std::process::exit(code);
     }
 
     // built fresh per restart rather than stored once: `EngineConfig` is
     // consumed by the spawn it describes
-    let respawn = |open: &[String]| respawn_config_for(&cli, &resolved.engine, open);
+    let respawn = |open: &[String]| session.carry(respawn_config_for(&cli, &resolved.engine, open));
     let mut flight = crate::dvr::branch::FlightSlot::default();
     let mut reattach = reattach::Reattach::default();
     let outcome = runtime::run(
@@ -1769,7 +1783,7 @@ fn main() -> Result<()> {
         reattach,
         outcome.as_ref().map_or(1, |(_, code, _)| *code),
     );
-    let (model, _, dvr) = outcome?;
+    let (mut model, _, dvr) = outcome?;
     vlog::log_with("engine", || format!("exit code={exit_code}"));
     // after the restore, so a stalled disk holds a restored terminal for
     // at most the writer's bound
@@ -1780,6 +1794,7 @@ fn main() -> Result<()> {
     finish_redraw_log();
     persist_theme(&model, &config_path);
     report_fatal_reason(&model);
+    session.finish(&mut model, &engine.handle.leave(), engine.pid());
     vlog::log_with("exit", || format!("leaving code={exit_code}"));
     std::process::exit(exit_code);
 }
@@ -2027,6 +2042,14 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_named_session_is_a_detachable_one() {
+        let named = Cli::parse_from(["view", "--session", "work"]);
+        assert_eq!(Overrides::from(&named).detachable, Some(true));
+        let plain = Cli::parse_from(["view"]);
+        assert_eq!(Overrides::from(&plain).detachable, None);
+    }
+
     /// The other direction of the same claim: a flag typed on the command
     /// line reaches the key it names, at the top of the chain.
     #[test]
@@ -2042,6 +2065,7 @@ mod tests {
             "--appname",
             "work",
             "--single-grid",
+            "--detachable",
             // nvim wins over tiles for the reason `resolve.rs`'s own flag
             // fixture states: the two flags contradict each other any other
             // way round, and view resolves that by ignoring `--panes`
@@ -2392,6 +2416,10 @@ mod tests {
     /// that cannot be opened is reported on stderr before the terminal is
     /// taken.
     ///
+    /// `sessions::Session::place` allocates a detachable session's name and
+    /// socket, which the spawn starts the server on, so the place is in hand
+    /// first. A default session returns at once.
+    ///
     /// The last `clone` copies the editor's path out of the config the spawn
     /// consumes and reads nothing. The search for that editor, which names
     /// the terminfo directories keys are read from, runs below the spawn.
@@ -2422,6 +2450,8 @@ mod tests {
                 "deny_unsupported_stdin_relay",
                 "print_caps_and_exit",
                 "engine_config",
+                "sessions::Session::place",
+                "as_deref",
                 "remote",
                 "cloned",
                 "Some",

@@ -95,6 +95,8 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         | RpcCall::RegisterOpenHandoff { .. }
         | RpcCall::ProbeSwapRecovery { .. }
         | RpcCall::Redraw
+        // the session ends, so no window is left to leave
+        | RpcCall::Detach
         | RpcCall::ClaimStdoutTty
         | RpcCall::Takeover { .. }
         | RpcCall::RegisterMappings { .. }

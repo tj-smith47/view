@@ -91,6 +91,9 @@ pub trait EngineOps {
     /// Asks nvim to repaint from scratch and retract the messages it has
     /// shown (see `RpcCall::Redraw`).
     fn redraw(&self) -> Result<(), EngineError>;
+    /// Detaches nvim from this connection, leaving the server running (see
+    /// `RpcCall::Detach`).
+    fn detach(&self) -> Result<(), EngineError>;
     /// Runs nvim's own `:colorscheme name`, reporting a name nvim cannot
     /// find asynchronously rather than here (see `RpcCall::Colorscheme`).
     fn colorscheme(&self, name: &str) -> Result<(), EngineError>;
@@ -479,6 +482,9 @@ impl EngineOps for EngineHandle {
     fn redraw(&self) -> Result<(), EngineError> {
         self.redraw()
     }
+    fn detach(&self) -> Result<(), EngineError> {
+        self.detach()
+    }
     fn colorscheme(&self, name: &str) -> Result<(), EngineError> {
         self.colorscheme(name)
     }
@@ -802,6 +808,9 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
     }
     fn redraw(&self) -> Result<(), EngineError> {
         (**self).redraw()
+    }
+    fn detach(&self) -> Result<(), EngineError> {
+        (**self).detach()
     }
     fn colorscheme(&self, name: &str) -> Result<(), EngineError> {
         (**self).colorscheme(name)
@@ -1168,6 +1177,9 @@ impl EngineOps for FakeOps {
     }
     fn redraw(&self) -> Result<(), EngineError> {
         self.record("redraw()".to_string())
+    }
+    fn detach(&self) -> Result<(), EngineError> {
+        self.record("detach()".to_string())
     }
     fn colorscheme(&self, name: &str) -> Result<(), EngineError> {
         self.record(format!("colorscheme({name})"))
@@ -1588,6 +1600,9 @@ impl EngineOps for SlowOps {
         Ok(())
     }
     fn redraw(&self) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn detach(&self) -> Result<(), EngineError> {
         Ok(())
     }
     fn colorscheme(&self, _name: &str) -> Result<(), EngineError> {

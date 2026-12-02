@@ -642,7 +642,10 @@ vim.api.nvim_create_autocmd('OptionSet', {
 vim.api.nvim_create_autocmd('VimLeavePre', {
   group = group,
   callback = function()
-    pcall(vim.rpcrequest, channel, 'view_leaving')
+    pcall(vim.rpcrequest, channel, 'view_leaving', vim.v.exiting)
+    -- a session's server closes view's socket channel once the quit is
+    -- announced, so view ends even when a later VimLeave hangs
+    if vim.g.view_channel == channel then pcall(vim.fn.chanclose, channel) end
   end,
 })"
 );

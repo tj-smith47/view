@@ -840,7 +840,11 @@ impl EngineHandle {
                             // off the runtime channel entirely -- a loop that
                             // is wedged, or gone, must not be able to hold an
                             // exiting editor inside `VimLeavePre`.
-                            reader_leave.record(EngineLeave::Quit);
+                            let code = params
+                                .first()
+                                .and_then(Value::as_i64)
+                                .and_then(|code| i32::try_from(code).ok());
+                            reader_leave.record_quit(code);
                             crate::diagnose(|| "announced: nvim is leaving".to_string());
                             let resp = RpcMessage::Response {
                                 msgid,
@@ -1961,6 +1965,43 @@ mod tests {
         drop(peer_write);
         assert!(h.wait_until_settled(view_test_support::host_deadline(Duration::from_secs(2))));
         assert_eq!(h.leave(), EngineLeave::Detached);
+    }
+
+    /// The status nvim leaves with rides on its announcement, for a server
+    /// whose exit status view cannot read.
+    #[test]
+    fn an_exit_announcement_carries_the_status_nvim_leaves_with() {
+        let (h, _pump, _peer_read, mut peer_write) = pumped_peer();
+        assert_eq!(h.quit_code(), None);
+        let req = RpcMessage::Request {
+            msgid: 15,
+            method: "view_leaving".to_owned(),
+            params: vec![Value::from(3)],
+        };
+        rmpv::encode::write_value(&mut peer_write, &req.to_value()).unwrap();
+        peer_write.flush().unwrap();
+        drop(peer_write);
+        assert!(h.wait_until_settled(view_test_support::host_deadline(Duration::from_secs(2))));
+        assert_eq!(h.leave(), EngineLeave::Quit);
+        assert_eq!(h.quit_code(), Some(3));
+    }
+
+    /// A detach view asks for is recorded before nvim is asked, so the
+    /// stop that follows reads as a detach whatever the wire says.
+    #[test]
+    fn a_detach_view_asks_for_is_recorded_and_sent() {
+        let (h, _pump, peer_read, _peer_write) = pumped_peer();
+        h.detach().unwrap();
+        assert_eq!(h.leave(), EngineLeave::Detached);
+        let mut r = std::io::BufReader::new(peer_read);
+        let v = rmpv::decode::read_value(&mut r).unwrap();
+        assert_eq!(
+            RpcMessage::from_value(v).unwrap(),
+            RpcMessage::Notification {
+                method: "nvim_command".into(),
+                params: vec![Value::from("detach")],
+            }
+        );
     }
 
     /// A connection with no pump forwards its notifications raw and still

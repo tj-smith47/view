@@ -38,7 +38,7 @@ use std::sync::mpsc;
 use std::time::{Instant, SystemTime};
 use view_core::model::Model;
 use view_core::msg::{Effect, ExitInfo, Msg, RpcCall};
-use view_core::native::supervision::{WedgeKind, READOUT_RESOLUTION};
+use view_core::native::supervision::{StopVerdict, WedgeKind, READOUT_RESOLUTION};
 use view_core::update::update;
 use view_engine::handle::EngineHandle;
 use view_engine::heartbeat::{wedge_kind, HeartbeatWatch};
@@ -1025,6 +1025,12 @@ fn intake(
                 // supervision fold owns this connection from here, and the
                 // stop is a state to report and offer recovery from
                 Msg::EngineStopped { generation, reason }
+            } else if verdict == StopVerdict::Left {
+                // a server view leaves running has no status to read
+                Msg::EngineDown(ExitInfo {
+                    code: Some(0),
+                    by_signal: false,
+                })
             } else {
                 Msg::EngineDown(exit)
             }
@@ -7026,6 +7032,30 @@ mod tests {
     /// that decides it: `:qa!` reaches this loop looking exactly like a
     /// crash -- the process stopped and the connection closed -- and reading
     /// it as one would respawn the editor its user had just closed.
+    #[test]
+    fn a_detach_from_a_detachable_session_ends_view_cleanly() {
+        let cfg = view_engine::process::EngineConfig::isolated();
+        let server = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
+        let addr = server.addr().cloned().expect("a spawned engine listens");
+        let target = view_engine::process::AttachTarget::new(addr, true);
+        let mut engine = Engine::attach(&target, &cfg).unwrap();
+        let (tx, _rx) = mpsc::sync_channel::<Msg>(64);
+        let (pump, _cutover) = engine.start_pump(tx);
+        let mut model = Model::with_term_size(80, 24);
+        model.supervision.mark_detachable("notes".into());
+        engine.handle.detach().unwrap();
+        let stopped = Msg::EngineStopped {
+            generation: engine.generation(),
+            reason: None,
+        };
+        let resolved = intake(Ok(stopped), &mut engine, &pump, &mut model)
+            .expect("a stop from the engine this session runs is never dropped");
+        let Msg::EngineDown(exit) = resolved else {
+            unreachable!("a detach must resolve to EngineDown, got {resolved:?}");
+        };
+        assert_eq!(exit.code, Some(0), "leaving a session is a clean exit");
+    }
+
     #[test]
     fn an_engine_a_user_quit_ends_the_session_rather_than_being_supervised() {
         let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();

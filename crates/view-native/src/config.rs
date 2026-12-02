@@ -536,6 +536,8 @@ struct EngineTable {
     appname: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     single_grid: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detachable: Option<bool>,
 }
 
 /// The `[engine]` table's resolved answers, as the file gave them.
@@ -552,6 +554,7 @@ struct EngineFile {
     nvim_bin: Option<PathBuf>,
     appname: Option<String>,
     single_grid: Option<bool>,
+    detachable: Option<bool>,
 }
 
 /// The word that names the engine shipped beside this executable, and
@@ -1245,6 +1248,7 @@ impl ViewConfig {
                 nvim_bin: file.engine.nvim_bin.as_deref().and_then(parse_nvim_bin),
                 appname: file.engine.appname.as_deref().and_then(parse_appname),
                 single_grid: file.engine.single_grid,
+                detachable: file.engine.detachable,
             },
             ui: resolve_ui(&file.ui),
             spelled: spelled_keys(&file),
@@ -1546,6 +1550,9 @@ fn spelled_keys(file: &ViewFile) -> Vec<(&'static str, &'static str)> {
     }
     if file.engine.single_grid.is_some() {
         spelled.push(("engine", "single_grid"));
+    }
+    if file.engine.detachable.is_some() {
+        spelled.push(("engine", "detachable"));
     }
     if file.ui.tier.is_some() {
         spelled.push(("ui", "tier"));
@@ -2114,6 +2121,7 @@ mod tests {
             ("engine", "nvim_bin") => "\"/opt/nvim/bin/nvim\"",
             ("engine", "appname") => "\"work\"",
             ("engine", "single_grid") => "false",
+            ("engine", "detachable") => "false",
             _ => panic!("no fixture value for [{table}] {key}; teach this walk its shape"),
         };
         format!("[{table}]\n{key} = {value}\n")
@@ -2444,6 +2452,32 @@ mod tests {
         );
         assert_eq!(from_file.engine.single_grid.source, Source::File);
         assert!(!ext_surfaces(&from_file).contains(&Ext::Multigrid));
+    }
+
+    #[test]
+    fn detachable_reads_flag_then_env_then_file() {
+        let file = ViewConfig::from_toml_str("[engine]\ndetachable = true\n").unwrap();
+        let env_off = |name: &str| (name == "VIEW_ENGINE_DETACHABLE").then(|| "0".to_string());
+        let env_on = |name: &str| (name == "VIEW_ENGINE_DETACHABLE").then(|| "1".to_string());
+        let flag = Overrides {
+            detachable: Some(true),
+            ..Overrides::default()
+        };
+        let none = Overrides::default();
+        let by_flag = resolve_with(&ViewConfig::defaults(), &flag, &env_off);
+        assert!(by_flag.engine.detachable.value);
+        assert_eq!(by_flag.engine.detachable.source, Source::Flag);
+        let by_env = resolve_with(&file, &none, &env_off);
+        assert!(!by_env.engine.detachable.value);
+        assert_eq!(by_env.engine.detachable.source, Source::Env);
+        let by_env_on = resolve_with(&ViewConfig::defaults(), &none, &env_on);
+        assert!(by_env_on.engine.detachable.value);
+        let by_file = resolve_with(&file, &none, &|_| None);
+        assert!(by_file.engine.detachable.value);
+        assert_eq!(by_file.engine.detachable.source, Source::File);
+        let derived = resolve_with(&ViewConfig::defaults(), &none, &|_| None);
+        assert!(!derived.engine.detachable.value);
+        assert_eq!(derived.engine.detachable.source, Source::Derived);
     }
 
     #[test]

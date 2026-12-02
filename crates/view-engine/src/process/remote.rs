@@ -250,7 +250,7 @@ pub(super) fn remote_command_line(
             tokens.push(b"--headless".to_vec());
         }
         tokens.push(b"--cmd".to_vec());
-        tokens.push(late_attach_cmd(width, height).into_bytes());
+        tokens.push(late_attach_cmd(width, height, None).into_bytes());
     }
     for arg in &cfg.extra_args {
         tokens.push(token_bytes(arg)?);

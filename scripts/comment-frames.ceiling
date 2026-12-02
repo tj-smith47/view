@@ -3,12 +3,12 @@
 # this file holds at HEAD is refused, and a crate under its row fails until
 # the row is lowered in the same change.
 view 618
-view-ai 303
+view-ai 302
 view-bench 289
 view-core 1053
 view-engine 880
 view-harness 450
-view-native 216
+view-native 215
 view-oracle 707
 view-proc 23
 view-surface 128

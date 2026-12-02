@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use view_core::config::{
-    discarded_env, Source, BOOL_EXPECTED, OPEN_TARGET_EXPECTED, WIDTH_EXPECTED,
+    discarded_env, parse_bool, Source, BOOL_EXPECTED, OPEN_TARGET_EXPECTED, WIDTH_EXPECTED,
 };
 use view_core::msg::ReviewOpenTarget;
 use view_core::native::geometry;
@@ -467,17 +467,6 @@ fn env_value(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String>
     let value = env(name)?;
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-/// A switch's value, or `None` for text that is not one -- which falls
-/// through to the layer below rather than failing the session, the same
-/// way a mistyped `panel_width` does.
-fn parse_bool(value: &str) -> Option<bool> {
-    match value.to_ascii_lowercase().as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
 }
 
 /// What a `panel_width` that is not a whole number is answered with.

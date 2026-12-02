@@ -420,7 +420,7 @@ pub struct CommandForm {
 /// [`REGISTRY_EXEMPT_FEATURES`] entry: both exist to report a key claim and
 /// to carry the off switch that gives the key back, and a form that claims
 /// no key has neither to answer for.
-static COMMAND_ONLY_FORMS: [CommandForm; 19] = [
+static COMMAND_ONLY_FORMS: [CommandForm; 20] = [
     CommandForm {
         feature: "ai",
         verb: "open",
@@ -496,6 +496,10 @@ static COMMAND_ONLY_FORMS: [CommandForm; 19] = [
     CommandForm {
         feature: "review",
         verb: "leave",
+    },
+    CommandForm {
+        feature: "session",
+        verb: "detach",
     },
 ];
 
@@ -1089,6 +1093,19 @@ mod tests {
                 form.verb
             );
         }
+    }
+
+    #[test]
+    fn view_session_detach_is_a_form_without_a_key() {
+        assert!(
+            render_usage().contains("session detach"),
+            "{}",
+            render_usage()
+        );
+        assert!(!render_table().contains("session detach"));
+        assert!(command_only_forms()
+            .iter()
+            .any(|form| form.feature == "session" && form.verb == "detach"));
     }
 
     /// The completion offers these words and the dispatch matches on them,

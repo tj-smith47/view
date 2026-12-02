@@ -556,6 +556,11 @@ impl ReconnectProgress {
     }
 }
 
+/// The notice `:View session detach` raises in a session that is not
+/// detachable.
+pub const SESSION_NOT_DETACHABLE_NOTICE: &str =
+    "This session is not detachable. Start it with view --detachable.";
+
 /// The notice a typed `:detach` raises in a session that is not
 /// detachable, once view has reattached to the same engine.
 pub const NOT_DETACHABLE_NOTICE: &str =
@@ -765,6 +770,9 @@ pub enum StopVerdict {
     Quit,
     /// The engine detached from view and keeps running.
     Detached,
+    /// view left a detachable session, whose server keeps running: view
+    /// exits cleanly.
+    Left,
     /// The engine restarted itself on a new server at this address.
     Restart(String),
     /// The engine named a server to continue on, at `addr`; `quit_announced`
@@ -780,7 +788,7 @@ impl StopVerdict {
         match self {
             Self::Recover | Self::Detached => true,
             Self::Connect { quit_announced, .. } => !quit_announced,
-            Self::Quit | Self::Restart(_) => false,
+            Self::Quit | Self::Left | Self::Restart(_) => false,
         }
     }
 }
@@ -825,6 +833,11 @@ pub struct SupervisionState {
     /// changes in, kept until the replacement's final swap reading says which
     /// of them came back.
     unsaved: Vec<String>,
+    /// The name of the detachable session this view runs, `None` for a
+    /// default one.
+    session: Option<String>,
+    /// The line printed on the shell once the terminal is restored.
+    exit_note: Option<String>,
 }
 
 impl Default for SupervisionState {
@@ -841,11 +854,32 @@ impl Default for SupervisionState {
             swap_notice: None,
             wedge: None,
             unsaved: Vec::new(),
+            session: None,
+            exit_note: None,
         }
     }
 }
 
 impl SupervisionState {
+    /// Marks this view as running the detachable session `name`, whose
+    /// server keeps running when view detaches from it.
+    pub fn mark_detachable(&mut self, name: String) {
+        self.session = Some(name);
+    }
+
+    /// The name of the detachable session this view runs, `None` for a
+    /// default one.
+    #[must_use]
+    pub fn detachable_session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
+    /// The line owed to the shell once the terminal is restored, clearing
+    /// it.
+    pub fn take_exit_note(&mut self) -> Option<String> {
+        self.exit_note.take()
+    }
+
     /// Records the files a restart's dead engine held unsaved changes in, read
     /// off the session's buffer list before the restart forgets it.
     pub fn note_restart_unsaved(&mut self, paths: Vec<String>) {
@@ -979,7 +1013,16 @@ impl SupervisionState {
         match leave {
             EngineLeave::Unannounced => StopVerdict::Recover,
             EngineLeave::Quit => StopVerdict::Quit,
-            EngineLeave::Detached => StopVerdict::Detached,
+            EngineLeave::Detached => match &self.session {
+                Some(name) => {
+                    self.exit_code = Some(0);
+                    self.exit_note = Some(format!(
+                        "Detached from session '{name}'. Reattach: view --connect {name}"
+                    ));
+                    StopVerdict::Left
+                }
+                None => StopVerdict::Detached,
+            },
             EngineLeave::Restarting { listen } => StopVerdict::Restart(listen),
             EngineLeave::Connecting {
                 addr,
@@ -1725,5 +1768,49 @@ mod tests {
             reattach_failed_notice("refused", false),
             "Reattaching to the restarted engine failed (refused)"
         );
+    }
+
+    #[test]
+    fn a_detach_from_a_detachable_session_leaves_and_never_recovers() {
+        let mut state = SupervisionState::default();
+        state.mark_detachable("notes".into());
+        let verdict = state.note_engine_leave(stop(None, false), EngineLeave::Detached);
+        assert_eq!(verdict, StopVerdict::Left);
+        assert!(!verdict.recovers(), "a detach is never a death to recover");
+        assert_eq!(state.exit_code(), 0, "leaving a session is a clean exit");
+        assert!(
+            state.recovers_unattended(),
+            "a detach spent the restart budget"
+        );
+        assert_eq!(
+            state.take_exit_note().as_deref(),
+            Some("Detached from session 'notes'. Reattach: view --connect notes")
+        );
+        assert_eq!(state.take_exit_note(), None, "the note is printed once");
+    }
+
+    #[test]
+    fn a_detach_from_a_default_session_is_unchanged() {
+        let mut state = SupervisionState::default();
+        assert_eq!(state.detachable_session(), None);
+        let verdict = state.note_engine_leave(stop(None, false), EngineLeave::Detached);
+        assert_eq!(verdict, StopVerdict::Detached);
+        assert_eq!(state.take_exit_note(), None);
+    }
+
+    #[test]
+    fn a_death_or_a_quit_in_a_detachable_session_reads_as_it_always_has() {
+        let mut state = SupervisionState::default();
+        state.mark_detachable("notes".into());
+        assert_eq!(state.detachable_session(), Some("notes"));
+        assert_eq!(
+            state.note_engine_leave(stop(None, true), EngineLeave::Unannounced),
+            StopVerdict::Recover
+        );
+        assert_eq!(
+            state.note_engine_leave(stop(Some(0), false), EngineLeave::Quit),
+            StopVerdict::Quit
+        );
+        assert_eq!(state.take_exit_note(), None);
     }
 }

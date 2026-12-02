@@ -505,6 +505,7 @@ impl<E: EngineOps> Executor<E> {
                         self.ops.probe_swap_recovery(generation)
                     }
                     RpcCall::Redraw => self.ops.redraw(),
+                    RpcCall::Detach => self.ops.detach(),
                     RpcCall::Colorscheme { name } => self.ops.colorscheme(&name),
                     RpcCall::ClaimStdoutTty => self.ops.claim_stdout_tty(),
                     RpcCall::RegisterMappings { specs, channel_id } => {
@@ -1309,6 +1310,15 @@ mod tests {
         }));
         assert!(matches!(flow, Flow::Continue));
         assert_eq!(*ops.calls.borrow(), vec!["release_option(laststatus)"]);
+    }
+
+    #[test]
+    fn detach_effect_reaches_the_engine_op() {
+        let ops = FakeOps::default();
+        let executor = Executor::new(&ops);
+        let flow = executor.run(Effect::Rpc(RpcCall::Detach));
+        assert!(matches!(flow, Flow::Continue));
+        assert_eq!(*ops.calls.borrow(), vec!["detach()"]);
     }
 
     /// Every timer arm waits on the one timer thread, so arming a timer

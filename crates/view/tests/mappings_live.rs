@@ -544,6 +544,11 @@ fn the_view_command_is_a_way_in_whatever_the_user_turned_off() {
         "every ai form the dispatch answers"
     );
     assert_eq!(
+        session.eval("join(getcompletion('View session ', 'cmdline'), ',')"),
+        "detach",
+        "the session's one verb"
+    );
+    assert_eq!(
         session.eval("join(getcompletion('View ui panes ', 'cmdline'), ',')"),
         "auto,nvim,tiles",
         "and the words a form takes after its verb"

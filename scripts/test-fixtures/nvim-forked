@@ -1,0 +1,8 @@
+#!/bin/sh
+# A stand-in for an editor whose server is a child of the process view
+# started: for the session spawn that has to refuse a server answering with
+# another pid than the one it spawned.
+set -eu
+
+nvim "$@" &
+wait

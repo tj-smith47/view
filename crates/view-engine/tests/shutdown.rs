@@ -949,3 +949,54 @@ fn an_editor_whose_config_is_slow_is_served_on_views_socket() {
     );
     socket_dir(&engine);
 }
+
+/// An editor view spawned that announced a quit with status 0 and was then
+/// killed exits with the kill's status, never the one it announced.
+#[cfg(unix)]
+#[test]
+fn a_child_killed_after_announcing_its_quit_keeps_the_kills_status() {
+    let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+    let pid = engine.pid();
+    let announce = "local chan for _, c in ipairs(vim.api.nvim_list_chans()) do \
+        if c.stream == 'stdio' then chan = c.id end end \
+        vim.schedule(function() vim.rpcrequest(chan, 'view_leaving', 0) end)";
+    engine
+        .handle
+        .request_timeout(
+            "nvim_exec_lua",
+            vec![announce.into(), rmpv::Value::Array(vec![])],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    let deadline =
+        std::time::Instant::now() + view_test_support::host_deadline(Duration::from_secs(5));
+    while engine.handle.quit_code() != Some(0) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no quit was announced"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    kill_pid(pid);
+    let deadline =
+        std::time::Instant::now() + view_test_support::host_deadline(Duration::from_secs(5));
+    let zombie = || {
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .trim_start()
+                    .starts_with('Z')
+            })
+    };
+    while !zombie() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let info = engine.wait_exit();
+    assert_ne!(
+        info.code,
+        Some(0),
+        "the announced status stood in for a kill: {info:?}"
+    );
+}

@@ -58,6 +58,21 @@ struct DeclaredAbsolute {
 
 const DECLARED_ABSOLUTES: &[DeclaredAbsolute] = &[
     DeclaredAbsolute {
+        file: "view-proc/src/lib.rs",
+        line: "let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);",
+        grounds: "it turns a killed child its reaper never collects into a failure \
+                  where the test would otherwise wait forever, and view-proc may not \
+                  depend on the crate that scales a budget",
+    },
+    DeclaredAbsolute {
+        file: "view-proc/src/lib.rs",
+        line: "let reaped_by = std::time::Instant::now() + std::time::Duration::from_secs(10);",
+        grounds: "it turns a killed group whose leader the reaping thread never \
+                  collects into a failure where the test would otherwise wait \
+                  forever, and view-proc may not depend on the crate that scales a \
+                  budget",
+    },
+    DeclaredAbsolute {
         file: "view-engine/tests/open_handoff_population.rs",
         line: "match nvim.wait(id, TICK) {",
         grounds: "it is the poll a request still unanswered is looked at \

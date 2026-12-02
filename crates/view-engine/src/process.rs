@@ -23,7 +23,7 @@ pub(crate) mod attach;
 mod child_guard;
 mod operands;
 mod remote;
-mod socket;
+pub(crate) mod socket;
 mod spawn_attempt;
 pub use attach::{AttachTarget, EngineAddr, ReattachError};
 use child_guard::ChildGuard;
@@ -209,6 +209,10 @@ pub struct EngineConfig {
     /// touch it directly.
     #[cfg(unix)]
     stdin_relay: Option<std::os::fd::OwnedFd>,
+    /// The detachable session the spawn starts the server of, set through
+    /// [`with_session`](Self::with_session).
+    #[cfg(unix)]
+    session: Option<crate::sessions::SessionSlot>,
     /// The layout [`with_bundled`](Self::with_bundled) pinned this spawn to,
     /// whose runtime and binary directory [`env_plan`](Self::env_plan)
     /// exports. Private for the reason `hermetic` is: which engine runs and
@@ -282,6 +286,8 @@ impl Default for EngineConfig {
             reopen: false,
             #[cfg(unix)]
             stdin_relay: None,
+            #[cfg(unix)]
+            session: None,
             bundled: None,
             remote: None,
             default_address_link: true,
@@ -564,6 +570,24 @@ impl EngineConfig {
     #[must_use]
     pub fn remote(&self) -> Option<&RemoteSpec> {
         self.remote.as_ref()
+    }
+
+    /// Makes the spawn start the server of the detachable session `slot`:
+    /// `nvim --headless --listen` on the slot's socket, in a session of its
+    /// own and not tied to view, which [`Engine::spawn`] then attaches to.
+    /// Dropping the engine closes the channel and leaves the server running.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn with_session(mut self, slot: crate::sessions::SessionSlot) -> Self {
+        self.session = Some(slot);
+        self
+    }
+
+    /// The detachable session set by [`with_session`](Self::with_session).
+    #[cfg(unix)]
+    #[must_use]
+    pub fn session(&self) -> Option<&crate::sessions::SessionSlot> {
+        self.session.as_ref()
     }
 
     /// The handshake timeout, replacing the 5 second default.
@@ -1067,6 +1091,10 @@ impl Engine {
         if cfg.hermetic && cfg.remote.is_none() {
             crate::env::prepare_empty_search_path()?;
             crate::env::prepare_hermetic_home()?;
+        }
+        #[cfg(unix)]
+        if let Some(slot) = &cfg.session {
+            return crate::sessions::spawn_server(&cfg, slot);
         }
         let attempt_once = || match Self::spawn_once(&cfg, true) {
             Err(SpawnAttempt::ListenRefused(_)) => Self::spawn_once(&cfg, false),
@@ -1594,7 +1622,7 @@ impl Engine {
             return None;
         }
         Some(match self.link.far().exited() {
-            Ok(Some(exit)) => exit,
+            Ok(Some(exit)) => self.announced_status(exit),
             Ok(None) => {
                 self.leaving = true;
                 ExitInfo {
@@ -1624,7 +1652,12 @@ impl Engine {
             },
         };
         self.release_socket_if_reaped();
-        std::mem::take(&mut self.leaving).then_some(exit)
+        std::mem::take(&mut self.leaving).then(|| self.announced_status(exit))
+    }
+
+    /// `Far::announced` for this engine's far side.
+    fn announced_status(&self, exit: ExitInfo) -> ExitInfo {
+        self.link.far().announced(exit, self.handle.quit_code())
     }
 
     /// How long a stop waits for the child to exit before killing it.
@@ -2199,7 +2232,19 @@ pub const SYNC_PARSE_BYTES: usize = 256 * 1024;
 /// cost rides on the file and fits a frame only over a shorter one.
 pub const COMBINED_PARSE_BYTES: usize = 16 * 1024;
 
-fn late_attach_cmd(width: u16, height: u16) -> String {
+/// The chunk a late-attaching spawn runs from `--cmd`. With `wait`, the
+/// chunk first waits that long for `g:view_channel`, which view sets once it
+/// has attached over the server's socket, and quits the server when it is
+/// not set by then, before any config or file is loaded.
+fn late_attach_cmd(width: u16, height: u16, wait: Option<Duration>) -> String {
+    let wait = wait.map_or_else(String::new, |wait| {
+        format!(
+            "if not vim.wait({}, function() \
+             return vim.g.view_channel ~= nil end, 5) \
+             then vim.cmd('qall!') end\n",
+            wait.as_millis()
+        )
+    });
     let vocabulary: Vec<String> = crate::nvim_api::UI_EXT_OPTIONS_MULTIGRID
         .iter()
         .map(|name| format!("'{name}'"))
@@ -2220,7 +2265,7 @@ fn late_attach_cmd(width: u16, height: u16) -> String {
          vim.g.view = 1\n\
          local sync_parse_bytes = {sync_parse_bytes}\n\
          local combined_parse_bytes = {combined_parse_bytes}\n\
-         local channel = vim.g.view_channel\n\
+         {wait}local channel = vim.g.view_channel\n\
          if not channel then\n\
          for _, chan in ipairs(vim.api.nvim_list_chans()) do\n\
          if chan.stream == 'stdio' then channel = chan.id end\n\
@@ -2570,21 +2615,40 @@ fn build_command(
 /// with [`EngineConfig::env_plan`] applied entry by entry so the environment
 /// the child gets is the plan a caller can inspect, never a second
 /// derivation of it.
-fn local_command(cfg: &EngineConfig, socket: Option<&socket::SocketDir>) -> Command {
+pub(crate) fn local_command(cfg: &EngineConfig, socket: Option<&socket::SocketDir>) -> Command {
+    #[cfg(unix)]
+    let session = cfg.session.as_ref();
+    #[cfg(not(unix))]
+    let session: Option<&std::convert::Infallible> = None;
     let mut command = Command::new(&cfg.nvim_bin);
     // ahead of `extra_args`, which is where a caller's file arguments live:
     // nvim runs `--cmd` commands before it opens any of them, and an
     // autocommand registered after the file it is meant to guard is already
     // open guards nothing
+    // a session's server is attached to over its socket, so nothing waits
+    // on its standard streams
     command
-        .arg("--embed")
+        .arg(if session.is_some() {
+            "--headless"
+        } else {
+            "--embed"
+        })
         .arg("--cmd")
         .arg(swap_recovery_cmd(cfg).as_ref());
     if let Some((width, height)) = cfg.late_attach {
-        if cfg.attaches_late() {
+        if cfg.attaches_late() && session.is_none() {
             command.arg("--headless");
         }
-        command.arg("--cmd").arg(late_attach_cmd(width, height));
+        // view's attach and its setting of `g:view_channel` each get a
+        // handshake timeout of their own
+        let wait = session.map(|_| cfg.handshake_timeout.saturating_mul(2));
+        command
+            .arg("--cmd")
+            .arg(late_attach_cmd(width, height, wait));
+    }
+    #[cfg(unix)]
+    if let Some(slot) = session {
+        command.arg("--listen").arg(slot.socket());
     }
     if let Some(socket) = socket {
         command.arg("--listen").arg(socket.socket());
@@ -3064,11 +3128,46 @@ mod config_tests {
     use super::remote::shell_quote;
     use super::*;
 
+    /// A session's server runs headless on the slot's socket, and its
+    /// startup chunk waits for the channel view sets once attached.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_spawn_listens_headless_on_its_socket_and_waits_for_the_channel() {
+        let dir = view_test_support::ScratchDir::for_sockets("sess-cmd").unwrap();
+        let slot = crate::sessions::allocate_in(dir.path(), "notes").unwrap();
+        let cfg = EngineConfig::default()
+            .with_late_attach(80, 24)
+            .with_handshake_timeout(Duration::from_millis(1234))
+            .with_session(slot.clone());
+        let command = local_command(&cfg, None);
+        let args: Vec<_> = command.get_args().map(OsStr::to_os_string).collect();
+        assert_eq!(
+            args.first().map(OsString::as_os_str),
+            Some(OsStr::new("--headless"))
+        );
+        assert!(!args.iter().any(|arg| arg == "--embed"), "{args:?}");
+        assert_eq!(args.iter().filter(|arg| *arg == "--headless").count(), 1);
+        let listen = args.iter().position(|arg| arg == "--listen").unwrap();
+        assert_eq!(args[listen + 1], slot.socket().as_os_str());
+        let wait = "if not vim.wait(2468, function() \
+                    return vim.g.view_channel ~= nil end, 5) \
+                    then vim.cmd('qall!') end";
+        assert!(
+            args.iter().any(|arg| arg.to_string_lossy().contains(wait)),
+            "{args:?}"
+        );
+        let plain = local_command(&EngineConfig::default().with_late_attach(80, 24), None);
+        assert_eq!(plain.get_args().next(), Some(OsStr::new("--embed")));
+        assert!(!plain
+            .get_args()
+            .any(|arg| arg.to_string_lossy().contains("view_channel ~= nil")));
+    }
+
     /// The `:View` command is defined by the startup `--cmd`, ahead of the
     /// config and every `-c`, with the whole completion list.
     #[test]
     fn the_startup_command_defines_the_view_command() {
-        let cmd = late_attach_cmd(80, 24);
+        let cmd = late_attach_cmd(80, 24, None);
         assert!(
             cmd.contains(crate::nvim_api::REGISTER_COMMAND_CHUNK),
             "{cmd}"
@@ -3085,7 +3184,7 @@ mod config_tests {
     /// anywhere else in that text runs inside the segment on every launch.
     #[test]
     fn the_startup_command_spawns_only_from_read_branch() {
-        let cmd = late_attach_cmd(80, 24);
+        let cmd = late_attach_cmd(80, 24, None);
         let spawns: Vec<(usize, &str)> = [
             "vim.system(",
             "jobstart",

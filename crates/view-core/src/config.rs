@@ -35,8 +35,25 @@ impl Source {
     }
 }
 
-/// What a value that is not a switch owes the user.
-pub const BOOL_EXPECTED: &str = "true or false";
+/// What an environment value that is not a switch owes the user: the
+/// spellings in [`SWITCH_SPELLINGS`].
+pub const BOOL_EXPECTED: &str = "true, false, 1 or 0";
+
+/// Every spelling of a switch the environment takes, with its value.
+pub const SWITCH_SPELLINGS: [(&str, bool); 4] =
+    [("true", true), ("false", false), ("1", true), ("0", false)];
+
+/// A switch's value from the environment, one of [`SWITCH_SPELLINGS`] in
+/// any case, or `None` for text that is not one, which falls through to
+/// the layer below.
+#[must_use]
+pub fn parse_bool(value: &str) -> Option<bool> {
+    let value = value.trim();
+    SWITCH_SPELLINGS
+        .iter()
+        .find(|(spelling, _)| spelling.eq_ignore_ascii_case(value))
+        .map(|&(_, on)| on)
+}
 
 /// What a value that names no tier owes the user.
 pub const TIER_EXPECTED: &str = "one of auto, full, standard or basic";
@@ -136,6 +153,39 @@ pub fn placement_only_notice(table: &str, key: &str, only: &str) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    #[test]
+    fn a_switch_reads_true_false_one_and_zero() {
+        for (text, answer) in [
+            ("true", Some(true)),
+            ("TRUE", Some(true)),
+            ("1", Some(true)),
+            (" 1", Some(true)),
+            ("false", Some(false)),
+            ("0", Some(false)),
+            ("yes", None),
+            ("2", None),
+            ("", None),
+        ] {
+            assert_eq!(super::parse_bool(text), answer, "{text:?}");
+        }
+    }
+
+    /// The refusal of an environment switch names exactly the spellings
+    /// `parse_bool` takes.
+    #[test]
+    fn the_switch_refusal_names_every_spelling_a_switch_takes() {
+        let named: Vec<&str> = super::BOOL_EXPECTED
+            .split([',', ' '])
+            .filter(|word| !word.is_empty() && *word != "or")
+            .collect();
+        for word in &named {
+            assert!(super::parse_bool(word).is_some(), "{word} is no switch");
+        }
+        for (word, _) in super::SWITCH_SPELLINGS {
+            assert!(named.contains(&word), "the refusal omits {word}");
+        }
+    }
 
     use super::*;
 

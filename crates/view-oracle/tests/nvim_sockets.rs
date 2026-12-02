@@ -86,6 +86,11 @@ const NO_SOCKET_LEFT: &[(&str, &str, &str)] = &[
         "`--server` with `--remote-expr` is a client and starts no server",
     ),
     (
+        "view/tests/sessions_live.rs",
+        "try_remote_expr",
+        "`--server` with `--remote-expr` is a client and starts no server",
+    ),
+    (
         "view/tests/theme_switch_live.rs",
         "remote_expr",
         "`--server` with `--remote-expr` is a client and starts no server",

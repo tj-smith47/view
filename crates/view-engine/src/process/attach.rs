@@ -58,7 +58,15 @@ impl AttachTarget {
 const CONNECT_STEP: Duration = Duration::from_millis(50);
 
 /// How long the check before a kill gives the socket to answer.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd"
+    ))
+))]
 const PID_PROBE_WAIT: Duration = Duration::from_millis(500);
 
 /// The status of a server whose exit view cannot read.
@@ -99,6 +107,16 @@ impl Far {
         }
     }
 
+    /// `exit`, with the status `quit` announced in place of one that could
+    /// not be read, for an adopted server alone: a child's wait reads its
+    /// status, and one it could not read is no clean exit.
+    pub(crate) fn announced(&self, exit: ExitInfo, quit: Option<i32>) -> ExitInfo {
+        match (self, exit.code) {
+            (Self::Adopted { .. }, None) => ExitInfo { code: quit, ..exit },
+            _ => exit,
+        }
+    }
+
     /// Kills the far side: a child is killed and reaped, and its status
     /// returned. An adopted server is killed only while its socket is
     /// served by its pid, and has no status to return.
@@ -136,24 +154,40 @@ pub(crate) struct Killed {
 
 /// Whether the server listening on `sock` is `pid`, as the kernel records
 /// the listener, which it answers also for a server that is stopped or
-/// wedged.
-#[cfg(target_os = "linux")]
-fn serves(sock: &Path, pid: u32) -> bool {
+/// wedged. One connect is made: a wedged server accepts nothing, and its
+/// queue holds few.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd"
+))]
+pub(crate) fn serves(sock: &Path, pid: u32) -> bool {
+    use std::os::fd::AsFd;
     super::socket::connect(sock)
-        .and_then(rustix::net::sockopt::socket_peercred)
-        .is_ok_and(|cred| u32::try_from(cred.pid.as_raw_pid()) == Ok(pid))
+        .ok()
+        .and_then(|fd| view_proc::peer_pid(fd.as_fd()))
+        == Some(pid)
 }
 
 /// Whether the server listening on `sock` answers `getpid()` with `pid`
-/// within `PID_PROBE_WAIT`. A server that is stopped or wedged does not, and
-/// is spared.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn serves(sock: &Path, pid: u32) -> bool {
+/// within `PID_PROBE_WAIT`, on a unix target whose kernel names no peer pid.
+/// A server that is stopped or wedged does not answer, and is spared.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd"
+    ))
+))]
+pub(crate) fn serves(sock: &Path, pid: u32) -> bool {
     answers_as(sock, pid, PID_PROBE_WAIT)
 }
 
 #[cfg(not(unix))]
-fn serves(_sock: &Path, _pid: u32) -> bool {
+pub(crate) fn serves(_sock: &Path, _pid: u32) -> bool {
     false
 }
 
@@ -702,12 +736,34 @@ fn connect_within(
 }
 
 /// The msgid of the one request [`answers_as`] sends.
-#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+#[cfg(all(
+    unix,
+    any(
+        test,
+        not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd"
+        ))
+    )
+))]
 const PID_PROBE_MSGID: u64 = 1;
 
 /// Whether a fresh connection to `sock` answers `getpid()` with `pid`
 /// within `wait`.
-#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+#[cfg(all(
+    unix,
+    any(
+        test,
+        not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd"
+        ))
+    )
+))]
 fn answers_as(sock: &Path, pid: u32, wait: Duration) -> bool {
     let Ok(fd) = super::socket::connect(sock) else {
         return false;
@@ -747,6 +803,28 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::process::{Command, Stdio};
     use view_test_support::ScratchDir;
+
+    /// Only an adopted server, whose status view cannot read, takes the
+    /// status its quit announced; a child keeps what its wait read.
+    #[test]
+    fn only_an_adopted_server_takes_the_announced_status() {
+        let sleeper = Server(Command::new("sleep").arg("30").spawn().unwrap());
+        let child = Far::Child(Arc::new(Mutex::new(Command::new("true").spawn().unwrap())));
+        assert_eq!(child.announced(UNREAD, Some(0)).code, None);
+        let adopted = Far::Adopted {
+            pid: sleeper.0.id(),
+            sock: Arc::from(Path::new("/view/a.sock")),
+        };
+        assert_eq!(adopted.announced(UNREAD, Some(3)).code, Some(3));
+        let read = ExitInfo {
+            code: Some(1),
+            by_signal: false,
+        };
+        assert_eq!(adopted.announced(read, Some(0)).code, Some(1));
+        if let Far::Child(child) = child {
+            let _ = view_proc::wait(&mut lock(&child));
+        }
+    }
 
     /// A headless nvim listening on `sock`, killed and reaped on drop.
     struct Server(Child);
@@ -1025,6 +1103,25 @@ mod tests {
         });
         rx.recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("the call never returned")
+    }
+
+    /// The listener the kernel names is the one checked: its own pid is
+    /// trusted, any other pid and a socket nothing listens on are not.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd"
+    ))]
+    #[test]
+    fn serves_trusts_only_the_pid_the_kernel_names_for_the_listener() {
+        let scratch = ScratchDir::for_sockets("attach-serves").unwrap();
+        let sock = scratch.path().join("own.sock");
+        let _listener = UnixListener::bind(&sock).unwrap();
+        let own = std::process::id();
+        assert!(serves(&sock, own), "the listener's own pid was refused");
+        assert!(!serves(&sock, own + 1), "another pid was trusted");
+        assert!(!serves(&scratch.path().join("none.sock"), own));
     }
 
     /// Linux only: macOS refuses a connection to a full queue outright.

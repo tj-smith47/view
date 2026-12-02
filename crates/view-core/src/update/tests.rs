@@ -31600,3 +31600,33 @@ fn a_pending_echo_prediction_is_dropped_at_reattach() {
         m.speculate.pending()
     );
 }
+
+#[test]
+fn view_session_detach_in_a_detachable_session_asks_nvim_to_detach() {
+    let mut m = started_model();
+    m.supervision.mark_detachable("notes".into());
+    let effects = update(&mut m, feature_invoke("session", "detach"));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::Detach))),
+        "{effects:?}"
+    );
+    assert!(visible_texts(&m).is_empty(), "{:?}", visible_texts(&m));
+}
+
+#[test]
+fn view_session_detach_in_a_default_session_only_says_so() {
+    let mut m = started_model();
+    let effects = update(&mut m, feature_invoke("session", "detach"));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::Detach))),
+        "{effects:?}"
+    );
+    assert_eq!(
+        visible_texts(&m),
+        vec!["This session is not detachable. Start it with view --detachable.".to_string()]
+    );
+}

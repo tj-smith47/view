@@ -333,7 +333,21 @@ impl Reattach {
         let Some(EngineAddr::Socket(own)) = engine.addr().cloned() else {
             return false;
         };
-        let (leave, sock, gone) = match engine.handle.leave() {
+        let detachable = model.supervision.detachable_session().is_some();
+        let leave = engine.handle.leave();
+        if detachable && leave == EngineLeave::Detached {
+            // the session's own server is left running and view exits, as
+            // after `:View session detach` on a guest; a detach typed on a
+            // guest goes back to the session's server
+            if !self.guest || engine.handle.detach_asked() {
+                return false;
+            }
+            if let Some(plan) = self.back_to_session(generation) {
+                self.launch(plan, engine, model, wake, state, attach);
+                return true;
+            }
+        }
+        let (leave, sock, gone) = match leave {
             EngineLeave::Detached => (Leave::Detach, own, None),
             EngineLeave::Restarting { listen } => {
                 // the restarted server binds the same socket, inside the
@@ -370,6 +384,23 @@ impl Reattach {
         true
     }
 
+    /// The attach back to the detachable session's own server, the one
+    /// engine of view's own a `:connect` parks there, `None` when none is
+    /// parked.
+    fn back_to_session(&mut self, generation: u64) -> Option<Plan> {
+        let Some(EngineAddr::Socket(sock)) = self.parked.last()?.engine.addr().cloned() else {
+            return None;
+        };
+        Some(Plan {
+            leave: Leave::Connect,
+            sock,
+            gone: None,
+            from: self.parked.pop(),
+            notice: None,
+            generation,
+        })
+    }
+
     /// Starts `plan`'s attach on a thread.
     fn launch<A>(
         &mut self,
@@ -396,7 +427,9 @@ impl Reattach {
             Leave::Connect => from.is_none(),
             Leave::Detach | Leave::Restart => self.guest,
         };
-        let target = AttachTarget::new(EngineAddr::Socket(sock.clone()), guest_after);
+        // a detachable session's servers outlive view as a guest does
+        let detachable = model.supervision.detachable_session().is_some();
+        let target = AttachTarget::new(EngineAddr::Socket(sock.clone()), guest_after || detachable);
         let fuse = leave == Leave::Restart && !self.guest;
         let rows = model.grid_target().1;
         let old = engine.reaper();
@@ -1056,6 +1089,27 @@ mod tests {
             agent,
             "the agent session is view's and the reattach leaves it running"
         );
+    }
+
+    #[test]
+    fn a_detach_from_a_detachable_session_is_left_to_the_loop() {
+        let mut f = Fixture::new();
+        f.model.supervision.mark_detachable("notes".into());
+        let stop = f.detach();
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        assert!(
+            !reattach.begin_with(
+                &stop,
+                &mut f.engine,
+                &f.model,
+                &wake,
+                &mut f.state,
+                |_, _, _| Err(EngineError::Closed),
+            ),
+            "view reattached to a session it detached from"
+        );
+        assert!(!f.state.reattaching);
     }
 
     #[test]

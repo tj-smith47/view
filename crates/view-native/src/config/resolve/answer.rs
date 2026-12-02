@@ -145,6 +145,10 @@ impl ResolvedConfig {
                 self.engine.single_grid.value.to_string(),
                 self.engine.single_grid.source,
             ),
+            ("engine", "detachable") => (
+                self.engine.detachable.value.to_string(),
+                self.engine.detachable.source,
+            ),
             (table, "placement" | "anchor" | "size")
                 if NativeSurface::ALL
                     .iter()

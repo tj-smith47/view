@@ -225,6 +225,120 @@ pub fn spawn_tied_with(
     }
 }
 
+/// Spawns a child meant to outlive this process: it leads a session and a
+/// process group of its own, so a terminal that closes signals nothing to
+/// it, its standard streams are the null device, and it is not tied. A
+/// thread of this process reaps it if it exits first.
+///
+/// # Errors
+///
+/// Whatever the spawn reports, or the host's refusal of the reaping thread,
+/// in which case the child has been killed.
+#[cfg(unix)]
+pub fn spawn_detached(mut command: Command) -> std::io::Result<Detached> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: `setsid` is one raw syscall, async-signal-safe, and touches no
+    // allocator or lock, which is what `pre_exec` requires between `fork`
+    // and `exec`. The forked child leads no process group yet, so it cannot
+    // be refused.
+    #[allow(unsafe_code)]
+    unsafe {
+        command.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    let detached = Detached {
+        pid: child.id(),
+        reaped: std::sync::Arc::default(),
+    };
+    let reaped = std::sync::Arc::clone(&detached.reaped);
+    let pid = detached.raw_pid();
+    let reaper = move || {
+        let exited = pid.is_some_and(exited_unreaped_blocking);
+        let mut flag = reaped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *flag = true;
+        // the reap runs under the lock only once the child has exited, so a
+        // kill never waits on a running child and never follows the reap
+        let held = exited.then_some(flag);
+        let _ = wait(&mut child);
+        drop(held);
+    };
+    if let Err(err) = spawn_thread("view-detached-reaper", reaper) {
+        let _ = detached.kill_group();
+        return Err(err);
+    }
+    Ok(detached)
+}
+
+/// A child [`spawn_detached`] started.
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+pub struct Detached {
+    pid: u32,
+    /// Set by the reaping thread before it reaps the child.
+    reaped: std::sync::Arc<std::sync::Mutex<bool>>,
+}
+
+#[cfg(unix)]
+impl Detached {
+    /// The child's pid, which is also its process group's id.
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Sends `SIGKILL` to the child's process group, the child and every
+    /// process it started that stayed in its group, and returns whether it
+    /// did. Once the child has been reaped nothing is sent, since its pid
+    /// may name another process by then.
+    ///
+    /// # Errors
+    ///
+    /// What the kernel refuses with.
+    pub fn kill_group(&self) -> std::io::Result<bool> {
+        let reaped = self
+            .reaped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(pid) = self.raw_pid().filter(|_| !*reaped) else {
+            return Ok(false);
+        };
+        rustix::process::kill_process_group(pid, rustix::process::Signal::KILL)?;
+        Ok(true)
+    }
+
+    fn raw_pid(&self) -> Option<rustix::process::Pid> {
+        i32::try_from(self.pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+    }
+}
+
+/// Blocks until the child `pid` has exited, leaving it unreaped, and says
+/// whether it saw the exit.
+#[cfg(unix)]
+fn exited_unreaped_blocking(pid: rustix::process::Pid) -> bool {
+    use rustix::process::{waitid, WaitId, WaitIdOptions};
+    loop {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ) {
+            Err(rustix::io::Errno::INTR) => {}
+            waited => return waited.is_ok(),
+        }
+    }
+}
+
 /// Builds what a tied spawn needs, so that the first spawn does not.
 ///
 /// Optional, and idempotent. A process that never calls it gets the same
@@ -321,6 +435,74 @@ pub fn pid_running(pid: u32) -> bool {
 #[must_use]
 pub fn pid_running(_pid: u32) -> bool {
     true
+}
+
+/// The pid of the process at the other end of `socket`, a connected Unix
+/// stream socket, as the kernel recorded it at `connect` or `listen`, so a
+/// listener that is stopped or hung is named as well. `None` when the
+/// kernel refuses, for a descriptor that is no such socket, and on every
+/// unix target but Linux, macOS, iOS and FreeBSD, which have no call that
+/// reads it.
+#[cfg(unix)]
+pub fn peer_pid(socket: std::os::fd::BorrowedFd<'_>) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    let pid = rustix::net::sockopt::socket_peercred(socket)
+        .ok()
+        .map(|cred| cred.pid.as_raw_pid());
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let pid = {
+        use std::os::fd::AsRawFd;
+        let mut pid: libc::pid_t = 0;
+        let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::pid_t>()).ok()?;
+        // SAFETY: `pid` and `len` outlive the call that writes them, and
+        // `len` names the size of `pid`.
+        #[allow(unsafe_code)]
+        let read = unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERPID,
+                (&raw mut pid).cast(),
+                &raw mut len,
+            )
+        };
+        (read == 0).then_some(pid)
+    };
+    #[cfg(target_os = "freebsd")]
+    let pid = {
+        use std::os::fd::AsRawFd;
+        // `SOL_LOCAL`, which the libc crate does not export on FreeBSD
+        const SOL_LOCAL: libc::c_int = 0;
+        let mut cred = std::mem::MaybeUninit::<libc::xucred>::zeroed();
+        let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::xucred>()).ok()?;
+        // SAFETY: `cred` and `len` outlive the call that writes them, and
+        // `len` names the size of `cred`. An all-zero `xucred` is a valid
+        // value, and `cr_pid` is the union member `LOCAL_PEERCRED` writes.
+        #[allow(unsafe_code)]
+        unsafe {
+            let read = libc::getsockopt(
+                socket.as_raw_fd(),
+                SOL_LOCAL,
+                libc::LOCAL_PEERCRED,
+                cred.as_mut_ptr().cast(),
+                &raw mut len,
+            );
+            let cred = cred.assume_init();
+            (read == 0 && cred.cr_version == libc::XUCRED_VERSION)
+                .then_some(cred.cr_pid__c_anonymous_union.cr_pid)
+        }
+    };
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd"
+    )))]
+    let pid: Option<i32> = {
+        let _ = socket;
+        None
+    };
+    pid.and_then(|pid| u32::try_from(pid).ok())
 }
 
 /// Sends `SIGKILL` to `pid`, a process this one did not spawn and so cannot
@@ -1066,6 +1248,25 @@ mod tests {
         }
     }
 
+    /// The peer of a connected socket is named by its pid where the kernel
+    /// records one, and a descriptor that is no socket names none.
+    #[cfg(unix)]
+    #[test]
+    fn the_peer_of_a_connected_socket_is_named_by_its_pid() {
+        use std::os::fd::AsFd;
+        let (near, _far) = std::os::unix::net::UnixStream::pair().unwrap();
+        let expected = cfg!(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd"
+        ))
+        .then(std::process::id);
+        assert_eq!(super::peer_pid(near.as_fd()), expected);
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert_eq!(super::peer_pid(file.as_fd()), None);
+    }
+
     #[cfg(unix)]
     #[test]
     fn kill_pid_of_a_reaped_process_signals_nothing() {
@@ -1082,6 +1283,72 @@ mod tests {
         assert!(
             cfg!(not(target_os = "linux")) || !asked,
             "a pid no process holds was checked"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_child_leads_its_own_session_on_null_stdio_and_is_reaped() {
+        use rustix::process::{getsid, kill_process, Pid, Signal};
+        let mut sleeper = std::process::Command::new("sleep");
+        sleeper.arg("60");
+        let pid = super::spawn_detached(sleeper).unwrap().pid();
+        let raw = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+        let session = getsid(Some(raw));
+        #[cfg(target_os = "linux")]
+        let streams: Vec<_> = (0..3)
+            .map(|fd| std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok())
+            .collect();
+        kill_process(raw, Signal::KILL).unwrap();
+        assert_eq!(session.unwrap(), raw, "the child shares a session");
+        #[cfg(target_os = "linux")]
+        for (fd, to) in streams.iter().enumerate() {
+            assert_eq!(
+                to.as_deref(),
+                Some(std::path::Path::new("/dev/null")),
+                "fd {fd}"
+            );
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while super::pid_running(pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the killed child was never reaped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A detached child's group is killed while the child is unreaped, and
+    /// nothing is sent once it has been reaped.
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_childs_group_is_killed_until_it_is_reaped() {
+        let mut shell = std::process::Command::new("sh");
+        shell.args(["-c", "sleep 60 & echo $! > \"$0\"; wait", "/dev/null"]);
+        let detached = super::spawn_detached(shell).unwrap();
+        assert!(
+            detached.kill_group().unwrap(),
+            "the group was not signalled"
+        );
+        let reaped_by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while super::pid_running(detached.pid()) {
+            assert!(
+                std::time::Instant::now() < reaped_by,
+                "the child was never reaped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        while !*detached.reaped.lock().unwrap() {
+            assert!(
+                std::time::Instant::now() < reaped_by,
+                "the reap was never marked"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !detached.kill_group().unwrap(),
+            "a reaped child's group was signalled"
         );
     }
 

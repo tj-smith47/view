@@ -1,0 +1,12 @@
+#!/bin/sh
+# A stand-in for an editor that starts and never listens, with a child of
+# its own: for the session spawn that has to kill a server it cannot attach
+# to, and every process of the server's group with it. It writes its pid to
+# the file `VIEW_MUTE_PID` names and its child's to that name with `.child`
+# after it, so the test can see the kill.
+set -eu
+
+sleep 30 &
+echo "$!" > "$VIEW_MUTE_PID.child"
+echo "$$" > "$VIEW_MUTE_PID"
+exec sleep 30

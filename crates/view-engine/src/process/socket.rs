@@ -24,7 +24,7 @@ const SOCKET_NAME: &str = "nvim.sock";
 /// The bytes a socket path may hold, its terminating NUL included: macOS's
 /// `sun_path` is 104 bytes, the shortest of the unixes view runs on.
 #[cfg(unix)]
-const SOCKET_PATH_MAX: usize = 104;
+pub(crate) const SOCKET_PATH_MAX: usize = 104;
 
 /// The far side's half of a remote spawn, run as `sh -c` with the editor's
 /// program and arguments as its positional parameters.
@@ -39,6 +39,7 @@ const SOCKET_PATH_MAX: usize = 104;
 /// missing file keeps the directory. Those checks get one second in all: a
 /// check still running when that second is up is killed within a tenth of a
 /// second of it, and one that dies of a signal ends the checking at once.
+/// The sessions directory is kept, as it is here.
 /// Past either, every directory still holding a socket is kept unchecked, so
 /// an editor that hangs costs the spawn one second for the whole sweep. A
 /// directory with no socket is removed without a check. A path too long for
@@ -53,7 +54,7 @@ s=$b/$$/nvim.sock; \
 if [ ${#s} -lt 104 ] && (umask 077 && mkdir -p \"$b/$$\") 2>/dev/null \
 && [ -O \"${b%/view}\" ] && [ -O \"$b\" ]; then \
 t=$b/$$/late; d=; \
-for e in \"$b\"/*; do p=${e##*/}; \
+for e in \"$b\"/*; do p=${e##*/}; [ \"$p\" != sessions ] || continue; \
 kill -0 \"${p%%.*}\" 2>/dev/null || { [ -S \"$e/nvim.sock\" ] && { \
 [ -e \"$t\" ] || { [ -n \"$d\" ] || { (sleep 1; : >\"$t\") \
 </dev/null >/dev/null 2>&1 & d=$!; }; \
@@ -254,7 +255,7 @@ pub(super) fn link_default_address(_socket: Option<&mut SocketDir>, _pid: u32) {
 /// taken: nvim then puts each editor's default socket one directory further
 /// down, in a directory of its own.
 #[cfg(unix)]
-fn runtime_root() -> Option<(PathBuf, bool)> {
+pub(crate) fn runtime_root() -> Option<(PathBuf, bool)> {
     match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) if !dir.is_empty() => Some((PathBuf::from(dir), false)),
         _ => {
@@ -273,6 +274,7 @@ fn runtime_root() -> Option<(PathBuf, bool)> {
 /// local engine's directory is named `<view pid>.<n>` and a remote one's
 /// `<editor pid>`, so the pid before the first dot is the process whose life
 /// the directory lasts for.
+/// The sessions directory (`crate::sessions::SESSIONS_DIR`) is kept.
 #[cfg(unix)]
 fn sweep(views: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(views) else {
@@ -280,6 +282,10 @@ fn sweep(views: &std::path::Path) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
+        // the detachable sessions, whose servers outlive every view
+        if name == crate::sessions::SESSIONS_DIR {
+            continue;
+        }
         let pid = name
             .to_str()
             .and_then(|name| name.split('.').next())
@@ -378,7 +384,7 @@ const CONNECT_WAIT: Duration = Duration::from_millis(100);
 /// Connects to the socket at `path`, hanging up once the connection is
 /// dropped. A refusal means no server is behind the file.
 #[cfg(unix)]
-pub(super) fn connect(path: &std::path::Path) -> rustix::io::Result<std::os::fd::OwnedFd> {
+pub(crate) fn connect(path: &std::path::Path) -> rustix::io::Result<std::os::fd::OwnedFd> {
     use rustix::net::{sockopt, AddressFamily, SocketAddrUnix, SocketType};
     let fd = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
     // a server that is stopped with its queue full holds a blocking connect
@@ -529,6 +535,34 @@ mod tests {
             assert!(held.len() < 64, "a backlog of 0 never filled");
         }
         held
+    }
+
+    #[test]
+    fn both_sweeps_keep_the_sessions_directory() {
+        let scratch = view_test_support::ScratchDir::for_sockets("sweep-sessions").unwrap();
+        let runtime = scratch.path().join("rt");
+        let views = runtime.join("view");
+        let sessions = views.join(crate::sessions::SESSIONS_DIR);
+        std::fs::create_dir_all(&sessions).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        for dir in [&runtime, &views, &sessions] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        sweep(&views);
+        assert!(sessions.exists(), "this side's sweep removed the sessions");
+        let status = std::process::Command::new("sh")
+            .args(["-c", REMOTE_LISTEN_SCRIPT, "sh"])
+            .arg(EngineConfig::default().nvim_bin)
+            .args(["--clean", "--headless", "-c", "qa!"])
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the far side's editor failed: {status}");
+        assert!(
+            sessions.exists(),
+            "the far side's sweep removed the sessions"
+        );
     }
 
     #[test]

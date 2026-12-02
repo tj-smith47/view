@@ -18,6 +18,10 @@ struct Recorded {
     /// A quit arrived, whatever outranked it, which a `connect` kept over
     /// it still carries.
     quit_seen: bool,
+    /// The status the quit announced it leaves with.
+    quit_code: Option<i32>,
+    /// View asked for the detach, as `:View session detach` does.
+    detach_asked: bool,
 }
 
 impl LeaveSlot {
@@ -33,6 +37,41 @@ impl LeaveSlot {
         if let Some(EngineLeave::Connecting { quit_announced, .. }) = &mut recorded.kept {
             *quit_announced = recorded.quit_seen;
         }
+    }
+
+    /// Records the quit an announcement carries, with the status it
+    /// leaves with when it names one.
+    pub(crate) fn record_quit(&self, code: Option<i32>) {
+        self.record(EngineLeave::Quit);
+        self.recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .quit_code = code;
+    }
+
+    /// Records a detach view asked for.
+    pub(crate) fn record_detach_asked(&self) {
+        self.record(EngineLeave::Detached);
+        self.recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .detach_asked = true;
+    }
+
+    /// Whether view asked for the detach.
+    pub(crate) fn detach_asked(&self) -> bool {
+        self.recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .detach_asked
+    }
+
+    /// The status the announced quit leaves with, when it named one.
+    pub(crate) fn quit_code(&self) -> Option<i32> {
+        self.recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .quit_code
     }
 
     /// What was recorded, or [`EngineLeave::Unannounced`] when nothing was.
@@ -77,6 +116,34 @@ pub(crate) fn scan_lifecycle(params: &[Value]) -> Option<EngineLeave> {
         }
     }
     found
+}
+
+impl super::EngineHandle {
+    /// Detaches nvim from this connection: records the leave as a detach,
+    /// then sends `:detach`, which closes the channel and leaves the server
+    /// running.
+    ///
+    /// # Errors
+    ///
+    /// `EngineError::Closed` once the connection's writer has exited.
+    pub fn detach(&self) -> Result<(), super::EngineError> {
+        self.leave.record_detach_asked();
+        self.notify("nvim_command", vec![Value::from("detach")])
+    }
+
+    /// Whether the detach this connection left by was [`detach`](Self::detach)'s,
+    /// and not one typed in nvim.
+    #[must_use]
+    pub fn detach_asked(&self) -> bool {
+        self.leave.detach_asked()
+    }
+
+    /// The status nvim announced it leaves with, `None` before an announced
+    /// quit or when it named none.
+    #[must_use]
+    pub fn quit_code(&self) -> Option<i32> {
+        self.leave.quit_code()
+    }
 }
 
 fn first_arg(args: &Value) -> Option<&Value> {

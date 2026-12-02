@@ -111,6 +111,8 @@ pub struct Overrides {
     pub appname: Option<String>,
     /// `--single-grid`.
     pub single_grid: Option<bool>,
+    /// `--detachable`, and `--session`, which implies it.
+    pub detachable: Option<bool>,
     /// `--panes`. Doubly optional the way the file layer is: `Some(None)`
     /// is the word `auto`.
     pub panes: Option<Option<Panes>>,
@@ -162,6 +164,8 @@ pub struct ResolvedEngine {
     pub appname: Resolved<Option<String>>,
     /// Whether to attach without `ext_multigrid`.
     pub single_grid: Resolved<bool>,
+    /// Whether the session's server outlives view, for a later reattach.
+    pub detachable: Resolved<bool>,
 }
 
 /// Every key this crate resolves, each with the reason it is that answer.
@@ -320,6 +324,19 @@ pub fn resolve_with(
                 &mut notices,
             ),
             file.engine.single_grid,
+            false,
+        ),
+        detachable: layer(
+            flags.detachable,
+            env_read(
+                env,
+                "engine",
+                "detachable",
+                BOOL_EXPECTED,
+                parse_bool,
+                &mut notices,
+            ),
+            file.engine.detachable,
             false,
         ),
     };
@@ -1132,19 +1149,7 @@ fn env_value_desktop(env: &dyn Fn(&str) -> Option<String>, chord_id: &str) -> Op
     env(&env_name(row)).map(|value| value.trim().to_string())
 }
 
-/// A switch's value, or `None` for text that is not one.
-///
-/// A value this cannot read falls through to the layer below rather than
-/// failing the session: an environment view cannot parse is the same kind
-/// of mistake as a mistyped `tree_width`, and neither is a reason to
-/// refuse to open a file.
-pub(super) fn parse_bool(value: &str) -> Option<bool> {
-    match value.to_ascii_lowercase().as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
-}
+pub(super) use view_core::config::parse_bool;
 
 /// A sidebar width, clamped the way the file layer clamps one, or `None`
 /// for text that is not a whole number -- which falls through to the layer
@@ -1897,6 +1902,7 @@ mod tests {
             // second, and a fixture that spelled it could not show the
             // second reaching its key
             panes: Some(Some(Panes::Nvim)),
+            detachable: Some(true),
         };
         let resolved = resolve_with(&ViewConfig::defaults(), &flags, &every_key_set);
         for key in keys().iter().filter(|key| key.flag.is_some()) {

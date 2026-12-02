@@ -13,6 +13,8 @@ pub mod process;
 pub mod reaper;
 pub mod redraw_log;
 pub mod rpc;
+#[cfg(unix)]
+pub mod sessions;
 pub mod stall;
 mod swap_off;
 #[cfg(all(unix, feature = "bench-taps"))]
