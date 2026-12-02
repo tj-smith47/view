@@ -708,10 +708,10 @@ fn unattached(leave: EngineLeave, remote: bool) -> Option<Unattached> {
 const STOP_STEP: Duration = Duration::from_millis(10);
 
 /// Stops the server listening at `listen` with one
-/// `nvim --server ADDR --remote-expr "execute('qa!')"` run through `nvim`,
-/// and returns whether that client exited within `within`. A client still
-/// running then is killed. The client listens in a socket directory of its
-/// own, removed once it is reaped, where one can be made.
+/// `nvim --headless --server ADDR --remote-expr "execute('qa!')"` run
+/// through `nvim`, and returns whether that client exited within `within`.
+/// A client still running then is killed. The client listens in a socket
+/// directory of its own, removed once it is reaped, where one can be made.
 ///
 /// # Errors
 ///
@@ -720,7 +720,10 @@ const STOP_STEP: Duration = Duration::from_millis(10);
 fn stop_restarted(nvim: &OsStr, listen: &str, within: Duration) -> std::io::Result<bool> {
     let socket = view_engine::SocketDir::create();
     let mut command = std::process::Command::new(nvim);
-    command.args(["--server", listen]);
+    // without a UI of its own: on Windows that UI is drawn on the console
+    // the client inherits, which is the terminal view paints, and it waits
+    // out the terminal queries no console there answers
+    command.args(["--headless", "--server", listen]);
     if let Some(socket) = &socket {
         // nvim takes the rest of the command line after a `--remote` flag as
         // the request's own arguments
@@ -1552,12 +1555,13 @@ mod tests {
         assert!(matches!(stopped, Ok(true)), "{stopped:?}");
         let argv = std::fs::read_to_string(format!("{listen}.argv")).unwrap();
         let args: Vec<&str> = argv.lines().collect();
-        let [server, at, own, socket, remote, expr] = args[..] else {
-            panic!("one remote quit with a socket of its own: {args:?}");
+        let [headless, server, at, own, socket, remote, expr] = args[..] else {
+            panic!("one headless remote quit with a socket of its own: {args:?}");
         };
         assert_eq!(
-            [server, at, own, remote, expr],
+            [headless, server, at, own, remote, expr],
             [
+                "--headless",
                 "--server",
                 listen,
                 "--listen",

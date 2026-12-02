@@ -2,7 +2,10 @@
 //! (`bridge_live.rs`, `mappings_live.rs`, `picker_preview_live.rs`,
 //! `supersede_live.rs`, `supervision_live.rs`): a scratch config-fixture writer, an
 //! engine-plus-pump spawn, and the predicate-drain wait loop each of those
-//! files re-derived on its own before this existed.
+//! files re-derived on its own before this existed, and the launch of the
+//! view binary in a pty with the wait on its screen and the questions put
+//! to an editor over its address that `lifecycle_live.rs` and
+//! `lifecycle_live_windows.rs` share.
 //!
 //! Compiled separately into each test binary that declares `mod common;`,
 //! so a helper only one of them needs reads as dead code in the others --
@@ -11,13 +14,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
+use portable_pty::CommandBuilder;
 use view_core::msg::Msg;
 use view_engine::process::{Engine, EngineConfig};
 use view_engine::DamagePump;
-use view_test_support::ScratchDir;
+use view_oracle::PtySession;
+use view_test_support::{host_deadline, ScratchDir};
 
 /// A scratch config directory holding `init.lua` with `contents` -- the
 /// fixture shape `bridge_live`, `mappings_live`, and `supersede_live` each
@@ -107,4 +113,89 @@ pub fn drain_until<T>(
 #[must_use]
 pub fn isolated_reading(init_lua: &Path) -> EngineConfig {
     EngineConfig::isolated().with_arg("-u").with_arg(init_lua)
+}
+
+/// The view binary on the full tier reading `init`, run in `home` with
+/// every XDG root under it.
+pub fn view_command(home: &ScratchDir, init: &Path) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_view"));
+    cmd.args(["--tier", "full", "-u"]);
+    cmd.arg(init);
+    cmd.cwd(home.path());
+    // on Windows the builder takes PATH from the registry, which names none
+    // of the editors the test run was given
+    if let Some(path) = std::env::var_os("PATH") {
+        cmd.env("PATH", path);
+    }
+    for (name, dir) in [
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+    ] {
+        let path = home.join(dir);
+        std::fs::create_dir_all(&path).unwrap();
+        cmd.env(name, path);
+    }
+    cmd
+}
+
+/// Blocks on `session`'s output until `ready` holds, re-checking at each
+/// chunk view writes and at least every 50 ms.
+pub fn wait_until(
+    session: &mut PtySession,
+    budget: Duration,
+    mut ready: impl FnMut(&mut PtySession) -> bool,
+) -> bool {
+    let deadline = Instant::now() + host_deadline(budget);
+    loop {
+        if ready(session) {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        let mut first = true;
+        let _ = session.wait_for_screen(remaining.min(Duration::from_millis(50)), |_| {
+            !std::mem::take(&mut first)
+        });
+    }
+}
+
+/// How long an outside `nvim --server` client may run before it is killed.
+const CLIENT_BUDGET: Duration = Duration::from_secs(10);
+
+/// What `nvim --headless --server address --remote-expr expr` printed, or
+/// `None` when the server did not answer. Killed and reaped at
+/// [`CLIENT_BUDGET`].
+pub fn try_remote_expr(address: &str, expr: &str) -> Option<String> {
+    // headless, since on Windows a client with a UI prints its answer
+    // through that UI and never to the pipe read here
+    let mut child = Command::new("nvim")
+        .args(["--headless", "--server", address, "--remote-expr", expr])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
+        let _ = tx.send(out);
+    });
+    let answer = rx.recv_timeout(host_deadline(CLIENT_BUDGET));
+    if answer.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok()?;
+    let out = answer.ok()?;
+    status.success().then(|| out.trim().to_owned())
+}
+
+/// The pid the server at `address` reports.
+pub fn pid_at(address: &str) -> Option<u32> {
+    try_remote_expr(address, "getpid()")?.parse().ok()
 }

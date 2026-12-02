@@ -81,7 +81,7 @@ const NO_SOCKET_LEFT: &[(&str, &str, &str)] = &[
          directory",
     ),
     (
-        "view/tests/lifecycle_live.rs",
+        "view/tests/common/mod.rs",
         "try_remote_expr",
         "`--server` with `--remote-expr` is a client and starts no server",
     ),

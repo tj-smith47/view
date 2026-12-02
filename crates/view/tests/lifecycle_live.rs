@@ -10,11 +10,13 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use portable_pty::CommandBuilder;
+use common::{pid_at, try_remote_expr, view_command, wait_until};
 use view_oracle::PtySession;
 use view_test_support::{host_deadline, ScratchDir};
 
@@ -42,9 +44,6 @@ const STOPS: &str = "The previous engine stops when view exits";
 /// How long after a `:connect` its notice may still arrive: the wait on the
 /// engine it left, with room to paint.
 const NOTICE_WAIT: Duration = view_engine::process::DEFAULT_SHUTDOWN_TIMEOUT.saturating_mul(4);
-
-/// How long an outside `nvim --server` client may run before it is killed.
-const CLIENT_BUDGET: Duration = Duration::from_secs(10);
 
 /// One launch: its scratch home, its runtime directory and its pty session.
 struct Launch {
@@ -140,22 +139,9 @@ fn launch(label: &str, files: &[&str]) -> Launch {
     let runtime = ScratchDir::for_sockets(&format!("{label}-run")).unwrap();
     let init = home.join("init.lua");
     std::fs::write(&init, init_lua(&home.join("vimenter.txt"))).unwrap();
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_view"));
-    cmd.args(["--tier", "full", "-u"]);
-    cmd.arg(&init);
+    let mut cmd = view_command(&home, &init);
     for file in files {
         cmd.arg(home.join(file));
-    }
-    cmd.cwd(home.path());
-    for (name, dir) in [
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_CACHE_HOME", "cache"),
-    ] {
-        let path = home.join(dir);
-        std::fs::create_dir_all(&path).unwrap();
-        cmd.env(name, path);
     }
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
     let session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
@@ -293,60 +279,6 @@ fn gone(pid: u32) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     true
-}
-
-/// What `nvim --server address --remote-expr expr` printed, or `None` when
-/// the server did not answer. Killed and reaped at [`CLIENT_BUDGET`].
-fn try_remote_expr(address: &str, expr: &str) -> Option<String> {
-    let mut child = Command::new("nvim")
-        .args(["--server", address, "--remote-expr", expr])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
-        let _ = tx.send(out);
-    });
-    let answer = rx.recv_timeout(host_deadline(CLIENT_BUDGET));
-    if answer.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait().ok()?;
-    let out = answer.ok()?;
-    status.success().then(|| out.trim().to_owned())
-}
-
-/// The pid the server at `address` reports.
-fn pid_at(address: &str) -> Option<u32> {
-    try_remote_expr(address, "getpid()")?.parse().ok()
-}
-
-/// Blocks on `session`'s output until `ready` holds, re-checking at each
-/// chunk view writes and at least every 50 ms.
-fn wait_until(
-    session: &mut PtySession,
-    budget: Duration,
-    mut ready: impl FnMut(&mut PtySession) -> bool,
-) -> bool {
-    let deadline = Instant::now() + host_deadline(budget);
-    loop {
-        if ready(session) {
-            return true;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return false;
-        }
-        let mut first = true;
-        let _ = session.wait_for_screen(remaining.min(Duration::from_millis(50)), |_| {
-            !std::mem::take(&mut first)
-        });
-    }
 }
 
 #[test]

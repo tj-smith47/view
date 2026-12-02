@@ -117,6 +117,14 @@ rustix = { version = "1", default-features = false, features = [
     "termios",
 ] }
 
+# tests/lifecycle_live_windows.rs lists the processes under the view it
+# runs with a Toolhelp snapshot.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
+
 [dev-dependencies]
 # The same view-engine, with the constructor that builds a connection over
 # an arbitrary reader/writer pair rather than a spawned nvim (see that

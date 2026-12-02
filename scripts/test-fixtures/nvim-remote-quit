@@ -1,9 +1,14 @@
 #!/bin/sh
-# A stand-in for `nvim --server ADDR --remote-expr EXPR`, for the tests of
-# the quit view sends to the server a restart started. It writes its
+# A stand-in for `nvim --headless --server ADDR --remote-expr EXPR`, for the
+# tests of the quit view sends to the server a restart started. It writes its
 # arguments, one per line, to `ADDR.argv` and its pid to `ADDR.pid`. An ADDR
 # ending in `hang` never returns.
-addr=$2
+addr=
+prev=
+for arg in "$@"; do
+  if [ "$prev" = --server ]; then addr=$arg; fi
+  prev=$arg
+done
 printf '%s\n' "$@" >"$addr.argv"
 echo $$ >"$addr.pid"
 case $addr in
