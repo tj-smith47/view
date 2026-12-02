@@ -509,7 +509,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         // RedrawReady, and the exit status behind EngineStopped, before
         // update() ever sees them. EngineStopped still arrives here when the
         // loop judged the stop a death rather than the session's own ending
-        // (`SupervisionState::note_engine_stop`) -- the fold that acts on it
+        // (`SupervisionState::note_engine_leave`) -- the fold that acts on it
         // is the liveness reading a later pass takes, never this arm.
         // EngineReady is consumed even earlier, by startup's pre-attach
         // draining loop, before the steady-state loop this match belongs to

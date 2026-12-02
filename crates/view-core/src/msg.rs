@@ -10,12 +10,14 @@
 //!     Ok(Msg::EngineStopped { generation, .. }) if generation != engine.generation() => continue,
 //!     Ok(Msg::EngineStopped { generation, reason }) => {
 //!         let exit = engine.wait_exit();
-//!         let recoverable = model
-//!             .supervision
-//!             .note_engine_stop(exit, engine.handle.announced_exit());
+//!         let verdict = model.supervision.note_engine_leave(exit, engine.handle.leave());
 //!         model.fatal_reason = reason.clone();
 //!         // a death goes to supervision; an exit the user asked for ends the session
-//!         if recoverable { Msg::EngineStopped { generation, reason } } else { Msg::EngineDown(exit) }
+//!         if verdict.recovers() {
+//!             Msg::EngineStopped { generation, reason }
+//!         } else {
+//!             Msg::EngineDown(exit)
+//!         }
 //!     }
 //!     Ok(m) => m,
 //!     Err(_) => Msg::EngineDown(ExitInfo { code: None, by_signal: false }),
@@ -48,7 +50,7 @@ pub enum Msg {
     /// Reader token: engine stream ended; the loop resolves `ExitInfo` and,
     /// with it, whether this stop is a death to recover from or the
     /// session's own ending
-    /// ([`SupervisionState::note_engine_stop`](crate::native::supervision::SupervisionState::note_engine_stop)).
+    /// ([`SupervisionState::note_engine_leave`](crate::native::supervision::SupervisionState::note_engine_leave)).
     /// A death reaches `update()` as this same message and is acted on by
     /// the liveness fold a later pass takes; an exit is resolved into
     /// [`EngineDown`](Self::EngineDown) before `update()` sees anything.
@@ -1374,9 +1376,61 @@ pub struct ExitInfo {
     /// status. The process exit code the bin crate reports is computed from
     /// `code` alone, but this is what separates an engine that died from one
     /// that was told to stop: see
-    /// [`SupervisionState::note_engine_stop`](crate::native::supervision::SupervisionState::note_engine_stop),
+    /// [`SupervisionState::note_engine_leave`](crate::native::supervision::SupervisionState::note_engine_leave),
     /// which recovers only from the former.
     pub by_signal: bool,
+}
+
+/// Why the engine's channel closed, as the engine announced it before EOF.
+///
+/// More than one can arrive before EOF, and the highest [`rank`](Self::rank)
+/// wins: `Restarting` and `Connecting` (an address to go to), then `Quit`
+/// (`VimLeavePre`, so the server is ending), then `Detached` (`error_exit`
+/// with code 0 and nothing else), then `Unannounced`. Of two equal ranks the
+/// first recorded is kept. `:restart` sends its event and then fires
+/// `VimLeavePre`; `:connect` sends its event and then `error_exit 0`.
+/// `:connect!` fires `VimLeavePre` as well, but only once the channel has
+/// closed, so its quit does not reach view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EngineLeave {
+    /// The channel closed with no announcement: a crash or a kill.
+    Unannounced,
+    /// `VimLeavePre` announced a quit.
+    Quit,
+    /// The engine sent `error_exit` with code 0 and no quit: a `:detach`.
+    Detached,
+    /// The engine sent `restart`; the new server listens at `listen`.
+    Restarting { listen: String },
+    /// The engine sent `connect` (`:connect {addr}`), with the address as
+    /// typed. `quit_announced` is set when a `VimLeavePre` also arrived,
+    /// before the `connect` or after it.
+    Connecting { addr: String, quit_announced: bool },
+}
+
+impl EngineLeave {
+    /// Where this leave stands in the precedence the type states: a higher
+    /// rank replaces a lower one.
+    #[must_use]
+    pub fn rank(&self) -> u8 {
+        match self {
+            Self::Restarting { .. } | Self::Connecting { .. } => 3,
+            Self::Quit => 2,
+            Self::Detached => 1,
+            Self::Unannounced => 0,
+        }
+    }
+
+    /// Whether this leave carries an announced quit: the server ends on its
+    /// own, so nothing is left for view to stop.
+    #[must_use]
+    pub fn announces_quit(&self) -> bool {
+        match self {
+            Self::Quit | Self::Restarting { .. } => true,
+            Self::Connecting { quit_announced, .. } => *quit_announced,
+            Self::Detached | Self::Unannounced => false,
+        }
+    }
 }
 
 /// The leader nvim uses when `g:mapleader` is unset or empty.

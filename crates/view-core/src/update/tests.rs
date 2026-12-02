@@ -16,7 +16,8 @@ use crate::grid::registry::{GridId, GLOBAL_GRID};
 use crate::hl::HlAttr;
 use crate::model::{CmdlineState, MouseCapture, OverlayId, OverlayKind};
 use crate::msg::{
-    BufferHandle, ExitInfo, MouseInput, RegisterType, ReplyToken, ReplyValue, TabpageDestination,
+    BufferHandle, EngineLeave, ExitInfo, MouseInput, RegisterType, ReplyToken, ReplyValue,
+    TabpageDestination,
 };
 use crate::native::ai_event::{
     AgentId, AiCommand, AiEvent, PermissionOption, PermissionOptionKind, PermissionOutcome,
@@ -14456,12 +14457,12 @@ fn unattended_recovery_gives_up_after_the_bound_and_asks_instead() {
 #[test]
 fn quitting_a_dead_engine_leaves_with_the_status_nvim_reported() {
     let mut m = attended_model();
-    let _ = m.supervision.note_engine_stop(
+    let _ = m.supervision.note_engine_leave(
         ExitInfo {
             code: Some(137),
             by_signal: true,
         },
-        false,
+        EngineLeave::Unannounced,
     );
     let _ = update(
         &mut m,

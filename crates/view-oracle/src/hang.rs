@@ -972,8 +972,12 @@ impl HangSession {
                 return None
             }
             Msg::EngineStopped { generation, reason } => {
-                let (exit, announced) = self.engine.stop_report();
-                self.lost = self.model.supervision.note_engine_stop(exit, announced);
+                let (exit, leave) = self.engine.leave_report();
+                self.lost = self
+                    .model
+                    .supervision
+                    .note_engine_leave(exit, leave)
+                    .recovers();
                 Msg::EngineStopped { generation, reason }
             }
             other => other,

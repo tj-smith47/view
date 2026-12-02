@@ -918,7 +918,7 @@ fn wait_for_msg_unified(
 /// the child is still running and so there is no stop to resolve.
 ///
 /// Observes the child rather than stopping it
-/// ([`Engine::stop_report_if_exited`], never `stop_report`): the only caller
+/// ([`Engine::leave_report_if_exited`], never `leave_report`): the only caller
 /// is the failed-write arm, which holds evidence about a pipe and none about
 /// the process behind it.
 ///
@@ -926,11 +926,8 @@ fn wait_for_msg_unified(
 /// dispatch sites: three copies of "what counts as a stop" is exactly the
 /// drift `step` exists to prevent.
 pub(crate) fn engine_stop(engine: &mut Engine) -> Option<crate::recovery::EngineStop> {
-    let (exit, announced_exit) = engine.stop_report_if_exited()?;
-    Some(crate::recovery::EngineStop {
-        exit,
-        announced_exit,
-    })
+    let (exit, leave) = engine.leave_report_if_exited()?;
+    Some(crate::recovery::EngineStop { exit, leave })
 }
 
 /// Whether `received` is the stop of the engine a branch stopped on
@@ -1010,10 +1007,11 @@ fn intake(
             // the `qa!` send is a harmless no-op and the first `try_wait`
             // typically finds the child already exited.
             let exit = engine.wait_exit();
-            let announced = engine.handle.announced_exit();
-            let recoverable = model.supervision.note_engine_stop(exit, announced);
+            let leave = engine.handle.leave();
+            let verdict = model.supervision.note_engine_leave(exit, leave.clone());
+            let recoverable = verdict.recovers();
             crate::vlog::log_with("engine", || {
-                format!("stop from the reader announced={announced} recoverable={recoverable}")
+                format!("stop from the reader leave={leave:?} verdict={verdict:?}")
             });
             // stashed on the model rather than reported here: this loop
             // runs behind the terminal's raw-mode alternate screen, so

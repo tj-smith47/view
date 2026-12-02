@@ -303,7 +303,7 @@ fn wait_exit_resolves_a_normally_exiting_child() {
 /// end it.
 ///
 /// The bug this pins had the runtime resolve every failed write by calling
-/// `stop_report`, whose `wait_exit` opens with `qa!`. Against a live nvim
+/// `leave_report`, whose `wait_exit` opens with `qa!`. Against a live nvim
 /// that is not a diagnosis, it is a cause of death: nvim runs `VimLeavePre`,
 /// the exit comes back announced and clean, and the caller reads a transient
 /// write error as the user's own `:q` and leaves 0 with nothing on screen to
@@ -319,7 +319,7 @@ fn a_live_child_reports_no_stop_and_is_not_asked_to_quit() {
         .unwrap();
 
     assert!(
-        engine.stop_report_if_exited().is_none(),
+        engine.leave_report_if_exited().is_none(),
         "a running child has no stop to report, and saying otherwise is what \
          turns a write error into an exit"
     );
@@ -333,7 +333,7 @@ fn a_live_child_reports_no_stop_and_is_not_asked_to_quit() {
          it was supposed to be observing"
     );
     assert!(
-        engine.stop_report_if_exited().is_none(),
+        engine.leave_report_if_exited().is_none(),
         "asking twice must not be what kills it either"
     );
 
@@ -366,7 +366,7 @@ fn a_child_whose_connection_closed_is_reported_as_a_stop_not_a_broken_write() {
     assert!(engine.handle.command("qa!").is_err());
 
     let (exit, _) = engine
-        .stop_report_if_exited()
+        .leave_report_if_exited()
         .expect("a connection that has closed is a stop, whatever try_wait has caught up with");
     assert_eq!(exit.code, Some(0), "nvim's own status, got {exit:?}");
     orphan_guard.disarm();

@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use crate::msg::ExitInfo;
+use crate::msg::{EngineLeave, ExitInfo};
 use crate::native::views::PromptView;
 
 /// How long a wedge must persist before the sticky banner escalates into the
@@ -158,7 +158,7 @@ pub enum WedgeKind {
     /// straight to a quit, what makes that routing honest is the restart
     /// behind [`SupervisionChoice::Restart`], and what keeps it from
     /// respawning an editor its user just closed is
-    /// [`SupervisionState::note_engine_stop`].
+    /// [`SupervisionState::note_engine_leave`].
     Dead,
 }
 
@@ -688,6 +688,37 @@ pub fn swap_error_outcome(error: &str) -> SwapOutcome {
 /// lets the user decide instead of restarting forever behind their back.
 pub const AUTOMATIC_RECOVERY_ATTEMPTS: u32 = 3;
 
+/// What a stopped engine's leave means for the session
+/// ([`SupervisionState::note_engine_leave`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StopVerdict {
+    /// A death: the restart and backoff path.
+    Recover,
+    /// The person quit: view exits.
+    Quit,
+    /// The engine detached from view and keeps running.
+    Detached,
+    /// The engine restarted itself on a new server at this address.
+    Restart(String),
+    /// The engine named a server to continue on, at `addr`; `quit_announced`
+    /// says the old server announced its own quit as well.
+    Connect { addr: String, quit_announced: bool },
+}
+
+impl StopVerdict {
+    /// Whether the session goes to the restart path: every stop but one
+    /// that carries an announced quit.
+    #[must_use]
+    pub fn recovers(&self) -> bool {
+        match self {
+            Self::Recover | Self::Detached => true,
+            Self::Connect { quit_announced, .. } => !quit_announced,
+            Self::Quit | Self::Restart(_) => false,
+        }
+    }
+}
+
 /// Supervision's per-session settings and its memory of the current wedge
 /// episode.
 ///
@@ -850,53 +881,48 @@ impl SupervisionState {
         self.recovered = self.recovered.saturating_add(1);
     }
 
-    /// Records what the engine's stop reported, and answers whether it is a
-    /// death to recover from or the session's own ending.
+    /// Records what the engine's stop reported, and turns how the engine
+    /// left into what the session does next.
     ///
     /// nvim exiting on its own terms is the ordinary way a view session
     /// ends: `:q`, `:qa` and `:cq 3` all reach this seam looking exactly
     /// like the process stopping, because that is what they are. Recovering
     /// from one of those would respawn the editor the user had just closed,
-    /// so what distinguishes a death is that the engine never said it was
-    /// leaving: `announced_exit` is nvim's own `VimLeavePre`, relayed over
-    /// the connection before it closed
-    /// ([`EngineHandle::announced_exit`](../../../view_engine/handle/struct.EngineHandle.html#method.announced_exit)).
-    /// Every ordinary exit path announces; nothing killed can.
+    /// so the session ends only on a leave that carries an announced quit
+    /// ([`StopVerdict::recovers`]): nvim's own `VimLeavePre`, relayed over
+    /// the connection before it closed. Every ordinary exit path announces;
+    /// nothing killed can.
     ///
-    /// That is the whole predicate, deliberately: an exit *status* cannot
-    /// carry this. A signal death is only reported as one on Unix, so a
-    /// predicate resting on it leaves supervision inert on Windows -- no
-    /// process death there could ever read as a death, and the
-    /// `[supervision]` switch would document behavior that platform cannot
-    /// reach.
+    /// An exit *status* cannot carry this. A signal death is only reported
+    /// as one on Unix, so a predicate resting on it leaves supervision inert
+    /// on Windows, and nvim ending with `exit(1)` because its own config
+    /// threw is announced and reads as the exit it is, where a status-based
+    /// reading had to guess between that and `:cq 1`.
     ///
-    /// It also closes the case an exit status never could: nvim ending with
-    /// `exit(1)` because its own config threw is announced (`VimLeavePre`
-    /// runs) and reads as the exit it is, where a status-based reading had
-    /// to guess between that and `:cq 1`.
-    ///
-    /// The announcement outranks the signal, rather than standing beside
-    /// it: a signal death nvim was never able to announce is already caught
-    /// by the announcement's absence, so the only stop the two readings
-    /// disagree about is one nvim announced *and then* died to a signal for
-    /// -- and the one thing that sends a signal to an engine mid-exit is
-    /// view's own shutdown backstop, expiring on a leave the config made
-    /// slow. Reading view's own kill as the engine's death respawns the
-    /// editor the user just closed, on top of a swap file the announced
-    /// exit had already cleaned up.
-    ///
-    /// One other stop reads as a session end because of that ordering: an
+    /// The announcement outranks the signal. The one thing that sends a
+    /// signal to an engine mid-exit is view's own shutdown backstop,
+    /// expiring on a leave the config made slow, and reading view's own kill
+    /// as the engine's death respawns the editor the user just closed, on
+    /// top of a swap file the announced exit had already cleaned up. An
     /// engine a stranger's `kill` reached after `VimLeavePre` had already
-    /// committed the exit. Offering to restart it would be wrong for the
-    /// same reason -- the session the user closed is closed, and its swap
-    /// file is gone with it. Nothing about that stop is hidden by the
-    /// reading: `VimLeavePre` is unconditional, the exit status still
-    /// travels in [`ExitInfo`] to whoever prints it, and the runtime still
-    /// records the stop's own reason as the session's fatal one.
+    /// committed the exit reads as a session end for the same reason; the
+    /// exit status still travels in [`ExitInfo`] to whoever prints it.
     #[must_use]
-    pub fn note_engine_stop(&mut self, exit: ExitInfo, announced_exit: bool) -> bool {
+    pub fn note_engine_leave(&mut self, exit: ExitInfo, leave: EngineLeave) -> StopVerdict {
         self.exit_code = exit.code;
-        !announced_exit
+        match leave {
+            EngineLeave::Unannounced => StopVerdict::Recover,
+            EngineLeave::Quit => StopVerdict::Quit,
+            EngineLeave::Detached => StopVerdict::Detached,
+            EngineLeave::Restarting { listen } => StopVerdict::Restart(listen),
+            EngineLeave::Connecting {
+                addr,
+                quit_announced,
+            } => StopVerdict::Connect {
+                addr,
+                quit_announced,
+            },
+        }
     }
 
     /// The reconnect sequence currently scheduled for this connection, if
@@ -1187,17 +1213,17 @@ mod tests {
 
     /// nvim announced it was leaving before the connection went, which is
     /// what every ordinary exit path does.
-    const ANNOUNCED: bool = true;
+    const ANNOUNCED: EngineLeave = EngineLeave::Quit;
     /// The connection went with nothing said, which is what a death is.
-    const SILENT: bool = false;
+    const SILENT: EngineLeave = EngineLeave::Unannounced;
 
     #[test]
     fn quitting_a_dead_engine_leaves_with_the_status_nvim_reported() {
         let mut state = SupervisionState::default();
         assert_eq!(state.exit_code(), 1, "an unreported exit is a failed one");
-        let _ = state.note_engine_stop(stop(Some(0), false), ANNOUNCED);
+        let _ = state.note_engine_leave(stop(Some(0), false), ANNOUNCED);
         assert_eq!(state.exit_code(), 0);
-        let _ = state.note_engine_stop(stop(Some(137), true), SILENT);
+        let _ = state.note_engine_leave(stop(Some(137), true), SILENT);
         assert_eq!(state.exit_code(), 137);
     }
 
@@ -1208,11 +1234,11 @@ mod tests {
     fn an_engine_told_to_stop_is_never_one_to_bring_back() {
         let mut state = SupervisionState::default();
         assert!(
-            !state.note_engine_stop(stop(Some(0), false), ANNOUNCED),
+            state.note_engine_leave(stop(Some(0), false), ANNOUNCED) == StopVerdict::Quit,
             ":q must end the session, not restart the engine"
         );
         assert!(
-            !state.note_engine_stop(stop(Some(3), false), ANNOUNCED),
+            state.note_engine_leave(stop(Some(3), false), ANNOUNCED) == StopVerdict::Quit,
             ":cq 3 chose that status deliberately and must be honoured"
         );
         assert_eq!(state.exit_code(), 3);
@@ -1220,7 +1246,7 @@ mod tests {
         // threw and it left with 1, which `:cq 1` also produces. The
         // announcement is what separates them, and it is present here
         assert!(
-            !state.note_engine_stop(stop(Some(1), false), ANNOUNCED),
+            state.note_engine_leave(stop(Some(1), false), ANNOUNCED) == StopVerdict::Quit,
             "an engine that said it was leaving ended the session, whatever \
              status it chose"
         );
@@ -1235,7 +1261,7 @@ mod tests {
     fn an_announced_exit_that_view_had_to_kill_is_still_the_session_ending() {
         let mut state = SupervisionState::default();
         assert!(
-            !state.note_engine_stop(stop(Some(137), true), ANNOUNCED),
+            state.note_engine_leave(stop(Some(137), true), ANNOUNCED) == StopVerdict::Quit,
             "an exit nvim announced is never a fault, whatever ended the \
              process afterwards"
         );
@@ -1245,11 +1271,11 @@ mod tests {
     fn an_engine_nobody_asked_to_stop_is_one_to_bring_back() {
         let mut state = SupervisionState::default();
         assert!(
-            state.note_engine_stop(stop(Some(139), true), SILENT),
+            state.note_engine_leave(stop(Some(139), true), SILENT) == StopVerdict::Recover,
             "a signal death is nobody's instruction"
         );
         assert!(
-            state.note_engine_stop(stop(None, false), SILENT),
+            state.note_engine_leave(stop(None, false), SILENT) == StopVerdict::Recover,
             "an engine that vanished without a word ended no session"
         );
         // the platform half of the same rule: nothing off Unix reports a
@@ -1257,9 +1283,114 @@ mod tests {
         // make supervision unreachable there. The announcement's absence
         // carries it on every platform
         assert!(
-            state.note_engine_stop(stop(Some(1), false), SILENT),
+            state.note_engine_leave(stop(Some(1), false), SILENT) == StopVerdict::Recover,
             "a death that could not be reported as a signal is still a death"
         );
+    }
+
+    #[test]
+    fn a_quit_is_never_recovered() {
+        let mut state = SupervisionState::default();
+        for exit in [
+            stop(Some(0), false),
+            stop(Some(137), true),
+            stop(None, false),
+        ] {
+            assert_eq!(
+                state.note_engine_leave(exit, EngineLeave::Quit),
+                StopVerdict::Quit
+            );
+        }
+    }
+
+    #[test]
+    fn an_unannounced_leave_recovers() {
+        let mut state = SupervisionState::default();
+        assert_eq!(
+            state.note_engine_leave(stop(Some(0), false), EngineLeave::Unannounced),
+            StopVerdict::Recover
+        );
+    }
+
+    fn connect(quit_announced: bool) -> EngineLeave {
+        EngineLeave::Connecting {
+            addr: "/s/other.sock".to_string(),
+            quit_announced,
+        }
+    }
+
+    fn verdict(leave: EngineLeave) -> StopVerdict {
+        SupervisionState::default().note_engine_leave(stop(Some(0), false), leave)
+    }
+
+    #[test]
+    fn a_detach_is_recovered_from() {
+        assert_eq!(verdict(EngineLeave::Detached), StopVerdict::Detached);
+        assert!(StopVerdict::Detached.recovers());
+    }
+
+    #[test]
+    fn a_restart_ends_the_session() {
+        let restart = EngineLeave::Restarting {
+            listen: "/s/nvim.sock".to_string(),
+        };
+        let v = verdict(restart);
+        assert_eq!(v, StopVerdict::Restart("/s/nvim.sock".to_string()));
+        assert!(!v.recovers());
+    }
+
+    #[test]
+    fn a_connect_without_a_quit_is_recovered_from() {
+        let v = verdict(connect(false));
+        assert_eq!(
+            v,
+            StopVerdict::Connect {
+                addr: "/s/other.sock".to_string(),
+                quit_announced: false
+            }
+        );
+        assert!(v.recovers());
+    }
+
+    #[test]
+    fn a_connect_with_a_quit_ends_the_session() {
+        let v = verdict(connect(true));
+        assert_eq!(
+            v,
+            StopVerdict::Connect {
+                addr: "/s/other.sock".to_string(),
+                quit_announced: true
+            }
+        );
+        assert!(!v.recovers());
+    }
+
+    #[test]
+    fn a_quit_and_a_death_keep_their_verdicts() {
+        assert!(!verdict(EngineLeave::Quit).recovers());
+        assert!(verdict(EngineLeave::Unannounced).recovers());
+    }
+
+    /// The verdict and the engine's own wait read one fact: a stop is
+    /// recovered from exactly when its leave carries no announced quit.
+    #[test]
+    fn every_leave_is_recovered_from_exactly_when_it_announces_no_quit() {
+        for leave in [
+            EngineLeave::Unannounced,
+            EngineLeave::Quit,
+            EngineLeave::Detached,
+            EngineLeave::Restarting {
+                listen: "/s/nvim.sock".to_string(),
+            },
+            connect(false),
+            connect(true),
+        ] {
+            assert_eq!(
+                verdict(leave.clone()).recovers(),
+                !leave.announces_quit(),
+                "{leave:?}"
+            );
+        }
     }
 
     #[test]

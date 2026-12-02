@@ -13,7 +13,7 @@
 use std::sync::mpsc;
 
 use view_core::model::Model;
-use view_core::msg::{ExitInfo, Msg};
+use view_core::msg::{EngineLeave, ExitInfo, Msg};
 use view_core::native::supervision::ReconnectProgress;
 use view_engine::handle::EngineHandle;
 use view_engine::process::Engine;
@@ -513,15 +513,14 @@ pub(crate) fn install(
 }
 
 /// What a stopped engine reports about how it stopped: the child's real
-/// status, and whether it said it was on its way out before the connection
-/// closed.
+/// status, and why it said it was leaving before the connection closed.
 ///
 /// The two travel together because neither answers alone. The status says
-/// what to leave with; the announcement says whether to leave at all, and it
-/// is the only half a Windows build can read for a process death.
+/// what to leave with; the leave says whether to leave at all, and it is the
+/// only half a Windows build can read for a process death.
 pub(crate) struct EngineStop {
     pub(crate) exit: ExitInfo,
-    pub(crate) announced_exit: bool,
+    pub(crate) leave: EngineLeave,
 }
 
 /// Dispatches one message and resolves whatever flow it produced, returning
@@ -588,11 +587,7 @@ pub(crate) fn resolve<E: EngineOps>(
             None
         }
         Flow::EngineLost => {
-            let Some(EngineStop {
-                exit,
-                announced_exit,
-            }) = stop()
-            else {
+            let Some(EngineStop { exit, leave }) = stop() else {
                 // the child is still running: the write failed, the engine
                 // did not. Two readings are wrong here and both end in a
                 // `qa!` to a healthy nvim -- "resolve it as a stop", which
@@ -607,9 +602,9 @@ pub(crate) fn resolve<E: EngineOps>(
                 return None;
             };
             crate::vlog::log_with("engine", || {
-                format!("stop from a failed write announced={announced_exit}")
+                format!("stop from a failed write leave={leave:?}")
             });
-            if model.supervision.note_engine_stop(exit, announced_exit) {
+            if model.supervision.note_engine_leave(exit, leave).recovers() {
                 state.connection_lost = true;
                 None
             } else {
@@ -667,7 +662,7 @@ mod tests {
                 code: Some(code),
                 by_signal: false,
             },
-            announced_exit: true,
+            leave: EngineLeave::Quit,
         })
     }
 
@@ -675,7 +670,7 @@ mod tests {
     fn silent(code: Option<i32>, by_signal: bool) -> Option<EngineStop> {
         Some(EngineStop {
             exit: ExitInfo { code, by_signal },
-            announced_exit: false,
+            leave: EngineLeave::Unannounced,
         })
     }
 
@@ -798,6 +793,68 @@ mod tests {
             model.supervision.exit_code(),
             139,
             "the status a user answering with Quit would leave with"
+        );
+    }
+
+    /// Whether a failed write whose stop reports `leave` ends the session,
+    /// checking that a stop which does not end it is handed to supervision.
+    fn a_failed_write_ends_on(leave: EngineLeave) -> bool {
+        let ops = crate::engine_ops::FakeOps::default();
+        *ops.fail_next.borrow_mut() = true;
+        let executor = Executor::new(&ops);
+        let mut native = crate::native::NativeSession::inert();
+        let mut theme = crate::bridge::ThemeBridge::new(None, None);
+        let mut model = Model::with_term_size(80, 24);
+        let mut state = LoopState::default();
+        let stop = Some(EngineStop {
+            exit: ExitInfo {
+                code: Some(0),
+                by_signal: false,
+            },
+            leave: leave.clone(),
+        });
+        let code = step(
+            &mut model,
+            &executor,
+            &mut inert_follow_ups(&mut native, &mut theme),
+            &mut state,
+            || stop,
+            Msg::Key(Key {
+                notation: "a".to_string(),
+            }),
+        );
+        assert_eq!(state.connection_lost, code.is_none(), "{leave:?}");
+        code.is_some()
+    }
+
+    /// Only a leave that carries an announced quit ends the session: `:q`,
+    /// `:restart`, and a connect whose `VimLeavePre` reached view. A crash,
+    /// `:detach` and `:connect`, and `:connect!`, whose `VimLeavePre` fires
+    /// after the channel has closed, are recovered from.
+    #[test]
+    fn a_failed_write_resolves_each_announced_leave_by_its_verdict() {
+        assert!(a_failed_write_ends_on(EngineLeave::Quit), ":q");
+        assert!(!a_failed_write_ends_on(EngineLeave::Unannounced), "a crash");
+        assert!(!a_failed_write_ends_on(EngineLeave::Detached), ":detach");
+        assert!(
+            !a_failed_write_ends_on(EngineLeave::Connecting {
+                addr: "/s/other.sock".to_string(),
+                quit_announced: false,
+            }),
+            ":connect and :connect!"
+        );
+        assert!(
+            a_failed_write_ends_on(EngineLeave::Connecting {
+                addr: "/s/other.sock".to_string(),
+                quit_announced: true,
+            }),
+            "a connect whose quit reached view"
+        );
+        assert!(
+            a_failed_write_ends_on(EngineLeave::Restarting {
+                listen: "/s/nvim.sock".to_string(),
+            }),
+            ":restart"
         );
     }
 

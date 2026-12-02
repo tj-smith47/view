@@ -9,11 +9,12 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
-use view_core::msg::{EngineRequest, Msg, ReplyToken, ReplyValue};
+use view_core::msg::{EngineLeave, EngineRequest, Msg, ReplyToken, ReplyValue};
 
 mod decode;
 mod ends;
 mod failures;
+mod lifecycle;
 mod reply;
 
 pub(crate) use decode::saturate_u32;
@@ -408,11 +409,11 @@ pub struct EngineHandle {
     pending: Pending,
     closed: Arc<AtomicBool>,
     reader_done: Arc<AtomicBool>,
-    announced_exit: Arc<AtomicBool>,
+    leave: Arc<lifecycle::LeaveSlot>,
     /// Signalled when the reader thread finishes with the stream, and again
     /// by whichever thread publishes `closed`. What a caller resolving a
-    /// stop waits on when it needs the reader's own findings
-    /// (`announced_exit`) and not merely the child's exit status.
+    /// stop waits on when it needs the reader's own findings (`leave`) and
+    /// not merely the child's exit status.
     settled: Arc<Condvar>,
     outbox: Arc<crate::outbox::Outbox>,
     /// Each live-attached buffer's [`Msg::BufTextChanged`] generation and
@@ -466,7 +467,7 @@ impl Clone for EngineHandle {
             pending: Arc::clone(&self.pending),
             closed: Arc::clone(&self.closed),
             reader_done: Arc::clone(&self.reader_done),
-            announced_exit: Arc::clone(&self.announced_exit),
+            leave: Arc::clone(&self.leave),
             settled: Arc::clone(&self.settled),
             outbox: Arc::clone(&self.outbox),
             attached_bufs: Arc::clone(&self.attached_bufs),
@@ -588,7 +589,7 @@ impl EngineHandle {
     ) -> Self {
         let closed = Arc::new(AtomicBool::new(false));
         let reader_done = Arc::new(AtomicBool::new(false));
-        let announced_exit = Arc::new(AtomicBool::new(false));
+        let leave = Arc::new(lifecycle::LeaveSlot::default());
         let settled = Arc::new(Condvar::new());
         let attached_bufs: Arc<Mutex<HashMap<u64, AttachedBuf>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -637,7 +638,7 @@ impl EngineHandle {
             reason: Some("view's reader of the editor connection failed".to_string()),
         };
         let reader_pump = pump;
-        let reader_announced_exit = Arc::clone(&announced_exit);
+        let reader_leave = Arc::clone(&leave);
         let _ = view_proc::spawn_thread("view-rpc-reader", move || {
             let mut r = std::io::BufReader::new(reader);
             let mut fatal_reason: Option<String> = None;
@@ -670,6 +671,11 @@ impl EngineHandle {
                         );
                     }
                     Ok(RpcMessage::Notification { method, params }) => {
+                        if method == "redraw" {
+                            if let Some(leave) = lifecycle::scan_lifecycle(&params) {
+                                reader_leave.record(leave);
+                            }
+                        }
                         if let Some(pump) = &reader_pump {
                             // a pumped connection routes exclusively through
                             // `pump`: nothing else consumes this connection's
@@ -834,7 +840,7 @@ impl EngineHandle {
                             // off the runtime channel entirely -- a loop that
                             // is wedged, or gone, must not be able to hold an
                             // exiting editor inside `VimLeavePre`.
-                            reader_announced_exit.store(true, Ordering::Release);
+                            reader_leave.record(EngineLeave::Quit);
                             crate::diagnose(|| "announced: nvim is leaving".to_string());
                             let resp = RpcMessage::Response {
                                 msgid,
@@ -921,7 +927,7 @@ impl EngineHandle {
             pending,
             closed,
             reader_done,
-            announced_exit,
+            leave,
             settled,
             outbox,
             attached_bufs,
@@ -933,7 +939,7 @@ impl EngineHandle {
     /// `timeout` elapses; `true` when it settled.
     ///
     /// Only the paths that resolve a stop need it, and they need it for one
-    /// reason: [`announced_exit`](Self::announced_exit) is a *finding*, not
+    /// reason: [`leave`](Self::leave) is a *finding*, not
     /// a status. A stop discovered through the reader's own terminal message
     /// already carries the ordering for free (same thread, message after
     /// finding). A stop discovered because a *write* failed does not -- the
@@ -966,10 +972,14 @@ impl EngineHandle {
         !outcome.timed_out()
     }
 
-    /// Whether the engine announced, on this connection, that it was on its
-    /// way out -- nvim's own `VimLeavePre`, relayed by the `view_bridge`
+    /// Why the engine left this connection, as it announced it
+    /// ([`EngineLeave`] states the precedence when several arrive).
+    ///
+    /// A quit is nvim's own `VimLeavePre`, relayed by the `view_bridge`
     /// group ([`register_bridge`](Self::register_bridge)) as a blocking
-    /// request this thread answers itself.
+    /// request this thread answers itself. `restart`, `connect` and
+    /// `error_exit` are read out of the raw `redraw` stream before it is
+    /// decoded.
     ///
     /// The platform-neutral evidence that a stop was intentional. An exit
     /// status cannot supply it: a signal death is only *reported* as one on
@@ -980,20 +990,18 @@ impl EngineHandle {
     /// `:cq`, `:wq` -- and cannot do when it is killed.
     ///
     /// Ordered before the stop it qualifies, by construction: the reader
-    /// thread records this while decoding the request, and the same thread
-    /// is the one that later routes `Msg::EngineStopped` when the stream
-    /// ends. A loop that has the stop in hand therefore has this answer too.
+    /// thread records this while decoding, and the same thread is the one
+    /// that later routes `Msg::EngineStopped` when the stream ends. A loop
+    /// that has the stop in hand therefore has this answer too.
     ///
-    /// Delivered as a request rather than a notification for a reason that
-    /// only shows up off Linux: a notification is queued into nvim's event
-    /// loop and lost if the process exits before the loop writes it, which
-    /// on Windows happens often enough to read roughly one deliberate quit
-    /// in three as a crash. A request holds nvim inside `VimLeavePre` until
-    /// the reply lands, so the announcement either arrives or the engine
-    /// never left.
+    /// The quit is delivered as a request because a notification is queued
+    /// into nvim's event loop and lost if the process exits before the loop
+    /// writes it, which on Windows happens often enough to read roughly one
+    /// deliberate quit in three as a crash. A request holds nvim inside
+    /// `VimLeavePre` until the reply lands.
     #[must_use]
-    pub fn announced_exit(&self) -> bool {
-        self.announced_exit.load(Ordering::Acquire)
+    pub fn leave(&self) -> EngineLeave {
+        self.leave.leave()
     }
 
     /// Whether the connection has been marked closed: its peer is gone and
@@ -1811,7 +1819,11 @@ mod tests {
     fn an_exit_announcement_is_answered_by_the_reader_not_the_runtime_loop() {
         let (h, _pump, peer_read, mut peer_write) = pumped_peer();
 
-        assert!(!h.announced_exit(), "nothing had announced anything yet");
+        assert_eq!(
+            h.leave(),
+            EngineLeave::Unannounced,
+            "nothing had announced anything yet"
+        );
         write_request(&mut peer_write, 11, "view_leaving");
 
         let mut r = std::io::BufReader::new(peer_read);
@@ -1826,8 +1838,9 @@ mod tests {
             "an announcement answered with an error leaves nvim's exit \
              reporting a failure it did not have"
         );
-        assert!(
-            h.announced_exit(),
+        assert_eq!(
+            h.leave(),
+            EngineLeave::Quit,
             "the announcement was answered without being recorded"
         );
     }
@@ -1852,8 +1865,9 @@ mod tests {
                 break;
             }
         }
-        assert!(
-            h.announced_exit(),
+        assert_eq!(
+            h.leave(),
+            EngineLeave::Quit,
             "the stop arrived without the announcement that preceded it on \
              the same thread"
         );
@@ -1888,8 +1902,9 @@ mod tests {
             "the writer's close answered a wait that exists for the reader, \
              which is still parked on a stream carrying no bytes at all"
         );
-        assert!(
-            !h.announced_exit(),
+        assert_eq!(
+            h.leave(),
+            EngineLeave::Unannounced,
             "nothing had announced anything on this connection"
         );
 
@@ -1901,11 +1916,75 @@ mod tests {
             h.wait_until_settled(view_test_support::host_deadline(Duration::from_secs(2))),
             "the reader finished and nothing woke the wait"
         );
-        assert!(
-            h.announced_exit(),
+        assert_eq!(
+            h.leave(),
+            EngineLeave::Quit,
             "the reader decoded the announcement and the wait still reported \
              a connection with no finding on it"
         );
+    }
+
+    fn write_redraw(peer_write: &mut impl Write, name: &str, args: Vec<Value>) {
+        let note = RpcMessage::Notification {
+            method: "redraw".to_owned(),
+            params: vec![Value::Array(vec![Value::from(name), Value::Array(args)])],
+        };
+        rmpv::encode::write_value(peer_write, &note.to_value()).unwrap();
+        peer_write.flush().unwrap();
+    }
+
+    /// `:restart`'s wire order: the event in a redraw, then `VimLeavePre`.
+    #[test]
+    fn a_restart_in_a_redraw_outranks_the_quit_announced_after_it() {
+        let (h, _pump, _peer_read, mut peer_write) = pumped_peer();
+        write_redraw(
+            &mut peer_write,
+            "restart",
+            vec![Value::from("/s/nvim.sock")],
+        );
+        write_request(&mut peer_write, 14, "view_leaving");
+        drop(peer_write);
+        assert!(h.wait_until_settled(view_test_support::host_deadline(Duration::from_secs(2))));
+        assert_eq!(
+            h.leave(),
+            EngineLeave::Restarting {
+                listen: "/s/nvim.sock".to_string()
+            }
+        );
+    }
+
+    /// `:detach`'s wire order: `error_exit 0`, then EOF.
+    #[test]
+    fn an_error_exit_zero_in_a_redraw_reads_detached() {
+        let (h, _pump, _peer_read, mut peer_write) = pumped_peer();
+        write_redraw(&mut peer_write, "error_exit", vec![0.into()]);
+        drop(peer_write);
+        assert!(h.wait_until_settled(view_test_support::host_deadline(Duration::from_secs(2))));
+        assert_eq!(h.leave(), EngineLeave::Detached);
+    }
+
+    /// A connection with no pump forwards its notifications raw and still
+    /// records the leave.
+    #[test]
+    fn an_unpumped_connection_records_the_leave_too() {
+        let (peer_read, our_write) = std::io::pipe().unwrap();
+        let (our_read, mut peer_write) = std::io::pipe().unwrap();
+        let (h, notes) = EngineHandle::start(our_read, our_write);
+        write_redraw(
+            &mut peer_write,
+            "connect",
+            vec![Value::from("/s/other.sock")],
+        );
+        drop(peer_write);
+        assert!(h.wait_until_settled(view_test_support::host_deadline(Duration::from_secs(2))));
+        assert_eq!(
+            h.leave(),
+            EngineLeave::Connecting {
+                addr: "/s/other.sock".to_string(),
+                quit_announced: false,
+            }
+        );
+        drop((peer_read, notes));
     }
 
     #[test]

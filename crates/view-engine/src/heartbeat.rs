@@ -689,7 +689,7 @@ impl HeartbeatWatch {
 /// that crashed, and supervising that would offer -- or, unattended,
 /// perform -- a restart of the editor they just closed. Only a resolved
 /// exit status can tell the two apart
-/// ([`SupervisionState::note_engine_stop`](view_core::native::supervision::SupervisionState::note_engine_stop)),
+/// ([`SupervisionState::note_engine_leave`](view_core::native::supervision::SupervisionState::note_engine_leave)),
 /// so a closed connection with `lost` still unresolved yields no wedge at
 /// all rather than pre-empting the facts that resolution carries.
 ///

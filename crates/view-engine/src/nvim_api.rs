@@ -626,7 +626,7 @@ vim.api.nvim_create_autocmd('SafeState', {
 /// recomputes, delivered best-effort into the runtime channel, while this
 /// one is evidence the reader itself must hold at the moment the stream
 /// ends -- after which there is no frame, no channel and no engine left to
-/// ask (see [`EngineHandle::announced_exit`]).
+/// ask (see [`EngineHandle::leave`]).
 ///
 /// It is the group's only `rpcrequest`, and it is one because a
 /// notification is not delivery: `rpcnotify` hands the bytes to nvim's

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use view_core::msg::ExitInfo;
+use view_core::msg::{EngineLeave, ExitInfo};
 use view_core::sink::MsgSink;
 
 mod child_guard;
@@ -1361,9 +1361,9 @@ impl Engine {
     /// that never wakes, not a budget anything is expected to spend.
     const READER_SETTLE: Duration = Duration::from_millis(250);
 
-    /// Resolves the whole stop: the child's real exit status, and whether
-    /// the engine announced it was leaving before the connection went
-    /// ([`EngineHandle::announced_exit`](crate::handle::EngineHandle::announced_exit)).
+    /// Resolves the whole stop: the child's real exit status, and why the
+    /// engine said it was leaving before the connection went
+    /// ([`EngineHandle::leave`](crate::handle::EngineHandle::leave)).
     ///
     /// One call rather than two reads because the two are only meaningful
     /// together and only in this order. The status is resolved first, which
@@ -1373,7 +1373,7 @@ impl Engine {
     ///
     /// A bounded (up to `shutdown_timeout` plus `READER_SETTLE`) block, on
     /// a transition that happens at most once per engine.
-    pub fn stop_report(&mut self) -> (ExitInfo, bool) {
+    pub fn leave_report(&mut self) -> (ExitInfo, EngineLeave) {
         let exit = self.wait_exit();
         self.settled_report(exit)
     }
@@ -1384,7 +1384,7 @@ impl Engine {
     /// the engine. An announced child still running reports `code: None`,
     /// as [`wait_exit`](Self::wait_exit) does.
     ///
-    /// The distinction is the whole point of the method. [`stop_report`]
+    /// The distinction is the whole point of the method. [`leave_report`]
     /// resolves a stop by *causing* one -- its `wait_exit` runs
     /// `graceful_kill`, whose first act is to send nvim `qa!` -- which is
     /// correct once the connection is known to be gone and catastrophic
@@ -1424,9 +1424,9 @@ impl Engine {
     /// answer, and a reader slower than the bound resolves to `write_lost`
     /// -- the recoverable reading, and the safe one to be wrong in.
     ///
-    /// [`stop_report`]: Self::stop_report
+    /// [`leave_report`]: Self::leave_report
     #[must_use]
-    pub fn stop_report_if_exited(&mut self) -> Option<(ExitInfo, bool)> {
+    pub fn leave_report_if_exited(&mut self) -> Option<(ExitInfo, EngineLeave)> {
         let exited = view_proc::try_wait(&mut self.child()).ok().flatten();
         if let Some(status) = exited {
             return Some(self.settled_report(exit_info_from_status(status)));
@@ -1493,12 +1493,12 @@ impl Engine {
     /// Pairs a resolved exit status with the announcement that qualifies
     /// it, waiting out the reader's own publish first (see
     /// [`EngineHandle::wait_until_settled`](crate::handle::EngineHandle::wait_until_settled)).
-    fn settled_report(&mut self, exit: ExitInfo) -> (ExitInfo, bool) {
+    fn settled_report(&mut self, exit: ExitInfo) -> (ExitInfo, EngineLeave) {
         self.release_socket_if_reaped();
         let settled = self.handle.wait_until_settled(Self::READER_SETTLE);
-        let announced = self.handle.announced_exit();
-        crate::diagnose(|| format!("stop resolved settled={settled} announced={announced}"));
-        (exit, announced)
+        let leave = self.handle.leave();
+        crate::diagnose(|| format!("stop resolved settled={settled} leave={leave:?}"));
+        (exit, leave)
     }
 
     /// Resolves the engine's exit status into an [`ExitInfo`], for the
@@ -1534,12 +1534,13 @@ impl Engine {
         exit
     }
 
-    /// The exit of an editor that announced it, read with one `try_wait`,
-    /// and `None` for one that did not announce it. One still running is
-    /// marked leaving and reads `code: None`: nothing recovers an announced
-    /// stop, so a wait here would only hold the restore.
+    /// The exit of an editor whose leave announced a quit
+    /// ([`EngineLeave::announces_quit`]), read with one `try_wait`, and
+    /// `None` for any other. One still running is marked leaving and reads
+    /// `code: None`: nothing recovers an announced quit, so a wait here would
+    /// only hold the restore.
     fn announced_wait(&mut self) -> Option<ExitInfo> {
-        if !self.handle.announced_exit() {
+        if !self.handle.leave().announces_quit() {
             return None;
         }
         let status = view_proc::try_wait(&mut self.child());
@@ -1562,7 +1563,7 @@ impl Engine {
     /// Ends the engine for good: asks it to quit, waits up to
     /// [`JOB_KILL_GRACE`] for it to exit, and kills it then. Returns the
     /// exit [`wait_exit`](Self::wait_exit) or
-    /// [`stop_report_if_exited`](Self::stop_report_if_exited) left unread,
+    /// [`leave_report_if_exited`](Self::leave_report_if_exited) left unread,
     /// and `None` where neither left one.
     #[must_use]
     pub fn finish_exit(&mut self) -> Option<ExitInfo> {
