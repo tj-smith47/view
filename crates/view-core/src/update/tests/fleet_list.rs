@@ -582,35 +582,6 @@ fn a_held_proposal_opens_its_review_when_its_agent_is_reached() {
 }
 
 #[test]
-fn a_held_proposal_with_no_slot_left_is_announced_and_dropped_at_its_agent() {
-    let mut m = listed_fleet();
-    open_review_from(&mut m, STARTED);
-    let _ = update(
-        &mut m,
-        from_agent(
-            STARTED,
-            event_of(diff_proposed(2, REVIEW_FILE, Some(REVIEW_OLD), REVIEW_NEW)),
-        ),
-    );
-    assert!(m.ai_panel().pending_diff_next.is_some());
-    let _ = update(
-        &mut m,
-        from_agent(
-            AgentId::FIRST,
-            event_of(diff_proposed(4, REVIEW_FILE, Some(REVIEW_OLD), REVIEW_NEW)),
-        ),
-    );
-    select(&mut m, AgentId::FIRST);
-
-    let effects = update(&mut m, key("<CR>"));
-
-    assert_eq!(m.fleet().focused(), AgentId::FIRST);
-    assert!(last_notice(&m).contains("dropped them"));
-    assert!(agent_commands(&effects)
-        .contains(&(AgentId::FIRST, AiCommand::DiscardProposal { request_id: 4 })));
-}
-
-#[test]
 fn a_crashed_parked_agent_is_reached_with_its_banner() {
     let mut m = listed_fleet();
     ready_parked(&mut m);
@@ -1383,4 +1354,294 @@ fn only_the_landings_answer_naming_no_window_gives_the_keyboard_back() {
         let _ = update(&mut m, Msg::PickedOpened { generation, window });
         assert!(!m.ai_panel().focused, "{window:?}");
     }
+}
+
+const HELD_FILE: &str = "/w/held.rs";
+
+/// A proposal from `agent` to `path`.
+fn proposed(agent: AgentId, request_id: u64, path: &str) -> Msg {
+    from_agent(
+        agent,
+        AiEvent::DiffProposed {
+            request_id,
+            path: std::path::PathBuf::from(path),
+            old_text: Some("a\n".to_string()),
+            new_text: "b\n".to_string(),
+        },
+    )
+}
+
+/// [`listed_fleet`] with both review slots taken by proposals of
+/// [`STARTED`], in front, and the parked first agent holding proposal 4
+/// to [`HELD_FILE`].
+fn both_slots_full() -> Model {
+    let mut m = listed_fleet();
+    open_review_from(&mut m, STARTED);
+    let _ = update(&mut m, proposed(STARTED, 2, "/w/queued.rs"));
+    assert!(m.ai_panel().pending_diff_next.is_some());
+    let _ = update(&mut m, proposed(AgentId::FIRST, 4, HELD_FILE));
+    m
+}
+
+/// Reaches `agent` through the list.
+fn reach(m: &mut Model, agent: AgentId) -> Vec<Effect> {
+    select(m, agent);
+    let effects = update(m, key("<CR>"));
+    assert_eq!(m.fleet().focused(), agent);
+    effects
+}
+
+/// The proposals `effects` tells an agent to forget.
+fn discarded(effects: &[Effect]) -> Vec<(AgentId, u64)> {
+    agent_commands(effects)
+        .into_iter()
+        .filter_map(|(agent, command)| match command {
+            AiCommand::DiscardProposal { request_id } => Some((agent, request_id)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The proposals `effects` tells `agent` to forget.
+fn discarded_by(effects: &[Effect], agent: AgentId) -> Vec<u64> {
+    discarded(effects)
+        .into_iter()
+        .filter(|(to, _)| *to == agent)
+        .map(|(_, request_id)| request_id)
+        .collect()
+}
+
+/// How many notices carry `text`.
+fn told(m: &Model, text: &str) -> usize {
+    m.engine
+        .messages
+        .entries
+        .iter()
+        .filter(|entry| entry.content().iter().any(|(_, said)| said.contains(text)))
+        .count()
+}
+
+/// The agent and proposal of the queued review.
+fn queued(m: &Model) -> Option<(AgentId, u64)> {
+    m.ai_panel()
+        .pending_diff_next
+        .as_ref()
+        .map(|review| (review.agent(), review.request_id))
+}
+
+/// Asserts `agent`'s row reads waiting on [`HELD_FILE`].
+fn waits_on_held(m: &Model, agent: AgentId) {
+    let row = listed_row(m, agent);
+    assert_eq!(row.attention, AgentAttention::Blocked, "{row:?}");
+    assert!(row.place.ends_with("held.rs"), "{row:?}");
+}
+
+#[test]
+fn reaching_an_agent_while_both_reviews_are_open_keeps_what_it_proposed() {
+    let mut m = both_slots_full();
+
+    let effects = reach(&mut m, AgentId::FIRST);
+
+    assert_eq!(discarded(&effects), [], "{effects:?}");
+    assert!(
+        last_notice(&m).ends_with("held.rs wait until a review closes"),
+        "{}",
+        last_notice(&m)
+    );
+    waits_on_held(&m, AgentId::FIRST);
+}
+
+#[test]
+fn a_held_proposal_opens_when_a_review_closes_with_its_agent_in_front() {
+    for verb in ["leave", "reject_all", "accept_all"] {
+        let mut m = both_slots_full();
+        let _ = reach(&mut m, AgentId::FIRST);
+        let edge = listed_row(&m, AgentId::FIRST).edge;
+
+        let effects = update(&mut m, review_msg(verb));
+
+        assert_eq!(queued(&m), Some((AgentId::FIRST, 4)), "{verb}: {effects:?}");
+        waits_on_held(&m, AgentId::FIRST);
+        let edge_now = listed_row(&m, AgentId::FIRST).edge;
+        assert_eq!(edge_now, edge, "{verb}: still the same wait");
+        assert_eq!(discarded_by(&effects, AgentId::FIRST), [], "{verb}");
+    }
+}
+
+#[test]
+fn a_held_proposal_is_announced_once_however_often_its_agent_is_reached() {
+    let mut m = both_slots_full();
+    let _ = reach(&mut m, AgentId::FIRST);
+    let _ = reach(&mut m, STARTED);
+    let _ = reach(&mut m, AgentId::FIRST);
+
+    assert_eq!(told(&m, "wait until a review closes"), 1);
+    waits_on_held(&m, AgentId::FIRST);
+}
+
+#[test]
+fn a_held_proposal_stays_with_its_agent_parked_again_and_opens_when_reached() {
+    let mut m = both_slots_full();
+    let mut effects = reach(&mut m, AgentId::FIRST);
+    effects.extend(reach(&mut m, STARTED));
+    waits_on_held(&m, AgentId::FIRST);
+    effects.extend(update(&mut m, review_msg("leave")));
+    assert_eq!(
+        queued(&m),
+        None,
+        "a parked agent's proposal waits for its agent"
+    );
+
+    effects.extend(reach(&mut m, AgentId::FIRST));
+
+    assert_eq!(queued(&m), Some((AgentId::FIRST, 4)));
+    assert_eq!(discarded_by(&effects, AgentId::FIRST), []);
+}
+
+#[test]
+fn reaching_an_agent_with_two_free_slots_opens_both_its_proposals() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, proposed(AgentId::FIRST, 4, HELD_FILE));
+    let _ = update(&mut m, proposed(AgentId::FIRST, 5, "/w/second.rs"));
+
+    let _ = reach(&mut m, AgentId::FIRST);
+
+    let open = m.ai_panel().pending_diff.as_ref().map(|r| r.request_id);
+    assert_eq!(open, Some(4));
+    assert_eq!(queued(&m), Some((AgentId::FIRST, 5)));
+}
+
+#[test]
+fn an_agent_that_crashes_drops_what_it_held_in_front_or_parked() {
+    for in_front in [true, false] {
+        let mut m = both_slots_full();
+        let _ = reach(&mut m, AgentId::FIRST);
+        if !in_front {
+            let _ = reach(&mut m, STARTED);
+        }
+
+        let effects = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
+
+        assert_eq!(
+            discarded(&effects),
+            [(AgentId::FIRST, 4)],
+            "in front {in_front}"
+        );
+        assert!(
+            told(&m, "session ended before that review opened") >= 1,
+            "in front {in_front}"
+        );
+        let row = listed_row(&m, AgentId::FIRST);
+        assert_eq!(
+            row.attention,
+            AgentAttention::Crashed,
+            "in front {in_front}"
+        );
+    }
+}
+
+#[test]
+fn a_turn_ending_keeps_what_its_agent_held() {
+    for in_front in [true, false] {
+        let mut m = both_slots_full();
+        let _ = reach(&mut m, AgentId::FIRST);
+        if !in_front {
+            let _ = reach(&mut m, STARTED);
+        }
+
+        let effects = update(&mut m, from_agent(AgentId::FIRST, turn_ended_event()));
+
+        assert_eq!(discarded(&effects), [], "in front {in_front}");
+        waits_on_held(&m, AgentId::FIRST);
+    }
+}
+
+#[test]
+fn a_proposal_past_the_held_bound_is_dropped_and_the_held_ones_stay() {
+    let mut m = both_slots_full();
+    let mut effects = update(&mut m, proposed(AgentId::FIRST, 5, "/w/second.rs"));
+    effects.extend(reach(&mut m, AgentId::FIRST));
+    effects.extend(reach(&mut m, STARTED));
+    assert_eq!(discarded(&effects), []);
+
+    let effects = update(&mut m, proposed(AgentId::FIRST, 6, "/w/third.rs"));
+
+    assert_eq!(discarded(&effects), [(AgentId::FIRST, 6)]);
+    assert!(last_notice(&m).contains("dropped them"));
+    waits_on_held(&m, AgentId::FIRST);
+}
+
+#[test]
+fn a_slot_freed_by_another_agents_crash_opens_the_held_proposal() {
+    let mut m = both_slots_full();
+    let _ = reach(&mut m, AgentId::FIRST);
+
+    let effects = update(&mut m, from_agent(STARTED, crash_event()));
+
+    assert_eq!(queued(&m), Some((AgentId::FIRST, 4)), "{effects:?}");
+    assert_eq!(discarded(&effects), [(STARTED, 2)]);
+}
+
+#[test]
+fn a_parked_agent_that_proposes_is_told_once_and_a_question_after_it_is_the_same_wait() {
+    let mut m = listed_fleet();
+    let waiting = format!("Agent {} is waiting on you", AgentId::FIRST.shown());
+    let _ = update(&mut m, proposed(AgentId::FIRST, 4, HELD_FILE));
+    assert_eq!(told(&m, &waiting), 1);
+    let edge = listed_row(&m, AgentId::FIRST).edge;
+
+    let _ = update(&mut m, from_agent(AgentId::FIRST, asked(5)));
+
+    assert_eq!(told(&m, &waiting), 1);
+    assert_eq!(listed_row(&m, AgentId::FIRST).edge, edge);
+}
+
+#[test]
+fn reaching_an_agent_that_asks_about_a_file_while_both_reviews_are_open_opens_it() {
+    let mut m = both_slots_full();
+    m.ai_review_open_target = crate::msg::ReviewOpenTarget::Split;
+    ask_at(&mut m, AgentId::FIRST, 7);
+
+    let effects = reach(&mut m, AgentId::FIRST);
+
+    assert_eq!(
+        opened_at(&effects),
+        [(REVIEW_FILE.to_string(), Some(42), vec![])],
+        "{effects:?}"
+    );
+    assert_eq!(
+        m.fleet().first_held(AgentId::FIRST).map(|h| h.request_id),
+        Some(4)
+    );
+}
+
+#[test]
+fn a_proposal_from_the_agent_in_front_waits_while_both_reviews_are_open() {
+    let mut m = both_slots_full();
+
+    let effects = update(&mut m, proposed(STARTED, 5, "/w/front.rs"));
+
+    assert_eq!(discarded(&effects), [], "{effects:?}");
+    assert_eq!(told(&m, "front.rs wait until a review closes"), 1);
+    assert_eq!(queued(&m), Some((STARTED, 2)));
+    let _ = update(&mut m, review_msg("leave"));
+    assert_eq!(queued(&m), Some((STARTED, 5)));
+}
+
+#[test]
+fn a_proposal_from_the_agent_in_front_past_the_held_bound_is_dropped() {
+    let mut m = both_slots_full();
+    let mut effects = update(&mut m, proposed(STARTED, 5, "/w/front.rs"));
+    effects.extend(update(&mut m, proposed(STARTED, 6, "/w/front2.rs")));
+    assert_eq!(discarded(&effects), [], "{effects:?}");
+
+    let effects = update(&mut m, proposed(STARTED, 7, "/w/front3.rs"));
+
+    assert_eq!(discarded(&effects), [(STARTED, 7)], "{effects:?}");
+    assert!(
+        last_notice(&m).contains("front3.rs and dropped them"),
+        "{}",
+        last_notice(&m)
+    );
+    assert_eq!(m.fleet().first_held(STARTED).map(|h| h.request_id), Some(5));
 }

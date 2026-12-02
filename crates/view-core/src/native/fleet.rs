@@ -1,5 +1,5 @@
 //! The agent sessions behind the one in front: each parked conversation, the
-//! proposals it made while parked, and the attention list's cursor.
+//! proposals no review slot has taken yet, and the attention list's cursor.
 //!
 //! The conversation in front always lives in `Model::ai_panel`, so every
 //! reader of the panel sees the focused agent and nothing here. A parked
@@ -27,8 +27,7 @@ pub const LIST_TITLE: &str = "Agents";
 /// panel, whose answers are digits.
 pub const LIST_KEY: &str = "a";
 
-/// The most proposals a parked agent holds until it is brought to the
-/// front.
+/// The most proposals one agent holds while no review slot can take them.
 const MAX_HELD: usize = 2;
 
 /// What an agent session needs from the person, most urgent first.
@@ -129,12 +128,12 @@ pub fn keep_tail(text: &str, room: u16) -> String {
     format!("{TRUNCATION_MARK}{}", text.get(start..).unwrap_or_default())
 }
 
-/// Where `panel`'s session stands. `held` is what it proposed while
-/// parked, and `reviewing` says whether one of the editor's reviews is its
-/// proposal.
+/// Where `panel`'s session stands. `held` is the file of the oldest
+/// proposal it holds, and `reviewing` says whether one of the editor's
+/// reviews is its proposal.
 #[must_use]
-pub fn attention(panel: &AiPanelState, held: &[HeldProposal], reviewing: bool) -> AgentAttention {
-    if panel.pending_permission.is_some() || !held.is_empty() || reviewing {
+pub fn attention(panel: &AiPanelState, held: Option<&Path>, reviewing: bool) -> AgentAttention {
+    if panel.pending_permission.is_some() || held.is_some() || reviewing {
         AgentAttention::Blocked
     } else if panel.local_error.is_some() {
         AgentAttention::Crashed
@@ -147,7 +146,7 @@ pub fn attention(panel: &AiPanelState, held: &[HeldProposal], reviewing: bool) -
     }
 }
 
-/// A change a parked agent proposed, kept until that agent is in front.
+/// A change an agent proposed that no review slot has taken yet.
 #[derive(Debug, PartialEq, Eq)]
 pub struct HeldProposal {
     pub request_id: u64,
@@ -155,21 +154,18 @@ pub struct HeldProposal {
     pub hunks: Vec<Hunk>,
 }
 
+/// A proposal as the fleet keeps it.
+#[derive(Debug)]
+struct Held {
+    agent: AgentId,
+    proposal: HeldProposal,
+    /// Whether the person was told it waits for a review slot.
+    announced: bool,
+}
+
 /// One agent session waiting behind the one in front. Only
 /// [`Fleet::take_parked`] hands one out, so the agent it belongs to is
 /// always one the fleet started.
-///
-/// What it proposed while parked stays out of reach until
-/// [`Fleet::focus`] hands it over, so no session holds more than two:
-///
-/// ```compile_fail
-/// use view_core::native::{ai_panel::AiPanelState, fleet::Fleet};
-///
-/// let mut fleet = Fleet::default();
-/// let id = fleet.add(AiPanelState::new()).unwrap();
-/// let mut parked = fleet.take_parked(id, false).unwrap();
-/// parked.held.clear();
-/// ```
 #[derive(Debug)]
 #[must_use = "a session taken out goes back through `Fleet::restore_parked`"]
 pub struct Parked {
@@ -190,22 +186,6 @@ impl Parked {
     pub fn panel_mut(&mut self) -> &mut AiPanelState {
         &mut self.entry.panel
     }
-
-    /// Keeps `proposal` until this session is in front. Refused, with the
-    /// proposal handed back, when it already holds two.
-    pub fn hold(&mut self, proposal: HeldProposal) -> Result<(), HeldProposal> {
-        if self.entry.held.len() >= MAX_HELD {
-            return Err(proposal);
-        }
-        self.entry.held.push(proposal);
-        Ok(())
-    }
-
-    /// Takes back everything this session proposed while parked, oldest
-    /// first.
-    pub fn take_held(&mut self) -> Vec<HeldProposal> {
-        std::mem::take(&mut self.entry.held)
-    }
 }
 
 /// What a row shows, reduced to values a comparison needs no copy of the
@@ -223,22 +203,21 @@ struct Entry {
     id: AgentId,
     /// Its editor-side fields are unused.
     panel: AiPanelState,
-    /// What it proposed while parked, oldest first.
-    held: Vec<HeldProposal>,
 }
 
 impl Entry {
-    /// Its row's stamp. `reviewing` says whether one of the editor's
-    /// reviews is its proposal. The file that review names is left out:
-    /// between a take and a put-back only this session's own events run,
-    /// and the one of them that touches its reviews, its crash, closes them
-    /// all and so changes `reviewing` too.
-    fn stamp(&self, reviewing: bool) -> RowStamp {
-        let attention = attention(&self.panel, &self.held, reviewing);
+    /// Its row's stamp. `held` is the file of the oldest proposal it holds,
+    /// and `reviewing` says whether one of the editor's reviews is its
+    /// proposal. The file that review names is left out: between a take
+    /// and a put-back only this session's own events run, and the one of
+    /// them that touches its reviews, its crash, closes them all and so
+    /// changes `reviewing` too.
+    fn stamp(&self, held: Option<&Path>, reviewing: bool) -> RowStamp {
+        let attention = attention(&self.panel, held, reviewing);
         RowStamp {
             attention,
             edge: self.panel.attention_edge,
-            detail: hashed(&detail(attention, &self.panel, &self.held, None)),
+            detail: hashed(&detail(attention, &self.panel, held, None)),
         }
     }
 }
@@ -250,6 +229,9 @@ pub struct Fleet {
     enabled: bool,
     focused: AgentId,
     parked: Vec<Entry>,
+    /// Every agent's proposals no review slot has taken, oldest first,
+    /// kept by agent so they stay with it in front and parked alike.
+    held: Vec<Held>,
     /// Sessions [`Self::take_parked`] handed out and not yet put back.
     taken: usize,
     /// The number of the last agent started after the first.
@@ -299,23 +281,20 @@ impl Fleet {
         }
         let id = AgentId(self.issued.checked_add(1)?);
         self.issued = id.0;
-        self.parked.push(Entry {
-            id,
-            panel: fresh,
-            held: Vec::new(),
-        });
+        self.parked.push(Entry { id, panel: fresh });
         self.bump();
         Some(id)
     }
 
     /// Brings `id` to the front: its conversation goes into `live`, its last
     /// turn read, and the one `live` held is parked in its place. Neither
-    /// question reads a key until a frame carries it again. Returns what
-    /// `id` proposed while parked. Nothing changes when `id` is not parked.
-    pub fn focus(&mut self, id: AgentId, live: &mut AiPanelState) -> Vec<HeldProposal> {
+    /// question reads a key until a frame carries it again. The proposals
+    /// either one holds stay with it. Nothing changes when `id` is not
+    /// parked.
+    pub fn focus(&mut self, id: AgentId, live: &mut AiPanelState) {
         let behind = self.focused;
         let Some(entry) = self.parked.iter_mut().find(|entry| entry.id == id) else {
-            return Vec::new();
+            return;
         };
         live.exchange_conversation(&mut entry.panel);
         live.unread_turn = false;
@@ -330,9 +309,71 @@ impl Fleet {
         }
         entry.id = behind;
         self.focused = id;
-        let held = std::mem::take(&mut entry.held);
         self.bump();
-        held
+    }
+
+    /// Keeps `proposal` for `agent` until a review slot takes it while
+    /// `agent` is in front. Refused, with the proposal handed back, when
+    /// `agent` already holds two.
+    pub(crate) fn hold(
+        &mut self,
+        agent: AgentId,
+        proposal: HeldProposal,
+    ) -> Result<(), HeldProposal> {
+        if self.held_by(agent).count() >= MAX_HELD {
+            return Err(proposal);
+        }
+        self.held.push(Held {
+            agent,
+            proposal,
+            announced: false,
+        });
+        self.bump();
+        Ok(())
+    }
+
+    /// The oldest proposal `agent` holds.
+    #[must_use]
+    pub(crate) fn first_held(&self, agent: AgentId) -> Option<&HeldProposal> {
+        self.held_by(agent).next().map(|held| &held.proposal)
+    }
+
+    /// Takes the oldest proposal `agent` holds.
+    pub(crate) fn take_first_held(&mut self, agent: AgentId) -> Option<HeldProposal> {
+        let at = self.held.iter().position(|held| held.agent == agent)?;
+        self.bump();
+        Some(self.held.remove(at).proposal)
+    }
+
+    /// Takes every proposal `agent` holds, oldest first.
+    pub(crate) fn take_held(&mut self, agent: AgentId) -> Vec<HeldProposal> {
+        let (taken, kept) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|held| held.agent == agent);
+        self.held = kept;
+        self.bump();
+        taken.into_iter().map(|held| held.proposal).collect()
+    }
+
+    /// Hands `tell` each proposal `agent` holds that the person has not
+    /// been told about, oldest first, and marks it as told.
+    pub(crate) fn announce_held(&mut self, agent: AgentId, mut tell: impl FnMut(&HeldProposal)) {
+        for held in self
+            .held
+            .iter_mut()
+            .filter(|held| held.agent == agent && !held.announced)
+        {
+            held.announced = true;
+            tell(&held.proposal);
+        }
+    }
+
+    fn held_by(&self, agent: AgentId) -> impl Iterator<Item = &Held> {
+        self.held.iter().filter(move |held| held.agent == agent)
+    }
+
+    fn first_held_path(&self, agent: AgentId) -> Option<&Path> {
+        self.first_held(agent).map(|held| held.path.as_path())
     }
 
     /// Takes the parked session `id` out until [`Self::restore_parked`]
@@ -344,7 +385,7 @@ impl Fleet {
         let entry = self.parked.remove(at);
         self.taken += 1;
         Some(Parked {
-            shown: entry.stamp(reviewing),
+            shown: entry.stamp(self.first_held_path(id), reviewing),
             entry,
         })
     }
@@ -356,7 +397,7 @@ impl Fleet {
     pub fn restore_parked(&mut self, parked: Parked, reviewing: bool) -> Option<AgentAttention> {
         let Parked { mut entry, shown } = parked;
         self.taken = self.taken.saturating_sub(1);
-        let now = entry.stamp(reviewing);
+        let now = entry.stamp(self.first_held_path(entry.id), reviewing);
         if now.attention != shown.attention {
             self.note_edge(&mut entry.panel);
         } else if now != shown {
@@ -377,8 +418,21 @@ impl Fleet {
     ) -> AgentAttention {
         self.parked
             .iter()
-            .map(|entry| attention(&entry.panel, &entry.held, reviewing(entry.id)))
-            .fold(attention(live, &[], reviewing(self.focused)), Ord::min)
+            .map(|entry| {
+                attention(
+                    &entry.panel,
+                    self.first_held_path(entry.id),
+                    reviewing(entry.id),
+                )
+            })
+            .fold(
+                attention(
+                    live,
+                    self.first_held_path(self.focused),
+                    reviewing(self.focused),
+                ),
+                Ord::min,
+            )
     }
 
     /// Records `text` about a review in the transcript of the parked
@@ -399,16 +453,16 @@ impl Fleet {
         live: &AiPanelState,
         reviewing_by: &dyn Fn(AgentId) -> Option<&'a Path>,
     ) -> Vec<AgentRow> {
-        let mut rows: Vec<AgentRow> = std::iter::once((self.focused, live, &[][..]))
-            .chain(
-                self.parked
-                    .iter()
-                    .map(|entry| (entry.id, &entry.panel, entry.held.as_slice())),
-            )
-            .map(|(id, panel, held)| {
-                row(id, panel, held, reviewing_by(id), &|path| {
-                    live.display_path(path)
-                })
+        let mut rows: Vec<AgentRow> = std::iter::once((self.focused, live))
+            .chain(self.parked.iter().map(|entry| (entry.id, &entry.panel)))
+            .map(|(id, panel)| {
+                row(
+                    id,
+                    panel,
+                    self.first_held_path(id),
+                    reviewing_by(id),
+                    &|path| live.display_path(path),
+                )
             })
             .collect();
         rows.sort_by_key(|row| (row.attention, row.edge, row.id));
@@ -504,7 +558,7 @@ impl Fleet {
 fn row(
     id: AgentId,
     panel: &AiPanelState,
-    held: &[HeldProposal],
+    held: Option<&Path>,
     review: Option<&Path>,
     show: &dyn Fn(&Path) -> String,
 ) -> AgentRow {
@@ -529,15 +583,17 @@ fn row(
 }
 
 /// A hash of the detail of the row of the conversation in front, `panel`,
-/// standing at `attention` with `review` the file of the editor's review it
-/// proposed, so a change to it is seen without a copy of the text.
+/// standing at `attention` with `held` the file of the oldest proposal it
+/// holds and `review` the file of the editor's review it proposed, so a
+/// change to it is seen without a copy of the text.
 #[must_use]
 pub(crate) fn front_detail_hash(
     attention: AgentAttention,
     panel: &AiPanelState,
+    held: Option<&Path>,
     review: Option<&Path>,
 ) -> u64 {
-    hashed(&detail(attention, panel, &[], review))
+    hashed(&detail(attention, panel, held, review))
 }
 
 fn hashed(detail: &Detail<'_>) -> u64 {
@@ -562,7 +618,7 @@ enum Detail<'a> {
 fn detail<'a>(
     attention: AgentAttention,
     panel: &'a AiPanelState,
-    held: &'a [HeldProposal],
+    held: Option<&'a Path>,
     review: Option<&'a Path>,
 ) -> Detail<'a> {
     let found = match attention {
@@ -570,12 +626,7 @@ fn detail<'a>(
             .pending_permission
             .as_ref()
             .map(|prompt| Detail::Question(&prompt.prompt, prompt.locations().first()))
-            .or_else(|| {
-                held.first()
-                    .map(|p| p.path.as_path())
-                    .or(review)
-                    .map(Detail::Path)
-            }),
+            .or_else(|| held.or(review).map(Detail::Path)),
         AgentAttention::Crashed => panel.local_error.as_deref().map(Detail::Text),
         AgentAttention::Done | AgentAttention::Working | AgentAttention::Idle => None,
     };

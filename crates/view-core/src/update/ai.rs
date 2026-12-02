@@ -204,13 +204,14 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
             // answers would cross into is gone, and the hidden buffers they
             // pin would otherwise outlive it for the rest of the run.
             let mut effects = super::ai_fs::on_session_ended(model, agent);
-            if let Some(queued) = abandoned {
-                effects.extend(dropped_with_session(
-                    model,
-                    agent,
-                    queued.request_id,
-                    &queued.path,
-                ));
+            // the proposals it held go the same way, in front or parked
+            let held = model.fleet_mut().take_held(agent);
+            for (request_id, path) in abandoned
+                .map(|queued| (queued.request_id, queued.path))
+                .into_iter()
+                .chain(held.into_iter().map(|held| (held.request_id, held.path)))
+            {
+                effects.extend(dropped_with_session(model, agent, request_id, &path));
             }
             if never_became_ready {
                 effects.extend(
@@ -332,8 +333,9 @@ pub(super) fn proposal_hunks(
 }
 
 /// Opens the review of `agent`'s proposal `request_id` to `path`, or queues
-/// it behind the open one, or announces and drops it when both review
-/// slots are taken.
+/// it behind the open one. With both review slots taken it is held for
+/// `agent` until a slot frees, and announced and dropped only when `agent`
+/// already holds as many as the fleet keeps.
 pub(super) fn propose(
     model: &mut Model,
     agent: AgentId,
@@ -344,7 +346,15 @@ pub(super) fn propose(
     let panel = model.ai_panel_mut();
     let shown = panel.display_path(&path);
     if panel.pending_diff.is_some() && panel.pending_diff_next.is_some() {
-        return dropped_for_full_slots(model, agent, request_id, &path);
+        let held = crate::native::fleet::HeldProposal {
+            request_id,
+            path,
+            hunks,
+        };
+        return match model.fleet_mut().hold(agent, held) {
+            Ok(()) => Vec::new(),
+            Err(refused) => dropped_for_full_slots(model, agent, request_id, &refused.path),
+        };
     }
     let generation = model.next_hidden_generation();
     let review = DiffReviewState::new(request_id, path, generation, hunks).with_agent(agent);

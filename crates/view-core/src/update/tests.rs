@@ -17424,44 +17424,82 @@ fn a_fully_decided_review_is_not_discarded_at_the_session() {
     );
 }
 
-/// Both slots full is the one case a proposal is dropped -- and it is
-/// dropped at the driver too, so a restatement can raise it again.
+/// A third proposal, with both slots full, waits with its agent and opens
+/// in the queued slot once a review closes. It is told once, and the
+/// agent is not told to forget it.
 #[test]
-fn a_third_proposal_is_announced_and_discarded_at_the_session() {
+fn a_third_proposal_waits_for_a_free_slot() {
     let mut m = live_review_model();
     let _ = update(
         &mut m,
         diff_proposed(2, "/tmp/second.rs", Some("x\n"), "y\n"),
     );
 
-    let effects = update(
+    let mut effects = update(
         &mut m,
         diff_proposed(3, "/tmp/third.rs", Some("p\n"), "q\n"),
     );
+    effects.extend(update(&mut m, key("j")));
 
     assert!(
-        effects.iter().any(|effect| matches!(
+        !effects.iter().any(|effect| matches!(
             effect,
             Effect::AiTo {
-                command: AiCommand::DiscardProposal { request_id: 3 },
+                command: AiCommand::DiscardProposal { .. },
                 ..
             }
         )),
-        "a dropped proposal must stop being deduplicated: {effects:?}"
+        "a held proposal stays with its agent: {effects:?}"
     );
-    assert_eq!(
+    let queued_path = |m: &Model| {
         m.ai_panel()
             .pending_diff_next
             .as_ref()
-            .map(|queued| queued.path.clone()),
+            .map(|queued| queued.path.clone())
+    };
+    assert_eq!(
+        queued_path(&m),
         Some(std::path::PathBuf::from("/tmp/second.rs")),
-        "the queued proposal is not replaced by the dropped one"
+        "the queued proposal is not replaced by the held one"
+    );
+    let waits = format!("{:?}", m.engine.messages.entries)
+        .matches("third.rs wait until a review closes")
+        .count();
+    assert_eq!(waits, 1, "told once");
+
+    let _ = update(&mut m, review_msg("leave"));
+
+    assert_eq!(
+        queued_path(&m),
+        Some(std::path::PathBuf::from("/tmp/third.rs"))
+    );
+}
+
+/// A proposal past the two an agent holds while both slots are full is
+/// announced and dropped, at the driver too, so a restatement can raise
+/// it again.
+#[test]
+fn a_proposal_past_the_held_bound_is_announced_and_discarded_at_the_session() {
+    let mut m = live_review_model();
+    for (id, path) in [(2, "/tmp/b.rs"), (3, "/tmp/c.rs"), (4, "/tmp/d.rs")] {
+        let effects = update(&mut m, diff_proposed(id, path, Some("x\n"), "y\n"));
+        assert!(agent_commands(&effects).is_empty(), "{effects:?}");
+    }
+
+    let effects = update(&mut m, diff_proposed(5, "/tmp/e.rs", Some("x\n"), "y\n"));
+
+    assert_eq!(
+        agent_commands(&effects),
+        vec![(AgentId::FIRST, AiCommand::DiscardProposal { request_id: 5 })]
     );
     let texts = visible_texts(&m);
     assert!(
-        texts.iter().any(|line| line.contains("dropped")),
+        texts
+            .iter()
+            .any(|line| line.contains("e.rs") && line.contains("dropped them")),
         "{texts:?}"
     );
+    assert_eq!(m.fleet.take_held(AgentId::FIRST).len(), 2);
 }
 
 /// A proposal still waiting its turn when the session dies goes with the
@@ -30477,7 +30515,7 @@ fn a_parked_agents_proposal_waits_on_its_entry() {
     let row = row_of(&m, PARKED);
     assert_eq!(row.attention, crate::native::fleet::AgentAttention::Blocked);
     assert!(row.place.contains("review.rs"), "{row:?}");
-    let held = m.fleet.focus(PARKED, &mut m.ai_panel);
+    let held = m.fleet.take_held(PARKED);
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].request_id, 1);
     assert_eq!(held[0].hunks.len(), 2);
@@ -30522,7 +30560,7 @@ fn a_parked_agents_third_proposal_is_dropped_at_that_agent() {
         "{:?}",
         visible_texts(&m)
     );
-    assert_eq!(m.fleet.focus(PARKED, &mut m.ai_panel).len(), 2);
+    assert_eq!(m.fleet.take_held(PARKED).len(), 2);
 }
 
 /// A proposal from a parked agent that changes nothing is announced the
@@ -30547,7 +30585,7 @@ fn a_parked_agents_empty_proposal_is_announced_and_not_held() {
         "{:?}",
         visible_texts(&m)
     );
-    assert!(m.fleet.focus(PARKED, &mut m.ai_panel).is_empty());
+    assert!(m.fleet.take_held(PARKED).is_empty());
 }
 
 /// What a parked agent proposed and nobody saw goes with its session, and
@@ -30580,12 +30618,12 @@ fn a_parked_agents_crash_drops_what_it_held() {
         row_of(&m, PARKED).attention,
         crate::native::fleet::AgentAttention::Crashed
     );
-    assert!(m.fleet.focus(PARKED, &mut m.ai_panel).is_empty());
+    assert!(m.fleet.take_held(PARKED).is_empty());
 }
 
 /// Brings `agent` to the front of `m`.
 fn bring_to_front(m: &mut Model, agent: AgentId) {
-    let _ = m.fleet.focus(agent, &mut m.ai_panel);
+    m.fleet.focus(agent, &mut m.ai_panel);
     assert_eq!(m.fleet().focused(), agent);
 }
 

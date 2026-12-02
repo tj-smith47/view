@@ -203,6 +203,7 @@ pub fn tell_taken_over(
 pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
     let front = fleet::front_mark(model);
     let mut effects = dvr::flush_behind(model, |model| update_input(model, msg));
+    effects.extend(fleet::open_held(model));
     fleet::note_front(model, front);
     hand_off::note_focus_hand_off(model, &mut effects);
     image::close_unheld_hover(model);

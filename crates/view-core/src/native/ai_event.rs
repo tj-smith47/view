@@ -231,11 +231,12 @@ pub enum AiCommand {
         request_id: u64,
         result: Result<(), FsError>,
     },
-    /// An [`AiEvent::DiffProposed`] the panel could not take: one review is
-    /// open and a second is already queued behind it. The session forgets
-    /// it was ever proposed, so the agent restating the same diff on a
-    /// later `tool_call_update` proposes it again instead of being
-    /// deduplicated against a proposal the user never saw.
+    /// An [`AiEvent::DiffProposed`] nobody will decide: both review slots
+    /// were taken and its agent already held two more, its session ended
+    /// before its review opened, or its review was left with hunks
+    /// undecided. The session forgets it was ever proposed, so the agent
+    /// restating the same diff on a later `tool_call_update` proposes it
+    /// again and is not deduplicated against it.
     DiscardProposal { request_id: u64 },
 }
 

@@ -3798,7 +3798,7 @@ mod tests {
             &mut model.ai_panel,
             view_core::native::ai_panel::AiPanelState::new(),
         );
-        let _ = model.fleet_mut().focus(second, &mut front);
+        model.fleet_mut().focus(second, &mut front);
         model.ai_panel = front;
         assert_eq!(
             agent_panel_view(&model, 24, 30, false).title,

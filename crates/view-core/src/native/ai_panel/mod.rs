@@ -228,11 +228,12 @@ pub struct AiPanelState {
     ///
     /// It opens -- resolve, attach, and all -- the moment [`Self::pending_diff`]
     /// clears, so an announcement is never the last the user hears of a
-    /// proposal. A third proposal, with this slot already full, is the one
-    /// case that is announced and dropped, and it is dropped at the driver
-    /// too (`AiCommand::DiscardProposal`) so the agent restating it later
-    /// proposes it again rather than being deduplicated against a proposal
-    /// nobody ever saw.
+    /// proposal. A third proposal, with this slot already full, is held for
+    /// its agent (`Fleet::hold`) and opens here when this slot frees while
+    /// that agent is in front. One past the two an agent holds is announced
+    /// and dropped, at the driver too (`AiCommand::DiscardProposal`), so
+    /// the agent restating it later proposes it again and is not
+    /// deduplicated against a proposal nobody saw.
     ///
     /// It goes with a crashed session (`on_ai_event`'s `SessionCrashed`
     /// arm) and survives a turn ending, unlike

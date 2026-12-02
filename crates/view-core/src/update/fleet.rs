@@ -8,9 +8,7 @@ use crate::native::ai_panel::AiPanelState;
 use crate::native::fleet::{AgentAttention, HeldProposal, Parked};
 use crate::native::geometry::NativeSurface;
 
-use super::ai::{
-    dropped_for_full_slots, dropped_with_session, on_ai_event, proposal_hunks, propose,
-};
+use super::ai::{dropped_for_full_slots, on_ai_event, proposal_hunks, propose};
 use super::invoke::enter_ai_panel;
 
 /// What a fleet verb answers while `[ai] fleet` is off.
@@ -43,8 +41,7 @@ pub(super) fn new_agent(model: &mut Model) -> Vec<Effect> {
     let Model {
         fleet, ai_panel, ..
     } = model;
-    // a session started this instant has proposed nothing
-    let _held = fleet.focus(id, ai_panel);
+    fleet.focus(id, ai_panel);
     fleet.note_edge(ai_panel);
     // the panel may already be open and entered, which opening it again
     // does not repaint
@@ -119,32 +116,63 @@ pub(super) fn list_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>>
 }
 
 /// Brings `agent` to the front, closes the list, and lands on what the
-/// agent is asking about. What it proposed while parked opens as a review,
-/// or is announced and dropped when both review slots are taken. Else its
-/// open review is brought to the person, or the file and line its
+/// agent is asking about. A proposal it holds that takes the open review
+/// slot now opens through [`open_held`] once the message is folded. Else
+/// its open review is brought to the person, or the file and line its
 /// question names opens with the question left in the panel, which gives
 /// up the keyboard. Else its conversation keeps the keyboard the list had.
 fn jump(model: &mut Model, agent: AgentId) -> Vec<Effect> {
     let mut effects = close_list(model);
-    let mut replayed = false;
-    if agent != model.fleet().focused() {
-        let Model {
-            fleet, ai_panel, ..
-        } = model;
-        for held in fleet.focus(agent, ai_panel) {
-            replayed = true;
-            effects.extend(propose(
-                model,
-                agent,
-                held.request_id,
-                held.path,
-                held.hunks,
-            ));
-        }
-    }
-    if !replayed {
+    let Model {
+        fleet, ai_panel, ..
+    } = model;
+    fleet.focus(agent, ai_panel);
+    let opens_held = !model.dvr.draining()
+        && model.ai_panel().pending_diff.is_none()
+        && model.fleet().first_held(agent).is_some();
+    if !opens_held {
         effects.extend(land(model, agent));
     }
+    effects
+}
+
+/// Opens the proposals the agent in front holds while a review slot is
+/// free, oldest first, and tells the person once about each one left
+/// waiting. Nothing opens while a replay drains: its inputs may still be
+/// running in the engine.
+pub(super) fn open_held(model: &mut Model) -> Vec<Effect> {
+    if model.dvr.draining() {
+        return Vec::new();
+    }
+    let agent = model.fleet().focused();
+    let mut effects = Vec::new();
+    while model.ai_panel().pending_diff_next.is_none() {
+        let Some(held) = model.fleet_mut().take_first_held(agent) else {
+            return effects;
+        };
+        effects.extend(propose(
+            model,
+            agent,
+            held.request_id,
+            held.path,
+            held.hunks,
+        ));
+    }
+    let Model {
+        fleet,
+        ai_panel,
+        engine,
+        dirty,
+        ..
+    } = model;
+    fleet.announce_held(agent, |held| {
+        let shown = ai_panel.display_path(&held.path);
+        *dirty = true;
+        effects.extend(engine.record_native_notice(
+            format!("AI agent's changes to {shown} wait until a review closes"),
+            false,
+        ));
+    });
     effects
 }
 
@@ -221,12 +249,16 @@ pub(super) struct FrontMark {
 pub(super) fn front_mark(model: &Model) -> FrontMark {
     let agent = model.fleet().focused();
     let review = model.review_path_of(agent);
+    let held = model
+        .fleet()
+        .first_held(agent)
+        .map(|held| held.path.as_path());
     let panel = model.ai_panel();
-    let attention = crate::native::fleet::attention(panel, &[], review.is_some());
+    let attention = crate::native::fleet::attention(panel, held, review.is_some());
     FrontMark {
         agent,
         attention,
-        detail: crate::native::fleet::front_detail_hash(attention, panel, review),
+        detail: crate::native::fleet::front_detail_hash(attention, panel, held, review),
     }
 }
 
@@ -304,9 +336,9 @@ pub(super) fn record_review(model: &mut Model, agent: AgentId, text: String) {
 }
 
 /// Folds `event` into the parked conversation of `agent`. A proposal is
-/// held on that agent's entry until it is in front; anything else is
-/// folded with the conversation swapped in front for the length of the
-/// call.
+/// held for that agent until a review slot takes it while it is in front;
+/// anything else is folded with the conversation swapped in front for the
+/// length of the call.
 fn fold_parked(model: &mut Model, agent: AgentId, event: AiEvent) -> Vec<Effect> {
     with_parked(model, agent, |model, parked| match event {
         AiEvent::DiffProposed {
@@ -324,25 +356,12 @@ fn fold_parked(model: &mut Model, agent: AgentId, event: AiEvent) -> Vec<Effect>
                 path,
                 hunks,
             };
-            match parked.hold(proposal) {
+            match model.fleet_mut().hold(agent, proposal) {
                 Ok(()) => Vec::new(),
                 Err(refused) => {
                     dropped_for_full_slots(model, agent, refused.request_id, &refused.path)
                 }
             }
-        }
-        AiEvent::SessionCrashed { .. } => {
-            let unseen = parked.take_held();
-            let mut effects = in_front(model, parked, agent, event);
-            for proposal in unseen {
-                effects.extend(dropped_with_session(
-                    model,
-                    agent,
-                    proposal.request_id,
-                    &proposal.path,
-                ));
-            }
-            effects
         }
         event => in_front(model, parked, agent, event),
     })

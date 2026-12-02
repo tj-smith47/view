@@ -1475,6 +1475,134 @@ mod tests {
         assert_eq!(m.fleet().focused(), front, "no agent was switched to");
     }
 
+    /// While the replay drains, a free review slot opens none of the
+    /// proposals the agent in front holds.
+    #[test]
+    fn a_held_proposal_opens_nothing_while_the_replay_drains() {
+        let mut m = recorded();
+        m.ai_enabled = true;
+        m.ai_trusted = true;
+        m.fleet_mut().set_enabled(true);
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        let _ = branched(&mut m, 10, 12);
+        assert!(m.dvr.draining(), "drains until nvim answers");
+        let front = m.fleet().focused();
+        let held = crate::native::fleet::HeldProposal {
+            request_id: 4,
+            path: std::path::PathBuf::from("/w/held.rs"),
+            hunks: Vec::new(),
+        };
+        assert_eq!(m.fleet_mut().hold(front, held), Ok(()));
+
+        let effects = update(&mut m, key("x"));
+
+        assert!(m.ai_panel().pending_diff.is_none(), "{effects:?}");
+        assert_eq!(m.fleet().first_held(front).map(|h| h.request_id), Some(4));
+    }
+
+    /// A `<CR>` typed on an agent while the replay drains lands on the file
+    /// its question names: the proposal it holds opens nothing until the
+    /// drain ends.
+    #[test]
+    fn reaching_an_agent_while_the_replay_drains_lands_on_its_question() {
+        use crate::native::ai_event::AgentId;
+        let mut m = recorded();
+        m.ai_enabled = true;
+        m.ai_trusted = true;
+        m.fleet_mut().set_enabled(true);
+        m.ai_panel_mut().session_id = Some("s1".to_owned());
+        let ai = |verb: &str| Msg::FeatureInvoke {
+            generation: None,
+            feature: "ai".to_owned(),
+            verb: verb.to_owned(),
+        };
+        let _ = update(&mut m, ai("new"));
+        let held = crate::native::fleet::HeldProposal {
+            request_id: 4,
+            path: std::path::PathBuf::from("/w/held.rs"),
+            hunks: Vec::new(),
+        };
+        assert_eq!(m.fleet_mut().hold(AgentId::FIRST, held), Ok(()));
+        let mut parked = m.fleet.take_parked(AgentId::FIRST, false).unwrap();
+        let location = crate::native::ai_event::AgentLocation {
+            path: std::path::PathBuf::from("/w/asked.rs"),
+            line: Some(42),
+        };
+        parked.panel_mut().pending_permission = Some(
+            crate::native::ai_panel::PermissionPrompt::new(7, "call", None, None, Vec::new())
+                .with_locations(vec![location]),
+        );
+        let _ = m.fleet.restore_parked(parked, false);
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        let _ = branched(&mut m, 10, 12);
+        assert!(m.dvr.draining(), "drains until nvim answers");
+        let _ = update(&mut m, ai("agents"));
+        while m
+            .fleet()
+            .list_row(&m.agent_rows())
+            .and_then(|at| m.agent_rows().get(at).map(|row| row.id))
+            != Some(AgentId::FIRST)
+        {
+            let _ = update(&mut m, key("j"));
+        }
+
+        let effects = update(&mut m, key("<CR>"));
+
+        assert_eq!(m.fleet().focused(), AgentId::FIRST);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Rpc(RpcCall::OpenFileAt { .. }))),
+            "{effects:?}"
+        );
+        assert!(m.ai_panel().pending_diff.is_none());
+        let first = m.fleet().first_held(AgentId::FIRST);
+        assert_eq!(first.map(|held| held.request_id), Some(4));
+    }
+
+    /// A proposal that finds both slots full while the replay drains waits
+    /// with its agent, and opens in the queued slot once the drain has
+    /// ended and a review closes.
+    #[test]
+    fn a_proposal_that_finds_both_slots_full_in_a_drain_opens_after_it() {
+        let mut m = recorded();
+        m.ai_enabled = true;
+        m.ai_trusted = true;
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        let mut queued = pending_review(&mut m);
+        queued.request_id = 5;
+        m.ai_panel_mut().pending_diff_next = Some(queued);
+        let replayed = branched(&mut m, 10, 12);
+        assert!(m.dvr.draining(), "drains until nvim answers");
+
+        let proposed = update(
+            &mut m,
+            Msg::AiFrom {
+                agent: crate::native::ai_event::AgentId::FIRST,
+                event: crate::native::ai_event::AiEvent::DiffProposed {
+                    request_id: 7,
+                    path: std::path::PathBuf::from("/w/held.rs"),
+                    old_text: Some("a\n".to_owned()),
+                    new_text: "b\n".to_owned(),
+                },
+            },
+        );
+        assert!(!reaches_agent(&proposed), "{proposed:?}");
+        flushed(&mut m, &replayed);
+        assert!(!m.dvr.draining());
+        assert_eq!(told(&m, "held.rs wait until a review closes"), 1);
+        let line = "View review leave".to_owned();
+        type_line(&mut m, &line);
+        let _ = update(&mut m, review_invoke("leave"));
+        let _ = update(&mut m, Msg::CommandLineRan { line });
+
+        let next = m.ai_panel().pending_diff_next.as_ref();
+        assert_eq!(next.map(|review| review.request_id), Some(7));
+    }
+
     /// The bounds `effects` arm, each with the flush it was armed for.
     fn bounds(effects: &[Effect]) -> Vec<u64> {
         let flushes: Vec<u64> = effects
