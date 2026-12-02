@@ -78,6 +78,8 @@ fn a_views_first_spawn_removes_what_dead_views_and_editors_left() {
     let dead_view = views.join(format!("{dead}.0"));
     std::fs::create_dir(&dead_view).unwrap();
     dead_socket(&dead_view.join("nvim.sock"));
+    let dead_view_link = runtime.join(format!("nvim.{dead}.5"));
+    std::os::unix::fs::symlink(dead_view.join("nvim.sock"), &dead_view_link).unwrap();
     let answering_view = views.join(format!("{dead}.1"));
     std::fs::create_dir(&answering_view).unwrap();
     let _view_server = answering_socket(&answering_view.join("nvim.sock"));
@@ -105,6 +107,10 @@ fn a_views_first_spawn_removes_what_dead_views_and_editors_left() {
     spawn_one_view(&[("XDG_RUNTIME_DIR", &runtime)], &[]);
 
     assert!(!dead_view.exists(), "a dead view's {dead_view:?} survived");
+    assert!(
+        dead_view_link.symlink_metadata().is_err(),
+        "a dead view's default-address link survived"
+    );
     assert!(
         answering_view.exists(),
         "a view directory whose socket a server answers on was removed"

@@ -60,6 +60,11 @@ const NO_SOCKET_LEFT: &[(&str, &str, &str)] = &[
         "the control editor runs headless to `qa!`, which removes the socket",
     ),
     (
+        "view-engine/tests/default_address_link.rs",
+        "remote_expr",
+        "`--server` with `--remote-expr` is a client and starts no server",
+    ),
+    (
         "view-engine/tests/env_isolation.rs",
         "every_probed_variable_is_one_getenv_can_report",
         "runs headless to `qa!`, which removes the socket",
@@ -74,6 +79,11 @@ const NO_SOCKET_LEFT: &[(&str, &str, &str)] = &[
         "start",
         "listens on the socket `server_args` names, in the row's own scratch \
          directory",
+    ),
+    (
+        "view/tests/theme_switch_live.rs",
+        "remote_expr",
+        "`--server` with `--remote-expr` is a client and starts no server",
     ),
 ];
 
@@ -409,12 +419,20 @@ const TEMP_ROOTS: &[&str] = &["ScratchDir::new(", "ScratchDir::resolved(", "temp
 
 /// A function that puts a socket under a temporary-directory root and fits
 /// on every platform, as (path under `crates/`, the function, the grounds).
-const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[(
-    "view/src/dvr/branch.rs",
-    "crashed_swap",
-    "its socket is a `view_engine::SocketDir` in the runtime directory, and \
-     the scratch holds the swap file",
-)];
+const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[
+    (
+        "view/src/dvr/branch.rs",
+        "crashed_swap",
+        "its socket is a `view_engine::SocketDir` in the runtime directory, and \
+         the scratch holds the swap file",
+    ),
+    (
+        "view/tests/theme_switch_live.rs",
+        "launch",
+        "the engine's socket is in the runtime directory, a socket scratch of \
+         its own, and the home scratch holds config and state",
+    ),
+];
 
 /// Every test function in `text` (all of it when `whole`) that puts a
 /// socket somewhere and roots a directory under the temporary directory. A

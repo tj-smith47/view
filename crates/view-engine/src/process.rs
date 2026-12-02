@@ -19,12 +19,16 @@ use std::time::{Duration, Instant};
 use view_core::msg::ExitInfo;
 use view_core::sink::MsgSink;
 
+mod child_guard;
 mod operands;
 mod remote;
 mod socket;
+mod spawn_attempt;
+use child_guard::ChildGuard;
 pub use operands::{file_operands, first_file_modifiers, stdin_operands};
 use remote::remote_command_line;
 pub use socket::{SocketDir, REFUSAL_WAIT, REMOTE_SWEEP_BOUND, REMOTE_SWEEP_POLL};
+use spawn_attempt::SpawnAttempt;
 
 /// A remote target an engine spawn is routed to over the system `ssh`
 /// client, resolved from the CLI's remote flags into the arguments the
@@ -379,6 +383,12 @@ pub struct EngineConfig {
     /// [`isolated`](Self::isolated) would produce one describing a local
     /// isolation the far side never receives.
     remote: Option<RemoteSpec>,
+    /// Whether a local child's socket is also linked at nvim's own default
+    /// address, where a script that reaches every running editor finds it
+    /// ([`SocketDir`]). On by default and off for
+    /// [`isolated`](Self::isolated); set through
+    /// [`with_default_address_link`](Self::with_default_address_link).
+    default_address_link: bool,
 }
 
 /// How long a spawn waits for the child's handshake, unless the config
@@ -418,6 +428,7 @@ impl Default for EngineConfig {
             stdin_relay: None,
             bundled: None,
             remote: None,
+            default_address_link: true,
         }
     }
 }
@@ -484,8 +495,20 @@ impl EngineConfig {
                 OsString::from("set updatecount=0"),
             ],
             hermetic: true,
+            default_address_link: false,
             ..Self::default()
         }
+    }
+
+    /// Whether the child's socket is also linked at nvim's own default
+    /// address, `nvim.<pid>.0` in the runtime directory, so a script that
+    /// loops over every running editor's server reaches it. On for
+    /// [`default`](Self::default) and off for [`isolated`](Self::isolated),
+    /// whose engine is no editor a person runs.
+    #[must_use]
+    pub fn with_default_address_link(mut self, link: bool) -> Self {
+        self.default_address_link = link;
+        self
     }
 
     /// The `nvim` binary to spawn, replacing the `PATH` lookup. A remote
@@ -1131,74 +1154,6 @@ fn spawn_prober(prober: HeartbeatProber, handle: EngineHandle) {
     }
 }
 
-/// Owns a spawned child during [`Engine::spawn`] so every early-return path
-/// (pipe capture failure, handshake error or timeout) reaps it instead of
-/// leaking a zombie. Disarmed via `.0.take()` once `spawn` has everything it
-/// needs to build the long-lived `Engine`, which then owns reaping itself.
-///
-/// This guard only covers the pre-handshake window, where the child has
-/// never answered anything, so there is no session state worth saving; it
-/// always force-kills rather than attempting the graceful shutdown
-/// `Engine`'s own `Drop` uses once a connection is actually live.
-struct ChildGuard(Option<Child>);
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            // best-effort: the child may already be gone (e.g. it exited on
-            // its own before the guard dropped), so errors here are not
-            // actionable and are discarded rather than propagated
-            let _ = child.kill();
-            let _ = view_proc::wait(&mut child);
-        }
-    }
-}
-
-/// Why one spawn attempt failed, split by whether repeating it can change
-/// the answer.
-///
-/// The distinction exists for one condition only: an editor started in the
-/// moment an installer is still writing the binary. Linux refuses that exec
-/// outright and [`spawn_past_busy_text`] retries the refusal; macOS lets the
-/// exec through and the kernel kills the image instead, so the same race
-/// arrives here, as a handshake nothing can answer.
-enum SpawnAttempt {
-    /// A failure a second attempt cannot get past: a missing binary, a
-    /// refused config, a child that started and then failed the handshake
-    /// on its own terms.
-    Fatal(EngineError),
-    /// The child was killed by the kernel before it could answer, inside
-    /// the window an exec-time kill lands in (see [`killed_at_spawn`]).
-    KilledAtSpawn(EngineError),
-    /// The child exited because it could not bind the socket view handed
-    /// it: an `nvim_bin` that runs the editor as another user, or in a
-    /// sandbox that cannot reach view's directory, on this host or the far
-    /// side.
-    ListenRefused(EngineError),
-}
-
-impl SpawnAttempt {
-    /// The error to report once no attempt is left: both variants carry the
-    /// failure the caller would have seen without any retry at all.
-    fn into_error(self) -> EngineError {
-        match self {
-            Self::Fatal(err) | Self::KilledAtSpawn(err) | Self::ListenRefused(err) => err,
-        }
-    }
-}
-
-impl From<EngineError> for SpawnAttempt {
-    fn from(err: EngineError) -> Self {
-        Self::Fatal(err)
-    }
-}
-
-impl From<std::io::Error> for SpawnAttempt {
-    fn from(err: std::io::Error) -> Self {
-        Self::Fatal(EngineError::Io(err))
-    }
-}
-
 impl Engine {
     /// Spawns `nvim --embed` per `cfg` and performs the `nvim_get_api_info`
     /// handshake. The child carries the swap-prompt autocommand every spawn
@@ -1274,7 +1229,7 @@ impl Engine {
     fn spawn_once(cfg: &EngineConfig, listen: bool) -> Result<Self, SpawnAttempt> {
         let remote = cfg.remote.is_some();
         let placed = listen && !socket::listens_by_caller(cfg);
-        let socket = if !placed || remote {
+        let mut socket = if !placed || remote {
             None
         } else {
             socket::SocketDir::create()
@@ -1308,6 +1263,8 @@ impl Engine {
             .0
             .as_mut()
             .ok_or_else(|| EngineError::Io(std::io::Error::other("child slot empty")))?;
+        let linked = socket.as_mut().filter(|_| cfg.default_address_link);
+        socket::link_default_address(linked, child.id());
         let relayed = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let stdout = remote::Counted {
             inner: child.stdout.take().ok_or_else(|| {
@@ -3363,6 +3320,23 @@ mod config_tests {
         );
         assert!(spawned_env(&cfg).is_empty(), "{:?}", spawned_env(&cfg));
         assert!(cfg.env_plan().is_empty(), "{:?}", cfg.env_plan());
+    }
+
+    #[test]
+    fn only_the_editor_a_person_runs_is_linked_at_its_default_address() {
+        assert!(
+            EngineConfig::default().default_address_link,
+            "the view binary's engine is out of a theme switcher's reach"
+        );
+        assert!(
+            !EngineConfig::isolated().default_address_link,
+            "a test engine is in a theme switcher's reach"
+        );
+        assert!(
+            EngineConfig::isolated()
+                .with_default_address_link(true)
+                .default_address_link
+        );
     }
 
     #[test]

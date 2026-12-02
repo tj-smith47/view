@@ -112,7 +112,23 @@ pub(super) fn listens_by_caller(cfg: &EngineConfig) -> bool {
 /// directory once this is dropped, however it ended. Keep it until the
 /// editor is reaped: an editor started after the directory is gone cannot
 /// bind and exits.
-pub struct SocketDir(PathBuf);
+///
+/// An engine's socket is also reached at nvim's own default address for the
+/// engine's pid, `$XDG_RUNTIME_DIR/nvim.<pid>.0`, a symlink removed with the
+/// directory, so a script that loops over every running editor's server
+/// finds it. Under nvim's fallback no link is made: nvim puts each default
+/// address in a directory of its own there. A remote editor and a Windows
+/// one get no link either: the far side's socket stays in its own directory,
+/// and a Windows server is a named pipe no listing finds.
+pub struct SocketDir {
+    dir: PathBuf,
+    /// Where nvim puts a default address: the runtime directory, or `None`
+    /// under nvim's fallback.
+    #[cfg(unix)]
+    defaults: Option<PathBuf>,
+    /// The default-address link made to the socket, once one is.
+    link: Option<PathBuf>,
+}
 
 impl SocketDir {
     /// Makes a new directory. `None` where there is no runtime directory to
@@ -151,10 +167,14 @@ impl SocketDir {
         // this pid, since this process never names one twice
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
-        let made = Self(dir);
+        let made = Self {
+            dir,
+            defaults: (!nested).then(|| root.clone()),
+            link: None,
+        };
         // the directory just made is this user's own, so its owner is the
         // uid every parent has to carry
-        let owner = std::fs::metadata(&made.0).ok()?.uid();
+        let owner = std::fs::metadata(&made.dir).ok()?.uid();
         let private = |path: &std::path::Path| {
             std::fs::metadata(path)
                 .is_ok_and(|meta| meta.uid() == owner && meta.mode() & 0o022 == 0)
@@ -179,13 +199,21 @@ impl SocketDir {
     /// The socket path the editor is told to listen on.
     #[must_use]
     pub fn socket(&self) -> PathBuf {
-        self.0.join(SOCKET_NAME)
+        self.dir.join(SOCKET_NAME)
     }
 
-    /// Removes the directory and the socket in it. Called once the editor is
-    /// reaped; a second call finds nothing and does nothing.
+    /// Removes the default-address link, the directory and the socket in
+    /// it. Called once the editor is reaped; a second call finds nothing and
+    /// does nothing.
     pub(super) fn remove(&self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(link) = &self.link {
+            // the editor's pid is free once it is reaped, and a later editor
+            // given it binds its own default address under this name
+            if std::fs::read_link(link).is_ok_and(|to| to == self.socket()) {
+                let _ = std::fs::remove_file(link);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -194,6 +222,32 @@ impl Drop for SocketDir {
         self.remove();
     }
 }
+
+/// Links nvim's default address for the editor `pid`, `nvim.<pid>.0` in the
+/// runtime directory, to the socket of `socket`
+/// ([`SocketDir::socket`]). A name already there is kept, and a link that
+/// cannot be made is logged and left out. Does nothing for `None`.
+#[cfg(unix)]
+pub(super) fn link_default_address(socket: Option<&mut SocketDir>, pid: u32) {
+    let Some(socket) = socket else {
+        return;
+    };
+    let Some(defaults) = &socket.defaults else {
+        return;
+    };
+    let link = defaults.join(format!("nvim.{pid}.0"));
+    match std::os::unix::fs::symlink(socket.socket(), &link) {
+        Ok(()) => socket.link = Some(link),
+        Err(err) => {
+            crate::diagnose(|| format!("no default-address link at {}: {err}", link.display()));
+        }
+    }
+}
+
+/// No link is made for a Windows editor: its server is a named pipe, which
+/// no listing finds.
+#[cfg(not(unix))]
+pub(super) fn link_default_address(_socket: Option<&mut SocketDir>, _pid: u32) {}
 
 /// `$XDG_RUNTIME_DIR`, else `nvim.<user>` under the temporary directory,
 /// which is where nvim itself falls back to. The flag says the fallback was
@@ -253,6 +307,7 @@ fn sweep_default_sockets(root: &std::path::Path, nested: bool) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
     };
+    let views = root.join("view");
     let mut removed = 0;
     for entry in entries.flatten() {
         let Ok(kind) = entry.file_type() else {
@@ -265,9 +320,35 @@ fn sweep_default_sockets(root: &std::path::Path, nested: bool) -> usize {
             }
         } else if remove_if_dead_socket(&entry, kind) {
             removed += 1;
+        } else if kind.is_symlink() {
+            remove_if_dangling_link(&entry, &views);
         }
     }
     removed
+}
+
+/// Removes `entry` when it is a symlink to a socket in a directory directly
+/// under `views` and that directory is gone: the default-address link of an
+/// engine whose view died before removing it.
+#[cfg(unix)]
+fn remove_if_dangling_link(entry: &std::fs::DirEntry, views: &std::path::Path) {
+    use std::path::Component;
+    // the directory and not the socket decides, since a link is made before
+    // its editor has bound the socket it names
+    let gone = |target: PathBuf| {
+        let parts: Vec<Component> = target
+            .strip_prefix(views)
+            .map(|rest| rest.components().collect())
+            .unwrap_or_default();
+        matches!(parts[..], [Component::Normal(_), Component::Normal(name)] if name == SOCKET_NAME)
+            && target.parent().is_some_and(|dir| {
+                std::fs::symlink_metadata(dir)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+            })
+    };
+    if std::fs::read_link(entry.path()).is_ok_and(gone) {
+        let _ = std::fs::remove_file(entry.path());
+    }
 }
 
 /// Removes `entry` when it is a socket named `nvim.<pid>.<n>` for a pid that
@@ -634,6 +715,133 @@ mod tests {
         );
     }
 
+    /// A socket directory `view/<n>.0` under `runtime`, linking default
+    /// addresses in `runtime`.
+    fn socket_dir_in(runtime: &std::path::Path, n: u32) -> SocketDir {
+        let dir = runtime.join("view").join(format!("{n}.0"));
+        std::fs::create_dir_all(&dir).unwrap();
+        SocketDir {
+            dir,
+            defaults: Some(runtime.to_path_buf()),
+            link: None,
+        }
+    }
+
+    #[test]
+    fn the_default_address_links_to_the_socket_and_goes_with_the_directory() {
+        let scratch = view_test_support::ScratchDir::for_sockets("link-made").unwrap();
+        let runtime = scratch.path();
+        let mut made = socket_dir_in(runtime, 1);
+        link_default_address(Some(&mut made), 4242);
+        let link = runtime.join("nvim.4242.0");
+        assert_eq!(
+            std::fs::read_link(&link).ok(),
+            Some(made.socket()),
+            "the default address does not link to the socket"
+        );
+        let dir = made.dir.clone();
+        drop(made);
+        assert!(
+            link.symlink_metadata().is_err(),
+            "the default-address link outlived its directory"
+        );
+        assert!(!dir.exists(), "a dropped socket directory survived");
+    }
+
+    #[test]
+    fn a_name_already_at_the_default_address_is_kept() {
+        let scratch = view_test_support::ScratchDir::for_sockets("link-taken").unwrap();
+        let runtime = scratch.path();
+        let taken = runtime.join("nvim.4242.0");
+        std::fs::write(&taken, b"theirs").unwrap();
+        let mut made = socket_dir_in(runtime, 1);
+        link_default_address(Some(&mut made), 4242);
+        drop(made);
+        assert_eq!(
+            std::fs::read(&taken).ok().as_deref(),
+            Some(&b"theirs"[..]),
+            "a name already at the default address was overwritten or removed"
+        );
+    }
+
+    #[test]
+    fn a_default_address_bound_by_a_later_editor_is_left_alone() {
+        let scratch = view_test_support::ScratchDir::for_sockets("link-reused").unwrap();
+        let runtime = scratch.path();
+        let mut made = socket_dir_in(runtime, 1);
+        link_default_address(Some(&mut made), 4242);
+        let link = runtime.join("nvim.4242.0");
+        made.remove();
+        dead_socket(&link);
+        drop(made);
+        assert!(
+            link.exists(),
+            "a later editor's socket at the default address was removed"
+        );
+    }
+
+    #[test]
+    fn no_link_is_made_where_nvim_puts_default_addresses_elsewhere() {
+        let scratch = view_test_support::ScratchDir::for_sockets("link-none").unwrap();
+        let runtime = scratch.path();
+        let mut made = socket_dir_in(runtime, 1);
+        made.defaults = None;
+        link_default_address(Some(&mut made), 4242);
+        assert!(
+            runtime.join("nvim.4242.0").symlink_metadata().is_err(),
+            "a link was made with no default-address directory"
+        );
+    }
+
+    #[test]
+    fn the_default_socket_sweep_removes_only_links_into_views_gone_directories() {
+        let scratch = view_test_support::ScratchDir::for_sockets("sweep-links").unwrap();
+        let root = scratch.path().join("rt");
+        let views = root.join("view");
+        let live = views.join("7.0");
+        std::fs::create_dir_all(&live).unwrap();
+        let elsewhere = scratch.path().join("elsewhere");
+        let link = |name: &str, target: PathBuf| {
+            let path = root.join(name);
+            std::os::unix::fs::symlink(target, &path).unwrap();
+            path
+        };
+        let dead = view_test_support::unholdable_pid();
+        let dangling = link("nvim.11.0", views.join("9.0").join(SOCKET_NAME));
+        let unbound = link("nvim.12.0", live.join(SOCKET_NAME));
+        let foreign = link("nvim.13.0", elsewhere.join("9.0").join(SOCKET_NAME));
+        let deeper = link("nvim.14.0", views.join("9.0/x").join(SOCKET_NAME));
+        let other = link("nvim.15.0", views.join("9.0").join("other.sock"));
+        let socket = root.join(format!("nvim.{}.0", std::process::id()));
+        dead_socket(&socket);
+        let file = root.join("nvim.123.0");
+        std::fs::write(&file, b"").unwrap();
+        let answering = root.join(format!("nvim.{dead}.0"));
+        let _server = std::os::unix::net::UnixListener::bind(&answering).unwrap();
+        sweep_default_sockets(&root, false);
+        let present = |path: &PathBuf| path.symlink_metadata().is_ok();
+        assert!(
+            !present(&dangling),
+            "a link into a gone view directory survived"
+        );
+        assert!(
+            present(&unbound),
+            "a link into a live view directory was removed"
+        );
+        assert!(
+            present(&foreign),
+            "a link outside view's directory was removed"
+        );
+        assert!(
+            present(&deeper),
+            "a link deeper than a socket directory was removed"
+        );
+        assert!(present(&other), "a link to no view socket was removed");
+        assert!(present(&socket), "a running editor's socket was removed");
+        assert!(present(&file), "a regular file was removed");
+        assert!(present(&answering), "an answering socket was removed");
+    }
+
     /// A child that writes `noise` bytes and then nvim's refusal to its
     /// standard error, and exits, and the error read off it.
     fn refused_after(noise: usize) -> Option<String> {
@@ -672,14 +880,14 @@ mod tests {
         let made = SocketDir::create()
             .expect("no socket directory on a host with a runtime directory or a user");
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&made.0).unwrap().permissions().mode();
+        let mode = std::fs::metadata(&made.dir).unwrap().permissions().mode();
         assert_eq!(
             mode & 0o777,
             0o700,
             "the socket directory is readable by others"
         );
         assert!(made.socket().as_os_str().len() < SOCKET_PATH_MAX);
-        let dir = made.0.clone();
+        let dir = made.dir.clone();
         drop(made);
         assert!(!dir.exists(), "a dropped socket directory survived");
     }
