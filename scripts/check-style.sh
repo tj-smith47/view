@@ -637,6 +637,7 @@ crates/view-test-support/src/lib.rs 3 a sysctl read and the two process-table pr
 crates/view-tui/src/terminal.rs 1 the keyboard reader thread, not a process
 crates/view-tui/src/terminal/graphics.rs 1 the picture scaler thread, not a process
 crates/view/src/media.rs 1 the media player, tied, in its own job on windows from before it runs, and waited on to its exit while it holds the terminal
+crates/view/src/reattach.rs 1 the remote quit sent to the server a restart started on windows, tied, bounded by the engine shutdown timeout and killed on it
 crates/view/src/remote_guard.rs 2 an ssh probe, bounded by its own deadline and killed on it
 '
 # The god-file scanner's own answer to "which lines are production code",

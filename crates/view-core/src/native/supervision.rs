@@ -561,6 +561,23 @@ impl ReconnectProgress {
 pub const NOT_DETACHABLE_NOTICE: &str =
     "This session is not detachable; view stayed attached. Start it with view --detachable.";
 
+/// The notice a typed `:detach` raises on a platform where view cannot
+/// attach to a running engine, once the engine has been restarted.
+pub const DETACH_UNAVAILABLE_NOTICE: &str =
+    "Detaching is not available on Windows yet; view restarted the engine.";
+
+/// The notice a typed `:connect` or `:connect!` raises on a platform where
+/// view cannot attach to a running engine, once the engine has been
+/// restarted.
+pub const CONNECT_UNAVAILABLE_NOTICE: &str =
+    "Connecting to another server is not available on Windows yet.";
+
+/// The notice raised once the engine has been restarted where view could
+/// not stop the server a `:restart` started: the stop outlived its bound,
+/// or could not be run.
+pub const RESTARTED_SERVER_LEFT_NOTICE: &str =
+    "The restarted server could not be stopped; it may still be running.";
+
 /// The notice a `:connect` raises about the engine it left: still running
 /// and stopped when view exits, or gone, with the names of the files whose
 /// unsaved text went with it (`unsaved`, read before the switch).
@@ -1667,6 +1684,26 @@ mod tests {
         assert_eq!(
             left_engine_stopped_line("/s/nvim.sock", &["a.md".to_owned(), "b.md".to_owned()]),
             "view stopped the editor it left at /s/nvim.sock; unsaved text is in swap files: a.md, b.md"
+        );
+    }
+
+    #[test]
+    fn the_restart_notices_name_what_is_not_available_yet() {
+        assert_eq!(
+            DETACH_UNAVAILABLE_NOTICE,
+            "Detaching is not available on Windows yet; view restarted the engine."
+        );
+        assert_eq!(
+            CONNECT_UNAVAILABLE_NOTICE,
+            "Connecting to another server is not available on Windows yet."
+        );
+    }
+
+    #[test]
+    fn a_restarted_server_left_running_is_named() {
+        assert_eq!(
+            RESTARTED_SERVER_LEFT_NOTICE,
+            "The restarted server could not be stopped; it may still be running."
         );
     }
 

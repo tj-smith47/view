@@ -8,14 +8,16 @@
 //! recovery from swap, or the end of the session.
 
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use view_core::model::Model;
 use view_core::msg::{EngineLeave, Msg};
 use view_core::native::supervision::{
     connect_notice, connect_unanswered_notice, left_engine_stopped_line, reattach_failed_notice,
+    CONNECT_UNAVAILABLE_NOTICE, DETACH_UNAVAILABLE_NOTICE, RESTARTED_SERVER_LEFT_NOTICE,
 };
 use view_engine::process::{AttachTarget, EngineAddr};
 use view_engine::{Engine, EngineConfig, EngineError, EngineHandle};
@@ -48,6 +50,19 @@ pub(crate) struct Reattach {
     owed: Option<Owed>,
     /// The generation whose reattach failed, whose stop is the loop's.
     failed: Option<u64>,
+    /// The restart a typed leave asked for where no engine can be attached.
+    restart: Option<Restart>,
+}
+
+/// A restart where no engine can be attached, owed once the stop of the
+/// server a `:restart` started has answered, and held until the engine of
+/// generation `left` has been replaced.
+struct Restart {
+    left: u64,
+    /// The notice the restarted engine raises.
+    notice: Option<&'static str>,
+    /// Whether the stop, running on its thread, stopped the server.
+    stop: Option<Receiver<bool>>,
 }
 
 /// An engine view spawned that a `:connect` left running.
@@ -116,12 +131,16 @@ impl Reattach {
     /// Starts the attach `received` calls for, when it is the stop of
     /// `engine` after a typed `:detach`, `:restart` or `:connect`, and
     /// returns whether it did. The stop is then this reattach's, and the
-    /// loop does not act on it.
+    /// loop does not act on it. On Windows, where no engine can be
+    /// attached, the stop asks for a restart instead
+    /// (`restart_unattached`).
     ///
     /// # Latency
     ///
     /// Returns at once: the connect, the handshake and the readying of the
-    /// engine run on a thread, bounded by the handshake timeout.
+    /// engine run on a thread, bounded by the handshake timeout, as does the
+    /// stop of the server a `:restart` started on Windows, bounded by the
+    /// engine's shutdown timeout.
     pub(crate) fn begin(
         &mut self,
         received: &Result<Msg, mpsc::RecvError>,
@@ -130,6 +149,23 @@ impl Reattach {
         wake: &LoopSender,
         state: &mut LoopState,
     ) -> bool {
+        self.begin_for(cfg!(windows), received, engine, model, wake, state)
+    }
+
+    /// [`begin`](Self::begin) on a platform that can attach to a running
+    /// engine or, when `windows`, cannot.
+    fn begin_for(
+        &mut self,
+        windows: bool,
+        received: &Result<Msg, mpsc::RecvError>,
+        engine: &mut Engine,
+        model: &Model,
+        wake: &LoopSender,
+        state: &mut LoopState,
+    ) -> bool {
+        if windows {
+            return self.restart_unattached(received, engine, state, wake);
+        }
         self.begin_with(
             received,
             engine,
@@ -138,6 +174,143 @@ impl Reattach {
             state,
             Engine::attach_replacing as AttachFn,
         )
+    }
+
+    /// [`begin`](Self::begin) where no engine can be attached: takes the
+    /// stop `received` carries after a typed `:detach`, `:restart` or
+    /// `:connect` and asks the loop to restart the engine, which recovers
+    /// the text from swap, and returns whether it took the stop. The server
+    /// a `:restart` started is stopped first, on a thread.
+    ///
+    /// # Latency
+    ///
+    /// Returns at once.
+    fn restart_unattached(
+        &mut self,
+        received: &Result<Msg, mpsc::RecvError>,
+        engine: &Engine,
+        state: &mut LoopState,
+        wake: &LoopSender,
+    ) -> bool {
+        let nvim = engine.command_line().first().cloned().unwrap_or_default();
+        let stop = move |listen: &str, within: Duration| stop_restarted(&nvim, listen, within);
+        self.restart_unattached_with(received, engine, state, wake, stop)
+    }
+
+    /// [`restart_unattached`](Self::restart_unattached) with `stop` for
+    /// the stop of the server a `:restart` started, handed its address and
+    /// its bound.
+    fn restart_unattached_with<S>(
+        &mut self,
+        received: &Result<Msg, mpsc::RecvError>,
+        engine: &Engine,
+        state: &mut LoopState,
+        wake: &LoopSender,
+        stop: S,
+    ) -> bool
+    where
+        S: FnOnce(&str, Duration) -> std::io::Result<bool> + Send + 'static,
+    {
+        let Some(left) = self.takes(received, engine) else {
+            return false;
+        };
+        let Some(route) = unattached(engine.handle.leave(), engine.is_remote()) else {
+            return false;
+        };
+        let stop = route.stop.map(|listen| {
+            let within = engine.shutdown_timeout();
+            run_off_loop("engine-restart-stop", wake, move |tx, _| {
+                let stopped = match stop(&listen, within) {
+                    Ok(true) => true,
+                    Ok(false) => {
+                        crate::vlog::log_with("engine", || {
+                            format!("the stop of the server at {listen} outlived {within:?}")
+                        });
+                        false
+                    }
+                    Err(err) => {
+                        crate::vlog::log_with("engine", || {
+                            format!("the server at {listen} could not be stopped: {err}")
+                        });
+                        false
+                    }
+                };
+                let _ = tx.send(stopped);
+            })
+        });
+        // the restart waits for the stop: the restarted server holds the
+        // session's swap files
+        if stop.is_some() {
+            state.reattaching = true;
+        } else {
+            state.restart_requested = true;
+        }
+        self.restart = Some(Restart {
+            left,
+            notice: route.notice,
+            stop,
+        });
+        crate::vlog::log("engine", "restarting: no engine can be attached here");
+        true
+    }
+
+    /// Requests the restart once the stop it waits for has answered, and
+    /// raises its notice and hands the input held for it back once the
+    /// engine has been replaced.
+    fn advance_restart(
+        &mut self,
+        engine: &Engine,
+        model: &mut Model,
+        executor: &Executor<EngineHandle>,
+        wake: &LoopSender,
+        state: &mut LoopState,
+        pending: &mut VecDeque<Msg>,
+    ) {
+        let Some(restart) = self.restart.as_mut() else {
+            return;
+        };
+        if let Some(stop) = &restart.stop {
+            let stopped = match stop.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(stopped) => stopped,
+                // the thread ended without answering: a panic, or a host
+                // that refused the thread
+                Err(TryRecvError::Disconnected) => false,
+            };
+            restart.stop = None;
+            if !stopped {
+                restart.notice = Some(RESTARTED_SERVER_LEFT_NOTICE);
+            }
+            state.reattaching = false;
+            state.restart_requested = true;
+            // this pass has read the wake the stop sent, and the restart
+            // starts at the top of the next one
+            let _ = wake.send(Msg::EngineReady);
+            return;
+        }
+        if engine.generation() == restart.left {
+            return;
+        }
+        let text = restart.notice;
+        self.restart = None;
+        if let Some(text) = text {
+            notice(model, executor, text.to_owned());
+        }
+        for msg in std::mem::take(&mut self.held).into_iter().rev() {
+            pending.push_front(msg);
+        }
+    }
+
+    /// The generation of the engine whose stop `received` is, when that
+    /// stop is this reattach's to take.
+    fn takes(&self, received: &Result<Msg, mpsc::RecvError>, engine: &Engine) -> Option<u64> {
+        let Ok(Msg::EngineStopped { generation, .. }) = received else {
+            return None;
+        };
+        let ours = *generation == engine.generation()
+            && self.failed != Some(*generation)
+            && self.flight.is_none();
+        ours.then_some(*generation)
     }
 
     fn begin_with<A>(
@@ -154,15 +327,9 @@ impl Reattach {
             + Send
             + 'static,
     {
-        let Ok(Msg::EngineStopped { generation, .. }) = received else {
+        let Some(generation) = self.takes(received, engine) else {
             return false;
         };
-        if *generation != engine.generation()
-            || self.failed == Some(*generation)
-            || self.flight.is_some()
-        {
-            return false;
-        }
         let Some(EngineAddr::Socket(own)) = engine.addr().cloned() else {
             return false;
         };
@@ -197,7 +364,7 @@ impl Reattach {
             gone,
             from,
             notice,
-            generation: *generation,
+            generation,
         };
         self.launch(plan, engine, model, wake, state, attach);
         true
@@ -267,7 +434,7 @@ impl Reattach {
                 let _ = tx.send(Stage::OldExited(exited));
             }
         };
-        let stage = run_off_loop(wake, work);
+        let stage = run_off_loop("view-reattach", wake, work);
         self.flight = Some(Flight {
             stage,
             leave,
@@ -283,10 +450,12 @@ impl Reattach {
         crate::vlog::log_with("engine", || format!("reattach after {leave:?} began"));
     }
 
-    /// Holds `msg` for the engine being attached when it is input and an
-    /// attach is in flight, and hands every other message back.
+    /// Holds `msg` for the engine being attached or restarted when it is
+    /// input and an attach or a restart is in flight, and hands every other
+    /// message back.
     pub(crate) fn hold(&mut self, msg: Msg) -> Option<Msg> {
-        if self.flight.is_some() && matches!(msg, Msg::Key(_) | Msg::Paste(_) | Msg::Mouse(_)) {
+        let waiting = self.flight.is_some() || self.restart.is_some();
+        if waiting && matches!(msg, Msg::Key(_) | Msg::Paste(_) | Msg::Mouse(_)) {
             self.held.push(msg);
             return None;
         }
@@ -312,6 +481,7 @@ impl Reattach {
         state: &mut LoopState,
         pending: &mut VecDeque<Msg>,
     ) -> Option<Restarted> {
+        self.advance_restart(engine, model, executor, &channels.msg, state, pending);
         self.settle_owed(model, executor);
         let attached = match self.flight.as_ref()?.stage.try_recv() {
             Err(TryRecvError::Empty) => return None,
@@ -478,6 +648,73 @@ impl Drop for Reattach {
     }
 }
 
+/// What a typed leave asks of a session on a platform where view cannot
+/// attach to a running engine: the engine is restarted, once the restarted
+/// server listening at `stop` is stopped, and the restarted engine raises
+/// `notice`.
+#[derive(Debug, PartialEq, Eq)]
+struct Unattached {
+    stop: Option<String>,
+    notice: Option<&'static str>,
+}
+
+/// The restart a typed `leave` takes where no engine can be attached, and
+/// `None` for a leave no typed command made. The restarted server of a
+/// `remote` engine runs on the far host, out of a local stop's reach.
+fn unattached(leave: EngineLeave, remote: bool) -> Option<Unattached> {
+    let (stop, notice) = match leave {
+        EngineLeave::Detached => (None, Some(DETACH_UNAVAILABLE_NOTICE)),
+        EngineLeave::Restarting { listen } => ((!remote).then_some(listen), None),
+        EngineLeave::Connecting { .. } => (None, Some(CONNECT_UNAVAILABLE_NOTICE)),
+        _ => return None,
+    };
+    Some(Unattached { stop, notice })
+}
+
+/// How often [`stop_restarted`] looks for its client's exit.
+const STOP_STEP: Duration = Duration::from_millis(10);
+
+/// Stops the server listening at `listen` with one
+/// `nvim --server ADDR --remote-expr "execute('qa!')"` run through `nvim`,
+/// and returns whether that client exited within `within`. A client still
+/// running then is killed. The client listens in a socket directory of its
+/// own, removed once it is reaped, where one can be made.
+///
+/// # Errors
+///
+/// The spawn's, a look for the exit that failed, which signals nothing, and
+/// the kill's.
+fn stop_restarted(nvim: &OsStr, listen: &str, within: Duration) -> std::io::Result<bool> {
+    let socket = view_engine::SocketDir::create();
+    let mut command = std::process::Command::new(nvim);
+    command.args(["--server", listen]);
+    if let Some(socket) = &socket {
+        // nvim takes the rest of the command line after a `--remote` flag as
+        // the request's own arguments
+        command.arg("--listen").arg(socket.socket());
+    }
+    command
+        .args(["--remote-expr", "execute('qa!')"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = view_proc::spawn_tied_to_this_process(command)?;
+    let deadline = Instant::now() + within;
+    loop {
+        if view_proc::try_wait(&mut child)?.is_some() {
+            return Ok(true);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(STOP_STEP));
+    }
+    child.kill()?;
+    view_proc::wait(&mut child)?;
+    Ok(false)
+}
+
 /// Records `text` on the notice surface.
 fn notice(model: &mut Model, executor: &Executor<EngineHandle>, text: String) {
     model.dirty = true;
@@ -486,24 +723,24 @@ fn notice(model: &mut Model, executor: &Executor<EngineHandle>, text: String) {
     }
 }
 
-/// Runs `work` on a thread, waking the loop when it ends however it ends,
-/// and returns the receiver of its answers.
-fn run_off_loop<W>(wake: &LoopSender, work: W) -> Receiver<Stage>
+/// Runs `work` on a thread named `label`, waking the loop when it ends
+/// however it ends, and returns the receiver of its answers.
+fn run_off_loop<T, W>(label: &'static str, wake: &LoopSender, work: W) -> Receiver<T>
 where
-    W: FnOnce(&Sender<Stage>, &LoopSender) + Send + 'static,
+    T: Send + 'static,
+    W: FnOnce(&Sender<T>, &LoopSender) + Send + 'static,
 {
-    hand_off(wake, work, |run| {
-        crate::runtime::spawn_or_log("view-reattach", run)
-    })
+    hand_off(wake, work, |run| crate::runtime::spawn_or_log(label, run))
 }
 
 /// [`run_off_loop`] through `spawn`, which runs the closure it is handed on
 /// a thread or drops it. A host that refuses the thread drops `work` unrun,
-/// so its receiver reads as ended without an answer, which fails the attach,
-/// and the loop is woken to see it.
-fn hand_off<W, S>(wake: &LoopSender, work: W, spawn: S) -> Receiver<Stage>
+/// so its receiver reads as ended without an answer, which fails the attach
+/// or the stop, and the loop is woken to see it.
+fn hand_off<T, W, S>(wake: &LoopSender, work: W, spawn: S) -> Receiver<T>
 where
-    W: FnOnce(&Sender<Stage>, &LoopSender) + Send + 'static,
+    T: Send + 'static,
+    W: FnOnce(&Sender<T>, &LoopSender) + Send + 'static,
     S: FnOnce(Box<dyn FnOnce() + Send>) -> bool,
 {
     let (tx, rx) = mpsc::channel();
@@ -518,6 +755,73 @@ struct WakeOnEnd(LoopSender);
 impl Drop for WakeOnEnd {
     fn drop(&mut self) {
         let _ = self.0.send(Msg::EngineReady);
+    }
+}
+
+#[cfg(test)]
+mod unattached_tests {
+    use super::*;
+
+    #[test]
+    fn each_typed_leave_restarts_where_no_engine_can_be_attached() {
+        let pipe = r"\\.\pipe\nvim.1234.0";
+        let restart = || EngineLeave::Restarting {
+            listen: pipe.to_owned(),
+        };
+        assert_eq!(
+            unattached(EngineLeave::Detached, false),
+            Some(Unattached {
+                stop: None,
+                notice: Some(DETACH_UNAVAILABLE_NOTICE),
+            })
+        );
+        assert_eq!(
+            unattached(restart(), false),
+            Some(Unattached {
+                stop: Some(pipe.to_owned()),
+                notice: None,
+            }),
+            "a :restart stops the server it started, then restarts"
+        );
+        // the restarted server of a remote engine runs on the far host,
+        // where a pipe of the same name on this one is somebody else's
+        assert_eq!(
+            unattached(restart(), true),
+            Some(Unattached {
+                stop: None,
+                notice: None,
+            })
+        );
+        for quit_announced in [false, true] {
+            let connect = EngineLeave::Connecting {
+                addr: "other".to_owned(),
+                quit_announced,
+            };
+            assert_eq!(
+                unattached(connect, false),
+                Some(Unattached {
+                    stop: None,
+                    notice: Some(CONNECT_UNAVAILABLE_NOTICE),
+                })
+            );
+        }
+        for leave in [EngineLeave::Quit, EngineLeave::Unannounced] {
+            assert_eq!(unattached(leave, false), None, "no typed leave");
+        }
+    }
+
+    #[test]
+    fn begin_asks_the_build_whether_it_is_for_windows() {
+        let source = include_str!("reattach.rs");
+        let body = source
+            .split("pub(crate) fn begin(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .unwrap_or_default();
+        assert!(
+            body.contains("self.begin_for(cfg!(windows),"),
+            "begin decides the platform itself: {body}"
+        );
     }
 }
 
@@ -934,5 +1238,420 @@ mod tests {
             matches!(rx.try_recv(), Ok(Msg::EngineReady)),
             "the loop is woken to see it"
         );
+    }
+
+    /// The texts the notice history holds.
+    fn notices(model: &Model) -> Vec<String> {
+        model
+            .engine
+            .toast_history
+            .entries()
+            .flat_map(|entry| entry.content().iter().map(|(_, text)| text.clone()))
+            .collect()
+    }
+
+    /// Asserts that the stop `typed` posts, taken where no engine can be
+    /// attached, asks for a restart and starts no attach, and that
+    /// `notice` waits for the restarted engine.
+    fn restarts_unattached(f: &mut Fixture, typed: &str, notice: Option<&str>) {
+        let stop = f.stop_after(typed);
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        assert!(
+            reattach.restart_unattached(&stop, &f.engine, &mut f.state, &wake),
+            "a typed {typed} is taken"
+        );
+        assert!(f.state.restart_requested, "a typed {typed} restarts");
+        assert!(!f.state.reattaching, "a typed {typed} attaches nothing");
+        let mut pending = VecDeque::new();
+        assert!(f.advance(&mut reattach, &mut pending).is_none());
+        assert!(
+            notices(&f.model).is_empty(),
+            "the notice waits for the restarted engine: {:?}",
+            notices(&f.model)
+        );
+        let replaced = f.replace_engine();
+        reattach.retire(replaced);
+        assert!(f.advance(&mut reattach, &mut pending).is_none());
+        let expected: Vec<String> = notice.iter().map(|&n| n.to_owned()).collect();
+        assert_eq!(notices(&f.model), expected);
+        assert!(pending.is_empty(), "nothing is handed back: {pending:?}");
+    }
+
+    #[test]
+    fn a_typed_detach_restarts_with_a_notice_where_no_engine_can_be_attached() {
+        let mut f = Fixture::new();
+        restarts_unattached(&mut f, "detach", Some(DETACH_UNAVAILABLE_NOTICE));
+    }
+
+    #[test]
+    fn a_typed_connect_restarts_with_a_notice_where_no_engine_can_be_attached() {
+        let other = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let Some(EngineAddr::Socket(sock)) = other.addr().cloned() else {
+            panic!("a spawned engine listens on a socket");
+        };
+        for bang in ["", "!"] {
+            let mut f = Fixture::new();
+            let typed = format!("connect{bang} {}", sock.display());
+            restarts_unattached(&mut f, &typed, Some(CONNECT_UNAVAILABLE_NOTICE));
+        }
+    }
+
+    /// Whether `pid` names a running process.
+    fn alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// Types `:restart` on the engine, and returns the stop it posts and a
+    /// guard on the server the restart started.
+    fn typed_restart(f: &mut Fixture) -> (Result<Msg, mpsc::RecvError>, Stopped) {
+        let Some(addr) = f.engine.addr().cloned() else {
+            panic!("a spawned engine listens on a socket");
+        };
+        let stop = f.stop_after("restart");
+        // a detachable attach leaves the server running when it drops
+        let successor =
+            Engine::attach(&AttachTarget::new(addr, true), &EngineConfig::default()).unwrap();
+        let pid = successor.pid();
+        drop(successor);
+        assert_ne!(pid, f.engine.pid(), "the restarted server answers");
+        (stop, Stopped(pid))
+    }
+
+    /// Advances until the stop has answered and the restart is requested.
+    fn restart_requested(f: &mut Fixture, reattach: &mut Reattach, pending: &mut VecDeque<Msg>) {
+        wait_until("the restart is requested", || {
+            assert!(f.advance(reattach, pending).is_none());
+            f.state.restart_requested
+        });
+    }
+
+    /// Swaps in the restarted engine and returns the notices raised once it
+    /// is in.
+    fn notices_after_restart(
+        f: &mut Fixture,
+        reattach: &mut Reattach,
+        pending: &mut VecDeque<Msg>,
+    ) -> Vec<String> {
+        let replaced = f.replace_engine();
+        reattach.retire(replaced);
+        assert!(f.advance(reattach, pending).is_none());
+        notices(&f.model)
+    }
+
+    #[test]
+    fn a_typed_restart_stops_the_restarted_server_where_no_engine_can_be_attached() {
+        let mut f = Fixture::new();
+        let (stop, held) = typed_restart(&mut f);
+        let pid = held.0;
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        assert!(reattach.restart_unattached(&stop, &f.engine, &mut f.state, &wake));
+        let mut pending = VecDeque::new();
+        restart_requested(&mut f, &mut reattach, &mut pending);
+        wait_until("the restarted server exits", || !alive(pid));
+        // gone, so its pid may already be another process's
+        std::mem::forget(held);
+        assert_eq!(
+            notices_after_restart(&mut f, &mut reattach, &mut pending),
+            Vec::<String>::new(),
+            "a server stopped needs no word"
+        );
+    }
+
+    #[test]
+    fn the_stop_of_the_restarted_server_holds_neither_the_loop_nor_the_input() {
+        let mut f = Fixture::new();
+        let (stop, _successor) = typed_restart(&mut f);
+        let dir = view_test_support::ScratchDir::for_sockets("reattach-stop-off-loop").unwrap();
+        let hang = dir.path().join("nvim.hang").to_str().unwrap().to_owned();
+        let client = format!("{hang}.pid");
+        let stand_in = remote_quit_stand_in();
+        let bound = Duration::from_millis(300);
+        let wake = f.channels.msg.clone();
+        let mut reattach = Reattach::default();
+        let began = Instant::now();
+        let taken =
+            reattach.restart_unattached_with(&stop, &f.engine, &mut f.state, &wake, move |_, _| {
+                stop_restarted(stand_in.as_os_str(), &hang, bound)
+            });
+        let took = began.elapsed();
+        assert!(taken);
+        assert!(
+            took < view_test_support::host_deadline(Duration::from_millis(50)),
+            "the stop held the loop for {took:?}"
+        );
+        assert!(!f.state.restart_requested, "the restart waits for the stop");
+        assert!(f.state.reattaching, "the engine stopped on purpose");
+        assert!(
+            reattach.hold(key("a")).is_none(),
+            "input waits for the restarted engine"
+        );
+        let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(30));
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match f.msg_rx.recv_timeout(left) {
+                Ok(Msg::EngineReady) => break,
+                Ok(_) => {}
+                Err(err) => panic!("the stop never woke the loop: {err}"),
+            }
+        }
+        while f.msg_rx.try_recv().is_ok() {}
+        let mut pending = VecDeque::new();
+        assert!(f.advance(&mut reattach, &mut pending).is_none());
+        assert!(f.state.restart_requested, "the restart follows the stop");
+        assert!(!f.state.reattaching);
+        // the stand-in never returns, so its client is gone only once the
+        // stop reached its bound and killed it
+        let client: u32 = std::fs::read_to_string(&client)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(!alive(client), "the restart was requested before the bound");
+        assert!(
+            std::iter::from_fn(|| f.msg_rx.try_recv().ok()).any(|m| matches!(m, Msg::EngineReady)),
+            "the loop is woken to start the restart"
+        );
+        assert_eq!(
+            notices_after_restart(&mut f, &mut reattach, &mut pending),
+            vec![RESTARTED_SERVER_LEFT_NOTICE.to_owned()]
+        );
+        assert!(
+            matches!(pending.front(), Some(Msg::Key(k)) if k.notation == "a"),
+            "the held key goes to the restarted engine: {pending:?}"
+        );
+        assert!(reattach.hold(key("b")).is_some(), "nothing is held after");
+    }
+
+    #[test]
+    fn a_stop_that_could_not_run_leaves_a_notice() {
+        let failed = |_: &str, _: Duration| Err(std::io::Error::other("no such program"));
+        let panicked = |_: &str, _: Duration| -> std::io::Result<bool> {
+            panic!("the stop thread ended without answering")
+        };
+        let stops: [fn(&str, Duration) -> std::io::Result<bool>; 2] = [failed, panicked];
+        for stop_server in stops {
+            let mut f = Fixture::new();
+            let (stop, _successor) = typed_restart(&mut f);
+            let wake = f.channels.msg.clone();
+            let mut reattach = Reattach::default();
+            assert!(reattach.restart_unattached_with(
+                &stop,
+                &f.engine,
+                &mut f.state,
+                &wake,
+                stop_server
+            ));
+            let mut pending = VecDeque::new();
+            restart_requested(&mut f, &mut reattach, &mut pending);
+            assert_eq!(
+                notices_after_restart(&mut f, &mut reattach, &mut pending),
+                vec![RESTARTED_SERVER_LEFT_NOTICE.to_owned()]
+            );
+        }
+    }
+
+    #[test]
+    fn begin_restarts_on_windows_and_attaches_elsewhere() {
+        for windows in [true, false] {
+            let mut f = Fixture::new();
+            let stop = f.detach();
+            let wake = f.channels.msg.clone();
+            let mut reattach = Reattach::default();
+            assert!(reattach.begin_for(
+                windows,
+                &stop,
+                &mut f.engine,
+                &f.model,
+                &wake,
+                &mut f.state
+            ));
+            assert_eq!(f.state.restart_requested, windows, "windows: {windows}");
+            assert_eq!(f.state.reattaching, !windows, "windows: {windows}");
+            if !windows {
+                let mut pending = VecDeque::new();
+                f.installed(&mut reattach, &mut pending);
+            }
+        }
+    }
+
+    /// The committed stand-in for the client a remote quit runs.
+    fn remote_quit_stand_in() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-fixtures/nvim-remote-quit")
+            .canonicalize()
+            .expect("the test fixtures are committed alongside the crate")
+    }
+
+    #[test]
+    fn the_restarted_server_is_stopped_with_one_remote_quit() {
+        let dir = view_test_support::ScratchDir::for_sockets("reattach-remote-quit").unwrap();
+        let addr = dir.path().join("nvim.sock");
+        let listen = addr.to_str().unwrap();
+        let bound = view_test_support::host_deadline(Duration::from_secs(10));
+        let stopped = stop_restarted(remote_quit_stand_in().as_os_str(), listen, bound);
+        assert!(matches!(stopped, Ok(true)), "{stopped:?}");
+        let argv = std::fs::read_to_string(format!("{listen}.argv")).unwrap();
+        let args: Vec<&str> = argv.lines().collect();
+        let [server, at, own, socket, remote, expr] = args[..] else {
+            panic!("one remote quit with a socket of its own: {args:?}");
+        };
+        assert_eq!(
+            [server, at, own, remote, expr],
+            [
+                "--server",
+                listen,
+                "--listen",
+                "--remote-expr",
+                "execute('qa!')"
+            ]
+        );
+        assert!(
+            std::path::Path::new(socket).ends_with("nvim.sock"),
+            "the client listens in a socket directory of its own: {socket}"
+        );
+    }
+
+    #[test]
+    fn a_remote_quit_that_does_not_return_is_ended_at_its_bound() {
+        let dir = view_test_support::ScratchDir::for_sockets("reattach-remote-quit-hangs").unwrap();
+        let addr = dir.path().join("nvim.hang");
+        let listen = addr.to_str().unwrap();
+        let began = Instant::now();
+        let stopped = stop_restarted(
+            remote_quit_stand_in().as_os_str(),
+            listen,
+            Duration::from_millis(300),
+        );
+        let took = began.elapsed();
+        assert!(matches!(stopped, Ok(false)), "{stopped:?}");
+        assert!(
+            took < view_test_support::host_deadline(Duration::from_secs(10)),
+            "the stop outlived its bound: {took:?}"
+        );
+        let pid = std::fs::read_to_string(format!("{listen}.pid")).unwrap();
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap();
+        assert!(!alive.success(), "the client was left running");
+    }
+
+    /// Set on the re-executed copy of this binary to the stop case it runs.
+    const STOP_CASE: &str = "VIEW_REATTACH_STOP_CASE";
+
+    /// A server a test started, killed and reaped by its pid on drop.
+    struct Reaped(std::process::Child);
+
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The re-executed half of the live stop tests, a no-op in an ordinary
+    /// run. The client's socket directory is picked from this process's
+    /// runtime directory, so each case runs in a copy with one of its own.
+    #[test]
+    fn the_stopping_view() {
+        let Some(case) = std::env::var_os(STOP_CASE) else {
+            return;
+        };
+        let answers = match case.to_str() {
+            Some("answers") => true,
+            Some("stopped") => false,
+            other => panic!("no case {other:?}"),
+        };
+        let dir = view_test_support::ScratchDir::for_sockets("reattach-stop-server").unwrap();
+        let sock = dir.path().join("s.sock");
+        let child = std::process::Command::new("nvim")
+            .args(["--headless", "--clean", "-n", "--listen"])
+            .arg(&sock)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut server = Reaped(child);
+        wait_until("the server listens", || {
+            std::os::unix::net::UnixStream::connect(&sock).is_ok()
+        });
+        if !answers {
+            let stopped = std::process::Command::new("kill")
+                .args(["-STOP", &server.0.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(stopped.success());
+        }
+        let bound = if answers {
+            view_test_support::host_deadline(Duration::from_secs(10))
+        } else {
+            Duration::from_millis(300)
+        };
+        let stopped = stop_restarted(OsStr::new("nvim"), sock.to_str().unwrap(), bound);
+        assert!(
+            matches!(stopped, Ok(done) if done == answers),
+            "{case:?}: {stopped:?}"
+        );
+        if answers {
+            wait_until("the server exits", || {
+                server.0.try_wait().is_ok_and(|exit| exit.is_some())
+            });
+        }
+    }
+
+    /// Runs `case` of [`the_stopping_view`] in a copy of this binary with a
+    /// runtime directory of its own, and returns what the stop left there:
+    /// nvim's default addresses and the socket directories view made.
+    fn left_by_the_stop(case: &str) -> Vec<PathBuf> {
+        let runtime = view_test_support::ScratchDir::for_sockets("reattach-stop-rt").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "reattach::tests::the_stopping_view",
+                "--nocapture",
+            ])
+            .env(STOP_CASE, case)
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{case}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let entries = |dir: &std::path::Path| -> Vec<PathBuf> {
+            std::fs::read_dir(dir)
+                .map(|read| read.flatten().map(|entry| entry.path()).collect())
+                .unwrap_or_default()
+        };
+        let mut left: Vec<PathBuf> = entries(runtime.path())
+            .into_iter()
+            .filter(|path| {
+                path.file_name()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|name| name.starts_with("nvim.") && name.ends_with(".0"))
+            })
+            .collect();
+        left.extend(entries(&runtime.path().join("view")));
+        left
+    }
+
+    #[test]
+    fn a_remote_quit_stops_the_server_and_leaves_no_socket() {
+        assert_eq!(left_by_the_stop("answers"), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_remote_quit_killed_at_its_bound_leaves_no_socket() {
+        assert_eq!(left_by_the_stop("stopped"), Vec::<PathBuf>::new());
     }
 }
