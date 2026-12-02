@@ -26,161 +26,10 @@ mod socket;
 mod spawn_attempt;
 use child_guard::ChildGuard;
 pub use operands::{file_operands, first_file_modifiers, stdin_operands};
-use remote::remote_command_line;
+pub use remote::RemoteSpec;
+use remote::{refuse_incoherent_remote, remote_command};
 pub use socket::{SocketDir, REFUSAL_WAIT, REMOTE_SWEEP_BOUND, REMOTE_SWEEP_POLL};
 use spawn_attempt::SpawnAttempt;
-
-/// A remote target an engine spawn is routed to over the system `ssh`
-/// client, resolved from the CLI's remote flags into the arguments the
-/// spawn path needs.
-///
-/// Kept as a small, explicit struct rather than a pre-built argument vector
-/// so a caller can inspect what was resolved (auth-failure guidance, a
-/// remote-session introspector) without re-parsing an argument vector.
-///
-/// Assumes a POSIX remote shell: the constructed command line is
-/// POSIX-shell-shaped and is not designed for a `cmd.exe` or PowerShell
-/// remote target.
-///
-/// `#[non_exhaustive]`: cross-crate callers build one from
-/// [`new`](Self::new) and the `with_*` methods below, so a field added here
-/// arrives with a default rather than breaking every construction site.
-#[non_exhaustive]
-#[derive(Debug, Clone)]
-pub struct RemoteSpec {
-    /// The destination, in ssh's own `[user@]host` syntax verbatim: it is
-    /// handed to the client unparsed, so an alias defined in the user's own
-    /// `~/.ssh/config` resolves exactly as it does on their command line.
-    ///
-    /// It must name a host: an empty destination, or one beginning with a
-    /// dash (which a client reads as one of its own options), is refused by
-    /// [`Engine::spawn`].
-    pub target: String,
-    /// The `nvim` binary on the far side, resolved against the remote
-    /// user's own `PATH`. `"nvim"` by default.
-    ///
-    /// This is the binary a remote spawn runs; the local
-    /// [`EngineConfig::nvim_bin`] has no bearing on one.
-    pub remote_nvim_bin: String,
-    /// The port passed to the client as `-p`, or `None` to leave the
-    /// client's own resolution (`~/.ssh/config`, the default 22) alone.
-    pub port: Option<u16>,
-    /// `KEY=VALUE` pairs, each passed to the client as its own `-o`
-    /// argument, in the order given.
-    ///
-    /// They follow view's own options rather than preceding them, and a
-    /// client takes the *first* value it obtains for an option. An entry
-    /// here that names an option view already set is therefore accepted and
-    /// has no effect: `BatchMode=no` cannot re-arm the interactive prompt an
-    /// embedded editor has no way to answer, and a `-o Port=` entry does not
-    /// displace [`port`](Self::port). Everything else applies normally.
-    pub extra_ssh_opts: Vec<String>,
-    /// The local ssh client to run. `"ssh"` by default, resolved on the
-    /// spawning process's own `PATH`.
-    ///
-    /// A field rather than a hardcoded program name because a remote spawn
-    /// applies no environment to the local client at all (its plan belongs
-    /// to the editor on the far side, and an override such as `HOME` or
-    /// `PATH` applied here would redirect the client's own key and
-    /// configuration lookup instead). With no environment to configure,
-    /// there is nothing to select a different client through short of the
-    /// spawning process's own `PATH`, which is process-global. An operator
-    /// pinning one build of the client, and a test double standing in for
-    /// it, both go here.
-    pub ssh_bin: PathBuf,
-}
-
-impl RemoteSpec {
-    /// A spec for `target`, in ssh's own `[user@]host` syntax, with every
-    /// other setting at the client's own default.
-    #[must_use]
-    pub fn new(target: impl Into<String>) -> Self {
-        Self {
-            target: target.into(),
-            remote_nvim_bin: String::from("nvim"),
-            port: None,
-            extra_ssh_opts: vec![],
-            ssh_bin: PathBuf::from("ssh"),
-        }
-    }
-
-    /// The `nvim` binary to run on the far side, replacing the remote
-    /// `PATH` lookup of `nvim`.
-    #[must_use]
-    pub fn with_remote_nvim_bin(mut self, bin: impl Into<String>) -> Self {
-        self.remote_nvim_bin = bin.into();
-        self
-    }
-
-    /// The port the client connects to, replacing its own resolution.
-    #[must_use]
-    pub fn with_port(mut self, port: u16) -> Self {
-        self.port = Some(port);
-        self
-    }
-
-    /// Appends one `KEY=VALUE` client option, passed through as `-o`. An
-    /// option view sets for itself wins over one appended here (see
-    /// [`extra_ssh_opts`](Self::extra_ssh_opts)).
-    #[must_use]
-    pub fn with_ssh_opt(mut self, opt: impl Into<String>) -> Self {
-        self.extra_ssh_opts.push(opt.into());
-        self
-    }
-
-    /// The local ssh client to run, replacing the `PATH` lookup of `ssh`
-    /// (see the [`ssh_bin`](Self::ssh_bin) field).
-    #[must_use]
-    pub fn with_ssh_bin(mut self, bin: impl Into<PathBuf>) -> Self {
-        self.ssh_bin = bin.into();
-        self
-    }
-
-    /// The arguments the client receives ahead of the remote command: view's
-    /// own two connection options, the port when one was resolved, every
-    /// entry from [`extra_ssh_opts`](Self::extra_ssh_opts), and finally the
-    /// destination. Everything the client reads for itself, and nothing it
-    /// sends.
-    ///
-    /// `BatchMode=yes` is the transport analogue of the rule that no paint
-    /// ever waits on RPC: an embedded, headless client has no way to render
-    /// a password or host-key prompt and no keyboard to answer one with, so
-    /// a client permitted to ask would hang the handshake with the question
-    /// invisible. `-T` is the same reason from the other direction -- a pty
-    /// on the far side would put a terminal discipline in the middle of a
-    /// binary msgpack stream.
-    ///
-    /// Public because a caller that must open a *second* connection to the
-    /// same destination -- diagnosing why the spawn's own connection failed
-    /// -- has to configure it exactly as the spawn's was configured, and a
-    /// second derivation of these arguments is free to drift from the one
-    /// the spawn actually used. It answers a different question than the
-    /// spawn's if it connects on a different port, under different options,
-    /// or with prompting re-armed.
-    #[must_use]
-    pub fn connection_args(&self) -> Vec<String> {
-        // view's own options lead, and a client takes the first value it
-        // obtains for an option: a caller's `BatchMode=no` therefore cannot
-        // re-arm the interactive prompt an embedded editor has no way to
-        // answer
-        let mut args = vec![
-            String::from("-T"),
-            String::from("-o"),
-            String::from("BatchMode=yes"),
-        ];
-        if let Some(port) = self.port {
-            args.push(String::from("-p"));
-            args.push(port.to_string());
-        }
-        for opt in &self.extra_ssh_opts {
-            args.push(String::from("-o"));
-            args.push(opt.clone());
-        }
-        // every argument from here on is the client's to send, not to read
-        args.push(self.target.clone());
-        args
-    }
-}
 
 /// Backoff applied between successive reconnect attempts when the dead
 /// engine's config carries a `RemoteSpec`. A local engine restarts
@@ -2668,53 +2517,6 @@ fn build_command(
     Ok(command)
 }
 
-/// Refuses a remote config whose other settings describe a spawn that
-/// cannot happen, before anything is prepared and before any process runs.
-///
-/// Every case here is one that is otherwise accepted and silently
-/// ineffective, and a remote editor that quietly lost a setting looks
-/// exactly like one that kept it.
-///
-/// A stdin relay is a duplicate of this caller's own descriptor, handed to
-/// the child at a fixed fd number. A client's own standard input is already
-/// the remote command's, and `--embed` has claimed that for the RPC
-/// channel, so there is no second descriptor at the far end for the relay
-/// to arrive on: the fd would reach the local client and die there while
-/// the remote editor was told to read its startup content from a
-/// descriptor belonging to whatever opened it on that host.
-///
-/// A destination beginning with a dash is read by a client as one of its
-/// own options rather than as a host, which turns a target into local
-/// option injection (`-o ProxyCommand=...` runs a command on this
-/// machine). OpenSSH refuses such a destination itself, but that refusal
-/// belongs to whichever client [`RemoteSpec::ssh_bin`] names, and this one
-/// does not.
-fn refuse_incoherent_remote(cfg: &EngineConfig) -> Result<(), EngineError> {
-    let Some(remote) = &cfg.remote else {
-        return Ok(());
-    };
-    let refuse = |reason: &str| Err(EngineError::Io(std::io::Error::other(reason.to_string())));
-    if cfg.stdin_relay_requested() {
-        return refuse(
-            "a stdin relay hands the child a descriptor of this host's own, \
-             which a remote spawn has no way to deliver: the ssh client's \
-             standard input is already the RPC channel. Relay stdin to a \
-             local engine, or open the remote one without it",
-        );
-    }
-    if remote.target.is_empty() {
-        return refuse("a remote spawn needs a destination, and this one is empty");
-    }
-    if remote.target.starts_with('-') {
-        return refuse(
-            "a remote destination beginning with a dash is read by the ssh \
-             client as one of its own options, not as a host, so it would \
-             configure the connection instead of naming its far end",
-        );
-    }
-    Ok(())
-}
-
 /// The local half of [`build_command`]: `nvim --embed` run on this host,
 /// with [`EngineConfig::env_plan`] applied entry by entry so the environment
 /// the child gets is the plan a caller can inspect, never a second
@@ -2746,35 +2548,6 @@ fn local_command(cfg: &EngineConfig, socket: Option<&socket::SocketDir>) -> Comm
         };
     }
     command
-}
-
-/// The remote half of [`build_command`]: the system `ssh` client, carrying
-/// its own connection options and then the one string the far side's shell
-/// re-parses into the same `nvim --embed` invocation the local half runs
-/// directly.
-///
-/// The environment plan is deliberately *not* applied to this `Command`.
-/// `Command::env` would set it on the local `ssh` process, which is not the
-/// process the plan describes and does not forward it: an override landing
-/// there is at best inert and at worst a redirection of the client's own
-/// key and configuration lookup (`HOME`, `PATH`). It rides the remote
-/// command line instead (see [`remote_command_line`]).
-///
-/// The connection half comes from [`RemoteSpec::connection_args`], which
-/// documents `BatchMode=yes` and `-T` and is the one place either is
-/// spelled: a diagnostic connection opened after this one fails has to
-/// carry the same options to be describing the same connection at all.
-fn remote_command(
-    remote: &RemoteSpec,
-    cfg: &EngineConfig,
-    place: bool,
-) -> Result<Command, EngineError> {
-    let mut command = Command::new(&remote.ssh_bin);
-    command.args(remote.connection_args());
-    // the destination ends the client's own arguments; the single command
-    // string the far side's shell re-parses follows it
-    command.arg(remote_command_line(remote, cfg, place)?);
-    Ok(command)
 }
 
 /// Duplicates `source` onto the child's fd
@@ -4789,7 +4562,7 @@ mod tests {
             "the reopen rides the swap answer's --cmd"
         );
         let remote = cfg.with_remote(RemoteSpec::new("host"));
-        let line = remote_command_line(
+        let line = remote::remote_command_line(
             remote.remote.as_ref().expect("the remote was armed"),
             &remote,
             true,
