@@ -315,7 +315,9 @@ fn update_one(model: &mut Model, msg: Msg) -> Vec<Effect> {
     let armed_before = model.armed_toast_slot();
     let chrome_before = model.chrome_rows();
     let focus_before = model.focus();
+    let arming = fleet::arming(model, &msg);
     let mut effects = dispatch(model, msg);
+    fleet::settle_arming(model, arming, &effects);
     // held keys belong to the surface they were typed on: a click, a
     // `:View` command, an agent's review or a window nvim closed can move
     // the keyboard with no key of the user's, and a sequence left standing

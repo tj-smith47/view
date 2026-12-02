@@ -2,11 +2,12 @@
 
 use crate::events::WinHandle;
 use crate::model::{Focus, Model};
-use crate::msg::{Effect, RpcCall};
-use crate::native::ai_event::{AgentId, AiEvent};
+use crate::msg::{Effect, Msg, RpcCall};
+use crate::native::ai_event::{AgentId, AiCommand, AiEvent};
 use crate::native::ai_panel::AiPanelState;
 use crate::native::fleet::{AgentAttention, HeldProposal, Parked};
 use crate::native::geometry::NativeSurface;
+use crate::native::submit_hold::Sequence;
 
 use super::ai::{dropped_for_full_slots, on_ai_event, proposal_hunks, propose};
 use super::invoke::enter_ai_panel;
@@ -15,7 +16,11 @@ use super::invoke::enter_ai_panel;
 const FLEET_OFF: &str = "Agent list is off: set [ai] fleet = true";
 
 /// What `:View ai new` answers when `MAX_AGENTS` already run.
-const FLEET_FULL: &str = "Eight agents are running, the most view runs at once";
+const FLEET_FULL: &str =
+    "Eight agents are running, the most view runs at once. :View ai end ends the one in front";
+
+/// What `:View ai end` answers with one agent that holds nothing.
+pub(crate) const NOTHING_TO_END: &str = "No agent is running";
 
 /// `:View ai new`: parks the conversation in front, typed prompt and
 /// unanswered question included, and opens an empty one for a new agent
@@ -48,6 +53,180 @@ pub(super) fn new_agent(model: &mut Model) -> Vec<Effect> {
     model.dirty = true;
     retitle(model);
     enter_ai_panel(model)
+}
+
+/// `:View ai end`: ends the agent in front.
+pub(super) fn end_front(model: &mut Model) -> Vec<Effect> {
+    let agent = model.fleet().focused();
+    end_agent(model, agent)
+}
+
+/// Ends `agent`: its process stops, its conversation leaves the list and
+/// its slot is free. An agent holding something undecided is ended by a
+/// second press, the first saying what would be lost. A replayed press
+/// does neither, and a press while a replay drains is refused.
+fn end_agent(model: &mut Model, agent: AgentId) -> Vec<Effect> {
+    if model.dvr.replaying() {
+        return Vec::new();
+    }
+    if model.dvr.draining() {
+        return super::dvr::refuse_while_draining(model);
+    }
+    let Some(panel) = model.fleet().conversation(agent, model.ai_panel()) else {
+        return Vec::new();
+    };
+    if model.fleet().count() == 1 && holds_nothing(panel) {
+        return notice(model, NOTHING_TO_END);
+    }
+    let name = shown_name(model, agent);
+    if let Some(lost) = undecided(model, agent) {
+        if model.fleet().armed() != Some(agent) {
+            model.fleet_mut().arm(agent);
+            return notice(model, &format!("{name} {lost}. Press again to end it"));
+        }
+    }
+    let mut effects = close_out(model, agent);
+    let next = (agent == model.fleet().focused())
+        .then(|| {
+            model
+                .agent_rows()
+                .into_iter()
+                .map(|row| row.id)
+                .find(|id| *id != agent)
+        })
+        .flatten();
+    let Model {
+        fleet, ai_panel, ..
+    } = model;
+    let _ = fleet.end(agent, next, ai_panel);
+    retitle(model);
+    effects.extend(notice(model, &format!("{name} ended")));
+    effects
+}
+
+/// How a notice names `agent`: by its number while more than one runs.
+fn shown_name(model: &Model, agent: AgentId) -> String {
+    if model.fleet().count() == 1 {
+        "The agent".to_owned()
+    } else {
+        format!("Agent {}", agent.shown())
+    }
+}
+
+/// What ending `agent` now would throw away, as the words after its name,
+/// or `None` when nothing would be.
+fn undecided(model: &Model, agent: AgentId) -> Option<&'static str> {
+    let panel = model.fleet().conversation(agent, model.ai_panel())?;
+    if panel.pending_permission.is_some() {
+        Some("is waiting on your answer")
+    } else if model.review_path_of(agent).is_some() || model.fleet().first_held(agent).is_some() {
+        Some("has changes you have not reviewed")
+    } else if panel.turn_in_flight {
+        Some("is still working")
+    } else if !panel.input().is_empty() {
+        Some("has a prompt you have not sent")
+    } else {
+        None
+    }
+}
+
+/// Settles everything `agent` left with the editor and stops its session:
+/// a running turn and a waiting question are cancelled, its reviews and
+/// proposals go the way a crash takes them, and its open review closes as
+/// `:View review leave` closes it.
+fn close_out(model: &mut Model, agent: AgentId) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    let busy = model
+        .fleet()
+        .conversation(agent, model.ai_panel())
+        .is_some_and(|panel| panel.turn_in_flight || panel.pending_permission.is_some());
+    // the cancel answers the question on the wire; the stop behind it may
+    // reach the process first, which ends the question all the same
+    if busy {
+        effects.push(Effect::AiTo {
+            agent,
+            command: AiCommand::Cancel,
+        });
+    }
+    effects.extend(super::ai::abandon(model, agent));
+    let reviewing = model
+        .ai_panel()
+        .pending_diff
+        .as_ref()
+        .is_some_and(|review| review.agent() == agent);
+    if reviewing {
+        effects.extend(super::review::review_verb(model, super::review::LEAVE));
+    }
+    effects.push(Effect::AiEnd { agent });
+    effects
+}
+
+/// Whether `key` ends a command line, running it or leaving it.
+fn ends_line(key: &str) -> bool {
+    matches!(key, "<CR>" | "<Esc>" | "<C-c>")
+}
+
+/// A person's input that reached view while an end was armed, read before
+/// it is folded.
+pub(super) struct Arming {
+    agent: AgentId,
+    key: Option<String>,
+}
+
+/// The armed end `msg` may disarm, or `None` when nothing is armed or
+/// `msg` is no person's action: an agent's or the engine's message, or a
+/// replayed one.
+pub(super) fn arming(model: &Model, msg: &Msg) -> Option<Arming> {
+    let agent = model.fleet().armed()?;
+    let key = match msg {
+        _ if model.dvr.replaying() => return None,
+        Msg::Key(key) => Some(key.notation.clone()),
+        Msg::Mouse(_) | Msg::Paste(_) | Msg::FeatureInvoke { .. } => None,
+        _ => return None,
+    };
+    Some(Arming { agent, key })
+}
+
+/// Disarms the end `arming` read, unless the message folded since ended it
+/// or armed another, or was a key that may still be spelling the second
+/// press: one of a sequence that begins a view mapping, or one of a command
+/// line opened by a `:` that reached nvim, whose line is judged by what it
+/// runs. `effects` is what the message folded to.
+pub(super) fn settle_arming(model: &mut Model, arming: Option<Arming>, effects: &[Effect]) {
+    let Some(Arming { agent, key }) = arming else {
+        return;
+    };
+    if model.fleet().armed() != Some(agent) {
+        return;
+    }
+    let Model {
+        fleet, submit_hold, ..
+    } = model;
+    let keep = key.is_some_and(|key| {
+        fleet
+            .armed_keys(key)
+            .is_some_and(|keys| match keys.split_first() {
+                // read from the keys: the painted command line arrives a
+                // round trip after the `:` that opens it
+                Some((first, rest)) if first == ":" => {
+                    (!rest.is_empty() || reached_nvim(effects, first))
+                        && !rest
+                            .split_last()
+                            .is_some_and(|(_, typed)| typed.iter().any(|key| ends_line(key)))
+                }
+                _ => submit_hold.sequence(keys, false) != Sequence::Neither,
+            })
+    });
+    if !keep {
+        model.fleet_mut().disarm();
+    }
+}
+
+/// Whether `effects` send `key` to nvim.
+fn reached_nvim(effects: &[Effect], key: &str) -> bool {
+    effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Rpc(RpcCall::Input { notation }) if notation == key))
 }
 
 /// `:View ai agents`: opens the attention list in the agent panel with the
@@ -85,23 +264,27 @@ pub(super) fn close_list(model: &mut Model) -> Vec<Effect> {
 }
 
 /// Answers `notation` while the attention list is open, or `None` while it
-/// is closed. A key the list does not name is swallowed.
+/// is closed. A key the list does not name is swallowed. A person's key
+/// other than `x` disarms an armed end: none of them reaches a command
+/// line or a mapping that could spell the second press.
 pub(super) fn list_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
     model.fleet().list_selected()?;
+    if notation != "x" && !model.dvr.replaying() {
+        model.fleet_mut().disarm();
+    }
     let delta = match notation {
         "j" | "<Down>" => 1,
         "k" | "<Up>" => -1,
         "q" | "<Esc>" => return Some(close_list(model)),
+        "x" => {
+            let agent = selected_agent(model);
+            return Some(end_agent(model, agent));
+        }
         // a replayed jump would switch the agent in front, which a replay
         // never changes
         "<CR>" if model.dvr.replaying() => return Some(close_list(model)),
         "<CR>" => {
-            let rows = model.agent_rows();
-            let agent = model
-                .fleet()
-                .list_row(&rows)
-                .and_then(|at| rows.get(at))
-                .map_or(model.fleet().focused(), |row| row.id);
+            let agent = selected_agent(model);
             return Some(jump(model, agent));
         }
         _ => return Some(Vec::new()),
@@ -113,6 +296,16 @@ pub(super) fn list_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>>
         model.dirty = true;
     }
     Some(Vec::new())
+}
+
+/// The agent of the list's selected row.
+fn selected_agent(model: &Model) -> AgentId {
+    let rows = model.agent_rows();
+    model
+        .fleet()
+        .list_row(&rows)
+        .and_then(|at| rows.get(at))
+        .map_or(model.fleet().focused(), |row| row.id)
 }
 
 /// Brings `agent` to the front, closes the list, and lands on what the

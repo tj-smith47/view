@@ -1368,6 +1368,9 @@ PANEL_TITLE=$(agent_panel_title '' "$STUB_BIN") || exit 1
 NAMED_FOCUSED_TITLE=$(agent_panel_title focused) || exit 1
 # The agent list's title, which it shows in place of the panel's.
 AGENT_LIST_TITLE=$(const_str "$REPO_ROOT/crates/view-core/src/native/fleet.rs" LIST_TITLE) || exit 1
+# What the end key says with one agent that has nothing to lose, which is
+# the leg's state when it presses it.
+NOTHING_TO_END=$(const_str "$REPO_ROOT/crates/view-core/src/update/fleet.rs" NOTHING_TO_END) || exit 1
 
 # The glyph a title too long for its top edge is cut with, read out of the
 # text helpers that declare it for every cut.
@@ -1521,6 +1524,7 @@ marker_for() {
     # own panel, which is what a leg pressing it once sees
     (ai/new) marker=$PANEL_TITLE ;;
     (ai/agents) marker=$AGENT_LIST_TITLE ;;
+    (ai/end) marker=$NOTHING_TO_END ;;
     # not an entry point of its own: the pair form is how every marker in
     # this script is asked for, and a narrow pane's panel is a different
     # thing on screen from the same panel on a wide one
@@ -1552,7 +1556,7 @@ marker_for() {
 # every default key through this on `task ci`.
 entry_shape() {
     case "$1/$2" in
-    (picker/* | tree/toggle | notifications/history | ai/toggle | ai/new | ai/agents | ai/focus-narrow | palette/open | keys/log)
+    (picker/* | tree/toggle | notifications/history | ai/toggle | ai/new | ai/agents | ai/end | ai/focus-narrow | palette/open | keys/log)
         printf 'surface' ;;
     (notifications/pause) printf 'pause' ;;
     (notifications/dismiss) printf 'dismiss' ;;

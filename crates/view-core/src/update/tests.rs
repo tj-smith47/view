@@ -1162,6 +1162,15 @@ fn a_theme_change_during_a_held_layout_repaints_from_the_current_table() {
         },
         "the held layout painted the old accent"
     );
+    m.engine.confirm_scheme(crate::hl::SchemeReading {
+        function_fg: Some(0x555555),
+        ..crate::hl::SchemeReading::default()
+    });
+    assert_eq!(
+        m.engine.painted_hl().accent().function_fg,
+        Some(0x555555),
+        "the held layout painted the accent a scheme's reading replaced"
+    );
 
     let mut seeded = crate::hl::HlTable::new();
     seeded.define_attr(
@@ -31477,10 +31486,11 @@ fn new_agent_waits_for_trust_like_the_panel_does() {
     assert!(m.ai_panel_overlay_open());
 }
 
-/// Everything about the agent in front that an event from another agent
-/// could reach.
+mod fleet_end;
 mod fleet_list;
 
+/// Everything about the agent in front that an event from another agent
+/// could reach.
 fn front_of(m: &Model) -> impl PartialEq + std::fmt::Debug {
     let panel = m.ai_panel();
     (

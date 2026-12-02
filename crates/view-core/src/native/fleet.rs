@@ -197,6 +197,14 @@ struct RowStamp {
     detail: u64,
 }
 
+/// An end waiting for its second press: the agent it ends, and the keys
+/// the person typed since the first, which may be spelling that press.
+#[derive(Debug)]
+struct Armed {
+    agent: AgentId,
+    keys: Vec<String>,
+}
+
 /// A parked session as the fleet keeps it.
 #[derive(Debug)]
 struct Entry {
@@ -236,6 +244,9 @@ pub struct Fleet {
     taken: usize,
     /// The number of the last agent started after the first.
     issued: u16,
+    /// The agent the next end confirms, after a first press found it
+    /// holding something undecided.
+    armed: Option<Armed>,
     /// The agent selected in the attention list while the list is open.
     /// Rows re-sort under it, so its row is found again on each read.
     list: Option<AgentId>,
@@ -274,16 +285,110 @@ impl Fleet {
     }
 
     /// Parks `fresh` as a new agent session and returns its id, or `None`
-    /// when [`MAX_AGENTS`] already run or every id has been used.
+    /// when [`MAX_AGENTS`] already run.
     pub fn add(&mut self, fresh: AiPanelState) -> Option<AgentId> {
         if self.count() >= MAX_AGENTS {
             return None;
         }
-        let id = AgentId(self.issued.checked_add(1)?);
-        self.issued = id.0;
+        let id = self.fresh_id();
         self.parked.push(Entry { id, panel: fresh });
         self.bump();
         Some(id)
+    }
+
+    /// The first number after the last one handed out that no agent holds,
+    /// wrapping past the largest. An ended agent's number comes round again
+    /// only after every other one has been handed out, so an event its
+    /// stopped session sent late finds no agent to land on.
+    fn fresh_id(&mut self) -> AgentId {
+        loop {
+            self.issued = self.issued.wrapping_add(1);
+            let id = AgentId(self.issued);
+            if id != self.focused && self.parked.iter().all(|entry| entry.id != id) {
+                return id;
+            }
+        }
+    }
+
+    /// Ends the agent session `id`. A parked one is dropped. The one in
+    /// front gives its place to `next` when `next` is parked, else to an
+    /// empty conversation under a number of its own, the state a fresh
+    /// start has. Its proposals, its armed end and, in front, the open of
+    /// its question's file go with it. `false` when `id` is no agent here.
+    pub(crate) fn end(
+        &mut self,
+        id: AgentId,
+        next: Option<AgentId>,
+        live: &mut AiPanelState,
+    ) -> bool {
+        if id == self.focused {
+            self.landing = None;
+            match next.filter(|next| self.parked.iter().any(|entry| entry.id == *next)) {
+                Some(next) => self.focus(next, live),
+                None => {
+                    live.exchange_conversation(&mut AiPanelState::new());
+                    self.focused = self.fresh_id();
+                    self.forget(id);
+                    return true;
+                }
+            }
+        }
+        let Some(at) = self.parked.iter().position(|entry| entry.id == id) else {
+            return false;
+        };
+        self.parked.remove(at);
+        self.forget(id);
+        true
+    }
+
+    /// Drops what the fleet keeps for `id` beside its conversation.
+    fn forget(&mut self, id: AgentId) {
+        self.held.retain(|held| held.agent != id);
+        self.armed.take_if(|armed| armed.agent == id);
+        self.bump();
+    }
+
+    /// The conversation of `id`: `live` when `id` is in front, else its
+    /// parked one.
+    pub(crate) fn conversation<'a>(
+        &'a self,
+        id: AgentId,
+        live: &'a AiPanelState,
+    ) -> Option<&'a AiPanelState> {
+        if id == self.focused {
+            return Some(live);
+        }
+        self.parked
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| &entry.panel)
+    }
+
+    /// Waits for a second press to end `agent`.
+    pub(crate) fn arm(&mut self, agent: AgentId) {
+        self.armed = Some(Armed {
+            agent,
+            keys: Vec::new(),
+        });
+    }
+
+    /// The agent a second press ends, if a first press armed one.
+    #[must_use]
+    pub fn armed(&self) -> Option<AgentId> {
+        self.armed.as_ref().map(|armed| armed.agent)
+    }
+
+    /// Forgets the armed end.
+    pub(crate) fn disarm(&mut self) {
+        self.armed = None;
+    }
+
+    /// Notes `key` as typed since the armed end and returns every key typed
+    /// since, or `None` when nothing is armed.
+    pub(crate) fn armed_keys(&mut self, key: String) -> Option<&[String]> {
+        let armed = self.armed.as_mut()?;
+        armed.keys.push(key);
+        Some(&armed.keys)
     }
 
     /// Brings `id` to the front: its conversation goes into `live`, its last

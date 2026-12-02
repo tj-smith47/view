@@ -3865,7 +3865,7 @@ mod tests {
             "2  waiting  Permission requested for Edit src/wire.rs"
         );
         assert!(text[2].contains("  1  idle"), "{text:?}");
-        assert!(text[3].contains("   <CR> open  j/k mov"), "{text:?}");
+        assert!(text[3].contains("   <CR> open  x end"), "{text:?}");
     }
 
     /// The row `<CR>` opens from shows the file's name and as much of its

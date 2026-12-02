@@ -180,7 +180,7 @@ impl MappingOwner {
 // spelled to match the ecosystem's own default keys, the way a switching
 // user already has them in muscle memory; a claim over a user's own
 // `<leader>f` or `<leader>e` prefix is reported so it stays visible.
-static DEFAULT_MAPS: [MappingSpec; 30] = [
+static DEFAULT_MAPS: [MappingSpec; 31] = [
     MappingSpec {
         feature: "picker",
         lhs: Cow::Borrowed("<leader>ff"),
@@ -233,6 +233,12 @@ static DEFAULT_MAPS: [MappingSpec; 30] = [
         feature: "ai",
         lhs: Cow::Borrowed("<leader>aa"),
         verb: "agents",
+        rhs: Rhs::Invoke,
+    },
+    MappingSpec {
+        feature: "ai",
+        lhs: Cow::Borrowed("<leader>ax"),
+        verb: "end",
         rhs: Rhs::Invoke,
     },
     MappingSpec {

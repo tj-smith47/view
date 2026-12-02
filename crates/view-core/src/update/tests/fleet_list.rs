@@ -259,7 +259,7 @@ fn a_key_the_list_does_not_answer_types_nothing() {
     let mut m = listed_fleet();
     let _ = update(&mut m, ai_agents());
 
-    let effects = update(&mut m, key("x"));
+    let effects = update(&mut m, key("z"));
 
     assert!(effects.is_empty());
     assert_eq!(m.ai_panel().input(), "");

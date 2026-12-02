@@ -1272,6 +1272,13 @@ impl<E: EngineOps> Executor<E> {
                 self.queue_ai_job(crate::ai_context_worker::AiContextJob::Submit { agent, text });
                 Flow::Continue
             }
+            // on the same queue as `AiTo`, so a `Cancel` sent just before
+            // reaches the session ahead of its end
+            Effect::AiEnd { agent } => {
+                crate::vlog::log_with("ai", || format!("agent={} end", agent.shown()));
+                self.queue_ai_job(crate::ai_context_worker::AiContextJob::End { agent });
+                Flow::Continue
+            }
             // Effect is #[non_exhaustive]: same degrade-to-no-op rule.
             // Which means an effect that owes an answer gets no protection
             // from the compiler here -- a missing arm is a silent no-op,

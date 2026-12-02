@@ -3669,6 +3669,81 @@ mod tests {
         );
     }
 
+    /// `Effect::AiEnd` reaches the wired worker through the context
+    /// worker's queue and stops the live session it names.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_end_stops_its_live_session() {
+        let ops = FakeOps::default();
+        let dir = view_test_support::ScratchDir::new("runtime-agent-end").unwrap();
+        let (tx, _rx) = mpsc::sync_channel(8);
+        // never answers the handshake and outlives every wait below, so the
+        // session stays live until something ends it
+        let ai = crate::ai_worker::AiWorker::new(
+            view_ai::AgentSpec::Command(vec!["sleep".to_string(), "600".to_string()]),
+            dir.to_path_buf(),
+            crate::wake::LoopSender::new(tx),
+        );
+        // a failed assertion still kills the child
+        struct ShutsDown(crate::ai_worker::AiWorker);
+        impl Drop for ShutsDown {
+            fn drop(&mut self) {
+                self.0.shutdown();
+            }
+        }
+        let _shuts_down = ShutsDown(ai.clone());
+        let job_tx = spawn_test_ai_context_worker(ai.clone(), std::time::Duration::ZERO);
+        let executor = Executor::new(&ops).with_ai_context(job_tx);
+        let agent = view_core::native::ai_event::AgentId::FIRST;
+        let _ = executor.run(Effect::AiTo {
+            agent,
+            command: view_core::native::ai_event::AiCommand::Prompt {
+                text: "hello".to_string(),
+                context: Vec::new(),
+            },
+        });
+        wait_until("the agent's session going live", || {
+            ai.ready_pid_for_test().is_some()
+        });
+
+        let flow = executor.run(Effect::AiEnd { agent });
+
+        assert!(matches!(flow, Flow::Continue));
+        wait_until("the agent's session ending", || {
+            ai.ready_pid_for_test().is_none()
+        });
+    }
+
+    /// An agent's end is queued behind the commands sent to it before, so
+    /// the `Cancel` ahead of it reaches the session first.
+    #[test]
+    fn an_agent_end_is_queued_behind_its_earlier_commands() {
+        let ops = FakeOps::default();
+        let (tx, rx) = mpsc::channel();
+        let executor = Executor::new(&ops).with_ai_context(tx);
+        let agent = view_core::native::ai_event::AgentId(3);
+
+        let cancel = executor.run(Effect::AiTo {
+            agent,
+            command: view_core::native::ai_event::AiCommand::Cancel,
+        });
+        let end = executor.run(Effect::AiEnd { agent });
+
+        assert!(matches!(cancel, Flow::Continue) && matches!(end, Flow::Continue));
+        let jobs: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                jobs.as_slice(),
+                [
+                    crate::ai_context_worker::AiContextJob::Direct { .. },
+                    crate::ai_context_worker::AiContextJob::End { agent: ended },
+                ] if *ended == agent
+            ),
+            "{} jobs, expected the cancel then the end",
+            jobs.len()
+        );
+    }
+
     /// Proves `Executor::run`'s `Effect::AiSubmitTo` arm genuinely
     /// forwards to the wired context worker's job channel, carrying the
     /// text through unchanged -- `update()`'s own `<CR>` arm never carries
@@ -3697,8 +3772,9 @@ mod tests {
             crate::ai_context_worker::AiContextJob::Submit { text, .. } => {
                 assert_eq!(text, "hello");
             }
-            crate::ai_context_worker::AiContextJob::Direct { .. } => {
-                panic!("expected an AiContextJob::Submit, got a Direct job instead")
+            crate::ai_context_worker::AiContextJob::Direct { .. }
+            | crate::ai_context_worker::AiContextJob::End { .. } => {
+                panic!("expected an AiContextJob::Submit, got another job instead")
             }
         }
     }

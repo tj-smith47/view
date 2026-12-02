@@ -213,15 +213,190 @@ fn a_parked_agent_taken_out_comes_back_as_itself() {
 }
 
 #[test]
-fn ids_are_never_reused_and_run_out_rather_than_wrap() {
+fn ids_wrap_past_the_largest_and_skip_the_ones_running() {
     let mut fleet = Fleet::default();
     let first = fleet.add(AiPanelState::new()).unwrap();
     let second = fleet.add(AiPanelState::new()).unwrap();
     assert!(first > AgentId::FIRST && second > first);
     fleet.issued = u16::MAX - 1;
     assert_eq!(fleet.add(AiPanelState::new()), Some(AgentId(u16::MAX)));
-    assert_eq!(fleet.add(AiPanelState::new()), None);
-    assert_eq!(fleet.count(), 4);
+    // 0 is in front, 1 and 2 are parked
+    assert_eq!(fleet.add(AiPanelState::new()), Some(AgentId(3)));
+    assert_eq!(fleet.count(), 5);
+}
+
+#[test]
+fn ending_and_starting_agents_all_day_is_never_refused_below_eight() {
+    let mut fleet = Fleet::default();
+    let mut live = AiPanelState::new();
+    let kept = fleet.add(AiPanelState::new()).unwrap();
+    for _ in 0..=usize::from(u16::MAX) + 1 {
+        let id = fleet.add(AiPanelState::new()).expect("a slot is free");
+        assert_ne!(id, kept);
+        assert!(fleet.end(id, None, &mut live));
+    }
+    assert_eq!(fleet.count(), 2);
+    assert_eq!(fleet.focused(), AgentId::FIRST);
+}
+
+#[test]
+fn ending_a_parked_agent_drops_it_and_what_it_holds() {
+    let mut fleet = Fleet::default();
+    let mut live = working();
+    let ended = fleet.add(asking("call-1")).unwrap();
+    let kept = fleet.add(AiPanelState::new()).unwrap();
+    assert_eq!(fleet.hold(ended, proposal(1, "/w/a.rs")), Ok(()));
+    assert_eq!(fleet.hold(kept, proposal(2, "/w/b.rs")), Ok(()));
+    fleet.arm(ended);
+    let revision = fleet.revision();
+
+    assert!(fleet.end(ended, None, &mut live));
+
+    assert_eq!(fleet.count(), 2);
+    assert_eq!(fleet.focused(), AgentId::FIRST);
+    assert!(live.turn_in_flight, "the conversation in front stays");
+    assert!(fleet.conversation(ended, &live).is_none());
+    assert_eq!(fleet.first_held(ended), None);
+    assert_eq!(fleet.first_held(kept), Some(&proposal(2, "/w/b.rs")));
+    assert_eq!(fleet.armed(), None);
+    assert_ne!(fleet.revision(), revision);
+}
+
+#[test]
+fn ending_the_agent_in_front_brings_next_forward() {
+    let mut fleet = Fleet::default();
+    let mut live = working();
+    let next = fleet.add(asking("call-1")).unwrap();
+    let other = fleet.add(AiPanelState::new()).unwrap();
+    fleet.note_landing(4);
+
+    assert!(fleet.end(AgentId::FIRST, Some(next), &mut live));
+
+    assert_eq!(fleet.focused(), next);
+    assert!(
+        live.pending_permission.is_some(),
+        "its conversation is in front"
+    );
+    assert!(!live.turn_in_flight);
+    assert_eq!(fleet.count(), 2);
+    assert!(fleet.conversation(other, &live).is_some());
+    assert!(fleet.conversation(AgentId::FIRST, &live).is_none());
+    assert!(
+        !fleet.take_landing(4),
+        "the ended question's open goes with it"
+    );
+}
+
+#[test]
+fn ending_the_only_agent_leaves_an_empty_conversation_under_a_new_number() {
+    let mut fleet = Fleet::default();
+    let mut live = working();
+    live.session_id = Some("s1".to_owned());
+    live.focused = true;
+    fleet.arm(AgentId::FIRST);
+
+    assert!(fleet.end(AgentId::FIRST, None, &mut live));
+
+    assert_eq!(fleet.count(), 1);
+    assert_ne!(fleet.focused(), AgentId::FIRST);
+    assert!(!live.turn_in_flight && live.session_id.is_none());
+    assert!(live.focused, "the keyboard stays where it was");
+    assert_eq!(fleet.armed(), None);
+}
+
+#[test]
+fn ending_the_agent_in_front_with_a_next_that_is_not_parked_starts_afresh() {
+    let mut fleet = Fleet::default();
+    let mut live = working();
+    let parked = fleet.add(AiPanelState::new()).unwrap();
+
+    assert!(fleet.end(AgentId::FIRST, Some(AgentId(9)), &mut live));
+
+    assert_ne!(fleet.focused(), parked);
+    assert_ne!(fleet.focused(), AgentId::FIRST);
+    assert!(!live.turn_in_flight);
+    assert!(fleet.conversation(parked, &live).is_some());
+}
+
+#[test]
+fn ending_an_agent_the_fleet_does_not_have_changes_nothing() {
+    let mut fleet = Fleet::default();
+    let mut live = working();
+    let kept = fleet.add(AiPanelState::new()).unwrap();
+    fleet.arm(kept);
+    let revision = fleet.revision();
+
+    assert!(!fleet.end(AgentId(9), None, &mut live));
+
+    assert_eq!(fleet.count(), 2);
+    assert_eq!(fleet.armed(), Some(kept));
+    assert_eq!(fleet.revision(), revision);
+}
+
+#[test]
+fn an_armed_end_collects_the_keys_typed_since_its_first_press() {
+    let mut fleet = Fleet::default();
+    assert_eq!(fleet.armed_keys("x".to_owned()), None);
+    fleet.arm(AgentId::FIRST);
+    assert_eq!(
+        fleet.armed_keys("<Space>".to_owned()).map(<[String]>::len),
+        Some(1)
+    );
+    assert_eq!(
+        fleet.armed_keys("a".to_owned()).map(<[String]>::len),
+        Some(2)
+    );
+    fleet.arm(AgentId::FIRST);
+    assert_eq!(
+        fleet.armed_keys("x".to_owned()).map(<[String]>::len),
+        Some(1)
+    );
+}
+
+/// Every field of the fleet is named here, so a store added to it later
+/// fails to build until this test says whether it holds anything of an
+/// agent and an ended agent leaves nothing in it.
+#[test]
+fn every_store_the_fleet_keeps_for_an_agent_is_emptied_when_it_ends() {
+    let mut fleet = Fleet::default();
+    let mut live = asking("call-0");
+    let ended = AgentId::FIRST;
+    let next = fleet.add(AiPanelState::new()).unwrap();
+    assert_eq!(fleet.hold(ended, proposal(1, "/w/a.rs")), Ok(()));
+    fleet.arm(ended);
+    fleet.list_open(ended);
+    fleet.note_landing(3);
+
+    assert!(fleet.end(ended, Some(next), &mut live));
+
+    let Fleet {
+        enabled: _,
+        focused,
+        parked,
+        held,
+        taken,
+        issued: _,
+        armed,
+        list,
+        edges: _,
+        revision: _,
+        landing,
+    } = &fleet;
+    assert_ne!(*focused, ended, "focused");
+    assert!(parked.iter().all(|entry| entry.id != ended), "parked");
+    assert!(held.iter().all(|held| held.agent != ended), "held");
+    assert_eq!(*taken, 0, "taken");
+    assert!(armed.is_none(), "armed");
+    assert!(landing.is_none(), "landing");
+    // the list keeps its selection, which reads as the top row once no row
+    // is that agent's
+    assert_eq!(*list, Some(ended), "list");
+    let rows = fleet.rows(&live, &no_review);
+    assert_eq!(fleet.list_row(&rows), Some(0));
+    assert!(
+        live.pending_permission.is_none(),
+        "the conversation in front"
+    );
 }
 
 #[test]

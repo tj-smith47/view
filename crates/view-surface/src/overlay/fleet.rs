@@ -8,7 +8,7 @@ use view_core::native::views::AiPanelView;
 use super::{plain_spans, Body, Line};
 
 /// The keys the list answers, under its rows.
-const LIST_KEYS: &str = "<CR> open  j/k move  q back";
+const LIST_KEYS: &str = "<CR> open  x end  j/k move  q back";
 
 /// The list's body at `text_width` cells: its rows with the selected one
 /// marked, the selected agent's file and line on a line of their own, the

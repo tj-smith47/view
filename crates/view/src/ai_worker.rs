@@ -248,7 +248,8 @@ impl WorkerState {
 
     /// Takes `agent`'s slot out while it is still spawning, answering the
     /// commands queued on it. A spawning slot is only ever taken by the
-    /// thread spawning it or by shutdown, so an agent has at most one.
+    /// thread spawning it, by `end` or by shutdown, so an agent has at most
+    /// one.
     fn take_spawning(&mut self, agent: AgentId) -> Option<Vec<AiCommand>> {
         let index = self.agents.iter().position(|(id, _)| *id == agent)?;
         let AiSlot::Spawning { pending, .. } = &mut self.agents[index].1 else {
@@ -476,6 +477,21 @@ impl AiWorker {
         }
     }
 
+    /// Ends `agent`'s session the way [`Self::shutdown`] ends every one:
+    /// its child is signalled and collected off this thread, its watch
+    /// hold is let go, and a spawn still running for it drops the session
+    /// it makes. A later prompt to `agent` starts a fresh session.
+    pub(crate) fn end(&self, agent: AgentId) {
+        let mut state = lock(&self.shared);
+        let ended = state.remove(agent);
+        if let Some(slot) = &ended {
+            state.watch.drop_hold(slot.attempt());
+        }
+        // outside the lock, as in `shutdown`
+        drop(state);
+        drop(ended);
+    }
+
     /// Ends every session this worker holds, signalling each agent child
     /// before the caller leaves, stops the shared watch, and refuses every
     /// later spawn.
@@ -644,8 +660,8 @@ impl AiWorker {
                         .agents
                         .push((agent, AiSlot::Ready { attempt, session }));
                 }
-                // the worker shut down while this spawn ran, and let go of
-                // the spawn's watch hold as it did
+                // the agent was ended or the worker shut down while this
+                // spawn ran, and either let go of the spawn's watch hold
                 (Ok(session), None) => {
                     drop(state);
                     drop(session);
@@ -1384,6 +1400,7 @@ mod tests {
 
     /// A resolver answering each spawn, in the order the spawns resolve,
     /// with the next command line in `launches`, or a failure for `None`.
+    #[cfg(unix)]
     fn scripted(launches: Vec<Option<&'static [&'static str]>>) -> Resolver {
         let queue = Mutex::new(std::collections::VecDeque::from(launches));
         Arc::new(move |_spec: &AgentSpec, cwd: &Path| {
@@ -1396,6 +1413,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     fn scripted_worker(
         dir: &Path,
         launches: Vec<Option<&'static [&'static str]>>,
@@ -1573,6 +1591,77 @@ mod tests {
         assert!(worker.is_idle(AgentId::FIRST) && worker.is_idle(AgentId(1)));
         assert_eq!(worker.watch_holders(), 0);
         assert!(!worker.watch_is_running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ending one agent kills its child and lets go of its hold, and leaves
+    /// the other agent and the watch they shared running.
+    #[cfg(unix)]
+    #[test]
+    fn end_stops_one_agent_and_leaves_the_rest_running() {
+        let dir = watch_tempdir("end-one");
+        let (worker, _rx) = scripted_worker(&dir, vec![Some(LIVES), Some(LIVES)]);
+        let pid = start_live(&worker, AgentId::FIRST);
+        start_live(&worker, AgentId(1));
+
+        worker.end(AgentId::FIRST);
+
+        assert!(worker.is_idle(AgentId::FIRST));
+        assert!(!worker.is_idle(AgentId(1)));
+        assert_eq!(worker.watch_holders(), 1);
+        assert!(worker.watch_is_running());
+        let deadline = view_test_support::host_deadline(Duration::from_secs(5));
+        assert!(
+            wait_until(|| !view_test_support::pid_running(pid), deadline),
+            "the ended agent's child {pid} is still running"
+        );
+        worker.end(AgentId(1));
+        assert_eq!(worker.watch_holders(), 0);
+        assert!(!worker.watch_is_running());
+        worker.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ending an agent whose spawn is still resolving leaves nothing of it
+    /// once the spawn finishes, and the worker still starts agents after.
+    #[cfg(unix)]
+    #[test]
+    fn end_during_a_spawn_drops_the_session_it_makes() {
+        let dir = watch_tempdir("end-spawning");
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate_rx);
+        let resolver: Resolver = Arc::new(move |_spec: &AgentSpec, cwd: &Path| {
+            let _ = gate.lock().unwrap().recv();
+            Ok(AgentLaunch::new("sleep", cwd).with_args(["30"]))
+        });
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let spawner: Spawner = Arc::new(move |f: Box<dyn FnOnce() + Send>| {
+            let done = done_tx.clone();
+            spawn_or_log("ai-spawn-test", move || {
+                f();
+                let _ = done.send(());
+            })
+        });
+        let (tx, _rx) = mpsc::sync_channel(8);
+        let worker = AiWorker::with_seams(
+            missing_program_spec(),
+            dir.to_path_buf(),
+            LoopSender::new(tx),
+            resolver,
+            spawner,
+        );
+
+        worker.dispatch_to(AgentId::FIRST, prompt());
+        worker.end(AgentId::FIRST);
+        gate_tx.send(()).unwrap();
+        done_rx
+            .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
+            .expect("the spawn thread must finish");
+
+        assert!(worker.is_idle(AgentId::FIRST));
+        assert_eq!(worker.watch_holders(), 0);
+        assert!(!worker.watch_is_running());
+        worker.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

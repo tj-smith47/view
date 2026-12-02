@@ -1438,8 +1438,8 @@ mod tests {
     }
 
     /// While the replay drains `new` starts no agent and enters the panel
-    /// in front, and `agents` opens the list, whose `<CR>` switches to no
-    /// agent.
+    /// in front, `end` ends none, and `agents` opens the list, whose `<CR>`
+    /// switches to no agent.
     #[test]
     fn a_fleet_verb_changes_no_agent_while_the_replay_drains() {
         let mut m = recorded();
@@ -1466,6 +1466,12 @@ mod tests {
         assert_eq!(m.fleet().count(), 2, "no agent was started");
         assert_eq!(told(&m, DRAIN_NOTICE), 1, "said once for the drain");
         assert!(m.ai_panel().focused, "the panel in front is entered");
+        let ended = update(&mut m, ai("end"));
+        assert!(
+            !ended.iter().any(|e| matches!(e, Effect::AiEnd { .. })),
+            "{ended:?}"
+        );
+        assert_eq!(m.fleet().count(), 2, "no agent was ended");
 
         let _ = update(&mut m, ai("agents"));
         assert!(m.fleet().list_selected().is_some(), "the list opens");
@@ -2886,7 +2892,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_agent_list_or_new_agent_types_nothing_on_replay() {
+    fn a_recorded_agent_list_new_or_end_types_nothing_on_replay() {
         for (verb, last, keys) in [
             (
                 "agents",
@@ -2894,6 +2900,7 @@ mod tests {
                 &["j", "<CR>", "t", "e", "x", "t", "<CR>"][..],
             ),
             ("new", "n", &["t", "e", "x", "t", "<CR>"][..]),
+            ("end", "x", &[][..]),
         ] {
             let mut m = recorded();
             m.ai_enabled = true;
@@ -2919,7 +2926,7 @@ mod tests {
                 feature: "ai".to_owned(),
                 verb: verb.to_owned(),
             };
-            if verb == "agents" {
+            if verb != "new" {
                 let _ = update(&mut m, ai("new"));
                 let _ = update(&mut m, ai("close"));
             }

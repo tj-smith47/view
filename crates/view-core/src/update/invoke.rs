@@ -44,6 +44,11 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
     if feature == "ai" && FLEET_VERBS.contains(&verb.as_str()) && !model.fleet().is_enabled() {
         return fleet::refuse_fleet_off(model);
     }
+    // ahead of the trust gate for the reason `dismiss` is below: ending
+    // an agent launches nothing
+    if feature == "ai" && verb == "end" {
+        return fleet::end_front(model);
+    }
     // Ahead of the trust gate below on purpose: dismissing a crash
     // banner launches no agent and asks no permission of its own,
     // so it needs no trust decision to reach -- routing it through

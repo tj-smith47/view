@@ -183,36 +183,9 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
             // The dead session's id goes with it, so the top row and the
             // doctor stop reporting an agent that is gone.
             panel.session_id = None;
-            // A queued proposal is unread by construction, and the session
-            // that authored it is gone: opening it later would put the user
-            // in front of a decision made on behalf of an agent that
-            // crashed part way through its own work. It goes with the
-            // session, and is discarded at the driver so the same diff
-            // restated by a recovered session reaches the user again.
-            // The review already on screen is not touched -- the user is
-            // mid-decision on it, and every accept it can still honour is
-            // written to nvim, which needs no agent at all.
-            // The queued slot is the editor's, so only a proposal of this
-            // agent's own goes.
-            let abandoned = panel
-                .pending_diff_next
-                .take_if(|queued| queued.agent() == agent);
             panel.local_error = Some(message.clone());
             model.dirty = true;
-            // Every filesystem request the dead session left in flight owes
-            // a hold back. No answer goes with them: the session those
-            // answers would cross into is gone, and the hidden buffers they
-            // pin would otherwise outlive it for the rest of the run.
-            let mut effects = super::ai_fs::on_session_ended(model, agent);
-            // the proposals it held go the same way, in front or parked
-            let held = model.fleet_mut().take_held(agent);
-            for (request_id, path) in abandoned
-                .map(|queued| (queued.request_id, queued.path))
-                .into_iter()
-                .chain(held.into_iter().map(|held| (held.request_id, held.path)))
-            {
-                effects.extend(dropped_with_session(model, agent, request_id, &path));
-            }
+            let mut effects = abandon(model, agent);
             if never_became_ready {
                 effects.extend(
                     model.engine.record_native_notice(
@@ -375,6 +348,41 @@ pub(super) fn propose(
     }
     let effects = vec![review.bind_effect()];
     model.ai_panel_mut().pending_diff = Some(review);
+    effects
+}
+
+/// Lets go of everything the session of `agent` left waiting on the
+/// editor: its queued review, the proposals it held in front or parked,
+/// and its file reads and writes.
+///
+/// A queued proposal is unread by construction, and the session that
+/// authored it is gone: opening it later would put the person in front of
+/// a decision made on behalf of an agent that stopped part way through its
+/// own work. Each one is discarded at the driver, so the same diff restated
+/// by the agent's next process reaches the person again. The review already on
+/// screen is left to the caller, since the person may be mid-decision on
+/// it and every accept it can still honour is written to nvim, which needs
+/// no agent at all. The queued slot is the editor's, so only a proposal of
+/// this agent's own goes.
+///
+/// Every filesystem request left in flight owes a hold back. No answer
+/// goes with them: the session those answers would cross into is gone, and
+/// the hidden buffers they pin would otherwise outlive it for the rest of
+/// the run.
+pub(super) fn abandon(model: &mut Model, agent: AgentId) -> Vec<Effect> {
+    let abandoned = model
+        .ai_panel_mut()
+        .pending_diff_next
+        .take_if(|queued| queued.agent() == agent);
+    let mut effects = super::ai_fs::on_session_ended(model, agent);
+    let held = model.fleet_mut().take_held(agent);
+    for (request_id, path) in abandoned
+        .map(|queued| (queued.request_id, queued.path))
+        .into_iter()
+        .chain(held.into_iter().map(|held| (held.request_id, held.path)))
+    {
+        effects.extend(dropped_with_session(model, agent, request_id, &path));
+    }
     effects
 }
 

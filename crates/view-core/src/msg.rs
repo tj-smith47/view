@@ -2027,6 +2027,13 @@ pub enum Effect {
         agent: AgentId,
         text: String,
     },
+    /// Stops the session of `agent` and its process, queued behind every
+    /// command and prompt already handed to it. The loop never waits on the
+    /// process: the stop is a signal, and the process is collected off the
+    /// loop thread.
+    AiEnd {
+        agent: AgentId,
+    },
 }
 
 /// The value side of [`RpcCall::HoldOption`] and its window-local twin,

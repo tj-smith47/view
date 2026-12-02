@@ -59,6 +59,8 @@ pub enum AiContextJob {
     /// answer, an already-assembled `Prompt`) -- dispatched to `agent`'s
     /// session as-is, with no read in between.
     Direct { agent: AgentId, command: AiCommand },
+    /// Ends `agent`'s session, behind every command queued for it before.
+    End { agent: AgentId },
 }
 
 impl AiContextJob {
@@ -66,7 +68,7 @@ impl AiContextJob {
     #[must_use]
     pub fn agent(&self) -> AgentId {
         match self {
-            Self::Submit { agent, .. } | Self::Direct { agent, .. } => *agent,
+            Self::Submit { agent, .. } | Self::Direct { agent, .. } | Self::End { agent } => *agent,
         }
     }
 }
@@ -162,6 +164,7 @@ fn run<E: EngineOps + Clone>(
                 ai.dispatch_to(agent, build_prompt(&ops, text));
             }
             AiContextJob::Direct { agent, command } => ai.dispatch_to(agent, command),
+            AiContextJob::End { agent } => ai.end(agent),
         }
     }
 }
