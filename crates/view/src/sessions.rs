@@ -251,10 +251,21 @@ fn silent(name: &str, pid: Option<u32>) -> Vec<String> {
     ]
 }
 
-/// `dir` with the home directory written `~`.
+/// `dir` with the home directory written `~`, whether `dir` names the home
+/// as `home` spells it or by the path its symbolic links resolve to.
 #[cfg(unix)]
 fn tilde(dir: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    match home.and_then(|home| dir.strip_prefix(home).ok()) {
+    // an editor reports its directory resolved, and a home can sit behind a
+    // link (macOS keeps `/var` and `/tmp` under `/private`)
+    let resolved = home.and_then(|home| std::fs::canonicalize(home).ok());
+    let rest = home
+        .and_then(|home| dir.strip_prefix(home).ok())
+        .or_else(|| {
+            resolved
+                .as_deref()
+                .and_then(|home| dir.strip_prefix(home).ok())
+        });
+    match rest {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~/{}", rest.display()),
         None => dir.display().to_string(),
@@ -607,6 +618,19 @@ mod tests {
             "/home/meme"
         );
         assert_eq!(aligned(&[]), "");
+    }
+
+    #[test]
+    fn a_home_behind_a_link_is_still_written_as_a_tilde() {
+        let scratch = view_test_support::ScratchDir::new("sessions-tilde").unwrap();
+        let real = scratch.path().join("real");
+        std::fs::create_dir_all(real.join("notes")).unwrap();
+        let link = scratch.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
+        assert_eq!(tilde(&real.join("notes"), Some(&link)), "~/notes");
+        assert_eq!(tilde(&real, Some(&link)), "~");
+        assert_eq!(tilde(&link.join("notes"), Some(&link)), "~/notes");
     }
 
     #[test]
