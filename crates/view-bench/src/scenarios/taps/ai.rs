@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::*;
+use crate::scenarios::fleet;
 
 /// The taps a composer keystroke walks, and the labels for the intervals
 /// between them.
@@ -185,6 +186,7 @@ pub fn run_ai_session_active(
         protocol,
         settle_deadline,
         cwd,
+        ONE_AGENT,
         sample_input_path,
     )
 }
@@ -209,9 +211,57 @@ pub fn run_ai_streaming(
         protocol,
         settle_deadline,
         cwd,
+        ONE_AGENT,
         sample_output_path,
     )
 }
+
+/// The input path with two agents running in the same editor, the front
+/// one streaming on screen: the input row's boundary, with
+/// [`crate::scenarios::fleet::start_streaming_pair`] in front of it.
+///
+/// Both agents write one progress file, so its count attests that a
+/// stream was still flowing and the agent list read at the end attests
+/// that both were.
+///
+/// # Errors
+///
+/// Returns [`BenchError::Desync`] for everything [`run_ai_session_active`]
+/// does, plus a second agent that never streamed or a list that does not
+/// show both agents running at the end.
+pub fn run_ai_fleet_active(
+    spec: &SpawnSpec,
+    pipe: &TapPipe,
+    protocol: &Protocol,
+    settle_deadline: Duration,
+    cwd: &Path,
+) -> Result<(TapsOutcome, u64), BenchError> {
+    ai_row(
+        spec,
+        pipe,
+        protocol,
+        settle_deadline,
+        cwd,
+        Turn {
+            start: fleet::start_streaming_pair,
+            still_live: fleet::both_still_running,
+        },
+        sample_input_path,
+    )
+}
+
+/// How an AI row puts its turns in flight, and what it checks of them
+/// beyond the stream count before the session goes down.
+struct Turn {
+    start: fn(&mut BenchSession, &Path) -> Result<ai_session::LiveTurn, BenchError>,
+    still_live: fn(&mut BenchSession) -> Result<(), BenchError>,
+}
+
+/// One agent, one turn: the stream count is the whole liveness check.
+const ONE_AGENT: Turn = Turn {
+    start: ai_session::start,
+    still_live: |_| Ok(()),
+};
 
 /// One AI row: prepare the session, put a turn in flight, sample the
 /// boundary `sample` measures, and confirm the turn is still streaming
@@ -219,23 +269,27 @@ pub fn run_ai_streaming(
 ///
 /// The liveness check sits here, between the last sample and the teardown,
 /// because after teardown every signal a dead agent leaves reads exactly
-/// like a live one's. Both rows run this one body, so neither can drift
-/// into checking less than the other.
+/// like a live one's. Every AI row runs this one body, so none can drift
+/// into checking less than another.
 fn ai_row(
     spec: &SpawnSpec,
     pipe: &TapPipe,
     protocol: &Protocol,
     settle_deadline: Duration,
     cwd: &Path,
+    turn: Turn,
     sample: Sampler,
 ) -> Result<(TapsOutcome, u64), BenchError> {
     let mut session = prepare(spec, pipe, settle_deadline)?;
-    let turn = ai_session::start(&mut session, cwd)?;
+    let live = (turn.start)(&mut session, cwd)?;
     // the panel's own opening frames are not this row's subject, and
     // `prepare` drained on the same reasoning
     let _ = pipe.drain();
     let outcome = sample(&mut session, pipe, protocol);
-    let streamed = turn.still_streaming();
+    let streamed = live.still_streaming();
+    let still_live = (turn.still_live)(&mut session);
     session.shutdown();
-    Ok((outcome?, streamed?))
+    let outcome = outcome?;
+    still_live?;
+    Ok((outcome, streamed?))
 }

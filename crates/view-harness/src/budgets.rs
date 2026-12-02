@@ -158,6 +158,12 @@ pub const UNPAIRED_FELT: &[(&str, &str, &str)] = &[
         "the banner view paints when the engine stops answering; bare nvim has no such \
          moment to pair against, and the realism is the induced wedge",
     ),
+    (
+        "fleet",
+        "open_paint_p99_ms",
+        "view's own list of the agents it runs; bare nvim runs no agents and has no list to \
+         pair against, and the realism is the two live agents behind it",
+    ),
 ];
 
 /// One spec budget: an upper bound on one metric of one scenario.

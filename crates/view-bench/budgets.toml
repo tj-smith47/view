@@ -113,6 +113,32 @@ decomposes = "echo.view_p99_ms"
 config = "fixture"
 fixtures = ["minimal"]
 
+# Two agents in one editor, both rows on controlled-linux alone, the class
+# CLASS_SCOPED arms them on. The key path holds the bar the single-agent
+# row carries. The list is view's own, with nothing in bare nvim to pair
+# it with (budgets::UNPAIRED_FELT).
+[[budget]]
+spec_row = "view input path, two agents streaming: key event read from the terminal -> RPC bytes written"
+scenario = "ai_fleet_active"
+metric = "key_to_rpc_p99_us"
+max = 100.0
+classes = ["controlled-linux"]
+kind = "diagnostic"
+decomposes = "echo.view_p99_ms"
+config = "fixture"
+fixtures = ["minimal"]
+
+[[budget]]
+spec_row = "Agent list: leader aa -> the list of agents on screen, one agent running and one waiting"
+scenario = "fleet"
+metric = "open_paint_p99_ms"
+max = 16.0
+classes = ["controlled-linux"]
+kind = "felt"
+felt = "press <leader>aa -> the list of your agents is on screen, one running and one waiting on you"
+config = "fixture"
+fixtures = ["minimal"]
+
 # The two DVR rows hold the input path and the scroll moment to the bars
 # their recording-off counterparts carry, with every painted frame and key
 # recorded. Both cells are matrix-scoped to controlled-linux

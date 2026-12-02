@@ -28,6 +28,8 @@ pub mod echo_speculated;
 #[cfg(unix)]
 pub mod echo_speculated_rtt;
 pub mod first_paint;
+#[cfg(unix)]
+pub mod fleet;
 pub mod flood;
 pub mod memory;
 pub mod picker;

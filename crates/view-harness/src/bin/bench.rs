@@ -36,11 +36,11 @@ use std::time::Duration;
 use anyhow::{bail, ensure, Context, Result};
 use clap::Parser;
 use view_bench::report;
-#[cfg(unix)]
-use view_bench::scenarios::echo_control;
 use view_bench::scenarios::{
     echo, first_paint, flood, memory, picker, scroll, startup, supervision, Protocol,
 };
+#[cfg(unix)]
+use view_bench::scenarios::{echo_control, fleet};
 
 // The internal-boundary and echo_path rows run through the unix-only tap
 // channel; their driver code lives in a cfg-gated child module so it is
@@ -67,6 +67,11 @@ use cell_world::{nvim_spec_from, settle_deadline, view_spec_from, CellWorld};
 #[cfg(unix)]
 use cell_world::SideSetup;
 
+// The cell tables, split out for headroom under the god-file ceiling.
+#[path = "bench/matrix.rs"]
+mod matrix;
+use matrix::{CLASS_SCOPED, DIAGNOSTIC_MATRIX, MATRIX};
+
 #[path = "bench/rows.rs"]
 mod rows;
 use rows::run_cell;
@@ -84,121 +89,6 @@ use view_harness::fixture::{
     cache_root, copy_dir_recursive, current_engine_pin, fixture_source_dir, lockfile_cache_key,
     target_root, verify_nvim_matches_pin, workspace_root, USER_FIXTURE,
 };
-
-/// Every measurable cell of the matrix, in run order.
-const MATRIX: &[(&str, &str)] = &[
-    ("echo", "minimal"),
-    ("echo", "heavy"),
-    // the leg the typing bound is stated on: a felt bound is a bound
-    // under the config a person runs, and the two fixtures above are
-    // bench configs (`budgets::UNPAIRED_FELT` names the only rows exempt
-    // from that, and none of them is here)
-    ("echo", USER_FIXTURE),
-    ("echo_speculated", "minimal"),
-    ("echo_speculated", USER_FIXTURE),
-    ("echo_control", "minimal"),
-    ("echo_control", "heavy"),
-    ("scroll", "minimal"),
-    ("scroll", "heavy"),
-    ("scroll", USER_FIXTURE),
-    ("first_paint", "minimal"),
-    ("first_paint", "heavy"),
-    // the login-shaped third leg: the same plugin set as `heavy`, loaded
-    // the way a real config loads it (see `fixture::USER_FIXTURE`). Cold
-    // absolutes gate on a controlled class and record everywhere else, so
-    // adding it arms a bar on the classes that can witness one without
-    // turning a shared runner's spread into a red gate
-    ("first_paint", USER_FIXTURE),
-    // the screen after that one: the frame a real config's own VimEnter
-    // opens, which is where the grid hold, the attach order and the
-    // takeover's place on the critical path all show up. Its config comes
-    // from the fixture plus a planted VimEnter autocommand, so the row
-    // needs no fixture of its own. The felt bound is stated on the
-    // login-shaped leg -- a launch is a launch of the editor a person
-    // starts -- and the plugin-free leg beside it holds the config
-    // constant at nothing, which is what leaves view's own attach and
-    // takeover alone in the delta
-    ("startup", "minimal"),
-    ("startup", USER_FIXTURE),
-    ("memory", "minimal"),
-    ("remote_memory", "minimal"),
-    ("flood", "minimal"),
-    ("flood", USER_FIXTURE),
-    ("input_path", "minimal"),
-    ("output_path", "minimal"),
-    ("picker", "minimal"),
-    ("supervision", "minimal"),
-    ("ai_session_active", "minimal"),
-    ("ai_streaming", "minimal"),
-    ("ai_composer", "minimal"),
-    // the composer row against a prompt the byte-per-cell grid is not
-    // exact over (see `taps::heavy_composer_seed`): the one shape in the
-    // matrix whose per-keystroke fold is bounded by what the composer
-    // remembers rather than by arithmetic
-    ("ai_composer", "heavy"),
-    // the recording's cost under the input path and the scroll moment
-    ("dvr_input", "minimal"),
-    ("dvr_scroll", "minimal"),
-];
-
-/// Cells measured only on the classes named here, and skipped elsewhere.
-///
-/// A cell is scoped when its bar is armed on some classes and not others:
-/// measuring it on a class whose baseline holds no cell for it fails the
-/// gate on coverage (a measured row with nothing to compare against),
-/// which would turn arming a bar on one class into a red gate on every
-/// other. Scoping is the narrow, declared version of that -- the cell is
-/// announced as skipped, lands in the same lane a platform block lands in,
-/// and the classes it does run on gate it exactly as before.
-///
-/// The AI rows are scoped to the Linux classes that record them: the
-/// controlled one their spec section 3.1 budget rows name (`classes =
-/// ["controlled-linux"]`, which is where those budgets are evaluated at
-/// all), and the dev class the same host records under shared policy.
-/// Widening them further is a recording on the other class's own host,
-/// not an edit here alone: a class listed with no cell in its baseline
-/// file gates red, which is the point.
-///
-/// `ai_composer` also runs on `dev-macos`, where the other two cannot: it
-/// is the one AI row that starts no turn, so it needs no agent to answer
-/// one, and its subject -- what a keystroke costs against a prompt the
-/// wrap is not exact over -- is a per-platform number like every other
-/// absolute here.
-///
-/// The two DVR rows run on `controlled-linux` alone, the class their spec
-/// section 3.1 budget rows name and the only one that has recorded them.
-const CLASS_SCOPED: &[(&str, &[&str])] = &[
-    ("ai_session_active", &["dev-linux", "controlled-linux"]),
-    ("ai_streaming", &["dev-linux", "controlled-linux"]),
-    (
-        "ai_composer",
-        &["dev-macos", "dev-linux", "controlled-linux"],
-    ),
-    ("dvr_input", &["controlled-linux"]),
-    ("dvr_scroll", &["controlled-linux"]),
-];
-
-/// Cells that decompose a gated row instead of being one. They are
-/// measured on demand, never selected by `--all`, and refused under
-/// `--record`/`--gate`: a bar recorded from one would gate the
-/// decomposition rather than the row it exists to explain, and the ones
-/// that run an instrumented build take numbers that are not the quantity
-/// any recorded bar was taken from.
-///
-/// `memory/heavy` is the equivalence-matrix resource leg (spec 3.4,
-/// ledger E2): it decomposes the gated `memory/minimal` row's own-process
-/// number into a three-way reading (bare nvim, view's own process, view's
-/// process plus its embedded nvim engine child) under the 15-plugin
-/// fixture the gated row does not measure. Diagnostic rather than a new
-/// gated cell because arming a new bar across every baseline class is a
-/// separate, cross-platform undertaking (see ledger E4 on `picker`); this
-/// leg's own value is the recorded evidence its report captures, not a
-/// new budget.
-const DIAGNOSTIC_MATRIX: &[(&str, &str)] = &[
-    ("echo_path", "minimal"),
-    ("echo_path", "heavy"),
-    ("memory", "heavy"),
-];
 
 /// What one matrix row handed back: the metrics it stands behind, and the
 /// reason it withheld its number when it did.
@@ -338,18 +228,18 @@ struct Cli {
     gate: bool,
     /// Path to the release view binary. Scope: the rows that measure the
     /// shipped build (first_paint, startup, scroll, dvr_scroll, memory,
-    /// remote_memory, flood, picker, supervision). The rows that measure a
-    /// bench arm take the flag naming that arm, and a run that passes this
-    /// flag while one of them is selected without its own flag is refused,
-    /// since this one would go unread for that row. Every one of these
-    /// flags is refused when no selected row reads it at all
+    /// remote_memory, flood, picker, supervision, fleet). The rows that
+    /// measure a bench arm take the flag naming that arm, and a run that
+    /// passes this flag while one of them is selected without its own flag
+    /// is refused, since this one would go unread for that row. Every one
+    /// of these flags is refused when no selected row reads it at all
     #[arg(long)]
     view_bin: Option<PathBuf>,
     /// Path to the nvim binary (must match .engine-pin)
     #[arg(long)]
     nvim_bin: Option<PathBuf>,
     /// Path to the bench-taps build of view. Scope: echo_speculated,
-    /// input_path, dvr_input, ai_session_active, ai_composer
+    /// input_path, dvr_input, ai_session_active, ai_composer, ai_fleet_active
     #[cfg(unix)]
     #[arg(long)]
     taps_view_bin: Option<PathBuf>,
@@ -808,6 +698,7 @@ fn platform_block(scenario: &str) -> Option<&'static str> {
             | "echo_speculated"
             | "ai_session_active"
             | "ai_streaming"
+            | "ai_fleet_active"
     ) {
         return Some("the tap channel (FIFO + raw CLOCK_MONOTONIC) is a unix-only mechanism; the internal-boundary, echo_path and speculated-echo rows built on it are not measured off unix");
     }
@@ -817,6 +708,12 @@ fn platform_block(scenario: &str) -> Option<&'static str> {
     #[cfg(not(unix))]
     if matches!(scenario, "echo_control" | "remote_memory") {
         return Some("this row depends on a unix-only mechanism (echo_control's control socket, remote_memory's stub-ssh PATH symlink) with no validated equivalent off unix");
+    }
+    // The agent list row opens its agents through the agent-session driver
+    // the AI tap rows use, which is built with the tap channel.
+    #[cfg(not(unix))]
+    if scenario == "fleet" {
+        return Some("the agent-session driver this row opens its agents through is unix-only, built with the tap channel the AI rows use");
     }
     None
 }
@@ -2164,6 +2061,7 @@ mod tests {
             "arms the relay the speculated row is driven with; it measures nothing itself",
         ),
         ("first_paint.rs", &["first_paint"], ""),
+        ("fleet.rs", &["fleet", "ai_fleet_active"], ""),
         ("flood.rs", &["flood"], ""),
         ("memory.rs", &["memory"], ""),
         ("mod.rs", &[], "the module list"),
@@ -3097,6 +2995,21 @@ mod tests {
         assert!(platform_block("echo").is_none());
     }
 
+    /// An agent row the predicate misses runs without the stub agent
+    /// checked up front or wired into its config, and fails half a matrix
+    /// in. The agent rows are the `ai_` rows and the agent list.
+    #[cfg(unix)]
+    #[test]
+    fn every_agent_row_is_answered_by_the_agent_predicate() {
+        for (scenario, _) in MATRIX {
+            assert_eq!(
+                taps_rows::ai_row(scenario),
+                scenario.starts_with("ai_") || *scenario == "fleet",
+                "{scenario} is misclassified by taps_rows::ai_row"
+            );
+        }
+    }
+
     #[test]
     fn the_taps_rows_are_blocked_exactly_off_unix() {
         // the tap channel is a unix-only mechanism, so the internal-boundary
@@ -3109,6 +3022,10 @@ mod tests {
             "echo_speculated",
             "ai_session_active",
             "ai_streaming",
+            "ai_fleet_active",
+            // not a tap row, but its agents are opened through the same
+            // unix-only agent-session driver the AI tap rows use
+            "fleet",
         ] {
             assert_eq!(
                 platform_block(scenario).is_some(),
@@ -3246,7 +3163,12 @@ mod tests {
         // above passes on an empty table, and on a table that armed the AI
         // rows on some other class than the one their spec 3.1 budgets are
         // scoped to
-        for scenario in ["ai_session_active", "ai_streaming"] {
+        for scenario in [
+            "ai_session_active",
+            "ai_streaming",
+            "fleet",
+            "ai_fleet_active",
+        ] {
             assert!(
                 class_block(scenario, "controlled-linux").is_none(),
                 "{scenario} must be measured on the class its budget rows name"

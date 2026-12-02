@@ -79,7 +79,7 @@ pub(super) fn run_cell(
     let outcome = match scenario.as_str() {
         #[cfg(unix)]
         "input_path" | "dvr_input" | "output_path" | "ai_session_active" | "ai_streaming"
-        | "ai_composer" => {
+        | "ai_composer" | "ai_fleet_active" => {
             let mut world = CellWorld::create(fixture)?;
             if scenario == "dvr_input" {
                 world.enable_dvr();
@@ -677,6 +677,56 @@ fn measure_cell(
                 metrics.insert(metric.to_string(), value);
             }
             Ok(metrics)
+        }
+        #[cfg(unix)]
+        "fleet" => {
+            let side = world.side(fixture, "view")?;
+            side.enable_ai_agent(&taps_rows::stub_agent_bin()?)?;
+            let cwd = side.cwd.clone();
+            let view_spec = view_spec_from(side, bins.view_bins());
+            let outcome = fleet::run(
+                ViewSpec(&view_spec),
+                &cwd,
+                protocol,
+                settle_deadline(fixture),
+            )
+            .with_context(|| format!("fleet/{fixture} run failed"))?;
+            for trial in &outcome.trials {
+                println!(
+                    "{}",
+                    report::absolute_cell(
+                        scenario,
+                        fixture,
+                        "open-paint",
+                        report::AbsoluteStats {
+                            p50: trial.p50(),
+                            p99: trial.p99(),
+                            max: trial.max(),
+                            unit: "ms",
+                            samples: trial.len(),
+                            warmup: protocol.warmup,
+                        }
+                    )
+                );
+            }
+            println!(
+                "      agent chunks streamed across the sampling run: {}",
+                outcome.streamed
+            );
+            let metric = "open_paint_p99_ms";
+            println!(
+                "{}",
+                report::aggregate_line(
+                    metric,
+                    outcome.gated_open_paint_p99_ms,
+                    outcome.trials.len(),
+                    baselines::gate_headroom(metric, controlled).is_some()
+                )
+            );
+            Ok(CellMetrics::from([(
+                metric.to_string(),
+                outcome.gated_open_paint_p99_ms,
+            )]))
         }
         "supervision" => {
             let side = world.side(fixture, "view")?;

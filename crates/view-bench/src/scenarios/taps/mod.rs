@@ -31,7 +31,10 @@ use crate::BenchError;
 
 mod ai;
 mod frame;
-pub use ai::{heavy_composer_seed, run_ai_composer, run_ai_session_active, run_ai_streaming};
+pub use ai::{
+    heavy_composer_seed, run_ai_composer, run_ai_fleet_active, run_ai_session_active,
+    run_ai_streaming,
+};
 pub use frame::{answered_by_prediction, classify_paints_before_redraw, PaintSplit};
 use frame::{closes_the_frame_after, measured_frame};
 
@@ -1440,6 +1443,11 @@ mod tests {
             ("run_ai_session_active", "ai_row"),
             ("run_ai_streaming", "ai_row"),
             ("ai_row", "still_streaming"),
+            ("run_ai_fleet_active", "sample_input_path"),
+            ("run_ai_fleet_active", "ai_row"),
+            ("run_ai_fleet_active", "start_streaming_pair"),
+            ("run_ai_fleet_active", "both_still_running"),
+            ("ai_row", "(turn.still_live)(&mut session)"),
         ] {
             assert!(
                 body_of(row).contains(called),

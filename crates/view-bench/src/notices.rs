@@ -493,6 +493,10 @@ mod tests {
              which is what keeps a corner box from hiding it and is pinned by \
              `the_first_paint_marker_outfills_the_grid_it_is_read_on`",
         ),
+        (
+            "fleet.rs",
+            "spawns through `picker::spawn_settled`, which takes the notices down",
+        ),
         ("flood.rs", TAKES_THEM_DOWN),
         (
             "memory.rs",

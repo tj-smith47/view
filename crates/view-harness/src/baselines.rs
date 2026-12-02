@@ -566,7 +566,7 @@ pub type WithdrawnMetrics = BTreeMap<String, String>;
 /// from this list is refused at the moment it produces it, before anything
 /// is recorded, and the per-metric policy table in this module's tests is
 /// checked against this list rather than hand-kept beside it.
-pub const RECORDED_METRICS: [&str; 35] = [
+pub const RECORDED_METRICS: [&str; 36] = [
     "ratio_p50",
     "ratio_p99",
     "paired_delta_p99_ms",
@@ -598,6 +598,7 @@ pub const RECORDED_METRICS: [&str; 35] = [
     "match_paint_p99_ms",
     "first_page_p50_ms",
     "first_page_p99_ms",
+    "open_paint_p99_ms",
     "wedge_detect_p99_ms",
     "restart_rehydrate_p99_ms",
     "speculated_ratio_p50",
@@ -2058,7 +2059,11 @@ mod tests {
     /// suppresses the dead-spec-bounds pin, and a name no row measures
     /// would suppress it for a metric that will never be re-seated. The
     /// evidence that the name is real is a sibling class still recording
-    /// it for the same scenario -- the same union the budget walk reads.
+    /// it for the same scenario -- the same union the budget walk reads --
+    /// or, for a row no class has recorded yet, a `budgets.toml` bound on
+    /// that metric of that scenario for this class.
+    /// An empty cell carries a withdrawal, which is how a moment nobody has
+    /// measured says so.
     #[test]
     fn every_shipped_withdrawal_names_a_metric_its_scenario_records() {
         let dir = crate::fixture::workspace_root()
@@ -2092,8 +2097,26 @@ mod tests {
                 })
             })
             .collect();
-        let is_real =
-            |scenario: &str, metric: &str| recorded_somewhere.contains(&(scenario, metric));
+        let budgets = crate::budgets::load(
+            &crate::fixture::workspace_root()
+                .join("crates")
+                .join("view-bench")
+                .join("budgets.toml"),
+        )
+        .expect("the shipped budgets must load");
+        let bounded = |class: &str, scenario: &str, metric: &str| {
+            budgets.budget.iter().any(|row| {
+                row.scenario == scenario
+                    && row.metric == metric
+                    && row
+                        .classes
+                        .as_ref()
+                        .is_none_or(|classes| classes.iter().any(|named| named == class))
+            })
+        };
+        let is_real = |class: &str, scenario: &str, metric: &str| {
+            recorded_somewhere.contains(&(scenario, metric)) || bounded(class, scenario, metric)
+        };
         let mut unreal = Vec::new();
         for (path, file) in &files {
             for (scenario, fixtures) in &file.withdrawn {
@@ -2104,7 +2127,7 @@ mod tests {
                             "{path}: [{scenario}.{fixture}] {metric} is withdrawn without a \
                              reason, so nothing tells the re-seat what to cite"
                         );
-                        if !is_real(scenario, metric) {
+                        if !is_real(&file.machine_class, scenario, metric) {
                             unreal.push(format!(
                                 "{path}: [{scenario}.{fixture}] withdraws {metric}, which no \
                                  shipped class records for this scenario"
@@ -2119,11 +2142,44 @@ mod tests {
             "unreal withdrawals:\n{}",
             unreal.join("\n")
         );
+        // the other direction: an empty cell is a moment nobody has
+        // measured, and it says so with a reason beside it
+        let unexplained: Vec<String> = files
+            .iter()
+            .flat_map(|(path, file)| {
+                file.cells.iter().flat_map(move |(scenario, fixtures)| {
+                    fixtures
+                        .iter()
+                        .filter(move |(fixture, cell)| {
+                            cell.is_empty()
+                                && file
+                                    .withdrawn
+                                    .get(scenario)
+                                    .and_then(|by_fixture| by_fixture.get(*fixture))
+                                    .is_none_or(BTreeMap::is_empty)
+                        })
+                        .map(move |(fixture, _)| format!("{path}: [{scenario}.{fixture}]"))
+                })
+            })
+            .collect();
+        assert!(
+            unexplained.is_empty(),
+            "empty cells with no withdrawn reason:\n{}",
+            unexplained.join("\n")
+        );
         // the walk above is only as strong as the union it reads, and a tree
         // with no withdrawals left would exercise nothing, so the predicate is
         // proven on a name no row records and on one every class records
-        assert!(!is_real("first_paint", "a_metric_no_row_records"));
-        assert!(is_real("first_paint", "marker_cold_ms"));
+        assert!(!is_real(
+            "dev-linux",
+            "first_paint",
+            "a_metric_no_row_records"
+        ));
+        assert!(is_real("dev-linux", "first_paint", "marker_cold_ms"));
+        // and the bound that stands in for a recording reaches only the
+        // classes it names
+        assert!(bounded("controlled-linux", "fleet", "open_paint_p99_ms"));
+        assert!(!bounded("dev-linux", "fleet", "open_paint_p99_ms"));
     }
 
     #[test]
@@ -2645,6 +2701,7 @@ mod tests {
             ("first_page_p50_ms", absolute, absolute),
             ("match_paint_p99_ms", None, absolute),
             ("first_page_p99_ms", None, absolute),
+            ("open_paint_p99_ms", None, absolute),
             ("shell_visible_cold_ms", None, absolute),
             ("marker_cold_ms", None, absolute),
             ("first_frame_cold_ms", None, absolute),

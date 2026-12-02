@@ -30,8 +30,8 @@ const TRUST_YES: &[u8] = b"y";
 /// only that the agent wrote it: the count file below is written by the
 /// agent process, and an editor that dropped every update on the floor
 /// would still let that count climb.
-const SUSTAINED_PROMPT: &[u8] = b"stream-forever\r";
-const STREAM_MARKER: &str = "chunk";
+pub(crate) const SUSTAINED_PROMPT: &[u8] = b"stream-forever\r";
+pub(crate) const STREAM_MARKER: &str = "chunk";
 
 /// A character typed into the open panel, and how the composer draws it.
 ///
@@ -65,7 +65,7 @@ pub fn progress_path(cwd: &Path) -> PathBuf {
 /// How long the preamble waits for the panel, the agent and the first
 /// rendered chunk. Generous: it covers a cold agent spawn on a loaded
 /// host, and it is paid once per cell rather than per sample.
-const TURN_DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const TURN_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long the preamble lets the screen go quiet between the two keys
 /// that open the panel. Both are answered by a repaint, and neither is
@@ -125,17 +125,6 @@ pub struct LiveTurn {
     at_start: u64,
 }
 
-/// Opens the agent panel, trusts the root, submits the prompt the stub
-/// fixture streams on, and returns once view has rendered a chunk of it --
-/// leaving the session back in insert mode with the panel open behind it,
-/// which is the state the sampling loops expect.
-///
-/// # Errors
-///
-/// Returns [`BenchError::Desync`] when no chunk is rendered within
-/// `TURN_DEADLINE`, which is the one failure this preamble has: every
-/// step before it (the panel, the trust answer, the agent spawn, the
-/// prompt) can only fail by leaving that chunk unrendered.
 /// Opens the agent panel and answers the trust prompt, leaving focus in
 /// the composer with no turn in flight.
 ///
@@ -230,6 +219,17 @@ fn longest_letter_run(screen: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// Opens the agent panel, trusts the root, submits the prompt the stub
+/// fixture streams on, and returns once view has rendered a chunk of it --
+/// leaving the session back in insert mode with the panel open behind it,
+/// which is the state the sampling loops expect.
+///
+/// # Errors
+///
+/// Returns [`BenchError::Desync`] when no chunk is rendered within
+/// `TURN_DEADLINE`, which is the one failure this preamble has: every
+/// step before it (the panel, the trust answer, the agent spawn, the
+/// prompt) can only fail by leaving that chunk unrendered.
 pub fn start(session: &mut BenchSession, cwd: &Path) -> Result<LiveTurn, BenchError> {
     let progress = progress_path(cwd);
     let _ = std::fs::remove_file(&progress);
@@ -247,24 +247,7 @@ pub fn start(session: &mut BenchSession, cwd: &Path) -> Result<LiveTurn, BenchEr
     loop {
         let written = chunks_written(&progress);
         if written > 0 && session.screen_text().contains(STREAM_MARKER) {
-            // the first Esc leaves the panel (returning focus to the
-            // engine), the second clears any operator the keys above left
-            // pending in nvim, and `i` restores the insert mode the
-            // sampling loops type into -- each paced behind `quiet()`
-            // with a gap between each: view's own decoder holds a
-            // fast run of bytes for nvim's `ttimeoutlen` (50ms) before
-            // deciding what it spells, and three keys with no gap between
-            // them fold into one `<M-i>` Alt chord (`view-tui/src/keys.rs`
-            // `encode_residue_bytes(b"\x1b\x1bi")` -> `<M-i>`), which the
-            // panel's composer does not bind and silently swallows,
-            // leaving the panel entered and every sample keystroke after
-            // it typed into the composer, where nvim never sees it.
-            session.send(b"\x1b")?;
-            quiet(session);
-            session.send(b"\x1b")?;
-            quiet(session);
-            session.send(b"i")?;
-            quiet(session);
+            back_to_insert(session)?;
             return Ok(LiveTurn {
                 progress,
                 at_start: written,
@@ -282,6 +265,32 @@ pub fn start(session: &mut BenchSession, cwd: &Path) -> Result<LiveTurn, BenchEr
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Leaves the entered agent panel for the editor, in the insert mode the
+/// sampling loops type into.
+///
+/// The first Esc leaves the panel (returning focus to the engine), the
+/// second clears any operator the keys before it left pending in nvim, and
+/// `i` restores insert mode -- each paced on a `KEY_QUIET` sleep, since a streaming panel never
+/// lets the screen go quiet and `quiet()` would wait out its whole deadline: view's own decoder
+/// holds a fast run of bytes for nvim's `ttimeoutlen` (50ms) before deciding what it spells, and
+/// three keys with no gap between them fold into one `<M-i>` Alt chord (`view-tui/src/keys.rs`
+/// `encode_residue_bytes(b"\x1b\x1bi")` -> `<M-i>`), which the panel's composer does not bind and
+/// silently swallows, leaving the panel entered and every sample keystroke after it typed into the
+/// composer, where nvim never sees it.
+///
+/// # Errors
+///
+/// Returns [`BenchError::Session`] when a key cannot be written.
+pub(crate) fn back_to_insert(session: &mut BenchSession) -> Result<(), BenchError> {
+    session.send(b"\x1b")?;
+    std::thread::sleep(KEY_QUIET);
+    session.send(b"\x1b")?;
+    std::thread::sleep(KEY_QUIET);
+    session.send(b"i")?;
+    std::thread::sleep(KEY_QUIET);
+    Ok(())
 }
 
 impl LiveTurn {
@@ -349,7 +358,7 @@ fn chunks_written(progress: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn quiet(session: &mut BenchSession) {
+pub(crate) fn quiet(session: &mut BenchSession) {
     let _ = session.settle(SettleBound {
         quiet: KEY_QUIET,
         deadline: TURN_DEADLINE,

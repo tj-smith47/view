@@ -363,7 +363,7 @@ fn spec_with_cwd(spec: &SpawnSpec, cwd: &Path) -> SpawnSpec {
     }
 }
 
-fn elapsed_ms(start: Instant) -> f64 {
+pub(crate) fn elapsed_ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
@@ -404,7 +404,7 @@ fn debounced(before: usize, after: usize) -> Option<usize> {
 
 /// Blocks until `check` holds against the screen, or fails with `what` and
 /// the screen attached.
-fn wait_for(
+pub(crate) fn wait_for(
     session: &mut BenchSession,
     timeout: Duration,
     what: &str,
@@ -422,7 +422,10 @@ fn wait_for(
 }
 
 /// Spawns and settles one session in the spec's cwd.
-fn spawn_settled(spec: &SpawnSpec, settle_deadline: Duration) -> Result<BenchSession, BenchError> {
+pub(crate) fn spawn_settled(
+    spec: &SpawnSpec,
+    settle_deadline: Duration,
+) -> Result<BenchSession, BenchError> {
     let mut session = BenchSession::spawn(spec)?;
     if !session.settle(SettleBound {
         quiet: Duration::from_millis(500),

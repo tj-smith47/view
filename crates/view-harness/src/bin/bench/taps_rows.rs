@@ -89,10 +89,14 @@ pub(crate) fn run_taps_row(
             "key_to_rpc_p99_us",
             "us",
         ),
-        "ai_session_active" => {
-            let (outcome, streamed) =
-                taps::run_ai_session_active(&spec, &pipe, protocol, deadline, &cwd)
-                    .with_context(|| format!("ai_session_active/{fixture} run failed"))?;
+        "ai_session_active" | "ai_fleet_active" => {
+            let run = if scenario == "ai_fleet_active" {
+                taps::run_ai_fleet_active
+            } else {
+                taps::run_ai_session_active
+            };
+            let (outcome, streamed) = run(&spec, &pipe, protocol, deadline, &cwd)
+                .with_context(|| format!("{scenario}/{fixture} run failed"))?;
             report_live_turn(streamed);
             (outcome, "key_to_rpc_p99_us", "us")
         }
@@ -109,12 +113,13 @@ pub(crate) fn run_taps_row(
             report_live_turn(streamed);
             (outcome, "p99_ms", "ms")
         }
-        _ => (
+        "output_path" => (
             taps::run_output_path(&spec, &pipe, protocol, deadline)
                 .with_context(|| format!("output_path/{fixture} run failed"))?,
             "p99_ms",
             "ms",
         ),
+        other => bail!("{other} is not a taps row"),
     };
     for dist in &outcome.trial_distributions {
         println!(
@@ -282,14 +287,15 @@ pub(crate) fn run_echo_speculated_row(
 }
 
 /// Whether `scenario` measures its boundary with a live agent session in
-/// the editor. The one place that question is answered, because three
-/// things downstream turn on it: which binary the session spawns as its
+/// the editor. The one place that question is answered, because the
+/// things downstream turn on it: the stub agent checked before the first
+/// cell, and for the tap rows which binary the session spawns as its
 /// agent, whether the fixture copy gets an `[ai]` table, and which run
 /// function the row calls.
 pub(crate) fn ai_row(scenario: &str) -> bool {
     matches!(
         scenario,
-        "ai_session_active" | "ai_streaming" | "ai_composer"
+        "ai_session_active" | "ai_streaming" | "ai_composer" | "ai_fleet_active" | "fleet"
     )
 }
 
@@ -583,6 +589,39 @@ mod tests {
     use super::*;
     use view_bench::sampling::Distribution;
     use view_bench::scenarios::taps::TapRecord;
+
+    /// The scenarios `rows.rs` routes to `run_taps_row`, each named in a
+    /// match arm of it: an unlisted one reaching a catch-all would be
+    /// measured and recorded under another scenario's runner.
+    #[test]
+    fn every_scenario_rows_routes_here_has_its_own_arm() {
+        let rows = include_str!("rows.rs");
+        let routed = rows
+            .split("\"input_path\" | ")
+            .nth(1)
+            .and_then(|tail| tail.split("=> {").next())
+            .expect("rows.rs routes the taps scenarios in one arm");
+        let source = include_str!("taps_rows.rs");
+        let body = source
+            .split("fn run_taps_row(")
+            .nth(1)
+            .and_then(|tail| tail.split("\n}\n").next())
+            .expect("run_taps_row is defined here");
+        let arms: Vec<&str> = body
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('"') && (line.contains("=>") || line.ends_with('|')))
+            .collect();
+        let mut names = vec!["input_path"];
+        names.extend(routed.split('"').skip(1).step_by(2));
+        for name in names {
+            let quoted = format!("\"{name}\"");
+            assert!(
+                arms.iter().any(|arm| arm.contains(&quoted)),
+                "{name} is routed to run_taps_row and has no match arm in it"
+            );
+        }
+    }
 
     #[test]
     fn the_overhead_bar_admits_at_the_bar_and_refuses_above_it() {

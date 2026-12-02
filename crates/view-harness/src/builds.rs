@@ -58,6 +58,8 @@ pub const MEASURED_BUILD: &[(&str, Option<&str>)] = &[
     ("ai_streaming", Some(TAPS_NOSPEC_VIEW_BIN)),
     // the panel's own composer, with no turn under it
     ("ai_composer", Some(TAPS_VIEW_BIN)),
+    // the input boundary again, with two agents running and the front one streaming on screen
+    ("ai_fleet_active", Some(TAPS_VIEW_BIN)),
     ("first_paint", Some(VIEW_BIN)),
     ("startup", Some(VIEW_BIN)),
     ("scroll", Some(VIEW_BIN)),
@@ -69,6 +71,7 @@ pub const MEASURED_BUILD: &[(&str, Option<&str>)] = &[
     ("flood", Some(VIEW_BIN)),
     ("picker", Some(VIEW_BIN)),
     ("supervision", Some(VIEW_BIN)),
+    ("fleet", Some(VIEW_BIN)),
     // both sides are bare nvim: the control arm measures a remote UI
     // attached to a headless server, with no view build in the pair
     ("echo_control", None),
@@ -151,7 +154,8 @@ mod tests {
                 "input_path",
                 "dvr_input",
                 "ai_session_active",
-                "ai_composer"
+                "ai_composer",
+                "ai_fleet_active"
             ]
         );
         assert_eq!(
@@ -159,5 +163,6 @@ mod tests {
             vec!["echo_path", "output_path", "ai_streaming"]
         );
         assert!(scenarios_reading(VIEW_BIN).contains(&"picker"));
+        assert!(scenarios_reading(VIEW_BIN).contains(&"fleet"));
     }
 }
