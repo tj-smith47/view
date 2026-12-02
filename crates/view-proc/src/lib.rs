@@ -323,6 +323,56 @@ pub fn pid_running(_pid: u32) -> bool {
     true
 }
 
+/// Sends `SIGKILL` to `pid`, a process this one did not spawn and so cannot
+/// reap, if `still_ours` answers that the pid still names the process the
+/// caller means. Returns whether the signal was sent. Init and this
+/// process are refused before anything else.
+///
+/// On Linux the process is held by a pidfd from before `still_ours` runs
+/// until the signal, so a pid reused in between is never signalled. On
+/// other unix targets the pid is signalled after `still_ours` answers, and
+/// a process that exits in between, and whose pid is taken by another
+/// process in that window, is the one signalled.
+///
+/// # Errors
+///
+/// What the kernel refuses with, and `Unsupported` off unix.
+#[cfg(unix)]
+pub fn kill_pid(pid: u32, still_ours: impl FnOnce() -> bool) -> std::io::Result<bool> {
+    use rustix::process::{Pid, Signal};
+
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .filter(|pid| !pid.is_init() && *pid != rustix::process::getpid())
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    #[cfg(target_os = "linux")]
+    let held = match rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::SRCH) => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    if !still_ours() {
+        return Ok(false);
+    }
+    #[cfg(target_os = "linux")]
+    let sent = rustix::process::pidfd_send_signal(&held, Signal::KILL);
+    #[cfg(not(target_os = "linux"))]
+    let sent = rustix::process::kill_process(pid, Signal::KILL);
+    sent.map(|()| true).map_err(std::io::Error::from)
+}
+
+/// Sends `SIGKILL` to `pid`. Off unix no process view did not spawn is ever
+/// signalled.
+///
+/// # Errors
+///
+/// Always `Unsupported`.
+#[cfg(not(unix))]
+pub fn kill_pid(_pid: u32, _still_ours: impl FnOnce() -> bool) -> std::io::Result<bool> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
 /// Whether `child` has exited, leaving it unreaped: until a later wait on
 /// `child` reaps it, its pid, and the process group it leads on unix, name
 /// it and no other process. A signal sent to either after this answers
@@ -1000,6 +1050,40 @@ fn resume_threads_of(pid: u32) -> std::io::Result<()> {
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_pid_refuses_init_and_this_process() {
+        for pid in [1, std::process::id()] {
+            let mut asked = false;
+            let err = super::kill_pid(pid, || {
+                asked = true;
+                false
+            })
+            .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "pid {pid}");
+            assert!(!asked, "pid {pid} was considered at all");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_pid_of_a_reaped_process_signals_nothing() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let mut asked = false;
+        let sent = super::kill_pid(pid, || {
+            asked = true;
+            false
+        })
+        .unwrap();
+        assert!(!sent);
+        assert!(
+            cfg!(not(target_os = "linux")) || !asked,
+            "a pid no process holds was checked"
+        );
+    }
 
     use super::{record_refusals_with, refused, PENDING, PENDING_CAP};
 

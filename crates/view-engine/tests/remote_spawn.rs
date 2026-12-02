@@ -170,6 +170,11 @@ fn a_remote_spawn_handshakes_and_serves_requests_like_a_local_one() {
         Some(42),
         "the RPC session must run over the client's pipes unchanged"
     );
+    assert_eq!(
+        engine.addr(),
+        None,
+        "a remote editor's socket is on the far host"
+    );
 }
 
 /// The argument vector looking right proves nothing on its own: this asks

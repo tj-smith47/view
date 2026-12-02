@@ -378,7 +378,7 @@ const CONNECT_WAIT: Duration = Duration::from_millis(100);
 /// Connects to the socket at `path`, hanging up once the connection is
 /// dropped. A refusal means no server is behind the file.
 #[cfg(unix)]
-fn connect(path: &std::path::Path) -> rustix::io::Result<std::os::fd::OwnedFd> {
+pub(super) fn connect(path: &std::path::Path) -> rustix::io::Result<std::os::fd::OwnedFd> {
     use rustix::net::{sockopt, AddressFamily, SocketAddrUnix, SocketType};
     let fd = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
     // a server that is stopped with its queue full holds a blocking connect

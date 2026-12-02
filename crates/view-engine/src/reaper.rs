@@ -1,8 +1,7 @@
 //! Waits for an engine's child to exit away from the thread that holds the
 //! [`Engine`](crate::Engine).
 
-use std::process::Child;
-use std::sync::{Arc, Mutex, PoisonError};
+use crate::process::attach::Far;
 use std::time::{Duration, Instant};
 
 /// How often [`Reaper::reap_by`] asks whether the child has exited. An
@@ -13,15 +12,18 @@ const POLL: Duration = Duration::from_millis(1);
 /// [`Engine::reaper`](crate::Engine::reaper). `Send`, so the wait runs on
 /// a thread of its own while the engine stays where it is.
 #[derive(Clone)]
-pub struct Reaper(Arc<Mutex<Child>>);
+pub struct Reaper(Far);
 
 impl Reaper {
-    pub(crate) fn new(child: Arc<Mutex<Child>>) -> Self {
-        Self(child)
+    pub(crate) fn new(far: Far) -> Self {
+        Self(far)
     }
 
     /// Waits until `deadline` for the child to exit, and kills and reaps it
-    /// if it is still running then. Returns whether it had to be killed.
+    /// if it is still running then. Returns whether it was killed. A server
+    /// view did not spawn is killed as
+    /// [`Engine::kill_exit`](crate::Engine::kill_exit) kills one, and one it
+    /// spares reads as not killed.
     ///
     /// # Errors
     ///
@@ -29,18 +31,12 @@ impl Reaper {
     /// `wait` on the child fails.
     pub fn reap_by(&self, deadline: Instant) -> std::io::Result<bool> {
         loop {
-            // the lock is taken per poll, so a thread reading the pid is
-            // never held for the whole wait
-            let mut child = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if view_proc::try_wait(&mut child)?.is_some() {
+            if self.0.exited()?.is_some() {
                 return Ok(false);
             }
             if Instant::now() >= deadline {
-                child.kill()?;
-                view_proc::wait(&mut child)?;
-                return Ok(true);
+                return Ok(self.0.kill()?.signalled);
             }
-            drop(child);
             std::thread::sleep(POLL);
         }
     }
@@ -58,7 +54,9 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        Reaper::new(Arc::new(Mutex::new(child)))
+        Reaper::new(Far::Child(std::sync::Arc::new(std::sync::Mutex::new(
+            child,
+        ))))
     }
 
     fn exits_at_once() -> Reaper {
@@ -88,7 +86,6 @@ mod tests {
     fn a_child_still_running_at_the_deadline_is_killed_and_reaped() {
         let reaper = runs_on();
         assert!(reaper.reap_by(Instant::now()).unwrap());
-        let mut child = reaper.0.lock().unwrap();
-        assert!(child.try_wait().unwrap().is_some(), "the child is reaped");
+        assert!(reaper.0.exited().unwrap().is_some(), "the child is reaped");
     }
 }

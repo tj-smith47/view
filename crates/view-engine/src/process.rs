@@ -14,16 +14,18 @@ use rmpv::Value;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use view_core::msg::{EngineLeave, ExitInfo};
 use view_core::sink::MsgSink;
 
+pub(crate) mod attach;
 mod child_guard;
 mod operands;
 mod remote;
 mod socket;
 mod spawn_attempt;
+pub use attach::{AttachTarget, EngineAddr, ReattachError};
 use child_guard::ChildGuard;
 pub use operands::{file_operands, first_file_modifiers, stdin_operands};
 pub use remote::RemoteSpec;
@@ -914,7 +916,7 @@ pub struct Engine {
     /// runtime loop owns the [`DamagePump`] returned by
     /// [`start_pump`](Self::start_pump).
     pub handle: EngineHandle,
-    child: Arc<Mutex<Child>>,
+    link: attach::Link,
     shutdown_timeout: Duration,
     /// Whether a wait left an editor that announced its exit still ending
     /// its jobs, so its exit status is [`finish_exit`](Self::finish_exit)'s
@@ -940,6 +942,11 @@ pub struct Engine {
     /// The directory a local editor's server socket lives in, removed once
     /// the editor is reaped and again when this engine drops.
     socket: Option<socket::SocketDir>,
+    /// Where the editor answers (see [`addr`](Self::addr)).
+    addr: Option<Arc<EngineAddr>>,
+    /// Whether the socket directory outlives the editor's reap (see
+    /// [`hold_socket`](Self::hold_socket)).
+    socket_held: bool,
 }
 
 // A comment saying the feature must never be shipped is not a mechanism, so
@@ -1219,7 +1226,7 @@ impl Engine {
         // shows up as the next request failing. The swap-off sends one only
         // for `-n`, so this one is made whatever the arguments are.
         let servername = vec![Value::from("servername")];
-        handle
+        let servername = handle
             .request_timeout("nvim_get_vvar", servername, cfg.handshake_timeout)
             .map_err(|err| {
                 let err = unanswered(&guard, err);
@@ -1227,6 +1234,12 @@ impl Engine {
             })?;
         crate::swap_off::follow_no_swap(&handle, &cfg.extra_args, cfg.handshake_timeout)
             .map_err(SpawnAttempt::Fatal)?;
+        // a remote editor's address is on the far host, and a Windows one's
+        // is a named pipe
+        let addr = servername
+            .as_str()
+            .filter(|_| !remote && cfg!(unix))
+            .map(|name| Arc::new(EngineAddr::Socket(PathBuf::from(name))));
         // handshake succeeded: disarm the guard and hand the child to the
         // long-lived Engine, which now owns reaping it via its own Drop
         // unreachable else: nothing clears guard.0 before this point
@@ -1243,7 +1256,7 @@ impl Engine {
         spawn_prober(heartbeat.prober(), handle.clone());
         Ok(Self {
             handle,
-            child: Arc::new(Mutex::new(child)),
+            link: attach::Link::owned(child),
             shutdown_timeout: cfg.shutdown_timeout,
             leaving: false,
             api_info,
@@ -1252,6 +1265,8 @@ impl Engine {
             command_line,
             remote,
             socket,
+            addr,
+            socket_held: false,
         })
     }
 
@@ -1427,9 +1442,8 @@ impl Engine {
     /// [`leave_report`]: Self::leave_report
     #[must_use]
     pub fn leave_report_if_exited(&mut self) -> Option<(ExitInfo, EngineLeave)> {
-        let exited = view_proc::try_wait(&mut self.child()).ok().flatten();
-        if let Some(status) = exited {
-            return Some(self.settled_report(exit_info_from_status(status)));
+        if let Some(exit) = self.link.far().exited().ok().flatten() {
+            return Some(self.settled_report(exit));
         }
         // the runtime loop is the thread inside this wait, and the answer
         // decides whether the session is dead or merely unwritable, so the
@@ -1442,11 +1456,11 @@ impl Engine {
         // send one down
         let exit = match self.announced_wait() {
             Some(exit) => exit,
-            None => exit_info_from_status(
-                wait_for_exit(&mut self.child(), self.shutdown_timeout)
-                    .ok()
-                    .flatten()?,
-            ),
+            None => self
+                .link
+                .wait_for_exit(self.shutdown_timeout)
+                .ok()
+                .flatten()?,
         };
         Some(self.settled_report(exit))
     }
@@ -1463,28 +1477,44 @@ impl Engine {
     /// path, an engine that stopped answering) are precisely the ones
     /// holding unsaved work.
     ///
+    /// A server view did not spawn is killed only while its socket is
+    /// served by the pid it reported at attach, and has no status to
+    /// return.
+    ///
     /// # Errors
     ///
     /// Returns the underlying `std::io::Error` if `try_wait`, `kill` or
-    /// `wait` on the child fails.
+    /// `wait` on the child fails. For a server view did not spawn, always
+    /// an error: `NotFound` when it no longer served its socket and was
+    /// spared, `Other` when it was killed.
     pub fn kill_exit(&mut self) -> std::io::Result<ExitStatus> {
-        let status = (|| {
-            let mut child = self.child();
-            if let Some(status) = view_proc::try_wait(&mut child)? {
-                return Ok(status);
-            }
-            child.kill()?;
-            view_proc::wait(&mut child)
-        })();
+        let far = self.link.far();
+        let status = far.kill().and_then(|killed| {
+            killed
+                .status
+                .ok_or_else(|| attach::adopted_kill(far.pid(), killed.signalled))
+        });
         self.release_socket_if_reaped();
         status
     }
 
-    /// Removes the socket directory once the child is reaped. A quit leaves
-    /// through `std::process::exit`, which runs no drop.
+    /// Keeps the socket directory, and the default-address link in it, when
+    /// the editor is reaped, for a server started in its place that listens
+    /// on the same socket, as `:restart` starts one. The directory is still
+    /// removed when this engine drops, or with the engine
+    /// [`reattach`](Self::reattach) hands it to.
+    pub fn hold_socket(&mut self) {
+        self.socket_held = true;
+    }
+
+    /// Removes the socket directory once the child is reaped, unless it is
+    /// held. A quit leaves through `std::process::exit`, which runs no drop.
     fn release_socket_if_reaped(&self) {
+        if self.socket_held {
+            return;
+        }
         if let Some(socket) = &self.socket {
-            if matches!(view_proc::try_wait(&mut self.child()), Ok(Some(_))) {
+            if matches!(self.link.far().exited(), Ok(Some(_))) {
                 socket.remove();
             }
         }
@@ -1522,8 +1552,8 @@ impl Engine {
     pub fn wait_exit(&mut self) -> ExitInfo {
         let exit = match self.announced_wait() {
             Some(exit) => exit,
-            None => match graceful_kill(&self.handle, &mut self.child(), self.shutdown_timeout) {
-                Ok(outcome) => exit_info_from_status(outcome.status),
+            None => match self.link.end(&self.handle, self.shutdown_timeout) {
+                Ok(exit) => exit,
                 Err(_) => ExitInfo {
                     code: None,
                     by_signal: false,
@@ -1543,9 +1573,8 @@ impl Engine {
         if !self.handle.leave().announces_quit() {
             return None;
         }
-        let status = view_proc::try_wait(&mut self.child());
-        Some(match status {
-            Ok(Some(status)) => exit_info_from_status(status),
+        Some(match self.link.far().exited() {
+            Ok(Some(exit)) => exit,
             Ok(None) => {
                 self.leaving = true;
                 ExitInfo {
@@ -1567,8 +1596,8 @@ impl Engine {
     /// and `None` where neither left one.
     #[must_use]
     pub fn finish_exit(&mut self) -> Option<ExitInfo> {
-        let exit = match graceful_kill(&self.handle, &mut self.child(), JOB_KILL_GRACE) {
-            Ok(outcome) => exit_info_from_status(outcome.status),
+        let exit = match self.link.end(&self.handle, JOB_KILL_GRACE) {
+            Ok(exit) => exit,
             Err(_) => ExitInfo {
                 code: None,
                 by_signal: false,
@@ -1588,13 +1617,7 @@ impl Engine {
     /// waits for its exit on whichever thread holds it.
     #[must_use]
     pub fn reaper(&self) -> crate::reaper::Reaper {
-        crate::reaper::Reaper::new(Arc::clone(&self.child))
-    }
-
-    /// The child, also when a thread that held it panicked: its state is
-    /// the kernel's, which no panic leaves half-written.
-    fn child(&self) -> MutexGuard<'_, Child> {
-        self.child.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::reaper::Reaper::new(self.link.far().clone())
     }
 
     /// This connection's generation: an id no other connection this process
@@ -1630,7 +1653,7 @@ impl Engine {
     /// that need to verify the process was actually reaped; does not block
     /// or observe exit status (see [`shutdown`](Self::shutdown) for that).
     pub fn pid(&self) -> u32 {
-        self.child().id()
+        self.link.far().pid()
     }
 
     /// Consumes the `Engine` and runs the same graceful-then-forced
@@ -1649,7 +1672,7 @@ impl Engine {
     /// Returns the underlying `std::io::Error` if `try_wait`, `kill`, or
     /// `wait` on the child process fails.
     pub fn shutdown(self) -> std::io::Result<ShutdownOutcome> {
-        graceful_kill(&self.handle, &mut self.child(), self.shutdown_timeout)
+        self.link.shutdown(&self.handle, self.shutdown_timeout)
     }
 }
 
@@ -1661,7 +1684,7 @@ impl Drop for Engine {
     /// already collected via [`shutdown`](Self::shutdown)) is not
     /// actionable and must not panic or be surfaced from a `Drop` impl.
     fn drop(&mut self) {
-        let _ = graceful_kill(&self.handle, &mut self.child(), JOB_KILL_GRACE);
+        let _ = self.link.end(&self.handle, JOB_KILL_GRACE);
     }
 }
 

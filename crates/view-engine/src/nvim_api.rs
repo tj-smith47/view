@@ -13,6 +13,7 @@ mod decode;
 mod layout;
 mod bridge;
 mod fit;
+mod lifecycle;
 mod mappings;
 pub(crate) mod native_window;
 mod open_at;
@@ -20,6 +21,7 @@ mod open_handoff;
 mod picked;
 mod window_status;
 
+pub use lifecycle::{ORPHAN_FUSE_CHUNK, ORPHAN_FUSE_MS, REATTACH_CHUNK};
 pub(crate) use picked::decode_open_reply;
 
 use crate::handle::{EngineError, EngineHandle};

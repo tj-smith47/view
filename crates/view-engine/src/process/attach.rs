@@ -1,0 +1,1073 @@
+//! Engines reached through a server's socket, and how the far side of every
+//! engine ends.
+//!
+//! A server view did not spawn is no child of view: its pid comes from the
+//! server itself at attach, and nothing can reap it. Ending it is a request
+//! over the channel, and the one kill view sends it first asks the socket
+//! which pid answers there.
+
+use super::{
+    exit_info_from_status, graceful_kill, wait_for_exit, Engine, EngineConfig, ShutdownOutcome,
+};
+use crate::handle::{EngineError, EngineHandle};
+use rmpv::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ExitStatus};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use view_core::msg::ExitInfo;
+
+/// Where a running engine answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EngineAddr {
+    /// A Unix socket on this host.
+    Socket(PathBuf),
+}
+
+/// A running engine to attach to, and whether the session outlives view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachTarget {
+    addr: EngineAddr,
+    detachable: bool,
+}
+
+impl AttachTarget {
+    /// The engine at `addr`. A `detachable` one keeps running when the
+    /// engine attached to it is dropped.
+    #[must_use]
+    pub fn new(addr: EngineAddr, detachable: bool) -> Self {
+        Self { addr, detachable }
+    }
+
+    /// Where the engine answers.
+    #[must_use]
+    pub fn addr(&self) -> &EngineAddr {
+        &self.addr
+    }
+
+    /// Whether the engine keeps running when the engine attached to it is
+    /// dropped.
+    #[must_use]
+    pub fn detachable(&self) -> bool {
+        self.detachable
+    }
+}
+
+/// The pause between two connects to a socket nothing accepts on yet.
+const CONNECT_STEP: Duration = Duration::from_millis(50);
+
+/// How long the check before a kill gives the socket to answer.
+#[cfg(all(unix, not(target_os = "linux")))]
+const PID_PROBE_WAIT: Duration = Duration::from_millis(500);
+
+/// The status of a server whose exit view cannot read.
+const UNREAD: ExitInfo = ExitInfo {
+    code: None,
+    by_signal: false,
+};
+
+/// The process on the far side of an engine's channel.
+#[derive(Clone)]
+pub(crate) enum Far {
+    /// A child view spawned, and reaps.
+    Child(Arc<Mutex<Child>>),
+    /// A server view did not spawn, by the pid it reported and the socket
+    /// it answered on.
+    // only a Unix socket is attached to, so no other target builds one
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Adopted { pid: u32, sock: Arc<Path> },
+}
+
+impl Far {
+    /// The far side's pid.
+    pub(crate) fn pid(&self) -> u32 {
+        match self {
+            Self::Child(child) => lock(child).id(),
+            Self::Adopted { pid, .. } => *pid,
+        }
+    }
+
+    /// The exit once the far side is gone, `None` while it runs. An adopted
+    /// server's status is never readable.
+    pub(crate) fn exited(&self) -> std::io::Result<Option<ExitInfo>> {
+        match self {
+            Self::Child(child) => {
+                Ok(view_proc::try_wait(&mut lock(child))?.map(exit_info_from_status))
+            }
+            Self::Adopted { pid, .. } => Ok((!view_proc::pid_running(*pid)).then_some(UNREAD)),
+        }
+    }
+
+    /// Kills the far side: a child is killed and reaped, and its status
+    /// returned. An adopted server is killed only while its socket is
+    /// served by its pid, and has no status to return.
+    pub(crate) fn kill(&self) -> std::io::Result<Killed> {
+        match self {
+            Self::Child(child) => {
+                let mut child = lock(child);
+                if let Some(status) = view_proc::try_wait(&mut child)? {
+                    return Ok(Killed {
+                        signalled: false,
+                        status: Some(status),
+                    });
+                }
+                child.kill()?;
+                Ok(Killed {
+                    signalled: true,
+                    status: Some(view_proc::wait(&mut child)?),
+                })
+            }
+            Self::Adopted { pid, sock } => Ok(Killed {
+                signalled: view_proc::kill_pid(*pid, || serves(sock, *pid))?,
+                status: None,
+            }),
+        }
+    }
+}
+
+/// What [`Far::kill`] did.
+pub(crate) struct Killed {
+    /// Whether a signal was sent.
+    pub(crate) signalled: bool,
+    /// A child's exit status, `None` for an adopted server.
+    pub(crate) status: Option<ExitStatus>,
+}
+
+/// Whether the server listening on `sock` is `pid`, as the kernel records
+/// the listener, which it answers also for a server that is stopped or
+/// wedged.
+#[cfg(target_os = "linux")]
+fn serves(sock: &Path, pid: u32) -> bool {
+    super::socket::connect(sock)
+        .and_then(rustix::net::sockopt::socket_peercred)
+        .is_ok_and(|cred| u32::try_from(cred.pid.as_raw_pid()) == Ok(pid))
+}
+
+/// Whether the server listening on `sock` answers `getpid()` with `pid`
+/// within `PID_PROBE_WAIT`. A server that is stopped or wedged does not, and
+/// is spared.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn serves(sock: &Path, pid: u32) -> bool {
+    answers_as(sock, pid, PID_PROBE_WAIT)
+}
+
+#[cfg(not(unix))]
+fn serves(_sock: &Path, _pid: u32) -> bool {
+    false
+}
+
+/// The child, also when a thread that held it panicked: its state is the
+/// kernel's, which no panic leaves half-written.
+fn lock(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
+    child.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An engine's far side and how a drop ends it.
+pub(super) struct Link {
+    far: Far,
+    /// A detachable session: a drop closes the channel and nothing else.
+    keep_alive: bool,
+    /// The socket an attach connected through, `None` for a spawn.
+    #[cfg(unix)]
+    _channel: Option<Hangup>,
+}
+
+/// Shuts a socket down for every handle on it when dropped. The reader
+/// thread holds a handle of its own and blocks in a read, so closing the
+/// writer's would leave the channel open for as long as the server keeps
+/// its end.
+#[cfg(unix)]
+pub(super) struct Hangup(std::os::unix::net::UnixStream);
+
+#[cfg(unix)]
+impl Drop for Hangup {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+impl Link {
+    /// A child view spawned, ended with the engine.
+    pub(super) fn owned(child: Child) -> Self {
+        Self {
+            far: Far::Child(Arc::new(Mutex::new(child))),
+            keep_alive: false,
+            #[cfg(unix)]
+            _channel: None,
+        }
+    }
+
+    /// The far side.
+    pub(super) fn far(&self) -> &Far {
+        &self.far
+    }
+
+    /// Polls until the far side has exited or `timeout` elapses.
+    pub(super) fn wait_for_exit(&self, timeout: Duration) -> std::io::Result<Option<ExitInfo>> {
+        match &self.far {
+            Far::Child(child) => {
+                Ok(wait_for_exit(&mut lock(child), timeout)?.map(exit_info_from_status))
+            }
+            Far::Adopted { .. } => {
+                let deadline = Instant::now() + timeout;
+                loop {
+                    if let Some(exit) = self.far.exited()? {
+                        return Ok(Some(exit));
+                    }
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(CONNECT_STEP.min(deadline - now));
+                }
+            }
+        }
+    }
+
+    /// Ends the far side the way a drop does: nothing for a detachable
+    /// session, `graceful_kill` for a child, and for an adopted server `qa`
+    /// with a wait of up to `timeout` for it to exit. A server that refuses
+    /// the quit, or whose channel is already closed, is left running at
+    /// once.
+    pub(super) fn end(
+        &self,
+        handle: &EngineHandle,
+        timeout: Duration,
+    ) -> std::io::Result<ExitInfo> {
+        if self.keep_alive {
+            return Ok(UNREAD);
+        }
+        self.stop(handle, timeout)
+    }
+
+    /// Ends the far side whether or not the session is detachable.
+    fn stop(&self, handle: &EngineHandle, timeout: Duration) -> std::io::Result<ExitInfo> {
+        match &self.far {
+            Far::Child(child) => graceful_kill(handle, &mut lock(child), timeout)
+                .map(|outcome| exit_info_from_status(outcome.status)),
+            // a server no longer reachable cannot be asked, and is no child
+            // to wait for
+            Far::Adopted { .. } if handle.is_closed() => Ok(UNREAD),
+            Far::Adopted { .. } => {
+                match handle.request_timeout("nvim_command", vec![Value::from("qa")], timeout) {
+                    // a quit that would lose unsaved changes is refused
+                    Err(EngineError::Remote(_)) => Ok(UNREAD),
+                    _ => Ok(self.wait_for_exit(timeout)?.unwrap_or(UNREAD)),
+                }
+            }
+        }
+    }
+
+    /// [`Engine::shutdown`]'s sequence: a child's real outcome, and for an
+    /// adopted server the same `qa` and wait as a drop, then an error
+    /// saying no status is readable.
+    pub(super) fn shutdown(
+        &self,
+        handle: &EngineHandle,
+        timeout: Duration,
+    ) -> std::io::Result<ShutdownOutcome> {
+        match &self.far {
+            Far::Child(child) => graceful_kill(handle, &mut lock(child), timeout),
+            Far::Adopted { pid, .. } => {
+                self.stop(handle, timeout)?;
+                Err(not_a_child(*pid))
+            }
+        }
+    }
+}
+
+/// The error for a status asked of a server view did not spawn.
+pub(super) fn not_a_child(pid: u32) -> std::io::Error {
+    std::io::Error::other(format!(
+        "pid {pid} is no child of view, so its exit status cannot be read"
+    ))
+}
+
+/// The error for a kill of a server view did not spawn: `NotFound` when it
+/// no longer served its socket and was spared, [`not_a_child`] when it was
+/// killed.
+pub(super) fn adopted_kill(pid: u32, signalled: bool) -> std::io::Error {
+    if signalled {
+        return not_a_child(pid);
+    }
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("pid {pid} no longer serves its socket, so it was not killed"),
+    )
+}
+
+impl Engine {
+    /// Connects to a running engine and performs the handshake a spawn
+    /// does. The engine is adopted: dropping it asks it to quit with `qa`,
+    /// which a server holding unsaved changes refuses, unless the target is
+    /// detachable. Nothing is installed on the server;
+    /// [`EngineHandle::arm_orphan_fuse`] is the caller's to send.
+    ///
+    /// The connect and the handshake are retried every 50 ms while nothing
+    /// accepts on the socket or the channel closes before the handshake
+    /// finishes, all of it inside one deadline of `cfg.handshake_timeout`.
+    /// Blocks the calling thread for at most that, plus one connect wait of
+    /// the socket module's when a server's queue is full, and holds no lock
+    /// another thread of the engine takes.
+    ///
+    /// # Errors
+    ///
+    /// `EngineError::Io` with `TimedOut` when no handshake finished in time,
+    /// naming the last refusal, the connect's own error for a refusal that
+    /// is not retried, the handshake's other errors as
+    /// [`spawn`](Self::spawn) returns them, and `Unsupported` off unix.
+    pub fn attach(target: &AttachTarget, cfg: &EngineConfig) -> Result<Self, EngineError> {
+        Self::connect(target, cfg, None)
+    }
+
+    /// Attaches to `target` in this engine's place, and hands it this
+    /// engine's socket directory, default-address link included, which is
+    /// not removed at any point between the two connections. A far side
+    /// that answers at `target` from the same pid stays this engine's far
+    /// side, so view's own child stays view's child. Any other far side is
+    /// ended as a drop ends it, and the server at `target` is adopted as
+    /// [`attach`](Self::attach) adopts one.
+    ///
+    /// `gone` is a pid that must not be the one answering: the old server
+    /// at a `:restart`, which may still accept on the socket the restarted
+    /// one binds. While it answers, the attach is retried.
+    ///
+    /// # Errors
+    ///
+    /// [`attach`](Self::attach)'s, with this engine handed back unchanged:
+    /// its far side running, its socket directory in place.
+    pub fn reattach(
+        mut self,
+        target: &AttachTarget,
+        cfg: &EngineConfig,
+        gone: Option<u32>,
+    ) -> Result<Self, Box<ReattachError>> {
+        let mut engine = match Self::connect(target, cfg, gone) {
+            Ok(engine) => engine,
+            Err(source) => {
+                return Err(Box::new(ReattachError {
+                    engine: self,
+                    source,
+                }))
+            }
+        };
+        engine.socket = self.socket.take();
+        let pid = engine.link.far.pid();
+        if self.link.far.pid() == pid {
+            std::mem::swap(&mut engine.link.far, &mut self.link.far);
+            self.link.keep_alive = true;
+        }
+        drop(self);
+        Ok(engine)
+    }
+
+    /// Where this engine answers: the socket a local editor listens on, or
+    /// the one it was attached through. `None` for a remote editor and off
+    /// unix.
+    #[must_use]
+    pub fn addr(&self) -> Option<&EngineAddr> {
+        self.addr.as_deref()
+    }
+
+    /// Connects to `target` and performs the handshake, retrying both
+    /// until `cfg.handshake_timeout` is spent while nothing accepts, the
+    /// channel closes during the handshake, or `gone` answers.
+    #[cfg(unix)]
+    fn connect(
+        target: &AttachTarget,
+        cfg: &EngineConfig,
+        gone: Option<u32>,
+    ) -> Result<Self, EngineError> {
+        let EngineAddr::Socket(sock) = &target.addr;
+        let deadline = Instant::now() + cfg.handshake_timeout;
+        // the last refusal that says more than that the time ran out
+        let mut why = None;
+        loop {
+            let err = match Self::handshake(target, sock, deadline, cfg) {
+                Ok(engine) if Some(engine.link.far.pid()) != gone => return Ok(engine),
+                Ok(mut engine) => {
+                    let pid = engine.link.far.pid();
+                    engine.link.keep_alive = true;
+                    drop(engine);
+                    EngineError::Io(std::io::Error::new(
+                        std::io::ErrorKind::AddrInUse,
+                        format!("pid {pid}, the server being replaced, still answers"),
+                    ))
+                }
+                Err(err) if retried(&err) => err,
+                Err(err) => return Err(err),
+            };
+            if why.is_none() || !matches!(err, EngineError::Timeout { .. }) {
+                why = Some(err);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                let why = why.map_or_else(String::new, |why| why.to_string());
+                return Err(EngineError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "no engine answered at {} within {:?}: {why}",
+                        sock.display(),
+                        cfg.handshake_timeout
+                    ),
+                )));
+            }
+            std::thread::sleep(CONNECT_STEP.min(deadline - now));
+        }
+    }
+
+    /// One connect and handshake, every step bounded by `deadline`.
+    #[cfg(unix)]
+    fn handshake(
+        target: &AttachTarget,
+        sock: &Path,
+        deadline: Instant,
+        cfg: &EngineConfig,
+    ) -> Result<Self, EngineError> {
+        use std::os::fd::AsFd;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let stream = connect_within(sock, left(), || {})?;
+        let hangup = Hangup(stream.try_clone()?);
+        let reader = stream.try_clone()?;
+        let pipe = stream.as_fd().try_clone_to_owned().ok();
+        let pump = crate::damage::PumpShared::new();
+        let handle = EngineHandle::start_pumped(reader, stream, Arc::clone(&pump), pipe);
+        let reply = handle.request_timeout("nvim_get_api_info", vec![], left())?;
+        let api_info = super::decode_api_info(reply)?;
+        let getpid = vec![Value::from("getpid"), Value::Array(vec![])];
+        let pid = handle
+            .request_timeout("nvim_call_function", getpid, left())?
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .ok_or_else(|| EngineError::Remote(Value::from("getpid() answered no pid")))?;
+        let link = Link {
+            far: Far::Adopted {
+                pid,
+                sock: Arc::from(sock),
+            },
+            keep_alive: target.detachable,
+            _channel: Some(hangup),
+        };
+        let handle = handle.with_channel_id(api_info.channel_id);
+        let heartbeat = crate::heartbeat::HeartbeatWatch::default();
+        super::spawn_prober(heartbeat.prober(), handle.clone());
+        Ok(Self {
+            handle,
+            link,
+            shutdown_timeout: cfg.shutdown_timeout,
+            leaving: false,
+            api_info,
+            pump,
+            heartbeat,
+            command_line: Vec::new(),
+            remote: false,
+            socket: None,
+            addr: Some(Arc::new(target.addr.clone())),
+            socket_held: false,
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn connect(
+        _target: &AttachTarget,
+        _cfg: &EngineConfig,
+        _gone: Option<u32>,
+    ) -> Result<Self, EngineError> {
+        Err(EngineError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "attaching to a running engine needs a Unix socket",
+        )))
+    }
+}
+
+/// A [`Engine::reattach`] that failed, holding the engine it was called on,
+/// unchanged.
+pub struct ReattachError {
+    engine: Engine,
+    source: EngineError,
+}
+
+impl ReattachError {
+    /// The engine the reattach was called on, and why it failed.
+    #[must_use]
+    pub fn into_parts(self) -> (Engine, EngineError) {
+        (self.engine, self.source)
+    }
+}
+
+impl std::fmt::Debug for ReattachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReattachError")
+            .field("pid", &self.engine.pid())
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
+impl std::fmt::Display for ReattachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "reattach failed: {}", self.source)
+    }
+}
+
+impl std::error::Error for ReattachError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Whether a failed connect or handshake is worth another try: nothing is
+/// bound yet, nothing accepts, the queue is full, the channel closed before
+/// the handshake finished, as it does on a server that is exiting, or a
+/// request ran out of time, which the caller's deadline then reports.
+#[cfg(unix)]
+fn retried(err: &EngineError) -> bool {
+    use std::io::ErrorKind;
+    match err {
+        EngineError::Closed | EngineError::Timeout { .. } => true,
+        EngineError::Io(err) => matches!(
+            err.kind(),
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::WouldBlock
+        ),
+        _ => false,
+    }
+}
+
+/// Connects to `sock`, retrying every [`CONNECT_STEP`] while nothing is
+/// bound there or nothing accepts, until `budget` is spent. A server whose
+/// queue is full holds each connect for at most the socket module's own
+/// connect wait. `refused` runs once per retry.
+#[cfg(unix)]
+fn connect_within(
+    sock: &Path,
+    budget: Duration,
+    mut refused: impl FnMut(),
+) -> Result<std::os::unix::net::UnixStream, EngineError> {
+    let deadline = Instant::now() + budget;
+    loop {
+        let err = match super::socket::connect(sock) {
+            Ok(fd) => {
+                let stream = std::os::unix::net::UnixStream::from(fd);
+                // the connect's send timeout would otherwise bound every
+                // write of the session
+                stream.set_write_timeout(None)?;
+                return Ok(stream);
+            }
+            Err(err) => std::io::Error::from(err),
+        };
+        if !retried(&EngineError::Io(std::io::Error::from(err.kind()))) {
+            return Err(err.into());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(EngineError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "no engine answered at {} within {budget:?}: {err}",
+                    sock.display()
+                ),
+            )));
+        }
+        refused();
+        std::thread::sleep(CONNECT_STEP.min(deadline - now));
+    }
+}
+
+/// The msgid of the one request [`answers_as`] sends.
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+const PID_PROBE_MSGID: u64 = 1;
+
+/// Whether a fresh connection to `sock` answers `getpid()` with `pid`
+/// within `wait`.
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+fn answers_as(sock: &Path, pid: u32, wait: Duration) -> bool {
+    let Ok(fd) = super::socket::connect(sock) else {
+        return false;
+    };
+    let mut stream = std::os::unix::net::UnixStream::from(fd);
+    if stream.set_read_timeout(Some(wait)).is_err() || stream.set_write_timeout(Some(wait)).is_err()
+    {
+        return false;
+    }
+    let request = Value::Array(vec![
+        Value::from(0),
+        Value::from(PID_PROBE_MSGID),
+        Value::from("nvim_call_function"),
+        Value::Array(vec![Value::from("getpid"), Value::Array(vec![])]),
+    ]);
+    if rmpv::encode::write_value(&mut stream, &request).is_err() {
+        return false;
+    }
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        let Ok(Value::Array(message)) = rmpv::decode::read_value(&mut stream) else {
+            return false;
+        };
+        if let [kind, msgid, error, result] = &message[..] {
+            if kind.as_u64() == Some(1) && msgid.as_u64() == Some(PID_PROBE_MSGID) {
+                return error.is_nil() && result.as_u64() == Some(u64::from(pid));
+            }
+        }
+    }
+    false
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::process::{Command, Stdio};
+    use view_test_support::ScratchDir;
+
+    /// A headless nvim listening on `sock`, killed and reaped on drop.
+    struct Server(Child);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn server(sock: &Path) -> Server {
+        let cfg = EngineConfig::isolated();
+        let child = Command::new(&cfg.nvim_bin)
+            .arg("--listen")
+            .arg(sock)
+            .args(["--headless", "--clean", "-n"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the pinned nvim must be on PATH");
+        let server = Server(child);
+        connect_within(
+            sock,
+            view_test_support::host_deadline(Duration::from_secs(10)),
+            || {},
+        )
+        .expect("the server binds its socket");
+        server
+    }
+
+    fn running(server: &mut Server) -> bool {
+        server.0.try_wait().unwrap().is_none()
+    }
+
+    fn exited(server: &mut Server) -> ExitStatus {
+        let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(10));
+        loop {
+            if let Some(status) = server.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "the server never exited");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn connect_retries_until_the_socket_is_bound() {
+        let scratch = ScratchDir::for_sockets("attach-retry").unwrap();
+        let sock = scratch.path().join("late.sock");
+        let mut listener = None;
+        let mut refusals = 0;
+        let stream = connect_within(
+            &sock,
+            view_test_support::host_deadline(Duration::from_secs(5)),
+            || {
+                refusals += 1;
+                if listener.is_none() {
+                    listener = Some(UnixListener::bind(&sock).unwrap());
+                }
+            },
+        )
+        .expect("the connect lands once the socket is bound");
+        assert_eq!(refusals, 1, "one refusal, then the bound socket accepts");
+        assert_eq!(
+            stream.write_timeout().unwrap(),
+            None,
+            "the connect's send timeout bounds the session's writes"
+        );
+        drop(stream);
+    }
+
+    #[test]
+    fn connect_gives_up_inside_the_startup_budget() {
+        let scratch = ScratchDir::for_sockets("attach-budget").unwrap();
+        let sock = scratch.path().join("never.sock");
+        let mut refusals = 0;
+        let err = connect_within(&sock, CONNECT_STEP * 3, || refusals += 1).unwrap_err();
+        let EngineError::Io(err) = err else {
+            panic!("{err:?} is no connect failure");
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+        assert!(refusals >= 1, "the connect was retried before it gave up");
+    }
+
+    #[test]
+    fn a_connect_error_other_than_a_missing_server_is_not_retried() {
+        let scratch = ScratchDir::for_sockets("attach-long").unwrap();
+        let sock = scratch.path().join("x".repeat(200));
+        let mut refusals = 0;
+        let err = connect_within(&sock, Duration::from_secs(5), || refusals += 1).unwrap_err();
+        assert_eq!(refusals, 0, "{err:?} was retried");
+    }
+
+    #[test]
+    fn drop_of_a_keep_alive_link_leaves_the_server_running() {
+        let scratch = ScratchDir::for_sockets("attach-keep").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let target = AttachTarget::new(EngineAddr::Socket(sock.clone()), true);
+        let engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
+        assert_eq!(engine.pid(), server.0.id(), "the pid is the server's own");
+        let other = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
+        let channels = |engine: &Engine| {
+            engine
+                .handle
+                .request_timeout(
+                    "nvim_eval",
+                    vec![Value::from("len(nvim_list_chans())")],
+                    view_test_support::host_deadline(Duration::from_secs(10)),
+                )
+                .unwrap()
+        };
+        let before = channels(&other).as_u64().unwrap();
+        drop(engine);
+        let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(10));
+        while channels(&other).as_u64().unwrap() == before {
+            assert!(
+                Instant::now() < deadline,
+                "the dropped engine's channel stayed open"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(other);
+        assert!(
+            running(&mut server),
+            "a detachable session outlives its engine"
+        );
+        assert!(
+            UnixListener::bind(&sock).is_err(),
+            "the socket still serves"
+        );
+    }
+
+    #[test]
+    fn a_handshake_the_server_hangs_up_on_is_retried() {
+        let scratch = ScratchDir::for_sockets("attach-hangup").unwrap();
+        let sock = scratch.path().join("closing.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::clone(&done);
+        let accepts = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let mut accepts = 0;
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                if let Ok((stream, _)) = listener.accept() {
+                    accepts += 1;
+                    drop(stream);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            accepts
+        });
+        let cfg = EngineConfig::isolated().with_handshake_timeout(Duration::from_millis(300));
+        let target = AttachTarget::new(EngineAddr::Socket(sock), false);
+        let attached = Engine::attach(&target, &cfg);
+        done.store(true, std::sync::atomic::Ordering::Release);
+        let err = match attached {
+            Err(EngineError::Io(err)) => err,
+            Err(other) => panic!("{other:?} is no timeout"),
+            Ok(_) => panic!("a server that hangs up was attached to"),
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+        assert!(accepts.join().unwrap() > 1, "the handshake was not retried");
+    }
+
+    #[test]
+    fn a_server_that_must_be_gone_is_not_attached_to() {
+        let scratch = ScratchDir::for_sockets("attach-gone").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let cfg = EngineConfig::isolated().with_handshake_timeout(Duration::from_millis(300));
+        let target = AttachTarget::new(EngineAddr::Socket(sock), false);
+        let err = match Engine::connect(&target, &cfg, Some(server.0.id())) {
+            Err(EngineError::Io(err)) => err,
+            Err(other) => panic!("{other:?} is no timeout"),
+            Ok(_) => panic!("the server that must be gone was attached to"),
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+        assert!(err.to_string().contains("still answers"), "{err}");
+        assert!(running(&mut server), "the server refused is left running");
+    }
+
+    #[test]
+    fn drop_of_an_adopted_link_quits_the_server() {
+        let scratch = ScratchDir::for_sockets("attach-quit").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let target = AttachTarget::new(EngineAddr::Socket(sock), false);
+        drop(Engine::attach(&target, &EngineConfig::isolated()).unwrap());
+        let status = exited(&mut server);
+        assert!(status.success(), "the server quit on qa: {status}");
+    }
+
+    #[test]
+    fn drop_of_an_owned_link_kills_the_child() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let link = Link::owned(child);
+        let (handle, _rx) = EngineHandle::start(std::io::empty(), std::io::sink());
+        let exit = link.end(&handle, Duration::ZERO).unwrap();
+        assert!(exit.by_signal, "the child was killed: {exit:?}");
+        assert!(link.far().exited().unwrap().is_some(), "and reaped");
+    }
+
+    /// A socket that answers the first request on it with `reply`.
+    fn answering(scratch: &ScratchDir, reply: Value) -> PathBuf {
+        let sock = scratch.path().join("fake.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = rmpv::decode::read_value(&mut stream);
+            let _ = rmpv::encode::write_value(&mut stream, &reply);
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        sock
+    }
+
+    fn response(kind: u64, msgid: u64, error: Value, pid: u64) -> Value {
+        Value::Array(vec![
+            Value::from(kind),
+            Value::from(msgid),
+            error,
+            Value::from(pid),
+        ])
+    }
+
+    #[test]
+    fn the_pid_probe_reads_only_its_own_successful_response() {
+        let wait = Duration::from_millis(100);
+        for (reply, expected) in [
+            (response(1, PID_PROBE_MSGID, Value::Nil, 42), true),
+            (response(1, PID_PROBE_MSGID, Value::Nil, 43), false),
+            (
+                response(1, PID_PROBE_MSGID, Value::from("E5108"), 42),
+                false,
+            ),
+            (response(1, PID_PROBE_MSGID + 1, Value::Nil, 42), false),
+            (response(0, PID_PROBE_MSGID, Value::Nil, 42), false),
+        ] {
+            let scratch = ScratchDir::for_sockets("attach-probe").unwrap();
+            let sock = answering(&scratch, reply.clone());
+            assert_eq!(answers_as(&sock, 42, wait), expected, "{reply}");
+        }
+        let scratch = ScratchDir::for_sockets("attach-probe-none").unwrap();
+        assert!(!answers_as(&scratch.path().join("none.sock"), 42, wait));
+    }
+
+    /// A socket at `path` whose queue is full, with the connections that
+    /// filled it; nothing accepts them.
+    #[cfg(target_os = "linux")]
+    fn full_queue(path: &Path) -> Vec<std::os::fd::OwnedFd> {
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
+        let server = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+        rustix::net::bind(&server, &SocketAddrUnix::new(path).unwrap()).unwrap();
+        rustix::net::listen(&server, 0).unwrap();
+        let mut held = vec![server];
+        while let Ok(fd) = super::super::socket::connect(path) {
+            held.push(fd);
+            assert!(held.len() < 64, "a backlog of 0 never filled");
+        }
+        held
+    }
+
+    /// `run`'s answer, on a thread so a call that never returns fails the
+    /// test at the deadline.
+    #[cfg(target_os = "linux")]
+    fn bounded<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(run());
+        });
+        rx.recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
+            .expect("the call never returned")
+    }
+
+    /// Linux only: macOS refuses a connection to a full queue outright.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connect_to_a_full_queue_gives_up_inside_its_budget() {
+        let scratch = ScratchDir::for_sockets("attach-full").unwrap();
+        let sock = scratch.path().join("full.sock");
+        let _held = full_queue(&sock);
+        let to = sock.clone();
+        let met = bounded(move || connect_within(&to, CONNECT_STEP * 3, || {}).map(drop));
+        let Err(EngineError::Io(err)) = met else {
+            panic!("{met:?} is no connect failure");
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kill_checked_against_a_full_queue_returns_and_spares() {
+        let scratch = ScratchDir::for_sockets("attach-full-kill").unwrap();
+        let sock = scratch.path().join("full.sock");
+        let _held = full_queue(&sock);
+        let mut bystander = Server(
+            Command::new("sleep")
+                .arg("30")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let far = Far::Adopted {
+            pid: bystander.0.id(),
+            sock: Arc::from(sock.as_path()),
+        };
+        let killed = bounded(move || far.kill().map(|killed| killed.signalled));
+        assert!(!killed.unwrap(), "a socket that never answered was trusted");
+        assert!(running(&mut bystander));
+    }
+
+    #[test]
+    fn kill_exit_kills_an_adopted_server_that_is_stopped() {
+        let scratch = ScratchDir::for_sockets("attach-stopped").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let target = AttachTarget::new(EngineAddr::Socket(sock), true);
+        let mut engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
+        let stopped = Command::new("kill")
+            .args(["-STOP", &server.0.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(stopped.success());
+        let err = engine.kill_exit().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other, "{err}");
+        let status = exited(&mut server);
+        assert!(!status.success(), "the stopped server was killed: {status}");
+    }
+
+    #[test]
+    fn kill_exit_spares_an_adopted_server_that_stopped_serving() {
+        let scratch = ScratchDir::for_sockets("attach-spared").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let target = AttachTarget::new(EngineAddr::Socket(sock), true);
+        let mut engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
+        // killed and left unreaped, so its pid names no other process
+        server.0.kill().unwrap();
+        let pid = server.0.id();
+        let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(10));
+        while view_test_support::process_state(pid).as_deref() != Some("Z") {
+            assert!(Instant::now() < deadline, "the server never exited");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let err = engine.kill_exit().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+    }
+
+    #[test]
+    fn a_reaper_kills_an_adopted_server_still_serving_at_the_deadline() {
+        let scratch = ScratchDir::for_sockets("attach-reap").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let target = AttachTarget::new(EngineAddr::Socket(sock), true);
+        let engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
+        let reaper = engine.reaper();
+        assert!(reaper.reap_by(Instant::now()).unwrap(), "it was not killed");
+        assert!(!exited(&mut server).success());
+        assert!(!reaper.reap_by(Instant::now()).unwrap(), "a gone one was");
+    }
+
+    #[test]
+    fn a_wait_on_an_adopted_server_ends_at_its_timeout_or_its_exit() {
+        let scratch = ScratchDir::for_sockets("attach-wait").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let target = AttachTarget::new(EngineAddr::Socket(sock), true);
+        let engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
+        assert!(engine.link.wait_for_exit(CONNECT_STEP).unwrap().is_none());
+        server.0.kill().unwrap();
+        server.0.wait().unwrap();
+        let exit = engine
+            .link
+            .wait_for_exit(view_test_support::host_deadline(Duration::from_secs(10)))
+            .unwrap();
+        assert!(
+            matches!(exit, Some(ExitInfo { code: None, .. })),
+            "a gone server reads exited: {exit:?}"
+        );
+    }
+
+    #[test]
+    fn a_reattach_to_another_server_ends_the_child_and_keeps_a_detachable_one() {
+        let scratch = ScratchDir::for_sockets("attach-other").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let child = engine.pid();
+        let target = AttachTarget::new(EngineAddr::Socket(sock), true);
+        let engine = engine
+            .reattach(&target, &EngineConfig::isolated(), None)
+            .unwrap();
+        assert_eq!(engine.pid(), server.0.id());
+        assert!(
+            !view_proc::pid_running(child),
+            "view's own child outlived it"
+        );
+        drop(engine);
+        assert!(running(&mut server), "a detachable server was ended");
+    }
+
+    #[test]
+    fn an_adopted_server_is_killed_only_while_its_socket_answers_from_its_pid() {
+        let scratch = ScratchDir::for_sockets("attach-kill").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let mut bystander = Server(
+            Command::new("sleep")
+                .arg("30")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let wrong = Far::Adopted {
+            pid: bystander.0.id(),
+            sock: Arc::from(sock.as_path()),
+        };
+        assert!(
+            !wrong.kill().unwrap().signalled,
+            "the bystander was signalled"
+        );
+        let right = Far::Adopted {
+            pid: server.0.id(),
+            sock: Arc::from(sock.as_path()),
+        };
+        assert!(
+            right.exited().unwrap().is_none(),
+            "a running server has no exit"
+        );
+        assert!(
+            right.kill().unwrap().signalled,
+            "the server was not signalled"
+        );
+        let status = exited(&mut server);
+        assert!(!status.success(), "the server was killed: {status}");
+        assert!(
+            right.exited().unwrap().is_some(),
+            "a gone server reads exited"
+        );
+        assert!(
+            running(&mut bystander),
+            "a pid the socket does not answer from is spared"
+        );
+    }
+}
