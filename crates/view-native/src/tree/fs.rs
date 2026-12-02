@@ -229,6 +229,9 @@ mod tests {
     #[test]
     fn a_gitignored_file_is_not_listed() {
         let root = scratch("gitignore");
+        // a `.gitignore` is read only inside a repository, and the scratch
+        // root is inside one only when the source tree is a checkout
+        std::fs::create_dir_all(root.join(".git")).expect("mark a repository");
         std::fs::write(root.join(".gitignore"), "ignored.txt\n").expect("write .gitignore");
         std::fs::write(root.join("ignored.txt"), "").expect("write ignored.txt");
         std::fs::write(root.join("kept.txt"), "").expect("write kept.txt");

@@ -473,7 +473,7 @@ fn every_store_an_agent_has_is_emptied_when_it_ends() {
     open_review_from(&mut m, STARTED);
     let _ = update(&mut m, proposed(STARTED, 2, "/w/queued.rs"));
     let _ = update(&mut m, proposed(STARTED, 3, "/w/held.rs"));
-    let _ = update(&mut m, from_agent(STARTED, read_event(5, "/w/read.rs")));
+    let _ = update(&mut m, from_agent(STARTED, read_event(5, FLEET_FILE_A)));
     let _ = update(&mut m, ai_end());
     let filled = agent_stores(&m, STARTED);
     assert!(filled.iter().all(|(_, holds)| *holds), "{filled:?}");
