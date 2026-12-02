@@ -693,7 +693,19 @@ fn connect_beside_an_attached_view_counts_both() {
     view.assert_shows(MARKER);
     let pid = guard.pid().unwrap();
     view.assert_shows("╰ 1:1 ");
-    let before = view.session.screen();
+    // a row can be read half drawn, so the screen compared is one that has
+    // stopped changing
+    let mut before = view.session.screen();
+    let mut rests = 0;
+    assert!(
+        eventually(|| {
+            let now = view.session.screen();
+            rests = if now == before { rests + 1 } else { 0 };
+            before = now;
+            rests >= 50
+        }),
+        "the first view's screen never came to rest"
+    );
     let (_home, mut second) = beside(view.runtime.path(), "sessions-beside-2", &["--connect"]);
     assert!(
         wait_until(&mut second, BUDGET, |s| s.screen().contains(MARKER)),

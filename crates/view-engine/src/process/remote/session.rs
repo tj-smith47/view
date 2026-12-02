@@ -419,16 +419,18 @@ mod tests {
             if let Some(other) = other {
                 std::fs::write(&file, format!("{other}\n")).unwrap();
             }
-            let _ = crate::process::attach::write_once(
-                &sock,
-                "nvim_command",
-                vec![rmpv::Value::from("qa!")],
-                Duration::from_secs(2),
-            );
+            // the pid file is written before the socket answers, so the quit
+            // is sent until the server has gone
             let deadline = std::time::Instant::now()
-                + view_test_support::host_deadline(Duration::from_secs(5));
+                + view_test_support::host_deadline(Duration::from_secs(10));
             while matches!(server.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
+                let _ = crate::process::attach::write_once(
+                    &sock,
+                    "nvim_command",
+                    vec![rmpv::Value::from("qa!")],
+                    Duration::from_secs(2),
+                );
+                std::thread::sleep(Duration::from_millis(50));
             }
             let _ = server.kill();
             let _ = server.wait();
