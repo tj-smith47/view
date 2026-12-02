@@ -810,6 +810,7 @@ separate processes with view interposed on every keystroke and frame.
 | Key introspector | `:View keys`: which mapping fired, whose it was, what it displaced — live, over the key-claim reporting layer (§5.3) |
 | Image viewing | Opening an image from the command line, the tree or the picker shows it in the image surface (overlay by default, a window by config); nvim never loads the image bytes, and a windowed image is a native scratch window the engine lays out like the tree's. Pixels use kitty Unicode placeholders when `kitty_graphics` is true and half-block cells otherwise; the same pixels show in the picker preview and on tree hover. Engine-side opens (`:e pic.png`, any plugin that ends in `:edit`) reach the same dispatch. |
 | Media playback (ruled 2026-08-07; open-dispatch ruled 2026-08-08) | `view file.mp4` / audio: full-terminal handoff to `mpv`. The four entry points (a command-line argument, a tree select, a picker accept, and an engine-side open such as `:e clip.mp4` or any plugin that ends in `:edit`) run one shared open-dispatch, the same type detection that routes a path to a buffer, the image surface or the media handoff, so selecting a video in the tree plays it. `[media] player` is resolved on PATH and never bundled, with doctor guidance when it is absent; mpv runs with `--vo=kitty` when `kitty_graphics` is true and `--vo=tct` otherwise, and its audio is mpv's own. view loans mpv the terminal and reclaims it when mpv exits. Plan 2026-10-03-s5-media-image.md owns the mechanism; composited in-pane playback arrives with the workspace arc (§15.1) |
+| Agent-fleet attention | Up to eight agents in one editor, listed by who needs a decision first; picking one opens the review, file or line it asks about, and an agent is ended from the list to free its slot. `[ai] fleet = false` removes the agent list and its keys; no plugin is replaced, so nothing is handed back. |
 
 `ext_messages` routing — owning messages means owning *dialogs* (it forces
 `cmdheight=0`; the engine's message area ceases to exist):
@@ -1011,6 +1012,7 @@ max_mb = 64                # memory the recording holds; oldest frames drop past
 enabled = true
 agent = "claude-code"      # ACP agent id or ["cmd", "args…"]
 panel_width = 30           # agent panel's share of the terminal width, 15..70
+fleet = true               # false: one agent per view, no agent list
 
 [ai.review]
 open_target = "current"    # current | split -- where a proposal's file opens

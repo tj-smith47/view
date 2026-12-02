@@ -163,6 +163,84 @@ Both are optional, and neither can fail your config: a whole number
 outside the range opens at the nearest end, and a fractional or
 non-numeric value opens at the default and tells you so.
 
+## Several agents
+
+`<leader>an` (`:View ai new`) starts another agent in the panel with the
+cursor in its prompt. The agent you were talking to keeps running, with its
+transcript, its question and a half-written prompt kept for you. Up to eight
+agents run at once, and a ninth is refused:
+
+```
+Eight agents are running, the most view runs at once. :View ai end ends the one in front
+```
+
+`<leader>aa` (`:View ai agents`) lists them in the panel, titled `Agents`,
+the one waiting on you first. Then come those that crashed, those that
+finished while you were elsewhere, those still working, and those doing
+nothing. A waiting row names the file and line the agent asks about and its
+question. The selected row's file and line are repeated on a line of their
+own under the rows, and the keys sit at the bottom:
+
+```
+2  waiting  src/client.rs:42  Allow write to src/client.rs?
+1  running
+3  idle
+src/client.rs:42
+<CR> open  x end  j/k move  q back
+```
+
+| key | does |
+| --- | --- |
+| `j` or `<Down>` | selects the next agent |
+| `k` or `<Up>` | selects the previous agent |
+| `<CR>` | brings the selected agent to the front and opens what it is asking about |
+| `x` | ends the selected agent |
+| `q` or `<Esc>` | closes the list |
+
+`<CR>` on a waiting agent opens its review, or the file and line its question
+names with the question left in the panel. On any other agent it shows that
+agent's conversation. `<leader>aa` pressed again closes the list. While a
+permission request is up and more than one agent runs, `a` in the panel opens
+the list too.
+
+An agent that starts waiting while you are talking to another says
+`Agent 2 is waiting on you` in a notice. One that crashes says
+`Agent 3 crashed:` and the error.
+
+`<leader>ax`, `:View ai end` and `x` in the list end an agent: its process
+stops and its slot is free. An agent that is waiting on your answer, has
+changes you have not reviewed, is still working, or has a prompt you have not
+sent asks for a second press:
+
+```
+Agent 2 has changes you have not reviewed. Press again to end it
+```
+
+Any other key you press in between drops the request. Ending it says
+`Agent 2 ended`.
+
+Two reviews can be open at once. A change an agent proposes while both are
+taken waits for one to close, and its row reads `waiting` with the file. For
+the agent in front a notice says so:
+
+```
+AI agent's changes to src/lib.rs wait until a review closes
+```
+
+The front agent's change opens when a review closes. Another agent's change
+opens when you pick that agent from the list while a review is free. An
+agent holds two such changes at most, and a third is dropped with a notice.
+
+To run one agent and have no list:
+
+```toml
+[ai]
+fleet = false              # one agent per view; <leader>an and <leader>aa are unbound
+```
+
+`:View ai new` and `:View ai agents` then answer
+`Agent list is off: set [ai] fleet = true`.
+
 ## Answering a permission request
 
 An agent that needs your say-so before a tool call blocks on it, and the

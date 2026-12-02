@@ -89,6 +89,10 @@ every proposed change reviewed as a diff in the file itself.
 
 ![the agent panel open beside a buffer, reviewing a proposed change](assets/tapes/agent-panel.gif)
 
+**Several agents, one queue.** `<leader>an` starts another agent and
+`<leader>aa` lists them, the one waiting on you first. Picking it puts you
+on the file and line it is asking about. End one from the list with `x`.
+
 **Remote editing.** `view --remote host:path` edits files on another
 machine over SSH with the same editor, config and clipboard as at home.
 What typing over a link feels like is under [Performance](#performance).
@@ -181,8 +185,6 @@ view brings together ideas from across the open-source community:
 - **Windows.** A first-class Windows Terminal experience.
 - **Panes for anything.** An image, a video, another machine's file
   tree, or a vim-driven web browser, each in a pane beside your code.
-- **Agent-fleet attention.** Agent tabs with status (working, blocked on
-  you, done) as an attention queue inside the editor.
 - **Detach and reconnect.** Drop a remote connection and pick up where
   you left off, the way tmux does.
 

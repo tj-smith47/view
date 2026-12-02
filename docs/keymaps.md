@@ -598,6 +598,25 @@ and these keys act on the panel:
 A prompt you are writing stays on the composer line while the transcript
 scrolls.
 
+## Several agents
+
+`<leader>an` starts another agent, `<leader>aa` opens and closes the list of
+agents in the panel, and `<leader>ax` ends the agent in front. While the list
+has your keys these act on it, and every other key does nothing:
+
+| key | does |
+| --- | --- |
+| `j`, `<Down>` | select the next agent |
+| `k`, `<Up>` | select the previous agent |
+| `<CR>` | bring the selected agent to the front and open what it is asking about |
+| `x` | end the selected agent |
+| `q`, `<Esc>` | close the list |
+
+While a permission request is up in the panel and more than one agent runs,
+`a` opens the list. An agent holding something undecided ends on a second
+press of `x` or `<leader>ax`. `[ai] fleet = false` unbinds `<leader>an` and
+`<leader>aa`. See [Several agents](ai.md#several-agents).
+
 ## Writing a prompt of more than one line
 
 `<CR>` in the composer sends the prompt, so a line break is its own key:

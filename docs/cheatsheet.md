@@ -207,6 +207,21 @@ the panel in a project, view asks whether you trust that project.
 | `:View ai focus` | Puts you in the panel, opening it first if needed. |
 | `:View ai close` | Closes the panel and leaves the agent session running. |
 | `:View ai dismiss` | Clears the crash banner. |
+| `<Space>an` (`:View ai new`) | Starts another agent, up to eight. The one you were talking to keeps running. |
+| `<Space>aa` (`:View ai agents`) | Opens the list of agents, the one waiting on you first, or closes it. |
+| `<Space>ax` (`:View ai end`) | Ends the agent in front. One holding something undecided asks for a second press. |
+
+`[ai] fleet = false` keeps one agent and unbinds `<Space>an` and `<Space>aa`.
+
+While the list of agents is open:
+
+| Key | What it does |
+| --- | --- |
+| `j` or `<Down>` | Selects the next agent. |
+| `k` or `<Up>` | Selects the previous agent. |
+| `<CR>` | Brings the selected agent to the front and opens its review, or the file and line it is asking about. |
+| `x` | Ends the selected agent. One holding something undecided asks for a second press. |
+| `q` or `<Esc>` | Closes the list. |
 
 While you are in the panel:
 
@@ -227,6 +242,7 @@ While the agent is asking permission:
 | Key | What it does |
 | --- | --- |
 | `1` to `9` | Picks the option on that row. |
+| `a` | Opens the list of agents, while more than one runs. |
 | `<Esc>` | Cancels the request. |
 | `<C-c>` | Stops the agent's answer. |
 
