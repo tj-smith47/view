@@ -76,6 +76,7 @@ fn redefines_highlights(event: &UiEvent) -> bool {
         UiEvent::HlAttrDefine { .. }
             | UiEvent::HlGroupSet { .. }
             | UiEvent::DefaultColorsSet { .. }
+            | UiEvent::SchemeRead(_)
     )
 }
 
@@ -377,6 +378,9 @@ mod tests {
                 underline: false,
                 reverse: false,
             },
+            // a scheme that moves only the probed groups sends nothing
+            // else the cache would see
+            UiEvent::SchemeRead(view_core::hl::SchemeReading::default()),
         ]
         .into_iter()
         .map(|event| Msg::Redraw(vec![UiEvent::GridClear { grid: 1 }, event]))

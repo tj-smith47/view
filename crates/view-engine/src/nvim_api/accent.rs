@@ -12,7 +12,9 @@
 /// A missing key is a colorscheme that sets no foreground for that group,
 /// which the reply decodes as `None` and the theme answers by falling
 /// through to the next colour in its order.
-pub(super) const ACCENT_PROBE_CHUNK: &str = "\
+macro_rules! probed_groups_lua {
+    () => {
+        "\
 local function fg(name)\n\
   local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = name, link = false })\n\
   if not ok then return nil end\n\
@@ -28,4 +30,10 @@ return {\n\
   constant = fg('Constant'),\n\
   preproc = fg('PreProc'),\n\
   comment = fg('Comment'),\n\
-}\n";
+}\n"
+    };
+}
+
+/// The probe's chunk itself, which the bridge's `ColorScheme` reading also
+/// runs, so the two read the same groups the same way.
+pub(super) const ACCENT_PROBE_CHUNK: &str = probed_groups_lua!();

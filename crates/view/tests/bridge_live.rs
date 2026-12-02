@@ -234,6 +234,18 @@ fn every_trigger_the_chunk_asks_for_is_registered_with_nvim() {
     }
 }
 
+/// `VimEnter` moves the `ColorScheme` hook behind the config's own
+/// handlers by registering it again, and the copy defined ahead of the
+/// config goes with it, so a colorscheme load is read once.
+#[test]
+fn the_colorscheme_hook_is_held_once_after_startup() {
+    let session = Session::start("rehooked", "");
+    assert_eq!(session.eval("v:vim_did_enter"), "1");
+    let hooks =
+        session.eval("len(nvim_get_autocmds({'group': 'view_bridge', 'event': 'ColorScheme'}))");
+    assert_eq!(hooks, "1", "the group holds {hooks} ColorScheme hooks");
+}
+
 /// A `ttimeoutlen` the user's own `init.lua` sets reaches the reader.
 ///
 /// This is the ordinary way the option is set, and it is the one way

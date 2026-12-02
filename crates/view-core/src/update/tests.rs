@@ -1162,7 +1162,7 @@ fn a_theme_change_during_a_held_layout_repaints_from_the_current_table() {
         },
         "the held layout painted the old accent"
     );
-    m.engine.confirm_scheme(crate::hl::SchemeReading {
+    let _ = m.engine.confirm_scheme(crate::hl::SchemeReading {
         function_fg: Some(0x555555),
         ..crate::hl::SchemeReading::default()
     });

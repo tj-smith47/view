@@ -1635,6 +1635,16 @@ impl EngineModel {
         self.refresh_held_hl();
     }
 
+    /// Records the bridge's reading of a scheme that just loaded; see
+    /// [`HlTable::confirm_scheme`], which says what the returned generation
+    /// is owed.
+    #[must_use]
+    pub fn confirm_scheme(&mut self, reading: crate::hl::SchemeReading) -> u64 {
+        let generation = self.hl.confirm_scheme(reading);
+        self.refresh_held_hl();
+        generation
+    }
+
     /// Records the colour the user named for the accent role.
     pub fn set_accent_token(&mut self, token: Option<u32>) {
         self.hl.set_accent_token(token);

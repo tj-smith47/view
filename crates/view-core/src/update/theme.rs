@@ -135,6 +135,236 @@ mod tests {
         );
     }
 
+    use crate::events::UiEvent;
+    use crate::hl::{LevelColors, SchemeReading, SyntaxColors};
+
+    /// habamax's colours, as the running session starts on.
+    const OLD: SchemeReading = SchemeReading {
+        fg: Some(0xbc_bcbc),
+        bg: Some(0x1c_1c1c),
+        function_fg: Some(0x87_afaf),
+        statement_fg: Some(0xaf_87af),
+        levels: LevelColors {
+            error: Some(0xd7_5f5f),
+            warn: Some(0xd7_af5f),
+            info: Some(0x5f_87af),
+            hint: Some(0x87_af87),
+        },
+        syntax: SyntaxColors {
+            constant: Some(0xd7_af5f),
+            preproc: Some(0xaf_87af),
+            comment: Some(0x76_7676),
+        },
+    };
+
+    /// blue's colours, the scheme a switcher applies.
+    const NEW: SchemeReading = SchemeReading {
+        fg: Some(0xff_d700),
+        bg: Some(0x00_0087),
+        function_fg: Some(0xff_ffff),
+        statement_fg: Some(0xff_ff00),
+        levels: LevelColors {
+            error: Some(0xff_0000),
+            warn: Some(0xff_ff00),
+            info: Some(0x00_ffff),
+            hint: Some(0x00_ff00),
+        },
+        syntax: SyntaxColors {
+            constant: Some(0xff_af00),
+            preproc: Some(0xff_00ff),
+            comment: Some(0x87_87af),
+        },
+    };
+
+    fn redraw(model: &mut Model, events: Vec<UiEvent>) {
+        let _ = update(model, Msg::Redraw(events));
+    }
+
+    fn wire_defaults(reading: SchemeReading) -> UiEvent {
+        UiEvent::DefaultColorsSet {
+            fg: reading.fg,
+            bg: Some(reading.bg.unwrap_or(0)),
+            sp: None,
+        }
+    }
+
+    /// A session that reached `reading` the way it does without the
+    /// bridge: the defaults on the wire, then both probe replies.
+    fn settled_on(reading: SchemeReading) -> Model {
+        let mut model = Model::new();
+        redraw(&mut model, vec![wire_defaults(reading), UiEvent::Flush]);
+        let generation = model.engine.hl().probe_generation();
+        let _ = update(
+            &mut model,
+            Msg::HlProbeReply {
+                generation,
+                fg: reading.fg,
+                bg: reading.bg,
+            },
+        );
+        let _ = update(
+            &mut model,
+            Msg::AccentProbeReply {
+                generation,
+                function_fg: reading.function_fg,
+                statement_fg: reading.statement_fg,
+                levels: reading.levels,
+                syntax: reading.syntax,
+            },
+        );
+        model
+    }
+
+    /// The frame painted from the batch a switch flushes is the new
+    /// scheme's whole: the bridge's reading reaches the model ahead of that
+    /// batch's highlights, in the order nvim writes them (the reading, then
+    /// `hi clear`'s defaults, then the scheme's own), so no colour in it
+    /// waits for a probe reply the paint loop never awaits.
+    #[test]
+    fn the_batch_a_scheme_switch_flushes_derives_the_new_scheme_whole() {
+        let mut model = settled_on(OLD);
+        redraw(
+            &mut model,
+            vec![
+                UiEvent::SchemeRead(NEW),
+                wire_defaults(OLD),
+                wire_defaults(NEW),
+                UiEvent::Flush,
+            ],
+        );
+        assert_eq!(
+            Theme::from_hl(model.engine.hl()),
+            Theme::from_hl(settled_on(NEW).engine.hl()),
+            "the first frame after the switch mixes in the old scheme's probed colours"
+        );
+    }
+
+    /// A scheme with no background of its own puts the ambiguous zero on
+    /// the wire, which the theme holds back while a probe is out. The
+    /// reading answers it, so the old scheme's background does not stay on
+    /// screen under the new foreground.
+    #[test]
+    fn a_switch_to_a_scheme_with_no_background_paints_none_at_once() {
+        let transparent = SchemeReading { bg: None, ..NEW };
+        let mut model = settled_on(OLD);
+        redraw(
+            &mut model,
+            vec![
+                UiEvent::SchemeRead(transparent),
+                wire_defaults(transparent),
+                UiEvent::Flush,
+            ],
+        );
+        let theme = Theme::from_hl(model.engine.hl());
+        assert_eq!(theme.bg, None, "the old background survived the switch");
+        assert_eq!(theme, Theme::from_hl(settled_on(transparent).engine.hl()));
+    }
+
+    /// A scheme that keeps `Normal` sends no `default_colors_set`, so the
+    /// reading alone moves the probed groups, and an accent reply answering
+    /// a probe sent before the switch is stale and dropped.
+    #[test]
+    fn a_probe_reply_from_before_the_switch_does_not_undo_the_reading() {
+        let same_normal = SchemeReading {
+            fg: OLD.fg,
+            bg: OLD.bg,
+            ..NEW
+        };
+        let mut model = settled_on(OLD);
+        let before = model.engine.hl().probe_generation();
+        redraw(
+            &mut model,
+            vec![UiEvent::SchemeRead(same_normal), UiEvent::Flush],
+        );
+        let _ = update(
+            &mut model,
+            Msg::AccentProbeReply {
+                generation: before,
+                function_fg: OLD.function_fg,
+                statement_fg: OLD.statement_fg,
+                levels: OLD.levels,
+                syntax: OLD.syntax,
+            },
+        );
+        assert_eq!(
+            Theme::from_hl(model.engine.hl()).accent().fg,
+            NEW.function_fg,
+            "a reply read before the switch put the old accent back"
+        );
+    }
+
+    /// The probes a batch's effects send, by the generation each carries.
+    fn probes(effects: &[Effect]) -> (Vec<u64>, Vec<u64>) {
+        let mut defaults = Vec::new();
+        let mut accents = Vec::new();
+        for effect in effects {
+            match effect {
+                Effect::Rpc(RpcCall::GetDefaultHl { generation }) => defaults.push(*generation),
+                Effect::Rpc(RpcCall::GetAccentHl { generation }) => accents.push(*generation),
+                _ => {}
+            }
+        }
+        (defaults, accents)
+    }
+
+    /// A reading is the last word only until something after it changes the
+    /// scheme: a user `ColorScheme` handler that runs after view's, or a
+    /// scheme whose own `:redraw` sent its defaults ahead of the reading. So
+    /// the reading sends both probes on the generation it opens, and their
+    /// replies, read inside nvim after the reading was, replace it.
+    #[test]
+    fn a_reading_probes_its_own_generation_and_a_later_reply_wins() {
+        let mut model = settled_on(OLD);
+        let midway = update(
+            &mut model,
+            Msg::Redraw(vec![wire_defaults(NEW), UiEvent::Flush]),
+        );
+        let (stale, _) = probes(&midway);
+        let read = update(
+            &mut model,
+            Msg::Redraw(vec![UiEvent::SchemeRead(NEW), UiEvent::Flush]),
+        );
+        let generation = model.engine.hl().probe_generation();
+        assert_eq!(
+            probes(&read),
+            (vec![generation], vec![generation]),
+            "the reading sent no probe on the generation it opened: {read:?}"
+        );
+        assert_ne!(stale, vec![generation]);
+
+        let handled = SchemeReading { bg: None, ..NEW };
+        for &generation in stale.iter().chain([generation].iter()) {
+            let _ = update(
+                &mut model,
+                Msg::HlProbeReply {
+                    generation,
+                    fg: handled.fg,
+                    bg: handled.bg,
+                },
+            );
+            let _ = update(
+                &mut model,
+                Msg::AccentProbeReply {
+                    generation,
+                    function_fg: OLD.function_fg,
+                    statement_fg: handled.statement_fg,
+                    levels: handled.levels,
+                    syntax: handled.syntax,
+                },
+            );
+        }
+        let theme = Theme::from_hl(model.engine.hl());
+        assert_eq!(
+            theme.bg, None,
+            "the reading's background outlived the reply read after it"
+        );
+        assert_eq!(
+            theme.accent().fg,
+            OLD.function_fg,
+            "the reading's accent outlived the reply read after it"
+        );
+    }
+
     #[test]
     fn a_missing_colorscheme_keeps_the_derived_theme_and_records_a_notice() {
         let mut model = Model::new();

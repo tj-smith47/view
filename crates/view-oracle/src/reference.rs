@@ -745,6 +745,7 @@ impl ReferenceSession {
             // ext_tabline/ext_popupmenu are attached (see this fn's doc
             // comment's ext-event policy paragraph)
             UiEvent::DefaultColorsSet { .. }
+            | UiEvent::SchemeRead(_)
             | UiEvent::WinViewport { .. }
             | UiEvent::WinViewportMargins { .. }
             | UiEvent::HlGroupSet { .. }

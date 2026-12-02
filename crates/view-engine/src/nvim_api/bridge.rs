@@ -14,11 +14,21 @@
 /// with `clear = true` so re-issuing it replaces the group rather than
 /// stacking a second copy of every autocommand.
 ///
-/// `ColorScheme` alone forwards `args.match` (the scheme's name) through the
-/// shared `relay` closure, reading no state of its own. The statusline's
-/// three segment triggers each compute their own richer payload instead of
-/// a bare match, because "the buffer's name" is not what any of their
-/// consumers need:
+/// `ColorScheme` forwards `args.match` (the scheme's name) and a reading of
+/// the colours no redraw event carries: `Normal`'s, and the groups the
+/// accent probe reads, by the probe's own Lua. nvim writes it before the
+/// redraw that repaints the scheme, so view folds it into that redraw and
+/// the repaint's frame has every colour at once. The reading costs the
+/// autocommand ten `nvim_get_hl` calls, once per colorscheme load.
+/// `VimEnter` sends the same reading as `launch_scheme`, so a config that
+/// loads no scheme starts with one too, and registers the `ColorScheme`
+/// hook again: autocommands run in the order they were defined, and the
+/// hook defined ahead of `init.lua` would read before a `ColorScheme`
+/// handler the config defines.
+///
+/// The statusline's three segment triggers each compute their own richer
+/// payload instead of a bare match, because "the buffer's name" is not what
+/// any of their consumers need:
 ///
 /// - `DiagnosticChanged`'s callback calls `vim.diagnostic.count(0)` --
 ///   synchronous and already how nvim itself would answer `:call
@@ -496,15 +506,25 @@ vim.on_key(function(key)
     window_key = true
   end
 end, api.nvim_create_namespace('view_bridge'))
-local function relay(event)
-  return function(args)
-    vim.rpcnotify(channel, 'view_bridge', event, args.match or '')
-  end
+local function read_scheme()\n",
+    probed_groups_lua!(),
+    "\
 end
-vim.api.nvim_create_autocmd('ColorScheme', {
-  group = group,
-  callback = relay('colorscheme'),
-})
+local function send_scheme(event, name)
+  local reading = read_scheme()
+  local normal = api.nvim_get_hl(0, { name = 'Normal' })
+  reading.fg, reading.bg = normal.fg, normal.bg
+  vim.rpcnotify(channel, 'view_bridge', event, name, reading)
+end
+local function hook_scheme()
+  return vim.api.nvim_create_autocmd('ColorScheme', {
+    group = group,
+    callback = function(args)
+      send_scheme('colorscheme', args.match or '')
+    end,
+  })
+end
+local scheme_hook = hook_scheme()
 vim.api.nvim_create_autocmd('DiagnosticChanged', {
   group = group,
   callback = function()
@@ -604,6 +624,9 @@ vim.api.nvim_create_autocmd('VimEnter', {
       branch_live = true
       read_branch()
     end)
+    send_scheme('launch_scheme', vim.g.colors_name or '')
+    api.nvim_del_autocmd(scheme_hook)
+    scheme_hook = hook_scheme()
   end,
 })
 vim.api.nvim_create_autocmd('OptionSet', {
@@ -688,7 +711,7 @@ mod tests {
                 .matches("channel, 'view_bridge'")
                 .count(),
             9,
-            "colorscheme through the shared relay, plus diagnostics, git, \
+            "colorscheme with its reading, plus diagnostics, git, \
              buffer, float, the escape timing, the tab-row option and the \
              layout each sending their own richer payload instead of a bare \
              match, and the marker that closes a float scan"

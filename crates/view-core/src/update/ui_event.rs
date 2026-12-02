@@ -251,6 +251,13 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
                 Effect::Rpc(RpcCall::GetAccentHl { generation }),
             ]
         }
+        UiEvent::SchemeRead(reading) => {
+            let generation = model.engine.confirm_scheme(reading);
+            vec![
+                Effect::Rpc(RpcCall::GetDefaultHl { generation }),
+                Effect::Rpc(RpcCall::GetAccentHl { generation }),
+            ]
+        }
         UiEvent::HlGroupSet { name, hl_id } => {
             model.engine.set_hl_group(name, hl_id);
             Vec::new()

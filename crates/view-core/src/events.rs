@@ -180,6 +180,11 @@ pub enum UiEvent {
     HlGroupSet { name: String, hl_id: u64 },
     /// nvim finished a batch of updates; safe to repaint.
     Flush,
+    /// The colours a colorscheme decides that no redraw event carries,
+    /// read inside nvim as the scheme finished loading. Not a `redraw`
+    /// event: the engine folds it into the redraw stream in wire order,
+    /// ahead of the flush that repaints the scheme.
+    SchemeRead(crate::hl::SchemeReading),
     /// The set of editor modes and their cursor/highlight properties
     /// changed (fires once at attach and again whenever `guicursor` is set).
     ModeInfoSet {

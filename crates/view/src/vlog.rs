@@ -488,6 +488,7 @@ fn event_kind(ev: &view_core::events::UiEvent) -> &'static str {
         UiEvent::WinViewportMargins { .. } => "win_viewport_margins",
         UiEvent::HlAttrDefine { .. } => "hl_attr_define",
         UiEvent::DefaultColorsSet { .. } => "default_colors_set",
+        UiEvent::SchemeRead(_) => "scheme_read",
         UiEvent::HlGroupSet { .. } => "hl_group_set",
         UiEvent::Flush => "flush",
         UiEvent::ModeInfoSet { .. } => "mode_info_set",

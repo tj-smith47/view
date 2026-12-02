@@ -19,7 +19,7 @@ mod reply;
 pub(crate) use decode::saturate_u32;
 use decode::{
     decode_bridge_event, decode_buf_lines_event, decode_clipboard_get, decode_clipboard_set,
-    decode_feature_invoke, decode_leader, reply_value_to_wire,
+    decode_feature_invoke, decode_leader, decode_scheme_reading, reply_value_to_wire,
 };
 
 /// Errors produced by [`EngineHandle`] operations.
@@ -693,8 +693,20 @@ impl EngineHandle {
                                     pump.route_invocation(feature, verb);
                                 }
                             } else if method == "view_bridge" {
+                                // into the redraw stream: nvim writes the
+                                // reading ahead of the batch that repaints
+                                // the scheme, and that stream is what keeps
+                                // it inside the batch's flush
+                                let reading = decode_scheme_reading(&params);
+                                let folded = reading.is_some();
+                                if let Some(reading) = reading {
+                                    pump.fold_redraw([reading]);
+                                }
                                 match decode_bridge_event(&params) {
                                     Some(msg) => pump.route_bridge(msg),
+                                    // the launch reading is consumed whole
+                                    // by the fold above
+                                    None if folded => {}
                                     // one line for the whole vocabulary,
                                     // not one per event: what a triage read
                                     // needs is which event arrived in a
@@ -1682,6 +1694,7 @@ mod tests {
     use crate::hidden_buffers::{decode_load_hidden_reply, Created};
     use crate::rpc::RpcMessage;
     use rmpv::Value;
+    use view_core::events::UiEvent;
     use view_core::msg::RegisterType;
 
     /// One byte is written singular, and every other count plural.
@@ -2574,21 +2587,25 @@ mod tests {
     }
 
     /// Every diagnostic line this test binary's engines wrote, once
-    /// [`a_failed_buffer_list_resolves_empty_and_is_logged`] has installed
-    /// the sink.
+    /// [`capture_diagnostics`] has installed the sink.
     static DIAGNOSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    /// A failed buffer-list request still resolves its generation, with an
-    /// empty list so the picker never waits on it, and leaves a log line
-    /// naming the request and nvim's error text.
-    #[test]
-    fn a_failed_buffer_list_resolves_empty_and_is_logged() {
+    /// Installs the sink [`DIAGNOSED`] collects from.
+    fn capture_diagnostics() {
         crate::set_diagnostics(|line| {
             DIAGNOSED
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(line.to_owned());
         });
+    }
+
+    /// A failed buffer-list request still resolves its generation, with an
+    /// empty list so the picker never waits on it, and leaves a log line
+    /// naming the request and nvim's error text.
+    #[test]
+    fn a_failed_buffer_list_resolves_empty_and_is_logged() {
+        capture_diagnostics();
         let (h, pump, peer_read, mut peer_write) = pumped_peer();
         let (tx, rx) = mpsc::sync_channel(64);
         let _dpump = pump.attach_sink(tx);
@@ -3102,6 +3119,166 @@ mod tests {
             unreachable!("expected ColorSchemeChanged, got {msg:?}");
         };
         assert_eq!(name, "dracula");
+    }
+
+    /// A scheme's reading reaches the runtime inside the batch whose
+    /// highlights it belongs with. nvim writes the `ColorScheme`
+    /// notification ahead of the redraw that repaints the scheme, and a
+    /// reading sent on as a message of its own is applied, and painted,
+    /// on whichever side of that batch the loop happens to drain it.
+    #[test]
+    fn a_colorscheme_reading_is_drained_with_the_redraw_that_follows_it() {
+        let (_h, pump, _peer_read, mut peer_write) = pumped_peer();
+        let (tx, rx) = mpsc::sync_channel(64);
+        let (dpump, _cutover) = pump.attach_sink(tx);
+        let reading = Value::Map(vec![
+            (Value::from("fg"), Value::from(0xff_d700)),
+            (Value::from("function"), Value::from(0xff_ffff)),
+        ]);
+        for notif in [
+            RpcMessage::Notification {
+                method: "view_bridge".into(),
+                params: vec![Value::from("colorscheme"), Value::from("blue"), reading],
+            },
+            RpcMessage::Notification {
+                method: "redraw".into(),
+                params: vec![
+                    Value::Array(vec![
+                        Value::from("default_colors_set"),
+                        Value::Array(vec![
+                            Value::from(0xff_d700),
+                            Value::from(0x87),
+                            Value::from(-1),
+                            Value::from(0),
+                            Value::from(0),
+                        ]),
+                    ]),
+                    Value::Array(vec![Value::from("flush"), Value::Array(Vec::new())]),
+                ],
+            },
+        ] {
+            rmpv::encode::write_value(&mut peer_write, &notif.to_value()).unwrap();
+        }
+        peer_write.flush().unwrap();
+
+        let deadline = view_test_support::host_deadline(Duration::from_secs(2));
+        let mut drained = Vec::new();
+        while !drained.contains(&UiEvent::Flush) {
+            let _ = rx.recv_timeout(deadline).unwrap();
+            drained.extend(dpump.take_damage());
+        }
+        assert_eq!(
+            drained,
+            vec![
+                UiEvent::SchemeRead(view_core::hl::SchemeReading {
+                    fg: Some(0xff_d700),
+                    function_fg: Some(0xff_ffff),
+                    ..Default::default()
+                }),
+                UiEvent::DefaultColorsSet {
+                    fg: Some(0xff_d700),
+                    bg: Some(0x87),
+                    sp: None,
+                },
+                UiEvent::Flush,
+            ],
+            "the reading and the batch it precedes drain as one"
+        );
+    }
+
+    /// The launch reading reaches the redraw stream and is logged as no
+    /// event the decoder refused: it has no message to decode into, and a
+    /// line per launch saying so would point a triage read at nothing.
+    #[test]
+    fn a_launch_reading_is_folded_and_not_logged_as_undecoded() {
+        capture_diagnostics();
+        let (_h, pump, _peer_read, mut peer_write) = pumped_peer();
+        let (tx, rx) = mpsc::sync_channel(64);
+        let (dpump, _cutover) = pump.attach_sink(tx);
+        for notif in [
+            RpcMessage::Notification {
+                method: "view_bridge".into(),
+                params: vec![
+                    Value::from("launch_scheme"),
+                    Value::from("default"),
+                    Value::Map(Vec::new()),
+                ],
+            },
+            RpcMessage::Notification {
+                method: "redraw".into(),
+                params: vec![Value::Array(vec![
+                    Value::from("flush"),
+                    Value::Array(Vec::new()),
+                ])],
+            },
+        ] {
+            rmpv::encode::write_value(&mut peer_write, &notif.to_value()).unwrap();
+        }
+        peer_write.flush().unwrap();
+
+        let deadline = view_test_support::host_deadline(Duration::from_secs(2));
+        let mut drained = Vec::new();
+        while !drained.contains(&UiEvent::Flush) {
+            let _ = rx.recv_timeout(deadline).unwrap();
+            drained.extend(dpump.take_damage());
+        }
+        assert_eq!(
+            drained,
+            vec![
+                UiEvent::SchemeRead(view_core::hl::SchemeReading::default()),
+                UiEvent::Flush,
+            ]
+        );
+        let logged = DIAGNOSED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            !logged.iter().any(|line| line.contains("launch_scheme")),
+            "the folded launch reading was logged as undecoded: {logged:?}"
+        );
+    }
+
+    /// The two events that carry a reading decode one: `colorscheme`, and
+    /// `launch_scheme`, the reading `VimEnter` sends for the scheme the
+    /// config left in force. No other event does, and neither does a
+    /// payload that is not a reading.
+    #[test]
+    fn only_a_scheme_event_with_a_reading_decodes_one() {
+        let read = |params: &[Value]| decode_scheme_reading(params);
+        let reading = || Value::Map(vec![(Value::from("function"), Value::from(0xff_ffff))]);
+        let decoded = Some(UiEvent::SchemeRead(view_core::hl::SchemeReading {
+            function_fg: Some(0xff_ffff),
+            ..Default::default()
+        }));
+        for event in ["colorscheme", "launch_scheme"] {
+            assert_eq!(
+                read(&[Value::from(event), Value::from("blue"), reading()]),
+                decoded,
+                "`{event}` carries a reading"
+            );
+        }
+        assert!(read(&[Value::from("colorscheme"), Value::from("blue")]).is_none());
+        assert!(read(&[Value::from("colorscheme"), Value::from("blue"), Value::Nil]).is_none());
+        assert!(
+            read(&[
+                Value::from("colorscheme"),
+                Value::from("blue"),
+                Value::Array(vec![Value::from(1)])
+            ])
+            .is_none(),
+            "an array holding anything is no reading"
+        );
+        assert!(read(&[Value::from("buffer"), Value::from("a.rs"), reading()]).is_none());
+        assert_eq!(
+            read(&[
+                Value::from("colorscheme"),
+                Value::from("blue"),
+                Value::Array(Vec::new())
+            ]),
+            Some(UiEvent::SchemeRead(view_core::hl::SchemeReading::default())),
+            "a reading with every key missing is every colour unset"
+        );
     }
 
     /// The positive control for the guard below: a buffer with a recorded
@@ -4055,7 +4232,17 @@ mod tests {
             ("float_sweep", v(&[s("float_sweep")]), false),
         ];
 
-        let mut listed: Vec<&str> = events.iter().map(|(name, ..)| *name).collect();
+        // the launch reading rides the redraw stream, which drops nothing,
+        // and decodes to no message: a `ColorSchemeChanged` would rewrite
+        // the theme cache on every launch
+        let launch = v(&[s("launch_scheme"), s("default"), Value::Map(Vec::new())]);
+        assert!(decode_scheme_reading(&launch).is_some());
+        assert!(decode_bridge_event(&launch).is_none());
+        let mut listed: Vec<&str> = events
+            .iter()
+            .map(|(name, ..)| *name)
+            .chain(["launch_scheme"])
+            .collect();
         listed.sort_unstable();
         let sent = bridge_sender_names();
         assert!(!sent.is_empty(), "no bridge sender read from the Lua");

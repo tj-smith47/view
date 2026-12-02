@@ -4,6 +4,7 @@
 //! `view` from depending on `rmpv` directly; these methods are the sanctioned
 //! way for it to reach the same calls.
 
+#[macro_use]
 mod accent;
 pub(crate) mod branch;
 mod buffers;

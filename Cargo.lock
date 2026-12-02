@@ -2717,6 +2717,7 @@ dependencies = [
  "arboard",
  "clap",
  "libc",
+ "portable-pty",
  "rustix",
  "serde",
  "thiserror 2.0.18",
@@ -2730,6 +2731,7 @@ dependencies = [
  "view-surface",
  "view-test-support",
  "view-tui",
+ "vt100",
  "windows-sys 0.61.2",
 ]
 

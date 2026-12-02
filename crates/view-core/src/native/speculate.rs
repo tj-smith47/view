@@ -783,6 +783,7 @@ fn answered_by(redraw: &[UiEvent], cell: &PredictedCell) -> bool {
         UiEvent::GridCursorGoto { .. }
         | UiEvent::HlAttrDefine { .. }
         | UiEvent::DefaultColorsSet { .. }
+        | UiEvent::SchemeRead(_)
         | UiEvent::HlGroupSet { .. }
         | UiEvent::Flush
         | UiEvent::ModeInfoSet { .. }

@@ -38,6 +38,27 @@ pub struct ProbedDefaults {
     pub bg: Option<u32>,
 }
 
+/// What the bridge reads from nvim the moment a colorscheme finishes
+/// loading: `Normal`'s colours, unambiguous the way a [`ProbedDefaults`]
+/// reply is, and every group the probes read. It travels in the redraw
+/// stream ahead of the flush that repaints the new scheme, so the frame
+/// that flush paints already has every colour the scheme decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SchemeReading {
+    /// `Normal`'s foreground, or `None` if the scheme sets none.
+    pub fg: Option<u32>,
+    /// `Normal`'s background, or `None` if the scheme sets none.
+    pub bg: Option<u32>,
+    /// `Function`'s foreground.
+    pub function_fg: Option<u32>,
+    /// `Statement`'s foreground.
+    pub statement_fg: Option<u32>,
+    /// The diagnostic levels' foregrounds.
+    pub levels: LevelColors,
+    /// The syntax foregrounds a tree row's git glyphs take.
+    pub syntax: SyntaxColors,
+}
+
 /// The highlight table: default colors plus every highlight group defined
 /// so far, keyed by the `hl_id` `grid_line` cells reference.
 ///
@@ -260,6 +281,37 @@ impl HlTable {
         self.touch();
     }
 
+    /// Accepts the bridge's reading of a scheme that just loaded as the
+    /// answer to every probe at once.
+    ///
+    /// It opens a generation of its own and confirms it, so a probe reply
+    /// still in flight from before the switch is dropped as stale, and a
+    /// `default_colors_set` nvim sends after the reading opens the next one
+    /// as usual. The groups the probes read change here with `Normal`, in
+    /// the same batch as the highlight definitions they belong with.
+    ///
+    /// Returns the generation it opened, which the probes are sent on: a
+    /// handler that runs after the reading, or a scheme that flushed its
+    /// defaults ahead of it, changes what the reading holds, and the
+    /// probes' replies are read inside nvim after it was. Dropping the
+    /// generation leaves such a change unread, as
+    /// [`HlTable::set_default_colors`] says of its own.
+    #[must_use]
+    pub fn confirm_scheme(&mut self, reading: SchemeReading) -> u64 {
+        self.probe_generation = self.probe_generation.wrapping_add(1);
+        self.confirmed = Some(ProbedDefaults {
+            generation: self.probe_generation,
+            fg: reading.fg,
+            bg: reading.bg,
+        });
+        self.accent.function_fg = reading.function_fg;
+        self.accent.statement_fg = reading.statement_fg;
+        self.levels = reading.levels;
+        self.syntax = reading.syntax;
+        self.touch();
+        self.probe_generation
+    }
+
     /// What the accent role resolves through right now.
     #[must_use]
     pub fn accent(&self) -> AccentInputs {
@@ -355,5 +407,24 @@ impl HlTable {
 impl Default for HlTable {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scheme that moves only the probed groups sends no other highlight
+    /// event, so the reading alone has to damage the whole frame, or the
+    /// accent changes on no cell until something else repaints it.
+    #[test]
+    fn a_reading_damages_the_whole_frame() {
+        let mut hl = HlTable::new();
+        let _ = hl.take_dirty();
+        let _ = hl.confirm_scheme(SchemeReading {
+            function_fg: Some(0x87_afaf),
+            ..SchemeReading::default()
+        });
+        assert!(hl.take_dirty(), "the reading left the frame undamaged");
     }
 }

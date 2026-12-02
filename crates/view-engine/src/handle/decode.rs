@@ -13,7 +13,7 @@ use rmpv::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
-use view_core::events::WinHandle;
+use view_core::events::{UiEvent, WinHandle};
 use view_core::model::{BufferEntry, TileKind, WindowStatus};
 use view_core::msg::{
     DeleteConfirmOutcome, EngineRequest, Msg, RegisterType, ReplyToken, ReplyValue,
@@ -191,8 +191,10 @@ fn decode_layout(params: &[Value]) -> Option<Msg> {
 /// params into the message its consumer reads, or `None` when this build
 /// has no consumer for the event. Each event names its own payload shape
 /// (see [`crate::nvim_api::REGISTER_BRIDGE_CHUNK`]'s doc): `colorscheme`
-/// and `colorscheme_failed` carry the scheme's name alone, `diagnostics` an `(errors, warnings)`
-/// count pair, `git` the branch name alone, `buffer` a `(name, modified)`
+/// carries the scheme's name and the reading [`decode_scheme_reading`]
+/// takes, `launch_scheme` the same and no message of its own,
+/// `colorscheme_failed` the scheme's name alone, `diagnostics` an
+/// `(errors, warnings)` count pair, `git` the branch name alone, `buffer` a `(name, modified)`
 /// pair, `ttimeout` the effective escape wait in milliseconds as a string,
 /// `showtabline` nvim's own option value as a number, `layout` the
 /// tabpage's tiled windows as [`decode_layout`] reads them,
@@ -1018,18 +1020,37 @@ pub(super) fn decode_delete_confirm_reply(result: &Value) -> DeleteConfirmOutcom
     DeleteConfirmOutcome::Declined
 }
 
-/// Decodes an `nvim_get_hl(0, {name = "Normal"})` reply's `fg`/`bg` map
-/// keys, live-verified against a real `nvim --embed`: a transparent
-/// `Normal` (`hi Normal guifg=#f8f8f2`, no `guibg`) replies `{fg =
-/// 16316658}` with no `bg` key at all; an explicit background (`hi Normal
-/// guibg=#282a36`) replies `{fg = 16316658, bg = 2632246}` with both
-/// present. A key's absence, not a sentinel value, is what disambiguates
-/// "unset" from "genuinely zero" -- the exact ambiguity `default_colors_set`
-/// alone cannot resolve (see [`view_core::msg::RpcCall::GetDefaultHl`]).
-/// `result` shapes this crate has not seen from a real `nvim_get_hl`
-/// (non-map, or present keys of an unexpected wire type) degrade to `None`
-/// for that channel rather than erroring: a malformed reply is exactly as
-/// informative as an absent key for this probe's purposes.
+/// The reading a `colorscheme` or `launch_scheme` bridge event carries
+/// after the scheme's name: the accent probe's groups under that probe's
+/// keys, and `Normal`'s colours under the default-colours probe's `fg` and
+/// `bg`, with the same meaning for a missing key. `launch_scheme` is the
+/// reading `VimEnter` sends for the scheme the config left in force.
+///
+/// `None` for any other event, and for an event carrying no reading, which
+/// leaves the probes to answer as before. A reading whose every key is
+/// missing reaches the wire as an empty array and reads as every colour
+/// unset.
+pub(super) fn decode_scheme_reading(params: &[Value]) -> Option<UiEvent> {
+    let [event, _name, reading, ..] = params else {
+        return None;
+    };
+    if !matches!(event.as_str()?, "colorscheme" | "launch_scheme")
+        || !(reading.is_map() || reading.as_array().is_some_and(Vec::is_empty))
+    {
+        return None;
+    }
+    let (fg, bg) = decode_hl_probe_reply(reading);
+    let (function_fg, statement_fg, levels, syntax) = decode_accent_probe_reply(reading);
+    Some(UiEvent::SchemeRead(view_core::hl::SchemeReading {
+        fg,
+        bg,
+        function_fg,
+        statement_fg,
+        levels,
+        syntax,
+    }))
+}
+
 /// The accent probe's reply: `Function`'s and `Statement`'s foregrounds,
 /// the four diagnostic levels', and `Constant`'s, `PreProc`'s and
 /// `Comment`'s.
@@ -1069,6 +1090,18 @@ pub(super) type AccentProbe = (
     view_core::hl::SyntaxColors,
 );
 
+/// Decodes an `nvim_get_hl(0, {name = "Normal"})` reply's `fg`/`bg` map
+/// keys, live-verified against a real `nvim --embed`: a transparent
+/// `Normal` (`hi Normal guifg=#f8f8f2`, no `guibg`) replies `{fg =
+/// 16316658}` with no `bg` key at all; an explicit background (`hi Normal
+/// guibg=#282a36`) replies `{fg = 16316658, bg = 2632246}` with both
+/// present. A key's absence, not a sentinel value, is what disambiguates
+/// "unset" from "genuinely zero" -- the exact ambiguity `default_colors_set`
+/// alone cannot resolve (see [`view_core::msg::RpcCall::GetDefaultHl`]).
+/// `result` shapes this crate has not seen from a real `nvim_get_hl`
+/// (non-map, or present keys of an unexpected wire type) degrade to `None`
+/// for that channel rather than erroring: a malformed reply is exactly as
+/// informative as an absent key for this probe's purposes.
 pub(super) fn decode_hl_probe_reply(result: &Value) -> (Option<u32>, Option<u32>) {
     let Some(map) = result.as_map() else {
         return (None, None);

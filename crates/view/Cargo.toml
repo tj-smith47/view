@@ -147,3 +147,7 @@ view-test-support = { version = "0.0.1", path = "../view-test-support" }
 # here would agree with the oracle's corpus only until one of the two moved.
 # A dev edge only: nothing in the shipped binary depends on the oracle.
 view-oracle = { version = "0.0.1", path = "../view-oracle" }
+# The pty spawn builder and the terminal model a live test replays a
+# recorded stream through, frame by frame (tests/theme_switch_live.rs).
+portable-pty = "0.9.0"
+vt100 = "0.16.2"
