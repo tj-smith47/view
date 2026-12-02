@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::model::Model;
-use crate::msg::{Effect, LoanOutcome, OpenIn, RpcCall, TerminalLoan};
+use crate::msg::{Effect, LoanOutcome, OpenIn, ReviewOpenTarget, RpcCall, TerminalLoan};
 use crate::native::open::{classify, names_a_path, OpenKind, OpenTarget};
 use crate::native::picker::Picked;
 use crate::native::submit_hold::hold_for_open;
@@ -72,13 +72,7 @@ pub(super) fn handoff_call(model: &Model) -> Option<Effect> {
 /// it until nvim answers. The windows view claims go with the open, so a
 /// choice made with the cursor in a sidebar never opens inside one.
 pub(super) fn open_chosen(model: &mut Model, target: Picked, how: OpenIn) -> Vec<Effect> {
-    let claimed = model
-        .engine
-        .grids()
-        .native_window_claims()
-        .into_iter()
-        .map(|(win, _)| win)
-        .collect();
+    let claimed = claimed(model);
     let (generation, mut effects) = hold_for_open(model);
     effects.push(Effect::Rpc(RpcCall::OpenPicked {
         target,
@@ -87,6 +81,39 @@ pub(super) fn open_chosen(model: &mut Model, target: Picked, how: OpenIn) -> Vec
         generation,
     }));
     effects
+}
+
+/// Opens `path` with the cursor on `line`, in the window showing it or
+/// where `open_target` names, on [`open_chosen`]'s terms for the keys typed
+/// behind it and the windows view claims. Returns the generation the open
+/// carries to nvim and the effects.
+pub(super) fn open_at(
+    model: &mut Model,
+    path: String,
+    line: Option<u32>,
+    open_target: ReviewOpenTarget,
+) -> (u64, Vec<Effect>) {
+    let claimed = claimed(model);
+    let (generation, mut effects) = hold_for_open(model);
+    effects.push(Effect::Rpc(RpcCall::OpenFileAt {
+        path,
+        line,
+        open_target,
+        claimed,
+        generation,
+    }));
+    (generation, effects)
+}
+
+/// The windows view paints a surface of its own over.
+fn claimed(model: &Model) -> Vec<crate::events::WinHandle> {
+    model
+        .engine
+        .grids()
+        .native_window_claims()
+        .into_iter()
+        .map(|(win, _)| win)
+        .collect()
 }
 
 /// The targets of one open, by the class each opens as.

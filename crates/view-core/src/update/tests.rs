@@ -30476,7 +30476,7 @@ fn a_parked_agents_proposal_waits_on_its_entry() {
     assert!(m.ai_panel().pending_diff_next.is_none());
     let row = row_of(&m, PARKED);
     assert_eq!(row.attention, crate::native::fleet::AgentAttention::Blocked);
-    assert!(row.detail.contains("review.rs"), "{row:?}");
+    assert!(row.place.contains("review.rs"), "{row:?}");
     let held = m.fleet.focus(PARKED, &mut m.ai_panel);
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].request_id, 1);

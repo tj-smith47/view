@@ -1247,7 +1247,7 @@ pub struct AiPanelView {
     pub review: Vec<Vec<Span>>,
     /// The attention list's rows, one per agent session, drawn in place of
     /// the conversation while the list is open. Empty otherwise.
-    pub fleet: Vec<Vec<Span>>,
+    pub fleet: Vec<super::fleet::AgentRow>,
     /// The selected row of [`Self::fleet`] while the list is open.
     pub fleet_selected: Option<usize>,
     /// The row above the conversation that says how to reach the
@@ -1337,7 +1337,7 @@ impl AiPanelView {
     /// The same panel drawing the attention list's `rows` with `selected`
     /// in place of its conversation.
     #[must_use]
-    pub fn with_fleet(self, rows: Vec<Vec<Span>>, selected: Option<usize>) -> Self {
+    pub fn with_fleet(self, rows: Vec<super::fleet::AgentRow>, selected: Option<usize>) -> Self {
         Self {
             fleet: rows,
             fleet_selected: selected,

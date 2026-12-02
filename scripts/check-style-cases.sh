@@ -252,6 +252,47 @@ plant_chunk 60
 plant_literals 81 60
 expect 1 "$LIT:3:81 lit-width" 'a literal opening on its own line, one character over'
 
+# a chunk spelled by a macro: the literal walk reads the macro's body and
+# the chunk walk does not run on into the Rust after the declaration
+plant_macro_chunk() {
+  mkdir -p "$CASE/$SRC/nvim_api"
+  {
+    printf 'macro_rules! c_lua {\n    () => {\n'
+    printf '        "\\\n'
+    pad "$1" '' ''
+    printf 'return 1"\n    };\n}\n'
+    printf 'pub(super) const C_CHUNK: &str = c_lua!();\n'
+    pad 90 '// ' ''
+    printf 'fn tail() {}\n'
+  } > "$CASE/$SRC/nvim_api/sub.rs"
+}
+
+new_case
+plant_chunk 60
+plant_literals 60 60
+plant_macro_chunk 60
+expect 0 '' 'a chunk spelled by a macro, the Rust after it left to the line checks'
+
+new_case
+plant_chunk 60
+plant_literals 60 60
+plant_macro_chunk 81
+expect 1 "$SRC/nvim_api/sub.rs:4:81 lit-width" \
+  'a chunk spelled by a macro, its body one character over'
+
+# a chunk joining a macro's body and a literal on its declaration line ends
+# there, so the walk does not run on into the Rust after it
+new_case
+plant_chunk 60
+plant_literals 60 60
+plant_macro_chunk 60
+{
+  printf 'pub(super) const D_CHUNK: &str = concat!(c_lua!(), "return 2");\n'
+  pad 90 '// ' ''
+} >> "$CASE/$SRC/nvim_api/sub.rs"
+expect 0 '' 'a one-line concat of a macro chunk, the Rust after it left alone'
+
+
 new_case
 plant_chunk 60
 plant_literals 60 81

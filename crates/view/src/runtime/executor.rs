@@ -590,6 +590,27 @@ impl<E: EngineOps> Executor<E> {
                         claimed,
                         generation,
                     } => self.ops.open_picked(&target, how, &claimed, generation),
+                    // a refused path never reaches the wire, so its answer
+                    // is stood in for here and the keys held behind it go on
+                    RpcCall::OpenFileAt {
+                        path,
+                        line,
+                        open_target,
+                        claimed,
+                        generation,
+                    } => match self
+                        .ops
+                        .open_file_at(&path, line, open_target, &claimed, generation)
+                    {
+                        Err(view_engine::handle::EngineError::UnusablePath { .. }) => {
+                            self.route_loop_msg(Msg::PickedOpened {
+                                generation,
+                                window: None,
+                            });
+                            Ok(())
+                        }
+                        other => other,
+                    },
                     RpcCall::RenameFile {
                         old_path,
                         new_path,

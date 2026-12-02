@@ -1,7 +1,8 @@
 //! Agent events on their way to the conversation they belong to.
 
+use crate::events::WinHandle;
 use crate::model::{Focus, Model};
-use crate::msg::Effect;
+use crate::msg::{Effect, RpcCall};
 use crate::native::ai_event::{AgentId, AiEvent};
 use crate::native::ai_panel::AiPanelState;
 use crate::native::fleet::{AgentAttention, HeldProposal, Parked};
@@ -117,17 +118,21 @@ pub(super) fn list_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>>
     Some(Vec::new())
 }
 
-/// Brings `agent` to the front and closes the list over its conversation,
-/// which keeps the keyboard the list had. What it proposed while parked
-/// opens as a review, or is announced and dropped when both review slots
-/// are taken.
+/// Brings `agent` to the front, closes the list, and lands on what the
+/// agent is asking about. What it proposed while parked opens as a review,
+/// or is announced and dropped when both review slots are taken. Else its
+/// open review is brought to the person, or the file and line its
+/// question names opens with the question left in the panel, which gives
+/// up the keyboard. Else its conversation keeps the keyboard the list had.
 fn jump(model: &mut Model, agent: AgentId) -> Vec<Effect> {
     let mut effects = close_list(model);
+    let mut replayed = false;
     if agent != model.fleet().focused() {
         let Model {
             fleet, ai_panel, ..
         } = model;
         for held in fleet.focus(agent, ai_panel) {
+            replayed = true;
             effects.extend(propose(
                 model,
                 agent,
@@ -137,7 +142,62 @@ fn jump(model: &mut Model, agent: AgentId) -> Vec<Effect> {
             ));
         }
     }
+    if !replayed {
+        effects.extend(land(model, agent));
+    }
     effects
+}
+
+/// The open review `agent` proposed, shown with the cursor in it, or the
+/// file and line of the question in front, or nothing.
+fn land(model: &mut Model, agent: AgentId) -> Vec<Effect> {
+    let target = model.ai_review_open_target;
+    let panel = model.ai_panel();
+    let review = panel
+        .pending_diff
+        .as_ref()
+        .filter(|review| review.agent() == agent)
+        .and_then(|review| review.show_effect(true, target));
+    let mut effects = Vec::new();
+    if let Some(show) = review {
+        // the review chunk shows the file in the current window, which
+        // from the agent window would be the agent window itself
+        if model.focus() == Focus::Pane(NativeSurface::Agent) {
+            effects.push(Effect::Rpc(RpcCall::FocusPreviousWindow));
+        }
+        effects.push(show);
+    } else if let Some(at) = panel
+        .pending_permission
+        .as_ref()
+        .and_then(|prompt| prompt.locations().first())
+        .cloned()
+    {
+        let (generation, open) =
+            super::open::open_at(model, super::path_to_wire(&at.path), at.line, target);
+        if model.ai_panel().focused {
+            model.fleet_mut().note_landing(generation);
+        }
+        effects = open;
+    } else {
+        return effects;
+    }
+    // the question in front would keep the keyboard, which the person has
+    // just sent elsewhere
+    if model.ai_panel().focused {
+        model.ai_panel_mut().focused = false;
+        model.dirty = true;
+    }
+    effects
+}
+
+/// nvim answered the open carrying `generation`, leaving the cursor in
+/// `window`. The open of a question's file that took the keyboard from the
+/// question and opened nothing gives the keyboard back to it.
+pub(super) fn opened(model: &mut Model, generation: u64, window: Option<WinHandle>) {
+    if model.fleet_mut().take_landing(generation) && window.is_none() {
+        model.ai_panel_mut().focused = true;
+        model.dirty = true;
+    }
 }
 
 /// The agent window's frame edge carries the agent's number and, while it

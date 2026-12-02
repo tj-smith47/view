@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use super::ai_event::{AgentId, AgentLocation};
 use super::ai_panel::AiPanelState;
 use super::diff::Hunk;
+use super::text::{cluster_width, clusters, text_width, TRUNCATION_MARK};
 use super::views::{Span, StyleRole};
 
 /// The most agent sessions one editor runs at once, the one in front
@@ -72,19 +73,60 @@ impl AgentAttention {
     }
 }
 
-/// One line of the attention list: the agent's number, its word, and its
-/// detail when it has one.
+/// One line of the attention list, `width` cells wide at most: the agent's
+/// number, its word, the file it is about, and its question or error.
+///
+/// The file is what `<CR>` opens, so it comes before the question, which is
+/// what the panel's edge cuts. A file longer than the room left keeps its
+/// end, the file's name and as much of its directory as fits.
 #[must_use]
-pub fn row_spans(row: &AgentRow) -> Vec<Span> {
+pub fn row_spans(row: &AgentRow, width: u16) -> Vec<Span> {
     let word = row.attention.word();
-    let mut spans = vec![Span::plain(format!("{}  ", row.id.shown()))];
-    if row.detail.is_empty() {
+    let number = format!("{}  ", row.id.shown());
+    let mut used = text_width(&number);
+    let mut spans = vec![Span::plain(number)];
+    if row.place.is_empty() && row.detail.is_empty() {
         spans.push(Span::new(word, row.attention.role()));
-    } else {
-        spans.push(Span::new(format!("{word:<7}"), row.attention.role()));
+        return spans;
+    }
+    let word = format!("{word:<7}  ");
+    used = used.saturating_add(text_width(&word));
+    spans.push(Span::new(word, row.attention.role()));
+    if row.place.is_empty() {
+        spans.push(Span::plain(row.detail.clone()));
+        return spans;
+    }
+    spans.push(Span::plain(keep_tail(
+        &row.place,
+        width.saturating_sub(used),
+    )));
+    if !row.detail.is_empty() {
         spans.push(Span::plain(format!("  {}", row.detail)));
     }
     spans
+}
+
+/// The end of `text` that fits in `room` cells, led by
+/// [`TRUNCATION_MARK`] when it is cut.
+#[must_use]
+pub fn keep_tail(text: &str, room: u16) -> String {
+    if text_width(text) <= room {
+        return text.to_owned();
+    }
+    let mut cells = text_width(&TRUNCATION_MARK.to_string());
+    let mut start = text.len();
+    for cluster in clusters(text).rev() {
+        let next = cells.saturating_add(cluster_width(cluster));
+        if next > room {
+            break;
+        }
+        cells = next;
+        start = start.saturating_sub(cluster.len());
+    }
+    if cells > room {
+        return String::new();
+    }
+    format!("{TRUNCATION_MARK}{}", text.get(start..).unwrap_or_default())
 }
 
 /// Where `panel`'s session stands. `held` is what it proposed while
@@ -218,6 +260,9 @@ pub struct Fleet {
     /// The last stamp [`Self::note_edge`] handed out.
     edges: u64,
     revision: u64,
+    /// The generation of the open that took the keyboard from a question
+    /// to show the file it names, until nvim answers it.
+    landing: Option<u64>,
 }
 
 impl Fleet {
@@ -383,6 +428,18 @@ impl Fleet {
         }
     }
 
+    /// Notes that the open carrying `generation` took the keyboard from
+    /// the question in front.
+    pub(crate) fn note_landing(&mut self, generation: u64) {
+        self.landing = Some(generation);
+    }
+
+    /// Whether the open nvim answered, `generation`, is the one
+    /// [`Self::note_landing`] noted, which this answer ends.
+    pub(crate) fn take_landing(&mut self, generation: u64) -> bool {
+        self.landing.take_if(|noted| *noted == generation).is_some()
+    }
+
     /// Records that a row may have changed on its own, outside every
     /// method above.
     pub(crate) fn changed(&mut self) {
@@ -452,19 +509,20 @@ fn row(
     show: &dyn Fn(&Path) -> String,
 ) -> AgentRow {
     let attention = attention(panel, held, review.is_some());
-    let detail = match detail(attention, panel, held, review) {
-        Detail::Text(text) => text.to_owned(),
-        Detail::Question(question, None) => question.to_owned(),
-        Detail::Question(question, Some(at)) => match at.line {
-            Some(line) => format!("{question}  {}:{line}", show(&at.path)),
-            None => format!("{question}  {}", show(&at.path)),
-        },
-        Detail::Path(path) => show(path),
-        Detail::Empty => String::new(),
+    let shown = |at: &AgentLocation| match at.line {
+        Some(line) => format!("{}:{line}", show(&at.path)),
+        None => show(&at.path),
+    };
+    let (place, detail) = match detail(attention, panel, held, review) {
+        Detail::Text(text) => (String::new(), text.to_owned()),
+        Detail::Question(question, at) => (at.map(shown).unwrap_or_default(), question.to_owned()),
+        Detail::Path(path) => (show(path), String::new()),
+        Detail::Empty => (String::new(), String::new()),
     };
     AgentRow {
         id,
         attention,
+        place,
         detail,
         edge: panel.attention_edge,
     }
@@ -529,9 +587,10 @@ fn detail<'a>(
 pub struct AgentRow {
     pub id: AgentId,
     pub attention: AgentAttention,
-    /// Blocked: the question and the file and line it names, else the file
-    /// of the change it proposed.
-    /// Crashed: the error. Empty otherwise.
+    /// Blocked: the file and line the question names, else the file of the
+    /// change it proposed. Empty otherwise.
+    pub place: String,
+    /// Blocked: the question. Crashed: the error. Empty otherwise.
     pub detail: String,
     /// When the session last changed what it waits on (see
     /// [`Fleet::note_edge`]).

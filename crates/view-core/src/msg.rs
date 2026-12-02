@@ -2805,6 +2805,26 @@ pub enum RpcCall {
         claimed: Vec<crate::events::WinHandle>,
         generation: u64,
     },
+    /// Opens the file an agent's question is about with the cursor on its
+    /// line: in the window already showing it, or where `open_target`
+    /// names, never in one of the `claimed` windows. A modified buffer nvim
+    /// cannot hide keeps its window and the file opens in a split.
+    ///
+    /// Async: nvim's answer comes back as [`Msg::PickedOpened`] carrying
+    /// `generation`, as [`RpcCall::OpenPicked`]'s does.
+    OpenFileAt {
+        /// The absolute path, as the agent named it.
+        path: String,
+        /// The 1-based line, or `None` to leave the cursor where nvim puts
+        /// it.
+        line: Option<u32>,
+        /// Where a file no window shows opens.
+        open_target: ReviewOpenTarget,
+        /// The windows view paints a sidebar over.
+        claimed: Vec<crate::events::WinHandle>,
+        /// The hold the keys typed behind the open wait on.
+        generation: u64,
+    },
     /// Opens a window for one of view's own surfaces: a scratch buffer no
     /// one can type into, split off the current window at `split`, `size`
     /// percent of the terminal wide or tall.

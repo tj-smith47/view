@@ -1103,6 +1103,16 @@ mod tests {
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn open_file_at(
+            &self,
+            _path: &str,
+            _line: Option<u32>,
+            _open_target: view_core::msg::ReviewOpenTarget,
+            _claimed: &[view_core::events::WinHandle],
+            _generation: u64,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn rename_file(
             &self,
             _old_path: &str,

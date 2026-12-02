@@ -2807,6 +2807,53 @@ mod tests {
         }
     }
 
+    /// The question's file and line reach the engine whole, and a path the
+    /// engine refuses is answered as an open that landed nowhere, so the
+    /// keys held behind it go on and the loop keeps running.
+    #[test]
+    fn open_file_at_maps_to_engine_ops_and_a_refused_path_is_answered() {
+        let (msg_tx, msg_rx) = mpsc::sync_channel(4);
+        let ops = FakeOps::default();
+        let executor =
+            Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(msg_tx.clone()));
+        let open = |path: &str, generation| {
+            Effect::Rpc(RpcCall::OpenFileAt {
+                path: path.to_string(),
+                line: Some(42),
+                open_target: ReviewOpenTarget::Split,
+                claimed: vec![view_core::events::WinHandle(1001)],
+                generation,
+            })
+        };
+
+        let main = if cfg!(windows) {
+            r"C:\w\main.rs"
+        } else {
+            "/w/main.rs"
+        };
+
+        assert!(matches!(executor.run(open(main, 7)), Flow::Continue));
+        assert!(matches!(executor.run(open("/w/", 8)), Flow::Continue));
+
+        assert_eq!(
+            ops.calls.borrow().as_slice(),
+            [format!(
+                "open_file_at({main},Some(42),Split,[WinHandle(1001)],7)"
+            )]
+        );
+        let msg = msg_rx.try_recv().ok();
+        assert!(
+            matches!(
+                msg,
+                Some(Msg::PickedOpened {
+                    generation: 8,
+                    window: None
+                })
+            ),
+            "{msg:?}"
+        );
+    }
+
     #[test]
     fn open_picked_write_failure_returns_engine_lost() {
         let ops = FakeOps::default();

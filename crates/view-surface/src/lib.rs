@@ -1177,11 +1177,7 @@ pub fn agent_panel_view(model: &Model, height: u16, width: u16, has_keyboard: bo
     if fleet.list_selected().is_some() {
         let rows = model.agent_rows();
         let at = fleet.list_row(&rows);
-        let spans = rows
-            .iter()
-            .map(view_core::native::fleet::row_spans)
-            .collect();
-        return AiPanelView::new(view_core::native::fleet::LIST_TITLE).with_fleet(spans, at);
+        return AiPanelView::new(view_core::native::fleet::LIST_TITLE).with_fleet(rows, at);
     }
     let mut view = model
         .ai_panel()
@@ -3865,11 +3861,131 @@ mod tests {
         assert!(text[1].contains("> 2  waiting  Permis"), "{text:?}");
         let first = &agent_panel_view(&model, 24, 60, true).fleet[0];
         assert_eq!(
-            overlay::line_text(first),
+            overlay::line_text(&view_core::native::fleet::row_spans(first, 60)),
             "2  waiting  Permission requested for Edit src/wire.rs"
         );
         assert!(text[2].contains("  1  idle"), "{text:?}");
         assert!(text[3].contains("   <CR> open  j/k mov"), "{text:?}");
+    }
+
+    /// The row `<CR>` opens from shows the file's name and as much of its
+    /// directory as fits, whatever the agent's title, in the floating panel
+    /// and in the windowed tile.
+    #[test]
+    fn the_list_row_keeps_the_file_it_opens_whatever_the_title() {
+        let path = "/w/crates/view-engine/src/nvim_api/deeply/nested/open_at.rs";
+        let mut model = model_with_panel("");
+        model.term_width = 132;
+        model.term_height = 30;
+        model.fleet_mut().set_enabled(true);
+        let mut parked = view_core::native::ai_panel::AiPanelState::new();
+        parked.pending_permission = Some(
+            view_core::native::ai_panel::PermissionPrompt::new(
+                1,
+                "wire",
+                Some(format!("Edit {}", "a very long agent title ".repeat(6))),
+                None,
+                Vec::new(),
+            )
+            .with_locations(vec![view_core::native::ai_event::AgentLocation {
+                path: std::path::PathBuf::from(path),
+                line: Some(12),
+            }]),
+        );
+        let _ = model.fleet_mut().add(parked).expect("a second agent fits");
+        let top = model.agent_rows()[0].id;
+        model.fleet_mut().list_open(top);
+
+        let surface = render(&model);
+        let layer = surface
+            .layers
+            .iter()
+            .find(|l| matches!(l.kind, LayerKind::Ai(_)))
+            .expect("the panel overlay is open");
+        let borders = layer.borders.expect("a native overlay carries a charset");
+        let floating = agent_layer_text(&surface)[1].clone();
+        // the windowed tile's default share of a 132-column terminal
+        let tile_width = 39;
+        let tile = overlay::unframed_rows(
+            tile_width,
+            10,
+            &LayerKind::Ai(agent_panel_view(&model, 10, tile_width, false)),
+            borders,
+        );
+        let tile = overlay::line_text(&tile.lines[0]);
+
+        for (placement, row) in [("floating", &floating), ("tile", &tile)] {
+            assert!(row.contains("open_at.rs:12"), "{placement}: {row:?}");
+            assert!(row.contains("nested/"), "{placement}: {row:?}");
+        }
+    }
+
+    /// The selected agent's file and line on a line of their own between
+    /// the rows and the keys, so a narrow panel shows the directory its row
+    /// had no room for.
+    #[test]
+    fn the_selected_rows_file_shows_whole_under_the_rows_on_a_narrow_panel() {
+        let mut model = panel_with_location("/w/crates/deeply/nested/open_at.rs", Some(12));
+        model.term_width = 80;
+        model.term_height = 24;
+        let top = model.agent_rows()[0].id;
+        model.fleet_mut().list_open(top);
+
+        let surface = render(&model);
+        let layer = surface
+            .layers
+            .iter()
+            .find(|l| matches!(l.kind, LayerKind::Ai(_)))
+            .expect("the panel overlay is open");
+        assert_eq!(
+            layer.rect.width, 24,
+            "the floating panel of an 80-column terminal"
+        );
+        let borders = layer.borders.expect("a native overlay carries a charset");
+        let floating = agent_layer_text(&surface);
+        // the windowed tile's default share of an 80-column terminal
+        let tile = overlay::unframed_rows(
+            24,
+            10,
+            &LayerKind::Ai(agent_panel_view(&model, 10, 24, false)),
+            borders,
+        );
+        let tile: Vec<String> = tile.lines.iter().map(|l| overlay::line_text(l)).collect();
+
+        for (placement, text, row) in [("floating", &floating, 1), ("tile", &tile, 0)] {
+            assert!(
+                text[row].contains("> 2  waiting  …"),
+                "{placement}: {text:?}"
+            );
+            assert!(text[row + 1].contains("  1  idle"), "{placement}: {text:?}");
+            let place = text[row + 2].trim_matches(|c: char| c == ' ' || c == '|');
+            assert!(place.starts_with('…'), "{placement}: {text:?}");
+            assert!(place.ends_with("ed/open_at.rs:12"), "{placement}: {text:?}");
+            assert!(text[row + 3].contains("<CR> open"), "{placement}: {text:?}");
+        }
+    }
+
+    /// One agent asking about `path` at `line`, parked behind the one in
+    /// front.
+    fn panel_with_location(path: &str, line: Option<u32>) -> Model {
+        let mut model = model_with_panel("");
+        model.fleet_mut().set_enabled(true);
+        let mut parked = view_core::native::ai_panel::AiPanelState::new();
+        parked.pending_permission = Some(
+            view_core::native::ai_panel::PermissionPrompt::new(
+                1,
+                "wire",
+                Some("Edit it".to_string()),
+                None,
+                Vec::new(),
+            )
+            .with_locations(vec![view_core::native::ai_event::AgentLocation {
+                path: std::path::PathBuf::from(path),
+                line,
+            }]),
+        );
+        let _ = model.fleet_mut().add(parked).expect("a second agent fits");
+        model
     }
 
     /// The panel as the base tree drew it: the conversation's own view.
@@ -4003,6 +4119,33 @@ mod tests {
 
         assert!(row.contains("> 2  idle"), "{row:?}");
         assert_eq!(cursor.shape, CursorShape::Block);
+    }
+
+    /// The line naming the selected agent's file sits under the rows, so
+    /// the caret stays on the selected row, first or last, and `j` past the
+    /// last agent never reaches it.
+    #[test]
+    fn the_caret_stays_on_the_selected_row_while_its_file_shows_under_the_rows() {
+        let mut model = panel_with_location("/w/src/wire.rs", Some(3));
+        model.ai_panel_mut().focused = true;
+        let rows = model.agent_rows();
+        model.fleet_mut().list_open(rows[0].id);
+
+        let (_, first) = caret_row_text(&render(&model));
+        assert!(first.contains("> 2  waiting"), "{first:?}");
+        let text = agent_layer_text(&render(&model));
+        assert!(text[3].contains("  /w/src/wire.rs:3"), "{text:?}");
+
+        model.fleet_mut().list_move(1, &rows);
+        model.fleet_mut().list_move(1, &rows);
+        let (_, last) = caret_row_text(&render(&model));
+        assert!(last.contains("> 1  idle"), "{last:?}");
+        let text = agent_layer_text(&render(&model));
+        assert!(
+            !text.iter().any(|r| r.contains("wire.rs:3")),
+            "an agent with no file draws no file line: {text:?}"
+        );
+        assert!(text[3].contains("<CR> open"), "{text:?}");
     }
 
     /// The cell the caret is on, and the text of the row it is on, read off

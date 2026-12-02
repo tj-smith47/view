@@ -14,6 +14,7 @@ mod bridge;
 mod fit;
 mod mappings;
 pub(crate) mod native_window;
+mod open_at;
 mod open_handoff;
 mod picked;
 mod window_status;

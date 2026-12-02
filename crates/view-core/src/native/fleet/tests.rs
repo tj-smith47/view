@@ -151,14 +151,16 @@ fn a_row_names_what_its_agent_waits_on() {
             .rows(&live, &reviewing)
             .into_iter()
             .find(|row| row.id == id)
-            .map(|row| row.detail)
+            .map(|row| (row.place, row.detail))
             .unwrap()
     };
-    assert_eq!(detail(ask), "Permission requested for call-1");
-    assert_eq!(detail(crash), "the agent exited");
-    assert_eq!(detail(holder), "src/a.rs");
-    assert_eq!(detail(reviewer), "src/b.rs");
-    assert_eq!(detail(finished), "");
+    let only = |text: &str| (String::new(), text.to_owned());
+    let place = |text: &str| (text.to_owned(), String::new());
+    assert_eq!(detail(ask), only("Permission requested for call-1"));
+    assert_eq!(detail(crash), only("the agent exited"));
+    assert_eq!(detail(holder), place("src/a.rs"));
+    assert_eq!(detail(reviewer), place("src/b.rs"));
+    assert_eq!(detail(finished), only(""));
 }
 
 #[test]
@@ -243,6 +245,7 @@ fn listed(ids: &[u16]) -> Vec<AgentRow> {
         .map(|&id| AgentRow {
             id: AgentId(id),
             attention: AgentAttention::Idle,
+            place: String::new(),
             detail: String::new(),
             edge: 0,
         })
@@ -441,7 +444,7 @@ fn a_blocked_row_names_its_held_proposal_before_its_review() {
     let review = Path::new("/w/src/review.rs");
     let rows = fleet.rows(&live, &|_| Some(review));
     let row = rows.iter().find(|row| row.id == id).unwrap();
-    assert_eq!(row.detail, "src/held.rs");
+    assert_eq!(row.place, "src/held.rs");
 }
 
 #[test]
@@ -587,18 +590,24 @@ fn a_question_row_names_the_file_and_line_it_is_about() {
     let mut live = AiPanelState::new();
     live.set_workspace(PathBuf::from("/w"), None);
 
-    let details: Vec<String> = fleet
+    let details: Vec<(String, String)> = fleet
         .rows(&live, &no_review)
         .into_iter()
         .filter(|row| row.attention == AgentAttention::Blocked)
-        .map(|row| row.detail)
+        .map(|row| (row.place, row.detail))
         .collect();
 
     assert_eq!(
         details,
         [
-            "Permission requested for Edit  src/wire.rs:42",
-            "Permission requested for Read  src/lib.rs"
+            (
+                "src/wire.rs:42".to_owned(),
+                "Permission requested for Edit".to_owned()
+            ),
+            (
+                "src/lib.rs".to_owned(),
+                "Permission requested for Read".to_owned()
+            )
         ]
     );
 }
@@ -618,11 +627,12 @@ fn a_location_attached_while_parked_moves_the_revision() {
 }
 
 #[test]
-fn a_row_draws_its_number_word_and_detail() {
+fn a_row_draws_its_number_word_file_and_question() {
     let row = AgentRow {
         id: AgentId(1),
         attention: AgentAttention::Blocked,
-        detail: "Edit  src/wire.rs:42".to_owned(),
+        place: "src/wire.rs:42".to_owned(),
+        detail: "Edit".to_owned(),
         edge: 3,
     };
     let texts = |spans: Vec<Span>| -> Vec<(String, StyleRole)> {
@@ -633,26 +643,79 @@ fn a_row_draws_its_number_word_and_detail() {
     };
 
     assert_eq!(
-        texts(row_spans(&row)),
+        texts(row_spans(&row, 80)),
         [
             ("2  ".to_owned(), StyleRole::Plain),
-            ("waiting".to_owned(), StyleRole::AiPermissionAsk),
-            ("  Edit  src/wire.rs:42".to_owned(), StyleRole::Plain),
+            ("waiting  ".to_owned(), StyleRole::AiPermissionAsk),
+            ("src/wire.rs:42".to_owned(), StyleRole::Plain),
+            ("  Edit".to_owned(), StyleRole::Plain),
         ]
     );
     let idle = AgentRow {
         id: AgentId::FIRST,
         attention: AgentAttention::Idle,
+        place: String::new(),
         detail: String::new(),
         edge: 0,
     };
     assert_eq!(
-        texts(row_spans(&idle)),
+        texts(row_spans(&idle, 80)),
         [
             ("1  ".to_owned(), StyleRole::Plain),
             ("idle".to_owned(), StyleRole::Plain),
         ]
     );
+    let crashed = AgentRow {
+        attention: AgentAttention::Crashed,
+        place: String::new(),
+        detail: "the agent exited".to_owned(),
+        ..idle
+    };
+    assert_eq!(
+        texts(row_spans(&crashed, 80))[2],
+        ("the agent exited".to_owned(), StyleRole::Plain)
+    );
+    let proposed = AgentRow {
+        detail: String::new(),
+        ..row
+    };
+    assert_eq!(
+        texts(row_spans(&proposed, 80)).last(),
+        Some(&("src/wire.rs:42".to_owned(), StyleRole::Plain)),
+        "a file with no question after it ends the row"
+    );
+}
+
+/// A file longer than the room left after the word keeps its end, led by
+/// the cut mark, and leaves the question nothing to show.
+#[test]
+fn a_file_past_the_rows_width_keeps_its_end() {
+    let row = AgentRow {
+        id: AgentId(1),
+        attention: AgentAttention::Blocked,
+        place: "src/deep/nested/wire.rs:42".to_owned(),
+        detail: "Edit".to_owned(),
+        edge: 0,
+    };
+    let line = |width| -> String {
+        row_spans(&row, width)
+            .into_iter()
+            .map(|span| span.text)
+            .collect()
+    };
+
+    assert_eq!(
+        line(12 + 26 + 6),
+        "2  waiting  src/deep/nested/wire.rs:42  Edit"
+    );
+    assert_eq!(
+        line(12 + 26),
+        "2  waiting  src/deep/nested/wire.rs:42  Edit"
+    );
+    assert_eq!(line(12 + 25), "2  waiting  …c/deep/nested/wire.rs:42  Edit");
+    assert_eq!(line(12 + 14), "2  waiting  …ed/wire.rs:42  Edit");
+    assert_eq!(line(12), "2  waiting    Edit");
+    assert_eq!(line(0), "2  waiting    Edit");
 }
 
 #[test]

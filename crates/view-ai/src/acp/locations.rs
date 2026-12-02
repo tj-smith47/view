@@ -11,14 +11,21 @@ use view_core::native::ai_event::AgentLocation;
 /// about first, and a list past this is input no person reads.
 pub(crate) const MAX_LOCATIONS: usize = 16;
 
+/// The longest path a location keeps, in bytes: Linux's `PATH_MAX`, and
+/// past macOS's, so no file on either has a longer path to open.
+pub(crate) const MAX_PATH_BYTES: usize = 4096;
+
 /// The locations `tool_call` names, in its order, at most [`MAX_LOCATIONS`].
 ///
 /// An entry is dropped when its `path` is not a string, is not absolute,
 /// names a device or a share other than the one `root` is on (see
-/// [`view_core::path::is_on_root_volume`]), holds a NUL byte, or climbs
-/// with a `..` component: ACP paths are absolute, opening another share or
-/// a device reaches another host or the device, no file's name holds a
-/// NUL, and a path that climbs names a file other than the one it spells.
+/// [`view_core::path::is_on_root_volume`]), holds a control character, is
+/// longer than [`MAX_PATH_BYTES`], or climbs with a `..` component: ACP
+/// paths are absolute, opening another share or a device reaches another
+/// host or the device, the path is printed in the agent list and in a
+/// message, where a newline or an escape would break the line or reach the
+/// terminal, and a path that climbs names a file other than the one it
+/// spells.
 /// A `line` that is not a whole number from 1 to `u32::MAX` leaves the path
 /// without a line.
 pub(crate) fn decode_locations(tool_call: Option<&Value>, root: &Path) -> Vec<AgentLocation> {
@@ -38,7 +45,8 @@ pub(crate) fn decode_locations(tool_call: Option<&Value>, root: &Path) -> Vec<Ag
 fn location(raw: &Value, root: &Path) -> Option<AgentLocation> {
     let spelled = raw.get("path")?.as_str()?;
     let path = Path::new(spelled);
-    if spelled.contains('\0')
+    if spelled.contains(char::is_control)
+        || spelled.len() > MAX_PATH_BYTES
         || !view_core::path::is_on_root_volume(path, root)
         || path.components().any(|part| part == Component::ParentDir)
     {
@@ -169,6 +177,27 @@ mod tests {
     fn a_location_whose_path_holds_a_nul_is_dropped() {
         let nul = format!("{}\0b", text(&absolute("a")));
         assert!(decode(json!([{ "path": nul, "line": 3 }])).is_empty());
+    }
+
+    #[test]
+    fn a_location_whose_path_holds_a_control_character_is_dropped() {
+        for control in ['\n', '\r', '\t', '\u{1b}', '\u{7f}', '\u{85}'] {
+            let spelled = format!("{}{control}b.rs", text(&absolute("a")));
+            assert!(
+                decode(json!([{ "path": spelled, "line": 3 }])).is_empty(),
+                "{control:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_location_whose_path_is_longer_than_the_bound_is_dropped() {
+        let at = |bytes: usize| {
+            let stem = text(&absolute(""));
+            format!("{stem}{}", "a".repeat(bytes - stem.len()))
+        };
+        assert_eq!(decode(json!([{ "path": at(MAX_PATH_BYTES) }])).len(), 1);
+        assert!(decode(json!([{ "path": at(MAX_PATH_BYTES + 1) }])).is_empty());
     }
 
     #[test]

@@ -75,6 +75,7 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         // the open holds the keys typed behind it until nvim answers where
         // the file landed (`submit_hold::note_open_answered`)
         RpcCall::OpenPicked { .. }
+        | RpcCall::OpenFileAt { .. }
         // a window closed is released at once, which already hands the
         // keyboard back
         | RpcCall::CloseNativeWindow { .. }

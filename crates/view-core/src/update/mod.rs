@@ -801,6 +801,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
                 },
             };
             model.submit_hold.note_open_answered(generation, lands_in);
+            fleet::opened(model, generation, window);
             Vec::new()
         }
         // The key-dispatch-path arm: one event per keystroke in an attached

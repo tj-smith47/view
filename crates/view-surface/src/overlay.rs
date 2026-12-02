@@ -942,7 +942,7 @@ fn body(kind: &LayerKind, text_width: u16, height: u16) -> Option<Body> {
         LayerKind::Prompt(view) => Some(prompt_body(view, text_width, height)),
         LayerKind::Palette(view) => Some(palette_body(view)),
         LayerKind::Stream(view) => Some(stream_body(view)),
-        LayerKind::Ai(view) => Some(ai_body(view)),
+        LayerKind::Ai(view) => Some(ai_body(view, text_width)),
         LayerKind::EngineGrid
         | LayerKind::Cmdline(_)
         | LayerKind::Toast { .. }
@@ -1227,9 +1227,9 @@ fn stream_body(view: &PaletteView) -> Body {
 ///
 /// The composer is the footer, under the transcript and the rule, so the
 /// newest row the agent wrote sits directly above what the user types.
-fn ai_body(view: &AiPanelView) -> Body {
+fn ai_body(view: &AiPanelView, text_width: u16) -> Body {
     if !view.fleet.is_empty() {
-        return fleet::fleet_body(view);
+        return fleet::fleet_body(view, text_width);
     }
     Body {
         title: view.title.clone(),

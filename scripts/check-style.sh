@@ -366,6 +366,10 @@ check_lua_chunk_width() {
       check_width($0)
       if ($0 ~ /concat!\($/) { inchunk = 1; next }
       if ($0 ~ /_CHUNK;$/) { next }
+      # a chunk spelled by a macro, alone or joined on its declaration line:
+      # the literal walk below reads the body of the macro
+      if ($0 ~ /_lua!\(\);$/) { next }
+      if ($0 ~ /concat!\(.*\);$/) { next }
       if ($0 ~ /";$/) { next }
       inchunk = 1
     }

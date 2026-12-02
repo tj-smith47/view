@@ -977,5 +977,410 @@ fn a_parked_agents_queued_review_lists_it_as_waiting() {
     let row = listed_row(&m, AgentId::FIRST);
 
     assert_eq!(row.attention, AgentAttention::Blocked);
-    assert_eq!(row.detail, "/w/queued.rs");
+    assert_eq!(row.place, "/w/queued.rs");
+}
+
+/// A question from `agent` that names [`REVIEW_FILE`] at line 42.
+fn ask_at(m: &mut Model, agent: AgentId, request_id: u64) {
+    let _ = update(m, from_agent(agent, asked(request_id)));
+    let _ = update(
+        m,
+        from_agent(
+            agent,
+            AiEvent::PermissionLocations {
+                request_id,
+                locations: vec![crate::native::ai_event::AgentLocation {
+                    path: std::path::PathBuf::from(REVIEW_FILE),
+                    line: Some(42),
+                }],
+            },
+        ),
+    );
+}
+
+/// The files and lines an effect list opens.
+fn opened_at(effects: &[Effect]) -> Vec<(String, Option<u32>, Vec<crate::events::WinHandle>)> {
+    rpc_calls(effects)
+        .into_iter()
+        .filter_map(|call| match call {
+            RpcCall::OpenFileAt {
+                path,
+                line,
+                open_target,
+                claimed,
+                ..
+            } => {
+                assert_eq!(open_target, crate::msg::ReviewOpenTarget::Split);
+                Some((path, line, claimed))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `<CR>` on a parked agent whose question names a file and line opens it
+/// there and leaves the question unanswered in the panel, which keeps
+/// floating or keeps its window and gives up the keyboard. From the agent
+/// window the window is claimed, so the file opens outside it.
+#[test]
+fn enter_on_a_waiting_agent_opens_its_file_at_the_line() {
+    for windowed in [false, true] {
+        let mut m = if windowed {
+            list_in_window()
+        } else {
+            listed_fleet()
+        };
+        let _ = update(&mut m, key("q"));
+        m.ai_review_open_target = crate::msg::ReviewOpenTarget::Split;
+        let parked = row_ids(&m)
+            .into_iter()
+            .find(|id| *id != m.fleet().focused())
+            .unwrap();
+        ask_at(&mut m, parked, 5);
+        select(&mut m, parked);
+
+        let effects = update(&mut m, key("<CR>"));
+
+        let claimed = if windowed { vec![AGENT_WIN] } else { vec![] };
+        assert_eq!(
+            opened_at(&effects),
+            [(REVIEW_FILE.to_string(), Some(42), claimed)],
+            "windowed {windowed}"
+        );
+        assert!(agent_commands(&effects).is_empty(), "{effects:?}");
+        assert!(
+            !rpc_calls(&effects).contains(&RpcCall::ConfirmWindowLeave),
+            "the open holds the keys behind it: {effects:?}"
+        );
+        assert_eq!(m.fleet().focused(), parked);
+        assert!(m.ai_panel().pending_permission.is_some());
+        assert!(!m.ai_panel().focused, "windowed {windowed}");
+        if windowed {
+            assert!(m
+                .engine
+                .grids()
+                .native_window(crate::native::geometry::NativeSurface::Agent)
+                .is_some());
+        } else {
+            assert!(m.ai_panel_overlay_open());
+        }
+    }
+}
+
+/// The cursor in an ordinary window of the editor, where an open of the
+/// question's file leaves it.
+fn cursor_in_the_editor() -> Msg {
+    Msg::Redraw(vec![
+        UiEvent::GridCursorGoto {
+            grid: 1,
+            row: 0,
+            col: 0,
+        },
+        UiEvent::Flush,
+    ])
+}
+
+/// The way back to the question after the jump: `<leader>ai` in the
+/// floating placement, `:View ai focus` from the editor in the windowed
+/// one, which enters the agent window and never closes it. Either way the
+/// question answers the next key once it is painted.
+#[test]
+fn the_question_left_by_the_jump_is_answered_after_coming_back() {
+    for windowed in [false, true] {
+        let mut m = if windowed {
+            list_in_window()
+        } else {
+            listed_fleet()
+        };
+        let _ = update(&mut m, key("q"));
+        let parked = row_ids(&m)
+            .into_iter()
+            .find(|id| *id != m.fleet().focused())
+            .unwrap();
+        ask_at(&mut m, parked, 5);
+        select(&mut m, parked);
+        let effects = update(&mut m, key("<CR>"));
+        let generation = match rpc_calls(&effects).as_slice() {
+            [.., RpcCall::OpenFileAt { generation, .. }] => *generation,
+            other => panic!("no open: {other:?}"),
+        };
+        let _ = update(&mut m, cursor_in_the_editor());
+        let _ = update(
+            &mut m,
+            Msg::PickedOpened {
+                generation,
+                window: Some(crate::events::WinHandle(1000)),
+            },
+        );
+        assert_eq!(
+            m.focus(),
+            crate::model::Focus::Engine,
+            "windowed {windowed}"
+        );
+
+        if windowed {
+            let effects = update(&mut m, invoke("ai", "focus"));
+            let calls = rpc_calls(&effects);
+            assert!(
+                !calls
+                    .iter()
+                    .any(|call| matches!(call, RpcCall::CloseNativeWindow { .. })),
+                "{calls:?}"
+            );
+            let _ = update(
+                &mut m,
+                Msg::NativeWindowOpened {
+                    generation: opened_generation(&effects),
+                    surface: crate::native::geometry::NativeSurface::Agent,
+                    win: AGENT_WIN,
+                },
+            );
+            let _ = update(&mut m, agent_window_placed());
+        } else {
+            let _ = update(&mut m, invoke("ai", "toggle"));
+            assert!(m.ai_panel().focused);
+        }
+        m.note_frame_painted();
+        let answered = update(&mut m, key("1"));
+
+        assert!(
+            matches!(
+                agent_commands(&answered).as_slice(),
+                [(agent, AiCommand::AnswerPermission { request_id: 5, .. })] if *agent == parked
+            ),
+            "windowed {windowed}: {answered:?}"
+        );
+    }
+}
+
+#[test]
+fn enter_on_a_waiting_agent_without_locations_opens_its_conversation() {
+    let mut m = listed_fleet();
+    let _ = update(&mut m, from_agent(AgentId::FIRST, asked(5)));
+    select(&mut m, AgentId::FIRST);
+
+    let effects = update(&mut m, key("<CR>"));
+
+    assert!(opened_at(&effects).is_empty(), "{effects:?}");
+    assert_eq!(m.fleet().focused(), AgentId::FIRST);
+    assert!(m.ai_panel().focused, "the question holds the keyboard");
+}
+
+/// `<CR>` on the agent in front whose question names a file opens it too.
+#[test]
+fn enter_on_the_waiting_agent_in_front_opens_its_file() {
+    let mut m = listed_fleet();
+    m.ai_review_open_target = crate::msg::ReviewOpenTarget::Split;
+    let _ = update(&mut m, key("<Esc>"));
+    ask_at(&mut m, STARTED, 5);
+    select(&mut m, STARTED);
+
+    let effects = update(&mut m, key("<CR>"));
+
+    assert_eq!(opened_at(&effects).len(), 1, "{effects:?}");
+    assert!(!m.ai_panel().focused);
+}
+
+#[test]
+fn enter_on_an_agent_with_a_held_proposal_opens_the_review_and_not_its_file() {
+    let mut m = listed_fleet();
+    ask_at(&mut m, AgentId::FIRST, 5);
+    let _ = update(
+        &mut m,
+        from_agent(
+            AgentId::FIRST,
+            event_of(diff_proposed(4, REVIEW_FILE, Some(REVIEW_OLD), REVIEW_NEW)),
+        ),
+    );
+    select(&mut m, AgentId::FIRST);
+
+    let effects = update(&mut m, key("<CR>"));
+
+    assert!(opened_at(&effects).is_empty(), "{effects:?}");
+    assert!(rpc_calls(&effects)
+        .iter()
+        .any(|call| matches!(call, RpcCall::LoadHidden { .. })));
+}
+
+/// `<CR>` on an agent whose review is open brings the review to the person
+/// with the cursor in it. From the agent window the cursor leaves the
+/// window first, so the review never opens inside it.
+#[test]
+fn enter_on_an_agent_whose_review_is_open_shows_that_review() {
+    for windowed in [false, true] {
+        let mut m = if windowed {
+            list_in_window()
+        } else {
+            listed_fleet()
+        };
+        let _ = update(&mut m, key("q"));
+        let front = m.fleet().focused();
+        let other = row_ids(&m).into_iter().find(|id| *id != front).unwrap();
+        bring_to_front(&mut m, other);
+        open_review_from(&mut m, other);
+        bring_to_front(&mut m, front);
+        if windowed {
+            let _ = update(&mut m, agent_window_placed());
+        } else {
+            m.ai_panel_mut().focused = true;
+        }
+        ask_at(&mut m, other, 5);
+        select(&mut m, other);
+
+        let effects = update(&mut m, key("<CR>"));
+
+        let calls = rpc_calls(&effects);
+        let shown = calls
+            .iter()
+            .position(|call| matches!(call, RpcCall::ReviewShow { focus: true, .. }));
+        assert!(shown.is_some(), "windowed {windowed}: {calls:?}");
+        assert!(opened_at(&effects).is_empty(), "{calls:?}");
+        let left = calls
+            .iter()
+            .position(|call| *call == RpcCall::FocusPreviousWindow);
+        if windowed {
+            assert!(left < shown && left.is_some(), "{calls:?}");
+        } else {
+            assert_eq!(left, None, "{calls:?}");
+            assert!(!m.ai_panel().focused);
+        }
+    }
+}
+
+/// With one agent, and with the fleet off, the list key and `<CR>` over a
+/// question naming a file open no list and no file, and the question keeps
+/// the keyboard, as it did before the list existed.
+#[test]
+fn one_agent_and_the_fleet_off_open_no_file() {
+    for fleet in [true, false] {
+        let mut m = entered_ai_panel_model();
+        m.fleet_mut().set_enabled(fleet);
+        let mut effects = update(&mut m, Msg::Ai(asked(5)));
+        effects.extend(update(&mut m, Msg::Ai(located(5))));
+        m.note_frame_painted();
+        effects.extend(update(&mut m, key(crate::native::fleet::LIST_KEY)));
+        assert_eq!(m.fleet().list_selected(), None, "fleet {fleet}");
+        effects.extend(update(&mut m, key("<CR>")));
+
+        assert!(opened_at(&effects).is_empty(), "fleet {fleet}: {effects:?}");
+        assert!(m.ai_panel().focused, "fleet {fleet}");
+        m.note_frame_painted();
+        let answered = update(&mut m, key("1"));
+        assert!(
+            matches!(
+                agent_commands(&answered).as_slice(),
+                [(
+                    AgentId::FIRST,
+                    AiCommand::AnswerPermission { request_id: 5, .. }
+                )]
+            ),
+            "fleet {fleet}: {answered:?}"
+        );
+    }
+}
+
+/// Another agent's open review is not what the waiting agent asks about.
+#[test]
+fn enter_on_a_waiting_agent_beside_another_agents_review_opens_its_file() {
+    let mut m = listed_fleet();
+    m.ai_review_open_target = crate::msg::ReviewOpenTarget::Split;
+    let _ = update(&mut m, key("<Esc>"));
+    open_review_from(&mut m, STARTED);
+    ask_at(&mut m, AgentId::FIRST, 5);
+    select(&mut m, AgentId::FIRST);
+
+    let effects = update(&mut m, key("<CR>"));
+
+    assert_eq!(opened_at(&effects).len(), 1, "{effects:?}");
+    assert!(!rpc_calls(&effects)
+        .iter()
+        .any(|call| matches!(call, RpcCall::ReviewShow { .. })));
+}
+
+/// Jumps to a parked agent asking about [`REVIEW_FILE`] from the floating
+/// list, returning the generation the open carries.
+fn landed(m: &mut Model) -> (AgentId, u64) {
+    let _ = update(m, key("q"));
+    let parked = row_ids(m)
+        .into_iter()
+        .find(|id| *id != m.fleet().focused())
+        .unwrap();
+    ask_at(m, parked, 5);
+    select(m, parked);
+    let effects = update(m, key("<CR>"));
+    match rpc_calls(&effects).as_slice() {
+        [.., RpcCall::OpenFileAt { generation, .. }] => (parked, *generation),
+        other => panic!("no open: {other:?}"),
+    }
+}
+
+/// An open of the question's file that lands nowhere (the file does not
+/// exist yet, or the engine refused its path) gives the keyboard back to
+/// the question, which answers the next key once painted.
+#[test]
+fn a_landing_that_opens_nothing_gives_the_keyboard_back_to_the_question() {
+    let mut m = listed_fleet();
+    let (parked, generation) = landed(&mut m);
+    assert!(!m.ai_panel().focused);
+
+    let _ = update(
+        &mut m,
+        Msg::PickedOpened {
+            generation,
+            window: None,
+        },
+    );
+
+    assert!(m.ai_panel().focused);
+    m.note_frame_painted();
+    let answered = update(&mut m, key("1"));
+    assert!(
+        matches!(
+            agent_commands(&answered).as_slice(),
+            [(agent, AiCommand::AnswerPermission { request_id: 5, .. })] if *agent == parked
+        ),
+        "{answered:?}"
+    );
+}
+
+/// In the tile the jump takes no keyboard from the question, so an open
+/// that lands nowhere gives it none.
+#[test]
+fn a_landing_from_the_tile_that_opens_nothing_leaves_the_keyboard_where_it_is() {
+    let mut m = list_in_window();
+    let focused = m.ai_panel().focused;
+    let (_, generation) = landed(&mut m);
+    assert_eq!(m.ai_panel().focused, focused);
+
+    let _ = update(
+        &mut m,
+        Msg::PickedOpened {
+            generation,
+            window: None,
+        },
+    );
+
+    assert!(!m.ai_panel().focused);
+}
+
+/// Only the landing's own answer gives the keyboard back: an answer to
+/// another open, or one after the landing found its window, leaves it with
+/// the file.
+#[test]
+fn only_the_landings_answer_naming_no_window_gives_the_keyboard_back() {
+    let mut m = listed_fleet();
+    let (_, generation) = landed(&mut m);
+    let _ = update(
+        &mut m,
+        Msg::PickedOpened {
+            generation: generation + 1,
+            window: None,
+        },
+    );
+    assert!(!m.ai_panel().focused, "another open's answer");
+
+    for window in [Some(crate::events::WinHandle(1000)), None] {
+        let _ = update(&mut m, Msg::PickedOpened { generation, window });
+        assert!(!m.ai_panel().focused, "{window:?}");
+    }
 }

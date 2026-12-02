@@ -38,7 +38,18 @@ The cases below ran that call alone, with `cmd = 'edit'`. The shipped chunk,
 verbatim `OPEN_PICKED_CHUNK`:
 
 ```lua
-local path, how, line, buffer, claimed = ...
+local path, how, line, buffer, claimed, keep = ...
+local function say(text, err)
+  local room = math.max(vim.v.echospace, 2)
+  if vim.fn.strdisplaywidth(text) > room then
+    local tail = vim.fn.strcharpart(text, vim.fn.strchars(text) - room + 1)
+    while vim.fn.strdisplaywidth(tail) > room - 1 do
+      tail = vim.fn.strcharpart(tail, 1)
+    end
+    text = '…' .. tail
+  end
+  vim.api.nvim_echo({ { text } }, true, { err = err })
+end
 local here = vim.api.nvim_get_current_win
 local sidebar, edge = {}, {}
 for _, win in ipairs(claimed) do
@@ -91,14 +102,11 @@ end
 if vim.api.nvim_get_mode().mode:sub(1, 2) == 'no' then
   vim.api.nvim_feedkeys(vim.keycode('<Esc>'), 'ni', false)
 end
-local function say(text)
-  vim.api.nvim_echo({ { text } }, true, { err = true })
-end
 local ok, err = true, nil
 if buffer > 0 then
   if not vim.api.nvim_buf_is_valid(buffer)
       or not vim.bo[buffer].buflisted then
-    say('That buffer has been closed')
+    say('That buffer has been closed', true)
     return here()
   end
   local split = { vsplit = 'vertical sbuffer ', split = 'sbuffer ',
@@ -106,21 +114,28 @@ if buffer > 0 then
   ok, err = pcall(vim.cmd,
     (beside and beside .. ' ' or '') .. (split[how] or 'buffer ') .. buffer)
 elseif not vim.uv.fs_stat(path) then
-  say(path .. ' no longer exists')
+  say(path .. ' no longer exists', true)
   return here()
 else
+  local held = vim.api.nvim_get_current_buf()
+  if keep and how == 'edit' and vim.bo[held].modified and not vim.o.hidden
+      and vim.bo[held].bufhidden ~= 'hide'
+      and #vim.fn.win_findbuf(held) == 1 then
+    how = 'split'
+  end
   ok, err = pcall(vim.api.nvim_cmd, {
     cmd = how, args = { path }, magic = { file = false, bar = false },
     mods = { split = beside },
   }, {})
 end
 if not ok then
-  say(tostring(err):match('E%d+:.*') or tostring(err))
+  say(tostring(err):match('E%d+:.*') or tostring(err), true)
   return here()
 end
 if line > 0 then
   local last = vim.api.nvim_buf_line_count(0)
   vim.api.nvim_win_set_cursor(0, { math.min(line, last), 0 })
+  vim.cmd('normal! zv')
 end
 vim.cmd.redraw()
 return here()

@@ -263,6 +263,18 @@ pub trait EngineOps {
         claimed: &[WinHandle],
         generation: u64,
     ) -> Result<(), EngineError>;
+    /// Opens the file an agent's question is about with the cursor on
+    /// `line`, in the window showing it or where `open_target` names, never
+    /// in one of the `claimed` windows; nvim's answer comes back as
+    /// `Msg::PickedOpened` tagged `generation` (see `RpcCall::OpenFileAt`).
+    fn open_file_at(
+        &self,
+        path: &str,
+        line: Option<u32>,
+        open_target: ReviewOpenTarget,
+        claimed: &[WinHandle],
+        generation: u64,
+    ) -> Result<(), EngineError>;
     /// Renames `old_path` to `new_path`, retargeting any open buffer along
     /// with it, tagged `generation`; never blocks, and never itself returns
     /// the answer (see `RpcCall::RenameFile`, `Msg::TreeRenameReply`).
@@ -622,6 +634,16 @@ impl EngineOps for EngineHandle {
     ) -> Result<(), EngineError> {
         self.open_picked(target, how, claimed, generation)
     }
+    fn open_file_at(
+        &self,
+        path: &str,
+        line: Option<u32>,
+        open_target: ReviewOpenTarget,
+        claimed: &[WinHandle],
+        generation: u64,
+    ) -> Result<(), EngineError> {
+        self.open_file_at(path, line, open_target, claimed, generation)
+    }
     fn rename_file(
         &self,
         old_path: &str,
@@ -935,6 +957,16 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
         generation: u64,
     ) -> Result<(), EngineError> {
         (**self).open_picked(target, how, claimed, generation)
+    }
+    fn open_file_at(
+        &self,
+        path: &str,
+        line: Option<u32>,
+        open_target: ReviewOpenTarget,
+        claimed: &[WinHandle],
+        generation: u64,
+    ) -> Result<(), EngineError> {
+        (**self).open_file_at(path, line, open_target, claimed, generation)
     }
     fn rename_file(
         &self,
@@ -1322,6 +1354,24 @@ impl EngineOps for FakeOps {
             "open_picked({target:?},{how:?},{claimed:?},{generation})"
         ))
     }
+    fn open_file_at(
+        &self,
+        path: &str,
+        line: Option<u32>,
+        open_target: ReviewOpenTarget,
+        claimed: &[WinHandle],
+        generation: u64,
+    ) -> Result<(), EngineError> {
+        if let Some(reason) = view_engine::nvim_api::hidden_path_refusal(path) {
+            return Err(EngineError::UnusablePath {
+                path: path.to_owned(),
+                reason,
+            });
+        }
+        self.record(format!(
+            "open_file_at({path},{line:?},{open_target:?},{claimed:?},{generation})"
+        ))
+    }
     fn rename_file(
         &self,
         old_path: &str,
@@ -1689,6 +1739,16 @@ impl EngineOps for SlowOps {
         &self,
         _target: &view_core::native::picker::Picked,
         _how: OpenIn,
+        _claimed: &[WinHandle],
+        _generation: u64,
+    ) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn open_file_at(
+        &self,
+        _path: &str,
+        _line: Option<u32>,
+        _open_target: ReviewOpenTarget,
         _claimed: &[WinHandle],
         _generation: u64,
     ) -> Result<(), EngineError> {

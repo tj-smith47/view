@@ -241,6 +241,16 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     ) -> Result<(), EngineError> {
         (**self).open_picked(target, how, claimed, generation)
     }
+    fn open_file_at(
+        &self,
+        path: &str,
+        line: Option<u32>,
+        open_target: ReviewOpenTarget,
+        claimed: &[WinHandle],
+        generation: u64,
+    ) -> Result<(), EngineError> {
+        (**self).open_file_at(path, line, open_target, claimed, generation)
+    }
     fn rename_file(
         &self,
         old_path: &str,
