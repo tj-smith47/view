@@ -8,15 +8,20 @@
 //! a host and a port.
 
 use crate::handle::EngineError;
-use crate::process::attach::{serves, AttachTarget, EngineAddr};
+use crate::process::attach::{request_once, serves, write_once, AttachTarget, EngineAddr};
 use crate::process::socket::{connect, runtime_root, SOCKET_PATH_MAX};
 use crate::process::{Engine, EngineConfig};
 use rmpv::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 /// The directory under `<runtime>/view` that holds the sessions.
 pub const SESSIONS_DIR: &str = "sessions";
+
+/// How long a session's server has to answer a probe before it is called
+/// silent.
+pub const PROBE_WAIT: Duration = Duration::from_secs(1);
 
 /// The name a session gets when its directory's name leaves nothing a
 /// session name may hold.
@@ -126,11 +131,18 @@ impl SessionSlot {
     /// process answering on the socket, and clears the slot as
     /// [`release_if_gone`](Self::release_if_gone) does.
     pub fn finish_quit(&self, server: u32, grace: std::time::Duration) {
+        self.end(server, grace, true);
+    }
+
+    /// Waits up to `grace` for `server` to exit, kills it then when
+    /// `signal` and it still serves the socket, and clears the slot.
+    fn end(&self, server: u32, grace: std::time::Duration, signal: bool) {
         // the wait reads the pid and the path alone: a server hung on its
         // way out accepts nothing, and every connect would take a place in
         // its queue until the one that checks its pid finds none left
         let exited = || !view_proc::pid_running(server) || !self.sock.exists();
         if !wait_for(grace, exited)
+            && signal
             && matches!(
                 view_proc::kill_pid(server, || serves(&self.sock, server)),
                 Ok(true)
@@ -139,6 +151,83 @@ impl SessionSlot {
             wait_for(grace, || !view_proc::pid_running(server));
         }
         self.release_if_gone(server);
+    }
+
+    /// Asks the session's server for
+    /// [`SESSION_INFO_LUA`](crate::nvim_api::SESSION_INFO_LUA) within
+    /// `within`. `None` when nothing listens on the socket.
+    #[must_use]
+    pub fn probe(&self, within: Duration) -> Option<Status> {
+        probe_at(&self.sock, within).map(|status| match status {
+            Status::Silent { .. } => Status::Silent {
+                pid: recorded_pid(&self.pid_file),
+            },
+            answers @ Status::Answers(_) => answers,
+        })
+    }
+
+    /// Removes a dead server's socket and pid file under the name's lock,
+    /// and leaves both while another view holds it.
+    pub fn sweep(&self) {
+        if let Ok(Some(_lock)) = self.lock() {
+            self.clear_stale();
+        }
+    }
+
+    /// Stops the session's server over its socket.
+    ///
+    /// Unforced, it sends `qa` and waits up to `within` for the reply and
+    /// as long again for the server to exit, and never signals it: a server
+    /// still serving the socket after that is left running. Forced, it
+    /// writes `qa!` without waiting for a reply, gives the server
+    /// [`JOB_KILL_GRACE`](crate::process::JOB_KILL_GRACE) to exit, and then
+    /// kills it while the pid it reported, or a silent server's pid file
+    /// names, still serves the socket. A socket nothing listens on is swept.
+    ///
+    /// # Errors
+    ///
+    /// [`StopError::NotRunning`] when nothing listens,
+    /// [`StopError::Unsaved`] when buffers are modified and the stop is not
+    /// forced, [`StopError::NotAnswering`] for a silent server unforced or
+    /// with no pid file, [`StopError::Refused`] when the quit is refused,
+    /// and [`StopError::StillRunning`] when the server outlives it all.
+    pub fn stop(&self, force: bool, within: Duration) -> Result<(), StopError> {
+        let server = match self.probe(within) {
+            None => {
+                self.sweep();
+                return Err(StopError::NotRunning);
+            }
+            Some(Status::Answers(info)) if !force => {
+                if !info.unsaved.is_empty() {
+                    return Err(StopError::Unsaved(info.unsaved));
+                }
+                // a reply that times out is a server still running its quit,
+                // which the wait below gives as long again and never signals
+                let asked =
+                    request_once(&self.sock, "nvim_command", vec![Value::from("qa")], within);
+                if let Err(EngineError::Remote(err)) = asked {
+                    return Err(StopError::Refused(remote_message(&err)));
+                }
+                self.end(info.pid, within, false);
+                return self.stopped();
+            }
+            Some(Status::Answers(info)) => info.pid,
+            Some(Status::Silent { pid }) => match pid {
+                Some(pid) if force => pid,
+                _ => return Err(StopError::NotAnswering),
+            },
+        };
+        let _sent = write_once(&self.sock, "nvim_command", vec![Value::from("qa!")], within);
+        self.end(server, crate::process::JOB_KILL_GRACE, true);
+        self.stopped()
+    }
+
+    /// [`StopError::StillRunning`] while a server answers on the socket.
+    fn stopped(&self) -> Result<(), StopError> {
+        if state(&self.sock) == Place::Taken {
+            return Err(StopError::StillRunning);
+        }
+        Ok(())
     }
 
     /// Removes a dead server's socket and pid file, whichever server the pid
@@ -177,6 +266,14 @@ fn wait_for(bound: std::time::Duration, mut done: impl FnMut() -> bool) -> bool 
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     true
+}
+
+/// The message of an error reply, `[type, message]`.
+fn remote_message(err: &Value) -> String {
+    err.as_array()
+        .and_then(|parts| parts.get(1))
+        .and_then(Value::as_str)
+        .map_or_else(|| err.to_string(), str::to_owned)
 }
 
 /// The pid a pid file holds.
@@ -279,16 +376,7 @@ pub fn allocate(base: &str) -> Result<SessionSlot, SessionError> {
 }
 
 pub(crate) fn allocate_in(dir: &Path, base: &str) -> Result<SessionSlot, SessionError> {
-    if base.is_empty() || !base.chars().all(name_char) {
-        return Err(SessionError::BadName {
-            name: base.to_string(),
-        });
-    }
-    if dir.to_string_lossy().contains(':') {
-        return Err(SessionError::Colon {
-            path: dir.to_path_buf(),
-        });
-    }
+    check_name(dir, base)?;
     let mut n = 1u32;
     loop {
         let name = if n == 1 {
@@ -296,17 +384,7 @@ pub(crate) fn allocate_in(dir: &Path, base: &str) -> Result<SessionSlot, Session
         } else {
             format!("{base}-{n}")
         };
-        let sock = dir.join(format!("{name}.sock"));
-        if sock.as_os_str().len() >= SOCKET_PATH_MAX {
-            return Err(SessionError::TooLong { path: sock });
-        }
-        let slot = SessionSlot {
-            pid_file: dir.join(format!("{name}.pid")),
-            lock_file: dir.join(format!("{name}.lock")),
-            held: Arc::default(),
-            sock,
-            name,
-        };
+        let slot = slot_in(dir, name)?;
         let lock = try_lock(&slot.lock_file).map_err(|source| SessionError::Io {
             path: slot.lock_file.clone(),
             source,
@@ -317,6 +395,250 @@ pub(crate) fn allocate_in(dir: &Path, base: &str) -> Result<SessionSlot, Session
         }
         n = n.saturating_add(1);
     }
+}
+
+/// Refuses a name holding anything but name characters, and a sessions
+/// directory with a `:` in its path.
+fn check_name(dir: &Path, name: &str) -> Result<(), SessionError> {
+    if name.is_empty() || !name.chars().all(name_char) {
+        return Err(SessionError::BadName {
+            name: name.to_string(),
+        });
+    }
+    if dir.to_string_lossy().contains(':') {
+        return Err(SessionError::Colon {
+            path: dir.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+/// The slot of the session `name` in `dir`, its lock not taken.
+fn slot_in(dir: &Path, name: String) -> Result<SessionSlot, SessionError> {
+    let sock = dir.join(format!("{name}.sock"));
+    if sock.as_os_str().len() >= SOCKET_PATH_MAX {
+        return Err(SessionError::TooLong { path: sock });
+    }
+    Ok(SessionSlot {
+        pid_file: dir.join(format!("{name}.pid")),
+        lock_file: dir.join(format!("{name}.lock")),
+        held: Arc::default(),
+        sock,
+        name,
+    })
+}
+
+/// The slot of the session called `name`, whether or not its server runs,
+/// for a probe, a stop or an attach. Its lock is not taken.
+///
+/// # Errors
+///
+/// [`allocate`]'s, apart from a taken name.
+pub fn find(name: &str) -> Result<SessionSlot, SessionError> {
+    find_in(&sessions_dir()?, name)
+}
+
+fn find_in(dir: &Path, name: &str) -> Result<SessionSlot, SessionError> {
+    check_name(dir, name)?;
+    slot_in(dir, name.to_string())
+}
+
+/// The sessions of this user on this host, sorted by name, each probed
+/// within `within`, all of them at once. A socket nothing listens on is a
+/// server that died: its socket and pid file are removed, under the name's
+/// lock, and it is not listed. A server that does not answer is listed and
+/// kept.
+///
+/// # Errors
+///
+/// [`sessions_dir`]'s, and the filesystem's refusal to read it.
+pub fn list(within: Duration) -> Result<Vec<Listed>, SessionError> {
+    list_in(&sessions_dir()?, within)
+}
+
+fn list_in(dir: &Path, within: Duration) -> Result<Vec<Listed>, SessionError> {
+    let io = |source| SessionError::Io {
+        path: dir.to_path_buf(),
+        source,
+    };
+    let mut slots = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(io)? {
+        let file = entry.map_err(io)?.file_name();
+        let file = file.to_string_lossy();
+        if let Some(name) = file.strip_suffix(".sock") {
+            if let Ok(slot) = find_in(dir, name) {
+                slots.push(slot);
+            }
+        }
+    }
+    slots.sort_by(|a, b| a.name.cmp(&b.name));
+    let probes: Vec<Option<Status>> = std::thread::scope(|scope| {
+        let running: Vec<_> = slots
+            .iter()
+            .map(|slot| scope.spawn(move || slot.probe(within)))
+            .collect();
+        running
+            .into_iter()
+            .map(|probe| probe.join().unwrap_or(None))
+            .collect()
+    });
+    let mut listed = Vec::new();
+    for (slot, probe) in slots.into_iter().zip(probes) {
+        match probe {
+            Some(status) => listed.push(Listed {
+                name: slot.name,
+                status,
+            }),
+            None => slot.sweep(),
+        }
+    }
+    Ok(listed)
+}
+
+/// Asks the server listening on `sock` for
+/// [`SESSION_INFO_LUA`](crate::nvim_api::SESSION_INFO_LUA) within `within`.
+/// `None` when nothing listens there; a silent server's pid is unknown.
+#[must_use]
+pub fn probe_at(sock: &Path, within: Duration) -> Option<Status> {
+    let chunk = Value::from(crate::nvim_api::SESSION_INFO_LUA);
+    let reply = request_once(
+        sock,
+        "nvim_exec_lua",
+        vec![chunk, Value::Array(Vec::new())],
+        within,
+    );
+    match reply {
+        Ok(reply) => Some(
+            SessionInfo::from_reply(&reply).map_or(Status::Silent { pid: None }, Status::Answers),
+        ),
+        Err(EngineError::Io(err))
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            None
+        }
+        Err(_) => Some(Status::Silent { pid: None }),
+    }
+}
+
+/// What a session's server reported about itself through
+/// [`SESSION_INFO_LUA`](crate::nvim_api::SESSION_INFO_LUA).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pid: u32,
+    cwd: PathBuf,
+    unsaved: Vec<String>,
+    uis: u64,
+}
+
+impl SessionInfo {
+    /// The server's pid.
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// The server's global working directory.
+    #[must_use]
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    /// The names of the modified buffers, relative to [`cwd`](Self::cwd).
+    #[must_use]
+    pub fn unsaved(&self) -> &[String] {
+        &self.unsaved
+    }
+
+    /// How many UIs are attached.
+    #[must_use]
+    pub fn uis(&self) -> u64 {
+        self.uis
+    }
+
+    /// The table the chunk returns, or `None` for anything else.
+    fn from_reply(reply: &Value) -> Option<Self> {
+        let field = |key: &str| {
+            reply
+                .as_map()?
+                .iter()
+                .find(|(k, _)| k.as_str() == Some(key))
+                .map(|(_, v)| v)
+        };
+        let unsaved = match field("unsaved")? {
+            Value::Array(names) => names
+                .iter()
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?,
+            // an empty Lua table crosses as an empty map
+            Value::Map(entries) if entries.is_empty() => Vec::new(),
+            _ => return None,
+        };
+        Some(Self {
+            pid: u32::try_from(field("pid")?.as_u64()?).ok()?,
+            cwd: PathBuf::from(field("cwd")?.as_str()?),
+            unsaved,
+            uis: field("uis")?.as_u64()?,
+        })
+    }
+}
+
+/// What a probe of a session's socket found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// The server answered.
+    Answers(SessionInfo),
+    /// Something accepts on the socket and gave no answer in time.
+    Silent {
+        /// The pid the session's pid file holds.
+        pid: Option<u32>,
+    },
+}
+
+/// A session [`list`] found running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    name: String,
+    status: Status,
+}
+
+impl Listed {
+    /// The session's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What its probe found.
+    #[must_use]
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+}
+
+/// Why [`SessionSlot::stop`] left a session running, or found none.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum StopError {
+    /// Nothing listens on the session's socket.
+    #[error("no server listens on its socket")]
+    NotRunning,
+    /// Buffers hold unsaved changes and the stop was not forced.
+    #[error("it has unsaved changes: {}", .0.join(", "))]
+    Unsaved(Vec<String>),
+    /// The server gave no answer in time and the stop was not forced, or
+    /// no pid file names it.
+    #[error("its server does not answer")]
+    NotAnswering,
+    /// The server refused the quit.
+    #[error("its server refused to quit: {0}")]
+    Refused(String),
+    /// The server still runs after the quit, and after the kill when one
+    /// was sent.
+    #[error("its server is still running")]
+    StillRunning,
 }
 
 fn name_char(c: char) -> bool {
@@ -401,12 +723,12 @@ fn refusal(is_dir: bool, uid: u32, mode: u32, euid: u32, mask: u32) -> Option<&'
 /// is removed first, so a session that died starts again under its name.
 ///
 /// The attach is [`Engine::attach`]'s, detachable, and the late-attach
-/// chunk the server runs at startup waits for `g:view_channel`, which is
+/// chunk the server runs at startup waits for `g:view_channels`, which is
 /// set here once the handshake is done, together with the hook that undoes
 /// what view installs once its channel leaves.
 ///
 /// The name's lock is held from before the socket is checked until
-/// `g:view_channel` is set, and the attached server has to answer
+/// `g:view_channels` is set, and the attached server has to answer
 /// `getpid()` with the pid spawned here.
 ///
 /// # Errors
@@ -448,7 +770,7 @@ pub(crate) fn spawn_server(cfg: &EngineConfig, slot: &SessionSlot) -> Result<Eng
             ))));
         }
         let id = Value::from(engine.api_info.channel_id);
-        let set = vec![Value::from("view_channel"), id.clone()];
+        let set = vec![Value::from("view_channels"), Value::Array(vec![id.clone()])];
         engine
             .handle
             .request_timeout("nvim_set_var", set, cfg.handshake_timeout)?;
@@ -471,6 +793,33 @@ pub(crate) fn spawn_server(cfg: &EngineConfig, slot: &SessionSlot) -> Result<Eng
     attached
 }
 
+/// Attaches to the running server `target` as view's engine: the attach is
+/// [`Engine::attach`]'s, the server is asked to send its windows whole to
+/// the next UI, `rows` high as the cfg's late attach names, and readied as
+/// a reattach readies one, whose `view_vim_enter` takes the path a spawn's
+/// `VimEnter` takes. Nothing is armed on it: a server view did not start
+/// is never ended by view.
+///
+/// # Errors
+///
+/// [`Engine::attach`]'s, and `EngineError::Closed` once the connection's
+/// writer has exited.
+pub(crate) fn attach_server(
+    cfg: &EngineConfig,
+    target: &AttachTarget,
+) -> Result<Engine, EngineError> {
+    let engine = Engine::attach(target, cfg)?;
+    if let Some((_, rows)) = cfg.late_attach() {
+        // a window left out of the first redraw is a smaller loss than the
+        // attach
+        if let Err(err) = engine.drop_window_grids(rows, cfg.handshake_timeout) {
+            crate::diagnose(|| format!("the window grids were kept: {err}"));
+        }
+    }
+    engine.handle.reattach(engine.api_info.channel_id)?;
+    Ok(engine)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -480,6 +829,124 @@ mod tests {
 
     fn scratch(label: &str) -> view_test_support::ScratchDir {
         view_test_support::ScratchDir::for_sockets(label).unwrap()
+    }
+
+    fn info_reply(unsaved: Value) -> Value {
+        Value::Map(vec![
+            (Value::from("pid"), Value::from(41233)),
+            (Value::from("cwd"), Value::from("/home/me/notes")),
+            (Value::from("unsaved"), unsaved),
+            (Value::from("uis"), Value::from(1)),
+        ])
+    }
+
+    #[test]
+    fn session_info_reads_the_table_the_chunk_returns() {
+        let info =
+            SessionInfo::from_reply(&info_reply(Value::Array(vec![Value::from("notes.md")])))
+                .unwrap();
+        assert_eq!(info.pid(), 41233);
+        assert_eq!(info.cwd(), Path::new("/home/me/notes"));
+        assert_eq!(info.unsaved(), ["notes.md"]);
+        assert_eq!(info.uis(), 1);
+        let none = SessionInfo::from_reply(&info_reply(Value::Map(Vec::new()))).unwrap();
+        assert!(none.unsaved().is_empty(), "an empty table is no buffer");
+        assert_eq!(SessionInfo::from_reply(&Value::Nil), None);
+        assert_eq!(
+            SessionInfo::from_reply(&info_reply(Value::from("notes.md"))),
+            None
+        );
+    }
+
+    #[test]
+    fn list_drops_a_stale_socket_and_its_pid_file() {
+        let dir = scratch("sess-list-stale");
+        let sock = dir.path().join("gone.sock");
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        std::fs::write(dir.path().join("gone.pid"), "1\n").unwrap();
+        std::fs::write(dir.path().join("other.lock"), "").unwrap();
+        assert_eq!(list_in(dir.path(), PROBE_WAIT).unwrap(), Vec::new());
+        assert!(!sock.exists(), "the stale socket was kept");
+        assert!(
+            !dir.path().join("gone.pid").exists(),
+            "the stale pid file was kept"
+        );
+    }
+
+    #[test]
+    fn list_shows_a_silent_server_and_keeps_it() {
+        let dir = scratch("sess-list-silent");
+        let sock = dir.path().join("wedged.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::fs::write(dir.path().join("wedged.pid"), "4242\n").unwrap();
+        let listed = list_in(dir.path(), Duration::from_millis(200)).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name(), "wedged");
+        assert_eq!(listed[0].status(), &Status::Silent { pid: Some(4242) });
+        assert!(sock.exists(), "a silent server's socket was removed");
+    }
+
+    #[test]
+    fn find_refuses_a_name_outside_the_name_characters() {
+        let dir = scratch("sess-find");
+        assert!(matches!(
+            find_in(dir.path(), "a/b"),
+            Err(SessionError::BadName { .. })
+        ));
+        let slot = find_in(dir.path(), "notes").unwrap();
+        assert_eq!(slot.socket(), dir.path().join("notes.sock"));
+        assert!(!slot.socket().exists(), "find made a socket");
+    }
+
+    #[test]
+    fn stop_of_a_session_nothing_listens_for_is_not_running() {
+        let dir = scratch("sess-stop-none");
+        let slot = find_in(dir.path(), "notes").unwrap();
+        drop(std::os::unix::net::UnixListener::bind(slot.socket()).unwrap());
+        std::fs::write(slot.pid_file(), "1\n").unwrap();
+        assert!(matches!(
+            slot.stop(true, PROBE_WAIT),
+            Err(StopError::NotRunning)
+        ));
+        assert!(!slot.socket().exists() && !slot.pid_file().exists());
+    }
+
+    #[test]
+    fn stop_refuses_a_silent_server_unless_forced() {
+        let dir = scratch("sess-stop-silent");
+        let slot = find_in(dir.path(), "notes").unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(slot.socket()).unwrap();
+        std::fs::write(slot.pid_file(), "4242\n").unwrap();
+        let within = Duration::from_millis(200);
+        assert!(matches!(
+            slot.stop(false, within),
+            Err(StopError::NotAnswering)
+        ));
+        assert!(slot.socket().exists() && slot.pid_file().exists());
+    }
+
+    /// The pid file alone never justifies a signal: the pid it names has
+    /// to serve the socket.
+    #[test]
+    fn a_forced_stop_spares_a_pid_that_does_not_serve_the_socket() {
+        let dir = scratch("sess-stop-spare");
+        let slot = find_in(dir.path(), "notes").unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(slot.socket()).unwrap();
+        let mut bystander = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::fs::write(slot.pid_file(), format!("{}\n", bystander.id())).unwrap();
+        let outcome = slot.stop(true, Duration::from_millis(200));
+        let alive = bystander.try_wait().unwrap().is_none();
+        let _ = bystander.kill();
+        let _ = bystander.wait();
+        assert!(
+            matches!(outcome, Err(StopError::StillRunning)),
+            "{outcome:?}"
+        );
+        assert!(alive, "a pid that does not serve the socket was killed");
+        assert!(slot.socket().exists(), "a live socket was removed");
     }
 
     #[test]

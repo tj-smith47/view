@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{pid_at, try_remote_expr, view_command, wait_until};
+use common::{channel_group_autocmds, pid_at, try_remote_expr, view_command, wait_until};
 use view_oracle::PtySession;
 use view_test_support::{host_deadline, ScratchDir};
 
@@ -593,18 +593,6 @@ fn exit_quits_a_clean_editor_a_connect_left() {
     );
 }
 
-/// How many autocommands the group `name` holds on the server at
-/// `address`, 0 for a group that does not exist.
-fn autocmds_in(address: &str, name: &str) -> Option<String> {
-    try_remote_expr(
-        address,
-        &format!(
-            "luaeval(\"(function() local ok, found = pcall(vim.api.nvim_get_autocmds, \
-             {{ group = '{name}' }}) return ok and #found or 0 end)()\")"
-        ),
-    )
-}
-
 /// Attaches a UI to the server at `sock` and detaches it.
 fn pass_another_ui(sock: &Path) {
     let stream = std::os::unix::net::UnixStream::connect(sock).unwrap();
@@ -661,16 +649,65 @@ fn a_server_view_leaves_keeps_nothing_view_installed() {
         "g:view outlived view's channel"
     );
     for group in [
-        "view_bridge",
-        "view_window_status",
-        "view_buffers",
-        "view_colon_map",
-        "view_channel_leave",
+        "view_bridge_",
+        "view_window_status_",
+        "view_buffers_",
+        "view_colon_map_",
+        "view_channel_leave_",
     ] {
         assert_eq!(
-            autocmds_in(&address, group).as_deref(),
+            channel_group_autocmds(&address, group).as_deref(),
             Some("0"),
             "the {group} group outlived view's channel"
         );
     }
+}
+
+/// Waits until the server at `address` maps `\ff` to the single
+/// notification a spawned default session's key sends, and returns it.
+fn baked_key(address: &str) -> String {
+    let deadline = Instant::now() + host_deadline(BUDGET);
+    loop {
+        let rhs = try_remote_expr(address, "maparg('\\ff', 'n')").unwrap_or_default();
+        if rhs.starts_with("<Cmd>call rpcnotify(") {
+            return rhs;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "\\ff never mapped to the single notification: {rhs:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A view alone on its server maps its keys as a spawned default session
+/// does, after a `:restart` and after a `:connect`.
+#[test]
+fn a_view_alone_keeps_the_single_notification_key_after_restart_and_connect() {
+    let mut strays = Strays::default();
+    let other = other_server("lifecycle-form-other");
+    let mut view = launch("lifecycle-form", &[]);
+    let (address, old) = view.engine(&mut strays);
+    view.assert_shows(MARKER);
+    let spawned = baked_key(&address);
+    view.type_keys(":restart\r");
+    let deadline = Instant::now() + host_deadline(BUDGET);
+    while pid_at(&address).is_none_or(|pid| pid == old) {
+        assert!(Instant::now() < deadline, "the restart never answered");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    view.engine(&mut strays);
+    view.assert_shows(MARKER);
+    let restarted = baked_key(&address);
+    assert!(restarted.ends_with("'view_invoke', 'picker', 'files')<CR>"));
+    assert_eq!(
+        spawned.split_once(", ").map(|(_, rest)| rest),
+        restarted.split_once(", ").map(|(_, rest)| rest),
+        "the restarted key sends a different notification"
+    );
+    let other_address = other.sock.display().to_string();
+    view.type_keys(&format!(":connect {other_address}\r"));
+    view.assert_shows(OTHER);
+    let _ = baked_key(&other_address);
+    view.terminate();
 }

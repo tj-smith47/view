@@ -35,6 +35,7 @@
 pub mod commands;
 mod line_report;
 mod open;
+pub mod shared;
 mod typed_ahead;
 mod user_run;
 

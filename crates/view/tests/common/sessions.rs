@@ -1,0 +1,286 @@
+//! The launch of the view binary in a detachable session, the guard that
+//! stops the server a session starts, and the waits on both, shared by
+//! `sessions_live.rs` and `sessions_shared_live.rs`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use view_oracle::PtySession;
+use view_test_support::{host_deadline, ScratchDir};
+
+use super::{view_command_with, wait_until};
+
+pub const COLS: u16 = 120;
+pub const ROWS: u16 = 30;
+
+/// The line the fixture writes at `VimEnter`.
+pub const MARKER: &str = "SESSION MARKER";
+
+/// The title of the file picker `\ff` opens, a surface view draws on its
+/// own screen and nowhere on the server.
+pub const PICKER: &str = "╭ Files ";
+
+/// How long a launch, a respawn or an exit may take.
+pub const BUDGET: Duration = Duration::from_secs(20);
+
+/// How long view may take to exit on a lost terminal: under the engine's
+/// `JOB_KILL_GRACE`, which only a quit waits out.
+pub const EXIT_BOUND: Duration = Duration::from_millis(2000);
+
+/// One launch: its scratch home, the runtime directory its sessions live
+/// under, and its pty session.
+pub struct Launch {
+    pub home: ScratchDir,
+    pub runtime: ScratchDir,
+    pub session: PtySession,
+}
+
+/// Kills the server a session's pid file names, once its command line
+/// shows an nvim, when the test ends on any path. Made before the launch
+/// and declared before it, so it runs after the session is dropped.
+pub struct ServerGuard {
+    pub pid_file: PathBuf,
+    seen: Vec<u32>,
+}
+
+impl ServerGuard {
+    pub fn new(runtime: &Path, name: &str) -> Self {
+        Self {
+            pid_file: sessions_dir(runtime).join(format!("{name}.pid")),
+            seen: Vec::new(),
+        }
+    }
+
+    /// The pid in the pid file, remembered for the drop.
+    pub fn pid(&mut self) -> Option<u32> {
+        let pid = std::fs::read_to_string(&self.pid_file)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        if !self.seen.contains(&pid) {
+            self.seen.push(pid);
+        }
+        Some(pid)
+    }
+}
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = self.pid();
+        for pid in &self.seen {
+            if running_process(*pid) && command_of(*pid).contains("nvim") {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
+pub fn sessions_dir(runtime: &Path) -> PathBuf {
+    runtime.join("view").join("sessions")
+}
+
+/// A config that shows [`MARKER`] at `VimEnter`.
+pub fn init_lua() -> String {
+    format!(
+        r#"vim.api.nvim_create_autocmd("VimEnter", {{ once = true, callback = function()
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ "{MARKER}" }})
+  vim.bo.modified = false
+end }})
+"#
+    )
+}
+
+/// The scratch home and runtime directory of a launch, made before the
+/// guard so the guard can name the pid file.
+pub fn dirs(label: &str) -> (ScratchDir, ScratchDir) {
+    let home = ScratchDir::new(label).unwrap();
+    let runtime = ScratchDir::for_sockets(&format!("{label}-run")).unwrap();
+    (home, runtime)
+}
+
+/// Starts the view binary with `args` ahead of its config, in `cwd` under
+/// its home, every root it writes under scratch directories.
+pub fn launch(home: ScratchDir, runtime: ScratchDir, args: &[&str], cwd: &str) -> Launch {
+    launch_with(home, runtime, args, cwd, &init_lua())
+}
+
+/// [`launch`] with `config` as the config.
+pub fn launch_with(
+    home: ScratchDir,
+    runtime: ScratchDir,
+    args: &[&str],
+    cwd: &str,
+    config: &str,
+) -> Launch {
+    let init = home.join("init.lua");
+    std::fs::write(&init, config).unwrap();
+    let dir = home.join(cwd);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cmd = view_command_with(&home, &init, args);
+    cmd.cwd(&dir);
+    cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    let session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
+    Launch {
+        home,
+        runtime,
+        session,
+    }
+}
+
+impl Launch {
+    pub fn socket(&self, name: &str) -> PathBuf {
+        sessions_dir(self.runtime.path()).join(format!("{name}.sock"))
+    }
+
+    pub fn address(&self, name: &str) -> String {
+        self.socket(name).display().to_string()
+    }
+
+    pub fn type_keys(&mut self, keys: &str) {
+        self.session.send(keys.as_bytes()).unwrap();
+    }
+
+    pub fn shows(&mut self, text: &str) -> bool {
+        let text = text.to_owned();
+        wait_until(&mut self.session, BUDGET, |session| {
+            session.screen().contains(&text)
+        })
+    }
+
+    pub fn assert_shows(&mut self, text: &str) {
+        assert!(
+            self.shows(text),
+            "the screen never showed {text:?}:\n{}",
+            self.session.screen()
+        );
+    }
+
+    /// Waits for view to exit and returns its exit code.
+    pub fn exit_code(&mut self) -> u32 {
+        let status = self.session.wait_for_exit(host_deadline(BUDGET));
+        let screen = self.session.screen();
+        status
+            .unwrap_or_else(|| panic!("view did not exit; screen:\n{screen}"))
+            .exit_code()
+    }
+
+    /// Types unsaved text into the session and waits for it on screen.
+    pub fn edit_unsaved(&mut self) {
+        self.assert_shows(MARKER);
+        self.type_keys("ggIunsaved \x1b");
+        self.assert_shows("unsaved SESSION");
+    }
+}
+
+/// Whether `pid` is a process that has not exited: a zombie has exited.
+pub fn running_process(pid: u32) -> bool {
+    Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|out| {
+            let stat = String::from_utf8_lossy(&out.stdout);
+            !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
+        })
+}
+
+/// The command line of `pid`, through `ps`.
+pub fn command_of(pid: u32) -> String {
+    Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// Waits until `ready` holds, re-checking every 20 ms.
+pub fn eventually(mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + host_deadline(BUDGET);
+    while !ready() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// A second view on a pty, attached with `flags` to the sessions under
+/// `runtime`, with a home of its own and an empty config.
+pub fn beside(runtime: &Path, label: &str, flags: &[&str]) -> (ScratchDir, PtySession) {
+    let home = ScratchDir::for_sockets(label).unwrap();
+    let init = home.join("init.lua");
+    std::fs::write(&init, "").unwrap();
+    let mut cmd = view_command_with(&home, &init, flags);
+    cmd.env("XDG_RUNTIME_DIR", runtime);
+    let session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
+    (home, session)
+}
+
+/// What one run of the view binary without a terminal printed and how it
+/// exited.
+pub struct Ran {
+    pub code: Option<i32>,
+    pub out: String,
+    pub err: String,
+}
+
+/// Runs the view binary with `args` and no terminal, its sessions under
+/// `runtime` and `home` as the home directory, killed at [`BUDGET`].
+pub fn run_view(runtime: &Path, home: &Path, args: &[&str]) -> Ran {
+    let child = Command::new(env!("CARGO_BIN_EXE_view"))
+        .args(args)
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env("HOME", home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let Ok(output) = rx.recv_timeout(host_deadline(BUDGET)) else {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+        panic!("view {args:?} did not exit");
+    };
+    let output = output.unwrap();
+    Ran {
+        code: output.status.code(),
+        out: String::from_utf8_lossy(&output.stdout).into_owned(),
+        err: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+impl Launch {
+    /// `view args` with no terminal, beside this launch's sessions.
+    pub fn run_cli(&self, args: &[&str]) -> Ran {
+        run_view(self.runtime.path(), self.home.path(), args)
+    }
+
+    /// Edits unsaved text into the session, then detaches from it.
+    pub fn detach_unsaved(&mut self) {
+        self.edit_unsaved();
+        self.detach();
+    }
+
+    pub fn detach(&mut self) {
+        self.type_keys(":View session detach\r");
+        assert_eq!(self.exit_code(), 0, "a detach is a clean exit");
+    }
+}
+
+/// Asserts `ran` failed with status 1 and the one line `line` on stderr.
+pub fn assert_refused(ran: &Ran, line: &str) {
+    assert_eq!(ran.code, Some(1), "stderr: {}", ran.err);
+    assert_eq!(ran.err, format!("view: {line}\n"));
+    assert_eq!(ran.out, "");
+}

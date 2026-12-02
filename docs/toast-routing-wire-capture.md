@@ -186,7 +186,7 @@ local function notify_source(fn)
   return tostring(fn)
 end
 local group = vim.api.nvim_create_augroup(
-  'view_bridge_notify_sink', { clear = true })
+  'view_notify_sink_' .. channel, { clear = true })
 local sink = nil
 local deadline = vim.uv.now() + 60000
 vim.api.nvim_create_autocmd('SafeState', {

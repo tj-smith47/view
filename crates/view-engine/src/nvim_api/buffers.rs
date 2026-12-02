@@ -56,7 +56,8 @@
 /// [`REGISTER_WINDOW_STATUS_CHUNK`]: super::REGISTER_WINDOW_STATUS_CHUNK
 pub(crate) const REGISTER_BUFFERS_CHUNK: &str = "\
 local channel = ...
-local group = vim.api.nvim_create_augroup('view_buffers', { clear = true })
+local group = vim.api.nvim_create_augroup('view_buffers_' .. channel,
+  { clear = true })
 local armed = false
 local function report()
   local current = vim.api.nvim_get_current_buf()
@@ -69,7 +70,7 @@ local function report()
         vim.bo[buf].buftype == '' and name or '', vim.fn.swapname(buf) }
     end
   end
-  vim.rpcnotify(channel, 'view_bridge', 'buffers', listed)
+  pcall(vim.rpcnotify, channel, 'view_bridge', 'buffers', listed)
 end
 local function flush()
   armed = false

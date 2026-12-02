@@ -72,7 +72,8 @@ use view_core::native::mappings::{
 /// session leaves every plugin loaded after that free to map `:`
 /// unobserved.
 ///
-/// A run first restores whatever the previous run left in
+/// Where no other live view shares the server, a run first restores
+/// whatever the previous run left in
 /// `vim.g.view_registered_keys` -- a profile flip or a late kitty-protocol
 /// answer re-registers the whole set under a different modifier, and
 /// without a restore the first run's claims would linger as view's own
@@ -81,6 +82,19 @@ use view_core::native::mappings::{
 /// into that same global for the *next* run to restore -- an empty dict
 /// means nothing preceded view there, and the restore deletes view's own
 /// mapping.
+///
+/// Where another live view is in `g:view_channels`, the keys are every
+/// attached view's, so a run removes and restores nothing: it only adds or
+/// replaces keys, and the snapshot keeps what each key shadowed for the
+/// last view's leave to put back. A mapping view set is never read as the
+/// user's.
+///
+/// Where another live view is in `g:view_channels`, a key's right-hand
+/// side is `<Cmd>lua view_send('view_invoke', feature, verb)<CR>`, which
+/// [`REGISTER_COMMAND_CHUNK`] defines to send every view in the record at
+/// the moment the key fires; each view decides whether it typed the key.
+/// A view alone on its server, or with no record, maps the plain
+/// `rpcnotify` below, as a spawned default session does.
 ///
 /// What the user's config already mapped is snapshotted BEFORE the first key
 /// is set, since setting it is what destroys the answer. The snapshot spans
@@ -169,21 +183,32 @@ use view_core::native::mappings::{
 /// turned every default key off, or every feature, still has a way in.
 ///
 /// [`EngineHandle::register_mappings`]: crate::handle::EngineHandle::register_mappings
-pub(crate) const REGISTER_MAPPINGS_CHUNK: &str = "\
-local channel, specs, entries, command, command_chunk = ...
+pub(crate) const REGISTER_MAPPINGS_CHUNK: &str = concat!(
+    "local channel, specs, entries, command, command_chunk = ...\n",
+    view_shared_lua!(),
+    "\
 local previous = vim.g.view_registered_keys or {}
-for lhs, saved in pairs(previous) do
-  if type(saved) == 'table' and next(saved) ~= nil then
-    pcall(vim.fn.mapset, 'n', false, saved)
-  else
-    pcall(vim.keymap.del, 'n', lhs)
+local registered_now = {}
+if shared then
+  -- the keys are every attached view's, so a view joining or registering
+  -- again only adds or replaces, and the snapshot keeps what they shadowed
+  registered_now = previous
+else
+  for lhs, saved in pairs(previous) do
+    if type(saved) == 'table' and next(saved) ~= nil then
+      pcall(vim.fn.mapset, 'n', false, saved)
+    else
+      pcall(vim.keymap.del, 'n', lhs)
+    end
   end
 end
 local taken = {}
 local function note(maps)
   for _, m in ipairs(maps) do
-    if m.lhsraw then taken[m.lhsraw] = true end
-    taken[m.lhs] = true
+    if not vim.startswith(m.desc or '', 'view: ') then
+      if m.lhsraw then taken[m.lhsraw] = true end
+      taken[m.lhs] = true
+    end
   end
 end
 note(vim.api.nvim_get_keymap('n'))
@@ -314,7 +339,8 @@ local function colon_mapped()
   return false
 end
 local colon = colon_mapped()
-local group = vim.api.nvim_create_augroup('view_colon_map', { clear = true })
+local group = vim.api.nvim_create_augroup('view_colon_map_' .. channel,
+  { clear = true })
 local keys_pending = false
 local function reread_keys()
   keys_pending = false
@@ -371,13 +397,18 @@ vim.api.nvim_create_autocmd('CmdlineLeave', {
   callback = reread,
 })
 local claimed = {}
-local registered_now = {}
 for _, spec in ipairs(specs) do
   local resolved = vim.api.nvim_replace_termcodes(spec.lhs, true, true, true)
-  registered_now[spec.lhs] = vim.fn.maparg(spec.lhs, 'n', false, true)
+  if registered_now[spec.lhs] == nil then
+    registered_now[spec.lhs] = vim.fn.maparg(spec.lhs, 'n', false, true)
+  end
   local rhs
   if spec.keys then
     rhs = spec.keys
+  elseif shared then
+    rhs = string.format(
+      \"<Cmd>lua view_send('view_invoke', '%s', '%s')<CR>\",
+      spec.feature, spec.verb)
   else
     rhs = string.format(
       \"<Cmd>call rpcnotify(%d, 'view_invoke', '%s', '%s')<CR>\",
@@ -391,7 +422,8 @@ for _, spec in ipairs(specs) do
     feature = spec.feature,
     verb = spec.verb,
     lhs = spec.lhs,
-    had_user_mapping = (taken[resolved] or taken[spec.lhs]) == true,
+    had_user_mapping = (taken[resolved] or taken[spec.lhs]
+      or next(registered_now[spec.lhs]) ~= nil) == true,
     keys = (not spec.keys) and vim.fn.keytrans(resolved) or nil,
     displaced = owner(registered_now[spec.lhs]),
   }
@@ -411,7 +443,8 @@ return {
   user_owners = user_owners,
   timeoutlen = timeoutlen,
   cmdline_maps = cmdline_maps,
-}";
+}"
+);
 
 /// The lua chunk that creates the `:View` command, taking view's channel id,
 /// every feature/verb pair the command completes, and the command's own
@@ -425,6 +458,11 @@ return {
 /// the session can open it takes the deferred-command path.
 /// [`REGISTER_MAPPINGS_CHUNK`] runs it again, so a caller that registers
 /// over the channel alone still gets the command.
+///
+/// `:View` and the line report go to every view in `g:view_channels` where
+/// it is set, each of which decides whether its person typed the line, and
+/// to the channel vararg where it is not. The chunk defines the global
+/// `view_send(...)` that the keys of a shared server call.
 ///
 /// The verb is the argument text after the feature word, every blank in it
 /// kept and nothing in it expanded. A path a verb takes names a file on
@@ -452,8 +490,13 @@ return {
 /// `input()` or `getchar()`. It answers neither while anything waits in
 /// typeahead, since a `:` line typed behind a mapping's `vim.wait` has no
 /// hooks until nvim reads it.
-pub(crate) const REGISTER_COMMAND_CHUNK: &str = "\
-local channel, entries, command, armed = ...
+pub(crate) const REGISTER_COMMAND_CHUNK: &str = concat!(
+    "local channel, entries, command, armed = ...\n",
+    // the server cannot tell which UI typed a key, so where views share it
+    // every one of them is sent the event and decides whether it typed it
+    view_send_lua!(),
+    "\
+_G.view_send = send
 -- a report found cleared never reached the lines submitted before now, and
 -- with no line's hooks left every line that will report has reported,
 -- unless a line is still in typeahead behind a mapping's `vim.wait`
@@ -462,13 +505,13 @@ if armed and vim.fn.getchar(1) == 0 then
   local hooked, hooks = pcall(vim.api.nvim_get_autocmds,
     { group = 'view_line_hooks' })
   if not (ok and #kept > 0) or not (hooked and #hooks > 0) then
-    vim.rpcnotify(channel, 'view_bridge', 'line_report_restored', armed)
+    pcall(vim.rpcnotify, channel, 'view_bridge', 'line_report_restored', armed)
   end
 end
 vim.api.nvim_create_user_command(command, function(opts)
   local feature = opts.fargs[1] or ''
   local verb = (opts.args:gsub('^%s*%S+%s*', '', 1))
-  vim.rpcnotify(channel, 'view_invoke', feature, verb)
+  send('view_invoke', feature, verb)
 end, {
   nargs = '*',
   bar = true,
@@ -511,7 +554,9 @@ vim.api.nvim_create_autocmd('CmdlineLeave', {
     local function send()
       if not sent then
         sent = true
-        pcall(vim.rpcnotify, channel, 'view_bridge', 'line_ran', line)
+        for _, chan in ipairs(vim.g.view_channels or { channel }) do
+          pcall(vim.rpcnotify, chan, 'view_bridge', 'line_ran', line)
+        end
       end
     end
     local function report()
@@ -558,7 +603,8 @@ vim.api.nvim_create_autocmd('CmdlineLeave', {
       end
     end)
   end,
-})";
+})"
+);
 
 /// Every feature/verb pair `:View` completes, with the words the form
 /// takes after its verb: the keyed entry points and the command-only

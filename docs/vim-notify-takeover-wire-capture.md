@@ -158,6 +158,23 @@ verbatim `HOLD_NOTIFY_CHUNK`:
 
 ```lua
 local channel = ...
+local function send(...)
+  local record = vim.g.view_channels
+  if record == nil then
+    pcall(vim.rpcnotify, channel, ...)
+    return
+  end
+  for _, chan in ipairs(record) do
+    pcall(vim.rpcnotify, chan, ...)
+  end
+end
+local function send_own(...)
+  if next(vim.api.nvim_get_chan_info(channel)) ~= nil then
+    pcall(vim.rpcnotify, channel, ...)
+    return
+  end
+  send(...)
+end
 local function is_engine_notify(fn)
   if type(fn) ~= 'function' or type(vim.notify_once) ~= 'function' then
     return false
@@ -186,6 +203,8 @@ vim.api.nvim_echo(chunks, true, {
   _truncate = opts and opts._truncate,
 })
 ]], '@view (the message area)'))
+-- the hold a view already attached to this server set is view's own
+local before = rawget(_G, 'view_notify_hold')
 _G.view_notify_hold = notify
 local seen = {}
 local function report(held)
@@ -194,14 +213,14 @@ local function report(held)
     return
   end
   seen[source] = true
-  pcall(vim.rpcnotify, channel, 'view_bridge', 'channel_held',
+  send_own('view_bridge', 'channel_held',
     'vim.notify', source)
 end
 local function hold()
   if vim.notify ~= notify then
     local held = vim.notify
     vim.notify = notify
-    if not is_engine_notify(held) then
+    if not is_engine_notify(held) and not rawequal(held, before) then
       report(held)
     end
   end

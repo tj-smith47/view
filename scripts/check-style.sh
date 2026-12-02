@@ -623,6 +623,7 @@ crates/view-bench/src/scenarios/echo_speculated_rtt.rs 3 an interpreter probe th
 crates/view-bench/src/session.rs 1 a pty session leader, ended by the kernel when the master closes
 crates/view-engine/src/process.rs 3 the engine, tied through spawn_engine_child and started again by the ETXTBSY retry
 crates/view-engine/src/process/remote.rs 1 the remote leg ssh client, handed to spawn_engine_child, which ties it
+crates/view-engine/src/sessions.rs 1 the probe threads a session list runs inside a thread scope, which are joined before the list returns and start no child
 crates/view-harness/src/bin/bench/replicates.rs 1 a git read, waited on to completion
 crates/view-harness/src/bin/oracle/compat.rs 3 a cargo build and a reference nvim, both waited on to completion, and a pty-hosted view ended by its master closing
 crates/view-harness/src/fixture.rs 1 an nvim --version probe, waited on to completion
@@ -770,6 +771,7 @@ THREAD_SPAWN_SITES='
 crates/view-ai/src/acp/driver.rs 3 tokio tasks driving the agent connection, whose panic the runtime catches into the task handle
 crates/view-ai/src/acp/session.rs 2 the agent session runtime, whose driver task panics into a handle nobody awaits, so the panic hook raises the crash notice and later commands are dropped; and a blocking wait on the agent adapter, whose panic the runtime catches into the task handle
 crates/view-bench/src/scenarios/taps/mod.rs 1 a benchmark tap reader, which a panic fails as a harness error
+crates/view-engine/src/sessions.rs 1 the probe threads of a session list, whose panic the scope join returns, and the session is then listed as gone
 crates/view-oracle/src/compat.rs 1 a pipe drain in the compat harness, whose panic closes its channel before the end of file, which the waiter returns as an error
 crates/view-oracle/src/pty.rs 2 the pty reader and answerer of the oracle harness, whose panics fail the test that drives them
 crates/view-proc/src/lib.rs 1 spawn_thread itself, which catches the unwind
@@ -910,7 +912,7 @@ crates/view-core/src/update/mod.rs 3 the fold resizing the grid when the paint a
 crates/view-engine/src/nvim_api.rs 11 the handle three public attach entry points and its two resize entry points, the private attach two of them hand off to and both hand-off lines, and the three wire method-name strings, which name the call rather than a pair; the rest spend what the caller hands them
 crates/view-engine/src/process.rs 10 the spawn own geometry seed: the late_attach field and its None default, the builder and its assignment, the getter and its body, the attaches_late predicate, late_attach_cmd, and the local argv path that destructures the field and renders it into --cmd; the field, the default, the getter two lines and the predicate carry no pair, and the rest spend what main or recovery handed the config
 crates/view-engine/src/process/attach.rs 3 the Engine::attach signature and the attach quit_through_socket asks a left server to quit over, both connecting to a running engine socket and carrying no pair, and the single-grid UI a reattach passes through the server, one row taller than the height its caller read from Model::grid_target
-crates/view-engine/src/sessions.rs 1 the attach a session spawn runs once its server listens, which connects to the session socket and carries no pair
+crates/view-engine/src/sessions.rs 3 the attach a session spawn runs once its server listens, and the attach to a running session, which connect to the session socket and carry no pair, plus the read-back of the config late_attach seed that sizes the window-grid pass
 crates/view-engine/src/process/remote.rs 3 the remote argv path: its import of late_attach_cmd, which carries no pair, and the two lines that destructure the late_attach field and render it into --cmd, spending what main or recovery handed the config
 crates/view-oracle/src/hang.rs 5 the adversarial harness attaching its own engine at the fixture size it opened the session with and, on the restart leg, at Model::grid_target, plus the TryResize and TryResizeGrid effects it forwards and the resize call forwarding the first of them
 crates/view-oracle/src/lib.rs 3 the oracle driver attaching at the size its caller opened the session with, and the TryResize and TryResizeGrid effects it forwards

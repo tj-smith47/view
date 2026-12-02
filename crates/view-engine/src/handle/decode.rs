@@ -322,6 +322,11 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
         "line_report_restored" => Some(Msg::LineReportRestored {
             armed: first.as_u64()?,
         }),
+        // sent to every view sharing the server when one joins or leaves
+        // it, which decides whether an invocation may be another view's
+        "views_attached" => Some(Msg::ViewsAttached {
+            count: first.as_u64()?,
+        }),
         // the `:` reading taken again after a plugin loaded late, sent only
         // when it disagrees with the last one: the registration's own answer
         // names only what was mapped when it went out, and a plugin that

@@ -415,6 +415,34 @@ fn a_mark_past_the_end_of_a_shrunk_buffer_still_installs_the_keys() {
     );
 }
 
+/// Beside another live view on a server several views share, a review key
+/// reaches every view in the record through `view_send`, as view's other
+/// keys do there; alone in the record it sends the one notification.
+#[test]
+fn a_review_key_on_a_shared_server_reaches_every_view() {
+    let s = start();
+    let own = s.engine.api_info.channel_id;
+    for (record, want) in [
+        (
+            format!("[{own}]"),
+            format!("\\ha -> <Cmd>call rpcnotify({own}, 'view_invoke', 'review', 'accept')<CR>"),
+        ),
+        (
+            format!("[{own}, jobstart(['cat'])]"),
+            "\\ha -> <Cmd>lua view_send('view_invoke', 'review', 'accept')<CR>".to_owned(),
+        ),
+    ] {
+        let buf = s.buffer();
+        s.engine
+            .handle
+            .command(&format!("let g:view_channels = {record}"))
+            .unwrap();
+        s.show(buf, &[replacement(1, &["TWO"], &["hunk 1/1"])], 1, false);
+        let keys = s.buffer_keys(buf);
+        assert!(keys.contains(&want), "{record}: {keys:?}");
+    }
+}
+
 /// The keys are the review's, they are the buffer's alone, and the review
 /// takes every one of them back when it ends -- a buffer left holding one
 /// would answer for a review that is gone.

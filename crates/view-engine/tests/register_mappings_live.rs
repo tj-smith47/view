@@ -675,6 +675,133 @@ fn a_registration_leaves_out_the_users_keys_it_claimed() {
     assert!(!keys.iter().any(|k| k == "<Space>ff"), "{keys:?}");
 }
 
+/// With no record of views, as in a default session, or with a record
+/// holding no other live view, a key sends the one notification to the
+/// channel that registered it, as it always has; beside another live view
+/// it sends through `view_send`, to every view in the record.
+#[test]
+fn a_key_notifies_its_channel_alone_and_every_view_beside_another() {
+    let (engine, channel, rx, _pump, _cutover) = spawn_attached();
+    let specs = [MappingSpec {
+        feature: "picker",
+        lhs: Cow::Borrowed("<M-p>"),
+        verb: "files",
+        rhs: Rhs::Invoke,
+    }];
+    let rhs = || engine.handle.eval_str("maparg('<M-p>', 'n')").unwrap();
+    let baked = format!("<Cmd>call rpcnotify({channel}, 'view_invoke', 'picker', 'files')<CR>");
+    let other = engine.handle.eval_str("jobstart(['cat'])").unwrap();
+    for (record, shared) in [
+        (None, false),
+        (Some(format!("[{channel}]")), false),
+        (Some(format!("[{channel}, 999999]")), false),
+        (Some(format!("[{channel}, {other}]")), true),
+    ] {
+        if let Some(record) = &record {
+            engine
+                .handle
+                .command(&format!("let g:view_channels = {record}"))
+                .unwrap();
+        }
+        engine.handle.register_mappings(&specs, channel).unwrap();
+        let _ = next_claims(&rx);
+        let want = if shared {
+            "<Cmd>lua view_send('view_invoke', 'picker', 'files')<CR>".to_owned()
+        } else {
+            baked.clone()
+        };
+        assert_eq!(rhs(), want, "record {record:?}");
+    }
+    engine.handle.input("<M-p>").unwrap();
+    assert_eq!(
+        next_invoke(&rx),
+        ("picker".to_string(), "files".to_string())
+    );
+}
+
+/// Where `g:view_channels` is set, `:View` and the line report reach every
+/// view in it, whichever view registered the command last.
+#[test]
+fn a_view_line_reaches_every_view_in_the_record() {
+    let (engine, channel, rx, _pump, _cutover) = spawn_attached();
+    let other: u64 = engine
+        .handle
+        .eval_str("jobstart(['cat'])")
+        .unwrap()
+        .parse()
+        .unwrap();
+    engine.handle.register_mappings(&[], other).unwrap();
+    let _ = next_claims(&rx);
+    engine
+        .handle
+        .command(&format!("let g:view_channels = [{other}, {channel}]"))
+        .unwrap();
+    engine.handle.input(":View picker files<CR>").unwrap();
+    assert_eq!(
+        until_line_ran(&rx),
+        ["invoke picker files", "ran View picker files"]
+    );
+}
+
+/// While another live view is in `g:view_channels`, a registration only
+/// adds or replaces view's keys and never reads one as the user's, and the
+/// registration of a view left alone puts back what the keys shadowed.
+#[test]
+fn a_registration_beside_another_view_keeps_the_keys_and_what_they_shadowed() {
+    let (engine, channel, rx, _pump, _cutover) = spawn_attached();
+    engine
+        .handle
+        .command("nnoremap <M-x> :let g:mine = 1<CR>")
+        .unwrap();
+    let both = [chord("<M-x>"), chord("<M-y>")];
+    engine.handle.register_mappings(&both, channel).unwrap();
+    let _ = next_claims(&rx);
+    let other = engine.handle.eval_str("jobstart(['cat'])").unwrap();
+    engine
+        .handle
+        .command(&format!("let g:view_channels = [{channel}, {other}]"))
+        .unwrap();
+    let rhs = |lhs: &str| {
+        engine
+            .handle
+            .eval_str(&format!("maparg('{lhs}', 'n')"))
+            .unwrap()
+    };
+
+    engine.handle.register_mappings(&[], channel).unwrap();
+    let _ = next_claims(&rx);
+    assert_eq!(
+        rhs("<M-x>"),
+        "<C-W>h",
+        "a pass beside another view removed a key"
+    );
+    assert_eq!(
+        rhs("<M-y>"),
+        "<C-W>h",
+        "a pass beside another view removed a key"
+    );
+
+    engine.handle.register_mappings(&both, channel).unwrap();
+    let had = |claimed: &[view_core::native::mappings::MappingClaim], lhs: &str| {
+        claimed
+            .iter()
+            .find(|c| c.lhs == lhs)
+            .map(|c| c.had_user_mapping)
+    };
+    let claimed = next_claims(&rx);
+    assert_eq!(had(&claimed, "<M-x>"), Some(true), "{claimed:?}");
+    assert_eq!(had(&claimed, "<M-y>"), Some(false), "{claimed:?}");
+
+    engine
+        .handle
+        .command(&format!("let g:view_channels = [{channel}]"))
+        .unwrap();
+    engine.handle.register_mappings(&[], channel).unwrap();
+    let _ = next_claims(&rx);
+    assert_eq!(rhs("<M-x>"), ":let g:mine = 1<CR>");
+    assert_eq!(rhs("<M-y>"), "");
+}
+
 /// The next `Msg::UserMappingsRead` on `rx`, every other message discarded.
 fn next_user_keys(rx: &mpsc::Receiver<Msg>) -> (Vec<String>, Option<Duration>) {
     loop {

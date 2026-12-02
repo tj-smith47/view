@@ -132,7 +132,7 @@ impl From<&Cli> for Overrides {
             // leaving it off, not by writing `--single-grid false`
             single_grid: cli.single_grid.then_some(true),
             panes: cli.panes.map(Option::<Panes>::from),
-            detachable: (cli.detachable || cli.session.is_some()).then_some(true),
+            detachable: cli.sessions.detachable().then_some(true),
         }
     }
 }
@@ -224,13 +224,8 @@ struct Cli {
     /// differently than nvim would.
     #[arg(long)]
     single_grid: bool,
-    /// Runs the editor as a session that keeps running when view detaches
-    /// from it or loses its terminal, named after the working directory.
-    #[arg(long)]
-    detachable: bool,
-    /// Runs the editor as the detachable session `NAME`.
-    #[arg(long, value_name = "NAME")]
-    session: Option<String>,
+    #[command(flatten)]
+    sessions: sessions::SessionArgs,
     /// Reports the terminal capabilities this session resolved and where
     /// they came from, the whole config registry and the desktop chord
     /// modifier row, to stdout, and exits without opening a session.
@@ -1144,8 +1139,12 @@ fn main() -> Result<()> {
     // what keeps forking it out of the spawn the startup budget measures
     view_proc::prepare_to_tie_children();
     let mut cli = Cli::parse();
+    cli.sessions.return_dashed_values(&mut cli.passthrough);
     if let Some(register) = cli.print_clipboard {
         return print_clipboard(register);
+    }
+    if let Some(code) = sessions::run_command(&cli.sessions)? {
+        std::process::exit(code);
     }
     deny_incoherent_remote(&cli)?;
     // read and resolved ahead of the spawn, not after it: the editor the
@@ -1173,7 +1172,10 @@ fn main() -> Result<()> {
     }
     let cfg = engine_config(&cli, &resolved.engine);
     let detachable = resolved.engine.detachable.value;
-    let (cfg, session) = sessions::Session::place(cfg, cli.session.as_deref(), detachable)?;
+    let (cfg, session) = match sessions::Session::place(cfg, &cli.sessions, detachable)? {
+        Ok(placed) => placed,
+        Err(code) => std::process::exit(code),
+    };
     // read off the config rather than re-derived from `cli`: the client this
     // resolves is the client the spawn below runs, and the spec is gone once
     // `attach_in_background` consumes the config it belongs to
@@ -2437,8 +2439,14 @@ mod tests {
                 "view_proc::record_refusals_with",
                 "view_proc::prepare_to_tie_children",
                 "Cli::parse",
+                "return_dashed_values",
                 "Some",
                 "print_clipboard",
+                // `--list` and `--kill` run no engine, and return at once
+                // without either
+                "Some",
+                "sessions::run_command",
+                "std::process::exit",
                 "deny_incoherent_remote",
                 "resolve_config_path",
                 "load_view_config",
@@ -2451,7 +2459,11 @@ mod tests {
                 "print_caps_and_exit",
                 "engine_config",
                 "sessions::Session::place",
-                "as_deref",
+                // a refused `--connect` exits with its status, before any
+                // engine
+                "Ok",
+                "Err",
+                "std::process::exit",
                 "remote",
                 "cloned",
                 "Some",
@@ -3280,6 +3292,29 @@ mod tests {
             version, None,
             "the version flag reclaimed a short form; nvim's -V passthrough \
              breaks the moment it does"
+        );
+    }
+
+    #[test]
+    fn a_word_starting_with_a_dash_is_never_the_connect_target() {
+        let parsed = |argv: &[&str]| {
+            let mut cli = Cli::try_parse_from(argv.iter().copied()).unwrap();
+            cli.sessions.return_dashed_values(&mut cli.passthrough);
+            let rest: Vec<String> = cli
+                .passthrough
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            (cli.sessions.connect, rest)
+        };
+        let editor = vec!["-u".to_string(), "init.lua".to_string()];
+        assert_eq!(
+            parsed(&["view", "--connect", "-u", "init.lua"]),
+            (Some(None), editor.clone())
+        );
+        assert_eq!(
+            parsed(&["view", "--connect", "notes", "-u", "init.lua"]),
+            (Some(Some("notes".to_string())), editor)
         );
     }
 

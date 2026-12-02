@@ -301,6 +301,11 @@ pub enum Msg {
     LineReportRestored {
         armed: u64,
     },
+    /// How many views share this connection's server, sent to each of them
+    /// whenever one joins or leaves it.
+    ViewsAttached {
+        count: u64,
+    },
     /// The async answer to one [`RpcCall::ProbeSwapRecovery`]: what this
     /// connection's engine replayed out of a swap file while it was
     /// starting, whether it wrote its own report about doing so, and the

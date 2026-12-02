@@ -222,8 +222,10 @@ const TRIGGERS: [&str; 14] = [
 fn every_trigger_the_chunk_asks_for_is_registered_with_nvim() {
     let session = Session::start("registered", "");
 
-    let registered =
-        session.eval("join(map(nvim_get_autocmds({'group': 'view_bridge'}), 'v:val.event'), ',')");
+    let registered = session.eval(&format!(
+        "join(map(nvim_get_autocmds({{'group': 'view_bridge_{}'}}), 'v:val.event'), ',')",
+        session.engine.api_info.channel_id
+    ));
     let held: Vec<&str> = registered.split(',').collect();
 
     for trigger in TRIGGERS {
@@ -241,8 +243,10 @@ fn every_trigger_the_chunk_asks_for_is_registered_with_nvim() {
 fn the_colorscheme_hook_is_held_once_after_startup() {
     let session = Session::start("rehooked", "");
     assert_eq!(session.eval("v:vim_did_enter"), "1");
-    let hooks =
-        session.eval("len(nvim_get_autocmds({'group': 'view_bridge', 'event': 'ColorScheme'}))");
+    let hooks = session.eval(&format!(
+        "len(nvim_get_autocmds({{'group': 'view_bridge_{}', 'event': 'ColorScheme'}}))",
+        session.engine.api_info.channel_id
+    ));
     assert_eq!(hooks, "1", "the group holds {hooks} ColorScheme hooks");
 }
 

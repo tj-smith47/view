@@ -77,7 +77,7 @@
 /// [`EngineHandle::register_bridge`]: crate::handle::EngineHandle::register_bridge
 pub(crate) const REGISTER_WINDOW_STATUS_CHUNK: &str = "\
 local channel = ...
-local group = vim.api.nvim_create_augroup('view_window_status',
+local group = vim.api.nvim_create_augroup('view_window_status_' .. channel,
   { clear = true })
 local pending, armed = {}, false
 local counted = rawget(vim, 'diagnostic') ~= nil
@@ -105,7 +105,7 @@ local function report(win)
       name = name:match('^[^%s;]+') or name
     end
   end
-  vim.rpcnotify(channel, 'view_bridge', 'window', win, buf,
+  pcall(vim.rpcnotify, channel, 'view_bridge', 'window', win, buf,
     vim.fn.fnamemodify(name, ':t'),
     vim.bo[buf].modified, cursor[1], cursor[2] + 1, errors, warnings,
     buftype, vim.bo[buf].filetype, vim.fn.getwininfo(win)[1].loclist,

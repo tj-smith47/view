@@ -12,277 +12,22 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use portable_pty::CommandBuilder;
+mod common;
+
+use common::sessions::{
+    assert_refused, beside, command_of, dirs, eventually, init_lua, launch, launch_with, run_view,
+    running_process, sessions_dir, Launch, ServerGuard, BUDGET, EXIT_BOUND, MARKER, PICKER,
+};
+use common::{channel_group_autocmds, try_remote_expr, wait_until};
 use view_core::msg::{EngineRequest, Msg, ReplyValue};
 use view_engine::process::{AttachTarget, EngineAddr, EngineConfig};
 use view_engine::Engine;
-use view_oracle::PtySession;
 use view_test_support::{host_deadline, ScratchDir};
-
-const COLS: u16 = 120;
-const ROWS: u16 = 30;
-
-/// The line the fixture writes at `VimEnter`.
-const MARKER: &str = "SESSION MARKER";
-
-/// How long a launch, a respawn or an exit may take.
-const BUDGET: Duration = Duration::from_secs(20);
-
-/// How long view may take to exit on a lost terminal: under the engine's
-/// `JOB_KILL_GRACE`, which only a quit waits out.
-const EXIT_BOUND: Duration = Duration::from_millis(2000);
-
-/// How long an outside `nvim --server` client may run before it is killed.
-const CLIENT_BUDGET: Duration = Duration::from_secs(10);
-
-/// One launch: its scratch home, the runtime directory its sessions live
-/// under, and its pty session.
-struct Launch {
-    home: ScratchDir,
-    runtime: ScratchDir,
-    session: PtySession,
-}
-
-/// Kills the server a session's pid file names, once its command line
-/// shows an nvim, when the test ends on any path. Made before the launch
-/// and declared before it, so it runs after the session is dropped.
-struct ServerGuard {
-    pid_file: PathBuf,
-    seen: Vec<u32>,
-}
-
-impl ServerGuard {
-    fn new(runtime: &Path, name: &str) -> Self {
-        Self {
-            pid_file: sessions_dir(runtime).join(format!("{name}.pid")),
-            seen: Vec::new(),
-        }
-    }
-
-    /// The pid in the pid file, remembered for the drop.
-    fn pid(&mut self) -> Option<u32> {
-        let pid = std::fs::read_to_string(&self.pid_file)
-            .ok()?
-            .trim()
-            .parse()
-            .ok()?;
-        if !self.seen.contains(&pid) {
-            self.seen.push(pid);
-        }
-        Some(pid)
-    }
-}
-
-impl Drop for ServerGuard {
-    fn drop(&mut self) {
-        let _ = self.pid();
-        for pid in &self.seen {
-            if running_process(*pid) && command_of(*pid).contains("nvim") {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .stderr(Stdio::null())
-                    .status();
-            }
-        }
-    }
-}
-
-fn sessions_dir(runtime: &Path) -> PathBuf {
-    runtime.join("view").join("sessions")
-}
-
-/// A config that shows [`MARKER`] at `VimEnter`.
-fn init_lua() -> String {
-    format!(
-        r#"vim.api.nvim_create_autocmd("VimEnter", {{ once = true, callback = function()
-  vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ "{MARKER}" }})
-  vim.bo.modified = false
-end }})
-"#
-    )
-}
-
-/// The scratch home and runtime directory of a launch, made before the
-/// guard so the guard can name the pid file.
-fn dirs(label: &str) -> (ScratchDir, ScratchDir) {
-    let home = ScratchDir::new(label).unwrap();
-    let runtime = ScratchDir::for_sockets(&format!("{label}-run")).unwrap();
-    (home, runtime)
-}
-
-/// Starts the view binary with `args` ahead of its config, in `cwd` under
-/// its home, every root it writes under scratch directories.
-fn launch(home: ScratchDir, runtime: ScratchDir, args: &[&str], cwd: &str) -> Launch {
-    launch_with(home, runtime, args, cwd, &init_lua())
-}
-
-/// [`launch`] with `config` as the config.
-fn launch_with(
-    home: ScratchDir,
-    runtime: ScratchDir,
-    args: &[&str],
-    cwd: &str,
-    config: &str,
-) -> Launch {
-    let init = home.join("init.lua");
-    std::fs::write(&init, config).unwrap();
-    let dir = home.join(cwd);
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_view"));
-    cmd.args(["--tier", "full"]);
-    cmd.args(args);
-    cmd.arg("-u");
-    cmd.arg(&init);
-    cmd.cwd(&dir);
-    for (name, sub) in [
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_CACHE_HOME", "cache"),
-    ] {
-        let path = home.join(sub);
-        std::fs::create_dir_all(&path).unwrap();
-        cmd.env(name, path);
-    }
-    cmd.env("XDG_RUNTIME_DIR", runtime.path());
-    let session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
-    Launch {
-        home,
-        runtime,
-        session,
-    }
-}
-
-impl Launch {
-    fn socket(&self, name: &str) -> PathBuf {
-        sessions_dir(self.runtime.path()).join(format!("{name}.sock"))
-    }
-
-    fn address(&self, name: &str) -> String {
-        self.socket(name).display().to_string()
-    }
-
-    fn type_keys(&mut self, keys: &str) {
-        self.session.send(keys.as_bytes()).unwrap();
-    }
-
-    fn shows(&mut self, text: &str) -> bool {
-        let text = text.to_owned();
-        wait_until(&mut self.session, BUDGET, |session| {
-            session.screen().contains(&text)
-        })
-    }
-
-    fn assert_shows(&mut self, text: &str) {
-        assert!(
-            self.shows(text),
-            "the screen never showed {text:?}:\n{}",
-            self.session.screen()
-        );
-    }
-
-    /// Waits for view to exit and returns its exit code.
-    fn exit_code(&mut self) -> u32 {
-        let status = self.session.wait_for_exit(host_deadline(BUDGET));
-        let screen = self.session.screen();
-        status
-            .unwrap_or_else(|| panic!("view did not exit; screen:\n{screen}"))
-            .exit_code()
-    }
-
-    /// Types unsaved text into the session and waits for it on screen.
-    fn edit_unsaved(&mut self) {
-        self.assert_shows(MARKER);
-        self.type_keys("ggIunsaved \x1b");
-        self.assert_shows("unsaved SESSION");
-    }
-}
-
-/// Whether `pid` is a process that has not exited: a zombie has exited.
-fn running_process(pid: u32) -> bool {
-    Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-        .is_ok_and(|out| {
-            let stat = String::from_utf8_lossy(&out.stdout);
-            !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
-        })
-}
-
-/// The command line of `pid`, through `ps`.
-fn command_of(pid: u32) -> String {
-    Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-        .unwrap_or_default()
-}
-
-/// Waits until `ready` holds, re-checking every 20 ms.
-fn eventually(mut ready: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + host_deadline(BUDGET);
-    while !ready() {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    true
-}
-
-/// What `nvim --server address --remote-expr expr` printed, or `None` when
-/// the server did not answer. Killed and reaped at [`CLIENT_BUDGET`].
-fn try_remote_expr(address: &str, expr: &str) -> Option<String> {
-    let mut child = Command::new("nvim")
-        .args(["--server", address, "--remote-expr", expr])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
-        let _ = tx.send(out);
-    });
-    let answer = rx.recv_timeout(host_deadline(CLIENT_BUDGET));
-    if answer.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait().ok()?;
-    let out = answer.ok()?;
-    status.success().then(|| out.trim().to_owned())
-}
-
-/// Blocks on `session`'s output until `ready` holds, re-checking at each
-/// chunk view writes and at least every 50 ms.
-fn wait_until(
-    session: &mut PtySession,
-    budget: Duration,
-    mut ready: impl FnMut(&mut PtySession) -> bool,
-) -> bool {
-    let deadline = Instant::now() + host_deadline(budget);
-    loop {
-        if ready(session) {
-            return true;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return false;
-        }
-        let mut first = true;
-        let _ = session.wait_for_screen(remaining.min(Duration::from_millis(50)), |_| {
-            !std::mem::take(&mut first)
-        });
-    }
-}
 
 /// Asserts the server at `address` still runs with the unsaved text and
 /// nothing of view's: no `g:view`, no bridge autocmds.
@@ -302,7 +47,7 @@ fn assert_left_clean_with_unsaved_text(address: &str) {
         "g:view outlived view's channel"
     );
     assert_eq!(
-        try_remote_expr(address, "exists('#view_bridge')").as_deref(),
+        channel_group_autocmds(address, "view_bridge_").as_deref(),
         Some("0"),
         "the bridge group outlived view's channel"
     );
@@ -330,7 +75,11 @@ fn assert_a_second_attach_gets_a_working_bridge(sock: &Path) {
     }
     let address = sock.display().to_string();
     assert_eq!(
-        try_remote_expr(&address, "exists('#view_bridge')").as_deref(),
+        try_remote_expr(
+            &address,
+            &format!("exists('#view_bridge_{}')", engine.api_info.channel_id)
+        )
+        .as_deref(),
         Some("1"),
         "the second attach registered no bridge"
     );
@@ -365,6 +114,24 @@ fn typed_detach_in_a_detachable_session_leaves_the_server_running() {
     view.assert_shows("Detached from session 'work'. Reattach: view --connect work");
     assert!(running_process(pid), "the server stopped with view");
     assert_left_clean_with_unsaved_text(&view.address("work"));
+}
+
+/// A view alone on its server acts on its own keys, in a detachable session
+/// and in a default one.
+#[test]
+fn a_view_key_acts_in_a_view_alone_on_its_server() {
+    for (label, args) in [
+        ("sessions-key-detachable", &["--detachable"][..]),
+        ("sessions-key-default", &[][..]),
+    ] {
+        let (home, runtime) = dirs(label);
+        let mut guard = ServerGuard::new(runtime.path(), "notes");
+        let mut view = launch(home, runtime, args, "notes");
+        view.assert_shows(MARKER);
+        let _ = guard.pid();
+        view.type_keys("\\ff");
+        view.assert_shows(PICKER);
+    }
 }
 
 #[test]
@@ -610,6 +377,114 @@ fn typed_detach_on_a_guest_returns_to_the_session() {
     );
 }
 
+/// Asserts the server at `address` answers and holds no group, global or
+/// key of view's.
+fn assert_nothing_of_views_left(address: &str) {
+    assert!(
+        eventually(|| try_remote_expr(address, "exists('g:view')").as_deref() == Some("0")),
+        "g:view outlived the last view"
+    );
+    assert_eq!(
+        try_remote_expr(address, "exists('g:view_channels')").as_deref(),
+        Some("0"),
+        "the record outlived the last view"
+    );
+    assert_eq!(
+        channel_group_autocmds(address, "view_\\w\\+_").as_deref(),
+        Some("0"),
+        "a group of view's outlived the last view"
+    );
+    assert_eq!(
+        try_remote_expr(address, "maparg('\\ff', 'n')").as_deref(),
+        Some(""),
+        "view's keys outlived the last view"
+    );
+    assert_eq!(
+        try_remote_expr(address, "exists('g:clipboard')").as_deref(),
+        Some("0"),
+        "view's clipboard provider outlived the last view"
+    );
+}
+
+/// A view whose only engine is a server reached with `--connect` by path
+/// leaves it on `:detach` and on `:View session detach`, exits 0 and says
+/// where the server is; the server keeps running with its buffer and
+/// nothing of view's.
+#[test]
+fn detach_from_a_server_reached_by_path_ends_view() {
+    let far = ScratchDir::for_sockets("sessions-path-detach").unwrap();
+    let sock = far.join("g.sock");
+    let mut other = guest(&sock);
+    let address = sock.display().to_string();
+    let runtime = ScratchDir::for_sockets("sessions-path-detach-run").unwrap();
+    for (label, typed) in [
+        ("sessions-path-detach-1", ":detach\r"),
+        ("sessions-path-detach-2", ":View session detach\r"),
+    ] {
+        let (_home, mut view) = beside(runtime.path(), label, &["--connect", &address]);
+        assert!(
+            wait_until(&mut view, BUDGET, |s| s.screen().contains("GUEST LINE")),
+            "the view never showed the server's buffer:\n{}",
+            view.screen()
+        );
+        view.send(typed.as_bytes()).unwrap();
+        let status = view.wait_for_exit(host_deadline(BUDGET));
+        let screen = view.screen();
+        let status = status.unwrap_or_else(|| panic!("{typed:?} never ended view:\n{screen}"));
+        assert_eq!(status.exit_code(), 0, "{typed:?} is no clean exit");
+        assert!(
+            screen.contains(&format!(
+                "Detached from {address}. Reattach: view --connect {address}"
+            )),
+            "{typed:?} printed no line saying where the server is:\n{screen}"
+        );
+        assert!(
+            other.0.try_wait().unwrap().is_none(),
+            "the server stopped with {typed:?}"
+        );
+        assert_eq!(
+            try_remote_expr(&address, "getline(1)").as_deref(),
+            Some("GUEST LINE")
+        );
+        assert_nothing_of_views_left(&address);
+    }
+}
+
+/// A view whose only engine is a session reached with `--connect NAME`
+/// leaves it on a typed `:detach`, exits 0 and says how to reattach; the
+/// server keeps running with its unsaved text and nothing of view's.
+#[test]
+fn typed_detach_from_a_session_reached_by_name_ends_view() {
+    let (home, runtime) = dirs("sessions-name-detach");
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let mut view = launch(home, runtime, &["--detachable"], "notes");
+    view.detach_unsaved();
+    let pid = guard.pid().unwrap();
+    let (_home, mut again) = beside(
+        view.runtime.path(),
+        "sessions-name-detach-2",
+        &["--connect", "notes"],
+    );
+    assert!(
+        wait_until(&mut again, BUDGET, |s| s.screen().contains(MARKER)),
+        "the view never showed the session's buffer:\n{}",
+        again.screen()
+    );
+    again.send(b":detach\r").unwrap();
+    let status = again.wait_for_exit(host_deadline(BUDGET));
+    let screen = again.screen();
+    let status = status.unwrap_or_else(|| panic!("a typed :detach never ended view:\n{screen}"));
+    assert_eq!(status.exit_code(), 0, "a detach is a clean exit");
+    assert!(
+        screen.contains("Detached from session 'notes'. Reattach: view --connect notes"),
+        "the detach printed no reattach line:\n{screen}"
+    );
+    assert!(running_process(pid), "the server stopped with view");
+    let address = view.address("notes");
+    assert_left_clean_with_unsaved_text(&address);
+    assert_nothing_of_views_left(&address);
+}
+
 /// A config that shows [`MARKER`] and then hangs in `VimLeave`.
 fn hanging_init_lua() -> String {
     format!(
@@ -723,4 +598,262 @@ fn cquit_in_a_detachable_session_exits_with_its_status() {
         eventually(|| !running_process(pid)),
         "the server outlived :cq"
     );
+}
+
+#[test]
+fn list_shows_a_detached_session_with_its_unsaved_count() {
+    let (home, runtime) = dirs("sessions-list");
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let mut view = launch(home, runtime, &["--detachable"], "notes");
+    view.detach_unsaved();
+    let pid = guard.pid().unwrap();
+    let ran = view.run_cli(&["--list"]);
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.err);
+    assert_eq!(
+        ran.out,
+        format!("  notes   pid {pid}  ~/notes   1 unsaved   detached\n")
+    );
+}
+
+#[test]
+fn list_with_no_session_prints_nothing() {
+    let (home, runtime) = dirs("sessions-list-none");
+    let ran = run_view(runtime.path(), home.path(), &["--list"]);
+    assert_eq!((ran.code, ran.out.as_str()), (Some(0), ""), "{}", ran.err);
+}
+
+/// A socket nothing listens on is a server that died: a list removes it
+/// and its pid file, and does not show it.
+#[test]
+fn list_drops_a_stale_socket() {
+    let (home, runtime) = dirs("sessions-list-stale");
+    let _ = run_view(runtime.path(), home.path(), &["--list"]);
+    let dir = sessions_dir(runtime.path());
+    let sock = dir.join("gone.sock");
+    drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+    std::fs::write(dir.join("gone.pid"), "1\n").unwrap();
+    let ran = run_view(runtime.path(), home.path(), &["--list"]);
+    assert_eq!((ran.code, ran.out.as_str()), (Some(0), ""), "{}", ran.err);
+    assert!(!sock.exists(), "the stale socket was kept");
+    assert!(
+        !dir.join("gone.pid").exists(),
+        "the stale pid file was kept"
+    );
+}
+
+/// The screen a reattach shows holds the unsaved text on the first frame
+/// that shows the buffer.
+#[test]
+fn connect_restores_the_screen_with_unsaved_text() {
+    let (home, runtime) = dirs("sessions-connect");
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let mut view = launch(home, runtime, &["--detachable"], "notes");
+    view.detach_unsaved();
+    let pid = guard.pid().unwrap();
+    let (_home, mut again) = beside(
+        view.runtime.path(),
+        "sessions-connect-2",
+        &["--connect", "notes"],
+    );
+    assert!(
+        wait_until(&mut again, BUDGET, |s| s.screen().contains(MARKER)),
+        "the reattach never showed the buffer:\n{}",
+        again.screen()
+    );
+    assert!(
+        again.screen().contains("unsaved SESSION MARKER"),
+        "the first frame lost the unsaved text:\n{}",
+        again.screen()
+    );
+    again.send(b"ggIagain \x1b").unwrap();
+    let address = view.address("notes");
+    assert!(
+        eventually(|| try_remote_expr(&address, "getline(1)").as_deref()
+            == Some("again unsaved SESSION MARKER")),
+        "the reattached view does not edit the session's server"
+    );
+    again.send(b":View session detach\r").unwrap();
+    let status = again.wait_for_exit(host_deadline(BUDGET));
+    assert_eq!(status.map(|status| status.exit_code()), Some(0));
+    assert!(
+        again.screen().contains("Detached from session 'notes'"),
+        "a reattached session is not detachable:\n{}",
+        again.screen()
+    );
+    assert!(running_process(pid), "the server stopped");
+}
+
+/// `--connect` alone takes the only session, and attaches beside a view
+/// already on it.
+#[test]
+fn connect_beside_an_attached_view_counts_both() {
+    let (home, runtime) = dirs("sessions-beside");
+    let mut guard = ServerGuard::new(runtime.path(), "work");
+    let mut view = launch(home, runtime, &["--session", "work"], ".");
+    view.assert_shows(MARKER);
+    let pid = guard.pid().unwrap();
+    view.assert_shows("╰ 1:1 ");
+    let before = view.session.screen();
+    let (_home, mut second) = beside(view.runtime.path(), "sessions-beside-2", &["--connect"]);
+    assert!(
+        wait_until(&mut second, BUDGET, |s| s.screen().contains(MARKER)),
+        "the second view never showed the buffer:\n{}",
+        second.screen()
+    );
+    assert_eq!(
+        view.session.screen(),
+        before,
+        "the second view moved the first one's screen"
+    );
+    let listed = |view: &Launch, uis: &str| {
+        let wanted = format!("  work   pid {pid}  ~   0 unsaved   {uis}\n");
+        eventually(|| view.run_cli(&["--list"]).out == wanted)
+    };
+    assert!(
+        listed(&view, "attached (2)"),
+        "{}",
+        view.run_cli(&["--list"]).out
+    );
+    second.send(b":View session detach\r").unwrap();
+    assert!(second.wait_for_exit(host_deadline(BUDGET)).is_some());
+    assert!(
+        listed(&view, "attached (1)"),
+        "{}",
+        view.run_cli(&["--list"]).out
+    );
+    view.type_keys("ggIfirst \x1b");
+    view.assert_shows("first SESSION");
+}
+
+#[test]
+fn connect_with_no_session_running_says_how_to_start_one() {
+    let (home, runtime) = dirs("sessions-connect-none");
+    let ran = run_view(runtime.path(), home.path(), &["--connect"]);
+    assert_refused(
+        &ran,
+        "no sessions are running. Start one with view --detachable.",
+    );
+}
+
+/// A name nothing answers for is refused in one line, and a stale socket
+/// and pid file at the name are removed.
+#[test]
+fn connect_to_a_session_that_is_not_running_names_it() {
+    let (home, runtime) = dirs("sessions-connect-gone");
+    let _ = run_view(runtime.path(), home.path(), &["--list"]);
+    let dir = sessions_dir(runtime.path());
+    drop(std::os::unix::net::UnixListener::bind(dir.join("gone.sock")).unwrap());
+    std::fs::write(dir.join("gone.pid"), "1\n").unwrap();
+    let ran = run_view(runtime.path(), home.path(), &["--connect", "gone"]);
+    assert_refused(&ran, "no session 'gone' is running");
+    assert!(!dir.join("gone.sock").exists() && !dir.join("gone.pid").exists());
+    let ran = run_view(runtime.path(), home.path(), &["--connect", "nobody"]);
+    assert_refused(&ran, "no session 'nobody' is running");
+}
+
+#[test]
+fn a_session_on_another_host_is_refused_for_now() {
+    let (home, runtime) = dirs("sessions-remote");
+    for args in [&["--connect", "devbox:notes"][..], &["--list", "devbox"]] {
+        let ran = run_view(runtime.path(), home.path(), args);
+        assert_refused(&ran, "sessions on another host are not available yet");
+    }
+}
+
+#[test]
+fn kill_refuses_with_unsaved_buffers() {
+    let (home, runtime) = dirs("sessions-kill-unsaved");
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let mut view = launch(home, runtime, &["--detachable"], "notes");
+    view.edit_unsaved();
+    view.type_keys(":file notes.md\r");
+    view.detach();
+    let pid = guard.pid().unwrap();
+    let ran = view.run_cli(&["--kill", "notes"]);
+    assert_refused(
+        &ran,
+        "session 'notes' has unsaved changes: notes.md. Use --force to discard them.",
+    );
+    assert!(running_process(pid), "a refused kill stopped the server");
+    assert_left_clean_with_unsaved_text(&view.address("notes"));
+}
+
+#[test]
+fn kill_force_leaves_no_process_socket_or_pid_file() {
+    let (home, runtime) = dirs("sessions-kill-force");
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let mut view = launch(home, runtime, &["--detachable"], "notes");
+    view.detach_unsaved();
+    let pid = guard.pid().unwrap();
+    let ran = view.run_cli(&["--kill", "notes", "--force"]);
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (Some(0), "", "")
+    );
+    assert!(
+        eventually(|| !running_process(pid)),
+        "the server outlived --force"
+    );
+    assert!(!view.socket("notes").exists(), "the socket was left");
+    assert!(!guard.pid_file.exists(), "the pid file was left");
+}
+
+#[test]
+fn kill_of_a_clean_session_stops_it_and_prints_nothing() {
+    let (home, runtime) = dirs("sessions-kill-clean");
+    let mut guard = ServerGuard::new(runtime.path(), "work");
+    let mut view = launch(home, runtime, &["--session", "work"], ".");
+    view.assert_shows(MARKER);
+    view.detach();
+    let pid = guard.pid().unwrap();
+    let ran = view.run_cli(&["--kill", "work"]);
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (Some(0), "", "")
+    );
+    assert!(
+        eventually(|| !running_process(pid)),
+        "the server outlived the kill"
+    );
+    assert!(!view.socket("work").exists(), "the socket was left");
+    assert!(!guard.pid_file.exists(), "the pid file was left");
+    let ran = view.run_cli(&["--kill", "work"]);
+    assert_refused(&ran, "no session 'work' is running");
+}
+
+/// A stopped server is listed as not answering and kept; `--kill` refuses
+/// it, and `--kill --force` kills it by its recorded pid.
+#[test]
+fn kill_force_stops_a_wedged_server() {
+    let (home, runtime) = dirs("sessions-kill-wedged");
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let mut view = launch(home, runtime, &["--detachable"], "notes");
+    view.detach_unsaved();
+    let pid = guard.pid().unwrap();
+    let _ = Command::new("kill")
+        .args(["-STOP", &pid.to_string()])
+        .status();
+    let ran = view.run_cli(&["--list"]);
+    assert_eq!(ran.out, format!("  notes   pid {pid}  not answering\n"));
+    assert!(
+        view.socket("notes").exists(),
+        "a list removed a wedged session"
+    );
+    let ran = view.run_cli(&["--kill", "notes"]);
+    assert_refused(
+        &ran,
+        "session 'notes' does not answer. Use --force to kill it.",
+    );
+    assert!(
+        running_process(pid),
+        "an unforced kill signalled the server"
+    );
+    let ran = view.run_cli(&["--kill", "notes", "--force"]);
+    assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
+    assert!(
+        eventually(|| !running_process(pid)),
+        "the wedged server outlived --force"
+    );
+    assert!(!view.socket("notes").exists(), "the socket was left");
+    assert!(!guard.pid_file.exists(), "the pid file was left");
 }

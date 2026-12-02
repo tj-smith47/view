@@ -153,8 +153,10 @@ use crate::handle::{EngineError, EngineHandle};
 ///
 /// `WinNew` and `BufEnter` run on every window made and every buffer
 /// entered, a Lua call each that sets a variable or two.
-pub(super) const OPEN_HANDOFF_CHUNK: &str = "\
-local channel, patterns = ...
+pub(super) const OPEN_HANDOFF_CHUNK: &str = concat!(
+    "local channel, patterns = ...\n",
+    view_send_lua!(),
+    "\
 local group = vim.api.nvim_create_augroup('view_open', { clear = true })
 local fresh, leaving = nil, {}
 vim.api.nvim_create_autocmd('WinNew', {
@@ -207,7 +209,7 @@ local function claimed(paths, events, catch_all)
           .. (au.group_name or '')
         if not skipped[key] then
           skipped[key] = true
-          pcall(vim.rpcnotify, channel, 'view_bridge', 'open_pattern_skipped',
+          send_own('view_bridge', 'open_pattern_skipped',
             au.event, au.pattern, au.group_name or '')
         end
       elseif names(rx, au.pattern, paths)
@@ -767,7 +769,7 @@ vim.api.nvim_create_autocmd('BufReadCmd', {
       back, alt = leaving[back].back, leaving[back].alt
     end
     leaving[buf] = { back = back, alt = alt }
-    vim.rpcnotify(channel, 'view_bridge', 'open', file)
+    send('view_bridge', 'open', file)
     vim.schedule(function()
       local shown = vim.api.nvim_win_is_valid(win)
         and vim.api.nvim_win_get_buf(win) == buf
@@ -798,7 +800,8 @@ vim.api.nvim_create_autocmd('BufReadCmd', {
       end
     end)
   end,
-})";
+})"
+);
 
 /// The `BufReadCmd` patterns for the classes `image` and `media` turn on,
 /// one per extension in [`IMAGE_EXTS`] and [`MEDIA_EXTS`]. Each letter is

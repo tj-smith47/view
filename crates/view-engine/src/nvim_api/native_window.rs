@@ -168,6 +168,7 @@ end
 /// [`EngineHandle::open_native_window`]: super::EngineHandle::open_native_window
 pub(crate) const OPEN_NATIVE_WINDOW_CHUNK: &str = concat!(
     "local id, split, pct, channel, enter = ...\n",
+    view_send_lua!(),
     native_window_helpers!(),
     "\
 -- the order a shared edge stacks in: named surfaces earlier here draw
@@ -369,7 +370,7 @@ local ok, result = pcall(function()
       if is_scratch(buf) and vim.fn.bufwinid(buf) == -1 then
         pcall(vim.api.nvim_buf_delete, buf, { force = true })
       end
-      pcall(vim.rpcnotify, channel, 'view_bridge', 'native_window_taken',
+      send('view_bridge', 'native_window_taken',
         id, win)
       return true
     end,
@@ -3424,7 +3425,7 @@ fn decode_window_handle(result: &Value) -> Option<view_core::events::WinHandle> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
@@ -3631,7 +3632,7 @@ mod tests {
             "if vim.api.nvim_get_current_win() ~= win or is_ours(entry) then",
             "held[id] = nil",
             "if is_scratch(buf) and vim.fn.bufwinid(buf) == -1 then",
-            "pcall(vim.rpcnotify, channel, 'view_bridge', 'native_window_taken',\n        id, win)",
+            "send('view_bridge', 'native_window_taken',\n        id, win)",
             "return true",
         ] {
             assert!(
@@ -3995,7 +3996,7 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
     }
 
     /// Runs `script` in a headless nvim and returns what it wrote.
-    fn run_lua(script: &str) -> String {
+    pub(crate) fn run_lua(script: &str) -> String {
         run_lua_from(script, false)
     }
 
@@ -4030,8 +4031,8 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
                     "lua _G.view_test_script = io.read('*a')",
                     "-c",
                     "autocmd VimEnter * ++once ++nested lua \
-                     local ok, err = pcall(assert(loadstring( \
-                     _G.view_test_script))) \
+                     local ok, err = pcall(function() assert(loadstring( \
+                     _G.view_test_script))() end) \
                      if not ok then io.stderr:write(tostring(err)) \
                      vim.cmd('cquit') end vim.cmd('qall!')",
                 ]
@@ -4040,7 +4041,7 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
                 [
                     "-c",
                     "lua local ok, err = \
-                     pcall(assert(loadstring(io.read('*a')))) \
+                     pcall(function() assert(loadstring(io.read('*a')))() end) \
                      if not ok then io.stderr:write(tostring(err)) \
                      vim.cmd('cquit') end",
                     "-c",

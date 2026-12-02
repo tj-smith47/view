@@ -833,11 +833,19 @@ pub struct SupervisionState {
     /// changes in, kept until the replacement's final swap reading says which
     /// of them came back.
     unsaved: Vec<String>,
-    /// The name of the detachable session this view runs, `None` for a
-    /// default one.
-    session: Option<String>,
+    /// What a detach leaves running, `None` for a default session.
+    session: Option<DetachTarget>,
     /// The line printed on the shell once the terminal is restored.
     exit_note: Option<String>,
+}
+
+/// The server a detach leaves running, as the shell line names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DetachTarget {
+    /// A detachable session, by name.
+    Session(String),
+    /// An editor reached by its socket path.
+    Socket(String),
 }
 
 impl Default for SupervisionState {
@@ -864,14 +872,25 @@ impl SupervisionState {
     /// Marks this view as running the detachable session `name`, whose
     /// server keeps running when view detaches from it.
     pub fn mark_detachable(&mut self, name: String) {
-        self.session = Some(name);
+        self.session = Some(DetachTarget::Session(name));
     }
 
-    /// The name of the detachable session this view runs, `None` for a
-    /// default one.
+    /// Marks this view as attached to the editor listening on `path`, a
+    /// server it did not start, which keeps running when view detaches
+    /// from it.
+    pub fn mark_connected_socket(&mut self, path: String) {
+        self.session = Some(DetachTarget::Socket(path));
+    }
+
+    /// The name of the detachable session this view runs, or the socket
+    /// path of the server it was attached to by path; `None` for a default
+    /// session.
     #[must_use]
     pub fn detachable_session(&self) -> Option<&str> {
-        self.session.as_deref()
+        match self.session.as_ref()? {
+            DetachTarget::Session(name) => Some(name),
+            DetachTarget::Socket(path) => Some(path),
+        }
     }
 
     /// The line owed to the shell once the terminal is restored, clearing
@@ -1011,14 +1030,26 @@ impl SupervisionState {
     pub fn note_engine_leave(&mut self, exit: ExitInfo, leave: EngineLeave) -> StopVerdict {
         self.exit_code = exit.code;
         match leave {
-            EngineLeave::Unannounced => StopVerdict::Recover,
+            EngineLeave::Unannounced => {
+                // the editor at the path is gone, and the engine a recovery
+                // spawns is view's own
+                if matches!(self.session, Some(DetachTarget::Socket(_))) {
+                    self.session = None;
+                }
+                StopVerdict::Recover
+            }
             EngineLeave::Quit => StopVerdict::Quit,
             EngineLeave::Detached => match &self.session {
-                Some(name) => {
+                Some(target) => {
                     self.exit_code = Some(0);
-                    self.exit_note = Some(format!(
-                        "Detached from session '{name}'. Reattach: view --connect {name}"
-                    ));
+                    self.exit_note = Some(match target {
+                        DetachTarget::Session(name) => format!(
+                            "Detached from session '{name}'. Reattach: view --connect {name}"
+                        ),
+                        DetachTarget::Socket(path) => {
+                            format!("Detached from {path}. Reattach: view --connect {path}")
+                        }
+                    });
                     StopVerdict::Left
                 }
                 None => StopVerdict::Detached,
@@ -1787,6 +1818,32 @@ mod tests {
             Some("Detached from session 'notes'. Reattach: view --connect notes")
         );
         assert_eq!(state.take_exit_note(), None, "the note is printed once");
+    }
+
+    #[test]
+    fn a_detach_from_a_server_reached_by_path_names_its_socket() {
+        let mut state = SupervisionState::default();
+        state.mark_connected_socket("/run/g.sock".into());
+        let verdict = state.note_engine_leave(stop(None, false), EngineLeave::Detached);
+        assert_eq!(verdict, StopVerdict::Left);
+        assert_eq!(state.exit_code(), 0);
+        assert_eq!(
+            state.take_exit_note().as_deref(),
+            Some("Detached from /run/g.sock. Reattach: view --connect /run/g.sock")
+        );
+    }
+
+    #[test]
+    fn a_recovery_from_a_server_reached_by_path_is_a_default_session() {
+        let mut state = SupervisionState::default();
+        state.mark_connected_socket("/run/g.sock".into());
+        let verdict = state.note_engine_leave(stop(None, true), EngineLeave::Unannounced);
+        assert_eq!(verdict, StopVerdict::Recover);
+        assert_eq!(state.detachable_session(), None);
+        let mut named = SupervisionState::default();
+        named.mark_detachable("notes".into());
+        let _ = named.note_engine_leave(stop(None, true), EngineLeave::Unannounced);
+        assert_eq!(named.detachable_session(), Some("notes"));
     }
 
     #[test]

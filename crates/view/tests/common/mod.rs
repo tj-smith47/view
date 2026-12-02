@@ -4,8 +4,9 @@
 //! engine-plus-pump spawn, and the predicate-drain wait loop each of those
 //! files re-derived on its own before this existed, and the launch of the
 //! view binary in a pty with the wait on its screen and the questions put
-//! to an editor over its address that `lifecycle_live.rs` and
-//! `lifecycle_live_windows.rs` share.
+//! to an editor over its address that `lifecycle_live.rs`,
+//! `lifecycle_live_windows.rs`, `sessions_live.rs` and
+//! `sessions_shared_live.rs` share.
 //!
 //! Compiled separately into each test binary that declares `mod common;`,
 //! so a helper only one of them needs reads as dead code in the others --
@@ -24,6 +25,9 @@ use view_engine::process::{Engine, EngineConfig};
 use view_engine::DamagePump;
 use view_oracle::PtySession;
 use view_test_support::{host_deadline, ScratchDir};
+
+#[cfg(unix)]
+pub mod sessions;
 
 /// A scratch config directory holding `init.lua` with `contents` -- the
 /// fixture shape `bridge_live`, `mappings_live`, and `supersede_live` each
@@ -118,9 +122,24 @@ pub fn isolated_reading(init_lua: &Path) -> EngineConfig {
 /// The view binary on the full tier reading `init`, run in `home` with
 /// every XDG root under it.
 pub fn view_command(home: &ScratchDir, init: &Path) -> CommandBuilder {
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_view"));
-    cmd.args(["--tier", "full", "-u"]);
+    view_command_with(home, init, &[])
+}
+
+/// [`view_command`] with `flags` of view's own ahead of `-u`, since every
+/// token after the first one meant for nvim is forwarded to nvim.
+pub fn view_command_with(home: &ScratchDir, init: &Path, flags: &[&str]) -> CommandBuilder {
+    let mut cmd = view_binary(home, flags);
+    cmd.arg("-u");
     cmd.arg(init);
+    cmd
+}
+
+/// The view binary on the full tier with `flags` and no argument for nvim,
+/// run in `home` with every XDG root under it.
+fn view_binary(home: &ScratchDir, flags: &[&str]) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_view"));
+    cmd.args(["--tier", "full"]);
+    cmd.args(flags);
     cmd.cwd(home.path());
     // on Windows the builder takes PATH from the registry, which names none
     // of the editors the test run was given
@@ -193,6 +212,18 @@ pub fn try_remote_expr(address: &str, expr: &str) -> Option<String> {
     let status = child.wait().ok()?;
     let out = answer.ok()?;
     status.success().then(|| out.trim().to_owned())
+}
+
+/// How many autocommands the server at `address` holds in the groups view
+/// names `prefix` and a channel id, or `None` when it did not answer.
+pub fn channel_group_autocmds(address: &str, prefix: &str) -> Option<String> {
+    try_remote_expr(
+        address,
+        &format!(
+            "len(filter(nvim_get_autocmds({{}}), \
+             {{_, a -> get(a, 'group_name', '') =~# '^{prefix}\\d\\+$'}}))"
+        ),
+    )
 }
 
 /// The pid the server at `address` reports.

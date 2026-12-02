@@ -4152,8 +4152,10 @@ mod tests {
 
     /// The event names the Lua in `src/nvim_api.rs` and `src/nvim_api/`
     /// sends on `view_bridge`, sorted and deduplicated: each
-    /// `'view_bridge', '<name>'`, and each literal passed to a local
-    /// function that forwards its parameter as the name. An `rpcnotify`
+    /// `'view_bridge', '<name>'` in an `rpcnotify`, a `send` or a
+    /// `send_own`, and each
+    /// literal passed to a local function that forwards its parameter as
+    /// the name. An `rpcnotify`
     /// naming its event any other way panics, so a new shape is read here
     /// before its event can go unclassified.
     fn bridge_sender_names() -> Vec<String> {
@@ -4175,9 +4177,13 @@ mod tests {
                 .split_once("#[cfg(test)]\nmod tests")
                 .map_or(source.as_str(), |(above, _)| above);
             for (at, _) in source.match_indices("'view_bridge',") {
-                let in_notify = source[..at]
-                    .rfind("rpcnotify")
-                    .is_some_and(|call| !source[call..at].contains(')'));
+                // `send(...)` and `send_own(...)` notify the views the
+                // record names
+                let in_notify = source[..at].ends_with("send(")
+                    || source[..at].ends_with("send_own(")
+                    || source[..at]
+                        .rfind("rpcnotify")
+                        .is_some_and(|call| !source[call..at].contains(')'));
                 // the autocommand group carries the channel's name
                 if source[..at].ends_with("nvim_create_augroup(") {
                     continue;
@@ -4332,6 +4338,7 @@ mod tests {
                 v(&[s("line_report_restored"), s(1)]),
                 true,
             ),
+            ("views_attached", v(&[s("views_attached"), s(2)]), true),
             ("colon_mapped", v(&[s("colon_mapped"), s(true)]), true),
             (
                 "user_keys",

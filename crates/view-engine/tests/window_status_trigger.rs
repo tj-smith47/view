@@ -332,11 +332,14 @@ fn a_filetype_set_after_the_buffer_enters_reclassifies_the_tile() {
     // a job start also fires `BufModifiedSet` in the window it starts in,
     // so the group's current-window events are taken out first and only
     // `TermOpen` is left to report the terminal
-    lua("vim.cmd('enew') \
-         for _, autocmd in ipairs(vim.api.nvim_get_autocmds({ \
-           group = 'view_window_status', event = 'BufModifiedSet' })) do \
+    lua(&format!(
+        "vim.cmd('enew') \
+         for _, autocmd in ipairs(vim.api.nvim_get_autocmds({{ \
+           group = 'view_window_status_{channel}', \
+           event = 'BufModifiedSet' }})) do \
            vim.api.nvim_del_autocmd(autocmd.id) \
-         end");
+         end"
+    ));
     let _ = drain_window_status(&rx);
     lua(&format!(
         "vim.fn.jobstart({{ '{TERM_PROGRAM}' }}, {{ term = true }})"

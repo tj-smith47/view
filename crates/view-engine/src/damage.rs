@@ -880,6 +880,10 @@ impl PumpShared {
             // every later report of its text is credited to, so each `:View`
             // line of that text holds the keys behind it to the bound
             Msg::CommandLineRan { .. } | Msg::LineReportRestored { .. } => self.route_queued(msg),
+            // sent only when a view joins or leaves the server, and a dropped
+            // one leaves this view acting on keys typed in another view, or
+            // ignoring its own
+            Msg::ViewsAttached { .. } => self.route_queued(msg),
             // sent at registration and again only when the option changes,
             // or once per window taken: a dropped one leaves view's tabline
             // row, escape wait or surface stale until the user acts

@@ -447,7 +447,8 @@ impl Engine {
     /// grids and moves the server off that size.
     ///
     /// Nothing is done on a server another UI is attached to, which the
-    /// pass would resize. Not for a restarted server: one starts only once
+    /// pass would resize: there `REATTACH_CHUNK` sends the windows once the
+    /// UI joins. Not for a restarted server: one starts only once
     /// a UI attaches, and has sent no UI its windows.
     ///
     /// # Errors
@@ -640,6 +641,51 @@ fn pass_single_grid_ui(sock: &Path, rows: u16, deadline: Instant) -> Result<(), 
     handle.request_timeout("nvim_ui_attach", size, left())?;
     handle.request_timeout("nvim_ui_detach", Vec::new(), left())?;
     Ok(())
+}
+
+/// Sends one request to the server listening on `sock`, over a connection
+/// of its own that is closed afterwards, and returns its reply within
+/// `within`. A socket nothing listens on is refused at once, with the
+/// connect's own error.
+#[cfg(unix)]
+pub(crate) fn request_once(
+    sock: &Path,
+    method: &str,
+    params: Vec<Value>,
+    within: Duration,
+) -> Result<Value, EngineError> {
+    let fd = super::socket::connect(sock).map_err(std::io::Error::from)?;
+    let stream = std::os::unix::net::UnixStream::from(fd);
+    // a stopped server takes the request into its buffer and never reads
+    // it, so a write that blocks is bounded too
+    stream.set_write_timeout(Some(within))?;
+    let _hangup = Hangup(stream.try_clone()?);
+    let reader = stream.try_clone()?;
+    let handle = EngineHandle::start_pumped(reader, stream, crate::damage::PumpShared::new(), None);
+    handle.request_timeout(method, params, within)
+}
+
+/// Writes one request to the server listening on `sock` and returns the
+/// connection, open, without reading a reply: the request is on the wire
+/// when this returns. The write is bounded by `within`.
+#[cfg(unix)]
+pub(crate) fn write_once(
+    sock: &Path,
+    method: &str,
+    params: Vec<Value>,
+    within: Duration,
+) -> Result<std::os::unix::net::UnixStream, EngineError> {
+    let fd = super::socket::connect(sock).map_err(std::io::Error::from)?;
+    let mut stream = std::os::unix::net::UnixStream::from(fd);
+    stream.set_write_timeout(Some(within))?;
+    let request = Value::Array(vec![
+        Value::from(0),
+        Value::from(0),
+        Value::from(method),
+        Value::Array(params),
+    ]);
+    rmpv::encode::write_value(&mut stream, &request).map_err(std::io::Error::from)?;
+    Ok(stream)
 }
 
 /// A [`Engine::reattach`] that failed, holding the engine it was called on,

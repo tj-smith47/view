@@ -160,7 +160,7 @@ local function report(force)
     entry[#entry + 1] = narrow[entry[1]] == true
     entry[#entry + 1] = short[entry[1]] == true
   end
-  vim.rpcnotify(channel, 'view_bridge', 'layout', tab,
+  pcall(vim.rpcnotify, channel, 'view_bridge', 'layout', tab,
     vim.g.view_layout_generation or 0, zoom, api.nvim_get_current_win(),
     math.max(vim.o.winwidth, 0), math.max(vim.o.winheight, 0), wins)
 end

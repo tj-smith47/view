@@ -97,7 +97,8 @@ impl Frame {
 ///   `key_unanswered`, `key_round_trips`, `key_round_trips_at` and
 ///   `literal_pending`
 ///   (the gate's own terms and the link reading that bounds a guess, read
-///   only when a `:` is folded or a batch arrives), `next_overlay_id`,
+///   only when a `:` is folded or a batch arrives), `views_attached` (read
+///   only when an invocation arrives), `next_overlay_id`,
 ///   `attached` (it decides
 ///   only when the UI goes on, and the frame that follows is what flips
 ///   `chrome_painted`, which is here), `stdin_relay` (an attach option

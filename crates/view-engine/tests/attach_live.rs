@@ -630,20 +630,25 @@ fn bridge_reregisters_without_duplicate_autocmds() {
     let mut engine = Engine::attach(&target(&sock, false), &EngineConfig::isolated()).unwrap();
     let (tx, rx) = mpsc::sync_channel(1024);
     let (_pump, _cutover) = engine.start_pump(tx);
-    let count = "return #vim.api.nvim_get_autocmds({ group = 'view_bridge' })";
     let channel = engine.api_info.channel_id;
+    let count = format!("return #vim.api.nvim_get_autocmds({{ group = 'view_bridge_{channel}' }})");
     engine.handle.reattach(channel).unwrap();
     answer_vim_enter(&engine, &rx);
-    let once = lua(&engine, count);
+    let once = lua(&engine, &count);
     engine.handle.reattach(channel).unwrap();
     answer_vim_enter(&engine, &rx);
     assert!(once.as_u64().unwrap() > 0, "the bridge registered nothing");
     assert_eq!(
-        lua(&engine, count),
+        lua(&engine, &count),
         once,
         "a second reattach doubled the bridge"
     );
     assert_eq!(eval(&engine, "g:view"), Value::from(1));
+    assert_eq!(
+        eval(&engine, "g:view_channels"),
+        Value::Array(vec![Value::from(channel)]),
+        "a second reattach listed the channel twice"
+    );
 }
 
 /// The rows of window grid 2 a multigrid UI attaching to `sock` at `size`
@@ -1001,4 +1006,143 @@ fn orphan_fuse_spares_a_server_a_ui_is_still_on() {
         "the fuse fired with a UI on"
     );
     drop(second);
+}
+
+/// A join repaint whose window fails still puts `'redrawdebug'` back, and
+/// neither of its two writes of the option reaches an `OptionSet` handler.
+#[test]
+fn the_join_repaint_puts_redrawdebug_back_when_a_window_fails() {
+    let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+    let (tx, _rx) = mpsc::sync_channel(1024);
+    let (_pump, _cutover) = engine.start_pump(tx);
+    // an embedded server finishes its startup, and runs `OptionSet`
+    // handlers, only once a UI is attached
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    until("the startup to finish", || {
+        eval(&engine, "v:vim_did_enter") == Value::from(1)
+    });
+    lua(
+        &engine,
+        "vim.o.redrawdebug = 'compositor'
+         vim.g.seen = 0
+         vim.api.nvim_create_autocmd('OptionSet', { pattern = 'redrawdebug',
+           callback = function() vim.g.seen = vim.g.seen + 1 end })
+         vim.fn.winrestview = function() error('the window failed') end",
+    );
+    let failed = engine.handle.request_timeout(
+        "nvim_exec_lua",
+        vec![
+            Value::from(view_engine::nvim_api::JOIN_REPAINT_CHUNK),
+            Value::Array(vec![]),
+        ],
+        wait(),
+    );
+    assert!(failed.is_err(), "the window's failure was swallowed");
+    assert_eq!(
+        eval(&engine, "&redrawdebug"),
+        Value::from("compositor"),
+        "a failed repaint left 'redrawdebug' at nodelta"
+    );
+    assert_eq!(
+        eval(&engine, "g:seen"),
+        Value::from(0),
+        "the repaint's writes of 'redrawdebug' reached an OptionSet handler"
+    );
+    lua(&engine, "vim.o.redrawdebug = 'nodelta'");
+    assert_eq!(
+        eval(&engine, "g:seen"),
+        Value::from(1),
+        "no OptionSet handler runs on this server at all"
+    );
+}
+
+/// Whether a `channel_held` report naming `option` reaches `rx` within a
+/// short quiet window.
+fn held_reported(rx: &mpsc::Receiver<view_engine::EngineNotification>, option: &str) -> bool {
+    let quiet = view_test_support::host_deadline(Duration::from_millis(500));
+    while let Ok(notification) = rx.recv_timeout(quiet) {
+        let params = &notification.params;
+        if notification.method == "view_bridge"
+            && params.first().and_then(Value::as_str) == Some("channel_held")
+            && params.get(1).and_then(Value::as_str) == Some(option)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// On a server two views share, an option hold reports what it displaced
+/// to the view that set it while that view is attached, and to the views
+/// still attached once it has left.
+#[test]
+fn a_hold_reports_to_its_own_view_and_to_the_rest_once_it_left() {
+    let scratch = ScratchDir::for_sockets("attach-hold-own").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let _server = server(&sock, &["-n"]);
+    let open = || {
+        let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let kept = stream.try_clone().unwrap();
+        let (handle, rx) = view_engine::EngineHandle::start(stream.try_clone().unwrap(), stream);
+        let info = handle.request("nvim_get_api_info", Vec::new()).unwrap();
+        let channel = info.as_array().unwrap()[0].as_u64().unwrap();
+        (handle, rx, channel, kept)
+    };
+    let (own, own_rx, own_channel, own_stream) = open();
+    let (other, other_rx, other_channel, _other_stream) = open();
+    other
+        .request(
+            "nvim_command",
+            vec![Value::from(format!(
+                "let g:view_channels = [{own_channel}, {other_channel}]"
+            ))],
+        )
+        .unwrap();
+    own.request(
+        "nvim_exec_lua",
+        vec![
+            Value::from(view_engine::nvim_api::OPTION_HOLD_CHUNK),
+            Value::Array(vec![
+                Value::from("rulerformat"),
+                Value::from("%l"),
+                Value::from(own_channel),
+                Value::Array(vec![]),
+            ]),
+        ],
+    )
+    .unwrap();
+    let set = |value: &str| {
+        other
+            .request(
+                "nvim_command",
+                vec![Value::from(format!("set rulerformat={value}"))],
+            )
+            .unwrap();
+    };
+    set("first");
+    assert!(
+        held_reported(&own_rx, "rulerformat"),
+        "the view that set the hold was not told"
+    );
+    assert!(
+        !held_reported(&other_rx, "rulerformat"),
+        "the other view was told of a hold it did not set"
+    );
+    own_stream.shutdown(std::net::Shutdown::Both).unwrap();
+    drop(own);
+    until("the first view never left", || {
+        other
+            .request("nvim_get_chan_info", vec![Value::from(own_channel)])
+            .unwrap()
+            .as_map()
+            .is_some_and(Vec::is_empty)
+    });
+    set("second");
+    assert!(
+        held_reported(&other_rx, "rulerformat"),
+        "the view still attached was not told once the hold's view left"
+    );
 }

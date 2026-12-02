@@ -1009,3 +1009,74 @@ fn a_ui_attaching_after_another_multigrid_ui_is_sent_its_windows_only_after_a_si
         "after a single-grid UI"
     );
 }
+
+/// What one multigrid UI is sent until the server goes quiet: whether it
+/// is sent the place of window grid 2, how many of its rows whole from the
+/// first column, and whether that grid is cleared.
+fn window_traffic(rx: &Receiver<EngineNotification>) -> (bool, usize, bool) {
+    let quiet = view_test_support::host_deadline(QUIET);
+    let (mut placed, mut cleared, mut rows) = (false, false, std::collections::BTreeSet::new());
+    while let Ok(notification) = rx.recv_timeout(quiet) {
+        for batch in notification.params.iter().filter_map(|b| b.as_array()) {
+            let Some((name, calls)) = batch.split_first() else {
+                continue;
+            };
+            for args in calls.iter().filter_map(|c| c.as_array()) {
+                let at = |i: usize| args.get(i).and_then(|v| v.as_i64());
+                match name.as_str() {
+                    Some("win_pos") if at(0) == Some(2) => placed = true,
+                    Some("grid_clear") if at(0) == Some(2) => cleared = true,
+                    Some("grid_line") if at(0) == Some(2) && at(2) == Some(0) => {
+                        rows.insert(at(1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (placed, rows.len(), cleared)
+}
+
+/// A multigrid UI joining one already attached is sent no window, and no
+/// redraw request, `:mode` or `:redraw!` sends it one (the capture above).
+/// `JOIN_REPAINT_CHUNK` sends both UIs every window row and place, and
+/// clears no window grid, so the UI already attached keeps its screen.
+#[test]
+fn a_ui_joining_another_multigrid_ui_is_sent_its_windows_by_the_join_repaint() {
+    let scratch = ScratchDir::for_sockets("lc-join").unwrap();
+    let sock = scratch.join("s.sock");
+    let ui = Ui::spawn(&scratch, Some(&sock), false, &["call setline(1, 'TEXT')"]);
+    let _ = ui.issue("detach");
+    let whole = usize::from(ROWS - 1);
+    let multigrid = |deadline| {
+        let (handle, rx) = dial(&sock, deadline).unwrap();
+        handle
+            .ui_attach(COLS, ROWS, view_engine::UI_EXT_OPTIONS_MULTIGRID)
+            .unwrap();
+        (handle, rx)
+    };
+    let (first, first_rx) = multigrid(view_test_support::host_deadline(WAIT));
+    assert_eq!(window_traffic(&first_rx), (true, whole, false), "the first");
+    let (joined, joined_rx) = multigrid(view_test_support::host_deadline(WAIT));
+    assert_eq!(
+        window_traffic(&joined_rx),
+        (false, 0, false),
+        "a join alone"
+    );
+    assert_eq!(window_traffic(&first_rx), (false, 0, false), "the first");
+    // the chunk carries no comment, so its lines join into one `:lua`
+    let repaint = view_engine::nvim_api::JOIN_REPAINT_CHUNK.replace('\n', " ");
+    joined.command(&format!("lua {repaint}")).unwrap();
+    assert_eq!(
+        window_traffic(&joined_rx),
+        (true, whole, false),
+        "after the join repaint"
+    );
+    assert_eq!(
+        window_traffic(&first_rx),
+        (true, whole, false),
+        "the first, after the join repaint"
+    );
+    let _ = joined.command("detach");
+    let _ = first.command("detach");
+}

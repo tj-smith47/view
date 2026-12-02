@@ -38,7 +38,7 @@ const NOT_A_GIT_COMMAND: &[(&str, &str, &str)] = &[
     ),
     (
         "view-engine/src/nvim_api/bridge.rs",
-        "vim.rpcnotify(channel, 'view_bridge', 'git', branch)",
+        "pcall(vim.rpcnotify, channel, 'view_bridge', 'git', branch)",
         "the name of the bridge event carrying the branch",
     ),
     (

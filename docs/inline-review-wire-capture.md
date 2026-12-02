@@ -168,6 +168,8 @@ when the map is set, so the review's keys follow whatever `mapleader` the
 user's own config chose. The right-hand side is literal `rpcnotify` text,
 distinct from an opaque Lua callback, which is what lets `:map`, `maparg()` and
 any plugin that introspects mappings show exactly what view installed and why.
+Beside another live view on a server several views share, the right-hand side
+calls `view_send`, which sends every view attached.
 
 ```
 TEXT unchanged=true state [changedtick 2, modified true] -> [changedtick 2, modified true]
@@ -287,6 +289,11 @@ Verbatim `REVIEW_SHOW_CHUNK`:
 
 ```lua
 local buf, marks, cursor_row, focus, target, channel, keys = ...
+local shared = false
+for _, chan in ipairs(vim.g.view_channels or {}) do
+  shared = shared or (chan ~= channel
+    and next(vim.api.nvim_get_chan_info(chan)) ~= nil)
+end
 local ns = vim.api.nvim_create_namespace('view_review')
 if not vim.api.nvim_buf_is_valid(buf) then
   return
@@ -401,7 +408,9 @@ if displaced[buf] == nil then
   end
 end
 for _, k in ipairs(keys) do
-  vim.keymap.set('n', k.lhs, string.format(
+  vim.keymap.set('n', k.lhs, shared and string.format(
+    "<Cmd>lua view_send('view_invoke', 'review', '%s')<CR>", k.verb)
+    or string.format(
     "<Cmd>call rpcnotify(%d, 'view_invoke', 'review', '%s')<CR>",
     channel, k.verb),
     { buffer = buf, silent = true, desc = 'view: review ' .. k.verb })

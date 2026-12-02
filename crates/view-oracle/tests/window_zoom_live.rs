@@ -605,8 +605,10 @@ fn a_session_draws_the_same_with_and_without_the_bridge() {
         keys(engine, "2<C-w>=");
         keys(engine, "<C-w>l:resize 5<CR>");
     }
-    assert_eq!(with.eval_str("exists('#view_bridge')").unwrap(), "1");
-    assert_eq!(without.eval_str("exists('#view_bridge')").unwrap(), "0");
+    let bridged = "len(filter(nvim_get_autocmds({}), \
+                   {_, a -> get(a, 'group_name', '') =~# '^view_bridge_\\d\\+$'})) > 0";
+    assert_eq!(with.eval_str(bridged).unwrap(), "1");
+    assert_eq!(without.eval_str(bridged).unwrap(), "0");
     assert_eq!(with.screen_rows(), without.screen_rows());
     for engine in [&mut with, &mut without] {
         keys(engine, ":only<CR>");

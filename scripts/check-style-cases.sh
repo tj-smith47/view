@@ -1036,7 +1036,7 @@ new_geometry_case() {
     >> "$CASE/crates/view-engine/src/process.rs"
   plant_geometry 'crates/view-engine/src/process/attach.rs' 3
   plant_geometry 'crates/view-engine/src/process/remote.rs' 3
-  plant_geometry 'crates/view-engine/src/sessions.rs' 1
+  plant_geometry 'crates/view-engine/src/sessions.rs' 3
   plant_geometry 'crates/view-oracle/src/hang.rs' 5
   plant_geometry 'crates/view-oracle/src/lib.rs' 3
   plant_geometry 'crates/view-oracle/src/reference.rs' 2

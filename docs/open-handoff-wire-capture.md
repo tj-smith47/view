@@ -27,6 +27,23 @@ The shipped chunk, verbatim `OPEN_HANDOFF_CHUNK`:
 
 ```lua
 local channel, patterns = ...
+local function send(...)
+  local record = vim.g.view_channels
+  if record == nil then
+    pcall(vim.rpcnotify, channel, ...)
+    return
+  end
+  for _, chan in ipairs(record) do
+    pcall(vim.rpcnotify, chan, ...)
+  end
+end
+local function send_own(...)
+  if next(vim.api.nvim_get_chan_info(channel)) ~= nil then
+    pcall(vim.rpcnotify, channel, ...)
+    return
+  end
+  send(...)
+end
 local group = vim.api.nvim_create_augroup('view_open', { clear = true })
 local fresh, leaving = nil, {}
 vim.api.nvim_create_autocmd('WinNew', {
@@ -79,7 +96,7 @@ local function claimed(paths, events, catch_all)
           .. (au.group_name or '')
         if not skipped[key] then
           skipped[key] = true
-          pcall(vim.rpcnotify, channel, 'view_bridge', 'open_pattern_skipped',
+          send_own('view_bridge', 'open_pattern_skipped',
             au.event, au.pattern, au.group_name or '')
         end
       elseif names(rx, au.pattern, paths)
@@ -639,7 +656,7 @@ vim.api.nvim_create_autocmd('BufReadCmd', {
       back, alt = leaving[back].back, leaving[back].alt
     end
     leaving[buf] = { back = back, alt = alt }
-    vim.rpcnotify(channel, 'view_bridge', 'open', file)
+    send('view_bridge', 'open', file)
     vim.schedule(function()
       local shown = vim.api.nvim_win_is_valid(win)
         and vim.api.nvim_win_get_buf(win) == buf

@@ -10,8 +10,9 @@ use rmpv::Value;
 
 /// The lua chunk [`EngineHandle::fit_window`],
 /// [`EngineHandle::fit_entered`] and [`EngineHandle::set_fit_active`] run
-/// inside nvim, taking an operation (`fit`, `entered`, `on` or `off`) and
-/// the columns a gapped frame takes off each side of the slot.
+/// inside nvim, taking an operation (`fit`, `entered`, `on` or `off`), the
+/// columns a gapped frame takes off each side of the slot and view's
+/// channel, which names the group the hook lives in.
 ///
 /// Constant by construction, for the reason
 /// [`REGISTER_BRIDGE_CHUNK`](super::REGISTER_BRIDGE_CHUNK) is: no caller
@@ -34,7 +35,7 @@ use rmpv::Value;
 /// Floats, windows already holding `winfixwidth` (view's own sidebars and a
 /// plugin's) and terminals are left alone.
 ///
-/// `on` replaces the `view_fit` group with a `WinEnter` hook that fits the
+/// `on` replaces the `view_fit_<channel>` group with a `WinEnter` hook that fits the
 /// entered window at the inset it was handed. It skips every window on a
 /// tabpage whose `t:view_zoom` names a window still on that tabpage and is
 /// not marked `ended`, so a look into a window the zoom squeezed and back
@@ -48,7 +49,7 @@ use rmpv::Value;
 /// [`EngineHandle::fit_entered`]: super::EngineHandle::fit_entered
 /// [`EngineHandle::set_fit_active`]: super::EngineHandle::set_fit_active
 pub(crate) const FIT_CHUNK: &str = concat!(
-    "local op, inset = ...\n",
+    "local op, inset, channel = ...\n",
     "local api = vim.api\n",
     layout_squeeze_lua!(),
     "\
@@ -135,7 +136,8 @@ if op == 'entered' then
   end
   return
 end
-local group = api.nvim_create_augroup('view_fit', { clear = true })
+local group = api.nvim_create_augroup('view_fit_' .. channel,
+  { clear = true })
 if op == 'on' then
   api.nvim_create_autocmd('WinEnter', {
     group = group,
@@ -192,7 +194,11 @@ impl super::EngineHandle {
             "nvim_exec_lua",
             vec![
                 Value::from(FIT_CHUNK),
-                Value::Array(vec![Value::from(op), Value::from(inset_cols)]),
+                Value::Array(vec![
+                    Value::from(op),
+                    Value::from(inset_cols),
+                    Value::from(self.channel_id),
+                ]),
             ],
         )
     }

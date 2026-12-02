@@ -451,6 +451,7 @@ impl Model {
                 key_round_trips: [None; crate::native::speculate::KEY_ROUND_TRIPS],
                 key_round_trips_at: 0,
                 literal_pending: None,
+                views_attached: 0,
                 messages: Messages::default(),
                 toast_history: crate::native::toast::ToastHistory::new(),
                 tabline: None,
@@ -1496,6 +1497,9 @@ pub struct EngineModel {
     /// nvim announces no mode for a command waiting on its argument, so
     /// nothing in `mode` can tell that state from plain normal mode.
     pub literal_pending: Option<&'static str>,
+    /// How many views share the engine's server, as the server last
+    /// reported it, or 0 where it never has: a server no other view shares.
+    pub views_attached: u64,
     pub messages: Messages,
     /// Bounded scrollback of every message routed through
     /// [`crate::native::toast::route`], newest-first on read; the
@@ -1697,6 +1701,7 @@ impl EngineModel {
     /// | `key_unanswered` | the next redraw batch | yes: the key it names went to the engine that died |
     /// | `key_round_trips`, `key_round_trips_at` | the readings after them, eight keys later | no: the link is the host's, not the connection's |
     /// | `literal_pending` | the next key, or a batch moving the mode or the cursor | yes, for the same reason |
+    /// | `views_attached` | the server's report when a view joins or leaves | yes: a replacement no other view shares sends none |
     /// | `popupmenu` | `popupmenu_hide` | yes |
     /// | `tabline` | the next `tabline_update` | yes |
     /// | `mouse_on` | `mouse_off` | yes |
@@ -1723,6 +1728,7 @@ impl EngineModel {
         self.cmdline_speculated = None;
         self.key_unanswered = None;
         self.literal_pending = None;
+        self.views_attached = 0;
         self.popupmenu = None;
         self.hold_frame();
         self.grids.forget_grids();

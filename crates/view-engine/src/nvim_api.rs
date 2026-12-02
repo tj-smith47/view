@@ -7,13 +7,15 @@
 #[macro_use]
 mod accent;
 pub(crate) mod branch;
+#[macro_use]
+mod lifecycle;
 mod buffers;
+mod clipboard;
 mod decode;
 #[macro_use]
 mod layout;
 mod bridge;
 mod fit;
-mod lifecycle;
 mod mappings;
 pub(crate) mod native_window;
 mod open_at;
@@ -21,12 +23,16 @@ mod open_handoff;
 mod picked;
 mod window_status;
 
-pub use lifecycle::{CHANNEL_LEAVE_CHUNK, ORPHAN_FUSE_CHUNK, ORPHAN_FUSE_MS, REATTACH_CHUNK};
+pub use lifecycle::{
+    CHANNEL_LEAVE_CHUNK, JOIN_REPAINT_CHUNK, ORPHAN_FUSE_CHUNK, ORPHAN_FUSE_MS, REATTACH_CHUNK,
+    SESSION_INFO_LUA,
+};
 pub(crate) use picked::decode_open_reply;
 
 use crate::handle::{EngineError, EngineHandle};
 use crate::process::SWAP_RECOVERY_PROBE;
 use crate::rpc::RpcError;
+use clipboard::REGISTER_CLIPBOARD_CHUNK;
 use rmpv::Value;
 use std::time::Duration;
 use view_core::msg::{
@@ -180,8 +186,10 @@ vim.fn.feedkeys(vim.api.nvim_replace_termcodes(..., true, true, true), 't')";
 /// `report` reads `held_at` to name it. A hold's first run stores nothing
 /// in `held_at` yet, so that run's own finding is judged only against
 /// `stock`, as before.
-const HOLD_OPTION_CHUNK: &str = "\
-local name, value, channel, covered = ...
+const HOLD_OPTION_CHUNK: &str = concat!(
+    "local name, value, channel, covered = ...\n",
+    view_send_lua!(),
+    "\
 local seen = {}
 local defaults = {}
 local function stock(option)
@@ -206,7 +214,7 @@ local function report(option, held, key, held_at)
     return
   end
   seen[key] = true
-  pcall(vim.rpcnotify, channel, 'view_bridge', 'channel_held',
+  send_own('view_bridge', 'channel_held',
     option, tostring(held))
 end
 local function beside()
@@ -245,7 +253,8 @@ vim.api.nvim_create_autocmd('OptionSet', {
 vim.api.nvim_create_autocmd('SafeState', {
   group = group,
   callback = hold,
-})";
+})"
+);
 
 /// The lua chunk that takes down [`HOLD_OPTION_CHUNK`]'s guard on one
 /// option and puts back the value its first hold found, taking the option
@@ -309,8 +318,10 @@ before[name] = nil";
 /// options are global-local, where an empty window-local value means "use
 /// the global one", so holding every window empty while a global value
 /// stands leaves nvim drawing the global one in all of them.
-const HOLD_WINDOW_OPTION_CHUNK: &str = "\
-local name, value, channel, covered = ...
+const HOLD_WINDOW_OPTION_CHUNK: &str = concat!(
+    "local name, value, channel, covered = ...\n",
+    view_send_lua!(),
+    "\
 local seen = {}
 local stocked = {}
 local defaults = {}
@@ -342,7 +353,7 @@ local function report(win, held)
     seen[key] = bucket
   end
   bucket[tostring(held)] = true
-  pcall(vim.rpcnotify, channel, 'view_bridge', 'channel_held',
+  send_own('view_bridge', 'channel_held',
     name, tostring(held))
 end
 local function beside()
@@ -352,7 +363,7 @@ local function beside()
       if ok and held ~= nil and held ~= false and held ~= ''
         and held ~= stock(option) then
         stocked[option] = true
-        pcall(vim.rpcnotify, channel, 'view_bridge', 'channel_held',
+        send_own('view_bridge', 'channel_held',
           option, tostring(held))
       end
     end
@@ -400,7 +411,8 @@ vim.api.nvim_create_autocmd('OptionSet', {
 vim.api.nvim_create_autocmd('SafeState', {
   group = group,
   callback = hold,
-})";
+})"
+);
 
 /// The predicate every reading of `vim.notify` asks, and the one way a
 /// function standing there is named, as one literal rather than a copy per
@@ -493,6 +505,7 @@ end
 /// every time nvim waits for input.
 const HOLD_NOTIFY_CHUNK: &str = concat!(
     "local channel = ...\n",
+    view_send_lua!(),
     notify_predicate_lua!(),
     "\
 local notify = assert(load([[
@@ -504,6 +517,8 @@ vim.api.nvim_echo(chunks, true, {
   _truncate = opts and opts._truncate,
 })
 ]], '@view (the message area)'))
+-- the hold a view already attached to this server set is view's own
+local before = rawget(_G, 'view_notify_hold')
 _G.view_notify_hold = notify
 local seen = {}
 local function report(held)
@@ -512,14 +527,14 @@ local function report(held)
     return
   end
   seen[source] = true
-  pcall(vim.rpcnotify, channel, 'view_bridge', 'channel_held',
+  send_own('view_bridge', 'channel_held',
     'vim.notify', source)
 end
 local function hold()
   if vim.notify ~= notify then
     local held = vim.notify
     vim.notify = notify
-    if not is_engine_notify(held) then
+    if not is_engine_notify(held) and not rawequal(held, before) then
       report(held)
     end
   end
@@ -604,7 +619,7 @@ pub(crate) const NOTIFY_SINK_CHUNK: &str = concat!(
     notify_predicate_lua!(),
     "\
 local group = vim.api.nvim_create_augroup(
-  'view_bridge_notify_sink', { clear = true })
+  'view_notify_sink_' .. channel, { clear = true })
 local sink = nil
 local deadline = vim.uv.now() + 60000
 vim.api.nvim_create_autocmd('SafeState', {
@@ -642,67 +657,6 @@ vim.api.nvim_create_autocmd('SafeState', {
 /// saw. `pcall` because a channel already gone (view died first) must not
 /// turn nvim's exit into an error message.
 ///
-/// The lua chunk [`EngineHandle::register_clipboard`] runs inside nvim,
-/// taking view's channel id as its single vararg. Installs `g:clipboard`
-/// (`:help g:clipboard`) so `"+y`/`"+p` route through view's own clipboard
-/// worker instead of nvim's auto-detected shell tool.
-///
-/// `paste` issues a blocking `rpcrequest`: `g:clipboard.paste` must return
-/// the lines synchronously (nvim has no async paste-provider hook), so the
-/// closure blocks on the same `EngineRequest`/`Effect::Reply` contract
-/// `VimEnter` uses (see [`view_core::msg::EngineRequest::ClipboardGet`]).
-/// It returns the `[lines, regtype]` pair `view_clipboard_get` answers
-/// with -- the pair form, not the bare-list form, is what lets a paste
-/// restore a linewise copy's register type instead of nvim defaulting
-/// every paste to charwise (`v`); verified against the pinned engine (see
-/// `docs/clipboard-provider-wire-capture.md`).
-///
-/// `copy` also issues a blocking `rpcrequest`, not `rpcnotify`: nvim
-/// ignores its return value, but routing it through the same
-/// `EngineRequest`/reply contract as `paste` means a copy and a paste that
-/// race each other serialize through one channel instead of a notify
-/// silently overtaking a request already in flight. `copy`'s second
-/// argument is nvim's own `regtype` for the yank (`v`/`V`/blockwise
-/// `<C-v>` with an optional trailing width), forwarded verbatim as a
-/// fourth positional `rpcrequest` argument so `view_clipboard_set`'s
-/// decoder (see `decode_clipboard_set`) can round-trip it back through
-/// the system clipboard's trailing-newline convention instead of losing
-/// it -- the bug the wire capture doc's `[lines, regtype]` conclusion
-/// exists to prevent.
-///
-/// Both `'+'` and `'*'` are wired, and to the same backend: `copy`/`paste`
-/// dicts missing either key error on that register when accessed (verified
-/// empirically, see the capture doc above), and arboard exposes one system
-/// clipboard with no cross-platform primary-selection equivalent to give
-/// `'*'` a distinct backend.
-///
-/// `cache_enabled = 0`: nvim reads the clipboard freshly at every paste
-/// rather than caching between the copy and paste calls, so `"+p` never
-/// returns text that was current only when some earlier copy ran.
-const REGISTER_CLIPBOARD_CHUNK: &str = "local channel = ...
-if vim.g.clipboard == nil then
-  vim.g.clipboard = {
-    name = 'view',
-    copy = {
-      ['+'] = function(lines, regtype)
-        vim.rpcrequest(channel, 'view_clipboard_set', '+', lines, regtype)
-      end,
-      ['*'] = function(lines, regtype)
-        vim.rpcrequest(channel, 'view_clipboard_set', '*', lines, regtype)
-      end,
-    },
-    paste = {
-      ['+'] = function()
-        return vim.rpcrequest(channel, 'view_clipboard_get', '+')
-      end,
-      ['*'] = function()
-        return vim.rpcrequest(channel, 'view_clipboard_get', '*')
-      end,
-    },
-    cache_enabled = 0,
-  }
-end";
-
 /// The lua chunk [`EngineHandle::takeover`] runs inside nvim: every step of
 /// the takeover, in order, and one reading of what nvim said while it was
 /// starting, answering once.
@@ -2092,7 +2046,8 @@ macro_rules! review_ns_lua {
 /// what view did, and the only interpolated tokens are
 /// [`review_keys`]'s static
 /// `[a-z_]` verbs. Buffer-local, so the file under review is the only place
-/// these words mean anything.
+/// these words mean anything. Beside another live view on a shared server
+/// it is the `view_send` call.
 ///
 /// A key view claims can already be the user's own: a git-hunk plugin
 /// takes `]c`, `[c` and `<leader>hR` buffer-locally in every file it
@@ -2114,6 +2069,7 @@ macro_rules! review_ns_lua {
 /// end of a buffer the user has since shortened.
 const REVIEW_SHOW_CHUNK: &str = concat!(
     "local buf, marks, cursor_row, focus, target, channel, keys = ...\n",
+    view_shared_lua!(),
     review_ns_lua!(),
     "\
 if not vim.api.nvim_buf_is_valid(buf) then
@@ -2229,7 +2185,9 @@ if displaced[buf] == nil then
   end
 end
 for _, k in ipairs(keys) do
-  vim.keymap.set('n', k.lhs, string.format(
+  vim.keymap.set('n', k.lhs, shared and string.format(
+    \"<Cmd>lua view_send('view_invoke', 'review', '%s')<CR>\", k.verb)
+    or string.format(
     \"<Cmd>call rpcnotify(%d, 'view_invoke', 'review', '%s')<CR>\",
     channel, k.verb),
     { buffer = buf, silent = true, desc = 'view: review ' .. k.verb })
@@ -2640,34 +2598,6 @@ impl EngineHandle {
             "nvim_exec_lua",
             vec![
                 Value::from(NOTIFY_SINK_CHUNK),
-                Value::Array(vec![Value::from(channel_id)]),
-            ],
-        )
-    }
-
-    /// Injects view's `g:clipboard` provider (see
-    /// `REGISTER_CLIPBOARD_CHUNK`). A `notify`, like `register_bridge`:
-    /// this only needs to be *ordered*, never *live before `ui_attach`
-    /// returns* -- and in fact cannot be issued that early at all, since the
-    /// user's config has not sourced yet at that point. The precedence check
-    /// it performs (leave an existing `g:clipboard` untouched) depends on
-    /// exactly the fact that only exists once sourcing is done: whether the
-    /// user's config set it.
-    ///
-    /// `channel_id` is this connection's own id from `nvim_get_api_info`,
-    /// needed for the same reason [`register_bridge`](Self::register_bridge)
-    /// needs it: the registered closures dispatch back to this connection
-    /// by explicit channel number.
-    ///
-    /// # Errors
-    ///
-    /// Returns `EngineError::Closed` if the connection's writer thread has
-    /// already exited.
-    pub fn register_clipboard(&self, channel_id: u64) -> Result<(), EngineError> {
-        self.notify(
-            "nvim_exec_lua",
-            vec![
-                Value::from(REGISTER_CLIPBOARD_CHUNK),
                 Value::Array(vec![Value::from(channel_id)]),
             ],
         )
@@ -4460,7 +4390,7 @@ mod tests {
             );
         }
         assert!(
-            REGISTER_MAPPINGS_CHUNK.contains("nvim_create_augroup('view_colon_map'"),
+            REGISTER_MAPPINGS_CHUNK.contains("nvim_create_augroup('view_colon_map_' .. channel"),
             "the re-read needs a group of its own: the claimant group deletes itself"
         );
         assert!(
@@ -4637,7 +4567,7 @@ mod tests {
     #[test]
     fn the_sink_reading_is_retaken_at_every_idle_until_a_notifier_stands() {
         assert!(NOTIFY_SINK_CHUNK.contains("'SafeState'"));
-        assert!(NOTIFY_SINK_CHUNK.contains("'view_bridge_notify_sink', { clear = true }"));
+        assert!(NOTIFY_SINK_CHUNK.contains("'view_notify_sink_' .. channel, { clear = true }"));
         assert!(NOTIFY_SINK_CHUNK.contains("pcall(vim.rpcnotify"));
         assert!(
             !NOTIFY_SINK_CHUNK.contains("VimEnter"),
@@ -4962,8 +4892,7 @@ mod tests {
         assert!(HOLD_OPTION_CHUNK.contains("nvim_set_option_value(name, value, {})"));
         assert!(HOLD_OPTION_CHUNK.contains("'OptionSet'"));
         assert!(
-            HOLD_OPTION_CHUNK
-                .contains("pcall(vim.rpcnotify, channel, 'view_bridge', 'channel_held',"),
+            HOLD_OPTION_CHUNK.contains("send_own('view_bridge', 'channel_held',"),
             "a hold nobody is told about takes a surface with no way to \
              learn which switch returns it"
         );
@@ -5074,7 +5003,7 @@ mod tests {
         );
         assert!(
             REGISTER_WINDOW_STATUS_CHUNK
-                .contains("vim.rpcnotify(channel, 'view_bridge', 'window', win, buf,"),
+                .contains("pcall(vim.rpcnotify, channel, 'view_bridge', 'window', win, buf,"),
             "the payload is decoded field for field, so its order is the \
              wire contract"
         );
@@ -5118,7 +5047,7 @@ mod tests {
         );
         assert!(
             REGISTER_BUFFERS_CHUNK
-                .contains("vim.rpcnotify(channel, 'view_bridge', 'buffers', listed)"),
+                .contains("pcall(vim.rpcnotify, channel, 'view_bridge', 'buffers', listed)"),
             "the payload is decoded field for field, so its order is the \
              wire contract"
         );
@@ -5248,8 +5177,10 @@ mod tests {
         // reporting leaves the surface taken and the user never told
         assert!(HOLD_NOTIFY_CHUNK.contains("'channel_held',\n    'vim.notify', source"));
         assert!(
-            HOLD_NOTIFY_CHUNK.contains("if not is_engine_notify(held) then"),
-            "the engine's own default standing there is nobody's takeover"
+            HOLD_NOTIFY_CHUNK
+                .contains("if not is_engine_notify(held) and not rawequal(held, before) then"),
+            "the engine's own default, and the hold another view set, standing \
+             there are nobody's takeover"
         );
         assert!(
             HOLD_NOTIFY_CHUNK.contains("if seen[source] then"),

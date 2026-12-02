@@ -245,7 +245,8 @@ pub(crate) const REGISTER_BRIDGE_CHUNK: &str = concat!(
     layout_squeeze_lua!(),
     layout_report_lua!(),
     "\
-local group = vim.api.nvim_create_augroup('view_bridge', { clear = true })
+local group = vim.api.nvim_create_augroup('view_bridge_' .. channel,
+  { clear = true })
 local seen = {}
 -- nvim moves the windows beside one a config sets, so only the call says
 -- which window the config sized between a resize and view's spread of it
@@ -505,7 +506,7 @@ vim.on_key(function(key)
   elseif key == '\\23' and api.nvim_get_mode().mode == 'n' then
     window_key = true
   end
-end, api.nvim_create_namespace('view_bridge'))
+end, api.nvim_create_namespace('view_bridge_' .. channel))
 local function read_scheme()\n",
     probed_groups_lua!(),
     "\
@@ -514,7 +515,7 @@ local function send_scheme(event, name)
   local reading = read_scheme()
   local normal = api.nvim_get_hl(0, { name = 'Normal' })
   reading.fg, reading.bg = normal.fg, normal.bg
-  vim.rpcnotify(channel, 'view_bridge', event, name, reading)
+  pcall(vim.rpcnotify, channel, 'view_bridge', event, name, reading)
 end
 local function hook_scheme()
   return vim.api.nvim_create_autocmd('ColorScheme', {
@@ -531,7 +532,8 @@ vim.api.nvim_create_autocmd('DiagnosticChanged', {
     local counts = vim.diagnostic.count(0)
     local errors = counts[vim.diagnostic.severity.ERROR] or 0
     local warnings = counts[vim.diagnostic.severity.WARN] or 0
-    vim.rpcnotify(channel, 'view_bridge', 'diagnostics', errors, warnings)
+    pcall(vim.rpcnotify, channel, 'view_bridge', 'diagnostics', errors,
+      warnings)
   end,
 })
 local function read_branch()
@@ -541,7 +543,7 @@ local function read_branch()
     if res.code == 0 and res.stdout then
       branch = res.stdout:gsub('%s+$', '')
     end
-    vim.rpcnotify(channel, 'view_bridge', 'git', branch)
+    pcall(vim.rpcnotify, channel, 'view_bridge', 'git', branch)
   end)
 end
 local branch_live = vim.v.vim_did_enter == 1
@@ -557,7 +559,7 @@ vim.api.nvim_create_autocmd(
   { 'BufEnter', 'BufFilePost', 'BufWritePost', 'BufModifiedSet' }, {
   group = group,
   callback = function()
-    vim.rpcnotify(channel, 'view_bridge', 'buffer', vim.fn.expand('%:t'),
+    pcall(vim.rpcnotify, channel, 'view_bridge', 'buffer', vim.fn.expand('%:t'),
       vim.bo.modified, vim.bo.filetype)
   end,
 })
@@ -568,7 +570,7 @@ local function report_float(win)
     return
   end
   local buf = vim.api.nvim_win_get_buf(win)
-  vim.rpcnotify(channel, 'view_bridge', 'float', win, buf,
+  pcall(vim.rpcnotify, channel, 'view_bridge', 'float', win, buf,
     math.floor(cfg.row or 0), math.floor(cfg.col or 0),
     cfg.width, cfg.height, cfg.zindex or 0, vim.bo[buf].filetype,
     vim.api.nvim_buf_get_name(buf), cfg.anchor or 'NW',
@@ -607,10 +609,10 @@ vim.api.nvim_create_autocmd('User', {
 })
 local function relay_ttimeout()
   local within = vim.o.ttimeout and math.max(vim.o.ttimeoutlen, 0) or 0
-  vim.rpcnotify(channel, 'view_bridge', 'ttimeout', tostring(within))
+  pcall(vim.rpcnotify, channel, 'view_bridge', 'ttimeout', tostring(within))
 end
 local function relay_showtabline()
-  vim.rpcnotify(channel, 'view_bridge', 'showtabline',
+  pcall(vim.rpcnotify, channel, 'view_bridge', 'showtabline',
     math.max(vim.o.showtabline, 0))
 end
 relay_ttimeout()
@@ -645,7 +647,9 @@ vim.api.nvim_create_autocmd('VimLeavePre', {
     pcall(vim.rpcrequest, channel, 'view_leaving', vim.v.exiting)
     -- a session's server closes view's socket channel once the quit is
     -- announced, so view ends even when a later VimLeave hangs
-    if vim.g.view_channel == channel then pcall(vim.fn.chanclose, channel) end
+    if vim.tbl_contains(vim.g.view_channels or {}, channel) then
+      pcall(vim.fn.chanclose, channel)
+    end
   end,
 })"
 );
@@ -698,7 +702,8 @@ mod tests {
         }
         assert!(
             REGISTER_BRIDGE_CHUNK.contains("vim.on_key(")
-                && REGISTER_BRIDGE_CHUNK.contains("nvim_create_namespace('view_bridge')"),
+                && REGISTER_BRIDGE_CHUNK
+                    .contains("nvim_create_namespace('view_bridge_' .. channel)"),
             "the bridge must read the keys nvim runs, under one namespace a restart replaces"
         );
         assert_eq!(
@@ -706,7 +711,7 @@ mod tests {
             1,
             "one group, or a restart can lose one registration and leave the others working"
         );
-        assert!(REGISTER_BRIDGE_CHUNK.contains("'view_bridge', { clear = true }"));
+        assert!(REGISTER_BRIDGE_CHUNK.contains("'view_bridge_' .. channel,\n  { clear = true }"));
         assert_eq!(
             // the argument list rather than the call, so a notify wrapped in
             // a `pcall` is still one of these

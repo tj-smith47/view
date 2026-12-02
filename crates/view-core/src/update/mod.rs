@@ -727,6 +727,10 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.submit_hold.note_line_reported(&line);
             Vec::new()
         }
+        Msg::ViewsAttached { count } => {
+            model.engine.views_attached = count;
+            Vec::new()
+        }
         Msg::UserMappingsRead {
             keys,
             timeoutlen,

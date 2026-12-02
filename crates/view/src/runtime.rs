@@ -38,6 +38,7 @@ use std::sync::mpsc;
 use std::time::{Instant, SystemTime};
 use view_core::model::Model;
 use view_core::msg::{Effect, ExitInfo, Msg, RpcCall};
+use view_core::native::submit_hold::shared::owns_invocation;
 use view_core::native::supervision::{StopVerdict, WedgeKind, READOUT_RESOLUTION};
 use view_core::update::update;
 use view_engine::handle::EngineHandle;
@@ -189,6 +190,18 @@ pub(crate) fn dispatch<E: EngineOps>(
     msg: Msg,
 ) -> Flow {
     crate::vlog::log_msg(&msg);
+    // a server several views share sends each of them every invocation and
+    // every picture or video nvim was asked to open
+    let invoked = matches!(
+        msg,
+        Msg::FeatureInvoke {
+            generation: Some(_),
+            ..
+        } | Msg::OpenHandedOver { .. }
+    );
+    if invoked && !owns_invocation(model, || follow_ups.speculate.now()) {
+        return Flow::Continue;
+    }
     // stamped ahead of every fold, never inside one: a message that pushes
     // several entries (a redraw batch carrying more than one msg_show) must
     // have them all read as the same instant, and the loop thread is the
