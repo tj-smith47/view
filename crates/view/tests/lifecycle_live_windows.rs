@@ -269,12 +269,15 @@ impl Drop for Launch {
 }
 
 /// A config that records the engine at `VimEnter` and shows [`MARKER`].
+/// The record appears whole through a rename, since the test reads it as
+/// soon as the file exists.
 fn init_lua(out: &std::path::Path) -> String {
     format!(
         r#"vim.api.nvim_create_autocmd("VimEnter", {{ once = true, callback = function()
   vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ "{MARKER}" }})
   vim.bo.modified = false
-  vim.fn.writefile({{ vim.v.servername, tostring(vim.fn.getpid()) }}, [[{out}]])
+  vim.fn.writefile({{ vim.v.servername, tostring(vim.fn.getpid()) }}, [[{out}.part]])
+  vim.fn.rename([[{out}.part]], [[{out}]])
 end }})
 "#,
         out = out.display()

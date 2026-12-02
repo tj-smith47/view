@@ -8,15 +8,17 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# A leaf crate on purpose: no workspace member among its dependencies, so
-# pulling it in as a [dev-dependencies] entry never widens what any
-# consumer's *production* build links (see scripts/audit-deps.sh, which
-# enumerates the workspace's real dependency direction and knows nothing
-# about this crate at all, because it introduces no edge into that graph
-# either way). It exists only to be depended on, by any crate whose own
-# tests need it -- see src/lib.rs's module doc for why that reach is
-# otherwise blocked.
+# A leaf crate on purpose: no workspace member among its dependencies but
+# view-proc, itself a leaf, so pulling it in as a [dev-dependencies] entry
+# never widens what any consumer's *production* build links (see
+# scripts/audit-deps.sh, which enumerates the workspace's real dependency
+# direction and only requires this crate to stay dev-only). It exists only
+# to be depended on, by any crate whose own tests need it -- see
+# src/lib.rs's module doc for why that reach is otherwise blocked.
 [dependencies]
+# The host load a budget scales by, read where the bench binary reads it.
+view-proc = { version = "0.0.1", path = "../view-proc" }
+
 # Display-cell width for the terminal model in src/wide_term.rs, which has
 # to place a glyph in the same columns the painter under test placed it in.
 # Already resolved in this workspace (view-tui and ratatui both read it),

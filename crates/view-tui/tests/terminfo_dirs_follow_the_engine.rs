@@ -214,6 +214,7 @@ fn child(engine: &Path) {
 fn nvim_names(engine: &Path, home: &Path) -> Vec<Vec<String>> {
     let ready = home.join("ready");
     let out = home.join("out");
+    // `out` is renamed into place: the wait below reads it once it exists
     let probe = format!(
         "lua vim.api.nvim_create_autocmd('UIEnter', {{ once = true, callback = function() \
          vim.schedule(function() vim.fn.writefile({{}}, '{ready}') \
@@ -221,7 +222,8 @@ fn nvim_names(engine: &Path, home: &Path) -> Vec<Vec<String>> {
          while #runs < {count} do local key = vim.fn.keytrans(vim.fn.getcharstr()) \
          if key == '<C-]>' then table.insert(runs, table.concat(keys, ' ')) keys = {{}} \
          else table.insert(keys, key) end end \
-         vim.fn.writefile(runs, '{out}') vim.cmd('qa!') end) end }})",
+         vim.fn.writefile(runs, '{out}.part') vim.fn.rename('{out}.part', '{out}') \
+         vim.cmd('qa!') end) end }})",
         ready = ready.display(),
         out = out.display(),
         count = RUNS.len(),

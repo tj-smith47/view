@@ -205,12 +205,11 @@ impl Outbox {
         // bytes are still going out
         self.handed_off.fetch_sub(1, Ordering::Release);
         drop(writer);
-        if sent.is_err() {
-            return false;
-        }
         #[cfg(all(unix, feature = "bench-taps"))]
-        crate::tap::tap(crate::tap::TAG_RPC_WRITTEN);
-        true
+        if sent.is_ok() {
+            crate::tap::tap(crate::tap::TAG_RPC_WRITTEN);
+        }
+        sent.is_ok()
     }
 
     /// Messages the writer thread still owes the peer, paired with the

@@ -85,7 +85,7 @@ fn replicate(
     controlled: bool,
     under_gha: bool,
 ) -> ReplicateDraw {
-    let load = host_load();
+    let load = view_proc::host_load();
     let refusal = |reason: String| ReplicateDraw {
         load,
         brackets: None,

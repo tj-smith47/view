@@ -379,7 +379,7 @@ impl HostBudget {
     /// `host_share` before scaling.
     #[must_use]
     pub fn new(fixed: Duration, host_share: Duration) -> Self {
-        let load = host_load();
+        let load = view_proc::host_load();
         Self {
             fixed,
             host_share,
@@ -633,34 +633,6 @@ pub fn load_factor(load: f64) -> f64 {
 #[must_use]
 pub fn cpus() -> u32 {
     std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
-}
-
-/// This host's 1-minute load average, or `None` where it cannot be read.
-#[must_use]
-pub fn host_load() -> Option<f64> {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_to_string("/proc/loadavg")
-            .ok()?
-            .split_ascii_whitespace()
-            .next()?
-            .parse()
-            .ok()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        // `{ 1.23 4.56 7.89 }`
-        let out = std::process::Command::new("sysctl")
-            .args(["-n", "vm.loadavg"])
-            .output()
-            .ok()?;
-        String::from_utf8(out.stdout)
-            .ok()?
-            .split_ascii_whitespace()
-            .nth(1)?
-            .parse()
-            .ok()
-    }
 }
 
 /// Every pid the kernel lists as a direct child of `pid`, across all of its

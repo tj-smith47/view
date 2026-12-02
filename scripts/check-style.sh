@@ -623,7 +623,6 @@ crates/view-bench/src/scenarios/echo_speculated_rtt.rs 3 an interpreter probe th
 crates/view-bench/src/session.rs 1 a pty session leader, ended by the kernel when the master closes
 crates/view-engine/src/process.rs 3 the engine, tied through spawn_engine_child and started again by the ETXTBSY retry
 crates/view-engine/src/process/remote.rs 1 the remote leg ssh client, handed to spawn_engine_child, which ties it
-crates/view-harness/src/bin/bench.rs 1 a sysctl read, waited on to completion
 crates/view-harness/src/bin/bench/replicates.rs 1 a git read, waited on to completion
 crates/view-harness/src/bin/oracle/compat.rs 3 a cargo build and a reference nvim, both waited on to completion, and a pty-hosted view ended by its master closing
 crates/view-harness/src/fixture.rs 1 an nvim --version probe, waited on to completion
@@ -633,7 +632,7 @@ crates/view-oracle/src/hang.rs 1 a taskkill, waited on to completion
 crates/view-oracle/src/pty.rs 2 the pty funnel: setsid and TIOCSCTTY make the child a session leader, so the master closing delivers SIGHUP
 crates/view-oracle/src/remote.rs 1 a stub ssh client, waited on to completion
 crates/view-proc/src/lib.rs 5 the thread spawner every production thread starts through, not a process; the watcher off Linux, which is the tie itself and ends on the pipe this process closes by ending; the suspended spawn on windows that is tied and put in its own job before it runs; and the detached spawn, the server of a detachable session, the one child meant to outlive view, which ends when a person quits the session
-crates/view-test-support/src/lib.rs 3 a sysctl read and the two process-table probes off Linux, each waited on to completion
+crates/view-test-support/src/lib.rs 2 the two process-table probes off Linux, each waited on to completion
 crates/view-tui/src/terminal.rs 1 the keyboard reader thread, not a process
 crates/view-tui/src/terminal/graphics.rs 1 the picture scaler thread, not a process
 crates/view/src/media.rs 1 the media player, tied, in its own job on windows from before it runs, and waited on to its exit while it holds the terminal

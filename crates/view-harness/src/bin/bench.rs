@@ -452,43 +452,10 @@ fn run_stayed_quiet(start_deviation: f64, end_deviation: f64) -> bool {
     start_deviation <= NULL_RATIO_FLOOR && end_deviation <= NULL_RATIO_FLOOR
 }
 
-/// This host's one-minute load average, or `None` where it cannot be
-/// read.
-///
-/// Every number a bench run prints is only interpretable next to what else
-/// the machine was doing while it was taken, and a load written down after
-/// the fact is a load nobody wrote down. Reading it here makes the run's
-/// own output carry it.
-fn host_load() -> Option<f64> {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_to_string("/proc/loadavg")
-            .ok()?
-            .split_ascii_whitespace()
-            .next()?
-            .parse()
-            .ok()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        // `{ 1.23 4.56 7.89 }`
-        let out = std::process::Command::new("sysctl")
-            .args(["-n", "vm.loadavg"])
-            .output()
-            .ok()?;
-        String::from_utf8(out.stdout)
-            .ok()?
-            .split_ascii_whitespace()
-            .nth(1)?
-            .parse()
-            .ok()
-    }
-}
-
 /// Prints this host's load under `when`, or says it is unavailable rather
 /// than printing nothing (a missing line reads as "nobody measured").
 fn announce_load(when: &str) {
-    match host_load() {
+    match view_proc::host_load() {
         Some(load) => println!("host load (1 min, {when}): {load:.2}"),
         None => println!("host load (1 min, {when}): unavailable on this host"),
     }

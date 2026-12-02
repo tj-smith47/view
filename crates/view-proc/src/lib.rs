@@ -437,6 +437,36 @@ pub fn pid_running(_pid: u32) -> bool {
     true
 }
 
+/// This host's 1-minute load average, or `None` where it cannot be read.
+#[must_use]
+pub fn host_load() -> Option<f64> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/loadavg")
+            .ok()?
+            .split_ascii_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    }
+    // read in-process: off Linux the standard library marks a new pipe
+    // close-on-exec only after creating it, so a child another thread
+    // spawns meanwhile can hold a reader's pipe open until that child ends
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let mut load = [0.0_f64; 1];
+        #[allow(unsafe_code)]
+        // SAFETY: the pointer and the count of one describe `load`, which
+        // outlives the call
+        let read = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
+        (read == 1).then_some(load[0])
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 /// The pid of the process at the other end of `socket`, a connected Unix
 /// stream socket, as the kernel recorded it at `connect` or `listen`, so a
 /// listener that is stopped or hung is named as well. `None` when the
@@ -801,9 +831,22 @@ fn arm_parent_death(expected: rustix::process::RawPid) -> std::io::Result<()> {
 /// It ignores the signals a terminal sends its foreground group: a Ctrl-C
 /// reaches this process and the editor above it at once, and a watcher that
 /// died of it would leave the rest of that session untied.
+///
+/// It closes every descriptor past its standard three before it reads. Off
+/// Linux the standard library marks a new pipe close-on-exec only after
+/// creating it, so a pipe another thread opens while the watcher is forked
+/// can reach the watcher open, and a read on that pipe would wait for this
+/// process to end.
 #[cfg(all(unix, not(target_os = "linux")))]
 const WATCHER: &str = r#"
 trap '' INT TERM HUP QUIT
+for fd in /dev/fd/*; do
+  fd=${fd##*/}
+  case $fd in
+    (0|1|2|*[!0-9]*) ;;
+    (*) eval "exec $fd>&-" 2>/dev/null ;;
+  esac
+done
 count=0
 record() {
   set -- "$1" $(ps -o ppid=,lstart= -p "$1" 2>/dev/null)
@@ -1233,6 +1276,14 @@ fn resume_threads_of(pid: u32) -> std::io::Result<()> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+    /// A unix host always reports its load, so a reading that fails here
+    /// would leave every load-scaled bound unscaled with nothing saying so.
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_host_reports_its_load() {
+        assert!(super::host_load().is_some_and(|load| load >= 0.0));
+    }
+
     #[cfg(unix)]
     #[test]
     fn kill_pid_refuses_init_and_this_process() {
@@ -1491,6 +1542,38 @@ mod watcher_tests {
                 return held.parse().unwrap();
             }
         }
+    }
+
+    /// A descriptor the watcher holds past its standard three, such as the
+    /// end of a pipe another thread opened while the watcher was forked,
+    /// is closed before it reads: a read on that pipe would otherwise wait
+    /// for this process to end.
+    #[test]
+    fn the_watcher_holds_no_descriptor_past_its_standard_three() {
+        let mut watcher = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("exec 9>&1 1>&2 2>/dev/null\n{WATCHER}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stray = watcher.stdout.take().unwrap();
+        let mut acks = BufReader::new(watcher.stderr.take().unwrap());
+        let mut input = watcher.stdin.take().unwrap();
+        writeln!(input, "-0").unwrap();
+        let mut ack = String::new();
+        acks.read_line(&mut ack).unwrap();
+        assert_eq!(ack, "-0 0\n", "the watcher did not read its line");
+
+        rustix::io::ioctl_fionbio(&stray, true).unwrap();
+        let read = std::io::Read::read(&mut stray, &mut [0; 1]);
+        drop(input);
+        watcher.wait().unwrap();
+        assert!(
+            matches!(read, Ok(0)),
+            "the watcher still holds a descriptor it was handed: {read:?}"
+        );
     }
 
     /// A session that spawns and reaps short tied children, as a git read
