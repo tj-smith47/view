@@ -29,7 +29,7 @@ pub const BUDGET: Duration = Duration::from_secs(20);
 pub const EXIT_BOUND: Duration = Duration::from_millis(2000);
 
 /// One launch: its scratch home, the runtime directory its sessions live
-/// under, and its pty session.
+/// under (in [`state_home`]), and its pty session.
 pub struct Launch {
     pub home: ScratchDir,
     pub runtime: ScratchDir,
@@ -80,8 +80,14 @@ impl Drop for ServerGuard {
     }
 }
 
+/// The state home a launch beside `runtime` keeps its sessions under, a
+/// directory of its own inside the runtime scratch directory.
+pub fn state_home(runtime: &Path) -> PathBuf {
+    runtime.join("state")
+}
+
 pub fn sessions_dir(runtime: &Path) -> PathBuf {
-    runtime.join("view").join("sessions")
+    state_home(runtime).join("view").join("sessions")
 }
 
 /// A config that shows [`MARKER`] at `VimEnter`.
@@ -117,6 +123,18 @@ pub fn launch_with(
     cwd: &str,
     config: &str,
 ) -> Launch {
+    launch_in(home, runtime, args, cwd, config, &[])
+}
+
+/// [`launch_with`] with `env` set on view's environment.
+pub fn launch_in(
+    home: ScratchDir,
+    runtime: ScratchDir,
+    args: &[&str],
+    cwd: &str,
+    config: &str,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Launch {
     let init = home.join("init.lua");
     std::fs::write(&init, config).unwrap();
     let dir = home.join(cwd);
@@ -124,6 +142,10 @@ pub fn launch_with(
     let mut cmd = view_command_with(&home, &init, args);
     cmd.cwd(&dir);
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    cmd.env("XDG_STATE_HOME", state_home(runtime.path()));
+    for (name, value) in env {
+        cmd.env(name, value);
+    }
     let session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
     Launch {
         home,
@@ -217,6 +239,7 @@ pub fn beside(runtime: &Path, label: &str, flags: &[&str]) -> (ScratchDir, PtySe
     std::fs::write(&init, "").unwrap();
     let mut cmd = view_command_with(&home, &init, flags);
     cmd.env("XDG_RUNTIME_DIR", runtime);
+    cmd.env("XDG_STATE_HOME", state_home(runtime));
     let session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
     (home, session)
 }
@@ -232,10 +255,22 @@ pub struct Ran {
 /// Runs the view binary with `args` and no terminal, its sessions under
 /// `runtime` and `home` as the home directory, killed at [`BUDGET`].
 pub fn run_view(runtime: &Path, home: &Path, args: &[&str]) -> Ran {
+    run_view_in(runtime, home, args, &[])
+}
+
+/// [`run_view`] with `env` set on view's environment.
+pub fn run_view_in(
+    runtime: &Path,
+    home: &Path,
+    args: &[&str],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Ran {
     let child = Command::new(env!("CARGO_BIN_EXE_view"))
         .args(args)
         .env("XDG_RUNTIME_DIR", runtime)
+        .env("XDG_STATE_HOME", state_home(runtime))
         .env("HOME", home)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

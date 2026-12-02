@@ -623,6 +623,8 @@ crates/view-bench/src/scenarios/echo_speculated_rtt.rs 3 an interpreter probe th
 crates/view-bench/src/session.rs 1 a pty session leader, ended by the kernel when the master closes
 crates/view-engine/src/process.rs 3 the engine, tied through spawn_engine_child and started again by the ETXTBSY retry
 crates/view-engine/src/process/remote.rs 1 the remote leg ssh client, handed to spawn_engine_child, which ties it
+crates/view-engine/src/process/remote/forward.rs 1 the ssh forward a remote session is attached through, tied to view and killed and reaped when the engine attached through it drops
+crates/view-engine/src/process/remote/far_sessions.rs 1 the one ssh command that launches, lists or stops a remote session, tied to view and killed and reaped once its bound runs out
 crates/view-engine/src/sessions.rs 1 the probe threads a session list runs inside a thread scope, which are joined before the list returns and start no child
 crates/view-harness/src/bin/bench/replicates.rs 1 a git read, waited on to completion
 crates/view-harness/src/bin/oracle/compat.rs 3 a cargo build and a reference nvim, both waited on to completion, and a pty-hosted view ended by its master closing
@@ -914,6 +916,7 @@ crates/view-engine/src/process.rs 10 the spawn own geometry seed: the late_attac
 crates/view-engine/src/process/attach.rs 3 the Engine::attach signature and the attach quit_through_socket asks a left server to quit over, both connecting to a running engine socket and carrying no pair, and the single-grid UI a reattach passes through the server, one row taller than the height its caller read from Model::grid_target
 crates/view-engine/src/sessions.rs 3 the attach a session spawn runs once its server listens, and the attach to a running session, which connect to the session socket and carry no pair, plus the read-back of the config late_attach seed that sizes the window-grid pass
 crates/view-engine/src/process/remote.rs 3 the remote argv path: its import of late_attach_cmd, which carries no pair, and the two lines that destructure the late_attach field and render it into --cmd, spending what main or recovery handed the config
+crates/view-engine/src/process/remote/session.rs 3 the remote session launch line: its import of late_attach_cmd, which carries no pair, and the two lines that destructure the late_attach field and render it into --cmd, spending what main seeded from grid_target_for
 crates/view-oracle/src/hang.rs 5 the adversarial harness attaching its own engine at the fixture size it opened the session with and, on the restart leg, at Model::grid_target, plus the TryResize and TryResizeGrid effects it forwards and the resize call forwarding the first of them
 crates/view-oracle/src/lib.rs 3 the oracle driver attaching at the size its caller opened the session with, and the TryResize and TryResizeGrid effects it forwards
 crates/view-oracle/src/reference.rs 2 the second applier attaching at the size the session under comparison was opened at, and resizing to the height the chrome row count leaves it

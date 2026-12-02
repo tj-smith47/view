@@ -22,7 +22,7 @@ use view_core::sink::MsgSink;
 pub(crate) mod attach;
 mod child_guard;
 mod operands;
-mod remote;
+pub(crate) mod remote;
 pub(crate) mod socket;
 mod spawn_attempt;
 pub use attach::{AttachTarget, EngineAddr, ReattachError};
@@ -1662,7 +1662,8 @@ impl Engine {
     /// [`JOB_KILL_GRACE`] for it to exit, and kills it then. Returns the
     /// exit [`wait_exit`](Self::wait_exit) or
     /// [`leave_report_if_exited`](Self::leave_report_if_exited) left unread,
-    /// and `None` where neither left one.
+    /// and `None` where neither left one. A forward to a remote server ends
+    /// here too.
     #[must_use]
     pub fn finish_exit(&mut self) -> Option<ExitInfo> {
         let exit = match self.link.end(&self.handle, JOB_KILL_GRACE) {
@@ -1673,6 +1674,8 @@ impl Engine {
             },
         };
         self.release_socket_if_reaped();
+        #[cfg(unix)]
+        self.link.end_forward();
         std::mem::take(&mut self.leaving).then(|| self.announced_status(exit))
     }
 

@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""A stand-in for the OpenSSH client that also forwards a Unix socket, for
+tests of remote detachable sessions on a host with no sshd.
+
+It reads its options as the real client does (the flag sets of the client's
+own usage line, a dash argument read as a cluster) and then does one of two
+things:
+
+- with `-N` it serves the forward `-L LOCAL:FAR`: it binds LOCAL, removing a
+  socket already there as `StreamLocalBindUnlink=yes` does, and relays every
+  connection to FAR until it is killed;
+- without it, it runs the remote command the way `fake-ssh` does: every
+  argument after the destination joined with spaces and handed to `sh -c`.
+
+Three variables stand in for the far host. `FAKE_SSH_FAR_RUNTIME` and
+`FAKE_SSH_FAR_STATE` are the far user's `XDG_RUNTIME_DIR` and
+`XDG_STATE_HOME`, set for the remote command, so the two hosts of a test
+keep their sockets and sessions apart. The remote command runs in a session of its
+own, as it does on a far host. `FAKE_SSH_FORWARD_PIDS` names a file each
+forward appends its pid to, so a test can end the forward and leave the far
+editor running, as a dropped connection does. `FAKE_SSH_BANNER` is a line
+the far login shell prints on stdout ahead of the remote command, as a
+chatty `.bashrc` does.
+"""
+
+import os
+import socket
+import sys
+import threading
+
+
+def refuse(why):
+    print(f"fake-ssh-forward: {why}", file=sys.stderr)
+    sys.exit(255)
+
+NO_VALUE = set("46AaCfGgKkMNnqsTtVvXxYy")
+TAKES_VALUE = set("BbcDEeFIiJLlmOoPpQRSWw")
+
+
+def parse(argv):
+    """The `-L` value, whether `-N` was given, and the words after the
+    destination; exits 255 on what the real client refuses."""
+    forward = None
+    no_command = False
+    args = list(argv)
+    while args:
+        word = args[0]
+        if word == "--":
+            args.pop(0)
+            break
+        if not word.startswith("-") or word == "-":
+            break
+        args.pop(0)
+        cluster = word[1:]
+        while cluster:
+            flag, cluster = cluster[0], cluster[1:]
+            if flag in NO_VALUE:
+                no_command = no_command or flag == "N"
+                continue
+            if flag not in TAKES_VALUE:
+                refuse(f"unrecognized option -{flag}")
+            if cluster:
+                value, cluster = cluster, ""
+            elif args:
+                value = args.pop(0)
+            else:
+                refuse(f"-{flag} needs a value")
+            if flag == "L":
+                forward = value
+    if not args or args[0].startswith("-"):
+        refuse("no destination argument")
+    return forward, no_command, args[1:]
+
+
+def pump(src, dst):
+    try:
+        while True:
+            chunk = src.recv(65536)
+            if not chunk:
+                break
+            dst.sendall(chunk)
+    except OSError:
+        pass
+    for end in (dst, src):
+        try:
+            end.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def relay(client, far):
+    upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        upstream.connect(far)
+    except OSError:
+        client.close()
+        upstream.close()
+        return
+    threading.Thread(target=pump, args=(client, upstream), daemon=True).start()
+    pump(upstream, client)
+
+
+def serve(spec):
+    local, sep, far = spec.partition(":")
+    if not sep or not local or not far:
+        refuse(f"bad forward specification {spec!r}")
+    pids = os.environ.get("FAKE_SSH_FORWARD_PIDS")
+    if pids:
+        with open(pids, "a", encoding="ascii") as out:
+            out.write(f"{os.getpid()}\n")
+    try:
+        os.unlink(local)
+    except FileNotFoundError:
+        pass
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(local)
+    listener.listen(16)
+    while True:
+        client, _ = listener.accept()
+        threading.Thread(target=relay, args=(client, far), daemon=True).start()
+
+
+def main():
+    forward, no_command, command = parse(sys.argv[1:])
+    if no_command:
+        if forward is None:
+            refuse("-N without -L forwards nothing")
+        serve(forward)
+        return
+    if not command:
+        refuse("no remote command")
+    env = dict(os.environ)
+    far_runtime = env.get("FAKE_SSH_FAR_RUNTIME")
+    if far_runtime:
+        env["XDG_RUNTIME_DIR"] = far_runtime
+    far_state = env.get("FAKE_SSH_FAR_STATE")
+    if far_state:
+        env["XDG_STATE_HOME"] = far_state
+    banner = env.get("FAKE_SSH_BANNER")
+    if banner:
+        sys.stdout.write(f"{banner}\n")
+        sys.stdout.flush()
+    # a far host's processes share no session or terminal with the client,
+    # so a hangup of the client's terminal reaches none of them
+    os.setsid()
+    os.execvpe("sh", ["sh", "-c", " ".join(command)], env)
+
+
+if __name__ == "__main__":
+    main()

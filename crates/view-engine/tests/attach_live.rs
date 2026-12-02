@@ -338,6 +338,10 @@ fn the_reattached_view() {
     match case.to_str() {
         Some("socket-dir") => the_socket_dir_moves_with_a_reattach(),
         Some("failed") => a_failed_reattach_leaves_the_engine_whole(),
+        Some("forwarded") => an_engine_attached_through_a_forward_reaches_the_far_server(),
+        Some("forward-dropped") => a_dropped_forward_ends_the_engine_and_spares_the_far_server(),
+        Some("far-launch") => a_launched_far_session_is_attached_and_outlives_its_engine(),
+        Some("forward-refused") => a_refused_forward_names_what_the_client_said(),
         other => panic!("no case {other:?}"),
     }
 }
@@ -397,19 +401,150 @@ fn a_failed_reattach_leaves_the_engine_whole() {
     assert!(link.symlink_metadata().is_err(), "and its link");
 }
 
-/// Runs the re-executed `case` with a private runtime directory.
+/// The ssh stand-in that serves `-L` forwards.
+fn forwarding_ssh() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-fixtures/fake-ssh-forward")
+}
+
+fn a_refused_forward_names_what_the_client_said() {
+    let refusing =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-fixtures/fake-ssh-reject");
+    let remote = view_engine::process::RemoteSpec::new("devbox").with_ssh_bin(refusing);
+    let far = PathBuf::from("/view/far.sock");
+    let target = AttachTarget::new(EngineAddr::forwarded(remote, far), true);
+    let err = Engine::attach(&target, &EngineConfig::isolated())
+        .err()
+        .expect("a refused forward attached");
+    assert!(
+        err.to_string().contains("Permission denied (publickey)"),
+        "{err}"
+    );
+}
+
+/// The pids `FAKE_SSH_FORWARD_PIDS` collected.
+fn forward_pids() -> Vec<u32> {
+    let file = std::env::var_os("FAKE_SSH_FORWARD_PIDS").unwrap();
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(|pid| pid.parse().unwrap())
+        .collect()
+}
+
+fn an_engine_attached_through_a_forward_reaches_the_far_server() {
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+    let scratch = ScratchDir::for_sockets("attach-far").unwrap();
+    let far = scratch.path().join("far.sock");
+    let mut server = server(&far, &["-n"]);
+    let remote = view_engine::process::RemoteSpec::new("devbox").with_ssh_bin(forwarding_ssh());
+    let target = AttachTarget::new(EngineAddr::forwarded(remote, far.clone()), true);
+    let engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
+    assert_eq!(engine.pid(), server.0.id(), "getpid crossed the forward");
+    let forwards = forward_pids();
+    assert_eq!(forwards.len(), 1, "one forward per attach: {forwards:?}");
+    let views = runtime.join("view");
+    let own = |views: &Path| {
+        std::fs::read_dir(views)
+            .map(|dirs| dirs.count())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        own(&views),
+        1,
+        "the forward's socket sits in a directory of view's"
+    );
+    drop(engine);
+    until("the forward outlived its engine", || {
+        !view_proc::pid_running(forwards[0])
+    });
+    assert_eq!(own(&views), 0, "the forward's socket directory outlived it");
+    assert!(
+        server.0.try_wait().unwrap().is_none(),
+        "the far server of a detachable session keeps running"
+    );
+}
+
+fn a_dropped_forward_ends_the_engine_and_spares_the_far_server() {
+    let scratch = ScratchDir::for_sockets("attach-far-drop").unwrap();
+    let far = scratch.path().join("far.sock");
+    let mut server = server(&far, &["-n"]);
+    let remote = view_engine::process::RemoteSpec::new("devbox").with_ssh_bin(forwarding_ssh());
+    let target = AttachTarget::new(EngineAddr::forwarded(remote, far), false);
+    let cfg = EngineConfig::isolated().with_shutdown_timeout(Duration::from_millis(300));
+    let mut engine = Engine::attach(&target, &cfg).unwrap();
+    let err = engine.kill_exit().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+    assert!(
+        server.0.try_wait().unwrap().is_none(),
+        "a far server was signalled"
+    );
+    let forward = forward_pids()[0];
+    view_proc::kill_pid(forward, || true).unwrap();
+    let mut report = None;
+    until("the engine never saw its forward end", || {
+        report = engine.leave_report_if_exited();
+        report.is_some()
+    });
+    assert_eq!(report.unwrap().1, EngineLeave::Unannounced);
+    assert!(
+        server.0.try_wait().unwrap().is_none(),
+        "the far server ended with the forward"
+    );
+}
+
+fn a_launched_far_session_is_attached_and_outlives_its_engine() {
+    // the isolated config unsets `XDG_STATE_HOME` on the far side, so the
+    // far sessions are kept under the home the re-executed case runs in
+    let far_state = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/state");
+    let nvim = EngineConfig::default().nvim_bin;
+    let remote = view_engine::process::RemoteSpec::new("devbox")
+        .with_ssh_bin(forwarding_ssh())
+        .with_remote_nvim_bin(nvim.to_str().unwrap());
+    let cfg = || {
+        EngineConfig::isolated()
+            .with_remote(remote.clone())
+            .with_late_attach(80, 24)
+    };
+    let far = view_engine::sessions::launch_remote(&cfg(), "work", "").unwrap();
+    let sessions = far_state.join("view").join("sessions");
+    assert_eq!(far.name(), "work");
+    let engine = Engine::spawn(cfg().with_connect(far.started())).unwrap();
+    assert_eq!(
+        engine.pid(),
+        far.pid(),
+        "the server attached to is the one started"
+    );
+    assert!(
+        sessions.join("work.pid").exists(),
+        "the far pid file is missing"
+    );
+    drop(engine);
+    assert!(
+        view_proc::pid_running(far.pid()),
+        "the far server ended with the engine attached to it"
+    );
+    view_proc::kill_pid(far.pid(), || true).unwrap();
+}
+
+/// Runs the re-executed `case` with a private runtime directory and home.
 fn reexec(case: &str) {
     use std::os::unix::fs::PermissionsExt;
     let scratch = ScratchDir::for_sockets(&format!("attach-{case}")).unwrap();
     let runtime = scratch.path().join("rt");
     std::fs::create_dir_all(&runtime).unwrap();
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let far_runtime = scratch.path().join("far-rt");
+    std::fs::create_dir_all(&far_runtime).unwrap();
+    std::fs::set_permissions(&far_runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
     let log = scratch.path().join("out.log");
     let mut child = Server(
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "the_reattached_view", "--nocapture"])
             .env(CASE, case)
             .env("XDG_RUNTIME_DIR", &runtime)
+            .env("FAKE_SSH_FORWARD_PIDS", scratch.path().join("forwards"))
+            .env("FAKE_SSH_FAR_RUNTIME", &far_runtime)
+            .env("HOME", scratch.path().join("home"))
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(&log).unwrap())
             .stderr(std::fs::File::create(scratch.path().join("err.log")).unwrap())
@@ -437,6 +572,26 @@ fn a_reattach_to_the_same_path_keeps_the_socket_and_its_link() {
 #[test]
 fn a_failed_reattach_hands_back_the_engine() {
     reexec("failed");
+}
+
+#[test]
+fn an_engine_attaches_through_an_ssh_forward_and_ends_it_on_drop() {
+    reexec("forwarded");
+}
+
+#[test]
+fn a_dropped_forward_is_an_unannounced_leave_of_a_far_server_left_running() {
+    reexec("forward-dropped");
+}
+
+#[test]
+fn a_far_session_is_started_through_ssh_and_attached_through_a_forward() {
+    reexec("far-launch");
+}
+
+#[test]
+fn a_forward_the_client_refuses_reports_the_clients_last_line() {
+    reexec("forward-refused");
 }
 
 #[test]

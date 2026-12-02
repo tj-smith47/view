@@ -1,15 +1,20 @@
 //! Detachable sessions: an editor whose server outlives view, listening on
 //! a socket named for the session in a directory only this user can read,
-//! `<runtime>/view/sessions/<name>.sock`, with its pid in `<name>.pid`.
+//! `<state>/view/sessions/<name>.sock`, with its pid in `<name>.pid`.
 //!
-//! `<runtime>` is the directory the engine's own sockets live under
-//! ([`crate::SocketDir`]). No server of a session listens on TCP: a name or
+//! `<state>` is `$XDG_STATE_HOME`, else `~/.local/state`: a directory that
+//! outlives the user's last logout, which removes the runtime directory the
+//! engine's own sockets live under ([`crate::SocketDir`]). No server of a
+//! session listens on TCP: a name or
 //! a path with a `:` in it is refused, since nvim reads such an address as
 //! a host and a port.
 
 use crate::handle::EngineError;
 use crate::process::attach::{request_once, serves, write_once, AttachTarget, EngineAddr};
-use crate::process::socket::{connect, runtime_root, SOCKET_PATH_MAX};
+pub use crate::process::remote::far_sessions::{list_remote, stop_remote};
+use crate::process::remote::session::FAR_START_STALE_MINUTES;
+pub use crate::process::remote::session::{launch_remote, FarSession};
+use crate::process::socket::{connect, SOCKET_PATH_MAX};
 use crate::process::{Engine, EngineConfig};
 use rmpv::Value;
 use std::path::{Path, PathBuf};
@@ -23,6 +28,10 @@ pub const SESSIONS_DIR: &str = "sessions";
 /// silent.
 pub const PROBE_WAIT: Duration = Duration::from_secs(1);
 
+/// How old a `<name>.start` directory is before it is a guard nothing holds,
+/// the age at which the far launch removes one as well.
+const START_GUARD_STALE: Duration = Duration::from_secs(FAR_START_STALE_MINUTES * 60);
+
 /// The name a session gets when its directory's name leaves nothing a
 /// session name may hold.
 const FALLBACK_NAME: &str = "session";
@@ -31,9 +40,9 @@ const FALLBACK_NAME: &str = "session";
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SessionError {
-    /// There is no runtime directory to keep sessions in.
-    #[error("no runtime directory to keep sessions in: set XDG_RUNTIME_DIR")]
-    NoRuntimeDir,
+    /// There is no state directory to keep sessions in.
+    #[error("no directory to keep sessions in: set HOME or XDG_STATE_HOME")]
+    NoStateDir,
     /// A directory on the way is readable by others, belongs to another
     /// user, or is not a directory.
     #[error(
@@ -231,14 +240,27 @@ impl SessionSlot {
     }
 
     /// Removes a dead server's socket and pid file, whichever server the pid
-    /// file names; the caller holds the name's lock.
+    /// file names; the caller holds the name's lock. A name a far launch is
+    /// starting a server under, its `<name>.start` guard younger than
+    /// [`START_GUARD_STALE`], is taken; an older guard is removed.
     fn clear_stale(&self) -> bool {
-        if state(&self.sock) == Place::Taken {
+        if state(&self.sock) == Place::Taken || self.far_start_held() {
             return false;
         }
         let _ = std::fs::remove_file(&self.sock);
         let _ = std::fs::remove_file(&self.pid_file);
         true
+    }
+
+    /// Whether a far launch holds this name's `<name>.start` guard, removing
+    /// one older than [`START_GUARD_STALE`].
+    fn far_start_held(&self) -> bool {
+        let guard = self.sock.with_extension("start");
+        let Ok(modified) = std::fs::metadata(&guard).and_then(|meta| meta.modified()) else {
+            return false;
+        };
+        let age = modified.elapsed().unwrap_or_default();
+        age < START_GUARD_STALE || std::fs::remove_dir(&guard).is_err()
     }
 
     /// The name's lock: the one [`allocate`] took, else a fresh
@@ -298,48 +320,54 @@ fn try_lock(path: &Path) -> Result<Option<std::fs::File>, std::io::Error> {
     }
 }
 
-/// `<runtime>/view`, created mode 0700 when missing.
+/// `<state>/view/sessions`, created mode 0700 when missing, `<state>` being
+/// `$XDG_STATE_HOME`, else `$HOME/.local/state`.
 ///
 /// # Errors
 ///
-/// [`SessionError::NoRuntimeDir`] without a runtime directory,
-/// [`SessionError::NotPrivate`] when it or the runtime directory is
-/// writable by others or belongs to another user, and the filesystem's
-/// refusal to make it.
-pub fn runtime_dir() -> Result<PathBuf, SessionError> {
-    let (root, fallback) = runtime_root().ok_or(SessionError::NoRuntimeDir)?;
-    views_under(&root, fallback)
-}
-
-/// `<runtime>/view/sessions`, created mode 0700 when missing.
-///
-/// # Errors
-///
-/// [`runtime_dir`]'s, and [`SessionError::NotPrivate`] when the sessions
-/// directory exists with any permission for others or another owner.
+/// [`SessionError::NoStateDir`] with neither variable set,
+/// [`SessionError::NotPrivate`] when the state directory or `<state>/view`
+/// is a link, writable by others or another user's, or the sessions
+/// directory has any permission for others, and the filesystem's refusal
+/// to make them.
 pub fn sessions_dir() -> Result<PathBuf, SessionError> {
-    let (root, fallback) = runtime_root().ok_or(SessionError::NoRuntimeDir)?;
-    sessions_under(&root, fallback)
+    let root = state_root_from(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+        .ok_or(SessionError::NoStateDir)?;
+    sessions_under(&root)
 }
 
-/// `<root>/view`. A `fallback` root, the one taken without
-/// `XDG_RUNTIME_DIR`, is made mode 0700 when missing; a set
-/// `XDG_RUNTIME_DIR` has to exist.
-fn views_under(root: &Path, fallback: bool) -> Result<PathBuf, SessionError> {
+/// `<root>/view/sessions`, `root` and its missing parents made mode 0700.
+fn sessions_under(root: &Path) -> Result<PathBuf, SessionError> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root)
+        .map_err(|source| SessionError::Io {
+            path: root.to_path_buf(),
+            source,
+        })?;
+    check_private(root, 0o022)?;
     let views = root.join("view");
-    if fallback {
-        private_dir(root, 0o022)?;
-    } else {
-        check_private(root, 0o022)?;
-    }
     private_dir(&views, 0o022)?;
-    Ok(views)
-}
-
-fn sessions_under(root: &Path, fallback: bool) -> Result<PathBuf, SessionError> {
-    let dir = views_under(root, fallback)?.join(SESSIONS_DIR);
+    let dir = views.join(SESSIONS_DIR);
     private_dir(&dir, 0o077)?;
     Ok(dir)
+}
+
+/// The state home: `state` when set and not empty, else `.local/state`
+/// under `home`. The far launch script and `FAR_SESSIONS_LUA` spell the
+/// same rule.
+pub(crate) fn state_root_from(
+    state: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    match state {
+        Some(state) if !state.is_empty() => Some(PathBuf::from(state)),
+        _ => home
+            .filter(|home| !home.is_empty())
+            .map(|home| PathBuf::from(home).join(".local").join("state")),
+    }
 }
 
 /// The session name for a launch in `cwd`: the directory's own name with
@@ -397,14 +425,25 @@ pub(crate) fn allocate_in(dir: &Path, base: &str) -> Result<SessionSlot, Session
     }
 }
 
-/// Refuses a name holding anything but name characters, and a sessions
-/// directory with a `:` in its path.
-fn check_name(dir: &Path, name: &str) -> Result<(), SessionError> {
+/// Refuses a session name that is empty or holds anything but letters,
+/// digits, `.`, `_` and `-`, on this host or another.
+///
+/// # Errors
+///
+/// [`SessionError::BadName`] naming the name refused.
+pub fn check_session_name(name: &str) -> Result<(), SessionError> {
     if name.is_empty() || !name.chars().all(name_char) {
         return Err(SessionError::BadName {
             name: name.to_string(),
         });
     }
+    Ok(())
+}
+
+/// Refuses a name holding anything but name characters, and a sessions
+/// directory with a `:` in its path.
+fn check_name(dir: &Path, name: &str) -> Result<(), SessionError> {
+    check_session_name(name)?;
     if dir.to_string_lossy().contains(':') {
         return Err(SessionError::Colon {
             path: dir.to_path_buf(),
@@ -487,6 +526,7 @@ fn list_in(dir: &Path, within: Duration) -> Result<Vec<Listed>, SessionError> {
         match probe {
             Some(status) => listed.push(Listed {
                 name: slot.name,
+                sock: slot.sock,
                 status,
             }),
             None => slot.sweep(),
@@ -559,7 +599,7 @@ impl SessionInfo {
     }
 
     /// The table the chunk returns, or `None` for anything else.
-    fn from_reply(reply: &Value) -> Option<Self> {
+    pub(crate) fn from_reply(reply: &Value) -> Option<Self> {
         let field = |key: &str| {
             reply
                 .as_map()?
@@ -601,10 +641,22 @@ pub enum Status {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     name: String,
+    sock: PathBuf,
     status: Status,
 }
 
 impl Listed {
+    /// A session a far host's list reported, its socket a path there.
+    pub(crate) fn far(name: String, sock: PathBuf, status: Status) -> Self {
+        Self { name, sock, status }
+    }
+
+    /// The session's socket, on the host it was listed on.
+    #[must_use]
+    pub fn socket(&self) -> &Path {
+        &self.sock
+    }
+
     /// The session's name.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -639,9 +691,13 @@ pub enum StopError {
     /// was sent.
     #[error("its server is still running")]
     StillRunning,
+    /// A forced stop of a server on another host that host cannot confirm
+    /// serves the session's socket, so no signal was sent.
+    #[error("its far host cannot confirm which process serves it")]
+    Unconfirmed,
 }
 
-fn name_char(c: char) -> bool {
+pub(crate) fn name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
 }
 
@@ -762,30 +818,8 @@ pub(crate) fn spawn_server(cfg: &EngineConfig, slot: &SessionSlot) -> Result<Eng
         crate::diagnose(|| format!("no pid file at {}: {err}", slot.pid_file.display()));
     }
     let target = AttachTarget::new(EngineAddr::Socket(slot.sock.clone()), true);
-    let attached = Engine::attach(&target, cfg).and_then(|engine| {
-        if engine.pid() != pid {
-            return Err(EngineError::Io(std::io::Error::other(format!(
-                "{} is served by another server than the one started",
-                slot.sock.display()
-            ))));
-        }
-        let id = Value::from(engine.api_info.channel_id);
-        let set = vec![Value::from("view_channels"), Value::Array(vec![id.clone()])];
-        engine
-            .handle
-            .request_timeout("nvim_set_var", set, cfg.handshake_timeout)?;
-        // the spawn's own startup registers the bridge, so the hook that
-        // undoes it when view's channel leaves is armed here
-        engine.handle.request_timeout(
-            "nvim_exec_lua",
-            vec![
-                Value::from(crate::nvim_api::CHANNEL_LEAVE_CHUNK),
-                Value::Array(vec![id]),
-            ],
-            cfg.handshake_timeout,
-        )?;
-        Ok(engine)
-    });
+    let attached =
+        Engine::attach(&target, cfg).and_then(|engine| ready_started(engine, pid, &slot.sock, cfg));
     if attached.is_err() {
         let _ = server.kill_group();
         let _ = std::fs::remove_file(&slot.pid_file);
@@ -793,12 +827,47 @@ pub(crate) fn spawn_server(cfg: &EngineConfig, slot: &SessionSlot) -> Result<Eng
     attached
 }
 
+/// Readies `engine`, attached to the server just started as `pid` on
+/// `sock`: refused unless `pid` answers, then `g:view_channels` is set,
+/// which the server's late-attach chunk waits for, and the hook that undoes
+/// what view installs once its channel leaves is armed.
+fn ready_started(
+    engine: Engine,
+    pid: u32,
+    sock: &Path,
+    cfg: &EngineConfig,
+) -> Result<Engine, EngineError> {
+    if engine.pid() != pid {
+        return Err(EngineError::Io(std::io::Error::other(format!(
+            "{} is served by another server than the one started",
+            sock.display()
+        ))));
+    }
+    let id = Value::from(engine.api_info.channel_id);
+    let set = vec![Value::from("view_channels"), Value::Array(vec![id.clone()])];
+    engine
+        .handle
+        .request_timeout("nvim_set_var", set, cfg.handshake_timeout)?;
+    // the spawn's own startup registers the bridge, so the hook that undoes
+    // it when view's channel leaves is armed here
+    engine.handle.request_timeout(
+        "nvim_exec_lua",
+        vec![
+            Value::from(crate::nvim_api::CHANNEL_LEAVE_CHUNK),
+            Value::Array(vec![id]),
+        ],
+        cfg.handshake_timeout,
+    )?;
+    Ok(engine)
+}
+
 /// Attaches to the running server `target` as view's engine: the attach is
 /// [`Engine::attach`]'s, the server is asked to send its windows whole to
 /// the next UI, `rows` high as the cfg's late attach names, and readied as
 /// a reattach readies one, whose `view_vim_enter` takes the path a spawn's
 /// `VimEnter` takes. Nothing is armed on it: a server view did not start
-/// is never ended by view.
+/// is never ended by view. A far server [`launch_remote`] just started is
+/// readied as a spawn's own server is.
 ///
 /// # Errors
 ///
@@ -809,6 +878,10 @@ pub(crate) fn attach_server(
     target: &AttachTarget,
 ) -> Result<Engine, EngineError> {
     let engine = Engine::attach(target, cfg)?;
+    if let Some(pid) = target.started_pid() {
+        let (EngineAddr::Socket(sock) | EngineAddr::Forwarded { far: sock, .. }) = target.addr();
+        return ready_started(engine, pid, sock, cfg);
+    }
     if let Some((_, rows)) = cfg.late_attach() {
         // a window left out of the first redraw is a smaller loss than the
         // attach
@@ -1010,6 +1083,45 @@ mod tests {
     }
 
     #[test]
+    fn allocate_numbers_a_name_a_far_launch_is_starting() {
+        let dir = scratch("sess-starting");
+        std::fs::create_dir(dir.path().join("notes.start")).unwrap();
+        assert_eq!(allocate_in(dir.path(), "notes").unwrap().name(), "notes-2");
+        assert!(dir.path().join("notes.start").is_dir());
+    }
+
+    #[test]
+    fn allocate_removes_a_start_guard_older_than_any_launch() {
+        let dir = scratch("sess-start-stale");
+        let guard = dir.path().join("notes.start");
+        std::fs::create_dir(&guard).unwrap();
+        let old = std::time::SystemTime::now() - START_GUARD_STALE - Duration::from_secs(1);
+        std::fs::File::open(&guard)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(allocate_in(dir.path(), "notes").unwrap().name(), "notes");
+        assert!(!guard.exists(), "the stale guard was kept");
+    }
+
+    #[test]
+    fn the_start_guard_outlives_the_far_scripts_own_wait() {
+        let tenths = crate::process::remote::session::FAR_START_WAIT_TENTHS;
+        let script = crate::process::remote::session::FAR_LAUNCH_SCRIPT;
+        let wait = format!("[ $k -lt {tenths} ]");
+        assert!(
+            script.contains(&wait),
+            "the script's wait is no longer {wait}"
+        );
+        let stale = format!("-mmin +{FAR_START_STALE_MINUTES} ");
+        assert!(
+            script.contains(&stale),
+            "the script's stale age is no longer {stale}"
+        );
+        assert!(START_GUARD_STALE > Duration::from_millis(u64::from(tenths) * 100));
+    }
+
+    #[test]
     fn allocate_reuses_a_stale_socket() {
         let dir = scratch("sess-stale");
         let sock = dir.path().join("notes.sock");
@@ -1037,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_dir_is_created_0700() {
+    fn a_private_dir_is_created_0700() {
         let dir = scratch("sess-mode");
         let made = dir.path().join("sessions");
         private_dir(&made, 0o077).unwrap();
@@ -1046,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn a_world_readable_runtime_dir_is_refused() {
+    fn a_world_readable_private_dir_is_refused() {
         let dir = scratch("sess-open");
         let open = dir.path().join("sessions");
         std::fs::create_dir(&open).unwrap();
@@ -1076,34 +1188,43 @@ mod tests {
         );
     }
 
-    /// Without `XDG_RUNTIME_DIR` the fallback root is made on a fresh host.
+    /// Sessions are kept under the state home, which outlives a logout:
+    /// `$XDG_STATE_HOME`, else `$HOME/.local/state`.
     #[test]
-    fn a_missing_fallback_runtime_root_is_created_0700() {
-        let dir = scratch("sess-fallback");
-        let root = dir.path().join("nvim.someone");
-        let missing = dir.path().join("unset");
-        let err = views_under(&missing, false).unwrap_err();
-        assert!(matches!(err, SessionError::Io { .. }), "{err}");
-        let views = views_under(&root, true).unwrap();
-        assert_eq!(views, root.join("view"));
-        let mode = std::fs::metadata(&root).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-        let link = dir.path().join("nvim.link");
-        std::os::unix::fs::symlink(&root, &link).unwrap();
-        let err = views_under(&link, true).unwrap_err();
-        assert!(matches!(err, SessionError::NotPrivate { .. }), "{err}");
+    fn the_state_home_is_xdg_state_home_else_under_home() {
+        let some = |value: &str| Some(std::ffi::OsString::from(value));
+        assert_eq!(
+            state_root_from(some("/s"), some("/h")),
+            Some(PathBuf::from("/s"))
+        );
+        for unset in [None, some("")] {
+            assert_eq!(
+                state_root_from(unset, some("/h")),
+                Some(PathBuf::from("/h/.local/state"))
+            );
+        }
+        assert_eq!(state_root_from(None, some("")), None);
+        assert_eq!(state_root_from(None, None), None);
     }
 
+    /// A state home missing on a fresh host is made, its missing parents
+    /// with it, mode 0700; one that is a link or open to others is refused.
     #[test]
-    fn the_sessions_dir_lives_under_the_runtime_view_dir() {
-        let dir = scratch("sess-rt");
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let sessions = sessions_under(dir.path(), false).unwrap();
-        assert_eq!(sessions, dir.path().join("view").join(SESSIONS_DIR));
-        let mode = std::fs::metadata(&sessions).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
-        let err = sessions_under(dir.path(), false).unwrap_err();
+    fn the_sessions_dir_lives_under_the_state_home() {
+        let dir = scratch("sess-state");
+        let root = dir.path().join("home").join(".local").join("state");
+        let sessions = sessions_under(&root).unwrap();
+        assert_eq!(sessions, root.join("view").join(SESSIONS_DIR));
+        for made in [&root, &sessions] {
+            let mode = std::fs::metadata(made).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", made.display());
+        }
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let err = sessions_under(&link).unwrap_err();
+        assert!(matches!(err, SessionError::NotPrivate { .. }), "{err}");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let err = sessions_under(&root).unwrap_err();
         assert!(matches!(err, SessionError::NotPrivate { .. }), "{err}");
     }
 
@@ -1216,6 +1337,35 @@ mod tests {
             }),
             "the server nothing attached to still runs"
         );
+    }
+
+    /// A far launch cannot see a local view's lock on the name, so the server
+    /// it started can find the socket served by the local view's: the attach
+    /// refuses once, and the local view's server and pid file are kept.
+    #[test]
+    fn a_far_launch_meeting_a_name_a_local_view_holds_is_refused_once() {
+        let dir = scratch("sess-far-held");
+        let slot = allocate_in(dir.path(), "work").unwrap();
+        let cfg = EngineConfig::isolated().with_session(slot.clone());
+        let local = spawn_server(&cfg, &slot).unwrap();
+        let _started = Started(local.pid());
+        let started = AttachTarget::started(
+            EngineAddr::Socket(slot.socket().to_path_buf()),
+            std::process::id(),
+        );
+        let Err(err) = attach_server(&cfg, &started) else {
+            panic!("the far launch attached to the local view's server");
+        };
+        assert!(
+            err.to_string()
+                .contains("is served by another server than the one started"),
+            "{err}"
+        );
+        assert!(
+            view_proc::pid_running(local.pid()),
+            "the local server ended"
+        );
+        assert!(slot.pid_file().exists(), "the local pid file was removed");
     }
 
     /// The pid `getpid()` answers on `sock`, over a fresh attach.
@@ -1351,9 +1501,9 @@ mod tests {
     fn a_sessions_dir_others_can_read_is_refused() {
         let dir = scratch("sess-readable");
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let sessions = sessions_under(dir.path(), false).unwrap();
+        let sessions = sessions_under(dir.path()).unwrap();
         std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o750)).unwrap();
-        let err = sessions_under(dir.path(), false).unwrap_err();
+        let err = sessions_under(dir.path()).unwrap_err();
         assert!(matches!(err, SessionError::NotPrivate { .. }), "{err}");
     }
 }

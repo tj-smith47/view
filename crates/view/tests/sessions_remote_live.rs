@@ -1,0 +1,482 @@
+//! Detachable sessions on a remote host, driven through the view binary in
+//! a pty: detach, a lost terminal, a quit, a reattach, a dropped forward,
+//! and the listing and stopping of the far host's sessions.
+//!
+//! No sshd is needed: `ssh` on view's `PATH` is `fake-ssh-forward`, which
+//! runs the remote command locally under a far runtime directory and state
+//! home of its own and serves `-L` forwards as a local relay. Every runtime
+//! directory and state home is made before anything is spawned, and every test
+//! holds a guard, made before the launch, that kills the far server the far
+//! pid file names.
+//!
+//! Unix only, as detachable sessions are.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+mod common;
+
+use common::sessions::{
+    assert_refused, beside, eventually, init_lua, launch_in, run_view_in, running_process,
+    sessions_dir, state_home, Launch, Ran, ServerGuard, BUDGET, MARKER,
+};
+use common::try_remote_expr;
+use view_test_support::ScratchDir;
+
+/// The far host's half of a test: the directory `ssh` resolves to the
+/// fixture in, the far user's runtime directory, the file each forward
+/// appends its pid to, and a line the far login shell prints first.
+struct Far {
+    bin: ScratchDir,
+    runtime: ScratchDir,
+    forwards: PathBuf,
+    banner: Option<&'static str>,
+}
+
+impl Far {
+    fn new(label: &str) -> Self {
+        let bin = ScratchDir::new(&format!("{label}-bin")).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-fixtures/fake-ssh-forward");
+        std::os::unix::fs::symlink(fixture, bin.join("ssh")).unwrap();
+        let runtime = ScratchDir::for_sockets(&format!("{label}-far")).unwrap();
+        let forwards = bin.join("forwards");
+        Self {
+            bin,
+            runtime,
+            forwards,
+            banner: None,
+        }
+    }
+
+    /// The variables view runs under: the fixture first on `PATH`, the far
+    /// runtime directory, the forward pid file.
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        let mut path = OsString::from(self.bin.path());
+        if let Some(rest) = std::env::var_os("PATH") {
+            path.push(":");
+            path.push(rest);
+        }
+        let mut env = vec![
+            ("PATH", path),
+            ("FAKE_SSH_FAR_RUNTIME", self.runtime.path().into()),
+            ("FAKE_SSH_FAR_STATE", state_home(self.runtime.path()).into()),
+            ("FAKE_SSH_FORWARD_PIDS", self.forwards.clone().into()),
+        ];
+        if let Some(banner) = self.banner {
+            env.push(("FAKE_SSH_BANNER", banner.into()));
+        }
+        env
+    }
+
+    /// The far server's pid file guard for the session `name`.
+    fn guard(&self, name: &str) -> ServerGuard {
+        ServerGuard::new(self.runtime.path(), name)
+    }
+
+    fn socket(&self, name: &str) -> PathBuf {
+        sessions_dir(self.runtime.path()).join(format!("{name}.sock"))
+    }
+
+    fn address(&self, name: &str) -> String {
+        self.socket(name).display().to_string()
+    }
+
+    /// The pids every forward so far recorded.
+    fn forward_pids(&self) -> Vec<u32> {
+        std::fs::read_to_string(&self.forwards)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect()
+    }
+
+    /// Starts view with `args` in a fresh home and local runtime directory.
+    fn launch(&self, label: &str, args: &[&str]) -> Launch {
+        let home = ScratchDir::for_sockets(label).unwrap();
+        let runtime = ScratchDir::for_sockets(&format!("{label}-run")).unwrap();
+        let env = self.env();
+        let env: Vec<(&str, &std::ffi::OsStr)> = env
+            .iter()
+            .map(|(name, value)| (*name, value.as_os_str()))
+            .collect();
+        launch_in(home, runtime, args, ".", &init_lua(), &env)
+    }
+
+    /// `view args` with no terminal, beside `view`'s home and local runtime
+    /// directory.
+    fn run_cli(&self, view: &Launch, args: &[&str]) -> Ran {
+        let env = self.env();
+        let env: Vec<(&str, &std::ffi::OsStr)> = env
+            .iter()
+            .map(|(name, value)| (*name, value.as_os_str()))
+            .collect();
+        run_view_in(view.runtime.path(), view.home.path(), args, &env)
+    }
+}
+
+/// Starts the far session `work` with `extra` flags, types unsaved text and
+/// detaches, and returns the far server's pid.
+fn detached_far_session(
+    far: &Far,
+    guard: &mut ServerGuard,
+    label: &str,
+    extra: &[&str],
+) -> (Launch, u32) {
+    let mut args = vec!["--remote", "devbox", "--session", "work"];
+    args.extend_from_slice(extra);
+    let mut view = far.launch(label, &args);
+    view.edit_unsaved();
+    let pid = guard.pid().expect("the far session wrote its server's pid");
+    view.type_keys(":View session detach\r");
+    assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
+    (view, pid)
+}
+
+/// Asserts the far server at `address` holds the unsaved text.
+fn assert_unsaved_kept(address: &str) {
+    assert_eq!(
+        try_remote_expr(address, "getline(1)").as_deref(),
+        Some("unsaved SESSION MARKER"),
+        "the far server lost its buffer"
+    );
+    assert_eq!(
+        try_remote_expr(address, "&modified").as_deref(),
+        Some("1"),
+        "the text is no longer unsaved"
+    );
+}
+
+/// Asserts every forward view started has ended and its local socket
+/// directory is gone.
+fn assert_forwards_ended(far: &Far, view: &Launch) {
+    let forwards = far.forward_pids();
+    assert!(!forwards.is_empty(), "no forward was started");
+    assert!(
+        eventually(|| forwards.iter().all(|pid| !running_process(*pid))),
+        "a forward outlived view"
+    );
+    let left: Vec<_> = std::fs::read_dir(view.runtime.path().join("view"))
+        .map(|dir| dir.flatten().map(|entry| entry.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        left.is_empty(),
+        "a forward's socket directory was left: {left:?}"
+    );
+}
+
+/// Starts the far session `work`, edits unsaved text, leaves it with `how`,
+/// and asserts the far editor kept running with the text.
+fn leaves_the_far_editor_running(label: &str, how: impl FnOnce(&mut Launch)) {
+    let far = Far::new(label);
+    let mut guard = far.guard("work");
+    let mut view = far.launch(label, &["--remote", "devbox", "--session", "work"]);
+    view.edit_unsaved();
+    let pid = guard.pid().expect("the far session wrote its server's pid");
+    how(&mut view);
+    assert!(running_process(pid), "the far server stopped with view");
+    assert_unsaved_kept(&far.address("work"));
+    assert_forwards_ended(&far, &view);
+}
+
+fn detaches_with(command: &str) -> impl FnOnce(&mut Launch) + '_ {
+    move |view: &mut Launch| {
+        view.type_keys(command);
+        assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
+        view.assert_shows(
+            "Detached from session 'devbox:work'. Reattach: view --connect devbox:work",
+        );
+    }
+}
+
+#[test]
+fn view_session_detach_leaves_the_far_editor_running() {
+    leaves_the_far_editor_running("far-detach", detaches_with(":View session detach\r"));
+}
+
+#[test]
+fn typed_detach_leaves_the_far_editor_running() {
+    leaves_the_far_editor_running("far-typed-detach", detaches_with(":detach\r"));
+}
+
+#[test]
+fn a_closed_terminal_leaves_the_far_editor_running() {
+    leaves_the_far_editor_running("far-hangup", |view| {
+        let view_pid = view.session.pid().unwrap();
+        let _ = Command::new("kill")
+            .args(["-HUP", &view_pid.to_string()])
+            .status();
+        let _ = view.exit_code();
+    });
+}
+
+#[test]
+fn quitting_a_far_session_removes_its_socket_and_pid_file() {
+    let far = Far::new("far-quit");
+    let mut guard = far.guard("work");
+    let mut view = far.launch("far-quit", &["--remote", "devbox", "--session", "work"]);
+    view.edit_unsaved();
+    let pid = guard.pid().expect("the far session wrote its server's pid");
+    view.type_keys(":qa!\r");
+    assert_eq!(view.exit_code(), 0, "a quit is a clean exit");
+    assert!(
+        eventually(|| !running_process(pid)),
+        "the far server outlived a quit"
+    );
+    assert!(!far.socket("work").exists(), "the far socket was left");
+    assert!(
+        eventually(|| !guard.pid_file.exists()),
+        "the far pid file was left"
+    );
+    assert_forwards_ended(&far, &view);
+}
+
+#[test]
+fn the_far_list_shows_a_detached_session_and_its_unsaved_text() {
+    let far = Far::new("far-list");
+    let mut guard = far.guard("work");
+    let (view, pid) = detached_far_session(&far, &mut guard, "far-list", &[]);
+    let ran = far.run_cli(&view, &["--list", "devbox"]);
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.err);
+    assert_eq!(
+        ran.out,
+        format!("  work   pid {pid}  ~   1 unsaved   detached\n")
+    );
+}
+
+/// A far login shell that prints a line before every command, as a chatty
+/// `.bashrc` does, leaves the launch, the list and the kill working.
+#[test]
+fn a_far_login_banner_is_read_past() {
+    let mut far = Far::new("far-banner");
+    far.banner = Some("welcome to devbox");
+    let mut guard = far.guard("work");
+    let (view, pid) = detached_far_session(&far, &mut guard, "far-banner", &[]);
+    let ran = far.run_cli(&view, &["--list", "devbox"]);
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.err);
+    assert_eq!(
+        ran.out,
+        format!("  work   pid {pid}  ~   1 unsaved   detached\n")
+    );
+    let ran = far.run_cli(&view, &["--kill", "devbox:work", "--force"]);
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.err);
+    assert!(
+        eventually(|| !running_process(pid)),
+        "the far server still runs"
+    );
+}
+
+#[test]
+fn a_far_host_with_no_editor_is_named_in_one_line() {
+    let far = Far::new("far-no-nvim");
+    let view = far.launch("far-no-nvim", &["--version"]);
+    let no_nvim = ["--nvim-bin", "view-no-such-nvim"];
+    for flags in [
+        &["--list", "devbox"][..],
+        &["--connect", "devbox:work"],
+        &["--kill", "devbox:work"],
+    ] {
+        let mut args = flags.to_vec();
+        args.extend_from_slice(&no_nvim);
+        let ran = far.run_cli(&view, &args);
+        assert_refused(&ran, "devbox has no view-no-such-nvim to run");
+    }
+    let mut launched = far.launch(
+        "far-no-nvim-launch",
+        &[
+            "--remote",
+            "devbox",
+            "--session",
+            "work",
+            "--nvim-bin",
+            "view-no-such-nvim",
+        ],
+    );
+    assert_eq!(
+        launched.exit_code(),
+        1,
+        "a far host with no editor is a failure"
+    );
+    launched.assert_shows("view: devbox has no view-no-such-nvim to run");
+}
+
+#[test]
+fn connect_restores_a_far_screen_with_unsaved_text() {
+    let far = Far::new("far-connect");
+    let mut guard = far.guard("work");
+    let (view, pid) =
+        detached_far_session(&far, &mut guard, "far-connect", &["--ssh-port", "2222"]);
+    let mut view = view;
+    view.assert_shows(
+        "Detached from session 'devbox:work'. Reattach: view --connect devbox:work --ssh-port 2222",
+    );
+    view.assert_shows("view: starting session on devbox");
+    let mut again = far.launch(
+        "far-connect-again",
+        &["--connect", "devbox:work", "--ssh-port", "2222"],
+    );
+    again.assert_shows("unsaved SESSION MARKER");
+    again.type_keys(":View session detach\r");
+    assert_eq!(again.exit_code(), 0, "a detach is a clean exit");
+    again.assert_shows(
+        "Detached from session 'devbox:work'. Reattach: view --connect devbox:work --ssh-port 2222",
+    );
+    again.assert_shows("view: reaching devbox");
+    assert_eq!(guard.pid(), Some(pid), "the far server was started again");
+    assert!(running_process(pid), "the far server stopped with view");
+    assert_unsaved_kept(&far.address("work"));
+    assert_forwards_ended(&far, &again);
+}
+
+#[test]
+fn connect_to_a_far_session_that_is_not_running_names_the_host_and_session() {
+    let far = Far::new("far-connect-none");
+    let view = far.launch("far-connect-none", &["--version"]);
+    let ran = far.run_cli(&view, &["--connect", "devbox:gone"]);
+    assert_refused(&ran, "no session 'devbox:gone' is running");
+}
+
+#[test]
+fn kill_refuses_unsaved_far_text_until_forced() {
+    let far = Far::new("far-kill");
+    let mut guard = far.guard("work");
+    let (view, pid) = detached_far_session(&far, &mut guard, "far-kill", &[]);
+    let ran = far.run_cli(&view, &["--kill", "devbox:work"]);
+    assert_refused(
+        &ran,
+        "session 'devbox:work' has unsaved changes: [No Name]. Use --force to discard them.",
+    );
+    assert!(running_process(pid), "an unforced kill stopped the server");
+    let ran = far.run_cli(&view, &["--kill", "devbox:work", "--force"]);
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (Some(0), ""),
+        "stderr: {}",
+        ran.err
+    );
+    assert!(
+        eventually(|| !running_process(pid)),
+        "the far server still runs"
+    );
+    assert!(!far.socket("work").exists(), "the far socket was left");
+    let ran = far.run_cli(&view, &["--kill", "devbox:work"]);
+    assert_refused(&ran, "no session 'devbox:work' is running");
+}
+
+/// A `:restart` in a far session comes back to the restarted far editor
+/// through a new forward, never to a session of the same name on this
+/// host, and the far session can still be listed and stopped.
+#[test]
+fn a_restart_in_a_far_session_reattaches_to_the_far_editor() {
+    let far = Far::new("far-restart");
+    let mut guard = far.guard("work");
+    let mut view = far.launch("far-restart", &["--remote", "devbox", "--session", "work"]);
+    view.assert_shows(MARKER);
+    let old = guard.pid().expect("the far session wrote its server's pid");
+    let mut local_guard = ServerGuard::new(view.runtime.path(), "work");
+    let (_local_home, mut local) = beside(
+        view.runtime.path(),
+        "far-restart-local",
+        &["--session", "work"],
+    );
+    let local_address = view.address("work");
+    assert!(
+        eventually(|| try_remote_expr(&local_address, "1").is_some()),
+        "the local session never answered:\n{}",
+        local.screen()
+    );
+    let local_pid = local_guard.pid().expect("the local session wrote its pid");
+    local.send(b":View session detach\r").unwrap();
+    assert!(local
+        .wait_for_exit(view_test_support::host_deadline(BUDGET))
+        .is_some());
+    let forwards = far.forward_pids().len();
+    view.type_keys(":restart\r");
+    assert!(
+        eventually(|| guard
+            .pid()
+            .is_some_and(|pid| pid != old && running_process(pid))),
+        "the restarted far server wrote no pid file:\n{}",
+        view.session.screen()
+    );
+    let new = guard.pid().unwrap();
+    assert!(
+        eventually(|| far.forward_pids().len() > forwards),
+        "no forward was opened to the restarted server"
+    );
+    view.assert_shows(MARKER);
+    view.type_keys("ggIfar \x1b");
+    view.assert_shows("far SESSION MARKER");
+    assert!(
+        eventually(
+            || try_remote_expr(&far.address("work"), "getline(1)").as_deref()
+                == Some("far SESSION MARKER")
+        ),
+        "the keys did not reach the restarted far server"
+    );
+    assert_eq!(
+        try_remote_expr(&local_address, "getpid()"),
+        Some(local_pid.to_string())
+    );
+    assert_eq!(
+        try_remote_expr(&local_address, "len(nvim_list_uis())").as_deref(),
+        Some("0"),
+        "view attached to the local session of the same name"
+    );
+    let ran = far.run_cli(&view, &["--kill", "devbox:work", "--force"]);
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.err);
+    assert!(
+        eventually(|| !running_process(new)),
+        "the far server still runs"
+    );
+}
+
+/// `:connect PATH` in a far session is refused: the path would name a
+/// socket on this host.
+#[test]
+fn connect_to_a_path_in_a_far_session_is_refused() {
+    let far = Far::new("far-connect-path");
+    let mut guard = far.guard("work");
+    let mut view = far.launch(
+        "far-connect-path",
+        &["--remote", "devbox", "--session", "work"],
+    );
+    view.assert_shows(MARKER);
+    let pid = guard.pid().expect("the far session wrote its server's pid");
+    view.type_keys(":connect /view/no-such.sock\r");
+    view.assert_shows(":connect reaches a socket on this host");
+    view.type_keys("ggIstill \x1b");
+    view.assert_shows("still SESSION MARKER");
+    assert_eq!(guard.pid(), Some(pid));
+}
+
+#[test]
+fn a_dropped_forward_reconnects_to_the_same_far_editor() {
+    let far = Far::new("far-drop");
+    let mut guard = far.guard("work");
+    let mut view = far.launch("far-drop", &["--remote", "devbox", "--session", "work"]);
+    view.edit_unsaved();
+    let pid = guard.pid().expect("the far session wrote its server's pid");
+    let first = far.forward_pids();
+    let [forward] = first.as_slice() else {
+        panic!("one forward expected: {first:?}");
+    };
+    let _ = Command::new("kill")
+        .args(["-KILL", &forward.to_string()])
+        .status();
+    assert!(
+        eventually(|| far.forward_pids().len() == 2),
+        "no forward was opened again:\n{}",
+        view.session.screen()
+    );
+    view.type_keys("AAGAIN\x1b");
+    view.assert_shows("unsaved SESSION MARKERAGAIN");
+    assert_eq!(guard.pid(), Some(pid), "the far server was started again");
+    view.type_keys(":View session detach\r");
+    assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
+    assert!(running_process(pid), "the far server stopped with view");
+    assert_forwards_ended(&far, &view);
+}

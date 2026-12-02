@@ -23,6 +23,22 @@ use view_core::msg::ExitInfo;
 pub enum EngineAddr {
     /// A Unix socket on this host.
     Socket(PathBuf),
+    /// A Unix socket on a remote host, reached through an ssh forward of
+    /// its own that an attach opens and the engine ends when it drops.
+    Forwarded {
+        /// The host and the ssh options that reach it.
+        remote: super::RemoteSpec,
+        /// The socket on the remote host.
+        far: PathBuf,
+    },
+}
+
+impl EngineAddr {
+    /// The socket `far` on the host `remote` names.
+    #[must_use]
+    pub fn forwarded(remote: super::RemoteSpec, far: PathBuf) -> Self {
+        Self::Forwarded { remote, far }
+    }
 }
 
 /// A running engine to attach to, and whether the session outlives view.
@@ -30,6 +46,7 @@ pub enum EngineAddr {
 pub struct AttachTarget {
     addr: EngineAddr,
     detachable: bool,
+    started: Option<u32>,
 }
 
 impl AttachTarget {
@@ -37,7 +54,30 @@ impl AttachTarget {
     /// engine attached to it is dropped.
     #[must_use]
     pub fn new(addr: EngineAddr, detachable: bool) -> Self {
-        Self { addr, detachable }
+        Self {
+            addr,
+            detachable,
+            started: None,
+        }
+    }
+
+    /// The detachable session at `addr` whose server was just started as
+    /// `pid`: the attach is refused unless `pid` answers, and readies the
+    /// server as a spawn's attach does.
+    #[must_use]
+    #[cfg(unix)]
+    pub(crate) fn started(addr: EngineAddr, pid: u32) -> Self {
+        Self {
+            addr,
+            detachable: true,
+            started: Some(pid),
+        }
+    }
+
+    /// The pid of the server `started` names.
+    #[cfg(unix)]
+    pub(crate) fn started_pid(&self) -> Option<u32> {
+        self.started
     }
 
     /// Where the engine answers.
@@ -85,6 +125,11 @@ pub(crate) enum Far {
     // only a Unix socket is attached to, so no other target builds one
     #[cfg_attr(not(unix), allow(dead_code))]
     Adopted { pid: u32, sock: Arc<Path> },
+    /// A server on another host, reached through an ssh forward: its pid
+    /// names a process of that host, so it is never signalled, and it is
+    /// gone for view once its channel is closed.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Forwarded { pid: u32, handle: Box<EngineHandle> },
 }
 
 impl Far {
@@ -92,7 +137,7 @@ impl Far {
     pub(crate) fn pid(&self) -> u32 {
         match self {
             Self::Child(child) => lock(child).id(),
-            Self::Adopted { pid, .. } => *pid,
+            Self::Adopted { pid, .. } | Self::Forwarded { pid, .. } => *pid,
         }
     }
 
@@ -104,6 +149,7 @@ impl Far {
                 Ok(view_proc::try_wait(&mut lock(child))?.map(exit_info_from_status))
             }
             Self::Adopted { pid, .. } => Ok((!view_proc::pid_running(*pid)).then_some(UNREAD)),
+            Self::Forwarded { handle, .. } => Ok(handle.is_closed().then_some(UNREAD)),
         }
     }
 
@@ -112,7 +158,9 @@ impl Far {
     /// status, and one it could not read is no clean exit.
     pub(crate) fn announced(&self, exit: ExitInfo, quit: Option<i32>) -> ExitInfo {
         match (self, exit.code) {
-            (Self::Adopted { .. }, None) => ExitInfo { code: quit, ..exit },
+            (Self::Adopted { .. } | Self::Forwarded { .. }, None) => {
+                ExitInfo { code: quit, ..exit }
+            }
             _ => exit,
         }
     }
@@ -138,6 +186,10 @@ impl Far {
             }
             Self::Adopted { pid, sock } => Ok(Killed {
                 signalled: view_proc::kill_pid(*pid, || serves(sock, *pid))?,
+                status: None,
+            }),
+            Self::Forwarded { .. } => Ok(Killed {
+                signalled: false,
                 status: None,
             }),
         }
@@ -205,6 +257,11 @@ pub(super) struct Link {
     /// The socket an attach connected through, `None` for a spawn.
     #[cfg(unix)]
     _channel: Option<Hangup>,
+    /// The forward a remote server is attached through, ended with the link.
+    #[cfg(unix)]
+    // boxed: an engine is moved by value through every reattach, and most
+    // carry no forward
+    forward: Option<Box<super::remote::forward::Forward>>,
 }
 
 /// Shuts a socket down for every handle on it when dropped. The reader
@@ -229,12 +286,21 @@ impl Link {
             keep_alive: false,
             #[cfg(unix)]
             _channel: None,
+            #[cfg(unix)]
+            forward: None,
         }
     }
 
     /// The far side.
     pub(super) fn far(&self) -> &Far {
         &self.far
+    }
+
+    /// Ends the forward a remote server is attached through, which removes
+    /// its local socket directory, and leaves the far server as it is.
+    #[cfg(unix)]
+    pub(super) fn end_forward(&mut self) {
+        self.forward = None;
     }
 
     /// [`Far::kill`], except that the far side of a detachable session is
@@ -255,7 +321,7 @@ impl Link {
             Far::Child(child) => {
                 Ok(wait_for_exit(&mut lock(child), timeout)?.map(exit_info_from_status))
             }
-            Far::Adopted { .. } => {
+            Far::Adopted { .. } | Far::Forwarded { .. } => {
                 let deadline = Instant::now() + timeout;
                 loop {
                     if let Some(exit) = self.far.exited()? {
@@ -295,8 +361,8 @@ impl Link {
                 .map(|outcome| exit_info_from_status(outcome.status)),
             // a server no longer reachable cannot be asked, and is no child
             // to wait for
-            Far::Adopted { .. } if handle.is_closed() => Ok(UNREAD),
-            Far::Adopted { .. } => {
+            Far::Adopted { .. } | Far::Forwarded { .. } if handle.is_closed() => Ok(UNREAD),
+            Far::Adopted { .. } | Far::Forwarded { .. } => {
                 let bound = timeout.min(super::ADOPTED_QUIT_BOUND);
                 match handle.request_timeout("nvim_command", vec![Value::from("qa")], bound) {
                     // a quit that would lose unsaved changes is refused, and
@@ -318,7 +384,7 @@ impl Link {
     ) -> std::io::Result<ShutdownOutcome> {
         match &self.far {
             Far::Child(child) => graceful_kill(handle, &mut lock(child), timeout),
-            Far::Adopted { pid, .. } => {
+            Far::Adopted { pid, .. } | Far::Forwarded { pid, .. } => {
                 self.stop(handle, timeout)?;
                 Err(not_a_child(*pid))
             }
@@ -454,16 +520,23 @@ impl Engine {
     /// # Errors
     ///
     /// The connect's and each request's, and `Unsupported` for an engine
-    /// reached other than through a Unix socket.
+    /// reached other than through a Unix socket, here or through a
+    /// forward.
     pub fn drop_window_grids(&self, rows: u16, within: Duration) -> Result<(), EngineError> {
         #[cfg(unix)]
         if let Some(EngineAddr::Socket(sock)) = self.addr() {
             return pass_single_grid_ui(sock, rows, Instant::now() + within);
         }
+        // a far server is reached through the forward's local end, which
+        // relays every connection to it
+        #[cfg(unix)]
+        if let Some(forward) = &self.link.forward {
+            return pass_single_grid_ui(forward.local(), rows, Instant::now() + within);
+        }
         let _ = (rows, within);
         Err(EngineError::Io(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "only a server on a Unix socket keeps window grids for a UI",
+            "only a server on a Unix socket, here or forwarded, keeps window grids for a UI",
         )))
     }
 
@@ -515,12 +588,21 @@ impl Engine {
         cfg: &EngineConfig,
         gone: Option<u32>,
     ) -> Result<Self, EngineError> {
-        let EngineAddr::Socket(sock) = &target.addr;
         let deadline = Instant::now() + cfg.handshake_timeout;
+        let (mut forward, sock) = match &target.addr {
+            EngineAddr::Socket(sock) => (None, sock.clone()),
+            EngineAddr::Forwarded { remote, far } => {
+                let forward =
+                    super::remote::forward::Forward::open(remote, far, cfg.handshake_timeout)?;
+                let local = forward.local().to_path_buf();
+                (Some(forward), local)
+            }
+        };
+        let sock = sock.as_path();
         // the last refusal that says more than that the time ran out
         let mut why = None;
         loop {
-            let err = match Self::handshake(target, sock, deadline, cfg) {
+            let err = match Self::handshake(target, sock, deadline, cfg, &mut forward) {
                 Ok(engine) if Some(engine.link.far.pid()) != gone => return Ok(engine),
                 Ok(mut engine) => {
                     let pid = engine.link.far.pid();
@@ -560,6 +642,7 @@ impl Engine {
         sock: &Path,
         deadline: Instant,
         cfg: &EngineConfig,
+        forward: &mut Option<super::remote::forward::Forward>,
     ) -> Result<Self, EngineError> {
         use std::os::fd::AsFd;
         let left = || deadline.saturating_duration_since(Instant::now());
@@ -577,13 +660,22 @@ impl Engine {
             .as_u64()
             .and_then(|pid| u32::try_from(pid).ok())
             .ok_or_else(|| EngineError::Remote(Value::from("getpid() answered no pid")))?;
-        let link = Link {
-            far: Far::Adopted {
+        let far = if forward.is_some() {
+            Far::Forwarded {
+                pid,
+                handle: Box::new(handle.clone()),
+            }
+        } else {
+            Far::Adopted {
                 pid,
                 sock: Arc::from(sock),
-            },
+            }
+        };
+        let link = Link {
+            far,
             keep_alive: target.detachable,
             _channel: Some(hangup),
+            forward: forward.take().map(Box::new),
         };
         let handle = handle.with_channel_id(api_info.channel_id);
         let heartbeat = crate::heartbeat::HeartbeatWatch::default();

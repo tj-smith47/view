@@ -20,6 +20,7 @@ mod panic_report;
 mod reattach;
 mod recovery;
 mod remote_guard;
+mod remote_target;
 mod runtime;
 mod sessions;
 mod speculate;
@@ -37,12 +38,14 @@ use view_core::model::{Look, Model, Panes, TermCaps, Tier};
 use view_core::msg::Effect;
 use view_core::native::geometry::{NativeSurface, SurfaceLayout};
 use view_core::theme::Theme;
-use view_engine::process::{stdin_operands, BundledEngine, EngineConfig, RemoteSpec};
+use view_engine::process::{stdin_operands, BundledEngine, EngineConfig};
 use view_native::config::{
     Overrides, ResolvedConfig, ResolvedEngine, Source, TierChoice, ViewConfig,
 };
 use view_tui::terminal::Term;
 use view_tui::tiers::CapsSource;
+
+use remote_target::{pill_host, remote_spec, split_remote_target};
 
 /// What this build calls itself, in `--version` and in its own startup
 /// diagnostics.
@@ -185,26 +188,30 @@ struct Cli {
     /// work recovered from the remote editor's own swap file. After the last
     /// attempt the session is handed back with the choice a dead engine has
     /// always offered: restart, or quit.
-    #[arg(long, value_name = "[USER@]HOST[:PATH]")]
+    #[arg(
+        long,
+        value_name = "[USER@]HOST[:PATH]",
+        conflicts_with_all = ["connect", "list", "kill"]
+    )]
     remote: Option<String>,
-    /// Overrides the port `~/.ssh/config` would otherwise resolve for
-    /// `--remote`'s host.
+    /// Overrides the port `~/.ssh/config` would otherwise resolve for the
+    /// host `--remote`, `--connect HOST:NAME`, `--list HOST` or
+    /// `--kill HOST:NAME` names.
     ///
-    /// Requires `--remote`: with no destination to apply it to, this is a
-    /// parse error rather than an ignored setting.
-    #[arg(long, requires = "remote", value_name = "PORT")]
+    /// Refused where no host is named.
+    #[arg(long, value_name = "PORT")]
     ssh_port: Option<u16>,
     /// `-o KEY=VALUE`, forwarded verbatim to the underlying `ssh`
     /// invocation. Repeatable. The generic escape hatch for any SSH option
     /// this flag set does not name directly -- `ProxyJump`, `IdentityFile`,
     /// `ConnectTimeout`, and anything future.
     ///
-    /// Requires `--remote`, the same way `--ssh-port` does. An entry naming
+    /// Refused where no host is named, as `--ssh-port` is. An entry naming
     /// an option view sets for itself (`BatchMode`, `RequestTTY`, and `Port`
     /// alongside `--ssh-port`) is refused rather than silently discarded:
     /// view's own value leads on the command line and a client keeps the
     /// first it obtains, so such an entry could never have taken effect.
-    #[arg(long, requires = "remote", value_name = "KEY=VALUE")]
+    #[arg(long, value_name = "KEY=VALUE")]
     ssh_opt: Vec<String>,
     /// Override auto-detected terminal capabilities instead of probing
     #[arg(long)]
@@ -317,112 +324,6 @@ fn print_clipboard(register: char) -> Result<()> {
     Ok(())
 }
 
-/// A `--remote` value split at the one colon that separates ssh's own
-/// `[user@]host` destination from the path the remote editor opens.
-///
-/// Borrowed rather than owned: both halves are substrings of the value as
-/// typed, which is what keeps the pass-through guarantee checkable -- there
-/// is no owned copy anywhere on this path for a resolution step to have
-/// rewritten.
-struct RemoteTarget<'a> {
-    /// `[user@]host`, handed to the ssh client exactly as typed.
-    destination: &'a str,
-    /// The path the remote editor opens, or `None` when the value named no
-    /// path at all (`host`) or named an empty one (`host:`, scp's own
-    /// spelling of the remote login directory). Both mean the remote
-    /// `$HOME`, which is where an editor started with no file argument
-    /// already opens.
-    path: Option<&'a str>,
-}
-
-/// Splits `[user@]host[:path]` at the first colon that follows the
-/// destination.
-///
-/// Not a hostname parser, and deliberately not one: the destination is ssh's
-/// to interpret (an alias, an address, a name), and every syntax it accepts
-/// must survive this function unchanged. Only two ambiguities are resolved,
-/// both structural rather than syntactic:
-///
-/// - an `@` after the first colon belongs to the path (`host:/srv/a@b`), so
-///   it never shifts where the destination is looked for;
-/// - a bracketed address literal owns the colons inside it, so the scan for
-///   the separator resumes after the closing bracket (`[2001:db8::1]:x`),
-///   matching how scp reads the same syntax. A literal never closed
-///   (`[::1`) names no path at all, which is what both ssh and scp do with
-///   it: the whole value goes to the client, which reports the host it
-///   could not resolve as the user typed it.
-fn split_remote_target(value: &str) -> RemoteTarget<'_> {
-    let host_start = match value.find('@') {
-        Some(at) if !value[..at].contains(':') => at + 1,
-        _ => 0,
-    };
-    let scan_from = if value[host_start..].starts_with('[') {
-        match value[host_start..].find(']') {
-            Some(close) => host_start + close + 1,
-            None => {
-                return RemoteTarget {
-                    destination: value,
-                    path: None,
-                }
-            }
-        }
-    } else {
-        host_start
-    };
-    match value[scan_from..].find(':') {
-        Some(rel) => {
-            let (destination, rest) = value.split_at(scan_from + rel);
-            let path = &rest[1..];
-            RemoteTarget {
-                destination,
-                path: (!path.is_empty()).then_some(path),
-            }
-        }
-        None => RemoteTarget {
-            destination: value,
-            path: None,
-        },
-    }
-}
-
-/// The host the pill names for this session, or `None` for a local one.
-///
-/// ssh's own destination as the user typed it, path and all else split off:
-/// a person with three windows open on three machines has nothing else on
-/// screen that says which is which.
-fn pill_host(remote: Option<&str>) -> Option<String> {
-    remote.map(|value| split_remote_target(value).destination.to_string())
-}
-
-/// The [`RemoteSpec`] `cli`'s remote flags describe, for a `target` already
-/// split out of `--remote`'s value.
-///
-/// The destination is not validated here beyond the split: an empty one, or
-/// one a client reads as its own option, is refused by `Engine::spawn`
-/// before a connection is attempted, and everything else is the client's own
-/// to resolve and to report on.
-fn remote_spec(cli: &Cli, engine: &ResolvedEngine, target: &RemoteTarget<'_>) -> RemoteSpec {
-    let mut spec = RemoteSpec::new(target.destination);
-    // a non-UTF-8 path cannot cross to the far side as text and is refused
-    // by `deny_incoherent_remote` before this runs; falling back to the
-    // remote `PATH` lookup keeps this total without inventing a name
-    if let Some(bin) = engine
-        .nvim_bin
-        .value
-        .as_deref()
-        .and_then(std::path::Path::to_str)
-    {
-        spec = spec.with_remote_nvim_bin(bin);
-    }
-    if let Some(port) = cli.ssh_port {
-        spec = spec.with_port(port);
-    }
-    for opt in &cli.ssh_opt {
-        spec = spec.with_ssh_opt(opt.clone());
-    }
-    spec
-}
-
 /// The ssh options view sets for itself on every remote spawn, each with
 /// what asking for it again would be asking for.
 ///
@@ -485,6 +386,27 @@ fn deny_inert_ssh_opts(cli: &Cli) -> Result<()> {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// Sets `--remote` to the host `--connect HOST:NAME`, `--list HOST` or
+/// `--kill HOST:NAME` names, so the session there is reached with the
+/// remote spec a launch on that host builds.
+///
+/// # Errors
+///
+/// `--ssh-port` or `--ssh-opt` where no host is named.
+fn name_far_host(cli: &mut Cli) -> Result<(), clap::Error> {
+    if let Some(host) = cli.sessions.far_host() {
+        cli.remote = Some(host.to_owned());
+    }
+    if cli.remote.is_none() && (cli.ssh_port.is_some() || !cli.ssh_opt.is_empty()) {
+        return Err(<Cli as clap::CommandFactory>::command().error(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "--ssh-port and --ssh-opt need a host: --remote HOST, --connect HOST:NAME, \
+             --list HOST or --kill HOST:NAME",
+        ));
     }
     Ok(())
 }
@@ -1140,11 +1062,9 @@ fn main() -> Result<()> {
     view_proc::prepare_to_tie_children();
     let mut cli = Cli::parse();
     cli.sessions.return_dashed_values(&mut cli.passthrough);
+    name_far_host(&mut cli).unwrap_or_else(|err| err.exit());
     if let Some(register) = cli.print_clipboard {
         return print_clipboard(register);
-    }
-    if let Some(code) = sessions::run_command(&cli.sessions)? {
-        std::process::exit(code);
     }
     deny_incoherent_remote(&cli)?;
     // read and resolved ahead of the spawn, not after it: the editor the
@@ -1171,21 +1091,15 @@ fn main() -> Result<()> {
         return print_caps_and_exit(&cli, &resolved, &config_path);
     }
     let cfg = engine_config(&cli, &resolved.engine);
+    if let Some(code) = sessions::run_command(&cli.sessions, &cfg)? {
+        std::process::exit(code);
+    }
     let detachable = resolved.engine.detachable.value;
-    let (cfg, session) = match sessions::Session::place(cfg, &cli.sessions, detachable)? {
-        Ok(placed) => placed,
-        Err(code) => std::process::exit(code),
-    };
+    let (cfg, session) = sessions::Session::place_or_exit(cfg, &cli.sessions, detachable)?;
     // read off the config rather than re-derived from `cli`: the client this
     // resolves is the client the spawn below runs, and the spec is gone once
     // `attach_in_background` consumes the config it belongs to
     let remote = cfg.remote().cloned();
-    if let Some(remote) = &remote {
-        // ahead of `Term::init`: a session with no client to run has nothing
-        // to show, and a refusal printed after the alternate screen has been
-        // entered and left is a refusal the user watches flash past
-        remote_guard::deny_absent_ssh(remote)?;
-    }
     let cfg = maybe_relay_stdin(cfg, &cli.passthrough);
     // strictly after the relay, which is the one consumer of the piped fd 0
     // this replaces, and strictly before the capability probe, crossterm and
@@ -1205,7 +1119,7 @@ fn main() -> Result<()> {
     // answers for the sink, and a library's own diagnostic lands there
     // instead of on cells the painter believes it still owns
     #[cfg(unix)]
-    let _stderr = route_stderr_off_the_terminal();
+    let mut stderr = route_stderr_off_the_terminal();
 
     // ahead of the spawn, and one ioctl: the child is started `--headless`
     // and lays its own windows out while this thread is still resolving
@@ -1295,6 +1209,12 @@ fn main() -> Result<()> {
     // has no config left to ask which descriptor the child's piped stdin is
     // on, nor whether the child was already attached on its way up
     let cfg = cfg.with_late_attach(spawn_size.0, spawn_size.1);
+    // a session on another host is started here, once its geometry is known,
+    // and its refusal reaches the terminal before the screen is taken
+    #[cfg(unix)]
+    let mut session = session;
+    #[cfg(unix)]
+    let cfg = session.launch_or_exit(cfg, cli.remote.as_deref(), &mut stderr);
     let stdin_relay = cfg.stdin_relay_requested();
     let attaches_late = cfg.attaches_late();
     let engine_bin = cfg.nvim_bin.clone();
@@ -1908,6 +1828,7 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
     use std::ffi::OsString;
+    use view_engine::process::RemoteSpec;
 
     /// Every key a command line resolves, against an empty environment and
     /// no config file: what the assertions below are about is the flag
@@ -2418,9 +2339,9 @@ mod tests {
     /// that cannot be opened is reported on stderr before the terminal is
     /// taken.
     ///
-    /// `sessions::Session::place` allocates a detachable session's name and
-    /// socket, which the spawn starts the server on, so the place is in hand
-    /// first. A default session returns at once.
+    /// `sessions::Session::place_or_exit` allocates a detachable session's
+    /// name and socket, which the spawn starts the server on, so the place is
+    /// in hand first. A default session returns at once.
     ///
     /// The last `clone` copies the editor's path out of the config the spawn
     /// consumes and reads nothing. The search for that editor, which names
@@ -2440,13 +2361,13 @@ mod tests {
                 "view_proc::prepare_to_tie_children",
                 "Cli::parse",
                 "return_dashed_values",
+                // a host `--connect`, `--list` or `--kill` names is the
+                // `--remote` the spec below is built from
+                "name_far_host",
+                "unwrap_or_else",
+                "exit",
                 "Some",
                 "print_clipboard",
-                // `--list` and `--kill` run no engine, and return at once
-                // without either
-                "Some",
-                "sessions::run_command",
-                "std::process::exit",
                 "deny_incoherent_remote",
                 "resolve_config_path",
                 "load_view_config",
@@ -2458,16 +2379,16 @@ mod tests {
                 "deny_unsupported_stdin_relay",
                 "print_caps_and_exit",
                 "engine_config",
-                "sessions::Session::place",
-                // a refused `--connect` exits with its status, before any
-                // engine
-                "Ok",
-                "Err",
+                // `--list` and `--kill` run no engine, and return at once
+                // without either
+                "Some",
+                "sessions::run_command",
                 "std::process::exit",
+                // a refused `--connect` or an absent ssh client exits before
+                // any engine
+                "sessions::Session::place_or_exit",
                 "remote",
                 "cloned",
-                "Some",
-                "remote_guard::deny_absent_ssh",
                 "maybe_relay_stdin",
                 "view_tui::input::adopt_terminal_stdin",
                 "vlog::log",
@@ -2487,6 +2408,10 @@ mod tests {
                 "view_core::model::grid_room_for",
                 "vlog::log_with",
                 "with_late_attach",
+                // a session on another host is started with the geometry
+                // above, and a refusal exits before the terminal is taken
+                "launch_or_exit",
+                "as_deref",
                 "stdin_relay_requested",
                 "attaches_late",
                 "clone",
@@ -3521,23 +3446,69 @@ mod tests {
     // user believe a proxy or a port applied to a spawn that never opened a
     // connection at all.
     #[test]
-    fn the_ssh_flags_are_a_parse_error_without_a_destination_to_apply_them_to() {
+    fn the_ssh_flags_are_refused_where_no_host_is_named() {
+        let want = "error: --ssh-port and --ssh-opt need a host: --remote HOST, \
+                    --connect HOST:NAME, --list HOST or --kill HOST:NAME";
         for argv in [
             &["view", "--ssh-port", "2222"][..],
             &["view", "--ssh-opt", "ProxyJump=bastion"],
+            &["view", "--ssh-port", "2222", "--connect"],
+            &["view", "--ssh-port", "2222", "--connect", "work"],
+            &["view", "--ssh-port", "2222", "--connect", "/run/a:b.sock"],
+            &["view", "--ssh-port", "2222", "--list"],
+            &["view", "--ssh-opt", "ProxyJump=bastion", "--kill", "work"],
+            &["view", "--ssh-port", "2222", "--detachable"],
+            &["view", "--ssh-port", "2222", "--session", "work"],
         ] {
-            let err = Cli::try_parse_from(argv.iter().copied())
+            let mut cli = Cli::try_parse_from(argv.iter().copied()).unwrap();
+            let err = name_far_host(&mut cli)
                 .err()
-                .ok_or_else(|| format!("{argv:?} was accepted with no --remote to apply it to"))
-                .expect("a connection flag must be refused without a destination");
+                .ok_or_else(|| format!("{argv:?} was accepted with no host to apply it to"))
+                .unwrap();
             assert_eq!(
                 err.kind(),
                 clap::error::ErrorKind::MissingRequiredArgument,
-                "{argv:?} must fail as a missing --remote, got {err}"
+                "{argv:?}"
             );
-            assert!(
-                err.to_string().contains("--remote"),
-                "the error must name the flag that is missing, got {err}"
+            assert_eq!(err.to_string().lines().next(), Some(want), "{argv:?}");
+        }
+    }
+
+    /// `--ssh-port` and `--ssh-opt` beside any flag that names a host build
+    /// the spec a launch on that host builds.
+    #[test]
+    fn the_ssh_flags_reach_the_host_connect_list_and_kill_name() {
+        let launched = spec_of(&[
+            "view",
+            "--remote",
+            "devbox",
+            "--ssh-port",
+            "2222",
+            "--ssh-opt",
+            "ProxyJump=bastion",
+        ]);
+        for flags in [
+            &["--connect", "devbox:work"][..],
+            &["--list", "devbox"],
+            &["--kill", "devbox:work"],
+        ] {
+            let mut argv = vec!["view"];
+            argv.extend_from_slice(flags);
+            argv.extend(["--ssh-port", "2222", "--ssh-opt", "ProxyJump=bastion"]);
+            let mut cli = Cli::try_parse_from(&argv).unwrap();
+            name_far_host(&mut cli).unwrap();
+            assert_eq!(engine_config(&cli).remote(), Some(&launched), "{argv:?}");
+        }
+        for argv in [
+            &["view", "--remote", "devbox", "--connect", "devbox:work"][..],
+            &["view", "--remote", "devbox", "--list", "devbox"],
+            &["view", "--remote", "devbox", "--kill", "devbox:work"],
+        ] {
+            let err = Cli::try_parse_from(argv.iter().copied()).err();
+            assert_eq!(
+                err.map(|err| err.kind()),
+                Some(clap::error::ErrorKind::ArgumentConflict),
+                "{argv:?}"
             );
         }
     }
@@ -3977,10 +3948,10 @@ mod tests {
             "--ssh-port",
             "KEY=VALUE",
             // every file argument is a far-side path, and the ssh flags are
-            // a parse error rather than an ignored setting without a
-            // destination: both are surprises a user must not have to hit
+            // refused where no host is named: both are surprises a user must
+            // not have to hit
             "Every other file argument is opened there too",
-            "Requires `--remote`",
+            "Refused where no host is named",
         ] {
             assert!(
                 help.contains(expected),

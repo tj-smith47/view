@@ -10,6 +10,13 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+#[cfg(unix)]
+pub(crate) mod far_sessions;
+#[cfg(unix)]
+pub(crate) mod forward;
+#[cfg(unix)]
+pub(crate) mod session;
+
 /// A remote target an engine spawn is routed to over the system `ssh`
 /// client, resolved from the CLI's remote flags into the arguments the
 /// spawn path needs.
@@ -26,7 +33,7 @@ use std::sync::Arc;
 /// [`new`](Self::new) and the `with_*` methods below, so a field added here
 /// arrives with a default rather than breaking every construction site.
 #[non_exhaustive]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteSpec {
     /// The destination, in ssh's own `[user@]host` syntax verbatim: it is
     /// handed to the client unparsed, so an alias defined in the user's own
@@ -203,32 +210,7 @@ pub(super) fn remote_command_line(
     cfg: &EngineConfig,
     place: bool,
 ) -> Result<OsString, EngineError> {
-    let mut tokens: Vec<Vec<u8>> = vec![b"env".to_vec()];
-    let mut assignments: Vec<Vec<u8>> = Vec::new();
-    for (name, value) in cfg.env_plan() {
-        match value {
-            Some(value) => {
-                let mut assignment = token_bytes(&name)?;
-                assignment.push(b'=');
-                assignment.extend_from_slice(&token_bytes(&value)?);
-                assignments.push(assignment);
-            }
-            // ahead of the `--` below, because `-u` is one of `env`'s own
-            // options and `--` is what ends its option parsing
-            None => {
-                tokens.push(b"-u".to_vec());
-                tokens.push(token_bytes(&name)?);
-            }
-        }
-    }
-    // `--` ends `env`'s own option parsing, so a remote nvim path beginning
-    // with a dash is a program name rather than a flag. It goes here, ahead
-    // of the assignments, and not between them and the program: every `env`
-    // implementation measured (GNU, uutils, the BSD one macOS ships) reads
-    // an operand after the assignments as the utility to run, and rejects
-    // this one with `--: No such file or directory`.
-    tokens.push(b"--".to_vec());
-    tokens.append(&mut assignments);
+    let mut tokens = env_tokens(cfg)?;
     // `$0` and then the editor: the script places the socket on the far side
     // and runs the editor with the rest of this line as its arguments
     if place && !super::socket::listens_by_caller(cfg) {
@@ -255,8 +237,54 @@ pub(super) fn remote_command_line(
     for arg in &cfg.extra_args {
         tokens.push(token_bytes(arg)?);
     }
+    joined_line(&tokens)
+}
+
+/// `env`, the removals and the assignments `cfg`'s plan makes, and the `--`
+/// between them, as the tokens a remote command line starts with.
+///
+/// # Errors
+///
+/// [`token_bytes`]'s.
+fn env_tokens(cfg: &EngineConfig) -> Result<Vec<Vec<u8>>, EngineError> {
+    let mut tokens: Vec<Vec<u8>> = vec![b"env".to_vec()];
+    let mut assignments: Vec<Vec<u8>> = Vec::new();
+    for (name, value) in cfg.env_plan() {
+        match value {
+            Some(value) => {
+                let mut assignment = token_bytes(&name)?;
+                assignment.push(b'=');
+                assignment.extend_from_slice(&token_bytes(&value)?);
+                assignments.push(assignment);
+            }
+            // ahead of the `--` below, because `-u` is one of `env`'s own
+            // options and `--` is what ends its option parsing
+            None => {
+                tokens.push(b"-u".to_vec());
+                tokens.push(token_bytes(&name)?);
+            }
+        }
+    }
+    // `--` ends `env`'s own option parsing, so a remote nvim path beginning
+    // with a dash is a program name rather than a flag. It goes here, ahead
+    // of the assignments, and not between them and the program: every `env`
+    // implementation measured (GNU, uutils, the BSD one macOS ships) reads
+    // an operand after the assignments as the utility to run, and rejects
+    // this one with `--: No such file or directory`.
+    tokens.push(b"--".to_vec());
+    tokens.append(&mut assignments);
+    Ok(tokens)
+}
+
+/// `tokens`, each single-quoted, joined with spaces into the one argument
+/// `ssh` hands the far shell.
+///
+/// # Errors
+///
+/// [`line_into_os_string`]'s.
+fn joined_line(tokens: &[Vec<u8>]) -> Result<OsString, EngineError> {
     let mut line: Vec<u8> = Vec::new();
-    for token in &tokens {
+    for token in tokens {
         if !line.is_empty() {
             line.push(b' ');
         }

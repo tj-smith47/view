@@ -26,6 +26,10 @@ use crate::recovery::{forget_engine, install, Bound, LoopChannels, LoopState, Re
 use crate::runtime::Executor;
 use crate::wake::LoopSender;
 
+/// What a `:connect` typed in a session on another host says.
+const FAR_CONNECT_NOTICE: &str =
+    ":connect reaches a socket on this host, and this session runs on another; view stayed attached.";
+
 /// The reattaches of one session: the one in flight, the engines view
 /// spawned and left running behind a `:connect`, and whether the engine the
 /// session is on belongs to somebody else.
@@ -92,7 +96,7 @@ struct Flight {
     guest_after: bool,
     /// Whether the engine that left was a guest.
     left_guest: bool,
-    /// Where the attach went.
+    /// The socket the attach went to, on the host the engine runs on.
     target: PathBuf,
     /// The notice the install raises.
     notice: Option<String>,
@@ -102,7 +106,7 @@ struct Flight {
 /// attached.
 struct Plan {
     leave: Leave,
-    sock: PathBuf,
+    addr: EngineAddr,
     /// The pid that must not answer: the old server at a `:restart`.
     gone: Option<u32>,
     from: Option<Parked>,
@@ -330,7 +334,7 @@ impl Reattach {
         let Some(generation) = self.takes(received, engine) else {
             return false;
         };
-        let Some(EngineAddr::Socket(own)) = engine.addr().cloned() else {
+        let Some(own) = engine.addr().cloned() else {
             return false;
         };
         let detachable = model.supervision.detachable_session().is_some();
@@ -347,22 +351,42 @@ impl Reattach {
                 return true;
             }
         }
-        let (leave, sock, gone) = match leave {
-            EngineLeave::Detached => (Leave::Detach, own, None),
-            EngineLeave::Restarting { listen } => {
+        let (leave, addr, gone, notice) = match (leave, &own) {
+            (EngineLeave::Detached, _) => (
+                Leave::Detach,
+                own,
+                None,
+                Some(view_core::native::supervision::NOT_DETACHABLE_NOTICE),
+            ),
+            // the restarted server listens on the same host as the old one
+            (EngineLeave::Restarting { listen }, EngineAddr::Forwarded { remote, .. }) => {
+                let addr = EngineAddr::forwarded(remote.clone(), PathBuf::from(listen));
+                (Leave::Restart, addr, Some(engine.pid()), None)
+            }
+            (EngineLeave::Restarting { listen }, _) => {
                 // the restarted server binds the same socket, inside the
                 // directory this engine removes once its child is reaped
                 engine.hold_socket();
-                (Leave::Restart, PathBuf::from(listen), Some(engine.pid()))
+                let addr = EngineAddr::Socket(PathBuf::from(listen));
+                (Leave::Restart, addr, Some(engine.pid()), None)
+            }
+            // the path names a socket on this host, which no server of a
+            // far session can hand its view over to
+            (EngineLeave::Connecting { .. }, EngineAddr::Forwarded { .. }) => {
+                (Leave::Detach, own, None, Some(FAR_CONNECT_NOTICE))
             }
             // a `:connect!` announces its quit after the channel closed, so
             // whether the old engine quit is read from its exit
-            EngineLeave::Connecting { addr, .. } => (Leave::Connect, PathBuf::from(addr), None),
+            (EngineLeave::Connecting { addr, .. }, _) => (
+                Leave::Connect,
+                EngineAddr::Socket(PathBuf::from(addr)),
+                None,
+                None,
+            ),
             _ => return false,
         };
         let from = (leave == Leave::Connect)
             .then(|| {
-                let addr = EngineAddr::Socket(sock.clone());
                 let at = self
                     .parked
                     .iter()
@@ -370,11 +394,10 @@ impl Reattach {
                 Some(self.parked.remove(at))
             })
             .flatten();
-        let notice = (leave == Leave::Detach)
-            .then(|| view_core::native::supervision::NOT_DETACHABLE_NOTICE.to_owned());
+        let notice = notice.map(str::to_owned);
         let plan = Plan {
             leave,
-            sock,
+            addr,
             gone,
             from,
             notice,
@@ -388,12 +411,10 @@ impl Reattach {
     /// engine of view's own a `:connect` parks there, `None` when none is
     /// parked.
     fn back_to_session(&mut self, generation: u64) -> Option<Plan> {
-        let Some(EngineAddr::Socket(sock)) = self.parked.last()?.engine.addr().cloned() else {
-            return None;
-        };
+        let addr = self.parked.last()?.engine.addr().cloned()?;
         Some(Plan {
             leave: Leave::Connect,
-            sock,
+            addr,
             gone: None,
             from: self.parked.pop(),
             notice: None,
@@ -417,7 +438,7 @@ impl Reattach {
     {
         let Plan {
             leave,
-            sock,
+            addr,
             gone,
             from,
             notice,
@@ -429,7 +450,12 @@ impl Reattach {
         };
         // a detachable session's servers outlive view as a guest does
         let detachable = model.supervision.detachable_session().is_some();
-        let target = AttachTarget::new(EngineAddr::Socket(sock.clone()), guest_after || detachable);
+        let sock = match &addr {
+            EngineAddr::Forwarded { far, .. } => far.clone(),
+            EngineAddr::Socket(sock) => sock.clone(),
+            _ => PathBuf::new(),
+        };
+        let target = AttachTarget::new(addr, guest_after || detachable);
         let fuse = leave == Leave::Restart && !self.guest;
         let rows = model.grid_target().1;
         let old = engine.reaper();
@@ -530,10 +556,7 @@ impl Reattach {
             Err(err) => {
                 crate::vlog::log_with("engine", || format!("reattach failed: {err}"));
                 self.parked.extend(flight.from);
-                let own = match engine.addr() {
-                    Some(EngineAddr::Socket(own)) => Some(own.clone()),
-                    _ => None,
-                };
+                let own = engine.addr().cloned();
                 let left_running = !engine.reaper().exited_by(Instant::now()).unwrap_or(true);
                 if let (Leave::Connect, true, Some(own)) = (flight.leave, left_running, own) {
                     // the engine a `:connect` left still serves, so the
@@ -541,7 +564,7 @@ impl Reattach {
                     let addr = flight.target.display().to_string();
                     let plan = Plan {
                         leave: Leave::Detach,
-                        sock: own,
+                        addr: own,
                         gone: None,
                         from: None,
                         notice: Some(connect_unanswered_notice(&addr)),

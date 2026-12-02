@@ -31,12 +31,22 @@ pub(crate) struct SessionArgs {
         conflicts_with_all = ["detachable", "session", "list", "kill"]
     )]
     pub(crate) connect: Option<Option<String>>,
-    /// Lists the sessions running on this host, and exits.
-    #[arg(long, value_name = "HOST", num_args = 0..=1, conflicts_with_all = ["kill", "detachable", "session"])]
+    /// Lists the sessions running on this host, or on `HOST` through ssh,
+    /// and exits.
+    #[arg(
+        long,
+        value_name = "HOST",
+        num_args = 0..=1,
+        conflicts_with_all = ["kill", "detachable", "session"]
+    )]
     list: Option<Option<String>>,
-    /// Stops the session `NAME`, and exits. Refused while it holds unsaved
-    /// changes.
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["detachable", "session"])]
+    /// Stops the session `NAME`, or `HOST:NAME` on another host, and exits.
+    /// Refused while it holds unsaved changes.
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with_all = ["detachable", "session"]
+    )]
     kill: Option<String>,
     /// With `--kill`: discards unsaved changes, and kills a server that does
     /// not answer.
@@ -66,16 +76,35 @@ impl SessionArgs {
     pub(crate) fn detachable(&self) -> bool {
         self.detachable || self.session.is_some()
     }
+
+    /// The host `--connect HOST:NAME`, `--list HOST` or `--kill HOST:NAME`
+    /// names, `None` for a session of this host.
+    pub(crate) fn far_host(&self) -> Option<&str> {
+        match (&self.connect, &self.list, &self.kill) {
+            (Some(Some(value)), _, _) | (_, _, Some(value)) => far(value).map(|(host, _)| host),
+            (_, Some(Some(host)), _) => Some(host),
+            _ => None,
+        }
+    }
+}
+
+/// `HOST:NAME` split at its last colon, since a name holds none and an
+/// IPv6 host does, `None` for a value holding a `/` (a socket path) or no
+/// colon, or leaving either side empty.
+fn far(value: &str) -> Option<(&str, &str)> {
+    let (host, name) = value.rsplit_once(':')?;
+    (!value.contains('/') && !host.is_empty() && !name.is_empty()).then_some((host, name))
 }
 
 /// Runs `--list` or `--kill`, ahead of any engine and of the terminal, and
 /// returns the exit code. `None` when neither was given. On unix the
-/// outcome is printed here: the listing to stdout, a refusal to stderr.
+/// outcome is printed here: the listing to stdout, a refusal to stderr. A
+/// host they name is reached with `cfg`'s remote spec.
 ///
 /// # Errors
 ///
 /// On Windows, which runs no detachable session.
-pub(crate) fn run_command(args: &SessionArgs) -> Result<Option<i32>> {
+pub(crate) fn run_command(args: &SessionArgs, cfg: &EngineConfig) -> Result<Option<i32>> {
     if args.list.is_none() && args.kill.is_none() {
         return Ok(None);
     }
@@ -83,8 +112,8 @@ pub(crate) fn run_command(args: &SessionArgs) -> Result<Option<i32>> {
     #[cfg(unix)]
     {
         let outcome = match (&args.list, &args.kill) {
-            (Some(host), _) => list_command(host.as_deref()),
-            (None, Some(name)) => kill_command(name, args.force),
+            (Some(host), _) => list_command(host.is_some(), cfg),
+            (None, Some(name)) => kill_command(name, args.force, cfg),
             (None, None) => Ok(String::new()),
         };
         Ok(Some(match outcome {
@@ -99,40 +128,77 @@ pub(crate) fn run_command(args: &SessionArgs) -> Result<Option<i32>> {
         }))
     }
     #[cfg(not(unix))]
-    Ok(Some(1))
-}
-
-/// What `--list` prints: a row per session, nothing when none runs.
-#[cfg(unix)]
-fn list_command(host: Option<&str>) -> Result<String, String> {
-    if host.is_some() {
-        return Err(REMOTE_REFUSAL.to_owned());
+    {
+        let _ = cfg;
+        Ok(Some(1))
     }
-    Ok(aligned(&rows(&running()?)))
 }
 
-/// Stops the session `name`, printing nothing when it stops.
+/// What `--list` prints: a row per session, nothing when none runs; the
+/// sessions of the host `cfg` names when `far`.
 #[cfg(unix)]
-fn kill_command(name: &str, force: bool) -> Result<String, String> {
+fn list_command(far: bool, cfg: &EngineConfig) -> Result<String, String> {
+    if far {
+        let (home, listed) =
+            view_engine::sessions::list_remote(cfg, view_engine::sessions::PROBE_WAIT)?;
+        return Ok(aligned(&rows(&listed, Some(std::path::Path::new(&home)))));
+    }
+    Ok(aligned(&rows(&running()?, std::env::home_dir().as_deref())))
+}
+
+/// Stops the session `name`, or `HOST:NAME` on the host `cfg` names,
+/// printing nothing when it stops.
+#[cfg(unix)]
+fn kill_command(name: &str, force: bool, cfg: &EngineConfig) -> Result<String, String> {
+    use view_engine::sessions::PROBE_WAIT;
+    let (host, stopped) = match far(name) {
+        Some((host, far_name)) => (
+            Some(host),
+            view_engine::sessions::stop_remote(cfg, far_name, force, PROBE_WAIT)?,
+        ),
+        None => (
+            None,
+            view_engine::sessions::find(name)
+                .map_err(|err| err.to_string())?
+                .stop(force, PROBE_WAIT),
+        ),
+    };
+    stopped
+        .map(|()| String::new())
+        .map_err(|err| stop_refusal(name, host, force, err))
+}
+
+/// The line a `--kill` of the session `name` that `err` left running
+/// prints; `host` is the host a session on another host runs on.
+#[cfg(unix)]
+fn stop_refusal(
+    name: &str,
+    host: Option<&str>,
+    force: bool,
+    err: view_engine::sessions::StopError,
+) -> String {
     use view_engine::sessions::StopError;
-    let slot = view_engine::sessions::find(name).map_err(|err| err.to_string())?;
-    match slot.stop(force, view_engine::sessions::PROBE_WAIT) {
-        Ok(()) => Ok(String::new()),
-        Err(StopError::Unsaved(names)) => Err(format!(
+    match err {
+        StopError::Unsaved(names) => format!(
             "session '{name}' has unsaved changes: {}. Use --force to discard them.",
             names.join(", ")
-        )),
-        Err(StopError::NotRunning) => Err(not_running(name)),
-        Err(StopError::NotAnswering) if force => Err(format!(
-            "session '{name}' does not answer and has no pid file to kill it by."
-        )),
-        Err(StopError::StillRunning) if !force => Err(format!(
-            "session '{name}' is still running. Use --force to kill it."
-        )),
-        Err(StopError::NotAnswering) => Err(format!(
-            "session '{name}' does not answer. Use --force to kill it."
-        )),
-        Err(err) => Err(format!("session '{name}': {err}")),
+        ),
+        StopError::NotRunning => not_running(name),
+        StopError::NotAnswering if force => {
+            format!("session '{name}' does not answer and has no pid file to kill it by.")
+        }
+        StopError::StillRunning if !force => {
+            format!("session '{name}' is still running. Use --force to kill it.")
+        }
+        StopError::NotAnswering => {
+            format!("session '{name}' does not answer. Use --force to kill it.")
+        }
+        StopError::Unconfirmed => format!(
+            "session '{name}' does not answer, and {} cannot confirm which process serves it, \
+             so nothing was killed.",
+            host.unwrap_or("its host")
+        ),
+        err => format!("session '{name}': {err}"),
     }
 }
 
@@ -141,10 +207,6 @@ fn kill_command(name: &str, force: bool) -> Result<String, String> {
 fn running() -> Result<Vec<view_engine::sessions::Listed>, String> {
     view_engine::sessions::list(view_engine::sessions::PROBE_WAIT).map_err(|err| err.to_string())
 }
-
-/// The refusal a session on another host meets until view reaches one.
-#[cfg(unix)]
-const REMOTE_REFUSAL: &str = "sessions on another host are not available yet";
 
 #[cfg(unix)]
 fn not_running(name: &str) -> String {
@@ -181,12 +243,10 @@ fn target(value: Option<&str>) -> Result<Target<'_>, String> {
     if value.contains('/') {
         return Ok(Target::Path(value));
     }
-    match value.split_once(':') {
-        None => Ok(Target::Name(value)),
-        Some((host, name)) if !host.is_empty() && !name.is_empty() => {
-            Ok(Target::Remote { host, name })
-        }
-        Some(_) => Err(format!(
+    match far(value) {
+        Some((host, name)) => Ok(Target::Remote { host, name }),
+        None if !value.contains(':') => Ok(Target::Name(value)),
+        None => Err(format!(
             "{value:?} is no session: name one, a socket path, or HOST:NAME"
         )),
     }
@@ -207,17 +267,18 @@ fn only(rows: &[Vec<String>]) -> Result<String, String> {
     }
 }
 
-/// A row of the session table per session `listed` holds, `~` for the home
-/// directory.
+/// A row of the session table per session `listed` holds, `~` for `home`.
 #[cfg(unix)]
-fn rows(listed: &[view_engine::sessions::Listed]) -> Vec<Vec<String>> {
+fn rows(
+    listed: &[view_engine::sessions::Listed],
+    home: Option<&std::path::Path>,
+) -> Vec<Vec<String>> {
     use view_engine::sessions::Status;
-    let home = std::env::home_dir();
     let row = |one: &view_engine::sessions::Listed| match one.status() {
         Status::Answers(info) => answering(
             one.name(),
             info.pid(),
-            &tilde(info.cwd(), home.as_deref()),
+            &tilde(info.cwd(), home),
             info.unsaved().len(),
             info.uis(),
         ),
@@ -318,6 +379,15 @@ pub(crate) struct Session {
     /// start.
     #[cfg(unix)]
     socket: Option<String>,
+    /// A session on another host: its `HOST:NAME` and the attach a respawn
+    /// makes, which never starts a second far server.
+    #[cfg(unix)]
+    far: Option<(String, view_engine::process::AttachTarget)>,
+    /// The name `--session` gave a session on another host that
+    /// [`launch`](Self::launch) has yet to start, empty for the far
+    /// directory's.
+    #[cfg(unix)]
+    far_base: Option<String>,
 }
 
 impl Session {
@@ -349,6 +419,21 @@ impl Session {
         if !detachable {
             return Ok(Ok((cfg, Self::default())));
         }
+        #[cfg(unix)]
+        if let Some(remote) = cfg.remote() {
+            if let Some(name) = &args.session {
+                view_engine::sessions::check_session_name(name)?;
+            }
+            progress(&format!("starting session on {}", remote.target));
+            let far_base = Some(args.session.clone().unwrap_or_default());
+            return Ok(Ok((
+                cfg,
+                Self {
+                    far_base,
+                    ..Self::default()
+                },
+            )));
+        }
         Self::allocate(cfg, args.session.as_deref()).map(Ok)
     }
 
@@ -360,7 +445,7 @@ impl Session {
         use view_engine::process::{AttachTarget, EngineAddr};
         use view_engine::sessions::{Status, PROBE_WAIT};
         let name = match target(value)? {
-            Target::Only => only(&rows(&running()?))?,
+            Target::Only => only(&rows(&running()?, std::env::home_dir().as_deref()))?,
             Target::Name(name) => name.to_owned(),
             Target::Path(path) => {
                 if view_engine::sessions::probe_at(std::path::Path::new(path), PROBE_WAIT).is_none()
@@ -369,9 +454,17 @@ impl Session {
                 }
                 let target = AttachTarget::new(EngineAddr::Socket(path.into()), true);
                 let socket = Some(path.to_owned());
-                return Ok((cfg.with_connect(target), Self { slot: None, socket }));
+                return Ok((
+                    cfg.with_connect(target),
+                    Self {
+                        socket,
+                        ..Self::default()
+                    },
+                ));
             }
-            Target::Remote { .. } => return Err(REMOTE_REFUSAL.to_owned()),
+            Target::Remote { name, .. } => {
+                return Self::connect_far(cfg, value.unwrap_or(name), name)
+            }
         };
         let slot = view_engine::sessions::find(&name).map_err(|err| err.to_string())?;
         match slot.probe(PROBE_WAIT) {
@@ -384,7 +477,46 @@ impl Session {
         }
         let target = AttachTarget::new(EngineAddr::Socket(slot.socket().to_path_buf()), true);
         let slot = Some(slot);
-        Ok((cfg.with_connect(target), Self { slot, socket: None }))
+        Ok((
+            cfg.with_connect(target),
+            Self {
+                slot,
+                ..Self::default()
+            },
+        ))
+    }
+
+    /// `cfg` attached to the session `name` on the host `cfg`'s remote spec
+    /// names, found by the far list and reached through a forward of its
+    /// socket; `label` is the `HOST:NAME` the refusals name.
+    #[cfg(unix)]
+    fn connect_far(
+        cfg: EngineConfig,
+        label: &str,
+        name: &str,
+    ) -> Result<(EngineConfig, Self), String> {
+        use view_engine::process::{AttachTarget, EngineAddr};
+        use view_engine::sessions::{Status, PROBE_WAIT};
+        if let Some(remote) = cfg.remote() {
+            progress(&format!("reaching {}", remote.target));
+        }
+        let (_, listed) = view_engine::sessions::list_remote(&cfg, PROBE_WAIT)?;
+        let Some(one) = listed.iter().find(|one| one.name() == name) else {
+            return Err(not_running(label));
+        };
+        let (Status::Answers(_), Some(spec)) = (one.status(), cfg.remote()) else {
+            return Err(format!("session '{label}' does not answer"));
+        };
+        let addr = EngineAddr::forwarded(spec.clone(), one.socket().to_path_buf());
+        let target = AttachTarget::new(addr, true);
+        let far = Some((label.to_owned(), target.clone()));
+        Ok((
+            cfg.with_connect(target),
+            Self {
+                far,
+                ..Self::default()
+            },
+        ))
     }
 
     #[cfg(unix)]
@@ -394,7 +526,13 @@ impl Session {
         let slot = view_engine::sessions::allocate(&name)?;
         let cfg = cfg.with_session(slot.clone());
         let slot = Some(slot);
-        Ok((cfg, Self { slot, socket: None }))
+        Ok((
+            cfg,
+            Self {
+                slot,
+                ..Self::default()
+            },
+        ))
     }
 
     #[cfg(not(unix))]
@@ -402,9 +540,87 @@ impl Session {
         Ok((cfg, Self::default()))
     }
 
+    /// [`place`](Self::place), exiting with its status on a refused
+    /// `--connect`, and refusing a session on another host whose ssh client
+    /// is absent.
+    ///
+    /// # Errors
+    ///
+    /// As [`place`](Self::place), and when the ssh client is absent.
+    pub(crate) fn place_or_exit(
+        cfg: EngineConfig,
+        args: &SessionArgs,
+        detachable: bool,
+    ) -> Result<(EngineConfig, Self)> {
+        let (cfg, session) = match Self::place(cfg, args, detachable)? {
+            Ok(placed) => placed,
+            Err(code) => std::process::exit(code),
+        };
+        // ahead of `Term::init`: a session with no client to run has nothing
+        // to show, and a refusal printed after the alternate screen has been
+        // entered and left is a refusal the user watches flash past
+        if let Some(remote) = cfg.remote() {
+            crate::remote_guard::deny_absent_ssh(remote)?;
+        }
+        Ok((cfg, session))
+    }
+
+    /// [`launch`](Self::launch), exiting with status 1 on a refusal, which
+    /// is printed once `stderr` has handed fd 2 back to the terminal.
+    #[cfg(unix)]
+    pub(crate) fn launch_or_exit(
+        &mut self,
+        cfg: EngineConfig,
+        remote: Option<&str>,
+        stderr: &mut Option<view_tui::terminal::StderrGuard>,
+    ) -> EngineConfig {
+        match self.launch(cfg, remote) {
+            Ok(cfg) => cfg,
+            Err(why) => {
+                drop(stderr.take());
+                eprintln!("view: {why}");
+                std::process::exit(1)
+            }
+        }
+    }
+
+    /// Starts the session on another host that [`place`](Self::place)
+    /// placed, through one ssh command, and returns `cfg` attaching to it;
+    /// `remote` is `--remote`'s value, whose path names the session when
+    /// `--session` did not. Any other `cfg` is returned unchanged. Runs once
+    /// the spawn's geometry is known, since the far server is started with
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// The one line naming the host and what is missing.
+    #[cfg(unix)]
+    pub(crate) fn launch(
+        &mut self,
+        cfg: EngineConfig,
+        remote: Option<&str>,
+    ) -> Result<EngineConfig, String> {
+        if let Some(base) = self.far_base.take() {
+            let hint =
+                remote.and_then(|value| crate::remote_target::split_remote_target(value).path);
+            let far = view_engine::sessions::launch_remote(&cfg, &base, hint.unwrap_or(""))?;
+            let host = cfg
+                .remote()
+                .map(|spec| spec.target.clone())
+                .unwrap_or_default();
+            self.far = Some((format!("{host}:{}", far.name()), far.reattach()));
+            return Ok(cfg.with_connect(far.started()));
+        }
+        Ok(cfg)
+    }
+
     /// `cfg` for a respawn: a dead detachable session starts again under its
-    /// own name.
+    /// own name, and one on another host is attached to again.
     pub(crate) fn carry(&self, cfg: EngineConfig) -> EngineConfig {
+        #[cfg(unix)]
+        if let Some((_, target)) = &self.far {
+            return cfg.with_connect(target.clone());
+        }
         #[cfg(unix)]
         if let Some(slot) = &self.slot {
             return cfg.with_session(slot.clone());
@@ -425,10 +641,13 @@ impl Session {
 
     fn name(&self) -> Option<&str> {
         #[cfg(unix)]
-        return self
-            .slot
-            .as_ref()
-            .map(view_engine::sessions::SessionSlot::name);
+        return match &self.far {
+            Some((name, _)) => Some(name),
+            None => self
+                .slot
+                .as_ref()
+                .map(view_engine::sessions::SessionSlot::name),
+        };
         #[cfg(not(unix))]
         None
     }
@@ -440,7 +659,7 @@ impl Session {
     /// terminal is restored.
     pub(crate) fn finish(&self, model: &mut Model, leave: &EngineLeave, server: u32) {
         if let Some(note) = model.supervision.take_exit_note() {
-            eprintln!("{note}");
+            eprintln!("{note}{}", self.reattach_options());
         }
         #[cfg(unix)]
         if let (Some(slot), EngineLeave::Quit) = (&self.slot, leave) {
@@ -448,6 +667,55 @@ impl Session {
         }
         #[cfg(not(unix))]
         let _ = (leave, server);
+    }
+}
+
+impl Session {
+    /// What a reattach to a session on another host repeats of the flags
+    /// that reached it, each led by a space; empty for any other session.
+    fn reattach_options(&self) -> String {
+        #[cfg(unix)]
+        if let Some((_, target)) = &self.far {
+            if let view_engine::process::EngineAddr::Forwarded { remote, .. } = target.addr() {
+                return reattach_options(remote);
+            }
+        }
+        String::new()
+    }
+}
+
+/// The flags `view --connect` needs to reach `remote` again: its port, its
+/// ssh options and its far editor, each led by a space, a value holding
+/// anything a shell would read quoted.
+#[cfg(unix)]
+fn reattach_options(remote: &view_engine::process::RemoteSpec) -> String {
+    let quoted = |value: &str| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "=._/@:,+-%".contains(c);
+        if !value.is_empty() && value.chars().all(plain) {
+            value.to_owned()
+        } else {
+            format!("'{}'", value.replace('\'', r"'\''"))
+        }
+    };
+    let mut out = String::new();
+    if let Some(port) = remote.port {
+        out.push_str(&format!(" --ssh-port {port}"));
+    }
+    for opt in &remote.extra_ssh_opts {
+        out.push_str(&format!(" --ssh-opt {}", quoted(opt)));
+    }
+    if remote.remote_nvim_bin != view_engine::process::RemoteSpec::new("").remote_nvim_bin {
+        out.push_str(&format!(" --nvim-bin {}", quoted(&remote.remote_nvim_bin)));
+    }
+    out
+}
+
+/// Writes `view: <line>` to stderr when it is a terminal, ahead of an ssh
+/// connection a person would otherwise wait through before any screen.
+#[cfg(unix)]
+fn progress(line: &str) {
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        eprintln!("view: {line}");
     }
 }
 
@@ -495,6 +763,53 @@ mod tests {
         assert_eq!(session_name(None, cwd), "mynotes");
     }
 
+    /// A remote default session reaches the spawn exactly as it was
+    /// configured: no session, no attach, no ssh run ahead of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_remote_default_session_is_placed_and_launched_unchanged() {
+        let spec = view_engine::process::RemoteSpec::new("devbox")
+            .with_ssh_bin("/view/no-such-ssh")
+            .with_port(2222);
+        let configured = || {
+            EngineConfig::default()
+                .with_remote(spec.clone())
+                .with_arg("notes.md")
+                .with_env("LANG", "C")
+                .with_late_attach(80, 24)
+        };
+        let (cfg, mut session) = Session::place(configured(), &SessionArgs::default(), false)
+            .unwrap()
+            .unwrap();
+        let cfg = session.launch(cfg, Some("devbox:notes.md")).unwrap();
+        let want = configured();
+        assert_eq!(cfg.remote(), want.remote());
+        assert_eq!(cfg.extra_args, want.extra_args);
+        assert_eq!(cfg.env_plan(), want.env_plan());
+        assert_eq!(cfg.late_attach(), want.late_attach());
+        assert!(cfg.session().is_none());
+        assert!(session.name().is_none(), "a default session was named");
+        assert!(session.carry(configured()).session().is_none());
+    }
+
+    /// A remote `--session` name is held to a local one's rule before any
+    /// ssh runs, since the far script builds paths from it.
+    #[cfg(unix)]
+    #[test]
+    fn a_remote_session_name_outside_the_name_characters_is_refused_before_ssh() {
+        let spec =
+            view_engine::process::RemoteSpec::new("devbox").with_ssh_bin("/view/no-such-ssh");
+        for name in ["../x", "a b", "x\ny", ""] {
+            let args = SessionArgs {
+                session: Some(name.to_owned()),
+                ..SessionArgs::default()
+            };
+            let cfg = EngineConfig::default().with_remote(spec.clone());
+            let placed = Session::place(cfg, &args, true);
+            assert!(placed.is_err(), "{name:?} was placed");
+        }
+    }
+
     #[test]
     fn every_session_flag_meets_the_windows_refusal() {
         let parse = |argv: &[&str]| {
@@ -514,6 +829,9 @@ mod tests {
             &["view", "--connect", "notes"],
             &["view", "--list"],
             &["view", "--kill", "notes"],
+            &["view", "--connect", "devbox:work"],
+            &["view", "--list", "devbox"],
+            &["view", "--kill", "devbox:work"],
         ] {
             let err = refusal(true, parse(argv).reach_sessions()).unwrap_err();
             assert_eq!(err.to_string(), WINDOWS_REFUSAL, "{argv:?}");
@@ -553,6 +871,13 @@ mod tests {
             Ok(Target::Remote {
                 host: "devbox",
                 name: "notes"
+            })
+        );
+        assert_eq!(
+            target(Some("[::1]:work")),
+            Ok(Target::Remote {
+                host: "[::1]",
+                name: "work"
             })
         );
         for half in ["devbox:", ":notes", ":"] {
@@ -620,6 +945,7 @@ mod tests {
         assert_eq!(aligned(&[]), "");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_home_behind_a_link_is_still_written_as_a_tilde() {
         let scratch = view_test_support::ScratchDir::new("sessions-tilde").unwrap();
@@ -631,6 +957,36 @@ mod tests {
         assert_eq!(tilde(&real.join("notes"), Some(&link)), "~/notes");
         assert_eq!(tilde(&real, Some(&link)), "~");
         assert_eq!(tilde(&link.join("notes"), Some(&link)), "~/notes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_forced_far_kill_the_host_cannot_confirm_names_the_host() {
+        use view_engine::sessions::StopError;
+        assert_eq!(
+            stop_refusal("devbox:work", Some("devbox"), true, StopError::Unconfirmed),
+            "session 'devbox:work' does not answer, and devbox cannot confirm which process \
+             serves it, so nothing was killed."
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reattach_repeats_the_ssh_options_and_the_far_editor() {
+        let spec = view_engine::process::RemoteSpec::new("devbox")
+            .with_port(2222)
+            .with_ssh_opt("ProxyJump bastion")
+            .with_remote_nvim_bin("/opt/nvim/bin/nvim");
+        assert_eq!(
+            reattach_options(&spec),
+            " --ssh-port 2222 --ssh-opt 'ProxyJump bastion' --nvim-bin /opt/nvim/bin/nvim"
+        );
+        assert_eq!(
+            reattach_options(&view_engine::process::RemoteSpec::new("devbox")),
+            ""
+        );
+        let quoted = view_engine::process::RemoteSpec::new("devbox").with_ssh_opt("User=o'neil");
+        assert_eq!(reattach_options(&quoted), r" --ssh-opt 'User=o'\''neil'");
     }
 
     #[test]

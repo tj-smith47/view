@@ -1,8 +1,8 @@
 //! Detachable sessions driven through the view binary in a pty: detach,
 //! a lost terminal, a quit, a death and a default session's refusal.
 //!
-//! Every launch runs under a scratch `XDG_RUNTIME_DIR`, so the sessions it
-//! starts live in a directory of its own. The server a session starts
+//! Every launch runs under a scratch `XDG_RUNTIME_DIR` and `XDG_STATE_HOME`,
+//! so the sessions it starts live in a directory of its own. The server a session starts
 //! outlives view by design, so each test holds a guard, made before the
 //! launch, that kills the pid the session's pid file names once its command
 //! line shows an nvim.
@@ -749,15 +749,6 @@ fn connect_to_a_session_that_is_not_running_names_it() {
     assert!(!dir.join("gone.sock").exists() && !dir.join("gone.pid").exists());
     let ran = run_view(runtime.path(), home.path(), &["--connect", "nobody"]);
     assert_refused(&ran, "no session 'nobody' is running");
-}
-
-#[test]
-fn a_session_on_another_host_is_refused_for_now() {
-    let (home, runtime) = dirs("sessions-remote");
-    for args in [&["--connect", "devbox:notes"][..], &["--list", "devbox"]] {
-        let ran = run_view(runtime.path(), home.path(), args);
-        assert_refused(&ran, "sessions on another host are not available yet");
-    }
 }
 
 #[test]
