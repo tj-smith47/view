@@ -803,14 +803,19 @@ goes to this ledger and the remaining effort goes to features; the zoom
 chain ran from 2026-10-14 over more than a dozen changes and reviews).
 
 - *What it is.* `crates/view-oracle/tests/window_zoom_matrix_known.tsv`
-  lists 346 cells where view's layout after a zoom differs from nvim's own.
+  lists 360 cells where view's layout after a zoom differs from nvim's own.
   The gate fails on any cell outside the list, so the list cannot grow
   unseen. No listed cell was reported from a live session.
-- *The listed rows by group.* G8 112, G15 92, G16 41, G9 39, G11 36,
+- *The listed rows by group.* G8 112, G15 104, G16 41, G9 39, G11 37,
   G13 9 (the resize handler runs once per terminal resize), G7 4 (a
   hand-resized tree that grows), G22 4 (`laststatus=3`), G6 2 (`<C-w>K`),
   G12 2 (enter, then close or even), G20 2 (agent opened again), G21 2
-  (`tabclose`), G1 1. One trace per small group is in
+  (`tabclose`), G1 1, G23 1 (an unzoomed resize round trip under
+  `noequalalways` leaves the cursor's window under its `'winwidth'`).
+  The one full run of the whole matrix (2026-12-01, 8 h on the shared
+  host) passed 29,012 cells and found the 14 added on 2026-12-02, each
+  failing again run alone; `s11::l11` and `s30::l03` failed one cell in
+  that run and pass alone. One trace per small group is in
   `.superpowers/sdd/2026-10-03-s5-media-image/t10d-g5d-brief.md`.
 - *Open review items, seen in headless probes only.* A matrix setup with no
   tree (`Layout::tree()` panics without one); a surface closed from inside

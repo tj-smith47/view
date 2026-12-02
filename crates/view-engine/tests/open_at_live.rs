@@ -379,7 +379,9 @@ fn an_open_that_cannot_happen_says_why_and_leaves_no_prompt() {
         .unwrap();
     assert_eq!(answer(&rx, 1), Some(None));
     assert_eq!(current_window(&engine), sidebar);
-    assert!(messages(&engine).contains(&format!("{gone} does not exist")));
+    // the message keeps its end where the path is wider than the line
+    let said = messages(&engine);
+    assert!(said.contains("gone.rs does not exist"), "{said}");
     assert!(
         !eval(&engine, "v:errmsg")
             .as_str()

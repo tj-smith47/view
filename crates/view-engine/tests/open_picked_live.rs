@@ -243,7 +243,8 @@ fn an_open_that_cannot_happen_is_answered_and_says_why() {
     assert!(same_file(&state(&engine).0, &kept), "a deleted file opened");
     // the message keeps its end where the path is wider than the line
     let said = messages(&engine);
-    assert!(said.contains("/gone.txt no longer exists"), "{said}");
+    let end = format!("{}gone.txt no longer exists", std::path::MAIN_SEPARATOR);
+    assert!(said.contains(&end), "{said}");
 
     engine.handle.command("enew").unwrap();
     let closed = current_buffer(&engine);

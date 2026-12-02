@@ -1269,6 +1269,9 @@ mod tests {
     /// has a buffer to recover: the directory holding both, the option
     /// that puts swaps there, and the file's path.
     fn crashed_swap() -> (view_test_support::ScratchDir, String, String) {
+        // A shell command hangs a headless nvim on Windows; its own
+        // runtime kills the process on every platform.
+        const KILL_SELF: &str = "lua vim.uv.kill(vim.uv.os_getpid(), 9)";
         let dir = view_test_support::ScratchDir::new("dvr-recover").expect("scratch dir");
         let swaps = format!("set directory={}//", dir.path().display());
         let file = dir.path().join("notes.txt");
@@ -1290,7 +1293,7 @@ mod tests {
                 file.as_str(),
             ])
             .args(["-c", "normal! ione", "-c", "preserve"])
-            .args(["-c", "execute 'silent !kill -9' getpid()"])
+            .args(["-c", KILL_SELF])
             .status()
             .expect("run nvim");
         assert!(
@@ -1570,8 +1573,28 @@ mod tests {
         }
     }
 
+    /// Starts a job in `engine` that outlives every bound a test waits on.
+    /// Windows has no signal for a job to trap, so `trap` is unused.
+    #[cfg(windows)]
+    fn start_job(engine: &Engine, dir: &std::path::Path, _trap: &str) -> Job {
+        let start = "jobstart(['ping', '-n', '60', '127.0.0.1'])";
+        let id: i64 = engine.handle.eval_str(start).unwrap().parse().unwrap();
+        assert!(id > 0);
+        let pid: u32 = engine
+            .handle
+            .eval_str(&format!("jobpid({id})"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        Job {
+            done: dir.join("done"),
+            pids: [pid, pid],
+        }
+    }
+
     /// Starts a job in `engine` that runs `trap`, then work of its own in
     /// the background, and waits until it has started.
+    #[cfg(unix)]
     fn start_job(engine: &Engine, dir: &std::path::Path, trap: &str) -> Job {
         let ready = dir.join("ready");
         let done = dir.join("done");

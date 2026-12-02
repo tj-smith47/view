@@ -73,8 +73,8 @@ impl Drop for Watched {
 /// that same path could only have come from the watch's nomination being
 /// mistaken for a verdict.
 fn watched(label: &str) -> Watched {
-    let dir = ScratchDir::new(label).expect("scratch root");
-    let root = std::fs::canonicalize(dir.join(".")).expect("canonicalize the scratch root");
+    let dir = ScratchDir::resolved(label).expect("scratch root");
+    let root = dir.path().to_path_buf();
     let path = root.join("watched.txt");
     std::fs::write(&path, "original\n").expect("write fixture");
 

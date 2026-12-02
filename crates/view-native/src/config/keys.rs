@@ -555,4 +555,45 @@ mod tests {
             );
         }
     }
+
+    /// Theme switchers rewrite `[ui] theme` and `[ui.tokens] accent` in a
+    /// user's `view.toml` with a text edit, so the two key paths are fixed:
+    /// the registry still carries them and a file spelling them still loads
+    /// and resolves to what it says.
+    #[test]
+    fn theme_switcher_key_paths_are_frozen() {
+        const BROKEN: &str =
+            "renaming or moving this key breaks theme switchers that edit view.toml";
+        for (table, key) in [("ui", "theme"), ("ui.tokens", "accent")] {
+            assert!(
+                keys()
+                    .iter()
+                    .any(|row| row.table == table && row.key == key),
+                "[{table}] {key} is gone from the registry: {BROKEN}"
+            );
+        }
+
+        let scratch = view_test_support::ScratchDir::new("theme-switcher-keys").expect("scratch");
+        let path = scratch.join("view.toml");
+        std::fs::write(
+            &path,
+            "[ui]\ntheme = \"blue\"\n\n[ui.tokens]\naccent = \"#112233\"\n",
+        )
+        .expect("write view.toml");
+        let file = super::super::ViewConfig::load(Some(&path))
+            .unwrap_or_else(|e| panic!("the switcher's view.toml no longer loads ({e}): {BROKEN}"));
+        let resolved =
+            super::super::resolve_with(&file, &super::super::Overrides::default(), &|_| None);
+
+        assert_eq!(
+            (resolved.ui.theme.value.as_deref(), resolved.ui.theme.source),
+            (Some("blue"), view_core::config::Source::File),
+            "[ui] theme no longer resolves from view.toml: {BROKEN}"
+        );
+        assert_eq!(
+            (resolved.ui.tokens.value.accent, resolved.ui.tokens.source),
+            (Some(0x0011_2233), view_core::config::Source::File),
+            "[ui.tokens] accent no longer resolves from view.toml: {BROKEN}"
+        );
+    }
 }

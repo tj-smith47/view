@@ -585,3 +585,6 @@ paths: ["**/*.rs"] template-source: "rules/rust.md.tmpl"
   agent permission), and a new kind of question joins by adding a row. The
   engine supervision modal is exempt: its answers are `<C-c>`, `<F5>` and
   `<C-q>`, chords a person does not type by accident at a buffer.
+- The `[ui] theme` and `[ui.tokens] accent` key paths in `view.toml` are a
+  contract with theme switchers that edit the file; renaming one or moving it
+  to another file is refused (`theme_switcher_key_paths_are_frozen`).

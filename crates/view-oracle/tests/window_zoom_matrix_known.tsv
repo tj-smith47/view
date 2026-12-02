@@ -344,3 +344,17 @@ G22	s38	l08	grow	the press after the resize put back other than the layout befor
 G22	s38	l12	grow	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
 G22	s39	l08	grow	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
 G22	s39	l12	grow	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
+G11	s05	l12	grow	the press after the resize put back other than the layout before the zoom at the new size, the tree as the resize alone: <layout>
+G15	s10	l20	unzoomed round trip at 79	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s10	l20	unzoomed round trip at 81	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s10	l20	unzoomed round trip at 97	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s10	l20	unzoomed round trip at 98	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s10	l20	unzoomed round trip at 99	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s10	l20	unzoomed round trip at 119	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s11	l20	unzoomed round trip at 79	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s11	l20	unzoomed round trip at 81	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s11	l20	unzoomed round trip at 97	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s11	l20	unzoomed round trip at 98	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s11	l20	unzoomed round trip at 99	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G15	s11	l20	unzoomed round trip at 119	the resizes and back the config evens out left other than nvim's <C-w>=: <layout>
+G23	s02	l03	unzoomed round trip at 119	the shrink a share in proportion leaves the cursor's window under its 'winwidth' in left other than nvim's <C-w>= from it with the tree held: <layout>
