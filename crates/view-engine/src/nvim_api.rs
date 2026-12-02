@@ -21,7 +21,7 @@ mod open_handoff;
 mod picked;
 mod window_status;
 
-pub use lifecycle::{ORPHAN_FUSE_CHUNK, ORPHAN_FUSE_MS, REATTACH_CHUNK};
+pub use lifecycle::{CHANNEL_LEAVE_CHUNK, ORPHAN_FUSE_CHUNK, ORPHAN_FUSE_MS, REATTACH_CHUNK};
 pub(crate) use picked::decode_open_reply;
 
 use crate::handle::{EngineError, EngineHandle};
@@ -2399,7 +2399,7 @@ const TERM_RESPONSE_EVENT: &str = "termresponse";
 /// omitted rather than sent as `false`: nvim fills every `ext_*` option it
 /// was not given with its own default of `false` anyway, and the map view
 /// sends is then exactly the set it asked for.
-fn attach_options(surfaces: &[&str]) -> Vec<(Value, Value)> {
+pub(crate) fn attach_options(surfaces: &[&str]) -> Vec<(Value, Value)> {
     surfaces
         .iter()
         .map(|&name| (Value::from(name), Value::from(true)))
@@ -2595,6 +2595,13 @@ impl EngineHandle {
             "nvim_exec_lua",
             vec![
                 Value::from(REGISTER_BUFFERS_CHUNK),
+                Value::Array(vec![Value::from(channel_id)]),
+            ],
+        )?;
+        self.notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from(CHANNEL_LEAVE_CHUNK),
                 Value::Array(vec![Value::from(channel_id)]),
             ],
         )

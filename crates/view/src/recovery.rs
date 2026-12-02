@@ -79,6 +79,10 @@ pub(crate) struct LoopState {
     /// the branch's doing and never the person quitting, including after
     /// a replacement that could not start.
     pub(crate) branch_stopped: Option<u64>,
+    /// An engine is being attached in place of one a typed `:detach`,
+    /// `:restart` or `:connect` left ([`crate::reattach::Reattach`]): a
+    /// write that fails meanwhile went to the engine that left.
+    pub(crate) reattaching: bool,
 }
 
 /// Whether replacing `engine` is a reconnect -- spaced by the backoff and
@@ -317,6 +321,9 @@ pub struct EngineSession<'a> {
     /// spawned and not yet installed is ended once the terminal is restored
     /// ([`end_unused`](crate::dvr::branch::end_unused)).
     pub flight: &'a mut Option<crate::dvr::branch::InFlight>,
+    /// The caller's on every return, like `engine`, so the engines it
+    /// holds are ended once the terminal is restored.
+    pub reattach: &'a mut crate::reattach::Reattach,
 }
 
 /// The replacement session [`restart_engine`] produced, and everything
@@ -582,6 +589,7 @@ pub(crate) fn resolve<E: EngineOps>(
             if state.connection_lost
                 || state.write_lost
                 || state.branching
+                || state.reattaching
                 || state.restart_requested =>
         {
             None
@@ -604,6 +612,17 @@ pub(crate) fn resolve<E: EngineOps>(
             crate::vlog::log_with("engine", || {
                 format!("stop from a failed write leave={leave:?}")
             });
+            // the reader's own stop is queued behind this write and starts
+            // the reattach the typed command asked for
+            if matches!(
+                leave,
+                EngineLeave::Detached
+                    | EngineLeave::Restarting { .. }
+                    | EngineLeave::Connecting { .. }
+            ) {
+                state.write_lost = true;
+                return None;
+            }
             if model.supervision.note_engine_leave(exit, leave).recovers() {
                 state.connection_lost = true;
                 None
@@ -796,9 +815,9 @@ mod tests {
         );
     }
 
-    /// Whether a failed write whose stop reports `leave` ends the session,
-    /// checking that a stop which does not end it is handed to supervision.
-    fn a_failed_write_ends_on(leave: EngineLeave) -> bool {
+    /// What a failed write whose stop reports `leave` resolves to: the code
+    /// the session ends with, and the loop state it leaves behind.
+    fn a_failed_write_on(leave: EngineLeave) -> (Option<i32>, LoopState) {
         let ops = crate::engine_ops::FakeOps::default();
         *ops.fail_next.borrow_mut() = true;
         let executor = Executor::new(&ops);
@@ -811,7 +830,7 @@ mod tests {
                 code: Some(0),
                 by_signal: false,
             },
-            leave: leave.clone(),
+            leave,
         });
         let code = step(
             &mut model,
@@ -823,39 +842,43 @@ mod tests {
                 notation: "a".to_string(),
             }),
         );
-        assert_eq!(state.connection_lost, code.is_none(), "{leave:?}");
-        code.is_some()
+        (code, state)
     }
 
-    /// Only a leave that carries an announced quit ends the session: `:q`,
-    /// `:restart`, and a connect whose `VimLeavePre` reached view. A crash,
-    /// `:detach` and `:connect`, and `:connect!`, whose `VimLeavePre` fires
-    /// after the channel has closed, are recovered from.
+    /// A quit ends the session and a crash is recovered from.
     #[test]
-    fn a_failed_write_resolves_each_announced_leave_by_its_verdict() {
-        assert!(a_failed_write_ends_on(EngineLeave::Quit), ":q");
-        assert!(!a_failed_write_ends_on(EngineLeave::Unannounced), "a crash");
-        assert!(!a_failed_write_ends_on(EngineLeave::Detached), ":detach");
-        assert!(
-            !a_failed_write_ends_on(EngineLeave::Connecting {
+    fn a_failed_write_resolves_a_quit_and_a_crash_by_their_verdict() {
+        let (code, _) = a_failed_write_on(EngineLeave::Quit);
+        assert!(code.is_some(), ":q ends the session");
+        let (code, state) = a_failed_write_on(EngineLeave::Unannounced);
+        assert_eq!(code, None, "a crash is recovered from");
+        assert!(state.connection_lost, "a crash is a lost connection");
+    }
+
+    /// A `:detach`, `:restart` or `:connect` is the reattach's to resolve,
+    /// from the reader's own stop: the failed write only marks the write
+    /// path lost, so the session neither ends nor recovers from swap.
+    #[test]
+    fn a_failed_write_leaves_a_typed_leave_to_the_readers_stop() {
+        for leave in [
+            EngineLeave::Detached,
+            EngineLeave::Restarting {
+                listen: "/s/nvim.sock".to_string(),
+            },
+            EngineLeave::Connecting {
                 addr: "/s/other.sock".to_string(),
                 quit_announced: false,
-            }),
-            ":connect and :connect!"
-        );
-        assert!(
-            a_failed_write_ends_on(EngineLeave::Connecting {
+            },
+            EngineLeave::Connecting {
                 addr: "/s/other.sock".to_string(),
                 quit_announced: true,
-            }),
-            "a connect whose quit reached view"
-        );
-        assert!(
-            a_failed_write_ends_on(EngineLeave::Restarting {
-                listen: "/s/nvim.sock".to_string(),
-            }),
-            ":restart"
-        );
+            },
+        ] {
+            let (code, state) = a_failed_write_on(leave.clone());
+            assert_eq!(code, None, "{leave:?} ended the session");
+            assert!(state.write_lost, "{leave:?}");
+            assert!(!state.connection_lost, "{leave:?} was recovered from swap");
+        }
     }
 
     /// The write failed and the child is still running: view must hand the

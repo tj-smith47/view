@@ -203,6 +203,18 @@ impl Link {
         &self.far
     }
 
+    /// [`Far::kill`], except that the far side of a detachable session is
+    /// never signalled and reports what a server that is gone reports.
+    pub(super) fn kill(&self) -> std::io::Result<Killed> {
+        if self.keep_alive {
+            return Ok(Killed {
+                signalled: false,
+                status: None,
+            });
+        }
+        self.far.kill()
+    }
+
     /// Polls until the far side has exited or `timeout` elapses.
     pub(super) fn wait_for_exit(&self, timeout: Duration) -> std::io::Result<Option<ExitInfo>> {
         match &self.far {
@@ -227,9 +239,10 @@ impl Link {
 
     /// Ends the far side the way a drop does: nothing for a detachable
     /// session, `graceful_kill` for a child, and for an adopted server `qa`
-    /// with a wait of up to `timeout` for it to exit. A server that refuses
-    /// the quit, or whose channel is already closed, is left running at
-    /// once.
+    /// with a wait of up to `timeout`, at most `ADOPTED_QUIT_BOUND`, for its
+    /// answer and again for its exit. A server that refuses the quit, does
+    /// not answer within the bound, or whose channel is already closed, is
+    /// left running.
     pub(super) fn end(
         &self,
         handle: &EngineHandle,
@@ -250,10 +263,12 @@ impl Link {
             // to wait for
             Far::Adopted { .. } if handle.is_closed() => Ok(UNREAD),
             Far::Adopted { .. } => {
-                match handle.request_timeout("nvim_command", vec![Value::from("qa")], timeout) {
-                    // a quit that would lose unsaved changes is refused
-                    Err(EngineError::Remote(_)) => Ok(UNREAD),
-                    _ => Ok(self.wait_for_exit(timeout)?.unwrap_or(UNREAD)),
+                let bound = timeout.min(super::ADOPTED_QUIT_BOUND);
+                match handle.request_timeout("nvim_command", vec![Value::from("qa")], bound) {
+                    // a quit that would lose unsaved changes is refused, and
+                    // a server that cannot answer is left to its fuse
+                    Err(EngineError::Remote(_) | EngineError::Timeout { .. }) => Ok(UNREAD),
+                    _ => Ok(self.wait_for_exit(bound)?.unwrap_or(UNREAD)),
                 }
             }
         }
@@ -352,14 +367,100 @@ impl Engine {
                 }))
             }
         };
-        engine.socket = self.socket.take();
-        let pid = engine.link.far.pid();
-        if self.link.far.pid() == pid {
-            std::mem::swap(&mut engine.link.far, &mut self.link.far);
-            self.link.keep_alive = true;
-        }
+        self.hand_over(&mut engine);
         drop(self);
         Ok(engine)
+    }
+
+    /// [`attach`](Self::attach), retried while `gone` is the pid answering,
+    /// as [`reattach`](Self::reattach) retries: the connecting half of a
+    /// reattach, for a caller that keeps the engine being replaced where it
+    /// is until the attach is done and then calls
+    /// [`hand_over`](Self::hand_over).
+    ///
+    /// # Errors
+    ///
+    /// [`attach`](Self::attach)'s.
+    pub fn attach_replacing(
+        target: &AttachTarget,
+        cfg: &EngineConfig,
+        gone: Option<u32>,
+    ) -> Result<Self, EngineError> {
+        Self::connect(target, cfg, gone)
+    }
+
+    /// The rest of a reattach: gives `fresh` this engine's socket
+    /// directory, and this engine's far side when `fresh` answers from the
+    /// same pid, so view's own child stays view's child. What this engine
+    /// keeps is ended when it drops, as a drop ends it; a far side it gave
+    /// away is left running.
+    pub fn hand_over(&mut self, fresh: &mut Engine) {
+        if let Some(socket) = self.socket.take() {
+            fresh.socket = Some(socket);
+        }
+        if self.link.far.pid() == fresh.link.far.pid() {
+            std::mem::swap(&mut fresh.link.far, &mut self.link.far);
+            self.link.keep_alive = true;
+        }
+    }
+
+    /// Makes the server this engine reached send the next multigrid UI,
+    /// attaching `rows` high, every window whole and in its place, within
+    /// `within`. A server sends a multigrid UI only the window cells that
+    /// changed since the last one saw them, and no window place at the size
+    /// the last one had, so a UI it has never sent the windows gets neither.
+    /// A single-grid UI passing through at another height frees those
+    /// grids and moves the server off that size.
+    ///
+    /// Nothing is done on a server another UI is attached to, which the
+    /// pass would resize. Not for a restarted server: one starts only once
+    /// a UI attaches, and has sent no UI its windows.
+    ///
+    /// # Errors
+    ///
+    /// The connect's and each request's, and `Unsupported` for an engine
+    /// reached other than through a Unix socket.
+    pub fn drop_window_grids(&self, rows: u16, within: Duration) -> Result<(), EngineError> {
+        #[cfg(unix)]
+        if let Some(EngineAddr::Socket(sock)) = self.addr() {
+            return pass_single_grid_ui(sock, rows, Instant::now() + within);
+        }
+        let _ = (rows, within);
+        Err(EngineError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "only a server on a Unix socket keeps window grids for a UI",
+        )))
+    }
+
+    /// Ends a server whose channel to view closed while it runs, as a
+    /// `:connect` leaves one: asks it to quit with `qa` over a connection
+    /// of its own to the server's socket, within
+    /// [`ADOPTED_QUIT_BOUND`](super::ADOPTED_QUIT_BOUND) for the connect,
+    /// again for the answer and again for the exit, and kills it as
+    /// [`kill_exit`](Self::kill_exit) does when it refuses, as a server
+    /// holding unsaved text does, or does not answer. Returns whether it
+    /// was killed.
+    ///
+    /// # Errors
+    ///
+    /// [`kill_exit`](Self::kill_exit)'s, for a server that had to be
+    /// killed, which for a server view did not spawn is always one.
+    pub fn quit_through_socket(&mut self) -> std::io::Result<bool> {
+        let bound = super::ADOPTED_QUIT_BOUND;
+        if let Some(addr) = self.addr().cloned() {
+            let cfg = EngineConfig::default().with_handshake_timeout(bound);
+            let asked = Self::attach(&AttachTarget::new(addr, true), &cfg).and_then(|probe| {
+                probe
+                    .handle
+                    .request_timeout("nvim_command", vec![Value::from("qa")], bound)
+            });
+            // a server that quits may close the channel before it answers
+            let quit = matches!(asked, Ok(_) | Err(EngineError::Closed));
+            if quit && self.link.wait_for_exit(bound)?.is_some() {
+                return Ok(false);
+            }
+        }
+        self.kill_exit().map(|_| true)
     }
 
     /// Where this engine answers: the socket a local editor listens on, or
@@ -479,6 +580,32 @@ impl Engine {
             "attaching to a running engine needs a Unix socket",
         )))
     }
+}
+
+/// Attaches a single-grid UI to the server at `sock` one row taller than
+/// `rows`, whose resize redraws the server and so frees every window grid,
+/// and detaches, each step bounded by `deadline`. Does nothing while
+/// another UI is attached.
+#[cfg(unix)]
+fn pass_single_grid_ui(sock: &Path, rows: u16, deadline: Instant) -> Result<(), EngineError> {
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let stream = connect_within(sock, left(), || {})?;
+    let _hangup = Hangup(stream.try_clone()?);
+    let reader = stream.try_clone()?;
+    let handle = EngineHandle::start_pumped(reader, stream, crate::damage::PumpShared::new(), None);
+    // the vimscript function answers for the UIs attached, where the Lua one
+    // a spawn replaces never answers none
+    let uis = vec![Value::from("nvim_list_uis"), Value::Array(Vec::new())];
+    let uis = handle.request_timeout("nvim_call_function", uis, left())?;
+    if uis.as_array().is_some_and(|uis| !uis.is_empty()) {
+        return Ok(());
+    }
+    let cols = handle.request_timeout("nvim_eval", vec![Value::from("&columns")], left())?;
+    let opts = crate::nvim_api::attach_options(crate::nvim_api::UI_EXT_OPTIONS);
+    let size = vec![cols, Value::from(rows.saturating_add(1)), Value::Map(opts)];
+    handle.request_timeout("nvim_ui_attach", size, left())?;
+    handle.request_timeout("nvim_ui_detach", Vec::new(), left())?;
+    Ok(())
 }
 
 /// A [`Engine::reattach`] that failed, holding the engine it was called on,
@@ -942,7 +1069,7 @@ mod tests {
         let scratch = ScratchDir::for_sockets("attach-stopped").unwrap();
         let sock = scratch.path().join("nvim.sock");
         let mut server = server(&sock);
-        let target = AttachTarget::new(EngineAddr::Socket(sock), true);
+        let target = AttachTarget::new(EngineAddr::Socket(sock), false);
         let mut engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
         let stopped = Command::new("kill")
             .args(["-STOP", &server.0.id().to_string()])
@@ -953,6 +1080,22 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::Other, "{err}");
         let status = exited(&mut server);
         assert!(!status.success(), "the stopped server was killed: {status}");
+    }
+
+    #[test]
+    fn kill_exit_never_signals_the_server_of_a_detachable_session() {
+        let scratch = ScratchDir::for_sockets("attach-detachable").unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let mut server = server(&sock);
+        let target = AttachTarget::new(EngineAddr::Socket(sock), true);
+        let mut engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
+        let err = engine.kill_exit().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+        drop(engine);
+        assert!(
+            running(&mut server),
+            "the detachable session's server was killed"
+        );
     }
 
     #[test]

@@ -148,6 +148,16 @@ pub fn prepare_branch(model: &mut Model) -> Vec<Effect> {
     effects
 }
 
+/// Readies the model for an engine attached in place of the one that left
+/// it: what a branch closes, with no surface to reopen, since the server
+/// kept every buffer and window, and no glyph predicted for the engine that
+/// left.
+#[must_use]
+pub fn prepare_reattach(model: &mut Model) -> Vec<Effect> {
+    model.speculate.reset_epoch();
+    prepare_branch(model)
+}
+
 /// The attach the engine owes ([`Model::takes_attach`]), followed by the
 /// settle the attached engine is asked for: the one a branch's staged
 /// replay waits on, with the bound on that wait measured from here, or the

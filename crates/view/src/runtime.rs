@@ -1229,6 +1229,7 @@ pub fn run(
         mut pump,
         respawn,
         flight,
+        reattach,
     } = session;
     let MsgChannel {
         tx: msg_tx,
@@ -1376,17 +1377,24 @@ pub fn run(
         }
         // the clock behind `armed`, never in front of it: a session with
         // nothing scheduled -- every pass of a healthy one -- costs the bool
-        let outcome = landed.or_else(|| {
-            let due = flight.is_none()
-                && reconnect.armed()
-                && reconnect.take_due(std::time::Instant::now());
-            due.then(|| restart_engine(engine, respawn, &mut model, &channels, bound))
-        });
+        let outcome = landed
+            .or_else(|| {
+                let pending = &mut pending;
+                let restarted =
+                    reattach.advance(engine, &mut model, &channels, bound, &mut state, pending);
+                restarted.map(Ok)
+            })
+            .or_else(|| {
+                let due = flight.is_none()
+                    && reconnect.armed()
+                    && reconnect.take_due(std::time::Instant::now());
+                due.then(|| restart_engine(engine, respawn, &mut model, &channels, bound))
+            });
         if let Some(outcome) = outcome {
             match outcome {
                 Ok(fresh) => {
                     reconnect.clear();
-                    *engine = fresh.engine;
+                    reattach.retire(std::mem::replace(engine, fresh.engine));
                     if let Some(player) = playing.as_mut() {
                         crate::media::engine_replaced(player, &engine.heartbeat);
                     }
@@ -1543,7 +1551,7 @@ pub fn run(
         // -- or stopped answering it -- also sends no redraws, so nothing
         // else in this loop can notice
         // a branch stopped the engine on purpose and owns the replacement
-        let supervised = if state.branching {
+        let supervised = if state.branching || state.reattaching {
             None
         } else {
             note_supervision(
@@ -1728,12 +1736,16 @@ pub fn run(
         if received.is_ok() {
             view_tui::tap::tap(view_tui::tap::TAG_LOOP_WAKE);
         }
-        if stopped_by_branch(&received, &state) {
+        if stopped_by_branch(&received, &state)
+            || reattach.begin(&received, engine, &model, &channels.msg, &mut state)
+        {
             continue;
         }
-        let Some(msg) = intake(received, engine, &pump, &mut model) else {
+        let Some(msg) = intake(received, engine, &pump, &mut model).and_then(|m| reattach.hold(m))
+        else {
             // nothing to dispatch: the intake dropped a message addressed
-            // to a connection this session no longer runs
+            // to a connection this session no longer runs, or held input
+            // for an engine being attached
             continue;
         };
         // the engine's escape timing belongs to the reader, not to the
@@ -2023,7 +2035,7 @@ mod tests {
         );
         assert!(
             in_loop.contains(
-                "engine = fresh.engine;\n                    if let Some(player) = playing.as_mut() {\n                        crate::media::engine_replaced(player, &engine.heartbeat);"
+                "reattach.retire(std::mem::replace(engine, fresh.engine));\n                    if let Some(player) = playing.as_mut() {\n                        crate::media::engine_replaced(player, &engine.heartbeat);"
             ),
             "a restart during playback leaves the new engine's heartbeat to the old one's state"
         );

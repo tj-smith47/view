@@ -81,6 +81,11 @@ const NO_SOCKET_LEFT: &[(&str, &str, &str)] = &[
          directory",
     ),
     (
+        "view/tests/lifecycle_live.rs",
+        "try_remote_expr",
+        "`--server` with `--remote-expr` is a client and starts no server",
+    ),
+    (
         "view/tests/theme_switch_live.rs",
         "remote_expr",
         "`--server` with `--remote-expr` is a client and starts no server",
@@ -425,6 +430,12 @@ const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[
         "crashed_swap",
         "its socket is a `view_engine::SocketDir` in the runtime directory, and \
          the scratch holds the swap file",
+    ),
+    (
+        "view/tests/lifecycle_live.rs",
+        "launch",
+        "the engine's socket is in the runtime directory, a socket scratch of \
+         its own, and the home scratch holds config, state and the edited files",
     ),
     (
         "view/tests/theme_switch_live.rs",

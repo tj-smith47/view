@@ -17,7 +17,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use view_core::msg::{EngineLeave, EngineRequest, Msg, ReplyValue};
 use view_engine::nvim_api::{ORPHAN_FUSE_CHUNK, ORPHAN_FUSE_MS};
-use view_engine::process::{AttachTarget, Engine, EngineAddr, EngineConfig, JOB_KILL_GRACE};
+use view_engine::process::{
+    AttachTarget, Engine, EngineAddr, EngineConfig, ADOPTED_QUIT_BOUND, JOB_KILL_GRACE,
+};
 use view_engine::EngineError;
 use view_test_support::ScratchDir;
 
@@ -278,6 +280,55 @@ fn reattach_keeps_an_owned_child_and_its_buffers() {
     );
 }
 
+#[test]
+fn an_engine_attached_beside_its_own_child_takes_it_over() {
+    let mut old = detached(EngineConfig::isolated());
+    let pid = old.pid();
+    let (target, sock) = own_target(&old);
+    let mut fresh = Engine::attach_replacing(&target, &EngineConfig::isolated(), None).unwrap();
+    old.hand_over(&mut fresh);
+    drop(old);
+    assert_eq!(
+        fresh.pid(),
+        pid,
+        "the child view spawned is still the engine"
+    );
+    assert!(sock.exists(), "the socket directory moved with the child");
+    assert_eq!(eval(&fresh, "&modified"), Value::from(1));
+    let exit = fresh.shutdown().unwrap();
+    assert!(
+        exit.status.code().is_some(),
+        "the child is still view's to reap"
+    );
+}
+
+#[test]
+fn an_engine_attached_elsewhere_leaves_the_old_child_to_its_engine() {
+    let scratch = ScratchDir::for_sockets("attach-hand-over").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let _server = server(&sock, &["-n"]);
+    let mut old = detached(EngineConfig::isolated());
+    let pid = old.pid();
+    let (_, own) = own_target(&old);
+    let mut fresh =
+        Engine::attach_replacing(&target(&sock, true), &EngineConfig::isolated(), None).unwrap();
+    old.hand_over(&mut fresh);
+    assert!(
+        own.exists(),
+        "the socket directory moved to the fresh engine"
+    );
+    drop(old);
+    until("the old child outlived its engine", || {
+        !view_proc::pid_running(pid)
+    });
+    assert!(own.exists(), "the fresh engine still holds the directory");
+    drop(fresh);
+    assert!(
+        !own.exists(),
+        "the directory goes with the engine it moved to"
+    );
+}
+
 /// The re-executed half. A no-op in an ordinary run.
 #[test]
 fn the_reattached_view() {
@@ -436,6 +487,38 @@ fn a_restarted_server_is_adopted_at_the_old_address() {
     assert!(!sock.exists(), "the socket outlived the reattached engine");
 }
 
+/// A stop read through a failed write, before anything holds the socket,
+/// reaps the old server with the restarted one listening in its directory.
+#[test]
+fn a_stop_read_before_the_reattach_keeps_the_restarted_servers_socket() {
+    let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    let old = engine.pid();
+    let (target, sock) = own_target(&engine);
+    let _ = engine.handle.command("restart");
+    let _stray = restarted(&sock, old);
+    assert!(
+        engine.handle.wait_until_settled(wait()),
+        "restart closed no channel"
+    );
+    until("the old server never exited", || {
+        view_test_support::process_state(old).as_deref() == Some("Z")
+    });
+    assert!(engine.leave_report_if_exited().is_some(), "no stop to read");
+    assert!(
+        sock.exists(),
+        "the old server's reap removed the new one's socket"
+    );
+    drop(
+        engine
+            .reattach(&target, &EngineConfig::isolated(), Some(old))
+            .unwrap(),
+    );
+}
+
 #[test]
 fn a_reattach_in_place_of_an_adopted_server_keeps_it() {
     let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
@@ -563,6 +646,98 @@ fn bridge_reregisters_without_duplicate_autocmds() {
     assert_eq!(eval(&engine, "g:view"), Value::from(1));
 }
 
+/// The rows of window grid 2 a multigrid UI attaching to `sock` at `size`
+/// is sent whole, from the first column, and whether it is sent the
+/// window's place, after pinning the grid to `pin` when given, as a UI
+/// that frames its windows does.
+fn window_sent(sock: &Path, size: (u16, u16), pin: Option<(u16, u16)>) -> (usize, bool) {
+    let stream = std::os::unix::net::UnixStream::connect(sock).unwrap();
+    let (handle, rx) = view_engine::EngineHandle::start(stream.try_clone().unwrap(), stream);
+    handle
+        .ui_attach(size.0, size.1, view_engine::UI_EXT_OPTIONS_MULTIGRID)
+        .unwrap();
+    if let Some((width, height)) = pin {
+        handle.try_resize_grid(2, width, height).unwrap();
+    }
+    let mut rows = std::collections::BTreeSet::new();
+    let mut placed = false;
+    // the redraws of one attach arrive together, so a pause ends them
+    let quiet = view_test_support::host_deadline(Duration::from_millis(300));
+    while let Ok(notification) = rx.recv_timeout(quiet) {
+        for batch in notification.params.iter().filter_map(Value::as_array) {
+            let name = batch.first().and_then(Value::as_str);
+            placed |= name == Some("win_pos");
+            if name != Some("grid_line") {
+                continue;
+            }
+            for call in batch.iter().skip(1).filter_map(Value::as_array) {
+                if call.first().and_then(Value::as_u64) == Some(2)
+                    && call.get(2).and_then(Value::as_u64) == Some(0)
+                {
+                    rows.insert(call.get(1).and_then(Value::as_u64));
+                }
+            }
+        }
+    }
+    let _ = handle.request("nvim_ui_detach", Vec::new());
+    (rows.len(), placed)
+}
+
+/// A server sends a multigrid UI only the window cells that changed since
+/// the last one saw them, and no window place at the size the last one had,
+/// so a UI it has never sent the window gets neither, and
+/// `drop_window_grids` makes it send both.
+#[test]
+fn dropping_the_window_grids_sends_the_next_ui_every_window_whole() {
+    let scratch = ScratchDir::for_sockets("attach-grids").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let _server = server(
+        &sock,
+        &["-n", "-c", "call setline(1, repeat(['TEXT'], 40))"],
+    );
+    let engine = Engine::attach(&target(&sock, false), &EngineConfig::isolated()).unwrap();
+    let size = (80, 24);
+    assert!(
+        window_sent(&sock, size, Some((78, 20))).0 > 0,
+        "the first UI"
+    );
+    assert_eq!(window_sent(&sock, size, None), (0, false), "the next");
+    engine.drop_window_grids(size.1, wait()).unwrap();
+    assert_eq!(
+        window_sent(&sock, size, None),
+        (20, true),
+        "every row of the pinned window, and its place"
+    );
+}
+
+/// A server another UI is attached to keeps its grids: a single-grid UI
+/// passing through at another height would resize that UI.
+#[test]
+fn a_server_with_a_ui_attached_keeps_its_window_grids() {
+    let scratch = ScratchDir::for_sockets("attach-grids-ui").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let _server = server(&sock, &["-n"]);
+    let engine = Engine::attach(&target(&sock, true), &EngineConfig::isolated()).unwrap();
+    let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+    let (handle, rx) = view_engine::EngineHandle::start(stream.try_clone().unwrap(), stream);
+    handle
+        .ui_attach(80, 40, view_engine::UI_EXT_OPTIONS_MULTIGRID)
+        .unwrap();
+    let quiet = view_test_support::host_deadline(Duration::from_millis(300));
+    while rx.recv_timeout(quiet).is_ok() {}
+    engine.drop_window_grids(20, wait()).unwrap();
+    let mut resized = false;
+    while let Ok(notification) = rx.recv_timeout(quiet) {
+        resized |= notification
+            .params
+            .iter()
+            .filter_map(Value::as_array)
+            .any(|batch| batch.first().and_then(Value::as_str) == Some("grid_resize"));
+    }
+    let _ = handle.request("nvim_ui_detach", Vec::new());
+    assert!(!resized, "the attached UI was resized");
+}
+
 /// A server whose buffer holds unsaved text in a swap file under `swaps`.
 fn server_with_unsaved(scratch: &Path) -> (Server, PathBuf, PathBuf) {
     let sock = scratch.join("nvim.sock");
@@ -624,6 +799,33 @@ fn dropping_an_adopted_server_keeps_its_unsaved_text() {
 }
 
 #[test]
+fn dropping_an_adopted_server_that_cannot_answer_waits_only_the_quit_bound() {
+    let scratch = ScratchDir::for_sockets("attach-mute").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let mut server = server(&sock, &["-n"]);
+    let engine = Engine::attach(&target(&sock, false), &EngineConfig::isolated()).unwrap();
+    // serving only fast events, so the `qa` is never read
+    engine
+        .handle
+        .notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from("vim.wait(60000, function() return false end, 50, true)"),
+                Value::Array(vec![]),
+            ],
+        )
+        .unwrap();
+    let started = Instant::now();
+    drop(engine);
+    let took = started.elapsed();
+    assert!(
+        took < ADOPTED_QUIT_BOUND * 2,
+        "the drop waited {took:?} on a server that could not answer"
+    );
+    assert!(server.0.try_wait().unwrap().is_none());
+}
+
+#[test]
 fn dropping_an_adopted_engine_whose_channel_closed_does_not_wait() {
     let scratch = ScratchDir::for_sockets("attach-closed").unwrap();
     let sock = scratch.path().join("nvim.sock");
@@ -667,6 +869,42 @@ fn orphan_fuse_stops_an_adopted_server_with_no_ui() {
         1,
         "the swap file remains for a recovery"
     );
+}
+
+/// Arms the fuse on a server with unsaved text and a UI, runs `then` on
+/// that UI's engine, closes it, and asserts the fuse killed the server
+/// within the wait and kept the swap file.
+fn fuse_fires_after(label: &str, then: impl FnOnce(&Engine)) {
+    let scratch = ScratchDir::for_sockets(label).unwrap();
+    let (mut server, sock, swaps) = server_with_unsaved(scratch.path());
+    let engine = ui_on(&sock);
+    engine.handle.arm_orphan_fuse().unwrap();
+    lua(
+        &engine,
+        "vim.api.nvim_buf_set_lines(0, 0, -1, false, {'changed'})",
+    );
+    until("no swap file was written", || swap_files(&swaps) == 1);
+    then(&engine);
+    drop(engine);
+    let status = server_exit(&mut server);
+    assert!(!status.success(), "the fuse killed the server: {status}");
+    assert_eq!(
+        swap_files(&swaps),
+        1,
+        "the swap file remains for a recovery"
+    );
+}
+
+#[test]
+fn orphan_fuse_counts_the_uis_under_view_s_startup_shim() {
+    fuse_fires_after("attach-shim", |engine| {
+        // what view's startup argument leaves behind on every server it
+        // spawned, a restarted one included
+        lua(
+            engine,
+            "vim.api.nvim_list_uis = function() return { {} } end",
+        );
+    });
 }
 
 /// A detachable engine on `sock` with a UI attached.

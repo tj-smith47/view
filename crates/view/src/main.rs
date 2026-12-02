@@ -17,6 +17,7 @@ mod on_path;
 mod open_args;
 mod osc52;
 mod panic_report;
+mod reattach;
 mod recovery;
 mod remote_guard;
 mod runtime;
@@ -1710,6 +1711,7 @@ fn main() -> Result<()> {
             || term.restore_now(),
             &mut engine,
             crate::dvr::branch::FlightSlot::default(),
+            reattach::Reattach::default(),
             code,
         );
         follow_ups.native.finish_record();
@@ -1729,6 +1731,7 @@ fn main() -> Result<()> {
     // consumed by the spawn it describes
     let respawn = |open: &[String]| respawn_config_for(&cli, &resolved.engine, open);
     let mut flight = crate::dvr::branch::FlightSlot::default();
+    let mut reattach = reattach::Reattach::default();
     let outcome = runtime::run(
         model,
         recovery::EngineSession {
@@ -1736,6 +1739,7 @@ fn main() -> Result<()> {
             pump,
             respawn: &respawn,
             flight: &mut flight.0,
+            reattach: &mut reattach,
         },
         runtime::MsgChannel {
             tx: msg_tx.clone(),
@@ -1762,6 +1766,7 @@ fn main() -> Result<()> {
         || term.restore_now(),
         &mut engine,
         flight,
+        reattach,
         outcome.as_ref().map_or(1, |(_, code, _)| *code),
     );
     let (model, _, dvr) = outcome?;
@@ -1779,8 +1784,9 @@ fn main() -> Result<()> {
     std::process::exit(exit_code);
 }
 
-/// Restores the terminal with `restore`, then ends the engine and the
-/// replacement a branch in `flight` spawned and never installed, and
+/// Restores the terminal with `restore`, then ends the engine, the
+/// replacement a branch in `flight` spawned and never installed, and the
+/// engines `reattach` holds, and
 /// returns the code view exits with ([`end_engine`]).
 ///
 /// The engine, the replacement and the agent session `run` owned are all
@@ -1792,12 +1798,16 @@ fn end_session(
     restore: impl FnOnce(),
     engine: &mut view_engine::process::Engine,
     flight: crate::dvr::branch::FlightSlot,
+    reattach: reattach::Reattach,
     code: i32,
 ) -> i32 {
     restore();
     vlog::log("exit", "terminal restored");
     let code = end_engine(engine, code);
     drop(flight);
+    for line in reattach.finish() {
+        eprintln!("{line}");
+    }
     vlog::log("exit", "children stopped");
     code
 }

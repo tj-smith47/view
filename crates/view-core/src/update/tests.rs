@@ -31557,3 +31557,46 @@ fn no_event_from_a_parked_agent_reaches_the_agent_in_front() {
         );
     }
 }
+
+#[test]
+fn reattach_closes_pickers_and_keeps_buffers() {
+    let mut m = model();
+    let _ = update(
+        &mut m,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "picker".to_string(),
+            verb: "files".to_string(),
+        },
+    );
+    assert!(
+        m.overlays()
+            .iter()
+            .any(|o| matches!(o.kind, OverlayKind::Picker(_))),
+        "the fixture opens a picker"
+    );
+    m.buffers = vec![crate::model::BufferEntry::new(7, "a.rs".into(), true, true)];
+    let effects = prepare_reattach(&mut m);
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::PickerClose)),
+        "the picker's worker is told it closed: {effects:?}"
+    );
+    assert!(m.overlays().is_empty(), "{:?}", m.overlays());
+    assert!(m.surfaces.take_reopen().is_empty(), "nothing reopens");
+    assert_eq!(m.buffers.len(), 1, "the server kept the buffers");
+}
+
+#[test]
+fn a_pending_echo_prediction_is_dropped_at_reattach() {
+    let mut m = model();
+    let predicted = m
+        .speculate
+        .predict("insert", GLOBAL_GRID, 'x', (0, 0), SpecStamp::default());
+    assert!(predicted.is_some(), "the fixture predicts a glyph");
+    let _ = prepare_reattach(&mut m);
+    assert!(
+        m.speculate.pending().is_empty(),
+        "{:?}",
+        m.speculate.pending()
+    );
+}

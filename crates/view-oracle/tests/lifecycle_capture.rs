@@ -917,3 +917,95 @@ fn engine_identity_matches_the_pin() {
         "{DOC}'s engine identity must name the version in .engine-pin"
     );
 }
+
+/// Whether a multigrid UI attached at `sock` is sent the place of window
+/// grid 2, and how many of its rows it is sent whole, from the first
+/// column, until the server goes quiet: after `before` runs with no UI on
+/// the server when given, and after `after` runs once the UI is attached.
+fn window_sent(sock: &Path, before: Option<&str>, after: Option<&str>) -> (bool, usize) {
+    let (handle, rx) = dial(sock, view_test_support::host_deadline(WAIT)).unwrap();
+    if let Some(chunk) = before {
+        handle.command(chunk).unwrap();
+    }
+    handle
+        .ui_attach(COLS, ROWS, view_engine::UI_EXT_OPTIONS_MULTIGRID)
+        .unwrap();
+    if let Some(cmd) = after {
+        handle.command(cmd).unwrap();
+    }
+    let quiet = view_test_support::host_deadline(QUIET);
+    let (mut placed, mut rows) = (false, std::collections::BTreeSet::new());
+    while let Ok(notification) = rx.recv_timeout(quiet) {
+        for batch in notification.params.iter().filter_map(|b| b.as_array()) {
+            let Some((name, calls)) = batch.split_first() else {
+                continue;
+            };
+            for args in calls.iter().filter_map(|c| c.as_array()) {
+                let at = |i: usize| args.get(i).and_then(|v| v.as_i64());
+                match name.as_str() {
+                    Some("win_pos") if at(0) == Some(2) => placed = true,
+                    Some("grid_line") if at(0) == Some(2) && at(2) == Some(0) => {
+                        rows.insert(at(1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let _ = handle.command("detach");
+    (placed, rows.len())
+}
+
+/// A single-grid UI attached to `sock` at another height and detached.
+fn pass_single_grid_ui(sock: &Path) {
+    let (handle, _rx) = dial(sock, view_test_support::host_deadline(WAIT)).unwrap();
+    handle
+        .ui_attach(COLS, ROWS + 1, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    let _ = handle.command("detach");
+}
+
+/// What a reattach has to work around: a server sends a multigrid UI only
+/// the window cells that changed since the last multigrid UI saw them, and
+/// no window place at the size that UI had, so a UI attaching after it is
+/// sent neither and cannot place or fill a window it has not seen. Moving
+/// the server's height before the attach sends the place alone, and
+/// `nvim__redraw`, `:mode` and `:redraw!` after it send nothing. A
+/// single-grid UI passing through at another height sends both.
+#[test]
+fn a_ui_attaching_after_another_multigrid_ui_is_sent_its_windows_only_after_a_single_grid_one() {
+    let scratch = ScratchDir::for_sockets("lc-winpos").unwrap();
+    let sock = scratch.join("s.sock");
+    let ui = Ui::spawn(&scratch, Some(&sock), false, &["call setline(1, 'TEXT')"]);
+    let _ = ui.issue("detach");
+    let whole = usize::from(ROWS - 1);
+    assert_eq!(
+        window_sent(&sock, None, None),
+        (true, whole),
+        "a multigrid UI after a single-grid one is sent the window"
+    );
+    assert_eq!(window_sent(&sock, None, None), (false, 0), "the next");
+    let taller = format!("lua vim.o.lines = {}", ROWS + 1);
+    assert_eq!(
+        window_sent(&sock, Some(&taller), None),
+        (true, 0),
+        "a height moved before the attach sends the place alone"
+    );
+    for repaint in [
+        "lua vim.api.nvim__redraw({ valid = false, flush = true })",
+        "mode",
+        "redraw!",
+    ] {
+        assert_eq!(
+            window_sent(&sock, None, Some(repaint)),
+            (false, 0),
+            "{repaint}"
+        );
+    }
+    pass_single_grid_ui(&sock);
+    assert_eq!(
+        window_sent(&sock, None, None),
+        (true, whole),
+        "after a single-grid UI"
+    );
+}

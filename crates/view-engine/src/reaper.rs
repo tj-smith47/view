@@ -19,6 +19,25 @@ impl Reaper {
         Self(far)
     }
 
+    /// Waits until `deadline` for the child to exit, and returns whether it
+    /// did. A child still running then is left running.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying `std::io::Error` if `try_wait` on the child
+    /// fails.
+    pub fn exited_by(&self, deadline: Instant) -> std::io::Result<bool> {
+        loop {
+            if self.0.exited()?.is_some() {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
     /// Waits until `deadline` for the child to exit, and kills and reaps it
     /// if it is still running then. Returns whether it was killed. A server
     /// view did not spawn is killed as
@@ -87,5 +106,20 @@ mod tests {
         let reaper = runs_on();
         assert!(reaper.reap_by(Instant::now()).unwrap());
         assert!(reaper.0.exited().unwrap().is_some(), "the child is reaped");
+    }
+
+    #[test]
+    fn a_wait_for_the_exit_reads_an_exit_in_time() {
+        let reaper = exits_at_once();
+        let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(30));
+        assert!(reaper.exited_by(deadline).unwrap());
+    }
+
+    #[test]
+    fn a_wait_for_the_exit_leaves_a_child_still_running_at_the_deadline() {
+        let reaper = runs_on();
+        assert!(!reaper.exited_by(Instant::now()).unwrap());
+        assert!(reaper.0.exited().unwrap().is_none(), "the child was spared");
+        assert!(reaper.reap_by(Instant::now()).unwrap());
     }
 }

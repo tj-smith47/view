@@ -1034,7 +1034,7 @@ new_geometry_case() {
     >> "$CASE/crates/view-engine/src/process.rs"
   printf 'if let Some((width, height)) = cfg.late_attach {\n' \
     >> "$CASE/crates/view-engine/src/process.rs"
-  plant_geometry 'crates/view-engine/src/process/attach.rs' 1
+  plant_geometry 'crates/view-engine/src/process/attach.rs' 3
   plant_geometry 'crates/view-engine/src/process/remote.rs' 3
   plant_geometry 'crates/view-oracle/src/hang.rs' 5
   plant_geometry 'crates/view-oracle/src/lib.rs' 3
@@ -1049,6 +1049,7 @@ new_geometry_case() {
   printf 'let cfg = cfg.with_late_attach(width, height);\n' \
     >> "$CASE/crates/view/src/main.rs"
   plant_geometry 'crates/view/src/native.rs' 1
+  plant_geometry 'crates/view/src/reattach.rs' 1
   plant_geometry 'crates/view/src/recovery.rs' 1
   plant_geometry 'crates/view/src/runtime/executor.rs' 4
   plant_geometry 'crates/view/src/startup.rs' 7

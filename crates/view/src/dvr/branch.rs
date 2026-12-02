@@ -2680,6 +2680,7 @@ mod tests {
                 },
                 &mut engine,
                 FlightSlot(Some(flight)),
+                crate::reattach::Reattach::default(),
                 7,
             );
             let [shell, _] = job.pids;

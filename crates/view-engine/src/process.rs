@@ -263,6 +263,11 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 /// view with 137.
 pub const JOB_KILL_GRACE: Duration = Duration::from_millis(2500);
 
+/// How long ending a server view adopted waits for it to answer `qa`, and
+/// then for it to exit. One that cannot answer in that time, a server held
+/// at a prompt, is left to its orphan fuse.
+pub const ADOPTED_QUIT_BOUND: Duration = Duration::from_millis(250);
+
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
@@ -1439,10 +1444,15 @@ impl Engine {
     /// answer, and a reader slower than the bound resolves to `write_lost`
     /// -- the recoverable reading, and the safe one to be wrong in.
     ///
+    /// An editor that left for a restarted one keeps its socket directory,
+    /// as [`hold_socket`](Self::hold_socket) keeps it: the restarted editor
+    /// listens there.
+    ///
     /// [`leave_report`]: Self::leave_report
     #[must_use]
     pub fn leave_report_if_exited(&mut self) -> Option<(ExitInfo, EngineLeave)> {
         if let Some(exit) = self.link.far().exited().ok().flatten() {
+            self.hold_socket_for_a_restart();
             return Some(self.settled_report(exit));
         }
         // the runtime loop is the thread inside this wait, and the answer
@@ -1462,7 +1472,17 @@ impl Engine {
                 .ok()
                 .flatten()?,
         };
+        self.hold_socket_for_a_restart();
         Some(self.settled_report(exit))
+    }
+
+    /// Holds the socket directory when the editor left for a restarted one,
+    /// which listens in it, once the reader has published how it left.
+    fn hold_socket_for_a_restart(&mut self) {
+        let _ = self.handle.wait_until_settled(Self::READER_SETTLE);
+        if matches!(self.handle.leave(), EngineLeave::Restarting { .. }) {
+            self.socket_held = true;
+        }
     }
 
     /// Tears the child down for a replacement that is about to take its
@@ -1479,17 +1499,17 @@ impl Engine {
     ///
     /// A server view did not spawn is killed only while its socket is
     /// served by the pid it reported at attach, and has no status to
-    /// return.
+    /// return. The far side of a detachable session is never signalled.
     ///
     /// # Errors
     ///
     /// Returns the underlying `std::io::Error` if `try_wait`, `kill` or
     /// `wait` on the child fails. For a server view did not spawn, always
-    /// an error: `NotFound` when it no longer served its socket and was
-    /// spared, `Other` when it was killed.
+    /// an error: `NotFound` when it no longer served its socket or its
+    /// session is detachable and it was spared, `Other` when it was killed.
     pub fn kill_exit(&mut self) -> std::io::Result<ExitStatus> {
         let far = self.link.far();
-        let status = far.kill().and_then(|killed| {
+        let status = self.link.kill().and_then(|killed| {
             killed
                 .status
                 .ok_or_else(|| attach::adopted_kill(far.pid(), killed.signalled))
@@ -1959,7 +1979,10 @@ const SWAP_RECOVERY_CMD: &str = "lua \
 ///
 /// The channel is discovered rather than passed: an `--embed` child's
 /// stdio channel exists by the time `--cmd` arguments run, and a spawn has
-/// no reply to read a channel id out of yet.
+/// no reply to read a channel id out of yet. `g:view_channel` wins where it
+/// is set: a server `:restart` started runs these arguments again once view
+/// attaches over its socket, after `REATTACH_CHUNK` named view's channel
+/// there, and its stdio channel leads nowhere.
 ///
 /// The two chunks are loaded verbatim through `load` rather than pasted in,
 /// so what runs here is byte for byte what
@@ -2197,9 +2220,11 @@ fn late_attach_cmd(width: u16, height: u16) -> String {
          vim.g.view = 1\n\
          local sync_parse_bytes = {sync_parse_bytes}\n\
          local combined_parse_bytes = {combined_parse_bytes}\n\
-         local channel\n\
+         local channel = vim.g.view_channel\n\
+         if not channel then\n\
          for _, chan in ipairs(vim.api.nvim_list_chans()) do\n\
          if chan.stream == 'stdio' then channel = chan.id end\n\
+         end\n\
          end\n\
          local term = vim.env.TERM or ''\n\
          local pending = {{\n\

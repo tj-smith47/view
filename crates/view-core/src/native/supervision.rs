@@ -556,6 +556,55 @@ impl ReconnectProgress {
     }
 }
 
+/// The notice a typed `:detach` raises in a session that is not
+/// detachable, once view has reattached to the same engine.
+pub const NOT_DETACHABLE_NOTICE: &str =
+    "This session is not detachable; view stayed attached. Start it with view --detachable.";
+
+/// The notice a `:connect` raises about the engine it left: still running
+/// and stopped when view exits, or gone, with the names of the files whose
+/// unsaved text went with it (`unsaved`, read before the switch).
+#[must_use]
+pub fn connect_notice(old_exited: bool, unsaved: &[String]) -> String {
+    match (old_exited, unsaved) {
+        (false, _) => "The previous engine stops when view exits".to_owned(),
+        (true, []) => "The previous engine quit".to_owned(),
+        (true, names) => format!(
+            "The previous engine quit and discarded the unsaved text of {}",
+            names.join(", ")
+        ),
+    }
+}
+
+/// The notice a `:connect` raises when nothing answered at `addr` and view
+/// went back to the engine it left.
+#[must_use]
+pub fn connect_unanswered_notice(addr: &str) -> String {
+    format!("No engine answered at {addr}; view went back to the engine it left")
+}
+
+/// The line view prints after the terminal is restored about an editor a
+/// `:connect` left, which view stopped at `addr` holding unsaved text in
+/// the files `unsaved`.
+#[must_use]
+pub fn left_engine_stopped_line(addr: &str, unsaved: &[String]) -> String {
+    format!(
+        "view stopped the editor it left at {addr}; unsaved text is in swap files: {}",
+        unsaved.join(", ")
+    )
+}
+
+/// The notice a reattach that failed raises: why, and whether the session
+/// restarts the engine from its swap files (`recovers`) or ends.
+#[must_use]
+pub fn reattach_failed_notice(why: &str, recovers: bool) -> String {
+    if recovers {
+        format!("Reattaching failed ({why}); the engine restarts from its swap files")
+    } else {
+        format!("Reattaching to the restarted engine failed ({why})")
+    }
+}
+
 /// What a session says once its replacement engine has replayed the swap
 /// files of the buffers `names` on the user's behalf, naming each.
 ///
@@ -1594,5 +1643,50 @@ mod tests {
         assert!(!state.already_offered(WedgeKind::Dead));
         state.forget_episode();
         assert!(!state.already_offered(WedgeKind::ReadSide));
+    }
+
+    #[test]
+    fn the_leave_notices_say_what_happened_to_the_engine_left_behind() {
+        assert_eq!(
+            NOT_DETACHABLE_NOTICE,
+            "This session is not detachable; view stayed attached. Start it with view --detachable."
+        );
+        assert_eq!(
+            connect_notice(false, &["a.txt".to_owned()]),
+            "The previous engine stops when view exits"
+        );
+        assert_eq!(connect_notice(true, &[]), "The previous engine quit");
+        assert_eq!(
+            connect_notice(true, &["a.txt".to_owned(), "b.rs".to_owned()]),
+            "The previous engine quit and discarded the unsaved text of a.txt, b.rs"
+        );
+    }
+
+    #[test]
+    fn the_left_editor_line_names_its_address_and_files() {
+        assert_eq!(
+            left_engine_stopped_line("/s/nvim.sock", &["a.md".to_owned(), "b.md".to_owned()]),
+            "view stopped the editor it left at /s/nvim.sock; unsaved text is in swap files: a.md, b.md"
+        );
+    }
+
+    #[test]
+    fn a_connect_nothing_answered_names_the_address() {
+        assert_eq!(
+            connect_unanswered_notice("/s/other.sock"),
+            "No engine answered at /s/other.sock; view went back to the engine it left"
+        );
+    }
+
+    #[test]
+    fn a_failed_reattach_says_why_and_what_happens_next() {
+        assert_eq!(
+            reattach_failed_notice("refused", true),
+            "Reattaching failed (refused); the engine restarts from its swap files"
+        );
+        assert_eq!(
+            reattach_failed_notice("refused", false),
+            "Reattaching to the restarted engine failed (refused)"
+        );
     }
 }
