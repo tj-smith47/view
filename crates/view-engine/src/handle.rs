@@ -1101,21 +1101,73 @@ impl EngineHandle {
         timeout: Duration,
     ) -> Result<Value, EngineError> {
         let (msgid, rx) = self.send_request(method, params)?;
+        self.await_reply(msgid, &rx, method, timeout)
+    }
+
+    /// Sends both requests before waiting for either reply, so the pair
+    /// costs one round trip, and waits for both within `timeout` in all,
+    /// as [`request_timeout`](Self::request_timeout) waits for one.
+    /// `check_first` reads the first reply before the second is waited
+    /// for, so a first reply the caller refuses fails at once.
+    ///
+    /// # Errors
+    ///
+    /// The first error either request meets, as
+    /// [`request_timeout`](Self::request_timeout) reports it, or the error
+    /// `check_first` returns. Either failure on the first removes the
+    /// second's waiter with its own.
+    #[cfg(unix)]
+    pub(crate) fn request_pair_timeout<T>(
+        &self,
+        (first, first_params): (&str, Vec<Value>),
+        (second, second_params): (&str, Vec<Value>),
+        timeout: Duration,
+        check_first: impl FnOnce(Value) -> Result<T, EngineError>,
+    ) -> Result<(T, Value), EngineError> {
+        let deadline = std::time::Instant::now() + timeout;
+        let (first_id, first_rx) = self.send_request(first, first_params)?;
+        let (second_id, second_rx) = self.send_request(second, second_params)?;
+        let checked = self
+            .await_reply(first_id, &first_rx, first, timeout)
+            .and_then(check_first);
+        if checked.is_err() {
+            self.forget_waiters(&[second_id]);
+        }
+        let checked = checked?;
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let second_reply = self.await_reply(second_id, &second_rx, second, left)?;
+        Ok((checked, second_reply))
+    }
+
+    /// Waits up to `timeout` for the reply `rx` carries to the request
+    /// `msgid`, removing its waiter when none arrives in time.
+    fn await_reply(
+        &self,
+        msgid: u32,
+        rx: &mpsc::Receiver<Result<Value, EngineError>>,
+        method: &str,
+        timeout: Duration,
+    ) -> Result<Value, EngineError> {
         match rx.recv_timeout(timeout) {
             Ok(outcome) => outcome,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // the reader thread may still resolve this msgid later; removing
                 // the waiter now means that late response is dropped instead of
                 // leaking the waiter for the handle's lifetime
-                let mut p = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-                p.waiters.remove(&msgid);
-                drop(p);
+                self.forget_waiters(&[msgid]);
                 Err(EngineError::Timeout {
                     method: method.to_owned(),
                     timeout,
                 })
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(EngineError::Closed),
+        }
+    }
+
+    fn forget_waiters(&self, msgids: &[u32]) {
+        let mut p = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        for msgid in msgids {
+            p.waiters.remove(msgid);
         }
     }
 
@@ -1753,6 +1805,52 @@ pub(crate) mod tests {
             }
         });
         EngineHandle::start(our_read, our_write)
+    }
+
+    /// A first request that fails leaves no waiter behind for the second,
+    /// whose reply would otherwise be held for the handle's lifetime.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_first_of_a_pair_forgets_the_second() {
+        let (h, _rx) = fake_peer(|msgid, method| match method {
+            "first" => RpcMessage::Response {
+                msgid,
+                error: Value::from("E5108"),
+                result: Value::Nil,
+            },
+            _ => RpcMessage::Response {
+                msgid: msgid.wrapping_add(1000),
+                error: Value::Nil,
+                result: Value::Nil,
+            },
+        });
+        let wait = view_test_support::host_deadline(Duration::from_secs(2));
+        let paired = h.request_pair_timeout(("first", vec![]), ("second", vec![]), wait, Ok);
+        assert!(matches!(paired, Err(EngineError::Remote(_))), "{paired:?}");
+        let p = h.pending.lock().unwrap();
+        assert!(p.waiters.is_empty(), "{} waiters left", p.waiters.len());
+    }
+
+    /// A first reply the caller refuses fails the pair at once and leaves
+    /// no waiter behind for the second, which is never answered here.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_first_reply_forgets_the_second() {
+        let (h, _rx) = fake_peer(|msgid, method| RpcMessage::Response {
+            msgid: if method == "first" {
+                msgid
+            } else {
+                msgid.wrapping_add(1000)
+            },
+            error: Value::Nil,
+            result: Value::Nil,
+        });
+        let wait = view_test_support::host_deadline(Duration::from_secs(2));
+        let refuse = |_| Err::<(), _>(EngineError::Remote(Value::from("refused")));
+        let paired = h.request_pair_timeout(("first", vec![]), ("second", vec![]), wait, refuse);
+        assert!(matches!(paired, Err(EngineError::Remote(_))), "{paired:?}");
+        let p = h.pending.lock().unwrap();
+        assert!(p.waiters.is_empty(), "{} waiters left", p.waiters.len());
     }
 
     /// A pumped [`EngineHandle`] over raw pipes, plus the raw ends for a

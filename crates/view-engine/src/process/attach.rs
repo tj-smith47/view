@@ -652,11 +652,14 @@ impl Engine {
         let pipe = stream.as_fd().try_clone_to_owned().ok();
         let pump = crate::damage::PumpShared::new();
         let handle = EngineHandle::start_pumped(reader, stream, Arc::clone(&pump), pipe);
-        let reply = handle.request_timeout("nvim_get_api_info", vec![], left())?;
-        let api_info = super::decode_api_info(reply)?;
         let getpid = vec![Value::from("getpid"), Value::Array(vec![])];
-        let pid = handle
-            .request_timeout("nvim_call_function", getpid, left())?
+        let (api_info, pid) = handle.request_pair_timeout(
+            ("nvim_get_api_info", vec![]),
+            ("nvim_call_function", getpid),
+            left(),
+            super::decode_api_info,
+        )?;
+        let pid = pid
             .as_u64()
             .and_then(|pid| u32::try_from(pid).ok())
             .ok_or_else(|| EngineError::Remote(Value::from("getpid() answered no pid")))?;
@@ -723,11 +726,15 @@ fn pass_single_grid_ui(sock: &Path, rows: u16, deadline: Instant) -> Result<(), 
     // the vimscript function answers for the UIs attached, where the Lua one
     // a spawn replaces never answers none
     let uis = vec![Value::from("nvim_list_uis"), Value::Array(Vec::new())];
-    let uis = handle.request_timeout("nvim_call_function", uis, left())?;
+    let (uis, cols) = handle.request_pair_timeout(
+        ("nvim_call_function", uis),
+        ("nvim_eval", vec![Value::from("&columns")]),
+        left(),
+        Ok,
+    )?;
     if uis.as_array().is_some_and(|uis| !uis.is_empty()) {
         return Ok(());
     }
-    let cols = handle.request_timeout("nvim_eval", vec![Value::from("&columns")], left())?;
     let opts = crate::nvim_api::attach_options(crate::nvim_api::UI_EXT_OPTIONS);
     let size = vec![cols, Value::from(rows.saturating_add(1)), Value::Map(opts)];
     handle.request_timeout("nvim_ui_attach", size, left())?;
@@ -1183,6 +1190,123 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         });
         sock
+    }
+
+    /// A socket whose one connection gets no reply until `batch` requests
+    /// have arrived, then a reply from `answer` to each it answers, in
+    /// arrival order or `reversed`, until the peer hangs up. A client that
+    /// waits for a reply before sending the next of the batch finds the
+    /// connection closed after `READ_BOUND`.
+    fn answering_in_batches(
+        scratch: &ScratchDir,
+        batch: usize,
+        reversed: bool,
+        answer: fn(&str) -> Option<Value>,
+    ) -> PathBuf {
+        const READ_BOUND: Duration = Duration::from_millis(500);
+        let sock = scratch.path().join("batch.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let mut batch = batch;
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(READ_BOUND)).unwrap();
+            let mut arrived = 0;
+            let mut held = Vec::new();
+            while let Ok(Value::Array(request)) = rmpv::decode::read_value(&mut stream) {
+                let msgid = request.get(1).and_then(Value::as_u64).unwrap_or_default();
+                let method = request.get(2).and_then(Value::as_str).unwrap_or_default();
+                arrived += 1;
+                if let Some(result) = answer(method) {
+                    held.push((msgid, result));
+                }
+                if arrived < batch {
+                    continue;
+                }
+                arrived = 0;
+                batch = 1;
+                if reversed {
+                    held.reverse();
+                }
+                for (msgid, result) in held.drain(..) {
+                    let reply =
+                        Value::Array(vec![Value::from(1), Value::from(msgid), Value::Nil, result]);
+                    if rmpv::encode::write_value(&mut stream, &reply).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        sock
+    }
+
+    fn handshake_answer(method: &str) -> Option<Value> {
+        Some(match method {
+            "nvim_get_api_info" => Value::Array(vec![
+                Value::from(3),
+                Value::Map(vec![(
+                    Value::from("version"),
+                    Value::Map(vec![
+                        (Value::from("major"), Value::from(0)),
+                        (Value::from("minor"), Value::from(12)),
+                    ]),
+                )]),
+            ]),
+            "nvim_call_function" => Value::from(4242),
+            _ => Value::Nil,
+        })
+    }
+
+    /// The api info and the pid are asked for together, so a far server
+    /// costs the handshake one round trip for both, and each reply is
+    /// matched to its own request whichever the server answers first.
+    #[test]
+    fn the_handshake_asks_for_the_api_info_and_the_pid_in_one_round_trip() {
+        let scratch = ScratchDir::for_sockets("attach-batch").unwrap();
+        let sock = answering_in_batches(&scratch, 2, true, handshake_answer);
+        let wait = view_test_support::host_deadline(Duration::from_secs(2));
+        let cfg = EngineConfig::isolated().with_handshake_timeout(wait);
+        let target = AttachTarget::new(EngineAddr::Socket(sock), true);
+        let engine = Engine::attach(&target, &cfg).unwrap();
+        assert_eq!(engine.link.far.pid(), 4242);
+        assert_eq!(engine.api_info.channel_id, 3);
+    }
+
+    /// A server whose api info is malformed is refused at once, without
+    /// waiting on the pid it never answers: the shape error is not retried,
+    /// where a pid that never comes would be retried until the handshake
+    /// timeout.
+    #[test]
+    fn a_malformed_api_info_is_refused_without_waiting_for_the_pid() {
+        let scratch = ScratchDir::for_sockets("attach-shape").unwrap();
+        let sock = answering_in_batches(&scratch, 2, false, |method| {
+            (method == "nvim_get_api_info").then_some(Value::Nil)
+        });
+        let wait = view_test_support::host_deadline(Duration::from_secs(2));
+        let cfg = EngineConfig::isolated().with_handshake_timeout(wait);
+        let target = AttachTarget::new(EngineAddr::Socket(sock), true);
+        let err = Engine::attach(&target, &cfg).err().unwrap();
+        assert!(
+            err.to_string().contains("unexpected api_info shape"),
+            "{err}"
+        );
+    }
+
+    fn pass_answer(method: &str) -> Option<Value> {
+        Some(match method {
+            "nvim_call_function" => Value::Array(Vec::new()),
+            "nvim_eval" => Value::from(80),
+            _ => Value::Nil,
+        })
+    }
+
+    /// The attached UIs and the width the pass attaches at are asked for
+    /// together, ahead of the pass's attach and detach.
+    #[test]
+    fn the_grid_pass_asks_for_the_uis_and_the_width_in_one_round_trip() {
+        let scratch = ScratchDir::for_sockets("attach-pass").unwrap();
+        let sock = answering_in_batches(&scratch, 2, false, pass_answer);
+        let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(2));
+        pass_single_grid_ui(&sock, 24, deadline).unwrap();
     }
 
     fn response(kind: u64, msgid: u64, error: Value, pid: u64) -> Value {
