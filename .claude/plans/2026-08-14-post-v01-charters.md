@@ -24,7 +24,7 @@ experience from one terminal binary").
 
 ---
 
-## C1. Reattach persistence (detach / reconnect)
+## C1. Reattach persistence (detach / reconnect) (v0.1, plan: 2026-10-03-s5-reattach.md)
 
 **Start gate:** P5.5 remote Part B shipped (the SSH transport and remote
 spawn exist; this charter extends their lifecycle), and the engine pin

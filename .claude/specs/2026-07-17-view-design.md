@@ -57,8 +57,9 @@ $ view doctor               # engine/terminal/config diagnostics
 The intersection "TUI editor + modern UI + native features + runs real nvim
 plugins" is unoccupied. Nobody anywhere has reimplemented the nvim Lua API
 (~1,300 functions + vimscript + Ex + LuaJIT ffi, measured against nvim 0.12.4);
-the proven compat path is embedding real nvim (Neovide lineage; nvim 0.12 ships
-`:detach`/`:connect` for external UIs). Zed is architecturally locked out
+the proven compat path is embedding real nvim (Neovide lineage). view handles
+nvim's `:detach`, `:connect` and `:restart`, and sessions started with
+`view --detachable` survive detach and a lost terminal (§5.6). Zed is architecturally locked out
 (CRDT buffer vs nvim buffer ownership), Helix ideologically. The durable moat is
 the differential oracle and accumulated compat/perf evidence, not the code.
 
@@ -295,6 +296,10 @@ Dependency rules (audit-enforced, cfgd-style):
   roughest corner; upstream PR #32691 makes multigrid the internal default
   — each engine-pin bump re-evaluates the `single_grid` knob's lifespan,
   and `doctor` recognizes multigrid-shaped failures and suggests the knob.)
+- Detach is a third deliberate state beside death and quit: it is never
+  counted toward the restart budget, and a detachable session that dies is
+  respawned under its name. A `:restart` is read from the exit the engine
+  announces (`v:exitreason`), so one nvim refused colours no later leave.
 - Supervision: an engine death (any exit nvim never announced — a signal, a
   crash that manages a clean exit status, a reader that stopped for its own
   reason) → view keeps the last Surface painted, offers one-key restart, and
@@ -459,9 +464,24 @@ Compat has three classes; only the first is "by construction":
 - Exit codes propagate: `:cq[uit] N` exits view with N (git mergetool and
   `GIT_EDITOR=view` abort flows depend on it).
 - Remote editing is v0.1 core (§9 invented capabilities, ruled 2026-08-05):
-  the engine spawns over SSH while paint and input stay local. Attaching to
-  an already-running instance via `:detach`/`:connect` is chartered
-  for the first release, after remote ships (plans/2026-08-14-post-v01-charters.md C1; the ruling of 2026-09-04 folds every charter into the initial release).
+  the engine spawns over SSH while paint and input stay local.
+- Detachable sessions (plans/2026-10-03-s5-reattach.md, charter C1). Opt in
+  with `view --detachable`, `view --session NAME`, `[engine] detachable` or
+  `VIEW_ENGINE_DETACHABLE`. The session's nvim runs `--listen` on
+  `${XDG_STATE_HOME:-~/.local/state}/view/sessions/<name>.sock` (directory
+  0700, no TCP listener), beside a pid file the server writes itself and a
+  lock view holds while it starts one. The state home is used because a
+  runtime directory is removed when the user's last login ends.
+  `:View session detach`, `:detach` and a lost terminal leave the server
+  running; `view --connect [NAME|PATH|HOST:NAME]` reattaches, several views
+  may share one session, `view --list [HOST]` shows sessions with their
+  unsaved counts and `view --kill NAME [--force]` stops one (unforced never
+  signals; forced signals only the process the kernel names as the socket's
+  listener). On a remote host (`view --remote HOST[:PATH] --session NAME`)
+  the server is started by one ssh command and reached through an
+  `ssh -N -L` forward tied to view; a dropped forward reconnects to the same
+  far editor, and the far host is never signalled from the local side
+  except by a confirmed forced kill. Unix only.
 
 ### 5.2 RPC client (own, thin — decided)
 
@@ -805,6 +825,7 @@ separate processes with view interposed on every keystroke and frame.
 | Capability | v0.1 scope |
 |---|---|
 | Engine supervision | The UI survives an engine hang or crash: stall detection, interrupt offer, automatic restart with swap (`-r`) rehydration — a misbehaving plugin cannot take the editor down |
+| Detach and reconnect | Leave a session running and come back to it, on this host or a remote one, with unsaved text intact (§5.6) |
 | Remote editing | Engine spawned over SSH, paint and input local, speculative echo hides link latency (§5.6); clipboard already identical local/remote via OSC52 (§5.3) |
 | Session DVR | Opt-in (`[dvr] enabled`). Scrub back through the painted frames held in a bounded ring, branch a fresh engine from any frame by replaying the recorded input, export the frames and input as a versioned clip file and play it back in view |
 | Key introspector | `:View keys`: which mapping fired, whose it was, what it displaced — live, over the key-claim reporting layer (§5.3) |
@@ -969,6 +990,7 @@ size = 30                  # share of the width (left/right) or height
 
 [engine]
 nvim_bin = "bundled"       # "bundled" | absolute path
+detachable = false         # true: every launch is a session that survives detach
 appname = ""               # NVIM_APPNAME passthrough for isolated profiles
 single_grid = false
 
@@ -1117,7 +1139,7 @@ The moat. CI-gated from P3 onward; nothing merges that fails it.
 Linux and macOS tier-1 from P1; Windows tier-2 (crossterm + bundled nvim zip)
 promoted to tier-1 before v0.1 ships. Promotion is a named P6 exit criterion:
 §3.1 budgets measured over ConPTY (§13.4) and validated on winserver — not
-deferred to CI faith.
+deferred to CI faith. Detachable sessions are Unix-only until that work.
 
 ## 15. Strangler roadmap (a direction, never a milestone)
 
@@ -1226,6 +1248,7 @@ copyable ones (polish).
 | `ToastHistory` scope vs §9's letter (ruled 2026-08-09 at the P4 exit drain) | Keep recording confirm-class entries (`confirm`/`return_prompt`/inputlist-class) to scrollback history alongside the sticky and transient rows, and amend §9's routing table to say so | Narrow the recorder to only what §9's routing table listed: a history that silently omits the confirm prompt the user just answered is the surprising outcome for anyone coming from nvim's `:messages`, and painless migration is the tie-breaker. Coordinator ruling, reported to the user |
 | Browser pane engine (§15.1) | CDP-driven system Chromium via `chromiumoxide`: screencast frames through the native graphics substrate; view owns bindings, hints, theme; browser detected, never bundled | Carbonyl/Carboxyl child process: stalled-upstream Chromium fork, supply-chain risk, UX never view's. Servo embedding: watched as the long-term in-process fit — API unstable and open-web compat incomplete as of 2026-08. Handrolled engine: never |
 | C2 fleet source (2026-10-03) | ACP sessions in this process; the list is a mode of the agent window | A fifth NativeSurface: about 250 sites to touch. Cross-process sources: wait on C1 attach |
+| Reattach (2026-10, amended 2026-12) | Opt-in detachable sessions on a `--listen` server; named sessions under the state home; remote through an `ssh -L` forward; connect and restart read from raw redraw batches with the restart confirmed by the announced exit, `UiEvent` unchanged | Sessions under the runtime directory: removed at the user's last logout, leaving a running editor nothing can reach. A TCP listener: exposes the editor to the host's other users |
 | Session DVR (2026-10) | Records painted frames and the input beside them; a branch replays the input into a replacement engine on the session's own transport; no registry row (exempt `dvr`). Limits: replay reproduces input and never time, so timers, LSP or async replies and `timeoutlen` chords can diverge; a command a timer or autocmd runs with a recorded verb's name during a replay is absorbed as that verb; a replacement engine that has not taken over within 3 s gets the rest of the replay as plain keys, so a replayed picker query can reach the buffer once; frames painted while scrubbing are not recorded; a clip is watchable and is not branchable in another session | Recording redraw batches and replaying them from 0: O(session) per scrub step and a second model of the engine. Freezing a model snapshot at open: scrub reads frames, so there is no model state to freeze |
 | Picture capability (2026-10-11) | `kitty_graphics` is a fifth register row, answered by the kitty graphics query action in the one startup batch; an error reply or silence is `false`, and there is no hint | Reading `TERM`/`TERM_PROGRAM`: an environment variable names the emulator someone configured, and the register takes no variable as the sole oracle. Captures K and O in `docs/terminal-probe-wire-capture.md` show tmux sending nothing for the query, so a session inside tmux shows half-block pictures |
 | Picture opens (2026-10-12) | An image opens in view's own image surface, overlay or window, and nvim never loads its bytes; engine-side opens reach the same dispatch | The engine keeping a buffer for the image and view replacing only its paint: a binary buffer nvim cannot show, and a plugin reading it gets bytes, never a picture |
