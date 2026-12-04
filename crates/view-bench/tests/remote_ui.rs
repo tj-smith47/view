@@ -64,7 +64,7 @@ fn scratch(tag: &str) -> ScratchDir {
 
 /// The bare-nvim spec both cases below start a server from, over a fixture
 /// file written into `dir`.
-fn bare_spec(nvim: PathBuf, dir: &ScratchDir) -> SpawnSpec {
+fn bare_spec(nvim: PathBuf, dir: &std::path::Path) -> SpawnSpec {
     let file = dir.join("scratch.txt");
     std::fs::write(&file, "REMOTEUIFIXTURE\n").unwrap();
     SpawnSpec {
@@ -154,13 +154,14 @@ const PID_MARKER: &str = "remote-ui control server pid ";
 fn the_intermediate_parent() {
     use std::io::Write;
 
-    if std::env::var_os(INTERMEDIATE).is_none() {
+    // the case that kills this process owns the folder: a guard held here
+    // would never run
+    let Some(dir) = std::env::var_os(INTERMEDIATE).map(PathBuf::from) else {
         return;
-    }
+    };
     let Some(nvim) = nvim_bin() else {
         return;
     };
-    let dir = scratch("orphan-intermediate");
     let bare = bare_spec(nvim, &dir);
     let socket = dir.join("ui.sock");
     let server = RemoteUiServer::start(&bare, socket.clone()).expect("headless server");
@@ -194,9 +195,10 @@ fn a_control_server_dies_with_a_harness_that_was_killed_outright() {
         );
         return;
     }
+    let dir = scratch("orphan-intermediate");
     let harness = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["the_intermediate_parent", "--exact", "--nocapture"])
-        .env(INTERMEDIATE, "1")
+        .env(INTERMEDIATE, dir.path())
         // the park above reads this, so it stays open rather than
         // answering EOF the moment the case starts
         .stdin(std::process::Stdio::piped())
