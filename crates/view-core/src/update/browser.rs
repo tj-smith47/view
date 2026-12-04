@@ -176,13 +176,15 @@ fn start(model: &mut Model, url: String) -> Vec<Effect> {
     }
     place(model, state);
     let px = tile_px(model);
+    let cells = page_cells(model);
     if let Some(state) = browser_mut(model) {
-        let _ = state.note_px(px);
+        let _ = state.note_size(px, cells);
     }
     let mut effects = vec![Effect::Browser(BrowserCall::Start {
         generation,
         url,
         px,
+        cells,
     })];
     model.dirty = true;
     if model.surfaces.windowed(NativeSurface::Browser) {
@@ -197,6 +199,11 @@ fn start(model: &mut Model, url: String) -> Vec<Effect> {
 
 fn is_tile(kind: &OverlayKind) -> bool {
     matches!(kind, OverlayKind::Browser(_))
+}
+
+/// The cells the page stands in, columns then rows.
+fn page_cells(model: &Model) -> (u16, u16) {
+    page_area(model).map_or((0, 0), |area| (area.width, area.height))
 }
 
 /// The pixels the browser draws its page at.
@@ -232,11 +239,13 @@ fn tile_box(model: &Model) -> OverlayBox {
 pub(super) fn resize(model: &mut Model) -> Option<Effect> {
     browser(model)?;
     let px = tile_px(model);
+    let cells = page_cells(model);
     let state = browser_mut(model)?;
-    state.note_px(px).then(|| {
+    state.note_size(px, cells).then(|| {
         Effect::Browser(BrowserCall::Resize {
             generation: state.generation(),
             px,
+            cells,
         })
     })
 }
@@ -275,16 +284,26 @@ fn holds_keyboard(model: &Model) -> bool {
         .is_some_and(|overlay| is_tile(&overlay.kind))
 }
 
-/// Takes a paste into the address being typed, when the tile holding the
-/// keyboard is typing one, or `None`.
+/// Takes a paste for the tile holding the keyboard: into the page as text
+/// in insert mode, into the address being typed while one is typed, and
+/// `None` in normal mode.
 pub(super) fn paste(model: &mut Model, text: &str) -> Option<Vec<Effect>> {
     if !holds_keyboard(model) {
         return None;
     }
-    let state = browser_mut(model).filter(|state| state.mode() == BrowseMode::Address)?;
-    state.paste_address(text);
-    model.dirty = true;
-    Some(Vec::new())
+    let state = browser_mut(model)?;
+    match state.mode() {
+        BrowseMode::Insert => Some(vec![Effect::Browser(BrowserCall::Text {
+            generation: state.generation(),
+            text: text.to_owned(),
+        })]),
+        BrowseMode::Address => {
+            state.paste_address(text);
+            model.dirty = true;
+            Some(Vec::new())
+        }
+        BrowseMode::Normal => None,
+    }
 }
 
 /// Answers `notation` for the tile holding the keyboard, in either

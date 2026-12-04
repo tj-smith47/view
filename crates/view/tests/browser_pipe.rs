@@ -1,0 +1,1242 @@
+//! The browser tile's run against a fake browser that speaks the debugging
+//! protocol on descriptors 3 and 4: what the browser is started with, what
+//! each call of the tile sends it, how frames and page changes reach the
+//! loop, and how a run ends.
+//!
+//! The run's source is compiled in here as it is in the binary, since an
+//! integration test cannot link against a binary crate. The fake browser is
+//! this test binary itself, started through a link named `chromium`: a
+//! `main` that sees `--remote-debugging-pipe` among its arguments serves the
+//! protocol, which is why this target runs its own cases (`harness = false`
+//! in the manifest). The fake records its arguments, its pid, every command
+//! it received and how it ended in `fake-cdp.log` beside the profile
+//! folder, and reads what to do differently from `fake-cdp.mode` there.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "../src/browser/cdp.rs"]
+mod cdp;
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "../src/browser/input.rs"]
+mod input;
+// the run's own unit tests are compiled here with their `#[test]` items
+// stripped, which leaves their imports unused
+#[cfg(unix)]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/browser/run.rs"]
+mod run;
+
+/// The display filter `cdp` calls, which the pages here never need: the
+/// filter itself is graded in `cdp`'s own tests.
+#[cfg(unix)]
+mod remote_guard {
+    pub(crate) fn reorders_display(_c: char) -> bool {
+        false
+    }
+}
+
+#[cfg(unix)]
+fn main() {
+    view_proc::prepare_to_tie_children();
+    if std::env::args_os().any(|arg| arg == "--fake-helper") {
+        fake::helper();
+    }
+    if std::env::args_os().any(|arg| arg == "--remote-debugging-pipe") {
+        fake::serve();
+    }
+    cases::run_all();
+}
+
+#[cfg(not(unix))]
+fn main() {
+    view_proc::prepare_to_tie_children();
+}
+
+/// The fake browser: one page, two frames, and the replies a run waits for.
+#[cfg(unix)]
+mod fake {
+    use std::fs::{File, OpenOptions};
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    use base64::Engine as _;
+    use serde_json::{json, Value};
+
+    /// The frames the fake draws: two small JPEGs from the image fixtures.
+    const FRAMES: [&[u8]; 2] = [
+        include_bytes!("../../view-native/tests/fixtures/image/photo.jpg"),
+        include_bytes!("../../view-native/tests/fixtures/image/gray.jpg"),
+    ];
+
+    struct Fake {
+        out: File,
+        log: File,
+        mode: String,
+    }
+
+    impl Fake {
+        fn note(&mut self, line: &Value) {
+            // one write a line, so a reader never sees half of one
+            self.log.write_all(format!("{line}\n").as_bytes()).unwrap();
+        }
+
+        fn send(&mut self, message: &Value) {
+            let mut bytes = message.to_string().into_bytes();
+            bytes.push(0);
+            if self.out.write_all(&bytes).is_err() {
+                std::process::exit(0);
+            }
+        }
+
+        fn event(&mut self, method: &str, params: Value) {
+            self.send(&json!({ "method": method, "sessionId": "S1", "params": params }));
+        }
+
+        fn frame(&mut self, n: usize) {
+            let data = base64::engine::general_purpose::STANDARD.encode(FRAMES[(n - 1) % 2]);
+            let metadata = json!({
+                "offsetTop": 0, "pageScaleFactor": 1, "deviceWidth": 800,
+                "deviceHeight": 600, "scrollOffsetX": 0, "scrollOffsetY": 0
+            });
+            self.event(
+                "Page.screencastFrame",
+                json!({ "data": data, "sessionId": n, "metadata": metadata }),
+            );
+        }
+
+        fn navigated(&mut self, url: &str) {
+            if url.contains('#') {
+                self.event(
+                    "Page.navigatedWithinDocument",
+                    json!({ "frameId": "F1", "url": url }),
+                );
+                return;
+            }
+            self.event(
+                "Page.frameNavigated",
+                json!({ "frame": { "id": "F1", "loaderId": "L1", "url": url } }),
+            );
+            let title = if url.contains("bell") {
+                format!("ring\u{7}{url}")
+            } else {
+                format!("title of {url}")
+            };
+            self.info_changed("T1", &title, url);
+            if self.mode == "popup" && url == crate::cases::START {
+                self.popups();
+            }
+        }
+
+        fn info_changed(&mut self, target: &str, title: &str, url: &str) {
+            self.send(&json!({
+                "method": "Target.targetInfoChanged",
+                "params": { "targetInfo": {
+                    "targetId": target, "type": "page", "title": title, "url": url,
+                    "attached": true, "canAccessOpener": false
+                } }
+            }));
+        }
+
+        fn created(&mut self, target: &str, url: &str, opener: Option<&str>) {
+            let mut info = json!({
+                "targetId": target, "type": "page", "title": "", "url": url,
+                "attached": false, "canAccessOpener": opener.is_some()
+            });
+            if let Some(opener) = opener {
+                info["openerId"] = opener.into();
+            }
+            self.send(&json!({
+                "method": "Target.targetCreated",
+                "params": { "targetInfo": info }
+            }));
+        }
+
+        /// Pages the tile's page opens: one at an address the tile admits,
+        /// one at an address it refuses, one with no address until it
+        /// navigates, and one no page of the tile's opened.
+        fn popups(&mut self) {
+            self.created("T2", "https://opened.example/", Some("T1"));
+            self.created("T3", "file:///etc/passwd", Some("T1"));
+            self.created("T4", "https://elsewhere.example/", None);
+            self.created("T5", "", Some("T1"));
+            self.info_changed("T5", "", "https://later.example/");
+        }
+
+        fn answer(&mut self, message: &Value) {
+            let id = message["id"].clone();
+            let params = &message["params"];
+            let result = match message["method"].as_str().unwrap_or_default() {
+                "Target.createTarget" => json!({ "targetId": "T1" }),
+                "Target.attachToTarget" => json!({ "sessionId": "S1" }),
+                "Page.getNavigationHistory" => json!({
+                    "currentIndex": 1,
+                    "entries": [{ "id": 10 }, { "id": 11 }, { "id": 12 }]
+                }),
+                "Page.navigate" => json!({ "frameId": "F1" }),
+                "Browser.close" if self.mode != "ignore-close" => {
+                    self.note(&json!({ "ended": "Browser.close" }));
+                    std::process::exit(0);
+                }
+                _ => json!({}),
+            };
+            let mut reply = json!({ "id": id, "result": result });
+            if let Some(session) = message.get("sessionId") {
+                reply["sessionId"] = session.clone();
+            }
+            self.send(&reply);
+            match message["method"].as_str().unwrap_or_default() {
+                "Target.attachToTarget" if self.mode == "huge" => {
+                    let filler = "A".repeat(crate::cdp::MAX_MESSAGE_BYTES + 1);
+                    self.send(&json!({ "method": "Page.filler", "params": { "x": filler } }));
+                }
+                "Page.navigate" => self.navigated(params["url"].as_str().unwrap_or_default()),
+                "Page.navigateToHistoryEntry" => {
+                    let entry = params["entryId"].as_i64().unwrap_or_default();
+                    self.navigated(&format!("https://history.example/{entry}"));
+                }
+                "Page.reload" => self.navigated("https://reloaded.example/"),
+                "Page.startScreencast" if self.mode == "burst" => {
+                    self.frame(1);
+                    self.frame(2);
+                }
+                "Page.startScreencast" if self.mode != "noframes" => self.frame(1),
+                "Page.screencastFrameAck" => {
+                    match (self.mode.as_str(), params["sessionId"].as_i64()) {
+                        ("burst", Some(2)) => self.frame(3),
+                        ("burst", Some(3)) => self.navigated("https://start.example/#burst"),
+                        ("burst", _) => {}
+                        (_, Some(1)) => self.frame(2),
+                        ("exit-after-frames", Some(2)) => std::process::exit(0),
+                        (_, Some(2)) => self.navigated("https://start.example/#acked"),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A helper process the fake starts in a group of its own, holding the
+    /// fake's descriptors 3 and 4 open until it ends: twice the longest a
+    /// case waits for its run, so it holds the pipe through the whole close,
+    /// and one a failed case leaves behind still ends by itself.
+    pub(crate) fn helper() -> ! {
+        let until = Instant::now() + view_test_support::host_deadline(crate::cases::BUDGET) * 2;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            std::thread::park_timeout(left);
+        }
+        std::process::exit(0);
+    }
+
+    /// Serves the protocol until the pipe closes, then exits.
+    pub(crate) fn serve() -> ! {
+        let args: Vec<String> = std::env::args_os()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let profile = std::env::args_os()
+            .find_map(|arg| {
+                arg.as_bytes()
+                    .strip_prefix(b"--user-data-dir=")
+                    .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+            })
+            .unwrap();
+        let dir = profile.parent().unwrap().to_path_buf();
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("fake-cdp.log"))
+            .unwrap();
+        let mode = std::fs::read_to_string(dir.join("fake-cdp.mode")).unwrap_or_default();
+        let mut input = File::open("/dev/fd/3").unwrap();
+        let out = OpenOptions::new().write(true).open("/dev/fd/4").unwrap();
+        let mut fake = Fake {
+            out,
+            log,
+            mode: mode.trim().to_owned(),
+        };
+        fake.note(&json!({
+            "argv": args,
+            "pid": std::process::id(),
+            "profile_is_dir": profile.is_dir(),
+        }));
+        if fake.mode == "die" {
+            std::process::exit(3);
+        }
+        if fake.mode == "helper" {
+            use std::os::unix::process::CommandExt as _;
+            // a group of its own, so ending the browser's group leaves it
+            // holding the pipe; it outlives this fake, and the case reaps it
+            #[allow(clippy::zombie_processes)]
+            let helper = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--fake-helper")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            fake.note(&json!({ "helper": helper.id() }));
+        }
+        let mut held = Vec::new();
+        let mut buf = vec![0_u8; 64 * 1024];
+        loop {
+            let n = match input.read(&mut buf) {
+                Ok(0) | Err(_) => std::process::exit(0),
+                Ok(n) => n,
+            };
+            held.extend_from_slice(&buf[..n]);
+            while let Some(end) = held.iter().position(|&b| b == 0) {
+                let message: Value = serde_json::from_slice(&held[..end]).unwrap();
+                held.drain(..=end);
+                fake.note(&message);
+                fake.answer(&message);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod cases {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
+
+    use serde_json::Value;
+    use view_core::msg::{BrowserCall, BrowserScroll, Msg};
+    use view_test_support::{host_deadline, ScratchDir};
+
+    use crate::run::{self, Launch, Run};
+
+    /// How long one change the test asks for may take to arrive.
+    pub(crate) const BUDGET: Duration = Duration::from_secs(10);
+
+    const GENERATION: u64 = 4;
+    pub(crate) const START: &str = "https://start.example/";
+    const PX: (u32, u32) = (800, 600);
+    const CELLS: (u16, u16) = (80, 30);
+
+    /// A run against the fake, in a scratch folder of its own.
+    struct Harness {
+        dir: ScratchDir,
+        /// The browser folder the run makes its profile in, where the fake
+        /// writes its log.
+        root: PathBuf,
+        run: Run,
+        rx: mpsc::Receiver<Msg>,
+        accept: Arc<AtomicBool>,
+        refused: mpsc::Receiver<()>,
+    }
+
+    fn start(label: &str, mode: &str, persistent: bool) -> Harness {
+        start_in(
+            ScratchDir::new(&format!("browser-pipe-{label}")).unwrap(),
+            mode,
+            persistent,
+        )
+    }
+
+    fn start_in(dir: ScratchDir, mode: &str, persistent: bool) -> Harness {
+        let root = dir.path().to_path_buf();
+        start_at(dir, root, mode, persistent)
+    }
+
+    /// A run whose browser folder is `root`, made if it is missing.
+    fn start_at(dir: ScratchDir, root: PathBuf, mode: &str, persistent: bool) -> Harness {
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("fake-cdp.mode"), mode).unwrap();
+        let binary = dir.join("chromium");
+        // a link to this test binary, which serves the protocol when started
+        // with the browser's arguments
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &binary).unwrap();
+        let launch = Launch {
+            binary,
+            confinement: None,
+            root: root.clone(),
+            persistent,
+        };
+        let (tx, rx) = mpsc::channel();
+        let accept = Arc::new(AtomicBool::new(true));
+        let (refusal, refused) = mpsc::channel();
+        let open = Arc::clone(&accept);
+        let (tx, refusal) = (std::sync::Mutex::new(tx), std::sync::Mutex::new(refusal));
+        let sink: run::Sink = Box::new(move |msg| {
+            if !open.load(Ordering::SeqCst) {
+                let _ = refusal.lock().unwrap().send(());
+                return false;
+            }
+            let _ = tx.lock().unwrap().send(msg);
+            true
+        });
+        let run = run::start(
+            GENERATION,
+            START.to_owned(),
+            (PX, CELLS),
+            Box::new(move || Ok(launch)),
+            sink,
+        )
+        .unwrap();
+        Harness {
+            dir,
+            root,
+            run,
+            rx,
+            accept,
+            refused,
+        }
+    }
+
+    impl Harness {
+        /// The next message `pick` answers for, failing with `what` when
+        /// none arrives within [`BUDGET`].
+        fn next<T>(&self, what: &str, mut pick: impl FnMut(&Msg) -> Option<T>) -> T {
+            let deadline = Instant::now() + host_deadline(BUDGET);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.rx.recv_timeout(left) {
+                    Ok(msg) => {
+                        if let Some(found) = pick(&msg) {
+                            return found;
+                        }
+                    }
+                    Err(err) => panic!("{what}: {err:?}; log: {:?}", self.log()),
+                }
+            }
+        }
+
+        /// Waits for the page to show `url` under `title`. The address and
+        /// the title arrive in two events, and the page the loop is offered
+        /// may carry either one alone first.
+        fn page_titled(&self, url: &str, title: &str) {
+            self.next(
+                &format!("the page at {url} titled {title:?}"),
+                |msg| match msg {
+                    Msg::BrowserPage {
+                        generation,
+                        url: u,
+                        title: t,
+                    } if *generation == GENERATION && u == url && t == title => Some(()),
+                    _ => None,
+                },
+            );
+        }
+
+        /// Waits for the page to show `url`.
+        fn page(&self, url: &str) -> String {
+            self.next(&format!("the page at {url}"), |msg| match msg {
+                Msg::BrowserPage {
+                    generation,
+                    url: u,
+                    title,
+                } if *generation == GENERATION && u == url => Some(title.clone()),
+                _ => None,
+            })
+        }
+
+        /// Waits for the run's end.
+        fn ended(&self) -> String {
+            self.next("the run's end", |msg| match msg {
+                Msg::BrowserEnded { generation, reason } if *generation == GENERATION => {
+                    Some(reason.clone())
+                }
+                _ => None,
+            })
+        }
+
+        /// Everything the fake received before the barrier page `n`, which
+        /// it shows only after reading every command queued ahead of it.
+        fn barrier(&self, n: u32) -> Vec<Value> {
+            let url = format!("https://barrier.example/{n}");
+            self.call(BrowserCall::Navigate {
+                generation: GENERATION,
+                url: url.clone(),
+            });
+            self.page(&url);
+            self.log()
+        }
+
+        fn call(&self, call: BrowserCall) {
+            self.run.call(call);
+        }
+
+        fn log(&self) -> Vec<Value> {
+            std::fs::read_to_string(self.root.join("fake-cdp.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        fn argv(&self) -> Vec<String> {
+            serde_json::from_value(self.log()[0]["argv"].clone()).unwrap()
+        }
+
+        fn pid(&self) -> u32 {
+            u32::try_from(self.log()[0]["pid"].as_u64().unwrap()).unwrap()
+        }
+
+        /// The profile folder the browser was started with.
+        fn profile(&self) -> PathBuf {
+            self.argv()
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--user-data-dir="))
+                .map(PathBuf::from)
+                .unwrap()
+        }
+
+        /// Whether the fake ended itself on `Browser.close`.
+        fn closed_itself(&self) -> bool {
+            self.log()
+                .iter()
+                .any(|line| line["ended"] == "Browser.close")
+        }
+
+        /// Stops the run and waits for it to be over.
+        fn close(&self) {
+            self.run.stop();
+            assert!(
+                self.run.wait_done(host_deadline(BUDGET)),
+                "the run did not end"
+            );
+        }
+    }
+
+    /// The commands named `method` among `log`.
+    fn sent<'a>(log: &'a [Value], method: &str) -> Vec<&'a Value> {
+        log.iter().filter(|line| line["method"] == method).collect()
+    }
+
+    /// Whether the process `pid` is gone, reaped included.
+    fn gone(pid: u32) -> bool {
+        view_test_support::process_state(pid).is_none()
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn the_browser_starts_with_a_private_profile_and_no_port() {
+        let h = start("argv", "", false);
+        h.page(START);
+        let argv = h.argv();
+        let profile = h.profile();
+        for flag in [
+            "--headless=new",
+            "--remote-debugging-pipe",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--deny-permission-prompts",
+            "--window-size=800,600",
+            "about:blank",
+        ] {
+            assert!(argv.iter().any(|arg| arg == flag), "{flag} in {argv:?}");
+        }
+        assert!(
+            argv.contains(&format!("--user-data-dir={}", profile.display())),
+            "{argv:?}"
+        );
+        assert!(
+            !argv
+                .iter()
+                .any(|arg| arg.starts_with("--remote-debugging-port") || arg == "--no-sandbox"),
+            "{argv:?}"
+        );
+        assert!(profile.is_dir());
+        assert_eq!(profile.parent(), Some(h.root.as_path()));
+        assert_eq!(mode_of(&profile), 0o700);
+        assert!(profile.join("view.lock").is_file(), "the run holds no lock");
+        h.close();
+    }
+
+    fn frames_are_acked_only_after_delivery() {
+        let h = start("acks", "", false);
+        h.accept.store(false, Ordering::SeqCst);
+        // the first frame is offered and refused, and offered again
+        for _ in 0..3 {
+            assert!(
+                h.refused.recv_timeout(host_deadline(BUDGET)).is_ok(),
+                "no frame was offered: {:?}",
+                h.log()
+            );
+        }
+        let log = h.log();
+        assert!(!sent(&log, "Page.startScreencast").is_empty(), "{log:?}");
+        assert!(
+            sent(&log, "Page.screencastFrameAck").is_empty(),
+            "a frame the loop refused was acked: {log:?}"
+        );
+        h.accept.store(true, Ordering::SeqCst);
+        let mut frames = Vec::new();
+        while frames.len() < 2 {
+            frames.push(h.next("a frame", |msg| match msg {
+                Msg::BrowserFrame { generation, frame } if *generation == GENERATION => {
+                    Some(frame.clone())
+                }
+                _ => None,
+            }));
+        }
+        assert_eq!(frames[0].stream, frames[1].stream, "one stream per run");
+        assert!(frames[1].seq > frames[0].seq);
+        assert_eq!(frames[0].image.id, frames[0].stream);
+        assert!(frames[0].image.width > 0 && frames[0].image.height > 0);
+        // the fake moves the page once it reads the second ack
+        h.page(&format!("{START}#acked"));
+        let log = h.log();
+        let acks: Vec<_> = sent(&log, "Page.screencastFrameAck")
+            .iter()
+            .map(|line| {
+                (
+                    line["params"]["sessionId"].clone(),
+                    line["sessionId"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            acks,
+            [(1.into(), "S1".into()), (2.into(), "S1".into())],
+            "{log:?}"
+        );
+        h.close();
+    }
+
+    fn closing_the_tile_ends_the_child_and_removes_an_ephemeral_profile() {
+        let h = start("close", "", false);
+        h.page(START);
+        let pid = h.pid();
+        assert!(h.profile().is_dir());
+        h.call(BrowserCall::Stop {
+            generation: GENERATION,
+        });
+        assert!(
+            h.run.wait_done(host_deadline(BUDGET)),
+            "the run did not end"
+        );
+        assert!(
+            gone(pid),
+            "the browser was left as {:?}",
+            view_test_support::process_state(pid)
+        );
+        assert!(!h.profile().exists(), "the ephemeral profile was kept");
+        assert!(
+            h.closed_itself(),
+            "the browser was not let close itself: {:?}",
+            h.log()
+        );
+        let late =
+            h.rx.try_iter()
+                .find(|msg| matches!(msg, Msg::BrowserEnded { .. }));
+        assert!(
+            late.is_none(),
+            "a closed tile was told its browser ended: {late:?}"
+        );
+    }
+
+    fn a_persistent_profile_is_kept() {
+        let h = start("persistent", "", true);
+        h.page(START);
+        let profile = h.dir.join("profile");
+        assert!(h
+            .argv()
+            .contains(&format!("--user-data-dir={}", profile.display())));
+        assert_eq!(mode_of(&profile), 0o700);
+        let pid = h.pid();
+        h.close();
+        assert!(gone(pid));
+        assert!(profile.is_dir(), "the persistent profile was removed");
+        assert!(
+            h.closed_itself(),
+            "the kept profile's browser was ended before it closed itself: {:?}",
+            h.log()
+        );
+    }
+
+    fn a_browser_that_ignores_the_close_is_ended_within_the_bound() {
+        let h = start("ignore-close", "ignore-close", false);
+        h.page(START);
+        let pid = h.pid();
+        h.close();
+        assert!(
+            gone(pid),
+            "the browser was left as {:?}",
+            view_test_support::process_state(pid)
+        );
+        let log = h.log();
+        assert_eq!(sent(&log, "Browser.close").len(), 1, "{log:?}");
+        assert!(!h.closed_itself());
+        assert!(!h.profile().exists(), "the ephemeral profile was kept");
+    }
+
+    fn a_kept_profile_that_is_a_link_ends_the_tile() {
+        let dir = ScratchDir::new("browser-pipe-link").unwrap();
+        let elsewhere = ScratchDir::new("browser-pipe-link-target").unwrap();
+        let link = dir.join("profile");
+        std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+        let h = start_in(dir, "", true);
+        let reason = h.ended();
+        assert!(
+            reason.contains(&link.display().to_string()),
+            "the reason names no path: {reason}"
+        );
+        assert!(h.log().is_empty(), "the browser was started: {:?}", h.log());
+        assert!(h.run.wait_done(host_deadline(BUDGET)));
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    fn a_dead_browser_reports_ended() {
+        let h = start("dead", "exit-after-frames", false);
+        let reason = h.ended();
+        assert!(reason.starts_with("view: the browser stopped"), "{reason}");
+        assert!(h.run.wait_done(host_deadline(BUDGET)));
+        assert!(gone(h.pid()));
+        assert!(!h.profile().exists());
+    }
+
+    fn a_browser_that_ends_before_answering_says_so() {
+        let h = start("early", "die", false);
+        let reason = h.ended();
+        assert!(
+            reason.contains("closed its debugging pipe before answering"),
+            "{reason}"
+        );
+        assert!(h.run.wait_done(host_deadline(BUDGET)));
+        assert!(!h.profile().exists());
+    }
+
+    fn a_confined_browser_that_ends_before_answering_names_its_confinement() {
+        let dir = ScratchDir::new("browser-pipe-snap").unwrap();
+        std::fs::write(dir.join("fake-cdp.mode"), "die").unwrap();
+        let binary = dir.join("chromium");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &binary).unwrap();
+        let launch = Launch {
+            binary,
+            confinement: Some(view_native::browser::detect::Confinement::Snap),
+            root: dir.path().to_path_buf(),
+            persistent: false,
+        };
+        let (tx, rx) = mpsc::sync_channel(8);
+        let run = run::start(
+            1,
+            START.to_owned(),
+            (PX, CELLS),
+            Box::new(move || Ok(launch)),
+            Box::new(move |msg| tx.try_send(msg).is_ok()),
+        )
+        .unwrap();
+        match rx.recv_timeout(host_deadline(BUDGET)) {
+            Ok(Msg::BrowserEnded { reason, .. }) => {
+                assert!(reason.contains("snap package"), "{reason}");
+                assert!(reason.contains("[browser] binary"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(run.wait_done(host_deadline(BUDGET)));
+    }
+
+    fn a_left_profile_no_view_holds_is_swept_at_start() {
+        let dir = ScratchDir::new("browser-pipe-sweep").unwrap();
+        let held = dir.join("run-held");
+        let free = dir.join("run-free");
+        let other = dir.join("notes");
+        for folder in [&held, &free, &other] {
+            std::fs::create_dir_all(folder.join("Default")).unwrap();
+            std::fs::write(folder.join("view.lock"), b"").unwrap();
+        }
+        let lock = std::fs::File::open(held.join("view.lock")).unwrap();
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+        let h = start_in(dir, "", false);
+        h.page(START);
+        assert!(!free.exists(), "a profile no view holds was kept");
+        assert!(held.exists(), "a running view's profile was swept");
+        assert!(other.exists(), "a folder that is no profile was swept");
+        h.close();
+        drop(lock);
+    }
+
+    fn an_ephemeral_profile_is_never_one_already_there() {
+        let dir = ScratchDir::new("browser-pipe-fresh").unwrap();
+        let old = dir.join(format!("run-{}-{GENERATION}", std::process::id()));
+        std::fs::create_dir_all(old.join("Default")).unwrap();
+        std::fs::write(old.join("Default").join("Cookies"), b"someone's").unwrap();
+        let h = start_in(dir, "", false);
+        h.page(START);
+        let profile = h.profile();
+        assert_ne!(
+            profile, old,
+            "a folder already there was handed to the browser"
+        );
+        assert!(!profile.join("Default").exists());
+        h.close();
+        assert!(old.join("Default").join("Cookies").is_file());
+    }
+
+    fn a_profile_path_that_is_not_utf8_reaches_the_browser_whole() {
+        if !cfg!(target_os = "linux") {
+            // macOS file systems refuse a name that is not UTF-8
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = ScratchDir::new("browser-pipe-bytes").unwrap();
+        let root = dir.join(std::ffi::OsStr::from_bytes(b"view-\xff-state"));
+        let h = start_at(dir, root, "", false);
+        h.page(START);
+        assert_eq!(
+            h.log()[0]["profile_is_dir"],
+            true,
+            "the browser was handed another path: {:?}",
+            h.log()
+        );
+        h.close();
+    }
+
+    fn a_frame_replaced_before_delivery_is_acked_and_the_stream_goes_on() {
+        let h = start("burst", "burst", false);
+        h.accept.store(false, Ordering::SeqCst);
+        let acked = |n: i64| {
+            sent(&h.log(), "Page.screencastFrameAck")
+                .iter()
+                .filter(|line| line["params"]["sessionId"] == n)
+                .count()
+        };
+        // the loop refuses everything while the second frame replaces the
+        // first, which is acked without being delivered
+        let deadline = Instant::now() + host_deadline(BUDGET);
+        while acked(1) == 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                h.refused.recv_timeout(left).is_ok(),
+                "the replaced frame was never acked: {:?}",
+                h.log()
+            );
+        }
+        assert_eq!(acked(2), 0, "a frame the loop refused was acked");
+        assert!(
+            !h.rx
+                .try_iter()
+                .any(|msg| matches!(msg, Msg::BrowserFrame { .. })),
+            "a frame was delivered while the loop refused"
+        );
+        h.accept.store(true, Ordering::SeqCst);
+        let mut frames = 0;
+        let burst = format!("{START}#burst");
+        h.next("the third frame's page", |msg| match msg {
+            Msg::BrowserFrame { .. } => {
+                frames += 1;
+                None
+            }
+            Msg::BrowserPage { url, .. } if *url == burst => Some(()),
+            _ => None,
+        });
+        assert_eq!(frames, 2, "the replaced frame was delivered");
+        for n in 1..=3 {
+            assert_eq!(acked(n), 1, "frame {n}: {:?}", h.log());
+        }
+        h.close();
+    }
+
+    fn a_page_opened_from_the_tile_moves_the_tile_and_is_closed() {
+        let h = start("popup", "popup", false);
+        h.page("https://later.example/");
+        let log = h.barrier(1);
+        let mut closed: Vec<&Value> = sent(&log, "Target.closeTarget")
+            .iter()
+            .map(|line| &line["params"]["targetId"])
+            .collect();
+        closed.sort_by_key(|id| id.as_str().map(str::to_owned));
+        assert_eq!(closed, ["T2", "T3", "T5"], "{log:?}");
+        assert!(sent(&log, "Target.closeTarget")
+            .iter()
+            .all(|line| line.get("sessionId").is_none()));
+        let urls: Vec<&Value> = sent(&log, "Page.navigate")
+            .iter()
+            .map(|line| &line["params"]["url"])
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                START,
+                "https://opened.example/",
+                "https://later.example/",
+                "https://barrier.example/1"
+            ],
+            "a refused or unrelated page moved the tile: {log:?}"
+        );
+        h.close();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_helper_holding_the_pipe_does_not_hold_up_the_close() {
+        use rustix::process::{Pid, Signal};
+        /// Ends and reaps the helper on every way out of the case.
+        struct Reaped(Option<Pid>);
+        impl Drop for Reaped {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0 {
+                    let _ = rustix::process::kill_process(pid, Signal::KILL);
+                    let _ =
+                        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
+                }
+            }
+        }
+        // the helper outlives the fake, and comes to this process to be
+        // reaped when the fake is gone
+        rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
+        let mut reaped = Reaped(None);
+        let h = start("helper", "helper", false);
+        h.page(START);
+        let helper = h
+            .log()
+            .iter()
+            .find_map(|line| line["helper"].as_u64())
+            .unwrap();
+        let helper = u32::try_from(helper).unwrap();
+        reaped.0 = Pid::from_raw(i32::try_from(helper).unwrap());
+        let pid = h.pid();
+        h.close();
+        assert!(gone(pid), "the browser was left");
+        assert!(!h.profile().exists(), "the ephemeral profile was kept");
+        assert!(
+            view_test_support::process_state(helper).is_some(),
+            "the helper ended before the run did, so nothing held the pipe"
+        );
+        drop(reaped);
+        assert!(gone(helper), "the helper was left");
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn a_helper_holding_the_pipe_does_not_hold_up_the_close() {
+        // only Linux lets this process adopt the helper to reap it
+    }
+
+    fn every_call_reaches_the_page_as_its_command() {
+        let h = start("calls", "", false);
+        h.page(START);
+        let g = GENERATION;
+        h.call(BrowserCall::Key {
+            generation: g,
+            notation: "<C-a>".to_owned(),
+        });
+        h.call(BrowserCall::Text {
+            generation: g,
+            text: "pasted text".to_owned(),
+        });
+        h.call(BrowserCall::Mouse {
+            generation: g,
+            cell: (2, 1),
+            button: "left".to_owned(),
+            action: "press".to_owned(),
+        });
+        h.call(BrowserCall::Scroll {
+            generation: g,
+            by: BrowserScroll::Lines(3),
+            cell: None,
+        });
+        h.call(BrowserCall::Scroll {
+            generation: g,
+            by: BrowserScroll::HalfPages(-1),
+            cell: Some((0, 0)),
+        });
+        h.call(BrowserCall::Reload { generation: g });
+        h.page("https://reloaded.example/");
+        h.call(BrowserCall::History {
+            generation: g,
+            delta: -1,
+        });
+        h.page("https://history.example/10");
+        h.call(BrowserCall::Resize {
+            generation: g,
+            px: (400, 300),
+            cells: (40, 15),
+        });
+        // a call for another generation names a browser this run is not
+        h.call(BrowserCall::Key {
+            generation: g + 1,
+            notation: "x".to_owned(),
+        });
+        let log = h.barrier(1);
+        assert!(log[1..].iter().all(|line| line["method"].is_string()));
+        let on_page = |line: &&Value| line["sessionId"] == "S1";
+
+        let keys = sent(&log, "Input.dispatchKeyEvent");
+        assert!(keys.iter().all(on_page), "{keys:?}");
+        assert_eq!(keys.len(), 2, "one down and one up: {keys:?}");
+        assert_eq!(keys[0]["params"]["key"], "a");
+        assert_eq!(keys[0]["params"]["modifiers"], 2);
+        assert_eq!(keys[1]["params"]["type"], "keyUp");
+
+        let text = sent(&log, "Input.insertText");
+        assert_eq!(text.len(), 1);
+        assert!(on_page(&text[0]));
+        assert_eq!(text[0]["params"]["text"], "pasted text");
+
+        let mouse = sent(&log, "Input.dispatchMouseEvent");
+        assert!(mouse.iter().all(on_page), "{mouse:?}");
+        let press = &mouse[0]["params"];
+        assert_eq!(press["type"], "mousePressed");
+        assert_eq!(press["button"], "left");
+        // 800 by 600 pixels over 80 by 30 cells: 10 by 20 pixels a cell
+        assert_eq!(
+            (press["x"].as_f64(), press["y"].as_f64()),
+            (Some(25.0), Some(30.0))
+        );
+        let wheel = &mouse[1]["params"];
+        assert_eq!(wheel["type"], "mouseWheel");
+        assert_eq!(
+            (wheel["x"].as_f64(), wheel["y"].as_f64()),
+            (Some(405.0), Some(310.0))
+        );
+        assert!(wheel["deltaY"].as_f64().unwrap() > 0.0, "{wheel}");
+        let half = &mouse[2]["params"];
+        assert_eq!(half["deltaY"].as_f64(), Some(-300.0));
+
+        assert_eq!(sent(&log, "Page.reload").len(), 1);
+        let history = sent(&log, "Page.navigateToHistoryEntry");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0]["params"]["entryId"], 10);
+        assert!(on_page(&history[0]));
+
+        let metrics = sent(&log, "Emulation.setDeviceMetricsOverride");
+        assert_eq!(metrics.len(), 2, "{metrics:?}");
+        assert_eq!(
+            (
+                &metrics[0]["params"]["width"],
+                &metrics[0]["params"]["height"]
+            ),
+            (&800.into(), &600.into())
+        );
+        assert_eq!(
+            (
+                &metrics[1]["params"]["width"],
+                &metrics[1]["params"]["height"]
+            ),
+            (&400.into(), &300.into())
+        );
+        let screencasts = sent(&log, "Page.startScreencast");
+        assert_eq!(screencasts[0]["params"]["format"], "jpeg");
+        assert_eq!(screencasts[0]["params"]["quality"], 70);
+        assert_eq!(screencasts[1]["params"]["maxWidth"], 400);
+        assert!(
+            !log.iter()
+                .any(|line| line["params"]["key"] == "x" || line["params"]["text"] == "x"),
+            "a call for another generation reached the page"
+        );
+        h.close();
+    }
+
+    fn attach_turns_on_the_page_and_denies_downloads() {
+        let h = start("attach", "", false);
+        h.page(START);
+        let log = h.log();
+        let methods: Vec<&str> = log[1..]
+            .iter()
+            .filter_map(|line| line["method"].as_str())
+            .collect();
+        let at = |method: &str| methods.iter().position(|m| *m == method).unwrap();
+        assert!(at("Target.createTarget") < at("Target.attachToTarget"));
+        assert_eq!(
+            sent(&log, "Target.attachToTarget")[0]["params"]["flatten"],
+            true
+        );
+        for later in [
+            "Emulation.setDeviceMetricsOverride",
+            "Page.enable",
+            "Page.startScreencast",
+            "Page.navigate",
+        ] {
+            assert!(
+                at("Target.attachToTarget") < at(later),
+                "{later}: {methods:?}"
+            );
+        }
+        assert!(at("Page.startScreencast") < at("Page.navigate"));
+        let downloads = sent(&log, "Browser.setDownloadBehavior");
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0]["params"]["behavior"], "deny");
+        assert!(downloads[0].get("sessionId").is_none());
+        assert_eq!(
+            sent(&log, "Page.navigate")[0]["params"]["url"],
+            START,
+            "{log:?}"
+        );
+        h.close();
+    }
+
+    fn a_navigate_carries_only_an_admitted_address() {
+        let h = start("admit", "", false);
+        h.page(START);
+        for refused in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "chrome://settings",
+        ] {
+            h.call(BrowserCall::Navigate {
+                generation: GENERATION,
+                url: refused.to_owned(),
+            });
+        }
+        let log = h.barrier(1);
+        let urls: Vec<&Value> = sent(&log, "Page.navigate")
+            .iter()
+            .map(|line| &line["params"]["url"])
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                &Value::from(START),
+                &Value::from("https://barrier.example/1")
+            ]
+        );
+        h.close();
+    }
+
+    fn the_page_follows_navigations_and_titles() {
+        let h = start("page", "", false);
+        h.page_titled(START, &format!("title of {START}"));
+        h.call(BrowserCall::Navigate {
+            generation: GENERATION,
+            url: "https://start.example/#part".to_owned(),
+        });
+        let title = h.page("https://start.example/#part");
+        assert_eq!(title, format!("title of {START}"), "the title stays");
+        h.call(BrowserCall::Navigate {
+            generation: GENERATION,
+            url: "https://bell.example/".to_owned(),
+        });
+        // the bell is dropped from the title
+        h.page_titled("https://bell.example/", "ringhttps://bell.example/");
+        h.close();
+    }
+
+    fn a_message_over_the_cap_ends_the_run() {
+        let h = start("huge", "huge", false);
+        let reason = h.ended();
+        assert!(reason.contains("cap"), "{reason}");
+        assert!(h.run.wait_done(host_deadline(BUDGET)));
+        assert!(gone(h.pid()));
+        assert!(!h.profile().exists());
+    }
+
+    /// Runs every case named on the command line, or every case, one at a
+    /// time, the way libtest prints them.
+    pub(crate) fn run_all() {
+        let cases: &[(&str, fn())] = &[
+            (
+                "the_browser_starts_with_a_private_profile_and_no_port",
+                the_browser_starts_with_a_private_profile_and_no_port,
+            ),
+            (
+                "frames_are_acked_only_after_delivery",
+                frames_are_acked_only_after_delivery,
+            ),
+            (
+                "closing_the_tile_ends_the_child_and_removes_an_ephemeral_profile",
+                closing_the_tile_ends_the_child_and_removes_an_ephemeral_profile,
+            ),
+            ("a_persistent_profile_is_kept", a_persistent_profile_is_kept),
+            (
+                "a_browser_that_ignores_the_close_is_ended_within_the_bound",
+                a_browser_that_ignores_the_close_is_ended_within_the_bound,
+            ),
+            (
+                "a_kept_profile_that_is_a_link_ends_the_tile",
+                a_kept_profile_that_is_a_link_ends_the_tile,
+            ),
+            ("a_dead_browser_reports_ended", a_dead_browser_reports_ended),
+            (
+                "a_browser_that_ends_before_answering_says_so",
+                a_browser_that_ends_before_answering_says_so,
+            ),
+            (
+                "a_confined_browser_that_ends_before_answering_names_its_confinement",
+                a_confined_browser_that_ends_before_answering_names_its_confinement,
+            ),
+            (
+                "a_left_profile_no_view_holds_is_swept_at_start",
+                a_left_profile_no_view_holds_is_swept_at_start,
+            ),
+            (
+                "an_ephemeral_profile_is_never_one_already_there",
+                an_ephemeral_profile_is_never_one_already_there,
+            ),
+            (
+                "a_profile_path_that_is_not_utf8_reaches_the_browser_whole",
+                a_profile_path_that_is_not_utf8_reaches_the_browser_whole,
+            ),
+            (
+                "a_frame_replaced_before_delivery_is_acked_and_the_stream_goes_on",
+                a_frame_replaced_before_delivery_is_acked_and_the_stream_goes_on,
+            ),
+            (
+                "a_page_opened_from_the_tile_moves_the_tile_and_is_closed",
+                a_page_opened_from_the_tile_moves_the_tile_and_is_closed,
+            ),
+            (
+                "a_helper_holding_the_pipe_does_not_hold_up_the_close",
+                a_helper_holding_the_pipe_does_not_hold_up_the_close,
+            ),
+            (
+                "every_call_reaches_the_page_as_its_command",
+                every_call_reaches_the_page_as_its_command,
+            ),
+            (
+                "attach_turns_on_the_page_and_denies_downloads",
+                attach_turns_on_the_page_and_denies_downloads,
+            ),
+            (
+                "a_navigate_carries_only_an_admitted_address",
+                a_navigate_carries_only_an_admitted_address,
+            ),
+            (
+                "the_page_follows_navigations_and_titles",
+                the_page_follows_navigations_and_titles,
+            ),
+            (
+                "a_message_over_the_cap_ends_the_run",
+                a_message_over_the_cap_ends_the_run,
+            ),
+        ];
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.iter().any(|arg| arg == "--list") {
+            for (name, _) in cases {
+                println!("{name}: test");
+            }
+            return;
+        }
+        let exact = args.iter().any(|arg| arg == "--exact");
+        let filters: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
+        let chosen: Vec<_> = cases
+            .iter()
+            .filter(|(name, _)| {
+                filters.is_empty()
+                    || filters.iter().any(|f| {
+                        if exact {
+                            name == f
+                        } else {
+                            name.contains(f.as_str())
+                        }
+                    })
+            })
+            .collect();
+        println!("\nrunning {} tests", chosen.len());
+        let mut failed = Vec::new();
+        for (name, case) in &chosen {
+            let passed = std::panic::catch_unwind(case).is_ok();
+            println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
+            if !passed {
+                failed.push(*name);
+            }
+        }
+        let verdict = if failed.is_empty() { "ok" } else { "FAILED" };
+        println!(
+            "\ntest result: {verdict}. {} passed; {} failed; {} filtered out\n",
+            chosen.len() - failed.len(),
+            failed.len(),
+            cases.len() - chosen.len()
+        );
+        if !failed.is_empty() {
+            println!("failures: {failed:?}");
+            std::process::exit(101);
+        }
+    }
+}

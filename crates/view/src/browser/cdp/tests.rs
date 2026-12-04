@@ -54,7 +54,7 @@ fn a_command_serialises_with_id_and_session() {
 
 #[test]
 fn every_builder_names_its_method_and_fields() {
-    let cases: [(Command, &str, Value); 19] = [
+    let cases: [(Command, &str, Value); 17] = [
         (page_enable(), "Page.enable", json!({})),
         (
             discover_targets(),
@@ -62,6 +62,12 @@ fn every_builder_names_its_method_and_fields() {
             json!({ "discover": true }),
         ),
         (inspector_enable(), "Inspector.enable", json!({})),
+        (browser_close(), "Browser.close", json!({})),
+        (
+            close_target("T2"),
+            "Target.closeTarget",
+            json!({ "targetId": "T2" }),
+        ),
         (
             create_target("about:blank"),
             "Target.createTarget",
@@ -118,26 +124,6 @@ fn every_builder_names_its_method_and_fields() {
             "Input.insertText",
             json!({ "text": "漢" }),
         ),
-        (
-            emulate_color_scheme(false),
-            "Emulation.setEmulatedMedia",
-            json!({ "features": [{ "name": "prefers-color-scheme", "value": "light" }] }),
-        ),
-        (
-            emulate_color_scheme(true),
-            "Emulation.setEmulatedMedia",
-            json!({ "features": [{ "name": "prefers-color-scheme", "value": "dark" }] }),
-        ),
-        (
-            create_isolated_world("F1", "view-hints"),
-            "Page.createIsolatedWorld",
-            json!({ "frameId": "F1", "worldName": "view-hints" }),
-        ),
-        (
-            evaluate_in(5, "1+1"),
-            "Runtime.evaluate",
-            json!({ "expression": "1+1", "contextId": 5, "returnByValue": true }),
-        ),
     ];
     for (cmd, method, params) in cases {
         assert_eq!(cmd.method, method);
@@ -147,33 +133,21 @@ fn every_builder_names_its_method_and_fields() {
 
 #[test]
 fn a_response_an_error_and_an_event_decode() {
-    let Incoming::Response {
-        id,
-        session,
-        result,
-    } = decode(br#"{"id":3,"sessionId":"S","result":{"targetId":"T9"}}"#).unwrap()
+    let Incoming::Response { id, result } =
+        decode(br#"{"id":3,"sessionId":"S","result":{"targetId":"T9"}}"#).unwrap()
     else {
         panic!("a response");
     };
-    assert_eq!((id, session.as_deref()), (3, Some("S")));
+    assert_eq!(id, 3);
     assert_eq!(target_id(&result).as_deref(), Some("T9"));
 
-    let Incoming::Error {
-        id,
-        session,
-        code,
-        message,
-    } = decode(
+    let Incoming::Error { id, code, message } = decode(
         b"{\"id\":4,\"sessionId\":\"P\",\"error\":{\"code\":-32000,\"message\":\"No target\"}}\0",
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("an error");
     };
-    assert_eq!(
-        (id, session.as_deref(), code, message.as_str()),
-        (4, Some("P"), -32000, "No target")
-    );
+    assert_eq!((id, code, message.as_str()), (4, -32000, "No target"));
 
     let Incoming::Event {
         method,
@@ -214,10 +188,6 @@ fn reply_fields_are_read() {
     assert_eq!(
         session_id(&reply(r#"{"sessionId":"AB"}"#)).as_deref(),
         Some("AB")
-    );
-    assert_eq!(
-        execution_context_id(&reply(r#"{"executionContextId":12}"#)),
-        Some(12)
     );
     let history = reply(
         r#"{"currentIndex":1,"entries":[{"id":10,"url":"a","userTypedURL":"a","title":"","transitionType":"typed"},{"id":11,"url":"b","userTypedURL":"b","title":"","transitionType":"link"},{"id":12,"url":"c","userTypedURL":"c","title":"","transitionType":"link"}]}"#,
@@ -453,6 +423,35 @@ fn a_same_document_navigation_is_read() {
 }
 
 #[test]
+fn a_new_target_names_the_page_that_opened_it() {
+    let opened = decode(
+        br#"{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"T2","type":"page","title":"","url":"https://x/","attached":false,"openerId":"T1"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        opened.event().unwrap(),
+        Some(Event::TargetCreated {
+            target_id: "T2".into(),
+            opener: Some("T1".into()),
+            url: "https://x/".into(),
+        })
+    );
+    let alone = decode(
+        br#"{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"T3","type":"page","title":"","url":"","attached":false}}}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        alone.event().unwrap(),
+        Some(Event::TargetCreated { opener: None, .. })
+    ));
+    let long = format!(
+        r#"{{"method":"Target.targetCreated","params":{{"targetInfo":{{"targetId":"T4","url":"","openerId":"{}"}}}}}}"#,
+        "o".repeat(MAX_NAME_BYTES + 1)
+    );
+    assert!(decode(long.as_bytes()).unwrap().event().is_err());
+}
+
+#[test]
 fn a_lone_surrogate_in_a_title_keeps_the_event() {
     let text = br#"{"method":"Target.targetInfoChanged","params":{"targetInfo":{"targetId":"T1","type":"page","title":"a\ud800b\udc00","url":"https://x/"}}}"#;
     let Some(Event::TargetInfoChanged { title, url, .. }) = decode(text).unwrap().event().unwrap()
@@ -584,6 +583,7 @@ fn every_shape() -> Vec<String> {
         r#"{"method":"Inspector.targetCrashed","sessionId":"S2","params":{}}"#.into(),
         r#"{"method":"Target.detachedFromTarget","params":{"sessionId":"S9","targetId":"T1"}}"#.into(),
         r#"{"method":"Target.targetDestroyed","params":{"targetId":"T9"}}"#.into(),
+        r#"{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"T2","type":"page","title":"","url":"https://x/","attached":false,"openerId":"T1","canAccessOpener":true}}}"#.into(),
         r#"{"id":3,"sessionId":"S","result":{"targetId":"T9"}}"#.into(),
         r#"{"id":4,"error":{"code":-32000,"message":"No target"}}"#.into(),
     ]

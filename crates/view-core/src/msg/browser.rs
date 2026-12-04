@@ -18,6 +18,9 @@ pub enum BrowserCall {
         url: String,
         /// The tile's size in pixels, width then height.
         px: (u32, u32),
+        /// The cells the page stands in, columns then rows, which a
+        /// [`BrowserCall::Mouse`] cell is counted in.
+        cells: (u16, u16),
     },
     /// Goes to `url`, already admitted.
     Navigate {
@@ -32,6 +35,14 @@ pub enum BrowserCall {
         generation: u64,
         /// The key, as nvim spells it.
         notation: String,
+    },
+    /// Types `text` into the page's focused field as one edit: a paste
+    /// while the tile is in insert mode.
+    Text {
+        /// The browser it is for.
+        generation: u64,
+        /// The text, as pasted.
+        text: String,
     },
     /// A mouse button or a move over the page, at a cell of the tile's
     /// picture counted from its top left.
@@ -69,12 +80,15 @@ pub enum BrowserCall {
         /// The browser it is for.
         generation: u64,
     },
-    /// Tells the browser the tile is now `px` pixels wide and high.
+    /// Tells the browser the tile is now `px` pixels wide and high, over
+    /// `cells` cells.
     Resize {
         /// The browser it is for.
         generation: u64,
         /// The tile's size in pixels, width then height.
         px: (u32, u32),
+        /// The cells the page stands in, columns then rows.
+        cells: (u16, u16),
     },
     /// Stops the browser. It answers no [`crate::msg::Msg::BrowserEnded`],
     /// since the tile that asked has already closed or moved on.

@@ -237,9 +237,9 @@ as the start of a comment, so an address holding either is cut there.
 
 A click and the mouse wheel go to the page under the pointer, and a click
 on the page puts your keys in the tile. While keys go to the page the bottom
-edge says `insert`. After `o` the bottom edge says `open` and shows the
-address as you type it: `<CR>` opens it, `<Esc>` drops it, `<BS>` deletes a
-character and `<C-u>` all of them.
+edge says `insert`, and a paste goes to the page as well. After `o` the
+bottom edge says `open` and shows the address as you type it: `<CR>` opens
+it, `<Esc>` drops it, `<BS>` deletes a character and `<C-u>` all of them.
 
 The browser is a float by default. Under `[ui.surfaces.browser]`,
 `placement = "windowed"` opens it in a window of its own, and the resize
@@ -253,6 +253,30 @@ opens on, `about:blank` unless you set one. `[browser] profile` is
 `"ephemeral"` by default, a fresh profile removed when the tile closes, or
 `"persistent"` to keep logins between sessions. With
 `[browser] enabled = false`, `:View browser` answers with a notice.
+
+The browser tile does not open on Windows yet.
+
+### What the browser keeps
+
+- Each tile starts the browser with a profile of its own under
+  `~/.local/state/view/browser/` (or `$XDG_STATE_HOME/view/browser/`),
+  readable by you alone, and removes it when the tile closes. A profile a
+  view left behind when it ended without closing its tile is removed the
+  next time a tile opens.
+- `[browser] profile = "persistent"` keeps one profile in
+  `~/.local/state/view/browser/profile` between sessions, with its logins
+  and cookies.
+- Downloads are refused. A page's request for a permission, such as the
+  camera, the microphone or your location, is refused.
+- The browser is the one installed on your machine, and it runs with its
+  sandbox on. view does not start it while view runs as root.
+- view drives the browser over a pipe of its own. The browser opens no
+  debugging port.
+- The addresses you open are http, https or `about:blank`. A page you open
+  can go on to any address. A new tab or a popup the page opens at an http
+  or https address is shown in the tile, and any other is closed.
+
+The keys are under `[browser]` in [`view.toml.example`](../view.toml.example).
 
 ## Ctrl-Z
 

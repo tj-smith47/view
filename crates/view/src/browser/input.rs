@@ -404,16 +404,17 @@ fn split_modifiers(inner: &str) -> (u8, &str) {
 
 /// The CSS pixel at the centre of `cell` (column, row, from the tile's top
 /// left), for cells `cell_px` device pixels wide and high drawn at `scale`
-/// device pixels per CSS pixel. A scale that is not a positive number is
-/// read as 1.
+/// device pixels per CSS pixel. A cell's share of the page is fractional
+/// when the page's pixels do not divide evenly by its cells. A scale that
+/// is not a positive number is read as 1.
 #[must_use]
-pub fn css_point(cell: (u16, u16), cell_px: (u32, u32), scale: f64) -> (f64, f64) {
+pub fn css_point(cell: (u16, u16), cell_px: (f64, f64), scale: f64) -> (f64, f64) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
-    let axis = |at: u16, px: u32| (f64::from(at) * f64::from(px) + f64::from(px) / 2.0) / scale;
+    let axis = |at: u16, px: f64| (f64::from(at) + 0.5) * px / scale;
     (axis(cell.0, cell_px.0), axis(cell.1, cell_px.1))
 }
 
@@ -430,7 +431,7 @@ pub fn css_point(cell: (u16, u16), cell_px: (u32, u32), scale: f64) -> (f64, f64
 #[allow(clippy::too_many_arguments)]
 pub fn mouse_at(
     cell: (u16, u16),
-    cell_px: (u32, u32),
+    cell_px: (f64, f64),
     scale: f64,
     button: MouseButton,
     kind: MouseKind,
@@ -462,7 +463,7 @@ pub fn mouse_at(
 /// `Input.dispatchMouseEvent` turning the wheel over `cell` by `delta`
 /// CSS pixels (x, y; a positive y scrolls the page down).
 #[must_use]
-pub fn wheel_at(cell: (u16, u16), cell_px: (u32, u32), scale: f64, delta: (f64, f64)) -> Command {
+pub fn wheel_at(cell: (u16, u16), cell_px: (f64, f64), scale: f64, delta: (f64, f64)) -> Command {
     let (x, y) = css_point(cell, cell_px, scale);
     let finite = |d: f64| if d.is_finite() { d } else { 0.0 };
     command(
@@ -479,4 +480,5 @@ pub fn wheel_at(cell: (u16, u16), cell_px: (u32, u32), scale: f64, delta: (f64, 
 }
 
 #[cfg(test)]
+#[path = "input/tests.rs"]
 mod tests;

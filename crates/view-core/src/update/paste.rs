@@ -12,8 +12,9 @@ use crate::msg::{Effect, RpcCall};
 /// Delivers one bracketed paste to whichever native surface owns the
 /// keyboard: the picker takes it into its filter, a `vim.fn.input()` prompt
 /// takes it as typed keys, the agent panel's composer takes it at its
-/// cursor, the browser tile into the address it is typing, and a surface
-/// that composes no text answers with a notice rather than swallowing it.
+/// cursor, the browser tile into its page in insert mode or into the address
+/// it is typing, and a surface that composes no text answers with a notice
+/// rather than swallowing it.
 ///
 /// One insertion, never a submission, whatever the text ends with: that a
 /// pasted trailing newline does not press `<CR>` is the whole reason

@@ -130,6 +130,13 @@ editing. Sharp on kitty, ghostty and other terminals that show pictures, in
 blocks elsewhere. `[media] mode = "handoff"` gives the player the whole
 terminal. Install `mpv` yourself; view tells you when it is missing.
 
+**A web page beside your code.** `:View browser open docs.rs` opens a page
+in a tile you drive with vim keys: `j` and `k` scroll, `i` types into the
+page, `H` and `L` go back and forward, and a click lands where you point. It
+runs a Chromium-family browser you already have, with a fresh private
+profile each time unless you ask to keep one. See
+[`docs/keymaps.md`](docs/keymaps.md#the-browser).
+
 **Fast where you feel it.** Launch, keypress and scroll are measured with
 your config loaded. See [Performance](#performance).
 
@@ -193,8 +200,6 @@ view brings together ideas from across the open-source community:
   whether tmux is in the way, whether `mpv` is installed, and a report to
   paste into an issue.
 - **Windows.** A first-class Windows Terminal experience.
-- **A web browser in a pane.** A vim-driven web browser beside your
-  code.
 
 Beyond the feature list there is one standing direction: syntax
 highlighting and LSP UI are drawn by view itself, one piece at a time.

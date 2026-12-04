@@ -640,6 +640,7 @@ crates/view-test-support/src/lib.rs 2 the two process-table probes off Linux, ea
 crates/view-test-support/src/reap.rs 3 the process-table reads and the kill a guard sends, each waited on to completion
 crates/view-tui/src/terminal.rs 1 the keyboard reader thread, not a process
 crates/view-tui/src/terminal/graphics.rs 1 the picture scaler thread, not a process
+crates/view/src/browser/run.rs 1 the browser, tied, ended and reaped when its tile closes
 crates/view/src/media.rs 1 the media player, tied, in its own job on windows from before it runs, and waited on to its exit while it holds the terminal
 crates/view/src/reattach.rs 1 the remote quit sent to the server a restart started on windows, tied, bounded by the engine shutdown timeout and killed on it
 crates/view/src/remote_guard.rs 2 an ssh probe, bounded by its own deadline and killed on it

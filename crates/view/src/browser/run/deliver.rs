@@ -1,0 +1,155 @@
+//! The run's deliverer: offers the page and each frame to the loop, newest
+//! first, and acks every frame the browser sent exactly once, when the loop
+//! took it or as soon as it was dropped.
+
+use std::sync::{Arc, PoisonError};
+
+use view_core::model::LiveFrame;
+use view_core::msg::Msg;
+
+use super::cdp;
+use super::{lock, Shared, RETRY};
+
+/// What the deliverer has to offer the loop: the newest frame not yet
+/// taken, with the id its ack carries, and the page as it stands now.
+#[derive(Default)]
+pub(super) struct Outbox {
+    frame: Option<(i64, Vec<u8>)>,
+    page: Option<(String, String)>,
+    closed: bool,
+}
+
+/// Releases the browser's next frame after the frame whose event carried
+/// `ack`.
+fn ack(shared: &Shared, ack: i64) {
+    let _ = shared.queue(&cdp::screencast_frame_ack(ack), true);
+}
+
+/// Hands a frame to the deliverer. The frame it replaces is acked, and so
+/// is this one when the run is stopped or over and nothing will take it.
+pub(super) fn post_frame(shared: &Shared, id: i64, jpeg: Vec<u8>) {
+    let dropped = {
+        let mut outbox = lock(&shared.outbox);
+        if outbox.closed || shared.stopped() {
+            Some(id)
+        } else {
+            outbox.frame.replace((id, jpeg)).map(|(old, _)| old)
+        }
+    };
+    shared.offered.notify_all();
+    if let Some(dropped) = dropped {
+        ack(shared, dropped);
+    }
+}
+
+/// Hands the page's address and title to the deliverer, replacing the ones
+/// not yet taken.
+pub(super) fn post_page(shared: &Shared, url: String, title: String) {
+    lock(&shared.outbox).page = Some((url, title));
+    shared.offered.notify_all();
+}
+
+/// Tells the deliverer the run is over.
+pub(super) fn close(shared: &Shared) {
+    lock(&shared.outbox).closed = true;
+    shared.offered.notify_all();
+}
+
+pub(super) fn spawn(shared: &Arc<Shared>) -> std::io::Result<()> {
+    let shared = Arc::clone(shared);
+    view_proc::spawn_thread("view-browser-frames", move || deliver(&shared)).map(drop)
+}
+
+/// Offers the page and each frame to the loop until the run ends. A frame
+/// is decoded here, offered until the loop takes it or a newer one arrives,
+/// and acked either way. A frame still waiting when the run ends is acked
+/// then.
+fn deliver(shared: &Shared) {
+    let stream = view_native::image::fresh_id();
+    let mut seq = 0_u64;
+    loop {
+        let (page, frame) = {
+            let mut outbox = lock(&shared.outbox);
+            while outbox.page.is_none()
+                && outbox.frame.is_none()
+                && !outbox.closed
+                && !shared.stopped()
+            {
+                outbox = shared
+                    .offered
+                    .wait(outbox)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            if outbox.closed || shared.stopped() {
+                let left = outbox.frame.take();
+                drop(outbox);
+                if let Some((id, _)) = left {
+                    ack(shared, id);
+                }
+                return;
+            }
+            (outbox.page.take(), outbox.frame.take())
+        };
+        if let Some((url, title)) = page {
+            offer(
+                shared,
+                |outbox| outbox.page.is_some(),
+                |shared| {
+                    shared.send(Msg::BrowserPage {
+                        generation: shared.generation,
+                        url: url.clone(),
+                        title: title.clone(),
+                    })
+                },
+            );
+        }
+        let Some((id, jpeg)) = frame else {
+            continue;
+        };
+        if let Some(image) = decode(shared, stream, &jpeg) {
+            seq += 1;
+            let frame = LiveFrame::new(stream, seq, Arc::new(image));
+            offer(
+                shared,
+                |outbox| outbox.frame.is_some(),
+                |shared| {
+                    shared.send(Msg::BrowserFrame {
+                        generation: shared.generation,
+                        frame: frame.clone(),
+                    })
+                },
+            );
+        }
+        ack(shared, id);
+    }
+}
+
+/// Calls `send` until it answers true, the run stops, or `superseded`
+/// says the outbox holds a newer message of the same kind.
+fn offer(shared: &Shared, superseded: fn(&Outbox) -> bool, send: impl Fn(&Shared) -> bool) {
+    loop {
+        if send(shared) {
+            return;
+        }
+        let outbox = lock(&shared.outbox);
+        if superseded(&outbox) || outbox.closed {
+            return;
+        }
+        let _ = shared
+            .offered
+            .wait_timeout(outbox, RETRY)
+            .unwrap_or_else(PoisonError::into_inner);
+        if shared.stopped() {
+            return;
+        }
+    }
+}
+
+/// The frame `jpeg` as picture `stream`, or `None` for one that does not
+/// decode or covers more pixels than the tile asked for.
+fn decode(shared: &Shared, stream: u32, jpeg: &[u8]) -> Option<view_core::model::DecodedImage> {
+    let image = view_native::image::decode_jpeg_bytes(stream, jpeg, || shared.stopped()).ok()?;
+    let (width, height) = lock(&shared.geometry).size();
+    let area = |w: u32, h: u32| u64::from(w) * u64::from(h);
+    (area(image.width, image.height) <= area(width, height)).then_some(image)
+}

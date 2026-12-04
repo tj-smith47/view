@@ -657,6 +657,24 @@ fn a_pasted_address_is_taken_whole_and_esc_drops_it() {
 }
 
 #[test]
+fn a_paste_in_insert_mode_reaches_the_page_as_text() {
+    for mut m in [floating(), windowed()] {
+        let generation = browser(&m).unwrap().generation();
+        let _ = press(&mut m, "i");
+        let effects = update(&mut m, Msg::Paste("two words\nand a line".to_owned()));
+        assert_eq!(
+            only_calls(&effects),
+            vec![BrowserCall::Text {
+                generation,
+                text: "two words\nand a line".to_owned(),
+            }]
+        );
+        assert!(notices(&m).is_empty(), "{:?}", notices(&m));
+        assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Insert);
+    }
+}
+
+#[test]
 fn ctrl_z_in_insert_mode_goes_to_the_page() {
     for mut m in [floating(), windowed()] {
         let generation = browser(&m).unwrap().generation();
@@ -847,7 +865,9 @@ fn a_terminal_resize_tells_the_browser_the_new_size() {
             },
         );
         let px = super::tile_px(&m);
+        let cells = super::page_cells(&m);
         assert_ne!(px, (0, 0));
+        assert_ne!(cells, (0, 0));
         let resized: Vec<_> = calls(&effects)
             .into_iter()
             .filter(|call| matches!(call, BrowserCall::Resize { .. }))
@@ -856,7 +876,14 @@ fn a_terminal_resize_tells_the_browser_the_new_size() {
             // the window keeps its size until nvim lays it out again
             assert!(resized.is_empty(), "{effects:?}");
         } else {
-            assert_eq!(resized, vec![BrowserCall::Resize { generation, px }]);
+            assert_eq!(
+                resized,
+                vec![BrowserCall::Resize {
+                    generation,
+                    px,
+                    cells
+                }]
+            );
         }
         let again = update(
             &mut m,
@@ -872,6 +899,33 @@ fn a_terminal_resize_tells_the_browser_the_new_size() {
             "{again:?}"
         );
     }
+}
+
+#[test]
+fn a_resize_is_sent_when_only_the_cells_change() {
+    let mut m = floating();
+    let generation = browser(&m).unwrap().generation();
+    let px = super::tile_px(&m);
+    let cells = super::page_cells(&m);
+    assert!(super::resize(&mut m).is_none(), "the size it was last told");
+    // the browser was last told these pixels over one column more, the
+    // way a picture held to the medium's cap keeps its pixels while the
+    // tile's cells change
+    let _ = super::browser_mut(&mut m)
+        .unwrap()
+        .note_size(px, (cells.0 + 1, cells.1));
+    let Some(Effect::Browser(call)) = super::resize(&mut m) else {
+        panic!("no resize when the cells changed");
+    };
+    assert_eq!(
+        call,
+        BrowserCall::Resize {
+            generation,
+            px,
+            cells
+        }
+    );
+    assert!(super::resize(&mut m).is_none());
 }
 
 #[test]

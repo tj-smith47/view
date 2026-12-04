@@ -1356,6 +1356,9 @@ pub fn run(
     // the tile's player plays inside this process, and is stopped on the
     // same ways out, a panic unwinding through here included
     let _tile_player = crate::media::pane::StopsThePlayer;
+    // the browser tile's browser, ended and its profile removed on the same
+    // ways out
+    let _tile_browser = crate::browser::StopsTheBrowser;
     // the opens asked for while a player runs, played as one run after it
     let mut held: Option<view_core::msg::TerminalLoan> = None;
 

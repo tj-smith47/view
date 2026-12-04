@@ -1292,6 +1292,7 @@ fn start() -> Result<()> {
             .binary
             .clone()
             .map(std::path::PathBuf::from),
+        resolved.browser.profile,
     );
     // a file look, and no load: libmpv is opened by the first run, off the
     // loop. A remote session plays nothing here, since its files are on

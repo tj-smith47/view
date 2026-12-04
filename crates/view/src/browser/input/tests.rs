@@ -199,7 +199,7 @@ fn a_drag_holds_its_buttons_and_a_double_click_counts_two() {
     let left = MouseButton::Left.bit();
     let drag = mouse_at(
         (1, 1),
-        (8, 16),
+        (8.0, 16.0),
         1.0,
         MouseButton::Left,
         MouseKind::Moved,
@@ -213,7 +213,7 @@ fn a_drag_holds_its_buttons_and_a_double_click_counts_two() {
     );
     let second = mouse_at(
         (1, 1),
-        (8, 16),
+        (8.0, 16.0),
         1.0,
         MouseButton::Left,
         MouseKind::Pressed,
@@ -223,7 +223,7 @@ fn a_drag_holds_its_buttons_and_a_double_click_counts_two() {
     assert_eq!(second.params["clickCount"], 2);
     let up = mouse_at(
         (1, 1),
-        (8, 16),
+        (8.0, 16.0),
         1.0,
         MouseButton::Left,
         MouseKind::Released,
@@ -303,24 +303,28 @@ fn every_named_key_the_notation_has_is_mapped() {
 #[test]
 fn cell_to_css_pixel_mapping_honours_scale() {
     assert_eq!(
-        css_point((0, 0), (8, 16), 1.0),
+        css_point((0, 0), (8.0, 16.0), 1.0),
         (4.0, 8.0),
         "the centre of the first cell"
     );
-    assert_eq!(css_point((10, 5), (8, 16), 2.0), (42.0, 44.0));
+    assert_eq!(css_point((10, 5), (8.0, 16.0), 2.0), (42.0, 44.0));
     assert_eq!(
-        css_point((10, 5), (8, 16), 0.0),
+        css_point((10, 5), (8.0, 16.0), 0.0),
         (84.0, 88.0),
         "an unusable scale reads as 1"
     );
-    assert_eq!(css_point((10, 5), (8, 16), f64::NAN), (84.0, 88.0));
-    assert_eq!(css_point((10, 5), (8, 16), -2.0), (84.0, 88.0));
-    let far = css_point((u16::MAX, u16::MAX), (u32::MAX, u32::MAX), 1.0);
+    assert_eq!(css_point((10, 5), (8.0, 16.0), f64::NAN), (84.0, 88.0));
+    assert_eq!(css_point((10, 5), (8.0, 16.0), -2.0), (84.0, 88.0));
+    let far = css_point(
+        (u16::MAX, u16::MAX),
+        (f64::from(u32::MAX), f64::from(u32::MAX)),
+        1.0,
+    );
     assert!(far.0.is_finite() && far.1.is_finite());
 
     let press = mouse_at(
         (10, 5),
-        (8, 16),
+        (8.0, 16.0),
         2.0,
         MouseButton::Left,
         MouseKind::Pressed,
@@ -335,7 +339,7 @@ fn cell_to_css_pixel_mapping_honours_scale() {
     );
     let release = mouse_at(
         (10, 5),
-        (8, 16),
+        (8.0, 16.0),
         2.0,
         MouseButton::Right,
         MouseKind::Released,
@@ -349,7 +353,7 @@ fn cell_to_css_pixel_mapping_honours_scale() {
     );
     let middle = mouse_at(
         (0, 0),
-        (8, 16),
+        (8.0, 16.0),
         1.0,
         MouseButton::Middle,
         MouseKind::Pressed,
@@ -359,7 +363,7 @@ fn cell_to_css_pixel_mapping_honours_scale() {
     assert_eq!(middle.params["buttons"], 4);
     let moved = mouse_at(
         (1, 1),
-        (8, 16),
+        (8.0, 16.0),
         1.0,
         MouseButton::None,
         MouseKind::Moved,
@@ -371,13 +375,13 @@ fn cell_to_css_pixel_mapping_honours_scale() {
         json!({ "type": "mouseMoved", "x": 12.0, "y": 24.0, "button": "none", "buttons": 0,
                 "modifiers": 0 })
     );
-    let wheel = wheel_at((1, 1), (8, 16), 1.0, (0.0, 120.0));
+    let wheel = wheel_at((1, 1), (8.0, 16.0), 1.0, (0.0, 120.0));
     assert_eq!(
         wheel.params,
         json!({ "type": "mouseWheel", "x": 12.0, "y": 24.0, "deltaX": 0.0, "deltaY": 120.0,
                 "modifiers": 0 })
     );
-    let bad = wheel_at((1, 1), (8, 16), 1.0, (f64::NAN, f64::INFINITY));
+    let bad = wheel_at((1, 1), (8.0, 16.0), 1.0, (f64::NAN, f64::INFINITY));
     assert_eq!(
         (bad.params["deltaX"].clone(), bad.params["deltaY"].clone()),
         (json!(0.0), json!(0.0))

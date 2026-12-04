@@ -32,7 +32,7 @@ pub const ROOT_REFUSAL: &str = "view: Chromium will not run sandboxed as root, a
 
 /// Why nothing is searched for on Windows: the pipe transport the browser
 /// is driven over is not wired there.
-pub const WINDOWS_ABSENT: &str = "view: the browser tile does not run on Windows in this build";
+pub const WINDOWS_ABSENT: &str = "view: the browser tile is not available on Windows yet";
 
 /// The packaging that confines a found browser, which may keep it from
 /// inheriting the pipe pair it is driven over.
@@ -46,7 +46,9 @@ pub enum Confinement {
 }
 
 impl Confinement {
-    fn word(self) -> &'static str {
+    /// The packaging's own name: `snap` or `flatpak`.
+    #[must_use]
+    pub fn word(self) -> &'static str {
         match self {
             Self::Snap => "snap",
             Self::Flatpak => "flatpak",
@@ -62,8 +64,9 @@ pub enum Detection {
     /// it is a snap or a Flatpak, so the spawn can warn that its debugging
     /// pipes may not survive the confinement.
     Found {
-        /// The program to run: a configured binary as named, or the file
-        /// the search found.
+        /// The program to run: a configured path as written, the file a
+        /// configured bare name resolved to on `PATH`, or the file the
+        /// search found.
         path: PathBuf,
         /// The confinement read from the path, `None` for a plain install.
         confinement: Option<Confinement>,
@@ -84,8 +87,9 @@ pub enum Detection {
 
 /// Which browser the tile would drive.
 ///
-/// `configured` is `[browser] binary`, used as named when it is an
-/// executable file (a bare name is looked for on `path_var`), and answered
+/// `configured` is `[browser] binary`, used as written when it is a path to
+/// an executable file, a bare name answered with the file it resolves to on
+/// `path_var`, and answered
 /// [`Detection::Absent`] with a reason naming it when it is not. Otherwise
 /// the first
 /// of [`CHROMIUM_NAMES`] found as an executable file in an absolute
@@ -127,8 +131,8 @@ fn detect_on(
         };
         return match resolved {
             Some(resolved) => Detection::Found {
-                path: named.to_path_buf(),
                 confinement: confinement_of(&resolved),
+                path: resolved,
             },
             None => Detection::Absent {
                 searched: vec![named.display().to_string()],
@@ -467,14 +471,18 @@ mod tests {
         touch(&dir.join("opt/odd/my-chrome"));
         let path = path_of(&[&dir.join("bin")]);
         let absolute = dir.join("opt/odd/my-chrome");
-        for named in [absolute.as_path(), Path::new("my-chrome")] {
+        let on_path = dir.join("bin/my-chrome");
+        for (named, resolved) in [
+            (absolute.as_path(), absolute.as_path()),
+            (Path::new("my-chrome"), on_path.as_path()),
+        ] {
             assert_eq!(
                 detect_on(false, Some(named), Some(&path), &[], false),
                 Detection::Found {
-                    path: named.to_path_buf(),
+                    path: resolved.to_path_buf(),
                     confinement: None
                 },
-                "{}",
+                "a bare name is answered with the file PATH resolved it to: {}",
                 named.display()
             );
             assert_eq!(

@@ -9,6 +9,14 @@ repository.workspace = true
 name = "view"
 path = "src/main.rs"
 
+# The browser tile's pipe test is its own fake browser: the run under test
+# starts this test binary through a link, and its `main` serves the
+# protocol when it sees the browser's arguments. libtest would refuse those
+# arguments, so the target runs its cases from its own `main`.
+[[test]]
+name = "browser_pipe"
+harness = false
+
 [lints]
 workspace = true
 

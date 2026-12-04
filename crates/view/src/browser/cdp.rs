@@ -145,8 +145,6 @@ pub enum Incoming {
     Response {
         /// The command's id.
         id: u64,
-        /// The page session the command was aimed at.
-        session: Option<String>,
         /// The result object, unparsed until a caller asks for a field.
         result: Box<RawValue>,
     },
@@ -154,8 +152,6 @@ pub enum Incoming {
     Error {
         /// The command's id.
         id: u64,
-        /// The page session the command was aimed at.
-        session: Option<String>,
         /// The protocol's error code.
         code: i64,
         /// Its message as it may be shown ([`display_url`] drops the same
@@ -197,14 +193,9 @@ pub fn decode(bytes: &[u8]) -> Result<Incoming, CdpError> {
         .transpose()?;
     match (envelope.id, envelope.method) {
         (Some(id), None) => match (envelope.result, envelope.error) {
-            (Some(result), None) => Ok(Incoming::Response {
-                id,
-                session,
-                result,
-            }),
+            (Some(result), None) => Ok(Incoming::Response { id, result }),
             (None, Some(error)) => Ok(Incoming::Error {
                 id,
-                session,
                 code: error.code,
                 message: display_cut(&error.message, MAX_ERROR_CHARS),
             }),
@@ -300,6 +291,7 @@ impl Framer {
     }
 
     /// The bytes of a partial message held now.
+    #[cfg(test)]
     #[must_use]
     pub fn held(&self) -> usize {
         self.held.len()
@@ -371,8 +363,9 @@ pub struct FrameMetadata {
 pub struct ScreencastFrame {
     /// The page session the frame came from.
     pub session: Option<String>,
-    /// The frame number `Page.screencastFrameAck` returns, the protocol's
-    /// own `sessionId` field of the event.
+    /// The event's own `sessionId` field, which [`screencast_frame_ack`]
+    /// hands back to release the next frame. It names the screencast
+    /// session the frame belongs to, unrelated to [`Self::session`].
     pub ack: i64,
     /// The JPEG bytes, at most [`MAX_FRAME_JPEG_BYTES`].
     pub jpeg: Vec<u8>,
@@ -441,6 +434,17 @@ pub enum Event {
         /// The session that ended.
         session: String,
     },
+    /// A new target, sent once [`discover_targets`] runs: a page opened
+    /// in a new tab or a popup among them.
+    TargetCreated {
+        /// The new target.
+        target_id: String,
+        /// The target whose page opened it, when one did.
+        opener: Option<String>,
+        /// Its URL as it stands at creation, often empty or `about:blank`
+        /// until its first navigation, cut at [`URL_MAX_BYTES`].
+        url: String,
+    },
     /// A target is gone, sent once [`discover_targets`] runs.
     TargetDestroyed {
         /// The target.
@@ -492,6 +496,18 @@ impl Incoming {
                 Event::TargetInfoChanged {
                     target_id: bounded_name("targetId", info.target_id)?,
                     title: display_title(&lossy_text(&info.title)),
+                    url: cut_bytes(info.url, URL_MAX_BYTES),
+                }
+            }
+            "Target.targetCreated" => {
+                let wire: TargetCreatedWire = parse_str(params)?;
+                let info = wire.target_info;
+                Event::TargetCreated {
+                    target_id: bounded_name("targetId", info.target_id)?,
+                    opener: info
+                        .opener_id
+                        .map(|opener| bounded_name("openerId", opener))
+                        .transpose()?,
                     url: cut_bytes(info.url, URL_MAX_BYTES),
                 }
             }
@@ -578,6 +594,20 @@ struct TargetInfoWire {
     // fail the whole event and leave the tile showing the previous page's
     // title and URL
     title: Box<RawValue>,
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetCreatedWire {
+    target_info: CreatedInfoWire,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatedInfoWire {
+    target_id: String,
+    opener_id: Option<String>,
     url: String,
 }
 
@@ -691,8 +721,8 @@ pub fn page_enable() -> Command {
 }
 
 /// `Target.setDiscoverTargets`, which turns on the
-/// `Target.targetInfoChanged`, `Target.targetCrashed` and
-/// `Target.targetDestroyed` events.
+/// `Target.targetCreated`, `Target.targetInfoChanged`,
+/// `Target.targetCrashed` and `Target.targetDestroyed` events.
 #[must_use]
 pub fn discover_targets() -> Command {
     command("Target.setDiscoverTargets", json!({ "discover": true }))
@@ -736,6 +766,18 @@ pub fn set_device_metrics(width: u32, height: u32, scale: f64) -> Command {
     )
 }
 
+/// `Target.closeTarget`: closes the page `target_id`.
+#[must_use]
+pub fn close_target(target_id: &str) -> Command {
+    command("Target.closeTarget", json!({ "targetId": target_id }))
+}
+
+/// `Browser.close`: the browser saves its profile and exits.
+#[must_use]
+pub fn browser_close() -> Command {
+    command("Browser.close", json!({}))
+}
+
 /// `Browser.setDownloadBehavior` denying every download.
 #[must_use]
 pub fn deny_downloads() -> Command {
@@ -757,8 +799,8 @@ pub fn start_screencast(max_width: u32, max_height: u32, quality: u8) -> Command
     )
 }
 
-/// `Page.screencastFrameAck` for the frame numbered `ack`, which releases
-/// the next frame.
+/// `Page.screencastFrameAck` for a frame whose event carried `ack` as its
+/// `sessionId`, which releases the next frame.
 #[must_use]
 pub fn screencast_frame_ack(ack: i64) -> Command {
     command("Page.screencastFrameAck", json!({ "sessionId": ack }))
@@ -797,37 +839,6 @@ pub fn insert_text(text: &str) -> Command {
     command("Input.insertText", json!({ "text": text }))
 }
 
-/// `Emulation.setEmulatedMedia` asking pages for `prefers-color-scheme`
-/// dark or light.
-#[must_use]
-pub fn emulate_color_scheme(dark: bool) -> Command {
-    let value = if dark { "dark" } else { "light" };
-    command(
-        "Emulation.setEmulatedMedia",
-        json!({ "features": [{ "name": "prefers-color-scheme", "value": value }] }),
-    )
-}
-
-/// `Page.createIsolatedWorld` in `frame_id`, named `world_name`. A script
-/// run there sees the page's DOM and none of its JavaScript.
-#[must_use]
-pub fn create_isolated_world(frame_id: &str, world_name: &str) -> Command {
-    command(
-        "Page.createIsolatedWorld",
-        json!({ "frameId": frame_id, "worldName": world_name }),
-    )
-}
-
-/// `Runtime.evaluate` of `expression` in the execution context
-/// `context_id`, its result returned by value.
-#[must_use]
-pub fn evaluate_in(context_id: i64, expression: &str) -> Command {
-    command(
-        "Runtime.evaluate",
-        json!({ "expression": expression, "contextId": context_id, "returnByValue": true }),
-    )
-}
-
 /// The `targetId` of a `Target.createTarget` reply.
 #[must_use]
 pub fn target_id(result: &RawValue) -> Option<String> {
@@ -840,19 +851,6 @@ pub fn target_id(result: &RawValue) -> Option<String> {
 pub fn session_id(result: &RawValue) -> Option<String> {
     let wire: SessionIdWire = parse_str(result).ok()?;
     bounded_name("sessionId", wire.session_id).ok()
-}
-
-/// The `executionContextId` of a `Page.createIsolatedWorld` reply.
-#[must_use]
-pub fn execution_context_id(result: &RawValue) -> Option<i64> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Wire {
-        execution_context_id: i64,
-    }
-    parse_str::<Wire>(result)
-        .ok()
-        .map(|wire| wire.execution_context_id)
 }
 
 /// The history entry `step` places from the current one in a
@@ -890,4 +888,5 @@ fn usable_scale(scale: f64) -> f64 {
 }
 
 #[cfg(test)]
+#[path = "cdp/tests.rs"]
 mod tests;

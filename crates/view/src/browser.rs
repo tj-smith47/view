@@ -1,68 +1,184 @@
 //! The browser tile's runner: the answer each of the tile's calls gets,
-//! and the Chrome DevTools Protocol messages view exchanges with a Chromium
-//! over the `--remote-debugging-pipe` transport, including the mapping from
-//! view's key notation and cell coordinates to the page's input events.
+//! the Chromium child that draws the page ([`run`]), and the Chrome
+//! DevTools Protocol messages view exchanges with it over the
+//! `--remote-debugging-pipe` transport, including the mapping from view's
+//! key notation and cell coordinates to the page's input events.
 //!
-//! No browser process is started: a start looks for a browser and ends the
-//! tile with what it found. Every byte a page can influence (titles, URLs,
-//! frame data) is read as hostile input and is bounded by the caps each
-//! module states.
+//! Every byte a page can influence (titles, URLs, frame data) is read as
+//! hostile input and is bounded by the caps each module states.
 
-// the protocol modules have no caller outside their own tests in this build
-#![cfg_attr(not(test), allow(dead_code))]
-
+#[cfg(unix)]
 pub(crate) mod cdp;
+#[cfg(unix)]
 pub(crate) mod input;
+#[cfg(unix)]
+pub(crate) mod run;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use view_core::msg::{BrowserCall, Msg};
-use view_native::browser::detect::{detect, notice, Detection};
+use view_native::config::BrowserProfile;
 
 use crate::wake::LoopSender;
 
-/// `[browser] binary`, recorded once at startup for the tile's runner.
-static BINARY: OnceLock<Option<PathBuf>> = OnceLock::new();
+/// `[browser] binary` and `[browser] profile`, recorded once at startup for
+/// the tile's runner.
+static CONFIG: OnceLock<(Option<PathBuf>, BrowserProfile)> = OnceLock::new();
 
-/// Records `[browser] binary` for every browser the tile asks for.
-pub(crate) fn configure(binary: Option<PathBuf>) {
-    let _ = BINARY.set(binary);
+/// Records `[browser] binary` and `[browser] profile` for every browser the
+/// tile asks for.
+pub(crate) fn configure(binary: Option<PathBuf>, profile: BrowserProfile) {
+    let _ = CONFIG.set((binary, profile));
 }
 
-/// Carries out `call`. No browser runs in this build, so a start looks for
-/// one on a thread of its own, since a search of `PATH` can wait on a hung
-/// mount, and that thread answers on `loop_tx` with the tile's end and the
-/// reason a person reads: no browser found, a root session refused, or a
-/// found browser that could not be started. Answers the end a start the
-/// host refused a thread for owes the tile, for the caller to route. Every
-/// other call names a browser that is not running and is answered with
-/// nothing. With no channel wired there is no one to tell.
-#[must_use]
-pub(crate) fn answer(call: BrowserCall, loop_tx: Option<LoopSender>) -> Option<Msg> {
-    let BrowserCall::Start { generation, .. } = call else {
-        return None;
-    };
-    let configured = BINARY.get().cloned().flatten();
-    let search = move || {
-        let ended = Msg::BrowserEnded {
-            generation,
-            reason: start_refusal(configured.as_deref()),
-        };
-        if let Some(tx) = loop_tx {
-            let _ = tx.send(ended);
+/// How long quitting waits for every browser still ending to be ended,
+/// reaped and its profile removed. The browser is tied to view, so one that
+/// takes longer ends with it.
+#[cfg(unix)]
+const STOP_BOUND: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The browser the tile shows, and the ones stopped that have not finished
+/// ending.
+#[cfg(unix)]
+#[derive(Default)]
+struct Runs {
+    current: Option<run::Run>,
+    ending: Vec<run::Run>,
+}
+
+#[cfg(unix)]
+impl Runs {
+    /// Stops the current run and keeps it until it has ended, letting go
+    /// of the ones that have.
+    fn retire(&mut self) {
+        if let Some(run) = self.current.take() {
+            run.stop();
+            self.ending.push(run);
         }
-    };
-    match view_proc::spawn_thread("view-browser-detect", search) {
-        Ok(_) => None,
-        Err(err) => Some(Msg::BrowserEnded {
-            generation,
-            reason: format!("view: the browser could not start a thread: {err}"),
-        }),
+        self.ending
+            .retain(|run| !run.wait_done(std::time::Duration::ZERO));
+    }
+
+    /// Stops the current run and waits up to `bound` in all for every run
+    /// to have ended, answering whether they all did.
+    fn finish(&mut self, bound: std::time::Duration) -> bool {
+        self.retire();
+        let deadline = std::time::Instant::now() + bound;
+        self.ending.retain(|run| {
+            !run.wait_done(deadline.saturating_duration_since(std::time::Instant::now()))
+        });
+        self.ending.is_empty()
     }
 }
 
-fn start_refusal(configured: Option<&Path>) -> String {
+#[cfg(unix)]
+static RUNS: std::sync::Mutex<Runs> = std::sync::Mutex::new(Runs {
+    current: None,
+    ending: Vec::new(),
+});
+
+/// Carries out `call`. Nothing here waits on the browser: a start hands the
+/// search and the spawn to a thread of the run's own, which answers on
+/// `loop_tx`, and every other call is queued for the run it names. Answers
+/// the end a start the host refused a thread for owes the tile, for the
+/// caller to route.
+#[cfg(unix)]
+#[must_use]
+pub(crate) fn answer(call: BrowserCall, loop_tx: Option<LoopSender>) -> Option<Msg> {
+    let mut runs = RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match call {
+        BrowserCall::Start {
+            generation,
+            url,
+            px,
+            cells,
+        } => {
+            runs.retire();
+            match run::start(generation, url, (px, cells), Box::new(find), sink(loop_tx)) {
+                Ok(run) => runs.current = Some(run),
+                Err(err) => {
+                    return Some(Msg::BrowserEnded {
+                        generation,
+                        reason: format!("view: the browser could not start a thread: {err}"),
+                    })
+                }
+            }
+        }
+        BrowserCall::Stop { generation }
+            if runs
+                .current
+                .as_ref()
+                .is_some_and(|run| run.generation() == generation) =>
+        {
+            runs.retire();
+        }
+        call => {
+            if let Some(run) = runs.current.as_ref() {
+                run.call(call);
+            }
+        }
+    }
+    None
+}
+
+/// The tile answered on a host whose browser transport is not built: a
+/// start ends at once with the notice saying so.
+#[cfg(not(unix))]
+#[must_use]
+pub(crate) fn answer(call: BrowserCall, _loop_tx: Option<LoopSender>) -> Option<Msg> {
+    let BrowserCall::Start { generation, .. } = call else {
+        return None;
+    };
+    Some(Msg::BrowserEnded {
+        generation,
+        reason: view_native::browser::detect::WINDOWS_ABSENT.to_owned(),
+    })
+}
+
+/// Stops the tile's browser when dropped, on every way out of the loop,
+/// waiting up to [`STOP_BOUND`] for it and every browser stopped before it
+/// to be reaped and their profiles removed.
+pub(crate) struct StopsTheBrowser;
+
+impl Drop for StopsTheBrowser {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let _ = RUNS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .finish(STOP_BOUND);
+        }
+    }
+}
+
+/// Where a run's messages go: the loop's channel, refusing a message only
+/// while it is full.
+#[cfg(unix)]
+fn sink(tx: Option<LoopSender>) -> run::Sink {
+    Box::new(move |msg| {
+        let Some(tx) = &tx else {
+            return true;
+        };
+        !matches!(
+            tx.try_send(msg),
+            Err(std::sync::mpsc::TrySendError::Full(_))
+        )
+    })
+}
+
+/// The browser `[browser]` names or the search finds, and view's browser
+/// folder in the state home, or the notice the tile ends with. Run on the
+/// run's own thread, since a search of `PATH` can wait on a hung mount.
+#[cfg(unix)]
+fn find() -> Result<run::Launch, String> {
+    use std::path::Path;
+    use view_native::browser::detect::{detect, notice, Detection};
+
+    let (configured, profile) = CONFIG.get().cloned().unwrap_or_default();
     let user = std::env::home_dir().map(|home| home.join("Applications"));
     let mut roots: Vec<&Path> = Vec::new();
     if cfg!(target_os = "macos") {
@@ -70,90 +186,94 @@ fn start_refusal(configured: Option<&Path>) -> String {
         roots.extend(user.as_deref());
     }
     let path_var = std::env::var_os("PATH");
-    reason(&detect(
-        configured,
+    let euid_is_root = rustix::process::geteuid().is_root();
+    let detection = detect(
+        configured.as_deref(),
         path_var.as_deref(),
         &roots,
-        euid_is_root(),
-    ))
-}
-
-/// The notice a start ends with after `detection`.
-fn reason(detection: &Detection) -> String {
-    match detection {
-        Detection::Found { path, .. } => format!(
-            "view: the browser at {} could not be started; this build does not run it yet",
-            path.display()
-        ),
-        other => notice(other).unwrap_or_else(|| {
+        euid_is_root,
+    );
+    let Detection::Found { path, confinement } = detection else {
+        return Err(notice(&detection).unwrap_or_else(|| {
             "view: no Chromium-family browser found. Install chromium or set [browser] binary"
                 .to_owned()
-        }),
-    }
+        }));
+    };
+    let state = view_native::paths::state_dir().ok_or_else(|| {
+        "view: the browser has no folder for its profile; set XDG_STATE_HOME or HOME".to_owned()
+    })?;
+    Ok(run::Launch {
+        binary: path,
+        confinement,
+        root: view_native::paths::cache_dir(&state).join("browser"),
+        persistent: profile == BrowserProfile::Persistent,
+    })
 }
 
-#[cfg(unix)]
-fn euid_is_root() -> bool {
-    rustix::process::geteuid().is_root()
-}
-
-#[cfg(not(unix))]
-fn euid_is_root() -> bool {
-    false
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
 
     #[test]
-    fn a_start_is_answered_from_a_thread_through_the_loop_channel() {
-        let (tx, rx) = std::sync::mpsc::sync_channel(4);
-        let start = BrowserCall::Start {
-            generation: 9,
-            url: "https://docs.rs".to_owned(),
-            px: (800, 600),
-        };
-        assert!(
-            answer(start, Some(LoopSender::new(tx))).is_none(),
-            "the loop thread answered the start itself"
-        );
-        let deadline = view_test_support::host_deadline(std::time::Duration::from_secs(10));
-        match rx.recv_timeout(deadline) {
-            Ok(Msg::BrowserEnded { generation, reason }) => {
-                assert_eq!(generation, 9);
-                assert!(reason.starts_with("view: "), "{reason}");
-            }
-            other => panic!("{other:?}"),
-        }
+    fn a_call_for_no_running_browser_is_answered_with_nothing() {
         assert!(answer(BrowserCall::Stop { generation: 9 }, None).is_none());
         assert!(answer(BrowserCall::Reload { generation: 9 }, None).is_none());
     }
 
     #[test]
-    fn a_found_an_absent_and_a_refused_browser_each_end_with_their_own_notice() {
-        let found = reason(&Detection::Found {
-            path: PathBuf::from("/opt/chromium"),
-            confinement: None,
-        });
+    fn the_sink_refuses_a_message_only_while_the_channel_is_full() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let send = sink(Some(LoopSender::new(tx)));
+        let page = || Msg::BrowserPage {
+            generation: 1,
+            url: String::new(),
+            title: String::new(),
+        };
+        assert!(send(page()));
+        assert!(!send(page()), "a full channel took the message");
+        drop(rx);
+        assert!(send(page()), "a closed channel is no one to wait for");
+        assert!(sink(None)(page()));
+    }
+
+    /// A run whose search waits until the sender it answers is dropped.
+    fn held_run(generation: u64) -> (run::Run, std::sync::mpsc::Sender<()>) {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let run = run::start(
+            generation,
+            "about:blank".to_owned(),
+            ((8, 8), (1, 1)),
+            Box::new(move || {
+                let _ = released.recv();
+                Err("released".to_owned())
+            }),
+            Box::new(|_| true),
+        )
+        .unwrap();
+        (run, release)
+    }
+
+    #[test]
+    fn quitting_waits_for_a_replaced_run_still_ending() {
+        let bound = view_test_support::host_deadline(std::time::Duration::from_secs(10));
+        let mut runs = Runs::default();
+        let (old, release_old) = held_run(1);
+        runs.current = Some(old);
+        runs.retire();
+        let (new, release_new) = held_run(2);
+        runs.current = Some(new);
+        assert_eq!(runs.ending.len(), 1, "the replaced run is let go");
+        drop(release_new);
+        assert!(runs.current.as_ref().unwrap().wait_done(bound));
         assert!(
-            found.contains("/opt/chromium could not be started"),
-            "{found}"
+            !runs.finish(std::time::Duration::ZERO),
+            "quitting did not wait for the run replaced before the current one"
         );
-        let absent = reason(&Detection::Absent {
-            searched: vec!["chromium".to_owned()],
-            reason: None,
-        });
-        assert!(absent.contains("searched chromium"), "{absent}");
-        assert!(
-            absent.contains("no Chromium-family browser found"),
-            "{absent}"
-        );
-        let refused = reason(&Detection::Refused(
-            view_native::browser::detect::ROOT_REFUSAL,
-        ));
-        assert_eq!(refused, view_native::browser::detect::ROOT_REFUSAL);
+        assert_eq!(runs.ending.len(), 1);
+        drop(release_old);
+        assert!(runs.finish(bound));
+        assert!(runs.ending.is_empty() && runs.current.is_none());
     }
 }

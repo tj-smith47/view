@@ -361,7 +361,7 @@ pub struct BrowserState {
     title: String,
     mode: BrowseMode,
     frame: Option<LiveFrame>,
-    px: (u32, u32),
+    size: ((u32, u32), (u16, u16)),
     pending: Option<char>,
     pressed: bool,
     typed: String,
@@ -377,7 +377,7 @@ impl BrowserState {
             title: String::new(),
             mode: BrowseMode::Normal,
             frame: None,
-            px: (0, 0),
+            size: ((0, 0), (0, 0)),
             pending: None,
             pressed: false,
             typed: String::new(),
@@ -485,9 +485,10 @@ impl BrowserState {
     }
 
     /// Notes that the browser was told the tile is `px` pixels wide and
-    /// high. `false` when that is the size it was last told.
-    pub fn note_px(&mut self, px: (u32, u32)) -> bool {
-        std::mem::replace(&mut self.px, px) != px
+    /// high over `cells` cells. `false` when that is the size it was last
+    /// told.
+    pub fn note_size(&mut self, px: (u32, u32), cells: (u16, u16)) -> bool {
+        std::mem::replace(&mut self.size, (px, cells)) != (px, cells)
     }
 
     /// The first key of a two-key command typed so far, taken: `g` of `gg`.
