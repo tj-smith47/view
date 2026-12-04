@@ -601,6 +601,36 @@ fn the_ring_moves_an_open_tile_and_the_music_plays_on() {
     assert!(moved_to_window, "no ring stop gave the tile a window");
 }
 
+/// A remote session's files are on the far machine, so audio opened there
+/// plays in no tile and lends no terminal, the same as the hand-off: the
+/// command line opens nothing, and the tree and the picker open the file as
+/// text in the far nvim.
+#[test]
+fn a_remote_session_plays_no_audio_in_the_tile() {
+    for mode in [MediaMode::Pane, MediaMode::Auto] {
+        let mut m = model(mode, true).with_remote(Some("box".to_owned()));
+        let effects = open(&mut m, &["a.flac"]);
+        assert!(effects.is_empty(), "{mode:?}: {effects:?}");
+        let effects = crate::update::open::dispatch(
+            &mut m,
+            vec![crate::native::open::OpenTarget {
+                path: PathBuf::from("a.flac"),
+                line: None,
+            }],
+            crate::msg::OpenIn::Current,
+        );
+        assert!(started(&effects).is_none(), "{mode:?}: {effects:?}");
+        assert!(!lends(&effects), "{mode:?}: {effects:?}");
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Rpc(RpcCall::OpenPicked { .. }))),
+            "{mode:?}: the file did not open as text: {effects:?}"
+        );
+        assert!(media(&m).is_none(), "{mode:?}");
+    }
+}
+
 fn resizes(effects: &[Effect]) -> Vec<(u64, (u32, u32))> {
     effects
         .iter()
@@ -1060,4 +1090,48 @@ fn the_ring_resizes_the_run_to_each_placement() {
         Some(&(generation, float_px)),
         "the float's size never came back: {seen:?}"
     );
+}
+
+/// A libmpv that is on the host and cannot be loaded hands the run's own
+/// paths to the full-screen player and clears the tile for the session: in
+/// `auto` with nothing said beyond the handoff, in `pane` with the notice
+/// that the tile is unavailable, carrying the loader's reason, once. The
+/// next open goes straight to the full-screen player.
+#[test]
+fn a_libmpv_that_does_not_load_hands_the_run_to_the_full_screen_player() {
+    for mode in [MediaMode::Auto, MediaMode::Pane] {
+        let mut m = model(mode, true);
+        let (generation, paths) = started(&open(&mut m, &["a.flac", "b.flac"])).unwrap();
+        let effects = update(
+            &mut m,
+            Msg::MediaEnded {
+                generation,
+                outcome: LoanOutcome::PaneUnavailable("wrong ELF class".to_string()),
+            },
+        );
+        assert!(media(&m).is_none(), "{mode:?}: the tile stayed open");
+        assert!(!m.media_pane_available, "{mode:?}");
+        let lent: Vec<Vec<PathBuf>> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::LendTerminal(TerminalLoan::Media { paths, .. }) => Some(paths.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lent, [paths], "{mode:?}");
+        let said = match mode {
+            MediaMode::Pane => vec![
+                "in-pane playback needs libmpv, and it did not load (wrong ELF class); \
+                 playing full screen (set [media] mode)"
+                    .to_string(),
+            ],
+            _ => Vec::new(),
+        };
+        assert_eq!(notices(&m), said, "{mode:?}");
+
+        let next = open(&mut m, &["c.flac"]);
+        assert!(started(&next).is_none(), "{mode:?}: the tile opened again");
+        assert!(lends(&next), "{mode:?}");
+        assert_eq!(notices(&m), said, "{mode:?}: the notice changed");
+    }
 }

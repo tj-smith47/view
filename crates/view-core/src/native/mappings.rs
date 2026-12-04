@@ -776,6 +776,18 @@ fn render_image_view_keys() -> String {
     render_overlay_table(&keys)
 }
 
+/// The media tile's keys as a markdown table, pinned to the page for the
+/// reason [`render_history_table`] is. The space is written `<Space>`, the
+/// way the page names every other key.
+#[cfg(test)]
+fn render_media_keys() -> String {
+    let keys: Vec<(&str, &str)> = crate::update::media::MEDIA_KEYS
+        .iter()
+        .map(|&(key, _, does)| (if key == " " { "<Space>" } else { key }, does))
+        .collect();
+    render_overlay_table(&keys)
+}
+
 /// A table of keys an overlay answers itself, one `(key, does)` row each.
 #[cfg(test)]
 fn render_overlay_table(keys: &[(&str, &str)]) -> String {
@@ -1263,6 +1275,18 @@ mod tests {
     #[test]
     fn image_view_keys_table_matches_the_docs() {
         let table = render_image_view_keys();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keymaps.md");
+        let text = std::fs::read_to_string(&path).expect("docs/keymaps.md must be readable");
+        assert!(
+            text.contains(&table),
+            "docs/keymaps.md is stale, it must carry:\n{table}"
+        );
+    }
+
+    /// The media tile's table, pinned the same way as the picker's.
+    #[test]
+    fn media_keys_table_matches_the_docs() {
+        let table = render_media_keys();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keymaps.md");
         let text = std::fs::read_to_string(&path).expect("docs/keymaps.md must be readable");
         assert!(

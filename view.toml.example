@@ -175,15 +175,19 @@ auto_restart = true        # false: surface a dead engine and wait for the modal
 enabled = false   # true: record this session's painted frames and input for rewind
 max_mb = 64       # memory the recording may hold; oldest whole frames are dropped past it
 
-# [media] hands the terminal to a media player when you open audio or video,
-# from the command line, the file tree or the picker, and takes it back when
-# the player exits. A player not found on your PATH is reported in a notice.
+# [media] plays audio you open from the command line, the file tree or the
+# picker in the media player beside your code when libmpv is installed on
+# Linux or macOS and loads, and otherwise hands the terminal to a media
+# player and takes it back when the player exits. Video always takes the
+# terminal. A player not found on your PATH is reported in a notice.
 
 [media]
 enabled = true    # false: audio and video open as text in the editor
 player = "mpv"    # the player program, by name on your PATH or by path
-mode = "auto"     # auto | pane | handoff: where the player plays. This build
-                  # hands it the terminal under all three
+mode = "auto"     # auto | pane | handoff: where audio plays. auto: in the
+                  # media player when libmpv is installed and player is
+                  # "mpv". pane: in the media player when libmpv is
+                  # installed. handoff: player takes the terminal
 
 # [image] shows a picture you open from the command line, the file tree or
 # the picker in view's picture viewer. Where the viewer sits is
@@ -392,9 +396,8 @@ anchor = "center"          # default: "center" under "overlay"; "right"
 
 [ui.surfaces.media]
 placement = "overlay"      # default: "overlay". "windowed" opens it as a
-                           # window of its own. This build opens nothing
-                           # here yet: audio and video take the terminal,
-                           # as [media] says
+                           # window of its own. Audio plays here as
+                           # [media] mode says
 anchor = "center"          # default: "center" under "overlay"; "right"
                            # under "windowed". overlay: center. windowed:
                            # left | right | top | bottom

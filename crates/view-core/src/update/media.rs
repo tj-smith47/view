@@ -8,6 +8,7 @@ use crate::msg::{Effect, LoanOutcome, MediaCall, MediaCommand, RpcCall};
 use crate::native::geometry::{NativeSurface, OverlayBox};
 use crate::native::keys::canonical;
 use crate::native::media_view::{MediaStatus, MediaViewState};
+use crate::native::open::MediaMode;
 use crate::native::submit_hold::Sequence;
 
 /// What one media key does.
@@ -26,7 +27,8 @@ pub(crate) enum MediaAction {
 /// `docs/keymaps.md`. [`media_key`] dispatches from it, matching each key
 /// in every spelling nvim reads as that key (the space is `<Space>`, the
 /// `<` is `<lt>`). The keys are mpv's own defaults, apart from `n` and `p`,
-/// which step the list as the picture viewer's do.
+/// which step the list as the picture viewer's do, and `<Esc>`, which
+/// leaves the tile as it leaves view's other surfaces.
 pub(crate) const MEDIA_KEYS: &[(&str, MediaAction, &str)] = &[
     (
         " ",
@@ -315,14 +317,25 @@ pub(super) fn frame(model: &mut Model, generation: u64, frame: LiveFrame) -> Vec
 
 /// Closes the tile once its run is over, with a notice when the player
 /// could not start or failed. The run is already over, so nothing is
-/// stopped.
+/// stopped. A tile whose library cannot be used is off for the session, and
+/// its run's paths go to the full-screen player.
 pub(super) fn ended(model: &mut Model, generation: u64, outcome: LoanOutcome) -> Vec<Effect> {
     if media(model).map(MediaViewState::generation) != Some(generation) {
         return Vec::new();
     }
     let mut effects: Vec<Effect> = release_window(model).into_iter().collect();
-    let _ = model.close_media_tile();
+    let closed = model.close_media_tile();
     model.dirty = true;
+    if let LoanOutcome::PaneUnavailable(why) = outcome {
+        model.media_pane_available = false;
+        if model.open.media_mode == MediaMode::Pane {
+            effects.extend(super::open::pane_unavailable(model, Some(&why)));
+        }
+        if let Some(state) = closed {
+            effects.push(super::open::lend_media(model, state.paths().to_vec()));
+        }
+        return effects;
+    }
     if let Some(notice) = super::open::loan_notice(outcome) {
         effects.extend(model.engine.record_native_notice(notice, false));
     }

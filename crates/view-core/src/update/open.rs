@@ -146,10 +146,12 @@ fn sort(model: &Model, targets: Vec<OpenTarget>) -> Sorted {
     sorted
 }
 
-/// What `play` tells a person whose `[media] mode = "pane"` this build
-/// cannot honour.
-const PANE_UNAVAILABLE: &str =
-    "in-pane playback needs libmpv; playing full screen (set [media] mode)";
+/// The start every notice that the tile is unavailable shares, which keeps
+/// one of them standing at a time.
+const PANE_UNAVAILABLE: &str = "in-pane playback needs libmpv";
+
+/// The rest of that notice.
+const PLAYING_FULL_SCREEN: &str = "playing full screen (set [media] mode)";
 
 /// Plays the whole batch of media in one run: in the media tile where
 /// `[media] mode` and this build allow it, and otherwise with the terminal
@@ -170,17 +172,46 @@ fn play(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> {
         MediaMode::Auto if pane && model.open.player == Path::new("mpv") => {
             return super::media::open_media(model, paths)
         }
-        MediaMode::Pane if audio => model
-            .engine
-            .record_native_notice_once(PANE_UNAVAILABLE, PANE_UNAVAILABLE.to_owned()),
+        MediaMode::Pane if audio => pane_unavailable(model, None),
         _ => Vec::new(),
     };
-    effects.push(Effect::LendTerminal(TerminalLoan::Media {
+    effects.push(lend_media(model, paths));
+    effects
+}
+
+/// Tells a person whose `[media] mode = "pane"` the tile cannot honour that
+/// audio plays full screen, with the loader's reason when libmpv is there
+/// and did not load. Nothing is said while such a notice stands, so the
+/// reason is not reworded away by the next open.
+pub(super) fn pane_unavailable(model: &mut Model, why: Option<&str>) -> Vec<Effect> {
+    let standing = model.engine.messages.entries.iter().any(|entry| {
+        entry.is_native()
+            && entry
+                .content()
+                .first()
+                .is_some_and(|(_, line)| line.starts_with(PANE_UNAVAILABLE))
+    });
+    if standing {
+        return Vec::new();
+    }
+    let text = match why {
+        Some(why) => {
+            format!("{PANE_UNAVAILABLE}, and it did not load ({why}); {PLAYING_FULL_SCREEN}")
+        }
+        None => format!("{PANE_UNAVAILABLE}; {PLAYING_FULL_SCREEN}"),
+    };
+    model
+        .engine
+        .record_native_notice_once(PANE_UNAVAILABLE, text)
+}
+
+/// Lends the terminal to `[media] player` for `paths`.
+pub(super) fn lend_media(model: &Model, paths: Vec<PathBuf>) -> Effect {
+    Effect::LendTerminal(TerminalLoan::Media {
         player: model.open.player.clone(),
         paths,
         kitty_graphics: model.caps.kitty_graphics,
-    }));
-    effects
+    })
 }
 
 /// Takes the screen back from a loan, with a notice when the player was
@@ -211,6 +242,9 @@ pub(super) fn loan_notice(outcome: LoanOutcome) -> Option<String> {
             format!("{} not found on PATH; set [media] player", player.display())
         }
         LoanOutcome::PlayerFailed(err) => format!("the media player did not start: {err}"),
+        LoanOutcome::PaneUnavailable(why) => {
+            format!("{PANE_UNAVAILABLE}, and it did not load ({why})")
+        }
         LoanOutcome::PlayerExited { code: Some(code) } => {
             format!("the media player exited with code {code}")
         }

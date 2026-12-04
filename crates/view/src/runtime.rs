@@ -1348,6 +1348,9 @@ pub fn run(
     // dropped on every way out of this function, ahead of the terminal's
     // restore, so a session ending mid-video stops the player first
     let mut playing: Option<crate::media::Playing> = None;
+    // the tile's player plays inside this process, and is stopped on the
+    // same ways out, a panic unwinding through here included
+    let _tile_player = crate::media::pane::StopsThePlayer;
     // the opens asked for while a player runs, played as one run after it
     let mut held: Option<view_core::msg::TerminalLoan> = None;
 

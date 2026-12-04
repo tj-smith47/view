@@ -3,6 +3,11 @@
 //! While the terminal is lent, nothing in view reads it or writes to it,
 //! and the engine's heartbeat is paused: the session is not watching the
 //! engine, so its silence in that time is not the engine's.
+//!
+//! The media tile's player, which keeps the terminal, lives in [`pane`].
+
+mod libmpv;
+pub(crate) mod pane;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -126,9 +131,13 @@ pub(crate) fn begin(
             }
             let lent = lend_stopped(&engine.heartbeat);
             view_tui::input::set_lent(true);
+            // music in the tile stops with the rest of view at `<C-z>` and
+            // plays on at `fg`, as it does in mpv run in a shell
+            let _ = pane::PlayerSlot::process().hold_for_suspend();
             if let Err(err) = term.suspend_until_continued() {
                 crate::vlog::log_with("loan", || format!("suspend failed: {err}"));
             }
+            pane::PlayerSlot::process().resume_after_suspend();
             end_input_loan(input);
             let unobserved = finish(&mut engine.heartbeat, lent, size);
             Began::Over(Msg::TerminalReturned(LoanOutcome::Resumed), unobserved)
@@ -238,8 +247,9 @@ impl Screen for Term {
     }
 }
 
-/// The player's command line: the video output the terminal can show, then
-/// every path after `--`, so a file named like an option is still a file.
+/// The player's command line: the video output the terminal can show, the
+/// options that keep it to the files it is given, then every path after
+/// `--`, so a file named like an option is still a file.
 fn player_command(player: &Path, paths: &[PathBuf], kitty_graphics: bool) -> Command {
     let mut command = Command::new(player);
     command
@@ -248,6 +258,11 @@ fn player_command(player: &Path, paths: &[PathBuf], kitty_graphics: bool) -> Com
         } else {
             "--vo=tct"
         })
+        .args(
+            pane::CONTAINED
+                .iter()
+                .map(|(name, value)| format!("--{name}={value}")),
+        )
         .arg("--")
         .args(paths);
     command
@@ -749,19 +764,70 @@ mod tests {
     #[test]
     fn player_command_uses_kitty_video_when_the_terminal_shows_pictures() {
         let command = player_command(Path::new("mpv"), &[PathBuf::from("a.mp4")], true);
-        assert_eq!(args(&command), ["--vo=kitty", "--", "a.mp4"]);
+        assert_eq!(
+            args(&command),
+            [
+                "--vo=kitty",
+                "--ytdl=no",
+                "--access-references=no",
+                "--demuxer-lavf-o=protocol_whitelist=[file,crypto,data]",
+                "--",
+                "a.mp4"
+            ]
+        );
     }
 
     #[test]
     fn player_command_falls_back_to_text_cells() {
         let command = player_command(Path::new("mpv"), &[PathBuf::from("a.mp4")], false);
-        assert_eq!(args(&command), ["--vo=tct", "--", "a.mp4"]);
+        assert_eq!(
+            args(&command),
+            [
+                "--vo=tct",
+                "--ytdl=no",
+                "--access-references=no",
+                "--demuxer-lavf-o=protocol_whitelist=[file,crypto,data]",
+                "--",
+                "a.mp4"
+            ]
+        );
     }
 
     #[test]
     fn player_command_ends_options_before_paths() {
         let command = player_command(Path::new("mpv"), &[PathBuf::from("-x.mp4")], false);
-        assert_eq!(args(&command), ["--vo=tct", "--", "-x.mp4"]);
+        assert_eq!(
+            args(&command),
+            [
+                "--vo=tct",
+                "--ytdl=no",
+                "--access-references=no",
+                "--demuxer-lavf-o=protocol_whitelist=[file,crypto,data]",
+                "--",
+                "-x.mp4"
+            ]
+        );
+    }
+
+    /// The full-screen player is kept to the files it is given, as the
+    /// tile's is: a file cannot make it look a URL up, follow a reference to
+    /// another file such as a playlist's entries, or open anything but local
+    /// files in what the demuxer reads.
+    #[test]
+    fn player_command_keeps_the_player_to_the_files_it_is_given() {
+        let command = player_command(Path::new("mpv"), &[PathBuf::from("a.flac")], false);
+        let args = args(&command);
+        let paths_at = args.iter().position(|arg| *arg == "--").unwrap();
+        for wanted in [
+            "--ytdl=no",
+            "--access-references=no",
+            "--demuxer-lavf-o=protocol_whitelist=[file,crypto,data]",
+        ] {
+            assert!(
+                args[..paths_at].contains(&OsStr::new(wanted)),
+                "{wanted} is missing from {args:?}"
+            );
+        }
     }
 
     #[test]
@@ -769,7 +835,18 @@ mod tests {
         let paths = ["a.mp4", "b.ogg"].map(PathBuf::from);
         let command = player_command(Path::new("/opt/mpv"), &paths, false);
         assert_eq!(command.get_program(), "/opt/mpv");
-        assert_eq!(args(&command), ["--vo=tct", "--", "a.mp4", "b.ogg"]);
+        assert_eq!(
+            args(&command),
+            [
+                "--vo=tct",
+                "--ytdl=no",
+                "--access-references=no",
+                "--demuxer-lavf-o=protocol_whitelist=[file,crypto,data]",
+                "--",
+                "a.mp4",
+                "b.ogg"
+            ]
+        );
     }
 
     /// A loop channel of the session's own size, and its sender.
@@ -935,7 +1012,10 @@ mod tests {
         assert_eq!(exit_of(&rx), LoanOutcome::PlayerExited { code: Some(0) });
         drop(playing);
         let recorded = std::fs::read(&argv).expect("the fake records its arguments");
-        assert_eq!(recorded, b"--vo=tct\0--\0a.mp4\0");
+        assert_eq!(
+            recorded,
+            b"--vo=tct\0--ytdl=no\0--access-references=no\0--demuxer-lavf-o=protocol_whitelist=[file,crypto,data]\0--\0a.mp4\0"
+        );
     }
 
     /// A stop that arrives while the player runs, as a `SIGTERM` or

@@ -1284,6 +1284,10 @@ fn start() -> Result<()> {
         .with_tree_icons(resolved.ui.tree_icons.value)
         .with_tile_titles(resolved.ui.tile_titles.value.clone());
     model.open = open;
+    // a file look, and no load: libmpv is opened by the first run, off the
+    // loop. A remote session plays nothing here, since its files are on
+    // the far machine
+    model.media_pane_available = cli.remote.is_none() && media::pane::installed();
     session.mark(&mut model);
     if resolved.tables.dvr.enabled {
         model

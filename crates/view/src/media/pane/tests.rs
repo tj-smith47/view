@@ -1,0 +1,511 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::*;
+
+/// A libmpv the loader cannot find reads as unavailable: by the file
+/// look startup makes, by the loader, and by a run, which ends at once
+/// with the reason and starts no player.
+#[test]
+fn a_missing_libmpv_reads_as_unavailable() {
+    let dir = view_test_support::ScratchDir::new("media-pane-missing").unwrap();
+    let absent = ["libmpv-absent.so.9"];
+    assert!(!installed_in(&[dir.path().to_path_buf()], &absent, None));
+    assert!(!installed_in(
+        &[dir.path().to_path_buf()],
+        &absent,
+        Some(b"libc.so.6\0libm.so.6\0")
+    ));
+    let why = libmpv::load(&absent)
+        .err()
+        .expect("an absent library loaded");
+    assert!(why.contains("libmpv-absent.so.9"), "{why}");
+
+    // a file of that name that is no library is found by the look and
+    // refused by the loader, with its reason
+    std::fs::write(dir.join("libmpv-absent.so.9"), b"not a library").unwrap();
+    assert!(installed_in(&[dir.path().to_path_buf()], &absent, None));
+    let broken = dir.join("libmpv-absent.so.9");
+    let broken = broken.to_str().unwrap();
+    assert!(libmpv::load(&[broken]).is_err());
+
+    let (tx, rx) = mpsc::channel();
+    let options = PaneOptions::SESSION.with_library(|| Err("not here".to_owned()));
+    let run = start(
+        3,
+        vec![PathBuf::from("a.flac")],
+        options,
+        Box::new(move |msg| {
+            let _ = tx.send(msg);
+            true
+        }),
+    )
+    .unwrap();
+    let deadline = view_test_support::host_deadline(Duration::from_secs(5));
+    match rx.recv_timeout(deadline) {
+        Ok(Msg::MediaEnded {
+            generation: 3,
+            outcome: LoanOutcome::PaneUnavailable(why),
+        }) => assert_eq!(why, "not here"),
+        other => panic!("expected the run to end with the reason, got {other:?}"),
+    }
+    assert!(run.wait_done(deadline));
+    assert!(
+        matches!(
+            rx.recv_timeout(deadline),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ),
+        "a run that never started sent more than its end"
+    );
+}
+
+/// Each of the tile's commands runs the mpv command a person would type
+/// at mpv's own console for that key.
+#[test]
+fn a_command_maps_to_mpv_command_args() {
+    let cases: &[(MediaCommand, &[&str])] = &[
+        (MediaCommand::TogglePause, &["cycle", "pause"]),
+        (
+            MediaCommand::Seek { seconds: -5 },
+            &["seek", "-5", "relative"],
+        ),
+        (
+            MediaCommand::Seek { seconds: 60 },
+            &["seek", "60", "relative"],
+        ),
+        (MediaCommand::Volume { percent: 2 }, &["add", "volume", "2"]),
+        (
+            MediaCommand::Volume { percent: -2 },
+            &["add", "volume", "-2"],
+        ),
+        (MediaCommand::ToggleMute, &["cycle", "mute"]),
+        (MediaCommand::Step { delta: 1 }, &["playlist-next"]),
+        (MediaCommand::Step { delta: -1 }, &["playlist-prev"]),
+        (
+            MediaCommand::Step { delta: 3 },
+            &["add", "playlist-pos", "3"],
+        ),
+    ];
+    for &(cmd, words) in cases {
+        assert_eq!(
+            command_args(cmd).as_deref(),
+            Some(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>()[..]),
+            "{cmd:?}"
+        );
+    }
+}
+
+/// A position that moves alone is reported at most once per
+/// [`STATUS_PACE`], and any other change at once.
+#[test]
+fn a_moving_position_is_reported_at_the_status_pace() {
+    let start = Instant::now();
+    let mut report = Report::new(2);
+    assert_eq!(report.ready(start), None, "nothing was heard yet");
+    report.take(VOLUME, Value::Double(80.0));
+    report.take(TIME_POS, Value::Double(0.1));
+    let first = report.ready(start).expect("the first status");
+    report.delivered(true, start);
+    assert_eq!((first.volume, first.position_ms, first.count), (80, 100, 2));
+    report.take(TIME_POS, Value::Double(0.2));
+    let soon = start + STATUS_PACE / 2;
+    assert_eq!(report.ready(soon), None, "a moved position waits");
+    assert_eq!(report.due(soon), Some(STATUS_PACE / 2));
+    report.take(MUTE, Value::Flag(true));
+    let muted = report.ready(soon).expect("a mute goes out at once");
+    report.delivered(true, soon);
+    assert!(muted.muted);
+    assert_eq!(muted.position_ms, 200);
+    report.take(TIME_POS, Value::Double(0.3));
+    let later = soon + STATUS_PACE;
+    assert_eq!(report.ready(later).map(|s| s.position_ms), Some(300));
+    report.delivered(true, later);
+    assert_eq!(report.ready(later), None, "nothing changed since");
+}
+
+/// A status the sink did not take is offered again [`STATUS_PACE`] later,
+/// though nothing changed since: a paused player sends nothing that would
+/// replace it.
+#[test]
+fn a_status_the_sink_did_not_take_is_offered_again() {
+    let start = Instant::now();
+    let mut report = Report::new(1);
+    report.take(PAUSE, Value::Flag(false));
+    assert!(report.ready(start).is_some());
+    report.delivered(true, start);
+    report.take(PAUSE, Value::Flag(true));
+    let paused = report.ready(start).expect("a pause goes out at once");
+    report.delivered(false, start);
+    assert_eq!(
+        report.due(start),
+        Some(STATUS_PACE),
+        "nothing waits to retry"
+    );
+    let soon = start + STATUS_PACE / 2;
+    assert_eq!(report.ready(soon), None, "the retry came early");
+    let later = start + STATUS_PACE;
+    assert_eq!(report.ready(later), Some(paused.clone()));
+    report.delivered(true, later);
+    assert_eq!(report.due(later), None);
+    assert_eq!(
+        report.ready(later),
+        None,
+        "a taken status was offered again"
+    );
+}
+
+/// The slot hands a call to the run it names and to no other, and a stop
+/// of the run it holds sends nothing back.
+#[test]
+fn the_slot_answers_only_the_run_it_holds() {
+    let options = PaneOptions::SESSION
+        .with_extra(&[("ao", "null")])
+        .with_library(|| Err("absent".to_owned()));
+    let slot = PlayerSlot::new(options);
+    let (tx, rx) = mpsc::channel();
+    let sink = move || -> Sink {
+        let tx = tx.clone();
+        Box::new(move |msg| {
+            let _ = tx.send(msg);
+            true
+        })
+    };
+    let refused = slot.call(
+        MediaCall::Start {
+            generation: 9,
+            paths: vec![PathBuf::from("a.flac")],
+            px: (10, 10),
+        },
+        sink(),
+    );
+    assert!(refused.is_none());
+    let deadline = view_test_support::host_deadline(Duration::from_secs(5));
+    match rx.recv_timeout(deadline) {
+        Ok(Msg::MediaEnded {
+            generation: 9,
+            outcome: LoanOutcome::PaneUnavailable(why),
+        }) => {
+            assert_eq!(why, "absent");
+        }
+        other => panic!("expected the run to end, got {other:?}"),
+    }
+    let _ = slot.call(MediaCall::Stop { generation: 8 }, sink());
+    assert!(
+        slot.run.lock().unwrap().is_some(),
+        "a stop for another run took this one"
+    );
+    let _ = slot.call(MediaCall::Stop { generation: 9 }, sink());
+    assert!(slot.run.lock().unwrap().is_none());
+    assert!(rx.try_recv().is_err(), "a stop answered");
+}
+
+use super::libmpv::stand_in::{self, Script};
+
+const STAND_IN: PaneOptions = PaneOptions::SESSION.with_library(stand_in::library);
+
+fn bound() -> Duration {
+    view_test_support::host_deadline(Duration::from_secs(5))
+}
+
+fn forward(tx: &mpsc::Sender<Msg>) -> Sink {
+    let tx = tx.clone();
+    Box::new(move |msg| {
+        let _ = tx.send(msg);
+        true
+    })
+}
+
+fn start_in(slot: &PlayerSlot, generation: u64, tx: &mpsc::Sender<Msg>) {
+    let refused = slot.call(
+        MediaCall::Start {
+            generation,
+            paths: vec![PathBuf::from("a.flac")],
+            px: (10, 10),
+        },
+        forward(tx),
+    );
+    assert!(refused.is_none());
+}
+
+fn waited_once(script: &Script) -> bool {
+    script.waits > 0
+}
+
+fn pause_sets(script: &Script) -> Vec<String> {
+    script
+        .commands
+        .iter()
+        .filter(|words| words[..2] == ["set", "pause"])
+        .map(|words| words[2].clone())
+        .collect()
+}
+
+/// A hold reads `pause` from the player when it is asked for: music the
+/// person paused a moment ago, before the player reported it, stays
+/// paused through the suspend and after it.
+#[test]
+fn a_hold_reads_the_pause_the_player_has() {
+    let _serial = stand_in::serial(Script::default());
+    let slot = PlayerSlot::new(STAND_IN);
+    let (tx, _rx) = mpsc::channel();
+    start_in(&slot, 1, &tx);
+    assert!(stand_in::until(bound(), waited_once));
+    stand_in::with(|script| script.paused = true);
+    assert!(
+        !slot.hold_for_suspend(),
+        "a hold paused music already paused"
+    );
+    slot.resume_after_suspend();
+    slot.stop_bounded();
+    assert!(stand_in::until(bound(), |s| s.destroyed == 1));
+    assert_eq!(stand_in::with(|s| pause_sets(s)), Vec::<String>::new());
+}
+
+/// Space and then `<C-z>` at once: the hold comes after the pause in the
+/// order they were typed, so it finds the music paused and leaves it so.
+#[test]
+fn a_hold_after_a_pause_key_leaves_the_music_paused() {
+    let _serial = stand_in::serial(Script::default());
+    let slot = PlayerSlot::new(STAND_IN);
+    let (tx, _rx) = mpsc::channel();
+    start_in(&slot, 1, &tx);
+    assert!(stand_in::until(bound(), waited_once));
+    let _ = slot.call(
+        MediaCall::Command {
+            generation: 1,
+            cmd: MediaCommand::TogglePause,
+        },
+        forward(&tx),
+    );
+    let _ = slot.hold_for_suspend();
+    slot.resume_after_suspend();
+    slot.stop_bounded();
+    assert!(stand_in::until(bound(), |s| s.destroyed == 1));
+    assert!(stand_in::with(|s| s.paused), "the music played on");
+}
+
+/// A hold pauses playing music and the resume plays it again; a player
+/// that does not answer the hold within its bound does not keep the
+/// suspend waiting, and the resume still plays again what the hold
+/// paused once the player got to it.
+#[test]
+fn a_hold_pauses_within_its_bound_and_the_resume_plays_again() {
+    let _serial = stand_in::serial(Script::default());
+    let slot: &'static PlayerSlot = Box::leak(Box::new(PlayerSlot::new(STAND_IN)));
+    let (tx, _rx) = mpsc::channel();
+    start_in(slot, 1, &tx);
+    assert!(stand_in::until(bound(), waited_once));
+    assert!(slot.hold_for_suspend());
+    slot.resume_after_suspend();
+    assert!(stand_in::until(bound(), |s| pause_sets(s) == ["yes", "no"]));
+
+    // a player stuck in a command answers no hold
+    stand_in::with(|script| script.hang_commands = true);
+    let _ = slot.call(
+        MediaCall::Command {
+            generation: 1,
+            cmd: MediaCommand::ToggleMute,
+        },
+        forward(&tx),
+    );
+    assert!(stand_in::until(bound(), |s| s.commands.last()
+        == Some(&vec!["cycle".to_owned(), "mute".to_owned()])));
+    let (held_tx, held) = mpsc::channel();
+    std::thread::spawn(move || {
+        let asked = Instant::now();
+        let paused = slot.hold_for_suspend();
+        let _ = held_tx.send((paused, asked.elapsed()));
+    });
+    let answer = held.recv_timeout(bound());
+    stand_in::with(|script| script.hang_commands = false);
+    let (paused, waited) = answer.expect("the hold waited on a stuck player");
+    assert!(!paused);
+    assert!(waited < bound(), "the hold took {waited:?}");
+    slot.resume_after_suspend();
+    assert!(stand_in::until(bound(), |s| pause_sets(s) == ["yes", "no", "yes", "no"]));
+    slot.stop_bounded();
+    assert!(stand_in::until(bound(), |s| s.destroyed == 1));
+}
+
+/// Nothing reaches the player from another thread before it is set up:
+/// a hold asked for while it initializes waits for it in the order.
+#[test]
+fn nothing_reaches_a_player_before_it_is_initialized() {
+    let _serial = stand_in::serial(Script {
+        hang_init: true,
+        ..Script::default()
+    });
+    let slot = PlayerSlot::new(STAND_IN);
+    let (tx, rx) = mpsc::channel();
+    start_in(&slot, 1, &tx);
+    assert!(stand_in::until(bound(), |s| s
+        .options
+        .iter()
+        .any(|(name, _)| name == "config")));
+    let (held_tx, held) = mpsc::channel();
+    let slot: &'static PlayerSlot = Box::leak(Box::new(slot));
+    std::thread::spawn(move || {
+        let _ = held_tx.send(slot.hold_for_suspend());
+    });
+    let answer = held.recv_timeout(bound());
+    stand_in::with(|script| script.hang_init = false);
+    assert_eq!(answer, Ok(false), "a hold reached a player still starting");
+    assert!(stand_in::until(bound(), waited_once));
+    assert_eq!(stand_in::with(|s| s.before_init), 0);
+
+    // a run stopped while its player starts plays nothing and says
+    // nothing
+    stand_in::with(|script| script.hang_init = true);
+    start_in(slot, 2, &tx);
+    assert!(stand_in::until(bound(), |s| !s.initialized && s.destroyed == 1));
+    let _ = slot.call(MediaCall::Stop { generation: 2 }, forward(&tx));
+    let waits = stand_in::with(|s| s.waits);
+    stand_in::with(|script| script.hang_init = false);
+    assert!(stand_in::until(bound(), |s| s.destroyed == 2));
+    assert_eq!(
+        stand_in::with(|s| s.waits),
+        waits,
+        "a stopped run waited on its player"
+    );
+    assert!(
+        rx.try_iter()
+            .all(|msg| !matches!(msg, Msg::MediaEnded { generation: 2, .. })),
+        "a stopped run said it ended"
+    );
+}
+
+/// Quitting while a player plays waits [`STOP_BOUND`] for it and no
+/// longer, even when the player hangs on its way out.
+#[test]
+fn quitting_waits_the_bound_for_a_player_that_hangs() {
+    let _serial = stand_in::serial(Script {
+        hang_destroy: true,
+        ticking: true,
+        ..Script::default()
+    });
+    let slot = PlayerSlot::new(STAND_IN);
+    let (tx, _rx) = mpsc::channel();
+    start_in(&slot, 1, &tx);
+    assert!(stand_in::until(bound(), waited_once));
+    let quit_at = Instant::now();
+    slot.stop_bounded();
+    let quit_took = quit_at.elapsed();
+    let destroyed = stand_in::with(|s| s.destroyed);
+    stand_in::with(|script| script.hang_destroy = false);
+    assert_eq!(destroyed, 0, "the player was gone before the quit returned");
+    assert!(quit_took >= STOP_BOUND, "the quit waited {quit_took:?}");
+    assert!(quit_took < bound(), "the quit waited {quit_took:?}");
+    assert!(stand_in::until(bound(), |s| s.destroyed == 1));
+}
+
+/// A run whose worker panics ends with a reason, and its player is
+/// destroyed.
+#[test]
+fn a_panicking_run_ends_with_a_reason() {
+    let _serial = stand_in::serial(Script {
+        ticking: true,
+        ..Script::default()
+    });
+    let (tx, rx) = mpsc::channel();
+    let run = start(
+        5,
+        vec![PathBuf::from("a.flac")],
+        STAND_IN,
+        Box::new(move |msg| {
+            assert!(!matches!(msg, Msg::MediaStatus { .. }), "a status");
+            let _ = tx.send(msg);
+            true
+        }),
+    )
+    .unwrap();
+    match rx.recv_timeout(bound()) {
+        Ok(Msg::MediaEnded {
+            generation: 5,
+            outcome: LoanOutcome::PlayerFailed(why),
+        }) => assert_eq!(why, "the player stopped unexpectedly"),
+        other => panic!("expected the run to end with a reason, got {other:?}"),
+    }
+    assert!(run.wait_done(bound()));
+    assert_eq!(stand_in::with(|s| s.destroyed), 1);
+}
+
+/// Once a run is stopped, nothing of it reaches the sink: a message from a
+/// run whose stop has returned is never handed over, whether the run was
+/// replaced or stopped alone.
+#[test]
+fn nothing_of_a_run_arrives_after_its_stop_returns() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let _serial = stand_in::serial(Script {
+        ticking: true,
+        ..Script::default()
+    });
+    let slot = PlayerSlot::new(STAND_IN);
+    let (tx, rx) = mpsc::channel();
+    let stopped_through = Arc::new(AtomicU64::new(0));
+    let late = Arc::new(Mutex::new(Vec::new()));
+    let sink = || -> Sink {
+        let (tx, stopped_through, late) =
+            (tx.clone(), Arc::clone(&stopped_through), Arc::clone(&late));
+        Box::new(move |msg| {
+            if let Msg::MediaStatus { generation, .. } | Msg::MediaEnded { generation, .. } = &msg {
+                if *generation <= stopped_through.load(Ordering::SeqCst) {
+                    late.lock().unwrap().push(msg.clone());
+                }
+            }
+            let _ = tx.send(msg);
+            true
+        })
+    };
+    let start = |generation| {
+        let call = MediaCall::Start {
+            generation,
+            paths: vec![PathBuf::from("a.flac")],
+            px: (10, 10),
+        };
+        assert!(slot.call(call, sink()).is_none());
+    };
+    let playing = |generation| loop {
+        match rx.recv_timeout(bound()) {
+            Ok(Msg::MediaStatus {
+                generation: got, ..
+            }) if got == generation => return,
+            Ok(_) => {}
+            Err(err) => panic!("run {generation} never played: {err:?}"),
+        }
+    };
+    for round in 0..20 {
+        let old = 2 * round + 1;
+        start(old);
+        playing(old);
+        start(old + 1);
+        stopped_through.store(old, Ordering::SeqCst);
+        playing(old + 1);
+        slot.stop_bounded();
+        stopped_through.store(old + 1, Ordering::SeqCst);
+    }
+    assert!(stand_in::until(bound(), |s| s.created == s.destroyed));
+    let late = late.lock().unwrap();
+    assert!(late.is_empty(), "after their stop: {late:?}");
+}
+
+/// A player whose config turned the terminal on and kept it on through
+/// the reset ends the run with the reason, before it plays.
+#[test]
+fn a_terminal_left_on_ends_the_run() {
+    let _serial = stand_in::serial(Script {
+        terminal: true,
+        ..Script::default()
+    });
+    let (tx, rx) = mpsc::channel();
+    let run = start(6, vec![PathBuf::from("a.flac")], STAND_IN, forward(&tx)).unwrap();
+    match rx.recv_timeout(bound()) {
+        Ok(Msg::MediaEnded {
+            generation: 6,
+            outcome: LoanOutcome::PlayerFailed(why),
+        }) => assert!(why.contains("terminal"), "{why}"),
+        other => panic!("expected the run to end with the reason, got {other:?}"),
+    }
+    assert!(run.wait_done(bound()));
+    let loaded = stand_in::with(|s| s.commands.iter().any(|w| w[0] == "loadfile"));
+    assert!(!loaded, "a player with the terminal on loaded a file");
+}

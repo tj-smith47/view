@@ -122,6 +122,14 @@ jobs:
           ENGINE_PIN=$(cat .engine-pin)
           nvim --version | head -1 | grep -F "${ENGINE_PIN#v}"
 
+      # the media tile's live tests (crates/view/tests/media_pane.rs) play
+      # through libmpv and make their fixtures with ffmpeg, and skip on a host
+      # without them; VIEW_MEDIA_TEST_REQUIRE_LIBMPV, exported below on this
+      # leg alone, turns that skip into a failure
+      - name: Install libmpv and ffmpeg (linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libmpv2 ffmpeg
+
       # A bash-only-visible nvim (POSIX-style GITHUB_PATH entry) passes the
       # bash check above but is invisible to CreateProcessW, which is how the
       # test suite actually spawns the engine. This pins the Windows-native
@@ -145,6 +153,9 @@ jobs:
             COMMENT_FRAMES_BASE=HEAD~1
           fi
           export COMMENT_FRAMES_BASE
+          if [ "$RUNNER_OS" = Linux ]; then
+            export VIEW_MEDIA_TEST_REQUIRE_LIBMPV=1
+          fi
           task ci
 
       # One host, not three: the sweep reads the same tracked text on every

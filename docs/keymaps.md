@@ -156,12 +156,60 @@ The viewer is a float by default. Under `[ui.surfaces.image]`,
 keys under [Resizing the sidebars](#resizing-the-sidebars) work there too.
 With `[image] enabled = false` a picture opens as text in the editor.
 
+## The media player
+
+Audio you open from the command line, the file tree or the picker plays in
+the media player beside your code when libmpv is installed. When one open
+names several files, the player plays them in the order they were named. The
+player's bottom edge shows whether it is playing, the position and the
+length, the title, the volume and the file's place in the list.
+
+| key | does |
+| --- | --- |
+| `<Space>` | pause, or play |
+| `<Left>` | back 5 seconds |
+| `<Right>` | forward 5 seconds |
+| `<Up>` | forward a minute |
+| `<Down>` | back a minute |
+| `9` | turn the volume down |
+| `0` | turn the volume up |
+| `m` | mute, or unmute |
+| `n` | play the next file |
+| `>` | play the next file |
+| `p` | play the previous file |
+| `<` | play the previous file |
+| `q` | stop and close the player |
+| `<Esc>` | stop and close the player, or in a window of its own go back to the window you came from |
+
+Apart from `n`, `p` and `<Esc>`, the keys are mpv's own. `n` and `p` step
+through the list as they do in the picture viewer.
+
+The player is a float by default. Under `[ui.surfaces.media]`,
+`placement = "windowed"` opens it in a window of its own, and the resize
+keys under [Resizing the sidebars](#resizing-the-sidebars) work there too.
+
+The player needs libmpv, on Linux or macOS. `[media] mode` says where audio
+plays. `"auto"` plays it in the player when libmpv is installed and
+`[media] player` is `"mpv"`. `"pane"` plays it in the player whenever libmpv
+is installed. `"handoff"` gives the whole terminal to `[media] player` until
+it exits. Without libmpv, on Windows, or where libmpv is installed and does
+not load, audio plays full screen in `[media] player`. Under `"pane"` a
+notice says so, and says why libmpv did not load. Video plays full screen in
+every mode.
+
+Your mpv config applies to the player, apart from its window, its terminal,
+its own keys and its IPC socket. The player stops at the end of the list. A
+file you open cannot make the player fetch a URL or open another file, as a
+playlist would, in the player or full screen. A URL you name yourself still
+plays. `<C-z>` pauses the music until `fg`. In a remote session audio opens
+as text, since the file is on the other machine.
+
 ## Ctrl-Z
 
 `<C-z>` puts view in the background from anywhere: a buffer, the tree, the
 picker, the agent panel, the message history, the key log, the picture
-viewer, a prompt and the screen rewind. `fg` brings view back to where you
-left it, as it was.
+viewer, the media player, a prompt and the screen rewind. `fg` brings view
+back to where you left it, as it was.
 
 In a buffer and on nvim's command line the key reaches nvim, and your own
 `<C-z>` mapping runs. In the tree, the picker, the picture viewer, a prompt

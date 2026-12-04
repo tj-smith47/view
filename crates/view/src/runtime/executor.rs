@@ -217,11 +217,24 @@ pub struct Executor<E: EngineOps> {
     /// The loop's terminal-loan channel, drained on the thread that owns
     /// `Term`. `None` drops a loan, which leaves the terminal where it is.
     loans: Option<mpsc::Sender<view_core::msg::TerminalLoan>>,
+    /// The media tile's player. The session's slot belongs to the process,
+    /// so a run outlives the executor an engine restart replaces.
+    player: &'static crate::media::pane::PlayerSlot,
 }
 
-/// Why a run the media tile asked for ended before it started, in the
-/// notice the tile raises: this binary carries no in-pane player.
-const NO_PANE_PLAYER: &str = "this build plays media full screen only";
+/// Where the media tile's player sends what it says, from its worker. A
+/// message that finds the loop's channel full is not taken, and the player
+/// offers it again, since waiting for room here could hold up a stop the
+/// loop thread is making. With no channel wired, or the loop gone, there is
+/// no one to tell, and the message counts as taken.
+fn media_sink(tx: Option<crate::wake::LoopSender>) -> crate::media::pane::Sink {
+    Box::new(move |msg| {
+        let Some(tx) = &tx else {
+            return true;
+        };
+        !matches!(tx.try_send(msg), Err(mpsc::TrySendError::Full(_)))
+    })
+}
 
 /// What the user is told when the confirming second look at `path`
 /// (`Effect::ReprobeExternalWrite`) could not be scheduled at all.
@@ -269,6 +282,7 @@ impl<E: EngineOps> Executor<E> {
             ai: None,
             ai_context: None,
             loans: None,
+            player: crate::media::pane::PlayerSlot::process(),
         }
     }
 
@@ -397,6 +411,14 @@ impl<E: EngineOps> Executor<E> {
     #[must_use]
     pub(crate) fn with_loans(mut self, tx: mpsc::Sender<view_core::msg::TerminalLoan>) -> Self {
         self.loans = Some(tx);
+        self
+    }
+
+    /// Plays the media tile through `player`, in place of the session's.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_player(mut self, player: &'static crate::media::pane::PlayerSlot) -> Self {
+        self.player = player;
         self
     }
 
@@ -845,17 +867,12 @@ impl<E: EngineOps> Executor<E> {
                 }
                 Flow::Continue
             }
-            // this binary carries no in-pane player, so a run asked for
-            // ends before it starts and the tile says why; the other calls
-            // name a run that never began
+            // the player's worker answers on the loop's channel; a start
+            // the host refused a thread for is answered here instead
             Effect::Media(call) => {
-                if let view_core::msg::MediaCall::Start { generation, .. } = call {
-                    self.route_loop_msg(Msg::MediaEnded {
-                        generation,
-                        outcome: view_core::msg::LoanOutcome::PlayerFailed(
-                            NO_PANE_PLAYER.to_owned(),
-                        ),
-                    });
+                let sink = media_sink(self.toast_timer.clone());
+                if let Some(msg) = self.player.call(call, sink) {
+                    self.route_loop_msg(msg);
                 }
                 Flow::Continue
             }
@@ -1597,25 +1614,31 @@ mod tests {
         }
     }
 
-    /// With no in-pane player in this binary, a run the media tile asks
-    /// for answers at once that it ended and why, so the tile closes with
-    /// a notice. The other calls name a run that never began and answer
-    /// nothing.
+    /// The executor hands the media tile's calls to its player: a run that
+    /// cannot open libmpv answers on the loop's channel that the tile is
+    /// unavailable and why, and a stop of that run answers nothing.
     #[test]
-    fn a_media_start_with_no_pane_player_answers_that_the_run_ended() {
+    fn a_media_call_reaches_the_player_and_its_end_reaches_the_loop() {
+        static PLAYER: crate::media::pane::PlayerSlot = crate::media::pane::PlayerSlot::new(
+            crate::media::pane::PaneOptions::SESSION.with_library(|| Err("absent".to_owned())),
+        );
         let ops = FakeOps::default();
         let (tx, rx) = mpsc::sync_channel(4);
-        let executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(tx));
+        let executor = Executor::new(&ops)
+            .with_toast_timer(crate::wake::LoopSender::new(tx))
+            .with_player(&PLAYER);
         let _ = executor.run(Effect::Media(view_core::msg::MediaCall::Start {
             generation: 7,
             paths: vec!["a.flac".into()],
             px: (400, 300),
         }));
-        match rx.try_recv() {
+        match rx.recv_timeout(view_test_support::host_deadline(
+            std::time::Duration::from_secs(5),
+        )) {
             Ok(Msg::MediaEnded {
                 generation: 7,
-                outcome: view_core::msg::LoanOutcome::PlayerFailed(why),
-            }) => assert_eq!(why, NO_PANE_PLAYER),
+                outcome: view_core::msg::LoanOutcome::PaneUnavailable(why),
+            }) => assert_eq!(why, "absent"),
             other => panic!("expected the run to end, got {other:?}"),
         }
         let _ = executor.run(Effect::Media(view_core::msg::MediaCall::Stop {
@@ -1623,7 +1646,7 @@ mod tests {
         }));
         assert!(
             rx.try_recv().is_err(),
-            "a stop answered a run that never began"
+            "a stop answered a run that had ended"
         );
     }
 }

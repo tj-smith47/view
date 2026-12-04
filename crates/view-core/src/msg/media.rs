@@ -41,6 +41,9 @@ pub enum LoanOutcome {
         /// `None` when a signal ended it.
         code: Option<i32>,
     },
+    /// The media tile's library is on this host and cannot be used, for the
+    /// loader's reason, so the tile cannot play anything this session.
+    PaneUnavailable(String),
 }
 
 /// What the media tile asks of the player that runs in it. Every call names

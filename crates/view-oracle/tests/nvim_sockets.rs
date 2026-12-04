@@ -445,6 +445,12 @@ const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[
         "the engine's socket is in the runtime directory, a socket scratch of \
          its own, and the home scratch holds config and state",
     ),
+    (
+        "view/tests/media_pane.rs",
+        "an_audio_file_opens_in_the_tile_and_q_leaves_no_player",
+        "the engine's socket is in the runtime directory, a socket scratch of \
+         its own, and the home scratch holds config, state and the audio file",
+    ),
 ];
 
 /// Every test function in `text` (all of it when `whole`) that puts a
