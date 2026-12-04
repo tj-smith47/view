@@ -296,6 +296,43 @@ impl BenchSession {
         self.pty.screen()
     }
 
+    /// Starts keeping the child's output bytes, up to `limit`, from the
+    /// next read on. The parsed screen drops what a terminal does not draw
+    /// as cells, such as a picture's pixels, so a row that has to see those
+    /// reads the bytes.
+    pub fn record_output(&mut self, limit: usize) {
+        self.pty.record_raw_output_up_to(limit);
+    }
+
+    /// Every byte kept since [`record_output`](Self::record_output), after
+    /// taking in what the child has written so far.
+    #[must_use]
+    pub fn output(&mut self) -> &[u8] {
+        self.pty.raw_output()
+    }
+
+    /// Blocks until `done` holds against the kept bytes, returning whether
+    /// it did within `timeout`. `done` is asked once against the bytes as
+    /// they stand, then again as each chunk of output arrives.
+    #[must_use]
+    pub fn wait_output(&mut self, timeout: Duration, mut done: impl FnMut(&[u8]) -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if done(self.pty.raw_output()) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            // returns once the next chunk has been read, or at the deadline
+            let mut first = true;
+            let _ = self
+                .pty
+                .wait_for_screen(left, |_| !std::mem::replace(&mut first, false));
+        }
+    }
+
     /// The child's OS pid, if the platform exposes one.
     #[must_use]
     pub fn pid(&self) -> Option<u32> {

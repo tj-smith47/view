@@ -106,6 +106,17 @@ view-oracle = { version = "0.0.1", path = "../view-oracle" }
 # the screen the emission loop's escapes leave, compared cell by cell with
 # the screen ratatui's own backend leaves
 vt100 = "0.16.2"
+# The live-tile bench rows find a tile and count its frames by reading the
+# bytes a frame writes. Test-only, so the test that feeds those readers a
+# frame this crate painted fails when the paint path changes and the
+# readers do not.
+view-bench = { version = "0.0.1", path = "../view-bench" }
+# Self dev-dependency: cargo's feature unification enables test-support for
+# every build of this package within a `cargo test` or `cargo bench`
+# session, so the paint_frame bench can drive a frame-probe terminal. No
+# normal build depends on view-tui as its own dev-dependency, so
+# test-support never leaks in.
+view-tui = { path = ".", features = ["test-support"] }
 
 # tests/input_buffered_reply.rs owns a pty of its own and puts it on
 # descriptor 0, so `has_buffered` can be asked about a real terminal

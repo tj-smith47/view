@@ -79,7 +79,8 @@ pub(super) fn run_cell(
     let outcome = match scenario.as_str() {
         #[cfg(unix)]
         "input_path" | "dvr_input" | "detach_input" | "output_path" | "ai_session_active"
-        | "ai_streaming" | "ai_composer" | "ai_fleet_active" => {
+        | "ai_streaming" | "ai_composer" | "ai_fleet_active" | "live_tile_input"
+        | "live_tile_output" => {
             let mut world = CellWorld::create(fixture)?;
             if scenario == "dvr_input" {
                 world.enable_dvr();

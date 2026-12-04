@@ -42,6 +42,13 @@
 //!   iteration, `KEYSTROKE_GAP`-paced): a prompt opening is a rare, one-shot
 //!   event, never a steady per-frame path, so there is no hot variant.
 //!
+//! `paint_frame_live_tile` is outside that set: a video's next frame in a
+//! tile on the right half of the grid, on a terminal that shows pictures
+//! and reads them from files, the frame the paint loop pays on the stream's
+//! cadence while a video plays beside the editor. Its figure includes the
+//! frame's build on its own thread (see the function's doc). It is a
+//! diagnostic of the live-tile output row and stands for no keystroke.
+//!
 //! All seven absorb terminal write syscalls into their writer, and all
 //! seven charge escape encoding: from the commit that gave view its own
 //! emission loop (`crates/view-tui/src/paint/emit.rs`) every row pays it,
@@ -519,6 +526,99 @@ fn bench_paint_frame_agent_composer(c: &mut Criterion) {
     group.finish();
 }
 
+/// The columns the live tile covers: the right half of the bench grid, the
+/// share a tile opened in a window on the right takes.
+const LIVE_TILE: Rect = Rect::new(WIDTH / 2, 0, WIDTH / 2, HEIGHT);
+
+/// The stream id the live tile's frames carry.
+const LIVE_STREAM: u32 = 4242;
+
+/// `model`'s surface with frame `seq` of a playing video over the tile,
+/// drawn from one of `pictures` so no frame shares its pixels with the
+/// frame before it.
+fn live_tile_surface(
+    model: &Model,
+    pictures: &[std::sync::Arc<view_core::model::DecodedImage>; 2],
+    seq: u64,
+) -> view_surface::Surface {
+    let picture = std::sync::Arc::clone(&pictures[usize::from(seq % 2 == 1)]);
+    let frame = view_core::model::LiveFrame::new(LIVE_STREAM, seq, picture);
+    let mut surface = view_surface::render(model);
+    surface.layers.push(view_surface::Layer::new(
+        view_surface::Rect::new(LIVE_TILE.y, LIVE_TILE.x, LIVE_TILE.width, LIVE_TILE.height),
+        view_surface::LayerKind::Live(frame),
+        model.caps,
+    ));
+    surface
+}
+
+/// A video's next frame in a tile on the right half of the grid, on the
+/// tier the live-tile bench rows answer: a terminal that shows pictures
+/// and reads them from files. The tile's cells are placeholders that name
+/// the stream and do not change, so the frame's cost is the paint thread's
+/// pass that starts the frame's build, the build itself (writing the
+/// frame's pixels to a file, on a thread of its own), and the pass after
+/// it that writes the command naming the file. The build is waited for
+/// inside the timed span, which the paint loop never does, so the figure
+/// is the whole of one frame's work and an upper bound on what the paint
+/// thread pays for it. The surface each frame is drawn from is rendered
+/// outside the timed span. The picture is sized to the tile's cells at the
+/// pixels a cell is assumed to show, so it is sent as it is, unscaled.
+fn bench_paint_frame_live_tile(c: &mut Criterion) {
+    let mut model = populated_model();
+    model.caps = view_core::model::TermCaps::from_probe(true, true, true)
+        .with_kitty_graphics(true)
+        .with_picture_files(true);
+    let (cell_w, cell_h) = model.caps.picture_cell_px();
+    let (px_w, px_h) = (
+        u32::from(LIVE_TILE.width) * cell_w,
+        u32::from(LIVE_TILE.height) * cell_h,
+    );
+    let picture = |fill: u8| {
+        std::sync::Arc::new(view_core::model::DecodedImage {
+            id: LIVE_STREAM,
+            width: px_w,
+            height: px_h,
+            rgba: std::sync::Arc::new(
+                [fill, fill / 2, 255 - fill, 255].repeat((px_w * px_h) as usize),
+            ),
+        })
+    };
+    let pictures = [picture(40), picture(200)];
+    let scratch = view_test_support::ScratchDir::new("paint-frame-live")
+        .expect("a directory for the frame files");
+    let dir = scratch.path().to_path_buf();
+    let mut term = view_tui::terminal::Term::frame_probe(model.caps);
+    term.probe_picture_dir(dir.clone());
+    let quiet = view_core::grid::GridDamage::default();
+    let mut seq = 1;
+    let first = live_tile_surface(&model, &pictures, seq);
+    let _ = model.take_paint_damage();
+    term.probe_paint(&model, &first, &view_core::grid::GridDamage::full())
+        .expect("the tile's first frame");
+    term.probe_wait_pictures();
+    term.probe_paint(&model, &first, &quiet)
+        .expect("the tile's first picture");
+
+    c.bench_function("paint_frame_live_tile", |b| {
+        b.iter_batched(
+            || {
+                seq += 1;
+                live_tile_surface(&model, &pictures, seq)
+            },
+            |surface| {
+                term.probe_paint(&model, black_box(&surface), &quiet)
+                    .expect("the frame that starts the build");
+                term.probe_wait_pictures();
+                term.probe_paint(&model, black_box(&surface), &quiet)
+                    .expect("the frame that sends the picture");
+            },
+            criterion::BatchSize::SmallInput,
+        );
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A `:confirm()`-shaped modal prompt, opened against an already painted
 /// grid: the `MsgShow` question followed by the `CmdlineShow` choice line,
 /// exactly the two-event sequence `update()`'s `Msg::Redraw` handler turns
@@ -593,6 +693,7 @@ criterion_group!(
     bench_paint_frame_crossterm,
     bench_paint_frame_cold,
     bench_paint_frame_agent_composer,
-    bench_paint_frame_prompt_overlay_open
+    bench_paint_frame_prompt_overlay_open,
+    bench_paint_frame_live_tile
 );
 criterion_main!(benches);

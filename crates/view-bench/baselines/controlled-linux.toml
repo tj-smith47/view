@@ -2,6 +2,12 @@ schema = 1
 engine_pin = "v0.12.4"
 machine_class = "controlled-linux"
 
+[withdrawn.live_tile_input.minimal]
+key_to_rpc_p99_us = "not yet recorded: the row was added without a measurement, and its first seat run on this class records it"
+
+[withdrawn.live_tile_output.minimal]
+p99_ms = "not yet recorded: the row was added without a measurement, and its first seat run on this class records it"
+
 [ai_fleet_active.minimal]
 key_to_rpc_p99_us = 59.638
 
@@ -27,6 +33,10 @@ open_paint_p99_ms = 1.2972730000000001
 
 [input_path.minimal]
 key_to_rpc_p99_us = 66.427
+
+[live_tile_input.minimal]
+
+[live_tile_output.minimal]
 
 [output_path.minimal]
 p99_ms = 0.12898

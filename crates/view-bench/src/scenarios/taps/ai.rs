@@ -152,6 +152,7 @@ fn sample_ai_composer(
         overhead,
         overhead_pace,
         paints: PaintSplit::default(),
+        skipped: 0,
     })
 }
 

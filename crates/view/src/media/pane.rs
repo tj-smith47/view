@@ -20,6 +20,10 @@ use super::libmpv::{self, Event, Format, Lib, Player, Value, Wake};
 #[path = "pane/render.rs"]
 mod render;
 
+#[cfg(any(test, feature = "bench-taps"))]
+#[path = "pane/stub.rs"]
+mod stub;
+
 /// The least time between two reports that differ only in the position: a
 /// status line reads in seconds, and mpv moves the position every audio
 /// frame.
@@ -95,9 +99,15 @@ fn library() -> Result<&'static Lib, String> {
 /// Whether libmpv is on this host, read from the file system alone: a few
 /// `stat` calls and, on Linux, one read of the loader's cache. A library that
 /// is present and cannot be loaded is found out by the first run, which ends
-/// with [`LoanOutcome::PaneUnavailable`] and the loader's reason.
+/// with [`LoanOutcome::PaneUnavailable`] and the loader's reason. A bench
+/// build with `VIEW_LIVE_STUB_FPS` set plays every run through the stub
+/// (the `stub` module), so it has a tile whatever the host holds.
 #[must_use]
 pub(crate) fn installed() -> bool {
+    #[cfg(feature = "bench-taps")]
+    if stub::fps().is_some() {
+        return true;
+    }
     installed_in(
         &search_dirs(),
         libmpv::LIBRARY_NAMES,
@@ -280,11 +290,12 @@ impl Shared {
         *stopped || sink(msg)
     }
 
-    /// Hands the run's end to `sink`, trying again while the loop's channel
-    /// is full, until it is taken or the run is stopped. The lock is let go
-    /// between tries, so a stop from the loop thread, which drains that
-    /// channel, is never held up by it.
-    fn send_end(&self, sink: &Sink, msg: &Msg) {
+    /// Hands `msg`, a run's end or a status the loop must not miss, to
+    /// `sink`, trying again while the loop's channel is full, until it is
+    /// taken or the run is stopped. The lock is let go between tries, so a
+    /// stop from the loop thread, which drains that channel, is never held
+    /// up by it.
+    fn send_until_taken(&self, sink: &Sink, msg: &Msg) {
         let mut stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
         while !*stopped && !sink(msg.clone()) {
             stopped = self
@@ -317,7 +328,8 @@ pub(crate) struct PaneRun {
 /// [`Msg::MediaStatus`] to `sink` as it plays, [`Msg::MediaFrame`] for each
 /// picture `video` lets it send, and one [`Msg::MediaEnded`] when it ends by
 /// itself or fails. Once [`PaneRun::stop`] returns, the run sends nothing
-/// more.
+/// more. A bench build with `VIEW_LIVE_STUB_FPS` set starts the stub
+/// producer in the player's place.
 ///
 /// # Errors
 ///
@@ -329,6 +341,10 @@ pub(crate) fn start(
     options: PaneOptions,
     sink: Sink,
 ) -> std::io::Result<PaneRun> {
+    #[cfg(feature = "bench-taps")]
+    if let Some(fps) = stub::fps() {
+        return stub::start(generation, video.px, stub::rate(fps, video.fps), sink);
+    }
     let (orders, received) = mpsc::channel();
     let (finished, done) = mpsc::channel();
     let shared = Arc::new(Shared {
@@ -355,7 +371,7 @@ pub(crate) fn start(
         });
         drop(finished);
         if let Some(outcome) = outcome {
-            worker.send_end(
+            worker.send_until_taken(
                 &sink,
                 &Msg::MediaEnded {
                     generation,

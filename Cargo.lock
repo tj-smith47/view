@@ -2897,10 +2897,12 @@ dependencies = [
  "signal-hook",
  "unicode-properties",
  "unicode-width",
+ "view-bench",
  "view-core",
  "view-oracle",
  "view-surface",
  "view-test-support",
+ "view-tui",
  "vt100",
  "windows-sys 0.61.2",
 ]

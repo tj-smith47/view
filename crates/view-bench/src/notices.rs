@@ -499,6 +499,11 @@ mod tests {
         ),
         ("flood.rs", TAKES_THEM_DOWN),
         (
+            "live_tile.rs",
+            "drives a session the taps preamble already spawned and cleared, and adds no \
+             spawn of its own",
+        ),
+        (
             "memory.rs",
             "the sample is the measured process's resident size, never a cell",
         ),
@@ -529,6 +534,11 @@ mod tests {
         (
             "taps/frame.rs",
             "pairs tap records a row already drained and drives no session",
+        ),
+        (
+            "taps/live.rs",
+            "opens the video tile on a session `taps::prepare` cleared before handing it \
+             over",
         ),
         ("taps/mod.rs", TAKES_THEM_DOWN),
     ];
@@ -621,6 +631,13 @@ mod tests {
             "None",
             "never spawned",
             "a test spec naming a program that cannot be spawned at all",
+        ),
+        (
+            "view-bench/src/scenarios/live_tile.rs",
+            "None",
+            "no operand",
+            "a shell that prints a terminal's bytes and never becomes an editor, so there is no \
+             view under it to measure",
         ),
         (
             "view-bench/src/scenarios/picker.rs",

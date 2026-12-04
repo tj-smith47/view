@@ -253,6 +253,17 @@ impl Streams {
         (ready, failure)
     }
 
+    /// Blocks until every frame being built has been handed over or its
+    /// thread has ended without one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn wait_for_builds(&mut self) {
+        for live in self.builds.values_mut() {
+            if live.build.built.is_none() {
+                live.build.built = live.build.bitmap.recv().ok();
+            }
+        }
+    }
+
     /// Whether a frame is still being built.
     pub(super) fn running(&self) -> bool {
         self.builds.values().any(|live| live.build.built.is_none())

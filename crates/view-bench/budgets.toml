@@ -113,6 +113,37 @@ decomposes = "echo.view_p99_ms"
 config = "fixture"
 fixtures = ["minimal"]
 
+# Typing in the editor while a video plays in a tile beside it. Both rows
+# inherit their tile-absent counterpart's bar, for the reason the AI rows
+# above do. The tile streams frames from the stub producer
+# (VIEW_LIVE_STUB_FPS), so the cell measures view's own frame path and no
+# decoder. The session answers the full tier: the terminal shows pictures
+# and reads them from files, which is what a person on a graphics terminal
+# gets, and where a video is capped at 30 frames a second, the rate the
+# stub is asked for. controlled-linux alone, the class CLASS_SCOPED arms
+# them on; their cells there are withdrawn until the seat run records them.
+[[budget]]
+spec_row = "view input path, video tile streaming on a graphics terminal: key event read from the terminal -> RPC bytes written"
+scenario = "live_tile_input"
+metric = "key_to_rpc_p99_us"
+max = 100.0
+classes = ["controlled-linux"]
+kind = "diagnostic"
+decomposes = "echo.view_p99_ms"
+config = "fixture"
+fixtures = ["minimal"]
+
+[[budget]]
+spec_row = "view output path, video tile streaming on a graphics terminal: redraw event parsed -> terminal write"
+scenario = "live_tile_output"
+metric = "p99_ms"
+max = 1.0
+classes = ["controlled-linux"]
+kind = "diagnostic"
+decomposes = "echo.view_p99_ms"
+config = "fixture"
+fixtures = ["minimal"]
+
 # The key path with the engine reached over a detachable session's socket,
 # on controlled-linux alone, the class CLASS_SCOPED arms it on, at the bar
 # the input-path row above carries.

@@ -119,25 +119,6 @@ impl Damage {
         self.covers(area.y.saturating_add(row))
     }
 
-    /// Whether this damage repaints something, and nothing outside `rows`.
-    ///
-    /// Containment rather than set equality, because the bench taps use it
-    /// to attribute a repaint to what it covers: a frame that also repaints
-    /// a row outside the region asked about was driven by something else as
-    /// well, and attributing it whole to that region would explain away a
-    /// paint nothing accounts for. The other direction is not the same
-    /// question and must not be asserted -- a panel repaints the rows its
-    /// content changed on, which is one row for a composer keystroke and
-    /// the whole transcript window for a streamed chunk, and both are
-    /// repaints the panel explains.
-    #[must_use]
-    pub fn covers_only(&self, rows: &[u16]) -> bool {
-        !self.full
-            && !self.rows.is_empty()
-            && !rows.is_empty()
-            && self.rows.iter().all(|row| rows.contains(row))
-    }
-
     /// The damage covering every row either input covers.
     #[must_use]
     pub fn union(&self, other: &Self) -> Self {
@@ -794,24 +775,84 @@ fn push_changed_rows(
 
 /// The terminal-space rows the agent panel covers, empty when this frame
 /// paints no panel.
-///
-/// Only the bench taps ask: a frame whose whole damage is these rows is a
-/// repaint the streamed turn explains, and one that reaches past them is
-/// not (see [`Damage::covers_only`]). The answer itself is unconditional so
-/// the shipped test run keeps proving it, rather than only the builds that
-/// carry the taps.
 #[must_use]
 pub fn agent_panel_rows(surface: &Surface) -> Vec<u16> {
-    let mut rows = Vec::new();
-    for layer in &surface.layers {
-        if !matches!(layer.kind, LayerKind::Ai(_)) {
-            continue;
+    agent_panel_rects(surface)
+        .iter()
+        .flat_map(|rect| rect.y..rect.bottom())
+        .collect()
+}
+
+/// The terminal-space cells the agent panel covers, empty when this frame
+/// paints no panel.
+///
+/// Only the bench taps ask: a frame whose every changed cell lies inside
+/// the panel is a repaint the streamed turn explains, and one that changes
+/// a cell beside it is not (see [`Shadow::changes_only_inside`]). The
+/// answer itself is unconditional so the shipped test run keeps proving
+/// it, rather than only the builds that carry the taps.
+#[must_use]
+pub fn agent_panel_rects(surface: &Surface) -> Vec<ratatui::layout::Rect> {
+    surface
+        .layers
+        .iter()
+        .filter(|layer| matches!(layer.kind, LayerKind::Ai(_)))
+        .map(|layer| {
+            ratatui::layout::Rect::new(
+                layer.rect.col,
+                layer.rect.row,
+                layer.rect.width,
+                layer.rect.height,
+            )
+        })
+        .collect()
+}
+
+impl Shadow {
+    /// Whether the frame just composed changes at least one cell of what
+    /// the terminal shows, and every cell it changes lies inside one of
+    /// `rects`. Asked between [`Shadow::compose`] and [`Shadow::commit`],
+    /// and only over the rows the compose repainted, the only rows in which
+    /// the two can differ.
+    ///
+    /// The bench taps ask it to attribute a repaint to the region that
+    /// drew it, cell by cell: a picture or panel shares its rows with the
+    /// editor beside it, so a row-level answer would explain away a change
+    /// beside the region. Answered in every build, as
+    /// [`agent_panel_rects`] is.
+    #[must_use]
+    pub fn changes_only_inside(&self, rects: &[ratatui::layout::Rect]) -> bool {
+        if rects.is_empty() {
+            return false;
         }
-        let first = layer.rect.row;
-        let last = first.saturating_add(layer.rect.height);
-        rows.extend(first..last);
+        let area = self.front.area;
+        let width = usize::from(area.width.max(1));
+        let mut changed = false;
+        for row in area.y..area.bottom() {
+            if !self.painted.covers(row) {
+                continue;
+            }
+            let start = usize::from(row - area.y) * width;
+            let end = start + width;
+            let (Some(was), Some(is)) = (
+                self.front.content.get(start..end),
+                self.back.content.get(start..end),
+            ) else {
+                return false;
+            };
+            for (col, _) in was.iter().zip(is).enumerate().filter(|(_, (a, b))| a != b) {
+                let x = area
+                    .x
+                    .saturating_add(u16::try_from(col).unwrap_or(u16::MAX));
+                let at = ratatui::layout::Position::new(x, row);
+                if !rects.iter().any(|rect| rect.contains(at)) {
+                    return false;
+                }
+                changed = true;
+            }
+        }
+        changed
     }
-    rows
 }
 
 /// The display columns a cell at buffer column `col` has before `buf`'s row
@@ -3077,13 +3118,12 @@ mod tests {
         );
     }
 
-    /// What the agent-paint tap is allowed to explain. The panel repainting
-    /// itself under a streamed turn is the frame a bench row attributes to
-    /// the agent; the same panel on screen while a toast expires is a frame
-    /// something else drove, and reading it as the agent's would explain
-    /// away a paint the row exists to count.
+    /// The region the agent-paint tap attributes to the panel is the
+    /// panel's own: the same panel on screen while a toast expires is a
+    /// frame something else drove, and counting the toast's cells as the
+    /// panel's would explain away a paint the row exists to count.
     #[test]
-    fn only_a_frame_whose_whole_damage_is_the_panel_reads_as_the_agents() {
+    fn the_agent_panel_region_is_the_panels_own_cells() {
         let mut model = Model::with_term_size(40, 12);
         model.engine.apply_grid(GridOp::Resize {
             width: 40,
@@ -3118,29 +3158,80 @@ mod tests {
             "one row per row of the panel layer, and no layer beside it"
         );
 
-        let quiet = GridDamage::default();
-        assert!(
-            Damage::from_frame(&quiet, 0, &panel, false).covers_only(&panel),
-            "a frame repainting the panel and nothing else"
+        assert_eq!(
+            agent_panel_rects(&surface),
+            [ratatui::layout::Rect::new(
+                ai.rect.col,
+                ai.rect.row,
+                ai.rect.width,
+                ai.rect.height
+            )],
+            "the panel's cells, columns as well as rows"
         );
-        assert!(
-            Damage::from_frame(&quiet, 0, &panel[..1], false).covers_only(&panel),
-            "one changed panel row is still the panel and nothing else"
-        );
+    }
 
-        let mut beside = panel.clone();
-        beside.push(panel.iter().max().copied().unwrap_or(0).saturating_add(1));
+    /// A frame is attributed to a region only when it changed a cell and
+    /// every cell it changed lies inside the region: a picture shares its
+    /// rows with the editor beside it, so a change on one of those rows
+    /// outside the picture's columns is a change the picture did not draw.
+    #[test]
+    fn a_frame_is_a_regions_only_when_every_changed_cell_lies_inside_it() {
+        let mut model = Model::with_term_size(40, 12);
+        model.engine.apply_grid(GridOp::Resize {
+            width: 40,
+            height: 12,
+        });
+        let area = ratatui::layout::Rect::new(0, 0, 40, 12);
+        let picture = ratatui::layout::Rect::new(5, 3, 8, 2);
+        let mut shadow = Shadow::new();
+        assert!(shadow.resize(area));
+        let with_frame = |model: &Model, fill: u8| {
+            let image = std::sync::Arc::new(view_core::model::DecodedImage {
+                id: 70,
+                width: 2,
+                height: 2,
+                rgba: std::sync::Arc::new([fill, 0, 0, 255].repeat(4)),
+            });
+            let mut surface = view_surface::render(model);
+            surface.layers.push(Layer::new(
+                Rect::new(picture.y, picture.x, picture.width, picture.height),
+                LayerKind::Live(view_core::model::LiveFrame::new(70, u64::from(fill), image)),
+                model.caps,
+            ));
+            surface
+        };
+        let mut frame = |model: &Model, fill: u8| {
+            let surface = with_frame(model, fill);
+            let _ = shadow.overlay_damage(&surface);
+            shadow.compose(model, &surface, &Damage::full());
+            let inside = shadow.changes_only_inside(&[picture]);
+            shadow.commit();
+            inside
+        };
+        let _ = frame(&model, 1);
+        assert!(!frame(&model, 1), "a frame that changed nothing");
+        assert!(frame(&model, 2), "the picture's next frame alone");
+        model.engine.apply_grid(GridOp::PutLine {
+            row: 3,
+            col_start: 0,
+            cells: vec![("k".into(), 0, 1)],
+        });
         assert!(
-            !Damage::from_frame(&quiet, 0, &beside, false).covers_only(&panel),
-            "the toast's rows repaint beside the panel's"
+            !frame(&model, 2),
+            "a cell on the picture's row beside it, with the picture unchanged"
+        );
+        model.engine.apply_grid(GridOp::PutLine {
+            row: 4,
+            col_start: 20,
+            cells: vec![("j".into(), 0, 1)],
+        });
+        assert!(
+            !frame(&model, 3),
+            "a cell beside the picture in the same frame as its next one"
         );
         assert!(
-            !Damage::full().covers_only(&panel),
-            "a whole-frame repaint is not the panel's doing"
-        );
-        assert!(
-            !Damage::from_frame(&quiet, 0, &[], false).covers_only(&panel),
-            "a frame with no damage at all explains nothing"
+            !shadow.changes_only_inside(&[]),
+            "no region explains anything"
         );
     }
 

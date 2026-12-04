@@ -180,6 +180,42 @@ impl SideSetup {
     }
 }
 
+#[cfg(unix)]
+impl SideSetup {
+    /// Puts a video tile on this side: appends the tile's config to the
+    /// fixture copy this side reads and turns view's stub frame producer on
+    /// in its environment. The fixture itself is left alone, for the reason
+    /// [`SideSetup::enable_ai_agent`] gives.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the copied fixture has no `view.toml` to
+    /// extend, or it cannot be written.
+    pub(crate) fn enable_live_tile(&mut self) -> Result<()> {
+        use view_bench::scenarios::live_tile;
+        let config = self
+            .cwd
+            .join("xdg_config_home")
+            .join("view")
+            .join("view.toml");
+        ensure!(
+            config.exists(),
+            "{} has no view.toml for the live-tile rows to put the tile in",
+            config.display()
+        );
+        let mut existing = std::fs::read_to_string(&config)
+            .with_context(|| format!("reading {}", config.display()))?;
+        existing.push_str(live_tile::TILE_CONFIG);
+        std::fs::write(&config, existing)
+            .with_context(|| format!("writing {}", config.display()))?;
+        self.env.push((
+            OsString::from(live_tile::STUB_FPS_VAR),
+            OsString::from(live_tile::STUB_FPS.to_string()),
+        ));
+        Ok(())
+    }
+}
+
 /// Settle bound before sampling starts: the plugin-carrying fixtures'
 /// first-ever run may clone plugins into the shared cache, which dwarfs
 /// any paint settle; a warm cache settles in a couple of seconds.
@@ -284,6 +320,49 @@ mod tests {
             "the fifth argument is the driver's progress path: {written}"
         );
         assert_eq!(agent.len(), 6, "the path lands in the fixture's fifth slot");
+    }
+
+    /// The live-tile rows measure a video playing beside the editor only
+    /// while the view side resolves media into a tile in a window of its
+    /// own and hands view the stub producer's rate.
+    #[test]
+    fn a_live_tile_cell_hands_the_view_side_a_windowed_tile_and_the_stub() {
+        use view_core::native::geometry::{Anchor, NativeSurface, SurfacePlacement};
+        let fixtures: Vec<&str> = MATRIX
+            .iter()
+            .filter(|(scenario, _)| scenario.starts_with("live_tile"))
+            .map(|(_, fixture)| *fixture)
+            .collect();
+        assert_eq!(fixtures, ["minimal", "minimal"], "{fixtures:?}");
+        let world = CellWorld::create("minimal").unwrap();
+        let mut side = world.side("minimal", "view").unwrap();
+        side.enable_live_tile().unwrap();
+        let config = side
+            .cwd
+            .join("xdg_config_home")
+            .join("view")
+            .join("view.toml");
+        let file = view_native::config::ViewConfig::load(Some(&config)).unwrap();
+        let env = |name: &str| {
+            side.env
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            env(view_bench::scenarios::live_tile::STUB_FPS_VAR).as_deref(),
+            Some("30")
+        );
+        let flags = view_native::config::Overrides::default();
+        let resolved = view_native::config::resolve_with(&file, &flags, &env);
+        assert!(resolved.media.enabled);
+        assert_eq!(
+            resolved.media.mode,
+            view_core::native::open::MediaMode::Pane
+        );
+        let media = &resolved.surfaces[NativeSurface::Media.index()];
+        assert_eq!(media.placement, SurfacePlacement::Windowed);
+        assert_eq!(media.anchor, Anchor::Right);
     }
 
     /// The DVR rows measure a recording session only while the config the

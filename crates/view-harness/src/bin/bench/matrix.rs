@@ -68,6 +68,10 @@ pub(crate) const MATRIX: &[(&str, &str)] = &[
     // path with both streaming
     ("fleet", "minimal"),
     ("ai_fleet_active", "minimal"),
+    // typing in the editor while a video plays in a tile beside it: the
+    // key path and the paint path with the tile streaming
+    ("live_tile_input", "minimal"),
+    ("live_tile_output", "minimal"),
 ];
 
 /// Cells measured only on the classes named here, and skipped elsewhere.
@@ -101,7 +105,7 @@ pub(crate) const MATRIX: &[(&str, &str)] = &[
 /// budget rows name. Their cells there are empty and withdrawn until the
 /// seat run records them, so that class gates them as unrecorded. The key
 /// path over a detachable session is scoped the same way, for the same
-/// reason.
+/// reason, and so are the two rows with a video playing in a tile.
 pub(crate) const CLASS_SCOPED: &[(&str, &[&str])] = &[
     ("ai_session_active", &["dev-linux", "controlled-linux"]),
     ("ai_streaming", &["dev-linux", "controlled-linux"]),
@@ -114,6 +118,8 @@ pub(crate) const CLASS_SCOPED: &[(&str, &[&str])] = &[
     ("fleet", &["controlled-linux"]),
     ("ai_fleet_active", &["controlled-linux"]),
     ("detach_input", &["controlled-linux"]),
+    ("live_tile_input", &["controlled-linux"]),
+    ("live_tile_output", &["controlled-linux"]),
 ];
 
 /// Cells that decompose a gated row instead of being one. They are

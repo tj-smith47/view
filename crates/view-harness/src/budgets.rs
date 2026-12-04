@@ -2362,6 +2362,44 @@ classes = ["dev-macos"]
         }
     }
 
+    /// Typing while a video plays in a tile is held to the bars the
+    /// tile-absent input and output rows carry, on the same seat.
+    #[test]
+    fn the_live_tile_rows_hold_the_input_and_output_bars() {
+        let path = crate::fixture::workspace_root()
+            .join("crates")
+            .join("view-bench")
+            .join("budgets.toml");
+        let file = load(&path).expect("the shipped budgets.toml must load");
+        for (scenario, metric, tile_absent) in [
+            ("live_tile_input", "key_to_rpc_p99_us", "input_path"),
+            ("live_tile_output", "p99_ms", "output_path"),
+        ] {
+            let row = find_budget(&file, scenario, "minimal", metric, "controlled-linux");
+            assert!(
+                row.is_some(),
+                "no {scenario}.{metric} row on controlled-linux"
+            );
+            let row = row.unwrap();
+            let bar = find_budget(&file, tile_absent, "minimal", metric, "controlled-linux");
+            assert!(bar.is_some(), "no {tile_absent}.{metric} row");
+            let bar = bar.unwrap();
+            assert!(
+                (row.max - bar.max).abs() < f64::EPSILON,
+                "{scenario} carries {} where {tile_absent} carries {}",
+                row.max,
+                bar.max
+            );
+            assert_eq!(row.kind.as_deref(), Some("diagnostic"), "{scenario}");
+            assert_eq!(
+                row.decomposes.as_deref(),
+                Some("echo.view_p99_ms"),
+                "{scenario}"
+            );
+            assert_eq!(row.config.as_deref(), Some("fixture"), "{scenario}");
+        }
+    }
+
     /// The dead-row proof, file-wide: a `classes` list naming only
     /// non-`controlled-` classes makes a row unreachable by construction,
     /// since the spec budget gate loads the table only for a `controlled-`

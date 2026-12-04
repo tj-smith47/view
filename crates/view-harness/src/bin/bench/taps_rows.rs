@@ -80,7 +80,8 @@ pub(crate) fn run_taps_row(
     } else {
         bins.taps_bins()?
     };
-    let (pipe, spec, cwd) = taps_side(fixture, world, editor, agent.as_deref())?;
+    let tile = live_tile_row(scenario);
+    let (pipe, spec, cwd) = taps_side(fixture, world, editor, agent.as_deref(), tile)?;
     // bound after `pipe`, so the session's server, which holds the tap
     // FIFO's write end, is ended before the reader is dropped
     let (spec, _session) = over_session(scenario, spec)?;
@@ -116,6 +117,18 @@ pub(crate) fn run_taps_row(
             report_live_turn(streamed);
             (outcome, "p99_ms", "ms")
         }
+        "live_tile_input" => (
+            taps::run_live_tile_input(&spec, &pipe, protocol, deadline, &cwd)
+                .with_context(|| format!("live_tile_input/{fixture} run failed"))?,
+            "key_to_rpc_p99_us",
+            "us",
+        ),
+        "live_tile_output" => (
+            taps::run_live_tile_output(&spec, &pipe, protocol, deadline, &cwd)
+                .with_context(|| format!("live_tile_output/{fixture} run failed"))?,
+            "p99_ms",
+            "ms",
+        ),
         "output_path" => (
             taps::run_output_path(&spec, &pipe, protocol, deadline)
                 .with_context(|| format!("output_path/{fixture} run failed"))?,
@@ -158,10 +171,18 @@ pub(crate) fn run_taps_row(
     }
     if outcome.paints.agent > 0 {
         println!(
-            "      paints the agent panel explains: {} of {keystrokes} keystrokes (a frame whose \
-             whole damage is the panel's rows, which is the streamed turn painting itself); \
+            "      paints the agent panel explains: {} of {keystrokes} keystrokes (a frame that \
+             changed cells inside the panel alone, which is the streamed turn painting itself); \
              outside this row's boundary and explained -- no bar",
             outcome.paints.agent
+        );
+    }
+    if outcome.paints.live > 0 {
+        println!(
+            "      paints the playing tile explains: {} of {keystrokes} keystrokes (the tile's \
+             next frame: its pixels, or cells inside the picture alone); \
+             outside this row's boundary and explained -- no bar",
+            outcome.paints.live
         );
     }
     if outcome.paints.unexplained > 0 {
@@ -183,6 +204,28 @@ pub(crate) fn run_taps_row(
         }
         println!(
             "      UNEXPLAINED PAINTS PAST BAR [{scenario}.{fixture}]: {reason}; recorded and \
+             printed only -- this row's metric is a tail statistic, which never gates on a \
+             shared class"
+        );
+    }
+    if outcome.skipped > 0 {
+        println!(
+            "      samples skipped: {} of {keystrokes} keystrokes paired their redraw with a \
+             write the agent panel or the playing tile announced, so no reading was taken; \
+             bar {}",
+            outcome.skipped,
+            unexplained_paint_bound(keystrokes)
+        );
+    }
+    if let Some(reason) = skipped_sample_refusal(outcome.skipped, keystrokes) {
+        if controlled {
+            bail!(
+                "{reason}; the percentile is read over the samples left, and a share this \
+                 large leaves out the frames the row exists to time"
+            );
+        }
+        println!(
+            "      SKIPPED SAMPLES PAST BAR [{scenario}.{fixture}]: {reason}; recorded and \
              printed only -- this row's metric is a tail statistic, which never gates on a \
              shared class"
         );
@@ -234,7 +277,7 @@ pub(crate) fn run_echo_speculated_row(
     protocol: &Protocol,
     controlled: bool,
 ) -> Result<RowOutcome> {
-    let (pipe, view_spec, _cwd) = taps_side(fixture, world, bins.taps_bins()?, None)?;
+    let (pipe, view_spec, _cwd) = taps_side(fixture, world, bins.taps_bins()?, None, false)?;
     let nvim_spec = nvim_spec_from(world.side(fixture, "nvim")?, &bins.nvim);
     let outcome = echo_speculated::run(
         ViewSpec(&view_spec),
@@ -302,6 +345,13 @@ pub(crate) fn ai_row(scenario: &str) -> bool {
     )
 }
 
+/// Whether `scenario` measures its boundary with a video playing in a tile
+/// beside the editor, which decides whether the view side gets the tile's
+/// config and the stub producer, and which run function the row calls.
+pub(crate) fn live_tile_row(scenario: &str) -> bool {
+    matches!(scenario, "live_tile_input" | "live_tile_output")
+}
+
 /// The stub agent the AI rows measure against.
 ///
 /// A fixture rather than the real pinned adapter: the rows price what an
@@ -359,7 +409,8 @@ fn over_session(
 }
 
 /// Prepares one instrumented-build side: the tap FIFO and the shimmed
-/// spawn spec.
+/// spawn spec, with the agent `agent` names and the video tile when `tile`
+/// is set.
 ///
 /// The caller passes `editor` because the tap channel is compiled into
 /// more than one arm, and which of them a row measures is the row's own
@@ -371,10 +422,14 @@ fn taps_side(
     world: &CellWorld,
     editor: EditorBins<'_>,
     agent: Option<&Path>,
+    tile: bool,
 ) -> Result<(taps::TapPipe, SpawnSpec, PathBuf)> {
-    let side = world.side(fixture, "view")?;
+    let mut side = world.side(fixture, "view")?;
     if let Some(agent) = agent {
         side.enable_ai_agent(agent)?;
+    }
+    if tile {
+        side.enable_live_tile()?;
     }
     let cwd = side.cwd.clone();
     let tap_path = cwd.join("tap.fifo");
@@ -487,6 +542,21 @@ fn unexplained_paint_refusal(unexplained: usize, keystrokes: usize) -> Option<St
     })
 }
 
+/// Why the samples the output rows skipped disqualify the row, when they
+/// do: past the share [`UNEXPLAINED_PAINT_SHARE`] admits of unexplained
+/// paints, for the same reason. The caller appends the consequence.
+fn skipped_sample_refusal(skipped: usize, keystrokes: usize) -> Option<String> {
+    let bound = unexplained_paint_bound(keystrokes);
+    (skipped > bound).then(|| {
+        format!(
+            "{skipped} of {keystrokes} samples paired their redraw with a write the agent panel \
+             or a live picture announced, past the {bound} this row admits ({:.0}% of its \
+             samples)",
+            UNEXPLAINED_PAINT_SHARE * 100.0
+        )
+    })
+}
+
 /// Runs the report-only `echo_path` decomposition: the echo round trip on
 /// the instrumented build, paired against bare nvim in the same run, split
 /// into the internal stages the tap chain resolves, plus this host's bare
@@ -498,7 +568,7 @@ pub(crate) fn run_echo_path_row(
     protocol: &Protocol,
     controlled: bool,
 ) -> Result<CellMetrics> {
-    let (pipe, view_spec, cwd) = taps_side(fixture, world, bins.taps_nospec_bins()?, None)?;
+    let (pipe, view_spec, cwd) = taps_side(fixture, world, bins.taps_nospec_bins()?, None, false)?;
     let nvim_spec = nvim_spec_from(world.side(fixture, "nvim")?, &bins.nvim);
     let outcome = taps::run_echo_path(
         ViewSpec(&view_spec),
@@ -690,6 +760,19 @@ mod tests {
         // admits the single stray paint the rate produces
         assert_eq!(unexplained_paint_bound(30), 1);
         assert_eq!(unexplained_paint_refusal(1, 30), None);
+    }
+
+    /// Skipped samples are held to the share unexplained paints are: the
+    /// default run admits 33 and refuses the 34th, naming what was skipped.
+    #[test]
+    fn skipped_samples_past_the_share_refuse_the_row() {
+        assert_eq!(skipped_sample_refusal(0, 3300), None);
+        assert_eq!(skipped_sample_refusal(33, 3300), None);
+        let reason = skipped_sample_refusal(34, 3300).expect("past the bar");
+        assert!(
+            reason.contains("34 of 3300") && reason.contains("live picture"),
+            "{reason}"
+        );
     }
 
     /// A row on a build that predicts closes on a later frame, so one

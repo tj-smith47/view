@@ -31,6 +31,8 @@ pub mod first_paint;
 #[cfg(unix)]
 pub mod fleet;
 pub mod flood;
+#[cfg(unix)]
+pub mod live_tile;
 pub mod memory;
 pub mod picker;
 // Detachable sessions run on unix alone; view refuses one on Windows.

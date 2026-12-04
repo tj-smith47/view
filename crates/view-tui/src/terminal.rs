@@ -804,12 +804,20 @@ pub struct Term {
     /// never the fact that they were probed rather than assumed or
     /// overridden.
     caps_source: tiers::CapsSource,
-    /// Whether the frame just queued repaints the agent panel's rows and
-    /// nothing else. Carried from where the answer is known -- the frame's
-    /// own damage -- to where the announcement belongs, beside the write
-    /// that frame turns out to perform.
+    /// Whether the frame just queued changes cells inside the agent panel
+    /// and nowhere else. Carried from where the answer is known -- the
+    /// composed frame -- to where the announcement belongs, beside the
+    /// write that frame turns out to perform.
     #[cfg(all(unix, feature = "bench-taps"))]
     agent_repaint: bool,
+    /// Whether the frame just queued advanced a live picture and changed
+    /// no cell outside the pictures, carried the way `agent_repaint` is.
+    #[cfg(all(unix, feature = "bench-taps"))]
+    live_repaint: bool,
+    /// Each live picture's stream and the seq the last frame showed, which
+    /// tells a frame advancing a stream from one that only redraws it.
+    #[cfg(all(unix, feature = "bench-taps"))]
+    live_seqs: Vec<(u32, u64)>,
     /// The capability probe still in flight, if the terminal was given a
     /// batch to answer at all. [`Term::settle_probe`] takes whatever it has
     /// heard by then; a `--tier` override leaves it `None`.
@@ -888,6 +896,10 @@ impl Term {
             caps_source,
             #[cfg(all(unix, feature = "bench-taps"))]
             agent_repaint: false,
+            #[cfg(all(unix, feature = "bench-taps"))]
+            live_repaint: false,
+            #[cfg(all(unix, feature = "bench-taps"))]
+            live_seqs: Vec::new(),
             probe,
             transmitted: graphics::Transmitted::default(),
             plain_peak: 0,
@@ -1070,7 +1082,7 @@ impl Term {
         // reader's point of view. Every tap sits inside the emptiness
         // check: a frame with nothing to write performs no write, and a
         // TAG_TERM_WRITTEN stamped for it would be read as this frame's
-        // bytes having reached the terminal. The two announcements are
+        // bytes having reached the terminal. The announcements are
         // here rather than at the head of the frame for the same reason --
         // one made before the frame is known to be empty pairs with the
         // next frame's write -- and still ahead of TAG_FLUSH_START, so
@@ -1084,6 +1096,10 @@ impl Term {
             #[cfg(all(unix, feature = "bench-taps"))]
             if self.agent_repaint {
                 crate::tap::tap(crate::tap::TAG_AGENT_PAINT);
+            }
+            #[cfg(all(unix, feature = "bench-taps"))]
+            if self.live_repaint {
+                crate::tap::tap(crate::tap::TAG_LIVE_PAINT);
             }
             #[cfg(all(unix, feature = "bench-taps"))]
             crate::tap::tap(crate::tap::TAG_FLUSH_START);
@@ -1107,8 +1123,15 @@ impl Term {
         drop(frame);
         let pictures = !self.live_buf.is_empty();
         if pictures {
+            // the pictures' write is a live picture's next frame whatever
+            // the cells before it answered, so the bench rows count it
+            // apart and never pair it with a keystroke
+            #[cfg(all(unix, feature = "bench-taps"))]
+            crate::tap::tap(crate::tap::TAG_LIVE_PAINT);
             out.write_all(&self.live_buf)?;
             out.flush()?;
+            #[cfg(all(unix, feature = "bench-taps"))]
+            crate::tap::tap(crate::tap::TAG_TERM_WRITTEN);
         }
         if cells || pictures {
             self.frame_written(std::time::Instant::now());
@@ -1218,21 +1241,12 @@ impl Term {
             self.last_cursor = None;
         }
         let damage = Damage::from_frame(grid_damage, offset, &overlay_damage, force_full);
-        // the streamed turn repainting its own panel and nothing else: the
-        // one repaint between a keystroke and its redraw that a bench row
-        // holding an agent session live can attribute to the session rather
-        // than to the editor answering the key. A frame that also carries
-        // grid damage, or damage past the panel's rows, is left unexplained
-        #[cfg(all(unix, feature = "bench-taps"))]
-        {
-            self.agent_repaint = !grid_damage.full
-                && grid_damage.rows.is_empty()
-                && damage.covers_only(&crate::paint::agent_panel_rows(surface));
-        }
         // paint only the damaged rows into the persistent shadow, then emit
         // the cells that actually changed against what the terminal already
         // shows; no full-buffer copy runs, because the shadow's buffers swap
         self.shadow.compose(model, surface, &damage);
+        #[cfg(all(unix, feature = "bench-taps"))]
+        self.note_repaint_cause(model, surface, area, grid_damage);
         #[cfg(all(unix, feature = "bench-taps"))]
         crate::tap::tap(crate::tap::TAG_COMPOSED);
         // a still picture goes ahead of the cells, so a placeholder never
@@ -1347,6 +1361,46 @@ impl Term {
             frame.truncate(bracket_at);
         }
         Ok(())
+    }
+
+    /// Decides which of the bench taps' announcements the frame just
+    /// composed earns, between the compose and the emission.
+    ///
+    /// The streamed turn repainting its own panel, or a video drawing its
+    /// next frame, is a repaint between a keystroke and its redraw that a
+    /// bench row can attribute to the panel or the picture rather than to
+    /// the editor answering the key. Either needs a frame with no grid
+    /// damage whose every changed cell lies inside the region. A live
+    /// paint also needs a stream's seq to have advanced in this frame, so
+    /// a frame that only redraws a picture is left unexplained.
+    #[cfg(all(unix, feature = "bench-taps"))]
+    fn note_repaint_cause(
+        &mut self,
+        model: &Model,
+        surface: &Surface,
+        area: ratatui::layout::Rect,
+        grid_damage: &GridDamage,
+    ) {
+        let grid_quiet = !grid_damage.full && grid_damage.rows.is_empty();
+        let panel = crate::paint::agent_panel_rects(surface);
+        self.agent_repaint = grid_quiet && self.shadow.changes_only_inside(&panel);
+        let live: Vec<crate::paint::image::Shown> =
+            crate::paint::image::shown(&self.shadow, surface, area, model.caps.picture_cell_px())
+                .into_iter()
+                .filter(|shown| shown.seq.is_some())
+                .collect();
+        let seqs: Vec<(u32, u64)> = live
+            .iter()
+            .filter_map(|shown| Some((shown.id, shown.seq?)))
+            .collect();
+        let advanced = seqs.iter().any(|&(id, seq)| {
+            self.live_seqs
+                .iter()
+                .any(|&(was_id, was)| was_id == id && was != seq)
+        });
+        self.live_seqs = seqs;
+        let pictures: Vec<ratatui::layout::Rect> = live.iter().map(|shown| shown.area).collect();
+        self.live_repaint = grid_quiet && advanced && self.shadow.changes_only_inside(&pictures);
     }
 
     /// Records the frame [`draw_surface`](Self::draw_surface) just wrote
@@ -1671,6 +1725,10 @@ impl Term {
             caps_source: tiers::CapsSource::Assumed,
             #[cfg(all(unix, feature = "bench-taps"))]
             agent_repaint: false,
+            #[cfg(all(unix, feature = "bench-taps"))]
+            live_repaint: false,
+            #[cfg(all(unix, feature = "bench-taps"))]
+            live_seqs: Vec::new(),
             probe: None,
             transmitted: graphics::Transmitted::default(),
             plain_peak: 0,
@@ -1680,7 +1738,8 @@ impl Term {
     }
 
     /// Paints one frame on a [`frame_probe`](Self::frame_probe) terminal
-    /// and discards its bytes.
+    /// and discards its bytes, the live pictures' included, through the
+    /// write [`draw_surface`](Self::draw_surface) makes.
     ///
     /// # Errors
     ///
@@ -1694,8 +1753,24 @@ impl Term {
         grid_damage: &GridDamage,
     ) -> std::io::Result<()> {
         self.queue_frame(model, surface, grid_damage)?;
-        self.frame_buf.borrow_mut().clear();
-        Ok(())
+        self.write_frame(&mut std::io::sink())
+    }
+
+    /// Sends a [`frame_probe`](Self::frame_probe) terminal's live frames by
+    /// file in `dir`, as a terminal that reads this machine's files is sent
+    /// them, when its capabilities say it reads them.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn probe_picture_dir(&mut self, dir: std::path::PathBuf) {
+        self.picture_dir = Some(dir);
+    }
+
+    /// Blocks until every live frame a [`frame_probe`](Self::frame_probe)
+    /// terminal started building is built, so the next frame sends it.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn probe_wait_pictures(&mut self) {
+        self.transmitted.wait_for_live_builds();
     }
 }
 
@@ -1918,6 +1993,9 @@ impl TtySnapshot {
         }
     }
 }
+
+#[cfg(test)]
+mod live_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

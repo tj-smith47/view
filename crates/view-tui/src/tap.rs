@@ -31,7 +31,8 @@ use std::sync::OnceLock;
 /// (conservative) reading of the "first byte of the output flush"
 /// boundary: the tap fires after the frame's single coalesced
 /// write+flush returns, so measured intervals overstate, never
-/// understate, latency.
+/// understate, latency. A live picture's pixels, written after the cells,
+/// close with one of their own behind a [`TAG_LIVE_PAINT`].
 pub const TAG_TERM_WRITTEN: u8 = b'T';
 /// A key event handed to view by the host terminal, before view has done
 /// anything with it. The first instant view owns the keystroke:
@@ -94,19 +95,33 @@ pub const TAG_AREA_RESOLVED: u8 = b'G';
 /// so it stays outside the bracket that isolates the pty write cost. A
 /// reader pairs it with the next terminal write, which is this frame's.
 pub const TAG_SPECULATED_PAINT: u8 = b'D';
-/// The frame now being drawn repaints the agent panel's rows and nothing
-/// else, so the write closing it is that panel repainting -- a streamed
+/// The frame now being drawn changes cells inside the agent panel and
+/// nowhere else, so the write closing it is that panel repainting -- a streamed
 /// agent chunk, most of all -- rather than anything the keystroke did.
 ///
 /// Paired with the next terminal write exactly as [`TAG_SPECULATED_PAINT`]
 /// is, announced beside that write for the same reason, and deliberately
 /// silent on any frame that reaches past the panel:
 /// a frame carrying engine grid damage is at least partly the engine's
-/// answer, and one repainting a row the panel does not cover (a toast
-/// expiring, chrome ticking) was driven by something this tag cannot
+/// answer, and one changing a cell the panel does not cover (a toast
+/// expiring, chrome ticking, the editor beside the panel on one of its
+/// rows) was driven by something this tag cannot
 /// name. Announcing either would explain away a paint that belongs in the
 /// unexplained count.
 pub const TAG_AGENT_PAINT: u8 = b'A';
+/// The write that follows is a live picture's next frame (a video playing
+/// in a tile), so it owes nothing to the keystroke.
+///
+/// Announced in two places, each paired with the next terminal write. A
+/// frame whose cells carry the picture (half blocks, on a terminal that
+/// shows no pictures) announces beside its cells' write when a stream's
+/// seq advanced in it, the grid has no damage, and every cell it changes
+/// lies inside a picture, columns as well as rows, for the reasons
+/// [`TAG_AGENT_PAINT`] gives. The pixels sent after a frame's cells on a
+/// terminal that shows pictures are a write of their own, announced and
+/// closed by a [`TAG_TERM_WRITTEN`] of their own whatever the cells
+/// before them answered.
+pub const TAG_LIVE_PAINT: u8 = b'L';
 /// This frame's damaged rows are composited into the shadow. With
 /// [`TAG_AREA_RESOLVED`] this brackets damage resolution and compositing,
 /// and with [`TAG_FLUSH_START`] the backend diff and escape encode, so

@@ -31,12 +31,14 @@ use crate::BenchError;
 
 mod ai;
 mod frame;
+mod live;
 pub use ai::{
     heavy_composer_seed, run_ai_composer, run_ai_fleet_active, run_ai_session_active,
     run_ai_streaming,
 };
 pub use frame::{answered_by_prediction, classify_paints_before_redraw, PaintSplit};
-use frame::{closes_the_frame_after, measured_frame};
+use frame::{closes_the_frame_after, measured_frame, paired_write_announced};
+pub use live::{run_live_tile_input, run_live_tile_output};
 
 /// One parsed tap record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +64,7 @@ pub fn parse_record(line: &str) -> Option<TapRecord> {
 /// Every tap tag, grouped by the crate whose sequence counter numbers it.
 /// A tag missing from this table is a tag whose loss no drop check can
 /// see, so the chain walkers below assert their own tags against it.
-const TAG_ORIGINS: [(&str, &[u8]); 2] = [("view-engine", b"WRS"), ("view-tui", b"TKUBFPGCDAI")];
+const TAG_ORIGINS: [(&str, &[u8]); 2] = [("view-engine", b"WRS"), ("view-tui", b"TKUBFPGCDALI")];
 
 /// Verifies each crate's tap sequence stream is contiguous. The engine's
 /// two tags share one counter and the tui's tags share their own, so the
@@ -392,6 +394,13 @@ pub struct TapsOutcome {
     /// feature working, and would leave the count that catches view
     /// answering keystrokes from its own chrome unable to see anything.
     pub paints: PaintSplit,
+    /// Samples the output rows took no reading from, because the write
+    /// their redraw was paired with had been announced as the agent panel's
+    /// or a live picture's: that write belongs to the panel or the picture,
+    /// and the redraw's own frame came after it. Zero for a row whose
+    /// boundary cannot produce them. Counted so a row that skips too many
+    /// refuses itself.
+    pub skipped: usize,
 }
 
 /// One observed sub-interval of a taps row.
@@ -610,6 +619,7 @@ fn sample_input_path(
         overhead_pace,
         // the input row closes at the RPC write, before any paint
         paints: PaintSplit::default(),
+        skipped: 0,
     })
 }
 
@@ -653,6 +663,7 @@ fn sample_output_path(
     ];
     let mut pools: Vec<Vec<f64>> = vec![Vec::new(); labels.len()];
     let mut paints = PaintSplit::default();
+    let mut skipped = 0;
     for _ in 0..protocol.trials {
         let mut deltas_ms = Vec::with_capacity(protocol.warmup + protocol.samples);
         for index in 0..(protocol.warmup + protocol.samples) {
@@ -728,10 +739,16 @@ fn sample_output_path(
             let split = classify_paints_before_redraw(&all_records, t0, parsed.nanos);
             paints.speculated += split.speculated;
             paints.agent += split.agent;
+            paints.live += split.live;
             paints.unexplained += split.unexplained;
-            #[allow(clippy::cast_precision_loss)]
-            deltas_ms.push((paint.nanos - parsed.nanos) as f64 / 1_000_000.0);
-            if index >= protocol.warmup {
+            let announced = paired_write_announced(&all_records, parsed.nanos, paint.nanos);
+            if announced {
+                skipped += 1;
+            } else {
+                #[allow(clippy::cast_precision_loss)]
+                deltas_ms.push((paint.nanos - parsed.nanos) as f64 / 1_000_000.0);
+            }
+            if index >= protocol.warmup && !announced {
                 let start = parsed.nanos;
                 let in_window: Vec<TapRecord> = all_records
                     .iter()
@@ -764,6 +781,7 @@ fn sample_output_path(
         overhead,
         overhead_pace,
         paints,
+        skipped,
     })
 }
 
@@ -1415,6 +1433,7 @@ mod tests {
             include_str!("mod.rs"),
             include_str!("ai.rs"),
             include_str!("frame.rs"),
+            include_str!("live.rs"),
         ]
         .into_iter()
         .find_map(|source| source.split(&marker).nth(1));
@@ -1448,6 +1467,11 @@ mod tests {
             ("run_ai_fleet_active", "start_streaming_pair"),
             ("run_ai_fleet_active", "both_still_running"),
             ("ai_row", "(turn.still_live)(&mut session)"),
+            ("run_live_tile_input", "sample_input_path"),
+            ("run_live_tile_output", "sample_output_path"),
+            ("run_live_tile_input", "live_row"),
+            ("run_live_tile_output", "live_row"),
+            ("live_row", "tile.still_streaming(&mut session)"),
         ] {
             assert!(
                 body_of(row).contains(called),
@@ -1533,9 +1557,35 @@ mod tests {
             PaintSplit {
                 speculated: 1,
                 agent: 1,
+                live: 0,
                 unexplained: 1,
             }
         );
+    }
+
+    /// A video playing in a tile repaints on its own cadence, and a frame
+    /// the painter announced as the picture's alone is explained by it.
+    #[test]
+    fn an_announced_live_picture_repaint_is_explained_rather_than_counted_against_the_bar() {
+        let records = [
+            tap(b'L', 1, 105),
+            tap(b'T', 2, 110),
+            tap(b'A', 3, 115),
+            tap(b'T', 4, 120),
+            tap(b'T', 5, 130),
+        ];
+        assert_eq!(
+            classify_paints_before_redraw(&records, 100, 200),
+            PaintSplit {
+                speculated: 0,
+                agent: 1,
+                live: 1,
+                unexplained: 1,
+            }
+        );
+        // a frame announcing a prediction is the prediction first
+        let both = [tap(b'L', 1, 105), tap(b'D', 2, 106), tap(b'T', 3, 110)];
+        assert_eq!(classify_paints_before_redraw(&both, 100, 200).speculated, 1);
     }
 
     /// The shape the AI rows produce constantly: the panel's frame starts
@@ -1553,6 +1603,7 @@ mod tests {
             PaintSplit {
                 speculated: 0,
                 agent: 1,
+                live: 0,
                 unexplained: 0,
             }
         );
@@ -1615,6 +1666,57 @@ mod tests {
             measured_frame(&records, 100).unwrap(),
             Some((tap(b'R', 1, 110), tap(b'T', 1, 150)))
         );
+    }
+
+    /// A redraw paired with a write the painter announced as a live
+    /// picture's or the agent panel's is a sample the output rows skip: that
+    /// frame started after the parse and before the loop applied it. One
+    /// paired with the redraw's own frame is kept, a picture's write after
+    /// its cells included, and so is one behind a frame that started before
+    /// the parse and announced after it.
+    #[test]
+    fn a_sample_paired_with_an_announced_write_is_skipped() {
+        let paired = |records: &[TapRecord]| {
+            let (parsed, paint) = measured_frame(records, 100).unwrap().unwrap();
+            (
+                paint,
+                paired_write_announced(records, parsed.nanos, paint.nanos),
+            )
+        };
+        let picture_first = [
+            tap(b'R', 1, 110),
+            tap(b'B', 1, 112),
+            tap(b'L', 2, 113),
+            tap(b'T', 3, 114),
+        ];
+        assert_eq!(paired(&picture_first), (tap(b'T', 3, 114), true));
+        let panel_first = [
+            tap(b'R', 1, 110),
+            tap(b'B', 1, 112),
+            tap(b'A', 2, 113),
+            tap(b'F', 3, 114),
+            tap(b'T', 4, 115),
+        ];
+        assert_eq!(paired(&panel_first), (tap(b'T', 4, 115), true));
+        let own_then_picture = [
+            tap(b'R', 1, 110),
+            tap(b'B', 1, 112),
+            tap(b'F', 2, 113),
+            tap(b'T', 3, 114),
+            tap(b'L', 4, 115),
+            tap(b'T', 5, 116),
+        ];
+        assert_eq!(paired(&own_then_picture), (tap(b'T', 3, 114), false));
+        let earlier_frame = [
+            tap(b'B', 1, 105),
+            tap(b'R', 1, 110),
+            tap(b'L', 2, 111),
+            tap(b'T', 3, 112),
+            tap(b'B', 4, 120),
+            tap(b'F', 5, 121),
+            tap(b'T', 6, 122),
+        ];
+        assert_eq!(paired(&earlier_frame), (tap(b'T', 6, 122), false));
     }
 
     /// The shape a predicting build produces: the glyph is already on
@@ -1694,6 +1796,7 @@ mod tests {
             PaintSplit {
                 speculated: 0,
                 agent: 0,
+                live: 0,
                 unexplained: 1
             }
         );
@@ -1842,6 +1945,7 @@ mod tests {
             PaintSplit {
                 speculated: 0,
                 agent: 0,
+                live: 0,
                 unexplained: 2
             }
         );
@@ -1865,6 +1969,7 @@ mod tests {
             PaintSplit {
                 speculated: 1,
                 agent: 0,
+                live: 0,
                 unexplained: 1
             },
             "one announcement explains one write; the second write has nothing behind it"
@@ -1883,6 +1988,7 @@ mod tests {
             PaintSplit {
                 speculated: 0,
                 agent: 0,
+                live: 0,
                 unexplained: 1
             }
         );
@@ -1900,6 +2006,7 @@ mod tests {
             PaintSplit {
                 speculated: 1,
                 agent: 0,
+                live: 0,
                 unexplained: 1
             }
         );
@@ -1977,6 +2084,7 @@ mod tests {
             PaintSplit {
                 speculated: 1,
                 agent: 0,
+                live: 0,
                 unexplained: 0
             }
         );

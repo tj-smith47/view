@@ -240,7 +240,7 @@ struct Cli {
     nvim_bin: Option<PathBuf>,
     /// Path to the bench-taps build of view. Scope: echo_speculated,
     /// input_path, dvr_input, detach_input, ai_session_active, ai_composer,
-    /// ai_fleet_active
+    /// ai_fleet_active, live_tile_input
     #[cfg(unix)]
     #[arg(long)]
     taps_view_bin: Option<PathBuf>,
@@ -248,8 +248,8 @@ struct Cli {
     #[arg(long)]
     nospec_view_bin: Option<PathBuf>,
     /// Path to the bench-taps + bench-no-speculate build of view. Scope:
-    /// echo_path, output_path, ai_streaming, the tap rows that close on the
-    /// frame rendering the engine's redraw
+    /// echo_path, output_path, ai_streaming, live_tile_output, the tap rows
+    /// that close on the frame rendering the engine's redraw
     #[cfg(unix)]
     #[arg(long)]
     taps_nospec_view_bin: Option<PathBuf>,
@@ -667,6 +667,8 @@ fn platform_block(scenario: &str) -> Option<&'static str> {
             | "ai_session_active"
             | "ai_streaming"
             | "ai_fleet_active"
+            | "live_tile_input"
+            | "live_tile_output"
     ) {
         return Some("the tap channel (FIFO + raw CLOCK_MONOTONIC) is a unix-only mechanism; the internal-boundary, echo_path and speculated-echo rows built on it are not measured off unix");
     }
@@ -2035,6 +2037,7 @@ mod tests {
         ("first_paint.rs", &["first_paint"], ""),
         ("fleet.rs", &["fleet", "ai_fleet_active"], ""),
         ("flood.rs", &["flood"], ""),
+        ("live_tile.rs", &["live_tile_input", "live_tile_output"], ""),
         ("memory.rs", &["memory"], ""),
         ("mod.rs", &[], "the module list"),
         ("picker.rs", &["picker"], ""),
@@ -2996,6 +2999,8 @@ mod tests {
             "ai_session_active",
             "ai_streaming",
             "ai_fleet_active",
+            "live_tile_input",
+            "live_tile_output",
             // not a tap row, but its agents are opened through the same
             // unix-only agent-session driver the AI tap rows use
             "fleet",
@@ -3141,6 +3146,8 @@ mod tests {
             "ai_streaming",
             "fleet",
             "ai_fleet_active",
+            "live_tile_input",
+            "live_tile_output",
         ] {
             assert!(
                 class_block(scenario, "controlled-linux").is_none(),

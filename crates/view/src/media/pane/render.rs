@@ -183,6 +183,12 @@ impl Frames {
         }
     }
 
+    /// The seq of the last frame built, 0 before the first.
+    #[cfg(any(test, feature = "bench-taps"))]
+    pub(super) fn seq(&self) -> u64 {
+        self.seq
+    }
+
     /// The next frame, `px` pixels wide and high, drawn by `draw` into rows
     /// of four bytes a pixel, or `None` when the tile is empty or `draw`
     /// failed. A buffer still held by an earlier frame is let go to its

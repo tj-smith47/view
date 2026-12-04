@@ -446,6 +446,13 @@ impl Transmitted {
         self.held.len()
     }
 
+    /// Blocks until every live frame being built has been handed over or
+    /// its thread has ended without one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn wait_for_live_builds(&mut self) {
+        self.live.wait_for_builds();
+    }
+
     /// Blocks until every scaled copy being built has been handed over or
     /// its thread has ended without one.
     #[cfg(test)]

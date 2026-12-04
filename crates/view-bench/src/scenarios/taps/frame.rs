@@ -74,6 +74,28 @@ pub(super) fn measured_frame(
     Ok(Some((parsed, paint)))
 }
 
+/// Whether the write [`measured_frame`] paired the redraw parsed at
+/// `parsed` with, at `paint`, was announced as the agent panel's or a live
+/// picture's: an `A` or `L` stamped inside the frame that wrote it.
+///
+/// Such a frame started after the redraw was parsed and before the loop
+/// applied it, so its write carries the panel's or the picture's change and
+/// the redraw's own frame comes after it. Timing the redraw to that write
+/// would time something else, so the sample is skipped and counted.
+pub(super) fn paired_write_announced(records: &[TapRecord], parsed: i64, paint: i64) -> bool {
+    let Some(frame) = records
+        .iter()
+        .filter(|r| r.tag == b'B' && r.nanos >= parsed && r.nanos <= paint)
+        .map(|r| r.nanos)
+        .min()
+    else {
+        return false;
+    };
+    records
+        .iter()
+        .any(|r| matches!(r.tag, b'A' | b'L') && r.nanos >= frame && r.nanos <= paint)
+}
+
 /// The wait that ends an output-path sample: true on the first `T`, in
 /// arrival order, after the first `B` stamped at or after `parsed`.
 ///
@@ -105,15 +127,20 @@ pub struct PaintSplit {
     /// predicted paint, which speculation produces between the keypress and
     /// its authoritative redraw by design.
     pub speculated: usize,
-    /// Writes the painter announced as a frame whose whole damage is the
-    /// agent panel: the streamed turn painting itself, which under
+    /// Writes the painter announced as a frame that changed cells inside the
+    /// agent panel and nowhere else: the streamed turn painting itself, which under
     /// the AI rows happens on the agent's own cadence and lands inside a
     /// sample window whenever the two coincide.
     pub agent: usize,
-    /// Writes with neither a redraw nor a live prediction nor an agent
-    /// repaint behind them -- view answering the keystroke from its own
-    /// chrome, the regression the output-path row's floor-1 refusal exists
-    /// to catch.
+    /// Writes the painter announced as a live picture's next frame: its
+    /// pixels, written after a frame's cells, or a frame that advanced the
+    /// stream and changed cells inside the picture alone. A video playing
+    /// in a tile, on the stream's own cadence.
+    pub live: usize,
+    /// Writes with neither a redraw nor a live prediction nor an agent or
+    /// live-picture repaint behind them -- view answering the keystroke from
+    /// its own chrome, the regression the output-path row's floor-1 refusal
+    /// exists to catch.
     pub unexplained: usize,
 }
 
@@ -121,9 +148,9 @@ pub struct PaintSplit {
 /// explains and the ones nothing does.
 ///
 /// An announcement precedes the write it explains: the painter taps
-/// `D` at the head of a frame carrying a predicted cell and `A` inside a
-/// frame whose whole damage is the agent panel's rows, and each is
-/// consumed by the next write.
+/// `D` at the head of a frame carrying a predicted cell, `A` inside a
+/// frame that changed cells inside the agent panel alone and `L` ahead of
+/// a live picture's next frame, and each is consumed by the next write.
 ///
 /// A speculated paint announces itself before it happens: the painter taps
 /// `D` at the head of a frame carrying a predicted cell, and that frame's
@@ -157,7 +184,7 @@ pub fn classify_paints_before_redraw(records: &[TapRecord], t0: i64, parsed: i64
         .iter()
         .filter(|r| match r.tag {
             b'T' => r.nanos >= t0 && r.nanos < parsed,
-            b'D' | b'A' => r.nanos >= frame_start && r.nanos < parsed,
+            b'D' | b'A' | b'L' => r.nanos >= frame_start && r.nanos < parsed,
             _ => false,
         })
         .collect();
@@ -168,6 +195,7 @@ pub fn classify_paints_before_redraw(records: &[TapRecord], t0: i64, parsed: i64
         match record.tag {
             b'T' => match announced.take() {
                 Some(b'D') => split.speculated += 1,
+                Some(b'L') => split.live += 1,
                 Some(_) => split.agent += 1,
                 None => split.unexplained += 1,
             },

@@ -320,6 +320,24 @@ The key path over a detachable session, `detach_input.key_to_rpc_p99_us` on
 On controlled-linux `detach_input.key_to_rpc_p99_us` reads 68.199 us p99 on
 the `minimal` fixture, inside its 100 us bar.
 
+Typing in the editor while a video plays in a tile beside it has two cells on
+`minimal`, `live_tile_input.key_to_rpc_p99_us` and `live_tile_output.p99_ms`.
+Both are diagnostics of `echo.view_p99_ms`, held to the bars the input-path and
+output-path rows carry. The tile's frames come from view's stub producer, which
+the bench build turns on with `VIEW_LIVE_STUB_FPS`. The session answers the full
+tier, so the tile is drawn for a terminal that shows pictures and reads each
+frame from a temporary file. That is what a person on a graphics terminal gets,
+and it is the tier where a video plays at up to 30 frames a second, the rate the
+stub is asked for. The driver finds the tile by its placeholder cells and counts
+one picture transmission per frame in the bytes view writes. A row fails when
+the tile is missing, when its stream sends fewer than two frames before the
+first sample, or when no frame arrives within two seconds of the last one. On
+the output cell a write the painter announces as the picture's or the agent
+panel's is counted apart, and a sample whose redraw was paired with such a write
+is skipped and counted, held to the share the unexplained paints are. Both cells
+run on `controlled-linux` alone. They are not yet recorded, and the baseline
+there commits each one empty with a `[withdrawn.<scenario>.minimal]` reason.
+
 Recording them is one quiet-host session per class:
 
 ```

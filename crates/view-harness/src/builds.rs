@@ -62,6 +62,9 @@ pub const MEASURED_BUILD: &[(&str, Option<&str>)] = &[
     ("ai_composer", Some(TAPS_VIEW_BIN)),
     // the input boundary again, with two agents running and the front one streaming on screen
     ("ai_fleet_active", Some(TAPS_VIEW_BIN)),
+    // the same two boundaries again, with a video playing in a tile
+    ("live_tile_input", Some(TAPS_VIEW_BIN)),
+    ("live_tile_output", Some(TAPS_NOSPEC_VIEW_BIN)),
     ("first_paint", Some(VIEW_BIN)),
     ("startup", Some(VIEW_BIN)),
     ("reattach", Some(VIEW_BIN)),
@@ -159,12 +162,18 @@ mod tests {
                 "detach_input",
                 "ai_session_active",
                 "ai_composer",
-                "ai_fleet_active"
+                "ai_fleet_active",
+                "live_tile_input"
             ]
         );
         assert_eq!(
             scenarios_reading(TAPS_NOSPEC_VIEW_BIN),
-            vec!["echo_path", "output_path", "ai_streaming"]
+            vec![
+                "echo_path",
+                "output_path",
+                "ai_streaming",
+                "live_tile_output"
+            ]
         );
         assert!(scenarios_reading(VIEW_BIN).contains(&"picker"));
         assert!(scenarios_reading(VIEW_BIN).contains(&"fleet"));
