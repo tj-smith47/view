@@ -94,8 +94,10 @@ every proposed change reviewed as a diff in the file itself.
 on the file and line it is asking about. End one from the list with `x`.
 
 **Remote editing.** `view --remote host:path` edits files on another
-machine over SSH with the same editor, config and clipboard as at home.
-What typing over a link feels like is under [Performance](#performance).
+machine over SSH with the same editor, config and clipboard as at home. The
+file tree, the file picker and live grep list and search that machine's
+files, and the tree creates, renames and deletes there. What typing over a
+link feels like is under [Performance](#performance).
 
 ![a sentence typed into a file on a remote host over SSH, each key showing as it is pressed](assets/tapes/remote-editing.gif)
 
