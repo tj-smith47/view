@@ -134,11 +134,25 @@ pub fn view_command_with(home: &ScratchDir, init: &Path, flags: &[&str]) -> Comm
     cmd
 }
 
+/// [`view_command`] on `tier` in place of the full one, as for a terminal
+/// that shows no pictures.
+pub fn view_command_on(home: &ScratchDir, init: &Path, tier: &str) -> CommandBuilder {
+    let mut cmd = view_binary_on(home, tier, &[]);
+    cmd.arg("-u");
+    cmd.arg(init);
+    cmd
+}
+
 /// The view binary on the full tier with `flags` and no argument for nvim,
 /// run in `home` with every XDG root under it.
 fn view_binary(home: &ScratchDir, flags: &[&str]) -> CommandBuilder {
+    view_binary_on(home, "full", flags)
+}
+
+/// [`view_binary`] on `tier`.
+fn view_binary_on(home: &ScratchDir, tier: &str, flags: &[&str]) -> CommandBuilder {
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_view"));
-    cmd.args(["--tier", "full"]);
+    cmd.args(["--tier", tier]);
     cmd.args(flags);
     cmd.cwd(home.path());
     // on Windows the builder takes PATH from the registry, which names none

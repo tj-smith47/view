@@ -35,7 +35,17 @@ pub struct TermCaps {
     /// and named by its path, which only a terminal on the same machine can
     /// do. False wherever [`Self::kitty_graphics`] is.
     pub picture_files: bool,
+    /// One cell's size in pixels, width then height, as the terminal last
+    /// reported it, or `None` where it reports none.
+    pub cell_px: Option<(u32, u32)>,
 }
+
+/// The pixels one cell is taken to cover where the terminal shows pictures
+/// and reports no cell size.
+pub const ASSUMED_CELL_PX: (u32, u32) = (10, 20);
+
+/// The pixels a half-block cell shows: two stacked, each its own colour.
+pub const HALF_BLOCK_PX: (u32, u32) = (1, 2);
 
 impl Default for TermCaps {
     /// Conservative defaults used before any capability probe runs: no
@@ -79,6 +89,7 @@ impl TermCaps {
             boxes_measured: false,
             kitty_graphics: false,
             picture_files: false,
+            cell_px: None,
         }
     }
 
@@ -120,6 +131,28 @@ impl TermCaps {
         Self {
             picture_files,
             ..self
+        }
+    }
+
+    /// The same capabilities with [`Self::cell_px`] set to what the
+    /// terminal reports.
+    #[must_use]
+    pub fn with_cell_px(self, cell_px: Option<(u32, u32)>) -> Self {
+        Self { cell_px, ..self }
+    }
+
+    /// The pixels one cell of a picture covers: the terminal's own cell
+    /// where it shows pictures, [`ASSUMED_CELL_PX`] where it shows them and
+    /// reports no cell size, and [`HALF_BLOCK_PX`] where it draws pictures
+    /// in half blocks.
+    #[must_use]
+    pub fn picture_cell_px(&self) -> (u32, u32) {
+        if self.kitty_graphics {
+            self.cell_px
+                .filter(|&(width, height)| width > 0 && height > 0)
+                .unwrap_or(ASSUMED_CELL_PX)
+        } else {
+            HALF_BLOCK_PX
         }
     }
 

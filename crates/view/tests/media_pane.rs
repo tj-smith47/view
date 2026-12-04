@@ -31,7 +31,13 @@ use view_core::msg::{LoanOutcome, MediaCommand, Msg};
 use view_core::native::media_view::MediaStatus;
 use view_test_support::{host_deadline, ScratchDir};
 
-use pane::{PaneOptions, PaneRun};
+use pane::{PaneOptions, PaneRun, Video};
+
+/// The picture an audio run is asked for, which it never draws.
+const AUDIO: Video = Video {
+    px: (320, 240),
+    fps: 12,
+};
 
 /// How long one change the test asks for may take to be reported.
 const BUDGET: Duration = Duration::from_secs(10);
@@ -57,10 +63,39 @@ fn skipped() -> bool {
 /// Options for a run on a host with no sound device, reading its mpv config
 /// from `config` alone, so the developer's own config never reaches a run.
 fn options(config: &Path) -> PaneOptions {
+    options_with(config, &[])
+}
+
+/// [`options`] with `more` set after them.
+fn options_with(config: &Path, more: &[(&'static str, &'static str)]) -> PaneOptions {
     let dir: &'static str = Box::leak(config.to_str().unwrap().to_owned().into_boxed_str());
-    let extra: &'static [(&'static str, &'static str)] =
-        Box::leak(vec![("ao", "null"), ("config-dir", dir)].into_boxed_slice());
-    PaneOptions::SESSION.with_extra(extra)
+    let mut extra = vec![("ao", "null"), ("config-dir", dir)];
+    extra.extend_from_slice(more);
+    PaneOptions::SESSION.with_extra(Box::leak(extra.into_boxed_slice()))
+}
+
+/// [`options`] with the player starting paused.
+fn paused(config: &Path) -> PaneOptions {
+    options_with(config, &[("pause", "yes")])
+}
+
+/// The small picture the frame tests ask for.
+const SMALL: Video = Video {
+    px: (64, 48),
+    fps: 30,
+};
+
+/// The first frame the run sends, past any status, failing with `what`
+/// when none comes within [`BUDGET`].
+fn first_frame(rx: &mpsc::Receiver<Msg>, what: &str) -> view_core::model::LiveFrame {
+    let deadline = Instant::now() + host_deadline(BUDGET);
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Msg::MediaFrame { frame, .. }) => return frame,
+            Ok(Msg::MediaStatus { .. }) => {}
+            other => panic!("{what}: the run sent {other:?} first"),
+        }
+    }
 }
 
 /// Why this host cannot run the live tests, or `None` when it can.
@@ -85,6 +120,28 @@ fn tone(dir: &Path, name: &str, title: &str, seconds: u32) -> PathBuf {
         .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])
         .arg(format!("sine=frequency=440:duration={seconds}"))
         .args(["-metadata", &format!("title={title}"), "-c:a", "flac"])
+        .arg(&path)
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "ffmpeg could not write {}",
+        path.display()
+    );
+    path
+}
+
+/// A `seconds`-long test pattern over a sine tone, 160 by 120 pixels,
+/// written as MPEG-4 to `dir`.
+fn clip(dir: &Path, name: &str, seconds: u32) -> PathBuf {
+    let path = dir.join(name);
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc=size=160x120:rate=25:duration={seconds}"))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!("sine=frequency=440:duration={seconds}"))
+        .args(["-c:v", "mpeg4", "-c:a", "aac", "-shortest"])
         .arg(&path)
         .stdin(Stdio::null())
         .status()
@@ -147,7 +204,7 @@ fn rest(rx: &mpsc::Receiver<Msg>) -> Vec<Msg> {
 fn start(paths: Vec<PathBuf>, generation: u64, config: &Path) -> (PaneRun, mpsc::Receiver<Msg>) {
     let (sink, rx) = channel();
     (
-        pane::start(generation, paths, options(config), sink).unwrap(),
+        pane::start(generation, paths, AUDIO, options(config), sink).unwrap(),
         rx,
     )
 }
@@ -231,6 +288,150 @@ fn libmpv_plays_a_fixture_and_reports_position() {
     assert!(run.wait_done(host_deadline(BUDGET)));
 }
 
+/// A video plays in the tile's pixels: its frames reach the loop at the size
+/// asked for, on one stream with a rising seq, showing a picture and not a
+/// blank; a resize changes the size of the frames after it; the end of the
+/// list sends one end; and a stopped run sends no frame once its stop has
+/// returned.
+#[test]
+fn libmpv_video_frames_reach_the_loop() {
+    use std::sync::Mutex;
+
+    if skipped() {
+        return;
+    }
+    let dir = ScratchDir::new("media-pane-video").unwrap();
+    let video = clip(dir.path(), "clip.mp4", 2);
+    let small = SMALL;
+    let (sink, rx) = channel();
+    let run = pane::start(81, vec![video.clone()], small, options(dir.path()), sink).unwrap();
+    let frame = |what: &str, ready: &mut dyn FnMut(&view_core::model::LiveFrame) -> bool| {
+        let deadline = Instant::now() + host_deadline(BUDGET);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(Msg::MediaFrame { generation, frame }) => {
+                    assert_eq!(generation, 81);
+                    if ready(&frame) {
+                        return frame;
+                    }
+                }
+                Ok(Msg::MediaStatus { .. }) => {}
+                other => panic!("{what}: the run sent {other:?} first"),
+            }
+        }
+    };
+    let first = frame("a first frame", &mut |_| true);
+    assert_eq!((first.image.width, first.image.height), (64, 48));
+    let (mut last, mut colourful) = (first.seq, false);
+    let later = frame("frames after the first", &mut |f| {
+        assert_eq!(f.stream, first.stream, "a frame came on another stream");
+        assert!(f.seq > last, "seq {} came after {last}", f.seq);
+        last = f.seq;
+        let mut pixels = f
+            .image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| (px[0], px[1], px[2]));
+        let one = pixels.next();
+        colourful |= pixels.any(|px| Some(px) != one);
+        assert!(f
+            .image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[3] == 255));
+        f.seq >= first.seq + 3 && colourful
+    });
+    assert!(colourful, "every frame was one colour");
+
+    // 90 pixels is 360 bytes a row, which the renderer's 64-byte rows pad
+    run.resize((90, 40));
+    let resized = frame("a frame at the new size", &mut |f| {
+        (f.image.width, f.image.height) == (90, 40)
+    });
+    assert_eq!(resized.stream, later.stream);
+    // a 4:3 picture in 90 by 40 pixels stands 53 wide between black bars,
+    // so a row read at the wrong stride shows the picture in a bar
+    let rows: Vec<&[u8]> = resized.image.rgba.chunks(90 * 4).collect();
+    assert_eq!(rows.len(), 40);
+    let dark = |px: &[u8; 4]| px[..3].iter().all(|&c| c < 24);
+    for (at, row) in rows.iter().enumerate() {
+        let (pixels, _) = row.as_chunks::<4>();
+        assert!(
+            pixels[..12].iter().chain(&pixels[78..]).all(dark),
+            "row {at} shows the picture in a bar"
+        );
+        assert!(
+            pixels[30..60].iter().any(|px| !dark(px)),
+            "row {at} shows no picture"
+        );
+    }
+    let ended: Vec<_> = rest(&rx)
+        .into_iter()
+        .filter_map(|msg| match msg {
+            Msg::MediaEnded {
+                generation,
+                outcome,
+            } => Some((generation, outcome)),
+            Msg::MediaStatus { .. } | Msg::MediaFrame { .. } => None,
+            other => panic!("the run sent {other:?}"),
+        })
+        .collect();
+    assert_eq!(ended, [(81, LoanOutcome::Resumed)], "one end, for this run");
+    assert!(run.wait_done(host_deadline(BUDGET)));
+
+    let stopped = Arc::new(AtomicBool::new(false));
+    let late = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = mpsc::channel();
+    let sink: pane::Sink = {
+        let (stopped, late) = (Arc::clone(&stopped), Arc::clone(&late));
+        Box::new(move |msg| {
+            if stopped.load(Ordering::SeqCst) {
+                late.lock().unwrap().push(format!("{msg:?}"));
+            }
+            let _ = tx.send(msg);
+            true
+        })
+    };
+    let run = pane::start(82, vec![video.clone()], small, options(dir.path()), sink).unwrap();
+    let deadline = Instant::now() + host_deadline(BUDGET);
+    while !matches!(
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+        Ok(Msg::MediaFrame { .. })
+    ) {
+        assert!(Instant::now() < deadline, "the second run drew no frame");
+    }
+    run.stop();
+    stopped.store(true, Ordering::SeqCst);
+    assert!(run.wait_done(host_deadline(BUDGET)));
+    assert!(late.lock().unwrap().is_empty(), "after the stop: {late:?}");
+
+    // a song and then a video in one run: no frame while the song plays,
+    // and the video's frames once it does
+    let song = tone(dir.path(), "song.flac", "Song", 1);
+    let (sink, rx) = channel();
+    let run = pane::start(83, vec![song, video], small, options(dir.path()), sink).unwrap();
+    let mut index = 0;
+    let deadline = Instant::now() + host_deadline(BUDGET);
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Msg::MediaStatus { status, .. }) => index = status.index,
+            Ok(Msg::MediaFrame { frame, .. }) => {
+                assert_eq!(index, 1, "a frame came while the song played");
+                assert_eq!((frame.image.width, frame.image.height), (64, 48));
+                break;
+            }
+            other => panic!("the mixed run sent {other:?} before a frame"),
+        }
+    }
+    run.stop();
+    assert!(run.wait_done(host_deadline(BUDGET)));
+}
+
 /// The thread names of process `pid`, from `/proc`.
 #[cfg(target_os = "linux")]
 fn threads(pid: u32) -> Vec<String> {
@@ -308,6 +509,114 @@ fn an_audio_file_opens_in_the_tile_and_q_leaves_no_player() {
     );
     // a name the session had before the open is view's own; a second
     // timer, say, can start while the tile is up
+    let mut left = Vec::new();
+    let settled = wait_until(&mut session, BUDGET, |_| {
+        left = threads(pid)
+            .into_iter()
+            .filter(|name| !before.contains(name))
+            .collect();
+        left.is_empty()
+    });
+    assert!(
+        settled,
+        "threads left after q: {left:?}; before the open {before:?}, while playing {playing:?}"
+    );
+
+    session.send(b":qa!\r").unwrap();
+    assert!(
+        session.wait_for_exit(host_deadline(BUDGET)).is_some(),
+        "view did not exit:\n{}",
+        session.screen()
+    );
+}
+
+/// The colours of every half-block cell on the screen, top to bottom.
+#[cfg(target_os = "linux")]
+fn half_blocks(screen: &vt100::Screen) -> Vec<(vt100::Color, vt100::Color)> {
+    let (rows, cols) = screen.size();
+    (0..rows)
+        .flat_map(|row| (0..cols).map(move |col| (row, col)))
+        .filter_map(|(row, col)| screen.cell(row, col))
+        .filter(|cell| cell.contents() == "▀")
+        .map(|cell| (cell.fgcolor(), cell.bgcolor()))
+        .collect()
+}
+
+/// The view binary opens a video in the media tile, on a terminal that
+/// shows no pictures, as half-block cells whose colours change as it plays,
+/// and `q` closes the tile, takes the picture off the screen and ends every
+/// thread the player started.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_video_opens_in_the_tile_in_half_blocks_and_q_leaves_no_player() {
+    use common::{view_command_on, wait_until};
+    use view_oracle::PtySession;
+    use view_test_support::reap::Stray;
+
+    if skipped() {
+        return;
+    }
+    let home = ScratchDir::new("media-video-view").unwrap();
+    let runtime = ScratchDir::for_sockets("media-video-view-run").unwrap();
+    clip(home.path(), "clip.mp4", 30);
+    let mpv = home.join("config").join("mpv");
+    std::fs::create_dir_all(&mpv).unwrap();
+    std::fs::write(mpv.join("mpv.conf"), "ao=null\n").unwrap();
+    let init = home.join("init.lua");
+    std::fs::write(
+        &init,
+        "vim.api.nvim_create_autocmd('VimEnter', { once = true, callback = function()\n  \
+         vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'VIDEO MARKER' })\n  \
+         vim.bo.modified = false\nend })\n",
+    )
+    .unwrap();
+    // the standard tier claims no picture protocol, so the tile draws in
+    // half blocks
+    let mut cmd = view_command_on(&home, &init, "standard");
+    cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    let servers = Stray::holding_dir(runtime.path());
+    let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
+    assert!(
+        wait_until(&mut session, BUDGET, |s| s
+            .screen()
+            .contains("VIDEO MARKER")),
+        "{}",
+        session.screen()
+    );
+    let _ = servers.held();
+    let pid = session.pid().unwrap();
+    let before = threads(pid);
+
+    session.send(b":e clip.mp4\r").unwrap();
+    let mut first = Vec::new();
+    assert!(
+        wait_until(&mut session, BUDGET, |s| {
+            first = s.with_screen(half_blocks);
+            !first.is_empty()
+        }),
+        "the tile never drew the video:\n{}",
+        session.screen()
+    );
+    assert!(
+        wait_until(&mut session, BUDGET, |s| s.with_screen(half_blocks)
+            != first),
+        "the video's cells never changed:\n{}",
+        session.screen()
+    );
+    let playing = threads(pid);
+    assert!(
+        playing.iter().any(|name| name == "media-picture"),
+        "no render thread while playing: {playing:?}"
+    );
+
+    session.send(b"q").unwrap();
+    assert!(
+        wait_until(&mut session, BUDGET, |s| s
+            .with_screen(half_blocks)
+            .is_empty()),
+        "q left the picture on screen:\n{}",
+        session.screen()
+    );
     let mut left = Vec::new();
     let settled = wait_until(&mut session, BUDGET, |_| {
         left = threads(pid)
@@ -493,6 +802,175 @@ fn a_url_named_on_purpose_still_plays() {
     let playing = until(&rx, "the URL playing", |s| s.position_ms >= 300);
     assert_eq!(playing.title, "Far");
     assert!(server.hits() >= 1);
+    run.stop();
+    assert!(run.wait_done(host_deadline(BUDGET)));
+}
+
+/// A paused video sends its frame and then no other, so a frame the loop's
+/// channel refused is drawn and sent again: every frame is refused for a
+/// spell longer than the player's own start, and the picture still comes.
+#[test]
+fn a_paused_videos_frame_the_loop_refused_is_sent_again() {
+    use std::sync::Mutex;
+
+    if skipped() {
+        return;
+    }
+    let dir = ScratchDir::new("media-pane-refused").unwrap();
+    let video = clip(dir.path(), "clip.mp4", 2);
+    let first_refusal: Arc<Mutex<Option<Instant>>> = Arc::default();
+    let spell = host_deadline(Duration::from_secs(1));
+    let (tx, rx) = mpsc::channel();
+    let sink: pane::Sink = {
+        let first_refusal = Arc::clone(&first_refusal);
+        Box::new(move |msg| {
+            if matches!(msg, Msg::MediaFrame { .. }) {
+                let mut first = first_refusal.lock().unwrap();
+                if first.get_or_insert_with(Instant::now).elapsed() < spell {
+                    return false;
+                }
+            }
+            let _ = tx.send(msg);
+            true
+        })
+    };
+    let run = pane::start(91, vec![video], SMALL, paused(dir.path()), sink).unwrap();
+    let frame = first_frame(&rx, "the paused picture after its refusals");
+    assert!(
+        first_refusal.lock().unwrap().is_some(),
+        "no frame was refused"
+    );
+    assert_eq!((frame.image.width, frame.image.height), (64, 48));
+    run.stop();
+    assert!(run.wait_done(host_deadline(BUDGET)));
+}
+
+/// A frame the loop takes before the status saying the file has a picture
+/// is one the loop drops, so once that status is taken the picture is
+/// drawn again: a paused video still shows, though its first status was
+/// refused and its one frame went ahead of the retry.
+#[test]
+fn a_frame_ahead_of_the_status_that_shows_pictures_is_drawn_again() {
+    use std::sync::Mutex;
+
+    if skipped() {
+        return;
+    }
+    let dir = ScratchDir::new("media-pane-late-status").unwrap();
+    let video = clip(dir.path(), "clip.mp4", 2);
+    let refused = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let sink: pane::Sink = {
+        let refused = Arc::clone(&refused);
+        // one lock over the refusal and the send keeps the receiver's order
+        // the order the loop would take them in
+        let tx = Mutex::new(tx);
+        Box::new(move |msg| {
+            let tx = tx.lock().unwrap();
+            let pictured = matches!(&msg, Msg::MediaStatus { status, .. } if status.video);
+            if pictured && !refused.swap(true, Ordering::SeqCst) {
+                return false;
+            }
+            let _ = tx.send(msg);
+            true
+        })
+    };
+    let run = pane::start(92, vec![video], SMALL, paused(dir.path()), sink).unwrap();
+    let deadline = Instant::now() + host_deadline(BUDGET);
+    let mut shows = false;
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Msg::MediaStatus { status, .. }) => shows = status.video,
+            Ok(Msg::MediaFrame { .. }) if shows => break,
+            Ok(Msg::MediaFrame { .. }) => {}
+            other => panic!("no frame came after the status with a picture: {other:?}"),
+        }
+    }
+    assert!(refused.load(Ordering::SeqCst), "no status was refused");
+    run.stop();
+    assert!(run.wait_done(host_deadline(BUDGET)));
+}
+
+/// A run held to two frames a second on a 25 frames a second clip takes
+/// the frames between undrawn and plays on: it ends when the clip does,
+/// and its frames rise no faster than its cap.
+#[test]
+fn a_run_under_its_cap_plays_on_time_and_draws_at_the_cap() {
+    if skipped() {
+        return;
+    }
+    let dir = ScratchDir::new("media-pane-cap").unwrap();
+    let video = clip(dir.path(), "clip.mp4", 2);
+    let capped = Video {
+        px: (64, 48),
+        fps: 2,
+    };
+    let (sink, rx) = channel();
+    let started = Instant::now();
+    let run = pane::start(93, vec![video], capped, options(dir.path()), sink).unwrap();
+    let mut seqs = Vec::new();
+    let mut ended = Vec::new();
+    for msg in rest(&rx) {
+        match msg {
+            Msg::MediaFrame { frame, .. } => seqs.push(frame.seq),
+            Msg::MediaEnded { outcome, .. } => ended.push(outcome),
+            Msg::MediaStatus { .. } => {}
+            other => panic!("the run sent {other:?}"),
+        }
+    }
+    let took = started.elapsed();
+    assert_eq!(ended, [LoanOutcome::Resumed]);
+    assert!(
+        took <= host_deadline(Duration::from_secs(5)),
+        "a two-second clip took {took:?}"
+    );
+    assert!(!seqs.is_empty(), "the run drew no frame");
+    let cap = took.as_secs_f64().ceil() as u64 * 2 + 1;
+    assert!(
+        seqs.len() as u64 <= cap && seqs.last().copied().unwrap_or(0) <= cap,
+        "{} frames, the last seq {:?}, in {took:?}",
+        seqs.len(),
+        seqs.last()
+    );
+    assert!(run.wait_done(host_deadline(BUDGET)));
+}
+
+/// A paused run draws while the player starts, its first frame and the
+/// redraw the player asks for once its output is set up, and then nothing:
+/// no frame comes in the half second after that start has had its own.
+#[test]
+fn a_paused_run_sends_no_frames_once_started() {
+    if skipped() {
+        return;
+    }
+    let dir = ScratchDir::new("media-pane-paused").unwrap();
+    let video = clip(dir.path(), "clip.mp4", 2);
+    let (sink, rx) = channel();
+    let run = pane::start(94, vec![video], SMALL, paused(dir.path()), sink).unwrap();
+    let first = first_frame(&rx, "the paused picture");
+    let frames_within = |window: Duration| {
+        let until = Instant::now() + window;
+        let mut seqs = Vec::new();
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return seqs;
+            }
+            match rx.recv_timeout(left) {
+                Ok(Msg::MediaFrame { frame, .. }) => seqs.push(frame.seq),
+                Ok(Msg::MediaStatus { .. }) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                other => panic!("the paused run sent {other:?}"),
+            }
+        }
+    };
+    let starting = frames_within(host_deadline(Duration::from_millis(500)));
+    assert!(
+        starting.len() <= 2,
+        "{starting:?} came after frame {} while the player started",
+        first.seq
+    );
+    let paused = frames_within(host_deadline(Duration::from_millis(500)));
+    assert!(paused.is_empty(), "{paused:?} came while paused");
     run.stop();
     assert!(run.wait_done(host_deadline(BUDGET)));
 }

@@ -1313,7 +1313,7 @@ fn start() -> Result<()> {
     // painted at until the terminal says otherwise: a terminal slower than
     // that window revises this upward through `Msg::CapsUpgraded`, on
     // whatever frame its answer reaches the input path
-    model.caps = term.caps();
+    model.caps = term.caps().with_cell_px(view_tui::terminal::cell_pixels());
     // opts into startup's shell frame (a themed statusline bar over an
     // empty grid) instead of Model's ordinary already-running default;
     // update() flips this back to true for good on the first grid Flush
@@ -1471,7 +1471,7 @@ fn start() -> Result<()> {
         .settle_probe()
         .context("failed to take the terminal capability probe off the terminal")?;
     attach.send_residue(std::mem::take(&mut probe.residue));
-    model.caps = probe.caps;
+    model.caps = probe.caps.with_cell_px(model.caps.cell_px);
     // `fence_seen` is on the line because the tier on it is not necessarily
     // final: false means the terminal still owes replies. Either way an
     // answer read later, including one a ConPTY lets through behind its

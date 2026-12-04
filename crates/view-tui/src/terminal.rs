@@ -20,6 +20,8 @@ use view_surface::{CursorShape, Surface};
 
 mod graphics;
 
+pub use graphics::cell_pixels;
+
 pub(crate) use graphics::base64_into;
 
 /// Owns raw mode and the alternate screen for the lifetime of the value,
@@ -1241,7 +1243,12 @@ impl Term {
         // the first frame of a stream leaves its cells blank for the length
         // of that one pass
         if model.caps.kitty_graphics {
-            let shown = crate::paint::image::shown(&self.shadow, surface, area);
+            let shown = crate::paint::image::shown(
+                &self.shadow,
+                surface,
+                area,
+                model.caps.picture_cell_px(),
+            );
             let files = self
                 .picture_dir
                 .as_deref()

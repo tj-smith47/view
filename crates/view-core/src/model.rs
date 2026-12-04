@@ -2231,10 +2231,10 @@ mod rows;
 mod window_status;
 
 pub use buffers::{reopen_order, unsaved_files, unsaved_without_swap, BufferEntry};
-pub use caps::{TermCaps, Tier};
+pub use caps::{TermCaps, Tier, ASSUMED_CELL_PX, HALF_BLOCK_PX};
 pub use held::RESTART_LAYOUT_HOLD;
 pub use image::DecodedImage;
-pub use live::LiveFrame;
+pub use live::{fit_pixels, LiveFrame, LIVE_BASE64_BUDGET, MAX_LIVE_PIXELS};
 pub use look::{Detected, Joined, Look, Panes, MIN_FRAMED_SLOT};
 use messages::is_standing_native_notice;
 pub use messages::{format_at, wrap_toast, MessageEntry, MessageId, Messages};

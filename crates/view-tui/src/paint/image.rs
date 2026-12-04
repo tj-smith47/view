@@ -161,10 +161,19 @@ pub(crate) fn placement_id(area: TermRect) -> u32 {
 }
 
 /// Where a windowed picture is drawn in its pane: scaled into `pane` with its
-/// aspect kept, centred on both axes.
-pub(super) fn windowed_area(image: &DecodedImage, pane: TermRect) -> TermRect {
+/// aspect kept, centred on both axes. A live frame, with `live_cell` the
+/// pixels one cell of it shows, is fitted the way its floating placement
+/// is (see [`view_surface::fit_live`]).
+pub(super) fn windowed_area(
+    image: &DecodedImage,
+    pane: TermRect,
+    live_cell: Option<(u32, u32)>,
+) -> TermRect {
     let pane = Rect::new(pane.y, pane.x, pane.width, pane.height);
-    let fitted = view_surface::fit_picture(image, pane);
+    let fitted = match live_cell {
+        Some(cell) => view_surface::fit_live(image, pane, cell),
+        None => view_surface::fit_picture(image, pane),
+    };
     TermRect::new(fitted.col, fitted.row, fitted.width, fitted.height)
 }
 
@@ -191,15 +200,26 @@ pub(super) fn picture_of(kind: &LayerKind) -> Option<(u32, Option<u64>, &Arc<Dec
 
 /// Every picture `surface` and the windowed panes `shadow` last laid out put
 /// on a `frame`-sized screen, with the cells it covers, at most
-/// [`MAX_PLACED`] columns and rows of them.
-pub(crate) fn shown(shadow: &Shadow, surface: &Surface, frame: TermRect) -> Vec<Shown> {
+/// [`MAX_PLACED`] columns and rows of them. `cell` is the pixels one cell
+/// of a live frame shows.
+pub(crate) fn shown(
+    shadow: &Shadow,
+    surface: &Surface,
+    frame: TermRect,
+    cell: (u32, u32),
+) -> Vec<Shown> {
     let floats = surface.layers.iter().filter_map(|layer| {
         let (id, seq, image) = picture_of(&layer.kind)?;
         Some((id, seq, image, super::clip_to_frame(layer.rect, frame)))
     });
     let windows = shadow.native_panes.iter().filter_map(|(pane, kind, _)| {
         let (id, seq, image) = picture_of(kind)?;
-        Some((id, seq, image, windowed_area(image, *pane)))
+        Some((
+            id,
+            seq,
+            image,
+            windowed_area(image, *pane, seq.map(|_| cell)),
+        ))
     });
     floats
         .chain(windows)

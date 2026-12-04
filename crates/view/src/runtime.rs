@@ -250,6 +250,11 @@ pub(crate) fn dispatch<E: EngineOps>(
     let mut effects = withdrawn;
     if let Msg::Resized { width, height } = &msg {
         view_engine::redraw_log::note(|| format!("resized width={width} height={height}"));
+        // a font size change resizes the terminal in cells, so its cell
+        // size in pixels is read again here, ahead of the fold that sizes
+        // the media tile's frames from it
+        let cell_px = view_tui::terminal::cell_pixels().or(model.caps.cell_px);
+        model.caps = model.caps.with_cell_px(cell_px);
     }
     let held_before = view_engine::redraw_log::enabled().then(|| model.engine.holds_the_screen());
     effects.extend(update(model, msg));

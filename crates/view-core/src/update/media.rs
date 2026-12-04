@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::model::{LiveFrame, Model, OverlayKind};
+use crate::model::{fit_pixels, LiveFrame, Model, OverlayKind, MAX_LIVE_PIXELS};
 use crate::msg::{Effect, LoanOutcome, MediaCall, MediaCommand, RpcCall};
 use crate::native::geometry::{NativeSurface, OverlayBox};
 use crate::native::keys::canonical;
@@ -98,15 +98,24 @@ pub(crate) const MEDIA_KEYS: &[(&str, MediaAction, &str)] = &[
     ),
 ];
 
-/// The pixels one cell is taken to cover: the terminal's own cell size is
-/// known only to the painter.
-const ASSUMED_CELL_PX: (u32, u32) = (10, 20);
+/// The most pixels a frame carries where the terminal reads it from a file
+/// on this machine: 1280 by 720 worth, which bounds the bytes written per
+/// frame on a large tile.
+const FILE_MAX_PIXELS: u64 = 1280 * 720;
+
+/// The frame rate a run is held to where the terminal reads each frame from
+/// a file on this machine.
+const FILE_FPS: u32 = 30;
+
+/// The frame rate a run is held to where each frame is written inline or
+/// drawn in half blocks, which the loop thread writes itself.
+const INLINE_FPS: u32 = 12;
 
 /// Opens the tile on `paths`, replacing one already open and stopping its
 /// run, and starts a run playing them. In a window of its own the window
 /// opens, or is entered when it stands already.
 pub(super) fn open_media(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> {
-    let Some(mut state) = MediaViewState::open(paths) else {
+    let Some(state) = MediaViewState::open(paths) else {
         return Vec::new();
     };
     let mut effects: Vec<Effect> = model
@@ -117,13 +126,8 @@ pub(super) fn open_media(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> 
     if let Some(tree) = model.tree_mut() {
         tree.close_hover();
     }
-    let px = tile_px(model);
-    let _ = state.note_px(px);
-    effects.push(Effect::Media(MediaCall::Start {
-        generation: state.generation(),
-        paths: state.paths().to_vec(),
-        px,
-    }));
+    let generation = state.generation();
+    let paths = state.paths().to_vec();
     let geometry = tile_box(model);
     let prompt_is_topmost = matches!(
         model.overlays().last().map(|overlay| &overlay.kind),
@@ -134,6 +138,16 @@ pub(super) fn open_media(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> 
     } else {
         model.push_overlay(geometry, OverlayKind::Media(state));
     }
+    let px = tile_px(model);
+    if let Some(state) = media_mut(model) {
+        let _ = state.note_px(px);
+    }
+    effects.push(Effect::Media(MediaCall::Start {
+        generation,
+        paths,
+        px,
+        fps: frame_cap(model),
+    }));
     model.dirty = true;
     if model.surfaces.windowed(NativeSurface::Media) {
         effects.push(Effect::Rpc(super::surfaces::open_native_window(
@@ -145,23 +159,57 @@ pub(super) fn open_media(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> 
     effects
 }
 
-/// The tile's size in pixels: its window's text area once the window is
-/// placed, and otherwise the share of the terminal its placement covers.
+/// The pixels a run draws its frames at: the cells the tile's picture
+/// stands in, at the pixels a cell of its terminal shows, held to what the
+/// medium carries. `(0, 0)` while the tile is not on screen, which the run
+/// answers by drawing nothing.
 fn tile_px(model: &Model) -> (u32, u32) {
-    let pane = model
-        .surfaces
-        .windowed(NativeSurface::Media)
-        .then(|| model.engine.grids().native_pane_text(NativeSurface::Media))
-        .flatten();
-    let (width, height) = match pane {
-        Some((_, _, width, height)) => (u32::from(width), u32::from(height)),
-        None => {
-            let size = u32::from(model.surfaces.layout(NativeSurface::Media).size);
-            let share = |total: u16| u32::from(total) * size / 100;
-            (share(model.term_width), share(model.term_height))
-        }
+    let Some((cols, rows)) = picture_cells(model) else {
+        return (0, 0);
     };
-    (width * ASSUMED_CELL_PX.0, height * ASSUMED_CELL_PX.1)
+    let cell = model.caps.picture_cell_px();
+    let (width, height) = (cols * cell.0, rows * cell.1);
+    if !model.caps.kitty_graphics {
+        return (width, height);
+    }
+    let max = if model.caps.picture_files {
+        FILE_MAX_PIXELS
+    } else {
+        MAX_LIVE_PIXELS
+    };
+    fit_pixels(width, height, max)
+}
+
+/// The cells the tile's picture stands in: its window's text area in a
+/// window of its own, and a floating tile's box less its border and its
+/// status row. `None` for a window not on screen.
+fn picture_cells(model: &Model) -> Option<(u32, u32)> {
+    if model.surfaces.windowed(NativeSurface::Media) {
+        let (_, _, width, height) = model
+            .engine
+            .grids()
+            .native_pane_text(NativeSurface::Media)?;
+        return Some((u32::from(width), u32::from(height)));
+    }
+    let overlay = model
+        .overlays()
+        .iter()
+        .find(|overlay| matches!(overlay.kind, OverlayKind::Media(_)))?;
+    let rect = model.overlay_rect(overlay);
+    Some((
+        u32::from(rect.width.saturating_sub(2)),
+        u32::from(rect.height.saturating_sub(3)),
+    ))
+}
+
+/// The most frames a second a run sends, by how a frame reaches the
+/// terminal.
+fn frame_cap(model: &Model) -> u32 {
+    if model.caps.kitty_graphics && model.caps.picture_files {
+        FILE_FPS
+    } else {
+        INLINE_FPS
+    }
 }
 
 /// Tells the run the tile's size when it differs from the size the run was

@@ -3276,11 +3276,13 @@ mod tests {
         // never probed, so a row for it would name a question no terminal
         // is ever asked. `boxes_measured` records whether the
         // `unicode_boxes` row's own probe answered, so it has no question
-        // or fallback of its own either.
+        // or fallback of its own either. `cell_px` is read with the
+        // terminal's size, at startup and on each resize, and no probe
+        // question asks it.
         let probed: Vec<&str> = fields
             .iter()
             .map(String::as_str)
-            .filter(|name| !["tier", "boxes_measured"].contains(name))
+            .filter(|name| !["tier", "boxes_measured", "cell_px"].contains(name))
             .collect();
 
         for field in &probed {

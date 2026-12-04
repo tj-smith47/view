@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::Model;
 use crate::msg::{Effect, LoanOutcome, OpenIn, ReviewOpenTarget, RpcCall, TerminalLoan};
-use crate::native::open::{classify, is_audio, names_a_path, MediaMode, OpenKind, OpenTarget};
+use crate::native::open::{classify, names_a_path, MediaMode, OpenKind, OpenTarget};
 use crate::native::picker::Picked;
 use crate::native::submit_hold::hold_for_open;
 
@@ -157,22 +157,20 @@ const PLAYING_FULL_SCREEN: &str = "playing full screen (set [media] mode)";
 /// `[media] mode` and this build allow it, and otherwise with the terminal
 /// lent to the player. `auto` uses the tile only for the default player,
 /// and `pane` without the tile says why it lends the terminal, once while
-/// the notice stands. Video is lent the terminal whatever the mode, since
-/// the tile draws no frames. A replay plays nothing.
+/// the notice stands. A replay plays nothing.
 fn play(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> {
     // a replayed open, or one nvim hands over while a replay drains, was
     // heard when the person opened it
     if paths.is_empty() || model.dvr.replaying() || model.dvr.draining() {
         return Vec::new();
     }
-    let audio = paths.iter().all(|path| is_audio(path));
-    let pane = model.media_pane_available && audio;
+    let pane = model.media_pane_available;
     let mut effects = match model.open.media_mode {
         MediaMode::Pane if pane => return super::media::open_media(model, paths),
         MediaMode::Auto if pane && model.open.player == Path::new("mpv") => {
             return super::media::open_media(model, paths)
         }
-        MediaMode::Pane if audio => pane_unavailable(model, None),
+        MediaMode::Pane => pane_unavailable(model, None),
         _ => Vec::new(),
     };
     effects.push(lend_media(model, paths));
@@ -180,7 +178,7 @@ fn play(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> {
 }
 
 /// Tells a person whose `[media] mode = "pane"` the tile cannot honour that
-/// audio plays full screen, with the loader's reason when libmpv is there
+/// the media plays full screen, with the loader's reason when libmpv is there
 /// and did not load. Nothing is said while such a notice stands, so the
 /// reason is not reworded away by the next open.
 pub(super) fn pane_unavailable(model: &mut Model, why: Option<&str>) -> Vec<Effect> {

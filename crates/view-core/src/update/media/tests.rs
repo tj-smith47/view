@@ -214,15 +214,174 @@ fn auto_mode_with_a_player_of_its_own_lends_the_terminal() {
     assert!(media(&m).is_none());
 }
 
+/// Video plays in the tile as audio does, a mixed list in one run, where
+/// the mode lets the tile play; `handoff` and a missing tile still lend the
+/// terminal for it.
 #[test]
-fn video_stays_on_the_handoff_until_frames_are_on() {
+fn video_opens_in_the_media_tile_when_frames_are_on() {
     for mode in [MediaMode::Pane, MediaMode::Auto] {
         let mut m = model(mode, true);
         let effects = open(&mut m, &["a.flac", "talk.mp4"]);
-        assert!(lends(&effects), "{mode:?}: {effects:?}");
-        assert!(started(&effects).is_none(), "{mode:?}");
-        assert!(media(&m).is_none(), "{mode:?}");
+        let (generation, paths) = started(&effects).expect("the video started no run");
+        assert_eq!(paths, [PathBuf::from("a.flac"), PathBuf::from("talk.mp4")]);
+        assert!(!lends(&effects), "{mode:?}: {effects:?}");
+        assert_eq!(media(&m).map(|s| s.generation()), Some(generation));
     }
+    let mut m = model(MediaMode::Handoff, true);
+    assert!(lends(&open(&mut m, &["talk.mp4"])));
+    assert!(media(&m).is_none());
+    let mut m = model(MediaMode::Pane, false);
+    let effects = open(&mut m, &["talk.mp4"]);
+    assert!(lends(&effects), "{effects:?}");
+    assert_eq!(notices(&m).len(), 1, "{:?}", notices(&m));
+}
+
+/// The cells a floating tile's picture stands in on a `width` by `height`
+/// terminal: its box, less the border on every side and the status row.
+fn float_cells(m: &Model, width: u16, height: u16) -> (u32, u32) {
+    let size = m.surfaces.layout(NativeSurface::Media).size;
+    let share = |total: u16| u32::from(crate::native::geometry::share(total, size));
+    (share(width) - 2, share(height) - 3)
+}
+
+fn start_of(effects: &[Effect]) -> Option<((u32, u32), u32)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Media(MediaCall::Start { px, fps, .. }) => Some((*px, *fps)),
+        _ => None,
+    })
+}
+
+/// A run is told the frame rate its frames are held to and the pixels the
+/// tile shows: 30 frames a second where the terminal reads pictures from
+/// this machine's files, 12 over the inline medium and in half blocks. In
+/// half blocks the picture is drawn at the two pixels a cell shows, and
+/// where the terminal shows pictures at the terminal's own cell size, or
+/// ten by twenty where it reports none, held to the pixels its medium
+/// carries with the shape kept.
+#[test]
+fn a_run_is_told_its_frame_cap_and_the_pixels_its_tile_shows() {
+    let mut m = model(MediaMode::Pane, true);
+    let cells = float_cells(&m, 80, 24);
+    assert_eq!(
+        start_of(&open(&mut m, &["talk.mp4"])),
+        Some(((cells.0, cells.1 * 2), 12))
+    );
+    let mut m = model(MediaMode::Pane, true);
+    m.caps = m
+        .caps
+        .with_kitty_graphics(true)
+        .with_picture_files(true)
+        .with_cell_px(Some((9, 19)));
+    let px = (cells.0 * 9, cells.1 * 19);
+    assert_eq!(start_of(&open(&mut m, &["talk.mp4"])), Some((px, 30)));
+    let mut m = model(MediaMode::Pane, true);
+    m.caps = m.caps.with_kitty_graphics(true).with_picture_files(true);
+    let px = (cells.0 * 10, cells.1 * 20);
+    assert_eq!(
+        start_of(&open(&mut m, &["talk.mp4"])),
+        Some((px, 30)),
+        "no cell size reported"
+    );
+    for (files, cap) in [(false, crate::model::MAX_LIVE_PIXELS), (true, 1280 * 720)] {
+        let mut m = model(MediaMode::Pane, true);
+        let _ = update(
+            &mut m,
+            Msg::Resized {
+                width: 300,
+                height: 90,
+            },
+        );
+        m.caps = m
+            .caps
+            .with_kitty_graphics(true)
+            .with_picture_files(files)
+            .with_cell_px(Some((9, 19)));
+        let ((w, h), fps) = start_of(&open(&mut m, &["talk.mp4"])).unwrap();
+        assert_eq!(fps, if files { 30 } else { 12 });
+        let cells = float_cells(&m, 300, 90);
+        let (full_w, full_h) = (cells.0 * 9, cells.1 * 19);
+        assert!(
+            u64::from(full_w) * u64::from(full_h) > cap,
+            "the tile is under the cap"
+        );
+        assert!(u64::from(w) * u64::from(h) <= cap, "{files}: {w}x{h}");
+        assert!(
+            u64::from(w) * u64::from(h) * 2 > cap,
+            "{files}: {w}x{h} is coarser than the cap needs"
+        );
+        let (fw, fh) = crate::model::fit_pixels(full_w, full_h, cap);
+        assert_eq!((w, h), (fw, fh), "{files}: the shape moved");
+    }
+}
+
+/// A tile in a window of its own that is not on screen yet has its run
+/// told it has no pixels, so the run draws nothing until the window is
+/// placed.
+#[test]
+fn a_windowed_tile_off_screen_draws_nothing() {
+    let mut m = windowed();
+    m.caps = m.caps.with_kitty_graphics(true).with_cell_px(Some((9, 19)));
+    let effects = open(&mut m, &["talk.mp4"]);
+    assert_eq!(start_of(&effects).map(|(px, _)| px), Some((0, 0)));
+}
+
+/// A capability upgrade that arrives after the cell size was read keeps
+/// the cell size: the upgrade carries what the probe saw, and the cell size
+/// is read where the terminal's size is.
+#[test]
+fn a_caps_upgrade_keeps_the_cell_size() {
+    let mut m = model(MediaMode::Pane, true);
+    m.caps = m.caps.with_cell_px(Some((9, 19)));
+    let upgraded = crate::model::TermCaps::from_probe(true, true, true).with_kitty_graphics(true);
+    let _ = update(&mut m, Msg::CapsUpgraded(upgraded));
+    assert!(m.caps.kitty_graphics);
+    assert_eq!(m.caps.cell_px, Some((9, 19)));
+}
+
+/// A file with no picture takes the last one off the tile, and a frame
+/// drawn for the file before it that arrives after says so is dropped.
+#[test]
+fn a_file_with_no_picture_clears_the_last_frame() {
+    let mut m = model(MediaMode::Pane, true);
+    let (generation, _) = started(&open(&mut m, &["talk.mp4", "a.flac"])).unwrap();
+    let frame = || {
+        let image = std::sync::Arc::new(crate::model::DecodedImage {
+            id: 5,
+            width: 1,
+            height: 1,
+            rgba: std::sync::Arc::new(vec![0; 4]),
+        });
+        Msg::MediaFrame {
+            generation,
+            frame: crate::model::LiveFrame::new(5, 1, image),
+        }
+    };
+    let video = MediaStatus {
+        video: true,
+        ..MediaStatus::default()
+    };
+    let _ = update(
+        &mut m,
+        Msg::MediaStatus {
+            generation,
+            status: video,
+        },
+    );
+    let _ = update(&mut m, frame());
+    assert!(media(&m).unwrap().frame().is_some());
+    let _ = update(
+        &mut m,
+        Msg::MediaStatus {
+            generation,
+            status: MediaStatus::default(),
+        },
+    );
+    assert!(media(&m).unwrap().frame().is_none(), "the frame stayed");
+    let _ = update(&mut m, frame());
+    assert!(
+        media(&m).unwrap().frame().is_none(),
+        "a late frame came back"
+    );
 }
 
 #[test]
@@ -1024,27 +1183,24 @@ fn a_resized_tile_window_resizes_the_run() {
         },
     );
     let effects = update(&mut m, placed(40, 24));
-    assert_eq!(resizes(&effects), [(generation, (400, 480))]);
+    assert_eq!(resizes(&effects), [(generation, (40, 48))]);
     let effects = update(&mut m, placed(40, 24));
     assert!(resizes(&effects).is_empty(), "{effects:?}");
     let effects = update(&mut m, placed(30, 24));
-    assert_eq!(resizes(&effects), [(generation, (300, 480))]);
+    assert_eq!(resizes(&effects), [(generation, (30, 48))]);
 }
 
 /// A terminal resize resizes a floating tile's run, once per new size.
 #[test]
 fn a_terminal_resize_resizes_a_floating_tiles_run() {
     let (mut m, generation) = floating_tile();
-    let size = u32::from(m.surfaces.layout(NativeSurface::Media).size);
     let resized = Msg::Resized {
         width: 120,
         height: 40,
     };
     let effects = update(&mut m, resized.clone());
-    assert_eq!(
-        resizes(&effects),
-        [(generation, (120 * size / 100 * 10, 40 * size / 100 * 20))]
-    );
+    let cells = float_cells(&m, 120, 40);
+    assert_eq!(resizes(&effects), [(generation, (cells.0, cells.1 * 2))]);
     assert!(resizes(&update(&mut m, resized)).is_empty());
 }
 
@@ -1053,11 +1209,11 @@ fn a_terminal_resize_resizes_a_floating_tiles_run() {
 #[test]
 fn the_ring_resizes_the_run_to_each_placement() {
     let (mut m, generation) = floating_tile();
-    let size = u32::from(m.surfaces.layout(NativeSurface::Media).size);
-    let float_px = (80 * size / 100 * 10, 24 * size / 100 * 20);
+    let cells = float_cells(&m, 80, 24);
+    let float_px = (cells.0, cells.1 * 2);
     let mut seen = Vec::new();
     for _ in 0..8 {
-        if seen.contains(&(generation, (400, 480))) && !m.surfaces.windowed(NativeSurface::Media) {
+        if seen.contains(&(generation, (40, 48))) && !m.surfaces.windowed(NativeSurface::Media) {
             break;
         }
         let effects = update(&mut m, ring());
@@ -1082,7 +1238,7 @@ fn the_ring_resizes_the_run_to_each_placement() {
         }
     }
     assert!(
-        seen.contains(&(generation, (400, 480))),
+        seen.contains(&(generation, (40, 48))),
         "the window's size never reached the run: {seen:?}"
     );
     assert_eq!(

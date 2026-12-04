@@ -2,8 +2,9 @@
 //! place of the frame before it. A frame is scaled on a thread of its own,
 //! one at a time per stream, and its bytes are written after the cells of
 //! the frame that shows it: by temporary file where the terminal reads this
-//! machine's files, and inline under [`LIVE_BASE64_BUDGET`] where it does
-//! not.
+//! machine's files, and inline under
+//! [`LIVE_BASE64_BUDGET`](view_core::model::LIVE_BASE64_BUDGET) where it
+//! does not.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -14,16 +15,7 @@ use view_core::model::DecodedImage;
 
 use super::{fitted, transmit, Build, Held, Progress, Shown, Spawner, Transmitted, ASSUMED_CELL};
 
-/// The most base64 one live frame carries on the direct medium. A frame
-/// written inline is one write the loop thread makes, and 256 KiB reaches a
-/// terminal on the same machine within a couple of milliseconds. The
-/// terminal scales the picture to its placement's cells, so a frame held to
-/// this budget keeps its tile's size and is drawn coarser.
-pub(super) const LIVE_BASE64_BUDGET: u64 = 256 * 1024;
-
-/// The most pixels one live frame carries on the direct medium: the RGBA
-/// that [`LIVE_BASE64_BUDGET`] holds once encoded.
-pub(super) const MAX_LIVE_PIXELS: u64 = LIVE_BASE64_BUDGET / 4 * 3 / 4;
+pub(super) use view_core::model::MAX_LIVE_PIXELS;
 
 /// How many of a stream's frame files are left for the terminal to read.
 /// A terminal reads its input in order, so a file this many frames old has
@@ -402,19 +394,11 @@ fn live_size(
     capped: bool,
 ) -> (u32, u32) {
     let (width, height) = fitted(image, cells, cell);
-    let area = u64::from(width) * u64::from(height);
-    if !capped || area <= MAX_LIVE_PIXELS {
-        return (width, height);
+    if capped {
+        view_core::model::fit_pixels(width, height, MAX_LIVE_PIXELS)
+    } else {
+        (width, height)
     }
-    // the scale in 16.16 fixed point, rounded down so the product of the
-    // two sides never passes the cap
-    let scale = ((MAX_LIVE_PIXELS << 32) / area).isqrt();
-    let side = |n: u32| {
-        u32::try_from((u64::from(n) * scale) >> 16)
-            .unwrap_or(n)
-            .max(1)
-    };
-    (side(width), side(height))
 }
 
 /// The name of the file frame `seq` of stream `id` is written to, which
@@ -434,4 +418,88 @@ fn write_frame_file(path: &Path, rgba: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)?.write_all(rgba)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use view_core::model::{LiveFrame, Model, TermCaps};
+    use view_core::msg::{Effect, MediaCall, Msg};
+    use view_core::native::media_view::MediaStatus;
+    use view_core::native::open::MediaMode;
+    use view_core::update::update;
+
+    use super::*;
+
+    /// A `width` by `height` terminal whose cell is `cell` pixels, showing
+    /// pictures by file or inline, with the media tile open on a video and
+    /// a frame of the size its run was asked for: the frame's pixels and
+    /// the cells view-surface places it on.
+    fn tile(width: u16, height: u16, cell: (u32, u32), files: bool) -> (DecodedImage, (u16, u16)) {
+        let mut model = Model::with_term_size(width, height);
+        model.caps = TermCaps::default()
+            .with_kitty_graphics(true)
+            .with_picture_files(files)
+            .with_cell_px(Some(cell));
+        model.open.media = true;
+        model.open.media_mode = MediaMode::Pane;
+        model.media_pane_available = true;
+        let effects = update(
+            &mut model,
+            Msg::OpenPaths {
+                paths: vec!["talk.mp4".into()],
+            },
+        );
+        let (generation, (w, h)) = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Media(MediaCall::Start { generation, px, .. }) => Some((*generation, *px)),
+                _ => None,
+            })
+            .expect("the video started no run");
+        let mut status = MediaStatus::default();
+        status.video = true;
+        let _ = update(&mut model, Msg::MediaStatus { generation, status });
+        let image = DecodedImage {
+            id: 4242,
+            width: w,
+            height: h,
+            rgba: Arc::new(vec![0; (w * h * 4) as usize]),
+        };
+        let frame = LiveFrame::new(4242, 1, Arc::new(image.clone()));
+        let _ = update(&mut model, Msg::MediaFrame { generation, frame });
+        let surface = view_surface::render(&model);
+        let area = surface
+            .layers
+            .iter()
+            .find(|layer| matches!(layer.kind, view_surface::LayerKind::Live(_)))
+            .map(|layer| (layer.rect.width, layer.rect.height))
+            .expect("the frame is not on screen");
+        (image, area)
+    }
+
+    /// On each medium the frame the player draws at the size the model asks
+    /// for is sent as it is: no second scale on the terminal side, on a
+    /// small tile and on one large enough that the medium's own bound holds
+    /// the frame, and with a cell that is not twice as tall as it is wide.
+    #[test]
+    fn a_media_frame_at_the_size_the_model_asks_for_is_sent_as_it_is() {
+        for files in [false, true] {
+            for (width, height) in [(80, 24), (300, 90)] {
+                for cell in [(9, 19), (10, 20), (8, 17)] {
+                    let (image, cells) = tile(width, height, cell, files);
+                    let sent = live_size(&image, cells, cell, !files);
+                    assert_eq!(
+                        sent,
+                        (image.width, image.height),
+                        "files {files}, {width}x{height}, cell {cell:?}: \
+                         a frame of {}x{} on {cells:?} cells was scaled",
+                        image.width,
+                        image.height
+                    );
+                }
+            }
+        }
+    }
 }

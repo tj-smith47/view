@@ -40,6 +40,23 @@ const FORMAT_STRING: c_int = 1;
 const FORMAT_FLAG: c_int = 3;
 const FORMAT_INT64: c_int = 4;
 const FORMAT_DOUBLE: c_int = 5;
+const RENDER_PARAM_INVALID: c_int = 0;
+const RENDER_PARAM_API_TYPE: c_int = 1;
+const RENDER_PARAM_SKIP_RENDERING: c_int = 13;
+const RENDER_PARAM_SW_SIZE: c_int = 17;
+const RENDER_PARAM_SW_FORMAT: c_int = 18;
+const RENDER_PARAM_SW_STRIDE: c_int = 19;
+const RENDER_PARAM_SW_POINTER: c_int = 20;
+const RENDER_UPDATE_FRAME: u64 = 1;
+const RENDER_API_TYPE_SW: &CStr = c"sw";
+/// Four bytes a pixel, red first, and a fourth byte holding whatever was
+/// there before, which is why every pixel's alpha is set after a render.
+const RENDER_SW_FORMAT: &CStr = c"rgb0";
+/// The bytes one `rgb0` pixel takes.
+const RENDER_SW_PIXEL_BYTES: usize = 4;
+/// The boundary a frame's memory and each of its rows start on. `rgb0`
+/// needs four; libmpv's software renderer is fastest at 64.
+const RENDER_SW_ROW_ALIGN: usize = 64;
 
 /// `mpv_event`.
 #[repr(C)]
@@ -57,6 +74,16 @@ struct RawProperty {
     format: c_int,
     data: *mut c_void,
 }
+
+/// `mpv_render_param`.
+#[repr(C)]
+struct RenderParam {
+    kind: c_int,
+    data: *mut c_void,
+}
+
+/// `mpv_render_update_fn`.
+type UpdateFn = unsafe extern "C" fn(*mut c_void);
 
 /// The leading fields of `mpv_event_end_file`, the only ones read.
 #[repr(C)]
@@ -77,6 +104,11 @@ pub(crate) struct Lib {
     wakeup: unsafe extern "C" fn(*mut c_void),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
     get_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
+    render_create: unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut RenderParam) -> c_int,
+    render_set_update_callback: unsafe extern "C" fn(*mut c_void, Option<UpdateFn>, *mut c_void),
+    render_update: unsafe extern "C" fn(*mut c_void) -> u64,
+    render_render: unsafe extern "C" fn(*mut c_void, *mut RenderParam) -> c_int,
+    render_free: unsafe extern "C" fn(*mut c_void),
 }
 
 /// Opens the first of `names` the platform loader finds that is a libmpv
@@ -145,7 +177,8 @@ fn loader_error() -> String {
 #[cfg(unix)]
 fn bind(handle: *mut c_void) -> Result<Lib, String> {
     // SAFETY: each type below is the function pointer type of the C
-    // declaration of the symbol beside it in mpv/client.h (client API 2).
+    // declaration of the symbol beside it in mpv/client.h and mpv/render.h
+    // (client API 2).
     #[allow(unsafe_code)]
     let (version, lib) = unsafe {
         let version: unsafe extern "C" fn() -> std::ffi::c_ulong =
@@ -161,6 +194,11 @@ fn bind(handle: *mut c_void) -> Result<Lib, String> {
             wakeup: symbol(handle, c"mpv_wakeup")?,
             error_string: symbol(handle, c"mpv_error_string")?,
             get_property: symbol(handle, c"mpv_get_property")?,
+            render_create: symbol(handle, c"mpv_render_context_create")?,
+            render_set_update_callback: symbol(handle, c"mpv_render_context_set_update_callback")?,
+            render_update: symbol(handle, c"mpv_render_context_update")?,
+            render_render: symbol(handle, c"mpv_render_context_render")?,
+            render_free: symbol(handle, c"mpv_render_context_free")?,
         };
         (version, lib)
     };
@@ -475,11 +513,263 @@ impl Player {
     }
 
     fn check(&self, rc: c_int) -> Result<(), String> {
-        if rc < 0 {
-            Err(error_text(self.lib, rc))
-        } else {
-            Ok(())
+        check(self.lib, rc)
+    }
+
+    /// What a [`Picture`] is made from on another thread. The player has to
+    /// outlive every picture made from it, since a render context freed
+    /// after its player is undefined behaviour in libmpv.
+    pub(crate) fn picture_source(&self) -> Source {
+        Source {
+            lib: self.lib,
+            ctx: self.ctx,
         }
+    }
+}
+
+fn check(lib: &Lib, rc: c_int) -> Result<(), String> {
+    if rc < 0 {
+        Err(error_text(lib, rc))
+    } else {
+        Ok(())
+    }
+}
+
+/// A player's handle, carried to the thread that draws its pictures.
+pub(crate) struct Source {
+    lib: &'static Lib,
+    ctx: *mut c_void,
+}
+
+// SAFETY: the client API is thread-safe for a live handle, and the one call
+// made through a `Source` is mpv_render_context_create, while the player it
+// came from is alive.
+#[allow(unsafe_code)]
+unsafe impl Send for Source {}
+
+/// What a render context calls when a new frame waits. It runs on one of
+/// libmpv's own threads and may call nothing of libmpv.
+pub(crate) type Notify = Box<dyn Fn() + Send + Sync>;
+
+/// A player's software renderer: frames drawn into memory view owns, used
+/// from the one thread that made it.
+pub(crate) struct Picture {
+    lib: &'static Lib,
+    ctx: *mut c_void,
+    /// Boxed so the address libmpv holds stays put; dropped after the
+    /// render context is freed, which ends the calls into it.
+    _notify: Box<Notify>,
+}
+
+impl Picture {
+    /// The software renderer of `source`'s player, calling `notify` each
+    /// time a new frame waits.
+    ///
+    /// # Errors
+    ///
+    /// libmpv refused a render context, as for a player that already has
+    /// one.
+    pub(crate) fn create(source: Source, notify: Notify) -> Result<Self, String> {
+        let Source { lib, ctx: handle } = source;
+        let mut params = [
+            RenderParam {
+                kind: RENDER_PARAM_API_TYPE,
+                data: RENDER_API_TYPE_SW.as_ptr().cast_mut().cast(),
+            },
+            RenderParam {
+                kind: RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        let mut ctx = std::ptr::null_mut();
+        // SAFETY: the handle is live (the `Source` contract), `ctx` is a
+        // place for the new context, and the parameter list ends with the
+        // invalid entry and points to a NUL-terminated string that outlives
+        // the call.
+        #[allow(unsafe_code)]
+        let rc = unsafe { (lib.render_create)(&mut ctx, handle, params.as_mut_ptr()) };
+        check(lib, rc)?;
+        if ctx.is_null() {
+            return Err("libmpv made no render context".to_owned());
+        }
+        let notify = Box::new(notify);
+        let data: *const Notify = &*notify;
+        // SAFETY: the context is live; `on_update` reads `data` as the
+        // `Notify` it points to, which the returned `Picture` owns and drops
+        // only after the context is freed.
+        #[allow(unsafe_code)]
+        unsafe {
+            (lib.render_set_update_callback)(ctx, Some(on_update), data.cast_mut().cast());
+        }
+        Ok(Self {
+            lib,
+            ctx,
+            _notify: notify,
+        })
+    }
+
+    /// Whether a new frame waits to be drawn, asked after each `notify`.
+    pub(crate) fn update(&self) -> bool {
+        // SAFETY: the context is live and used from this thread alone.
+        #[allow(unsafe_code)]
+        let flags = unsafe { (self.lib.render_update)(self.ctx) };
+        flags & RENDER_UPDATE_FRAME != 0
+    }
+
+    /// Draws the newest frame, or the last one again when none is new,
+    /// scaled into `width` by `height` pixels with its aspect kept and black
+    /// bars where it does not fill them, as `rgb0` rows in `target`. The
+    /// fourth byte of each pixel is left as libmpv leaves it.
+    ///
+    /// # Errors
+    ///
+    /// A side is zero or too long, or libmpv could not draw.
+    pub(crate) fn render(
+        &self,
+        width: u32,
+        height: u32,
+        target: &mut SwTarget,
+    ) -> Result<(), String> {
+        let side = |n: u32| c_int::try_from(n).ok().filter(|n| *n > 0);
+        let (Some(w), Some(h)) = (side(width), side(height)) else {
+            return Err(format!("no frame can be {width}x{height} pixels"));
+        };
+        let Some((mut stride, rows)) = target.rows(width, height) else {
+            return Err(format!("no memory holds a {width}x{height} frame"));
+        };
+        let mut size = [w, h];
+        let mut params = [
+            RenderParam {
+                kind: RENDER_PARAM_SW_SIZE,
+                data: size.as_mut_ptr().cast(),
+            },
+            RenderParam {
+                kind: RENDER_PARAM_SW_FORMAT,
+                data: RENDER_SW_FORMAT.as_ptr().cast_mut().cast(),
+            },
+            RenderParam {
+                kind: RENDER_PARAM_SW_STRIDE,
+                data: std::ptr::addr_of_mut!(stride).cast(),
+            },
+            RenderParam {
+                kind: RENDER_PARAM_SW_POINTER,
+                data: rows.as_mut_ptr().cast(),
+            },
+            RenderParam {
+                kind: RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        // SAFETY: the context is live and used from this thread alone. The
+        // list ends with the invalid entry; the size is `int[2]`, the stride
+        // a `size_t` of at least `width` pixels, and the pointer addresses
+        // `stride * height` writable bytes starting on a 64-byte boundary
+        // (`SwTarget::rows`), all of which outlive the call.
+        #[allow(unsafe_code)]
+        let rc = unsafe { (self.lib.render_render)(self.ctx, params.as_mut_ptr()) };
+        check(self.lib, rc)
+    }
+
+    /// Takes the newest frame without drawing it, so a frame view does not
+    /// show keeps libmpv waiting no longer than a drawn one would.
+    ///
+    /// # Errors
+    ///
+    /// libmpv refused.
+    pub(crate) fn skip(&self) -> Result<(), String> {
+        let mut skip: c_int = 1;
+        let mut params = [
+            RenderParam {
+                kind: RENDER_PARAM_SKIP_RENDERING,
+                data: std::ptr::addr_of_mut!(skip).cast(),
+            },
+            RenderParam {
+                kind: RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        // SAFETY: the context is live and used from this thread alone, and
+        // the list ends with the invalid entry and points to an `int` that
+        // outlives the call.
+        #[allow(unsafe_code)]
+        let rc = unsafe { (self.lib.render_render)(self.ctx, params.as_mut_ptr()) };
+        check(self.lib, rc)
+    }
+}
+
+/// One 64-byte block of a [`SwTarget`]: its alignment is what puts the
+/// target's memory on a 64-byte boundary, whatever the allocator does.
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+struct Block([u8; RENDER_SW_ROW_ALIGN]);
+
+/// Memory a [`Picture`] draws into, kept by the thread that draws: each row
+/// padded to a whole number of 64-byte blocks, so the memory and every row
+/// start on a 64-byte boundary.
+#[derive(Default)]
+pub(crate) struct SwTarget {
+    blocks: Vec<Block>,
+}
+
+impl SwTarget {
+    /// The stride and the rows of a `width` by `height` frame, the memory
+    /// grown to hold them, or `None` for an empty or overlong frame.
+    pub(crate) fn rows(&mut self, width: u32, height: u32) -> Option<(usize, &mut [u8])> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let stride = (width as usize)
+            .checked_mul(RENDER_SW_PIXEL_BYTES)?
+            .checked_next_multiple_of(RENDER_SW_ROW_ALIGN)?;
+        let len = stride.checked_mul(height as usize)?;
+        let blocks = len / RENDER_SW_ROW_ALIGN;
+        if self.blocks.len() < blocks {
+            self.blocks.resize(blocks, Block([0; RENDER_SW_ROW_ALIGN]));
+        }
+        let all = self.blocks.as_mut_slice();
+        // SAFETY: a `Block` is 64 bytes of `u8` with no padding (`repr(C)`
+        // over a byte array whose length is its alignment), so `blocks`
+        // blocks are `len` initialized bytes, any value of which is a valid
+        // `u8`, borrowed mutably from `self` for the slice's lifetime.
+        #[allow(unsafe_code)]
+        let bytes = unsafe { std::slice::from_raw_parts_mut(all.as_mut_ptr().cast::<u8>(), len) };
+        Some((stride, bytes))
+    }
+
+    /// Copies the `width` by `height` frame last drawn by [`Self::rows`]'s
+    /// layout into `out`, packed: four bytes a pixel, no padding.
+    pub(crate) fn copy_into(&mut self, width: u32, height: u32, out: &mut [u8]) {
+        let packed = width as usize * RENDER_SW_PIXEL_BYTES;
+        let Some((stride, rows)) = self.rows(width, height) else {
+            return;
+        };
+        for (row, out) in rows.chunks(stride).zip(out.chunks_mut(packed)) {
+            let len = out.len().min(row.len());
+            out[..len].copy_from_slice(&row[..len]);
+        }
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        // SAFETY: the context is live, used from this thread alone, and
+        // freed once; its player is still alive (the `Source` contract).
+        // No update call reaches the `Notify` once this returns.
+        #[allow(unsafe_code)]
+        unsafe {
+            (self.lib.render_free)(self.ctx);
+        }
+    }
+}
+
+/// The update callback: runs the [`Notify`] `data` points to.
+extern "C" fn on_update(data: *mut c_void) {
+    // SAFETY: `data` is the address of the `Notify` a live `Picture` owns,
+    // set together with this callback and freed only after its context.
+    #[allow(unsafe_code)]
+    let notify = unsafe { data.cast::<Notify>().cast_const().as_ref() };
+    if let Some(notify) = notify {
+        notify();
     }
 }
 

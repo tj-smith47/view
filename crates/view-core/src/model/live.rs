@@ -5,6 +5,37 @@ use std::sync::Arc;
 
 use super::DecodedImage;
 
+/// The most base64 one live frame carries where it is written inline. A
+/// frame written inline is one write the loop thread makes, and 256 KiB
+/// reaches a terminal on the same machine within a couple of milliseconds.
+/// The player draws its frames within it, and the terminal side holds every
+/// frame it writes to it.
+pub const LIVE_BASE64_BUDGET: u64 = 256 * 1024;
+
+/// The most pixels one live frame carries where it is written inline: the
+/// RGBA that [`LIVE_BASE64_BUDGET`] holds once encoded.
+pub const MAX_LIVE_PIXELS: u64 = LIVE_BASE64_BUDGET / 4 * 3 / 4;
+
+/// `width` by `height` scaled down with its shape kept until it covers at
+/// most `max` pixels, each side at least one; a size within `max` comes
+/// back as it is.
+#[must_use]
+pub fn fit_pixels(width: u32, height: u32, max: u64) -> (u32, u32) {
+    let area = u64::from(width) * u64::from(height);
+    if area <= max {
+        return (width, height);
+    }
+    // the scale in 16.16 fixed point, rounded down so the product of the
+    // two sides never passes the cap
+    let scale = ((max << 32) / area).isqrt();
+    let side = |n: u32| {
+        u32::try_from((u64::from(n) * scale) >> 16)
+            .unwrap_or(n)
+            .max(1)
+    };
+    (side(width), side(height))
+}
+
 /// One frame of a picture that keeps its place on screen while its pixels
 /// change.
 ///

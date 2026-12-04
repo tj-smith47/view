@@ -124,9 +124,11 @@ from any moment still in the recording, export a clip, and play it back.
 line, the tree or the picker, or rest on one in the tree to preview it. Sharp
 on kitty, ghostty and other terminals that show pictures, blocky elsewhere.
 
-**Videos in mpv.** `view talk.mp4`, or a video picked in the tree or the
-picker, hands the terminal to `mpv` and takes it back when you quit. Install
-`mpv` yourself; view tells you when it is missing.
+**Video and audio beside your code.** `view talk.mp4`, or a song or a video
+picked in the tree or the picker, plays in a tile next to the file you are
+editing. Sharp on kitty, ghostty and other terminals that show pictures, in
+blocks elsewhere. `[media] mode = "handoff"` gives the player the whole
+terminal. Install `mpv` yourself; view tells you when it is missing.
 
 **Fast where you feel it.** Launch, keypress and scroll are measured with
 your config loaded. See [Performance](#performance).
@@ -191,8 +193,8 @@ view brings together ideas from across the open-source community:
   whether tmux is in the way, whether `mpv` is installed, and a report to
   paste into an issue.
 - **Windows.** A first-class Windows Terminal experience.
-- **Panes for anything.** An image, a video, another machine's file
-  tree, or a vim-driven web browser, each in a pane beside your code.
+- **A web browser in a pane.** A vim-driven web browser beside your
+  code.
 
 Beyond the feature list there is one standing direction: syntax
 highlighting and LSP UI are drawn by view itself, one piece at a time.

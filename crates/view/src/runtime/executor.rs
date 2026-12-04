@@ -1631,6 +1631,7 @@ mod tests {
             generation: 7,
             paths: vec!["a.flac".into()],
             px: (400, 300),
+            fps: 12,
         }));
         match rx.recv_timeout(view_test_support::host_deadline(
             std::time::Duration::from_secs(5),

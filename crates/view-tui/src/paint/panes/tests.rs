@@ -4071,9 +4071,25 @@ fn a_windowed_picture_on_a_kitty_terminal_is_placeholder_cells() {
         height: 2,
         rgba: std::sync::Arc::new(Vec::new()),
     };
-    let picture = super::super::image::windowed_area(&image, pane);
+    let picture = super::super::image::windowed_area(&image, pane, None);
     let normal = ratatui::style::Color::Rgb(0x10, 0x20, 0x30);
     assert_placeholders_beside_half_blocks(model, picture, normal);
+}
+
+/// A live frame drawn at its pane's pixels fills the pane, at a cell that
+/// is not twice as tall as it is wide, so the terminal shows it at the size
+/// it was drawn.
+#[test]
+fn a_windowed_live_frame_drawn_for_its_pane_fills_the_pane() {
+    let pane = ratatui::layout::Rect::new(41, 1, 39, 22);
+    let image = view_core::model::DecodedImage {
+        id: 1,
+        width: 39 * 9,
+        height: 22 * 19,
+        rgba: std::sync::Arc::new(Vec::new()),
+    };
+    let area = super::super::image::windowed_area(&image, pane, Some((9, 19)));
+    assert_eq!(area, pane);
 }
 
 /// The engine's cursor stands in the window the windowed viewer covers, and
@@ -7312,4 +7328,81 @@ fn a_media_tile_frame_under_tiles() {
             );
         }
     }
+}
+
+/// A video in a windowed media tile is drawn in its pane, in half blocks on
+/// a terminal with no pictures, each cell carrying the frame's colours,
+/// while the bottom edge still reads the player's status. A file with no
+/// picture after it takes the frame off the pane.
+#[test]
+fn a_windowed_media_tile_draws_its_frame_in_half_blocks() {
+    use std::sync::Arc;
+    use view_core::model::{DecodedImage, LiveFrame, OverlayKind};
+    use view_core::native::media_view::MediaStatus;
+
+    let (mut model, pane) = media_tile_in_the_left_slot(TILED_WIDTH, Some("A Talk"));
+    assert!(!model.caps.kitty_graphics);
+    let generation = model
+        .overlays()
+        .iter()
+        .find_map(|overlay| match &overlay.kind {
+            OverlayKind::Media(state) => Some(state.generation()),
+            _ => None,
+        })
+        .expect("the tile is open");
+    let mut status = MediaStatus::default();
+    status.title = "A Talk".to_owned();
+    status.volume = 80;
+    status.video = true;
+    let _ = update(&mut model, Msg::MediaStatus { generation, status });
+    let red_over_blue: Vec<u8> = [[255_u8, 0, 0, 255], [0, 0, 255, 255]]
+        .iter()
+        .flat_map(|px| px.repeat(4))
+        .collect();
+    let image = DecodedImage {
+        id: 41,
+        width: 4,
+        height: 2,
+        rgba: Arc::new(red_over_blue),
+    };
+    let _ = update(
+        &mut model,
+        Msg::MediaFrame {
+            generation,
+            frame: LiveFrame::new(41, 1, Arc::new(image)),
+        },
+    );
+    let frame = tiled_frame(&model);
+    let blocks: Vec<_> = (pane.y..pane.y + pane.height)
+        .flat_map(|row| (pane.x..pane.x + pane.width).map(move |col| (col, row)))
+        .filter(|&at| frame[at].symbol() == "▀")
+        .map(|at| (frame[at].fg, frame[at].bg))
+        .collect();
+    let (red, blue) = (
+        ratatui::style::Color::Rgb(255, 0, 0),
+        ratatui::style::Color::Rgb(0, 0, 255),
+    );
+    assert_eq!(blocks.first(), Some(&(red, red)), "the top is not red");
+    assert_eq!(blocks.last(), Some(&(blue, blue)), "the bottom is not blue");
+    assert!(
+        blocks
+            .iter()
+            .all(|&(fg, bg)| [red, blue].contains(&fg) && [red, blue].contains(&bg)),
+        "a cell carries a colour the frame does not"
+    );
+    let bottom = row_text(&frame, pane.y + pane.height);
+    assert!(bottom.contains("A Talk vol 80%"), "{bottom}");
+
+    let _ = update(
+        &mut model,
+        Msg::MediaStatus {
+            generation,
+            status: MediaStatus::default(),
+        },
+    );
+    let frame = tiled_frame(&model);
+    let left = (pane.y..pane.y + pane.height)
+        .flat_map(|row| (pane.x..pane.x + pane.width).map(move |col| (col, row)))
+        .any(|at| frame[at].symbol() == "▀");
+    assert!(!left, "the last frame stayed on a file with no picture");
 }

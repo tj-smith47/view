@@ -12,7 +12,7 @@ mod picture;
 
 pub use cache::SurfaceCache;
 pub use media::media_frame;
-pub use picture::{fit_picture, live_layer, picture_frame};
+pub use picture::{fit_live, fit_picture, live_layer, picture_frame};
 use picture::{picture_layer, tree_hover_layer};
 
 use std::borrow::Cow;

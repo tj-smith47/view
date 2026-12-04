@@ -663,6 +663,74 @@ fn basic_picture_viewer() {
     );
 }
 
+/// The floating media tile playing a video, on a terminal with no pictures:
+/// the status line under the title, and the frame below it in half blocks.
+fn dump_media_tile(tier: Tier, unicode_boxes: bool) -> String {
+    use std::sync::Arc;
+    use view_core::model::{DecodedImage, LiveFrame, OverlayKind};
+    use view_core::native::geometry::OverlayBox;
+    use view_core::native::media_view::{MediaStatus, MediaViewState};
+
+    let probed = match tier {
+        Tier::Full => TermCaps::from_probe(true, true, true),
+        Tier::Standard => TermCaps::from_probe(false, true, false),
+        _ => TermCaps::from_probe(false, false, false),
+    };
+    assert_eq!(probed.tier, tier, "fixture must land on the tier it names");
+    let caps = probed
+        .with_unicode_boxes(unicode_boxes)
+        .with_kitty_graphics(false);
+    let mut model = view_core::model::Model::with_term_size(30, 12);
+    model.caps = caps;
+    let mut state = MediaViewState::open(vec!["talk.mp4".into()]).unwrap();
+    let mut status = MediaStatus::default();
+    status.position_ms = 83_000;
+    status.duration_ms = Some(296_000);
+    status.volume = 80;
+    status.count = 1;
+    status.video = true;
+    assert!(state.take_status(state.generation(), status));
+    let image = DecodedImage {
+        id: 9,
+        width: 4,
+        height: 2,
+        rgba: Arc::new(vec![255; 32]),
+    };
+    let frame = LiveFrame::new(9, 1, Arc::new(image));
+    assert!(state.take_frame(state.generation(), frame));
+    model.push_overlay(OverlayBox::new(70, 70), OverlayKind::Media(state));
+    let tile = view_surface::render(&model)
+        .layers
+        .into_iter()
+        .filter(|layer| matches!(layer.kind, LayerKind::Stream(_) | LayerKind::Live(_)))
+        .collect();
+    view_oracle::raster::screen_text(&Surface::from_layers(tile), &Grid::new(), caps)
+}
+
+#[test]
+fn full_media_tile_shows_its_frame_half_block() {
+    assert_golden(
+        "full-media-tile-frame",
+        &dump_media_tile(Tier::Full, DRAWS_BOX_GLYPHS),
+    );
+}
+
+#[test]
+fn standard_media_tile_shows_its_frame_half_block() {
+    assert_golden(
+        "standard-media-tile-frame",
+        &dump_media_tile(Tier::Standard, DRAWS_BOX_GLYPHS),
+    );
+}
+
+#[test]
+fn basic_media_tile_shows_its_frame_half_block() {
+    assert_golden(
+        "basic-media-tile-frame",
+        &dump_media_tile(Tier::Basic, NO_BOX_GLYPHS),
+    );
+}
+
 #[test]
 fn full_ai_panel() {
     assert_golden(

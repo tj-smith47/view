@@ -658,8 +658,9 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             // an upgrade is only ever sent for capabilities that actually
             // changed, and the frame already on screen was painted at the
             // ones it replaces -- borders, palette and the synchronized
-            // bracket all read off these
-            model.caps = caps;
+            // bracket all read off these. The cell size is read where the
+            // terminal's size is, after the probe the upgrade answers
+            model.caps = caps.with_cell_px(model.caps.cell_px.or(caps.cell_px));
             model.dirty = true;
             Vec::new()
         }

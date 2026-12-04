@@ -269,8 +269,9 @@ fn paint_native_pane(
     } else {
         theme
     };
-    if let Some((id, _, image)) = super::image::picture_of(&kind) {
-        let area = super::image::windowed_area(image, pane_area);
+    if let Some((id, seq, image)) = super::image::picture_of(&kind) {
+        let live_cell = seq.map(|_| model.caps.picture_cell_px());
+        let area = super::image::windowed_area(image, pane_area, live_cell);
         let backdrop = theme.normal().bg;
         return super::image::paint(id, image, model.caps, backdrop, area, damage, buf);
     }
@@ -365,13 +366,16 @@ fn native_pane_content(
                 }),
                 _ => None,
             }),
+        // the player's last frame once it has drawn one, with the status on
+        // the tile's own edge; until then the status in the pane
         NativeSurface::Media => model
             .overlays()
             .iter()
             .find_map(|overlay| match &overlay.kind {
-                OverlayKind::Media(state) => {
-                    Some(LayerKind::Stream(view_surface::media_frame(state, width)))
-                }
+                OverlayKind::Media(state) => Some(match state.frame() {
+                    Some(frame) => LayerKind::Live(frame.clone()),
+                    None => LayerKind::Stream(view_surface::media_frame(state, width)),
+                }),
                 _ => None,
             }),
         // `NativeSurface` is `#[non_exhaustive]`: every variant this crate

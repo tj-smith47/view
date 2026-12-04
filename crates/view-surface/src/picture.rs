@@ -1,5 +1,6 @@
 //! The layers that carry a decoded picture: the viewer's, the picker's
-//! preview pane's, and the tree's preview of its selection. Each is a
+//! preview pane's, the tree's preview of its selection, and the media
+//! tile's frame. Each is a
 //! [`LayerKind::Image`], so every place a picture stands is drawn by the
 //! one image painter. A picture replaced frame after frame is a
 //! [`LayerKind::Live`], drawn by the same painter.
@@ -16,6 +17,7 @@ use crate::{Layer, LayerKind, Rect};
 
 /// The picture `kind` shows inside `frame`, fitted and centred in the room
 /// it has there, or `None` for an overlay with no decoded picture to show.
+/// The media tile's frame stands under its status line.
 pub(crate) fn picture_layer(model: &Model, kind: &OverlayKind, frame: &Layer) -> Option<Layer> {
     let (image, area) = match kind {
         OverlayKind::Image(state) => (Arc::clone(state.image()?), inside_border(frame.rect)),
@@ -23,6 +25,13 @@ pub(crate) fn picture_layer(model: &Model, kind: &OverlayKind, frame: &Layer) ->
             Arc::clone(state.preview_image()?),
             picker_preview_area(frame.frame_rect())?,
         ),
+        OverlayKind::Media(state) => {
+            return live_layer(
+                model,
+                state.frame()?,
+                below_status(inside_border(frame.rect)),
+            );
+        }
         _ => return None,
     };
     let fitted = fit_picture(&image, area);
@@ -33,7 +42,7 @@ pub(crate) fn picture_layer(model: &Model, kind: &OverlayKind, frame: &Layer) ->
 /// for a cell of it.
 #[must_use]
 pub fn live_layer(model: &Model, frame: &LiveFrame, area: Rect) -> Option<Layer> {
-    let fitted = fit_picture(&frame.image, area);
+    let fitted = fit_live(&frame.image, area, model.caps.picture_cell_px());
     (fitted.width > 0 && fitted.height > 0)
         .then(|| Layer::new(fitted, LayerKind::Live(frame.clone()), model.caps))
 }
@@ -91,6 +100,16 @@ fn tree_pane(model: &Model) -> Option<Rect> {
     Some(Rect::new(row + top, col + left, width, height))
 }
 
+/// `rect` without its first row, where the media tile's status line stands.
+fn below_status(rect: Rect) -> Rect {
+    Rect::new(
+        rect.row.saturating_add(1),
+        rect.col,
+        rect.width,
+        rect.height.saturating_sub(1),
+    )
+}
+
 fn inside_border(rect: Rect) -> Rect {
     Rect::new(
         rect.row.saturating_add(1),
@@ -133,6 +152,26 @@ pub fn fit_picture(image: &view_core::model::DecodedImage, area: Rect) -> Rect {
     )
 }
 
+/// A live frame's `image` in `area`, centred, one cell showing `cell`
+/// pixels, each side rounded up: a frame drawn at its area's pixels takes
+/// the whole area, and the terminal shows it at the size it was drawn.
+#[must_use]
+pub fn fit_live(image: &view_core::model::DecodedImage, area: Rect, cell: (u32, u32)) -> Rect {
+    let (width, height) = view_core::native::image_view::fit_cells_covering(
+        image.width,
+        image.height,
+        area.width,
+        area.height,
+        cell,
+    );
+    Rect::new(
+        area.row + (area.height - height) / 2,
+        area.col + (area.width - width) / 2,
+        width,
+        height,
+    )
+}
+
 /// The picture viewer's frame: its title, and the reason in place of the
 /// picture when it could not be decoded.
 #[must_use]
@@ -143,4 +182,47 @@ pub fn picture_frame(view: &view_core::native::image_view::ImageView) -> Palette
         .map(|error| view_core::native::views::PaletteRow::new(error.clone()))
         .collect();
     PaletteView::new(view.title.clone()).with_rows(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use view_core::model::{DecodedImage, TermCaps};
+
+    use super::*;
+
+    fn frame(width: u32, height: u32) -> LiveFrame {
+        let image = DecodedImage {
+            id: 9,
+            width,
+            height,
+            rgba: Arc::new(vec![0; (width * height * 4) as usize]),
+        };
+        LiveFrame::new(9, 1, Arc::new(image))
+    }
+
+    /// A live frame drawn at its area's pixels takes the whole area, on a
+    /// terminal whose cell is not twice as tall as it is wide, in half
+    /// blocks, and where no cell size is reported.
+    #[test]
+    fn a_live_frame_drawn_at_its_area_takes_the_whole_area() {
+        let area = Rect::new(3, 4, 78, 21);
+        let mut model = Model::with_term_size(100, 40);
+        for (caps, cell) in [
+            (
+                TermCaps::default()
+                    .with_kitty_graphics(true)
+                    .with_cell_px(Some((9, 19))),
+                (9, 19),
+            ),
+            (TermCaps::default().with_kitty_graphics(true), (10, 20)),
+            (TermCaps::default(), (1, 2)),
+        ] {
+            model.caps = caps;
+            let live = frame(78 * cell.0, 21 * cell.1);
+            let layer = live_layer(&model, &live, area).unwrap();
+            assert_eq!(layer.rect, area, "{cell:?}");
+        }
+    }
 }

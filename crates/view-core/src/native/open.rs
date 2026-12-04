@@ -107,22 +107,6 @@ pub const MEDIA_EXTS: &[&str] = &[
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "mp3", "flac", "ogg", "opus", "wav", "m4a",
 ];
 
-/// The extensions in [`MEDIA_EXTS`] that name sound alone, lowercase.
-/// [`is_audio`] matches them case-insensitively.
-pub const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "opus", "wav", "m4a"];
-
-/// Whether `path` names sound alone, by its extension.
-#[must_use]
-pub fn is_audio(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            AUDIO_EXTS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(ext))
-        })
-}
-
 /// The class `path` opens as. Matches the extension case-insensitively,
 /// with no look at the content. A class `cfg` leaves off sorts as
 /// [`OpenKind::Text`].
@@ -168,14 +152,6 @@ mod tests {
         assert_eq!(classify(Path::new("png"), &cfg), OpenKind::Text);
         assert_eq!(classify(Path::new(".png"), &cfg), OpenKind::Text);
         assert_eq!(classify(Path::new("notes.md"), &cfg), OpenKind::Text);
-    }
-
-    #[test]
-    fn audio_is_a_part_of_media_read_by_extension() {
-        assert!(AUDIO_EXTS.iter().all(|ext| MEDIA_EXTS.contains(ext)));
-        assert!(is_audio(Path::new("a.FLAC")));
-        assert!(!is_audio(Path::new("talk.mp4")));
-        assert!(!is_audio(Path::new("flac")));
     }
 
     #[test]

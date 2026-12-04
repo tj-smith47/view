@@ -1,6 +1,8 @@
 //! The media tile's player: libmpv in this process, one worker thread per
-//! run, playing audio with no window of its own and nothing written to the
-//! terminal.
+//! run, playing with no window of its own and nothing written to the
+//! terminal. A file with a picture is drawn by a second thread
+//! ([`render`]), started the first time the run plays one, so a run of
+//! audio alone never makes a renderer.
 //!
 //! The library is opened at the first run, on that run's worker, since
 //! loading it maps a few hundred shared objects and takes a third of a second
@@ -15,6 +17,9 @@ use view_core::native::media_view::MediaStatus;
 
 use super::libmpv::{self, Event, Format, Lib, Player, Value, Wake};
 
+#[path = "pane/render.rs"]
+mod render;
+
 /// The least time between two reports that differ only in the position: a
 /// status line reads in seconds, and mpv moves the position every audio
 /// frame.
@@ -25,11 +30,12 @@ const STATUS_PACE: Duration = Duration::from_millis(250);
 pub(crate) const STOP_BOUND: Duration = Duration::from_millis(500);
 
 /// Options every run sets, before the user's mpv config is read and again
-/// after it: the tile's player opens no window, never touches the terminal
-/// view draws on, binds no keys of its own, opens no IPC socket, and ends
-/// when its list does. The user's own scripts still load: what a script
-/// reaches of the terminal through mpv, its messages, its on-screen text and
-/// its keys, is what the terminal options switch off.
+/// after it. The tile's player has no video output until a file has a
+/// picture, when `vo` turns to `libmpv` and draws into memory view owns. It
+/// never touches the terminal view draws on, binds no keys of its own,
+/// opens no IPC socket, and ends when its list does. The user's own scripts
+/// still load, and the terminal options switch off what a script reaches of
+/// the terminal through mpv: its messages, its on-screen text and its keys.
 const FORCED: &[(&str, &str)] = &[
     ("vo", "null"),
     ("terminal", "no"),
@@ -60,6 +66,7 @@ const MUTE: u64 = 5;
 const PLAYLIST_POS: u64 = 6;
 const PLAYLIST_COUNT: u64 = 7;
 const TITLE: u64 = 8;
+const VIDEO: u64 = 9;
 
 /// The properties a [`MediaStatus`] is built from, by the id each is
 /// observed under.
@@ -72,6 +79,7 @@ const OBSERVED: &[(u64, &str, Format)] = &[
     (PLAYLIST_POS, "playlist-pos", Format::Int),
     (PLAYLIST_COUNT, "playlist-count", Format::Int),
     (TITLE, "metadata/by-key/title", Format::Text),
+    (VIDEO, "current-tracks/video/id", Format::Int),
 ];
 
 static LIBRARY: OnceLock<Result<Lib, String>> = OnceLock::new();
@@ -183,7 +191,17 @@ pub(crate) fn command_args(cmd: MediaCommand) -> Option<Vec<String>> {
 /// Where a run's messages go. A run calls it from its worker thread, and it
 /// answers whether the message was taken: `false` when the loop's channel
 /// was full.
-pub(crate) type Sink = Box<dyn Fn(Msg) -> bool + Send>;
+pub(crate) type Sink = Box<dyn Fn(Msg) -> bool + Send + Sync>;
+
+/// The picture a run draws: at `px` pixels wide and high, at most `fps`
+/// frames a second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Video {
+    /// The tile's size in pixels, width then height.
+    pub(crate) px: (u32, u32),
+    /// The frame cap.
+    pub(crate) fps: u32,
+}
 
 /// How a run is set up: which libmpv it opens, and options it sets after
 /// the forced ones.
@@ -237,6 +255,11 @@ struct Shared {
     /// Signalled by a stop, for an end waiting on a full channel.
     stopping: Condvar,
     wake: Arc<Wake>,
+    /// The pixels frames are drawn at, `(0, 0)` while the tile is off
+    /// screen, when each frame is taken undrawn.
+    px: Mutex<(u32, u32)>,
+    /// Wakes the render thread, once the run has one.
+    picture: render::Signal,
 }
 
 impl Shared {
@@ -291,9 +314,10 @@ pub(crate) struct PaneRun {
 }
 
 /// Starts a run of `paths` in order on a worker thread of its own, sending
-/// [`Msg::MediaStatus`] to `sink` as it plays and one [`Msg::MediaEnded`]
-/// when it ends by itself or fails. Once [`PaneRun::stop`] returns, the run
-/// sends nothing more.
+/// [`Msg::MediaStatus`] to `sink` as it plays, [`Msg::MediaFrame`] for each
+/// picture `video` lets it send, and one [`Msg::MediaEnded`] when it ends by
+/// itself or fails. Once [`PaneRun::stop`] returns, the run sends nothing
+/// more.
 ///
 /// # Errors
 ///
@@ -301,16 +325,28 @@ pub(crate) struct PaneRun {
 pub(crate) fn start(
     generation: u64,
     paths: Vec<PathBuf>,
+    video: Video,
     options: PaneOptions,
     sink: Sink,
 ) -> std::io::Result<PaneRun> {
     let (orders, received) = mpsc::channel();
     let (finished, done) = mpsc::channel();
-    let shared = Arc::new(Shared::default());
+    let shared = Arc::new(Shared {
+        px: Mutex::new(video.px),
+        ..Shared::default()
+    });
     let worker = Arc::clone(&shared);
+    let sink = Arc::new(sink);
     view_proc::spawn_thread("media-pane", move || {
+        let run = Run {
+            generation,
+            fps: video.fps,
+            options,
+            shared: &worker,
+            sink: &sink,
+        };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            play(generation, &paths, options, &worker, &received, &sink)
+            play(&run, &paths, &received)
         }))
         .unwrap_or_else(|_| {
             Some(LoanOutcome::PlayerFailed(
@@ -346,6 +382,16 @@ impl PaneRun {
         if self.orders.send(order).is_ok() {
             self.shared.wake.wake();
         }
+    }
+
+    /// Tells the run the tile is now `px` pixels wide and high.
+    pub(crate) fn resize(&self, px: (u32, u32)) {
+        *self
+            .shared
+            .px
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = px;
+        self.shared.picture.redraw();
     }
 
     /// Stops the run without waiting for its player to go.
@@ -404,12 +450,15 @@ impl PlayerSlot {
         let mut held = self.run.lock().unwrap_or_else(PoisonError::into_inner);
         match call {
             MediaCall::Start {
-                generation, paths, ..
+                generation,
+                paths,
+                px,
+                fps,
             } => {
                 if let Some(old) = held.take() {
                     old.stop();
                 }
-                match start(generation, paths, self.options, sink) {
+                match start(generation, paths, Video { px, fps }, self.options, sink) {
                     Ok(run) => *held = Some(run),
                     Err(err) => {
                         return Some(Msg::MediaEnded {
@@ -437,8 +486,11 @@ impl PlayerSlot {
             }
             // a run this slot no longer holds is already stopped
             MediaCall::Stop { .. } => {}
-            // the audio-only player draws nothing, so its size is moot
-            MediaCall::Resize { .. } => {}
+            MediaCall::Resize { generation, px } => {
+                if let Some(run) = held.as_ref().filter(|run| run.generation == generation) {
+                    run.resize(px);
+                }
+            }
             // a kind of call this player does not know asks nothing of it
             _ => {}
         }
@@ -494,16 +546,25 @@ impl Drop for StopsThePlayer {
     }
 }
 
+/// What a run's worker plays with.
+struct Run<'a> {
+    generation: u64,
+    fps: u32,
+    options: PaneOptions,
+    shared: &'a Arc<Shared>,
+    sink: &'a Arc<Sink>,
+}
+
 /// Plays `paths`, answering `None` when the run was stopped and how it ended
 /// otherwise.
-fn play(
-    generation: u64,
-    paths: &[PathBuf],
-    options: PaneOptions,
-    shared: &Shared,
-    orders: &mpsc::Receiver<Order>,
-    sink: &Sink,
-) -> Option<LoanOutcome> {
+fn play(run: &Run<'_>, paths: &[PathBuf], orders: &mpsc::Receiver<Order>) -> Option<LoanOutcome> {
+    let Run {
+        generation,
+        options,
+        shared,
+        sink,
+        ..
+    } = *run;
     // the tile is offered only where the library's file was found, so a
     // library that does not load is one this host has and cannot use
     let lib = match (options.library)() {
@@ -521,10 +582,15 @@ fn play(
         return None;
     }
     player.publish(&shared.wake);
+    // declared after the player, so every way out drops it first
+    let mut picture: Option<render::Renderer<'_>> = None;
+    let mut picture_refused = false;
     let mut report = Report::new(paths.len());
     let mut loaded_any = false;
     let mut failure = None;
     let mut held = false;
+    // whether the last status the loop took said the file has a picture
+    let mut shown_pictures = false;
     loop {
         if shared.stopped() {
             return None;
@@ -541,15 +607,46 @@ fn play(
         }
         let at = Instant::now();
         if let Some(status) = report.ready(at) {
+            let video = status.video;
             let taken = shared.send(sink, Msg::MediaStatus { generation, status });
             report.delivered(taken, at);
+            // the loop drops a frame that came before the status saying the
+            // file has a picture, and a paused or still picture sends no
+            // other
+            if taken && video && !shown_pictures {
+                shared.picture.redraw();
+            }
+            if taken {
+                shown_pictures = video;
+            }
+        }
+        if report.now.video && picture.is_none() && !picture_refused {
+            picture = show_pictures(run, &player);
+            picture_refused = picture.is_none();
         }
     }
+    drop(picture);
     drop(player);
     Some(match failure {
         Some(why) if !loaded_any => LoanOutcome::PlayerFailed(why),
         _ => LoanOutcome::Resumed,
     })
+}
+
+/// Starts drawing `player`'s pictures and points its video at the renderer,
+/// or `None` when no renderer could be made; the run then plays on with no
+/// picture.
+fn show_pictures<'p>(run: &Run<'_>, player: &'p Player) -> Option<render::Renderer<'p>> {
+    let job = render::Job {
+        generation: run.generation,
+        fps: run.fps,
+        shared: Arc::clone(run.shared),
+        sink: Arc::clone(run.sink),
+    };
+    let renderer = render::Renderer::start(player, job).ok()?;
+    // the renderer has to stand before the video output that draws into it
+    player.set_option("vo", "libmpv").ok()?;
+    Some(renderer)
 }
 
 /// Carries out one order on `player`. `held` is whether the last hold
@@ -660,6 +757,7 @@ impl Report {
             }
             (TITLE, Value::Text(title)) => now.title = title,
             (TITLE, _) => now.title.clear(),
+            (VIDEO, value) => now.video = matches!(value, Value::Int(_)),
             _ => {}
         }
     }

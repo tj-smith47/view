@@ -46,7 +46,7 @@ const SETTLE: [Duration; 4] = [
 const NUDGE: &[u8] = b"\x1b[?2026h\x1b[?2026l";
 
 /// One cell's size in pixels where the terminal reports none.
-const ASSUMED_CELL: (u32, u32) = (10, 20);
+const ASSUMED_CELL: (u32, u32) = view_core::model::ASSUMED_CELL_PX;
 
 /// The most pixels a scaled copy built inside the frame holds, a mebibyte of
 /// RGBA. A larger one is built on a thread of its own and sent by the first
@@ -466,8 +466,10 @@ fn spawn_scaler(job: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
         .map(drop)
 }
 
-/// One cell's size in pixels, as the terminal reports it.
-pub(super) fn cell_pixels() -> Option<(u32, u32)> {
+/// One cell's size in pixels, as the terminal reports it, or `None` where
+/// it reports none.
+#[must_use]
+pub fn cell_pixels() -> Option<(u32, u32)> {
     let size = crossterm::terminal::window_size().ok()?;
     (size.columns > 0 && size.rows > 0 && size.width > 0 && size.height > 0).then(|| {
         (
@@ -1544,7 +1546,7 @@ mod tests {
             .map(|(_, payload)| payload.len())
             .sum();
         assert!(
-            u64::try_from(base64).unwrap() <= live::LIVE_BASE64_BUDGET,
+            u64::try_from(base64).unwrap() <= view_core::model::LIVE_BASE64_BUDGET,
             "{base64} bytes of base64"
         );
     }

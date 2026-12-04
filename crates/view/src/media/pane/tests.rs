@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// The picture a test run is asked for: a small tile, at the inline cap.
+const VIDEO: Video = Video {
+    px: (10, 10),
+    fps: 12,
+};
+
 /// A libmpv the loader cannot find reads as unavailable: by the file
 /// look startup makes, by the loader, and by a run, which ends at once
 /// with the reason and starts no player.
@@ -33,6 +39,7 @@ fn a_missing_libmpv_reads_as_unavailable() {
     let run = start(
         3,
         vec![PathBuf::from("a.flac")],
+        VIDEO,
         options,
         Box::new(move |msg| {
             let _ = tx.send(msg);
@@ -174,6 +181,7 @@ fn the_slot_answers_only_the_run_it_holds() {
             generation: 9,
             paths: vec![PathBuf::from("a.flac")],
             px: (10, 10),
+            fps: 12,
         },
         sink(),
     );
@@ -220,6 +228,7 @@ fn start_in(slot: &PlayerSlot, generation: u64, tx: &mpsc::Sender<Msg>) {
             generation,
             paths: vec![PathBuf::from("a.flac")],
             px: (10, 10),
+            fps: 12,
         },
         forward(tx),
     );
@@ -409,6 +418,7 @@ fn a_panicking_run_ends_with_a_reason() {
     let run = start(
         5,
         vec![PathBuf::from("a.flac")],
+        VIDEO,
         STAND_IN,
         Box::new(move |msg| {
             assert!(!matches!(msg, Msg::MediaStatus { .. }), "a status");
@@ -461,6 +471,7 @@ fn nothing_of_a_run_arrives_after_its_stop_returns() {
             generation,
             paths: vec![PathBuf::from("a.flac")],
             px: (10, 10),
+            fps: 12,
         };
         assert!(slot.call(call, sink()).is_none());
     };
@@ -497,7 +508,14 @@ fn a_terminal_left_on_ends_the_run() {
         ..Script::default()
     });
     let (tx, rx) = mpsc::channel();
-    let run = start(6, vec![PathBuf::from("a.flac")], STAND_IN, forward(&tx)).unwrap();
+    let run = start(
+        6,
+        vec![PathBuf::from("a.flac")],
+        VIDEO,
+        STAND_IN,
+        forward(&tx),
+    )
+    .unwrap();
     match rx.recv_timeout(bound()) {
         Ok(Msg::MediaEnded {
             generation: 6,
@@ -508,4 +526,155 @@ fn a_terminal_left_on_ends_the_run() {
     assert!(run.wait_done(bound()));
     let loaded = stand_in::with(|s| s.commands.iter().any(|w| w[0] == "loadfile"));
     assert!(!loaded, "a player with the terminal on loaded a file");
+}
+
+/// A render tick draws the frame at the pixels it is asked for, sets every
+/// pixel's alpha, numbers it on the run's one stream, and draws into a
+/// buffer a frame let go of earlier, never into one still held.
+#[test]
+fn a_render_tick_builds_a_live_frame_at_tile_pixels() {
+    let mut frames = render::Frames::new(77);
+    let mut drawn = Vec::new();
+    let mut draw = |width: u32, height: u32, rgba: &mut [u8]| -> Result<(), String> {
+        drawn.push((width, height, rgba.len()));
+        for (at, byte) in rgba.iter_mut().enumerate() {
+            *byte = if at % 4 == 3 { 0 } else { at as u8 };
+        }
+        Ok(())
+    };
+    let first = frames.build((8, 6), &mut draw).expect("a frame");
+    assert_eq!((first.stream, first.seq), (77, 1));
+    assert_eq!((first.image.width, first.image.height), (8, 6));
+    assert_eq!(first.image.rgba.len(), 8 * 6 * 4);
+    assert!(first
+        .image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|px| px[3] == 255));
+    assert_eq!(first.image.rgba[5], 5);
+    let held = Arc::clone(&first.image.rgba);
+    drop(first);
+
+    let mut seqs = Vec::new();
+    for _ in 0..render::RING {
+        let frame = frames.build((4, 2), &mut draw).expect("a frame");
+        assert!(
+            !Arc::ptr_eq(&frame.image.rgba, &held),
+            "a held frame was drawn over"
+        );
+        seqs.push(frame.seq);
+    }
+    assert_eq!(
+        seqs,
+        (2..=u64::try_from(render::RING).unwrap() + 1).collect::<Vec<_>>()
+    );
+    assert_eq!(held.len(), 8 * 6 * 4, "a held frame changed");
+    drop(held);
+    let mut last = None;
+    for _ in 0..render::RING {
+        last = frames.build((4, 2), &mut draw);
+    }
+    let last = last.expect("a frame");
+    assert_eq!(last.image.rgba.len(), 4 * 2 * 4);
+    assert!(
+        frames.build((0, 2), &mut draw).is_none(),
+        "an empty tile drew"
+    );
+    assert!(
+        frames
+            .build((3, 3), |_, _, _| Err("refused".to_owned()))
+            .is_none(),
+        "a refused draw sent a frame"
+    );
+    assert_eq!(drawn.last().map(|d| (d.0, d.1)), Some((4, 2)));
+}
+
+/// Frames that come faster than the cap are taken without being drawn,
+/// and the newest of them is drawn once the cap allows; a quiet player
+/// draws nothing more.
+#[test]
+fn frames_above_the_cap_are_dropped_latest_wins() {
+    use render::Pace;
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let mut pacer = render::Pacer::new(10);
+    assert_eq!(pacer.take(true, false, t0), Pace::Render);
+    assert_eq!(pacer.wait(t0), None, "a drawn frame left one waiting");
+    assert_eq!(pacer.take(true, false, ms(30)), Pace::Skip);
+    assert_eq!(pacer.take(true, false, ms(60)), Pace::Skip);
+    assert_eq!(pacer.wait(ms(60)), Some(Duration::from_millis(40)));
+    assert_eq!(
+        pacer.take(false, false, ms(80)),
+        Pace::Idle,
+        "drawn before the cap"
+    );
+    assert_eq!(
+        pacer.take(false, false, ms(100)),
+        Pace::Render,
+        "the newest never drew"
+    );
+    assert_eq!(pacer.take(false, false, ms(150)), Pace::Idle);
+    assert_eq!(pacer.wait(ms(150)), None);
+    assert_eq!(
+        pacer.take(true, false, ms(250)),
+        Pace::Render,
+        "a frame after a quiet spell waited"
+    );
+}
+
+/// A frame the loop's channel refused is drawn and sent again once the
+/// cap allows, though the player has no new frame: a paused video's one
+/// frame is never lost to a full channel.
+#[test]
+fn a_refused_frame_is_drawn_again_at_the_cap() {
+    use render::Pace;
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let mut pacer = render::Pacer::new(10);
+    assert_eq!(pacer.take(true, false, t0), Pace::Render);
+    pacer.refused();
+    assert_eq!(pacer.wait(t0), Some(Duration::from_millis(100)));
+    assert_eq!(pacer.take(false, false, ms(50)), Pace::Idle);
+    assert_eq!(pacer.take(false, false, ms(100)), Pace::Render);
+    assert_eq!(pacer.wait(ms(100)), None, "a sent frame was drawn again");
+}
+
+/// A redraw asked for before the player has a frame draws nothing, so the
+/// tile never shows a black frame ahead of the first picture; once a frame
+/// came, a redraw draws it again.
+#[test]
+fn a_redraw_before_the_first_frame_draws_nothing() {
+    use render::Pace;
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let mut pacer = render::Pacer::new(10);
+    assert_eq!(pacer.take(false, true, t0), Pace::Idle);
+    assert_eq!(pacer.wait(t0), None);
+    assert_eq!(pacer.take(true, false, ms(10)), Pace::Render);
+    assert_eq!(pacer.take(false, true, ms(200)), Pace::Render);
+}
+
+/// The memory a frame is drawn into starts on a 64-byte boundary and each
+/// of its rows on one too, whatever the frame's width, and a frame read
+/// back from it is the frame's own pixels, packed.
+#[test]
+fn frames_are_drawn_into_aligned_rows() {
+    let mut target = super::super::libmpv::SwTarget::default();
+    for width in [1u32, 15, 16, 17, 77] {
+        let (stride, rows) = target.rows(width, 3).expect("a target");
+        assert_eq!(stride % 64, 0, "{width}");
+        assert!(stride >= width as usize * 4, "{width}");
+        assert_eq!(rows.as_ptr().align_offset(64), 0, "{width}");
+        assert_eq!(rows.len(), stride * 3);
+        for (at, byte) in rows.iter_mut().enumerate() {
+            *byte = (at % stride) as u8;
+        }
+        let mut packed = vec![0; width as usize * 4 * 3];
+        target.copy_into(width, 3, &mut packed);
+        let row: Vec<u8> = (0..width as usize * 4).map(|at| at as u8).collect();
+        assert_eq!(packed, row.repeat(3), "{width}");
+    }
+    assert!(target.rows(0, 3).is_none());
 }

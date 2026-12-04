@@ -32,6 +32,9 @@ pub struct MediaStatus {
     pub index: usize,
     /// How many files the run's list holds.
     pub count: usize,
+    /// Whether the file playing has a picture to show: a video, or a
+    /// song's cover art.
+    pub video: bool,
 }
 
 /// The media tile's state on the overlay stack, in both placements.
@@ -92,14 +95,19 @@ impl MediaViewState {
         if generation != self.generation {
             return false;
         }
+        if !status.video {
+            self.frame = None;
+        }
         self.status = Some(status);
         true
     }
 
     /// Takes a picture the player drew when it is for this tile's run.
-    /// `false` for a stale one, which changes nothing.
+    /// `false` for a stale one, and for one that arrives after the player
+    /// said the file playing has no picture, which change nothing.
     pub fn take_frame(&mut self, generation: u64, frame: LiveFrame) -> bool {
-        if generation != self.generation {
+        let pictureless = self.status.as_ref().is_some_and(|status| !status.video);
+        if generation != self.generation || pictureless {
             return false;
         }
         self.frame = Some(frame);

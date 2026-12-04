@@ -64,6 +64,9 @@ pub enum MediaCall {
         paths: Vec<PathBuf>,
         /// The tile's size in pixels, width then height.
         px: (u32, u32),
+        /// The most frames a second the run sends: a frame drawn sooner
+        /// after the last one sent waits, and a newer one takes its place.
+        fps: u32,
     },
     /// Hands the run one of the tile's keys.
     Command {

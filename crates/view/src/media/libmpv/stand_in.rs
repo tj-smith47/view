@@ -9,7 +9,10 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{Lib, RawEvent, RawProperty, EVENT_NONE, EVENT_PROPERTY_CHANGE, FORMAT_DOUBLE};
+use super::{
+    Lib, RawEvent, RawProperty, RenderParam, UpdateFn, EVENT_NONE, EVENT_PROPERTY_CHANGE,
+    FORMAT_DOUBLE,
+};
 
 /// What the stand-in does, and what it saw.
 #[derive(Debug, Default)]
@@ -106,6 +109,11 @@ static LIB: Lib = Lib {
     wakeup,
     error_string,
     get_property,
+    render_create,
+    render_set_update_callback,
+    render_update,
+    render_render,
+    render_free,
 };
 
 fn lock() -> MutexGuard<'static, Option<Script>> {
@@ -280,3 +288,21 @@ extern "C" fn get_property(
         None => -8,
     }
 }
+
+/// The stand-in draws nothing: a run that asks it for a renderer is refused,
+/// as by a libmpv built without one.
+extern "C" fn render_create(_: *mut *mut c_void, _: *mut c_void, _: *mut RenderParam) -> c_int {
+    -1
+}
+
+extern "C" fn render_set_update_callback(_: *mut c_void, _: Option<UpdateFn>, _: *mut c_void) {}
+
+extern "C" fn render_update(_: *mut c_void) -> u64 {
+    0
+}
+
+extern "C" fn render_render(_: *mut c_void, _: *mut RenderParam) -> c_int {
+    -1
+}
+
+extern "C" fn render_free(_: *mut c_void) {}

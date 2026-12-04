@@ -895,7 +895,7 @@ impl PreAttach {
             // of the attach the answer happened to land on.
             Msg::CapsUpgraded(caps) => {
                 crate::vlog::log_msg(&msg);
-                model.caps = caps;
+                model.caps = caps.with_cell_px(model.caps.cell_px.or(caps.cell_px));
                 false
             }
             Msg::EngineReady => {

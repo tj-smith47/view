@@ -158,9 +158,11 @@ With `[image] enabled = false` a picture opens as text in the editor.
 
 ## The media player
 
-Audio you open from the command line, the file tree or the picker plays in
-the media player beside your code when libmpv is installed. When one open
-names several files, the player plays them in the order they were named. The
+Audio and video you open from the command line, the file tree or the picker
+play in the media player beside your code when libmpv is installed. A video
+plays inside the player, and so does a song's cover art. On a terminal that
+shows no pictures they are drawn in coloured blocks. When one open names
+several files, the player plays them in the order they were named. The
 player's bottom edge shows whether it is playing, the position and the
 length, the title, the volume and the file's place in the list.
 
@@ -189,20 +191,20 @@ The player is a float by default. Under `[ui.surfaces.media]`,
 keys under [Resizing the sidebars](#resizing-the-sidebars) work there too.
 
 The player needs libmpv, on Linux or macOS. `[media] mode` says where audio
-plays. `"auto"` plays it in the player when libmpv is installed and
-`[media] player` is `"mpv"`. `"pane"` plays it in the player whenever libmpv
-is installed. `"handoff"` gives the whole terminal to `[media] player` until
-it exits. Without libmpv, on Windows, or where libmpv is installed and does
-not load, audio plays full screen in `[media] player`. Under `"pane"` a
-notice says so, and says why libmpv did not load. Video plays full screen in
-every mode.
+and video play. `"auto"` plays them in the player when libmpv is installed
+and `[media] player` is `"mpv"`. `"pane"` plays them in the player whenever
+libmpv is installed. `"handoff"` gives the whole terminal to
+`[media] player` until it exits, for a video you want full screen or a
+player of your own. Without libmpv, on Windows, or where libmpv is
+installed and does not load, they play full screen in `[media] player`.
+Under `"pane"` a notice says so, and says why libmpv did not load.
 
 Your mpv config applies to the player, apart from its window, its terminal,
 its own keys and its IPC socket. The player stops at the end of the list. A
 file you open cannot make the player fetch a URL or open another file, as a
 playlist would, in the player or full screen. A URL you name yourself still
-plays. `<C-z>` pauses the music until `fg`. In a remote session audio opens
-as text, since the file is on the other machine.
+plays. `<C-z>` pauses the music until `fg`. In a remote session audio and
+video open as text, since the file is on the other machine.
 
 ## Ctrl-Z
 
