@@ -1,0 +1,20 @@
+#!/bin/sh
+# A stand-in for an `rg` whose matches come in a burst: 2,000 matches in
+# `rg --null` form from one `printf`, which the shell writes in reads far
+# larger than a batch, after which it waits to be killed. For the far
+# search's batches, which have to stay small however much one read brings,
+# and still deliver the lines a batch has not filled.
+#
+# Its pid goes in a file named after the path it was started as, with
+# `.pid` appended, so the test can see it ended.
+set -eu
+
+echo "$$" > "$0.pid"
+i=0
+set --
+while [ "$i" -lt 2000 ]; do
+  i=$((i + 1))
+  set -- "$@" "$i" "1:x"
+done
+printf 'f%s\0%s\n' "$@"
+exec sleep 30

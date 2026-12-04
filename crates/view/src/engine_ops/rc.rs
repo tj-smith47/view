@@ -247,6 +247,21 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
         (**self).far_delete_file(generation, root, path)
     }
+    fn list_far_files(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        (**self).list_far_files(generation, root)
+    }
+    fn far_grep(&self, generation: u64, root: &str, needle: &str) -> Result<(), EngineError> {
+        (**self).far_grep(generation, root, needle)
+    }
+    fn far_preview_window(
+        &self,
+        generation: u64,
+        path: &str,
+        first_line: u64,
+        line_count: u64,
+    ) -> Result<(), EngineError> {
+        (**self).far_preview_window(generation, path, first_line, line_count)
+    }
     fn open_picked(
         &self,
         target: &view_core::native::picker::Picked,

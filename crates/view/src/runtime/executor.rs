@@ -591,6 +591,22 @@ impl<E: EngineOps> Executor<E> {
                     RpcCall::FarGitStatus { generation, root } => {
                         self.ops.far_git_status(generation, &root)
                     }
+                    RpcCall::ListFarFiles { generation, root } => {
+                        self.ops.list_far_files(generation, &root)
+                    }
+                    RpcCall::FarGrep {
+                        generation,
+                        root,
+                        needle,
+                    } => self.ops.far_grep(generation, &root, &needle),
+                    RpcCall::FarPreviewWindow {
+                        generation,
+                        path,
+                        first_line,
+                        line_count,
+                    } => self
+                        .ops
+                        .far_preview_window(generation, &path, first_line, line_count),
                     RpcCall::FarCreateFile {
                         generation,
                         root,
@@ -1394,8 +1410,8 @@ mod tests {
         );
     }
 
-    /// Every far tree call reaches the engine as a send, and the executor goes
-    /// on without waiting for the listing.
+    /// Every far tree and far picker call reaches the engine as a send, and
+    /// the executor goes on without waiting for the answer.
     #[test]
     fn a_far_tree_call_reaches_the_engine() {
         let ops = FakeOps::default();
@@ -1419,6 +1435,21 @@ mod tests {
                 root: "/r".into(),
                 path: "/r/c".into(),
             },
+            RpcCall::ListFarFiles {
+                generation: 7,
+                root: "/r".into(),
+            },
+            RpcCall::FarGrep {
+                generation: 8,
+                root: "/r".into(),
+                needle: "a b".into(),
+            },
+            RpcCall::FarPreviewWindow {
+                generation: 9,
+                path: "/r/c".into(),
+                first_line: 1,
+                line_count: 1000,
+            },
         ] {
             assert!(matches!(executor.run(Effect::Rpc(call)), Flow::Continue));
         }
@@ -1429,6 +1460,9 @@ mod tests {
                 "far_git_status(4,)",
                 "far_create_file(5,/r,/r/a b)",
                 "far_delete_file(6,/r,/r/c)",
+                "list_far_files(7,/r)",
+                "far_grep(8,/r,a b)",
+                "far_preview_window(9,/r/c,1,1000)",
             ]
         );
     }

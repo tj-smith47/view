@@ -70,11 +70,8 @@ pub(super) fn picker_source_for_verb(
 }
 
 /// Opens a new picker overlay over `source` and issues whatever first query
-/// its corpus needs: an empty-needle `Effect::PickerQuery` for a source the
-/// matcher worker walks itself, or `Effect::Rpc(RpcCall::ListBuffers)` for
-/// `Source::Buffers`, whose corpus lives in the engine rather than on disk.
+/// its corpus needs (see [`super::picker_far::first_query`]).
 pub(super) fn open_picker(model: &mut Model, source: crate::native::picker::Source) -> Vec<Effect> {
-    let needs_buffer_list = matches!(source, crate::native::picker::Source::Buffers);
     let state = crate::native::picker::PickerState::open(source.clone());
     let generation = state.generation();
     // a blocked-engine Prompt must keep focus: a FeatureInvoke racing its
@@ -92,16 +89,7 @@ pub(super) fn open_picker(model: &mut Model, source: crate::native::picker::Sour
         model.push_overlay(OverlayBox::new(70, 60), OverlayKind::Picker(state));
     }
     model.dirty = true;
-    if needs_buffer_list {
-        vec![Effect::Rpc(RpcCall::ListBuffers { generation })]
-    } else {
-        vec![Effect::PickerQuery {
-            generation,
-            needle: String::new(),
-            source,
-            resolved: None,
-        }]
-    }
+    vec![super::picker_far::first_query(&source, generation)]
 }
 
 /// Opens the file tree sidebar over `model.cwd`, or closes it if one is

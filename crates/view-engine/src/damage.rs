@@ -900,9 +900,13 @@ impl PumpShared {
             | Msg::EngineSettled { .. }
             | Msg::ChannelHeld { .. }
             | Msg::LayoutReported(_) => self.route_queued(msg),
-            // one answer per request, and a dropped one leaves the tree
-            // waiting on a generation nothing will answer
+            // one answer per request, or one batch of a search, and a dropped
+            // one leaves the tree or the picker waiting on a generation
+            // nothing will answer
             Msg::FarTreeListing { .. }
+            | Msg::FarPickerFiles { .. }
+            | Msg::FarGrepLines { .. }
+            | Msg::PickerPreviewFile { .. }
             | Msg::TreeGitResult { .. }
             | Msg::TreeCreateFileResult { .. }
             | Msg::TreeDeleteFileResult { .. } => self.route_queued(msg),

@@ -60,6 +60,38 @@ pub enum Source {
     /// filter over a pre-walked corpus -- see [`Source::LiveGrep`]'s
     /// re-scan-per-query contract documented on `Effect::PickerQuery`.
     LiveGrep { root: PathBuf },
+    /// Every file the far host's listing of `root` holds, in a remote
+    /// session, matched against the query as a path the way
+    /// [`Source::Files`] is. `root` is the far host's own path, joined on
+    /// `/`, and empty until the listing names the folder it resolved.
+    FarFiles { root: String },
+    /// [`Source::LiveGrep`] run on the far host under `root`, in a remote
+    /// session, on the terms [`Source::FarFiles`] gives `root`.
+    FarGrep { root: String },
+}
+
+/// How many matched lines one live-grep search keeps, here and on a far
+/// host alike. A query of one common letter over a large tree has no
+/// other bound, and nucleo's own ranking narrows what is shown anyway.
+pub const GREP_MATCH_LIMIT: usize = 5_000;
+
+/// How many characters of one matched line a live-grep row keeps. A
+/// minified file's one line can run to megabytes, which would cost time to
+/// lay out on every keystroke.
+pub const GREP_LINE_CHAR_LIMIT: usize = 300;
+
+/// `line` cut at [`GREP_LINE_CHAR_LIMIT`] characters, marked where it was
+/// cut so a cut line reads apart from a short one.
+#[must_use]
+pub fn grep_line(line: &str) -> String {
+    match line.char_indices().nth(GREP_LINE_CHAR_LIMIT) {
+        None => line.to_string(),
+        Some((at, _)) => {
+            let mut cut = line[..at].to_string();
+            cut.push(super::text::TRUNCATION_MARK);
+            cut
+        }
+    }
 }
 
 /// One candidate the matcher scored: its display text and the byte ranges
@@ -189,6 +221,14 @@ pub struct PickerState {
     /// The first result row the list shows, moved only when the selection
     /// would leave the rows shown.
     top: usize,
+    /// The generation the session opened under, which a corpus gathered
+    /// once per session (the far listing) is asked and answered under.
+    opened: u64,
+    /// Whether the far listing the corpus came from stopped at its cap.
+    corpus_cut: bool,
+    /// Whether the session has already said a far search could not
+    /// search, so each query does not say it again.
+    far_failure_told: bool,
     /// The generation stamped on the most recent preview request this
     /// session issued (RPC or disk-fallback) -- a fresh preview counter
     /// rather than reusing `generation`, since a query result landing does
@@ -290,16 +330,20 @@ impl PickerState {
     /// smuggle an effect out through a side channel.
     #[must_use]
     pub fn open(source: Source) -> Self {
+        let generation = next_generation();
         Self {
             source,
             query: String::new(),
-            generation: next_generation(),
+            generation,
             items: Vec::new(),
             selected: 0,
             cut: false,
             failed: false,
             moved: false,
             top: 0,
+            opened: generation,
+            corpus_cut: false,
+            far_failure_told: false,
             preview_generation: 0,
             preview_path: None,
             preview_first: 1,
@@ -330,6 +374,32 @@ impl PickerState {
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The generation this session opened under.
+    #[must_use]
+    pub fn opened_generation(&self) -> u64 {
+        self.opened
+    }
+
+    /// Names the folder a far source's root resolved to on the far host,
+    /// so a pick opens beneath it. A local source is left as it is.
+    pub fn resolve_far_root(&mut self, resolved: String) {
+        if let Source::FarFiles { root } | Source::FarGrep { root } = &mut self.source {
+            *root = resolved;
+        }
+    }
+
+    /// Records whether the far listing the corpus came from stopped at
+    /// its cap, which the title then says.
+    pub fn set_corpus_cut(&mut self, cut: bool) {
+        self.corpus_cut = cut;
+    }
+
+    /// Whether this is the first time the session hears a far search
+    /// could not search.
+    pub fn first_far_failure(&mut self) -> bool {
+        !std::mem::replace(&mut self.far_failure_told, true)
     }
 
     /// Applies one key-notation edit to the query: a key that types a
@@ -450,6 +520,8 @@ impl PickerState {
             // containing its own `:` made that split resolve to the wrong
             // file (see `PickerItem::grep_match`'s doc).
             Source::LiveGrep { root } => item.path.as_deref().map(|rel| join_display(root, rel)),
+            Source::FarFiles { root } => Some(far_join(root, &item.label)),
+            Source::FarGrep { root } => item.path.as_deref().map(|rel| far_join(root, rel)),
         }
     }
 
@@ -629,9 +701,9 @@ impl PickerState {
     #[must_use]
     pub fn view(&self) -> PickerView {
         let title = match &self.source {
-            Source::Files { .. } => "Files",
+            Source::Files { .. } | Source::FarFiles { .. } => "Files",
             Source::Buffers => "Buffers",
-            Source::LiveGrep { .. } => "Live Grep",
+            Source::LiveGrep { .. } | Source::FarGrep { .. } => "Live Grep",
         };
         let rows = if self.failed {
             vec![vec![Span::plain(MATCHER_FAILED)]]
@@ -642,11 +714,16 @@ impl PickerState {
         let selected_line = self.items.get(self.selected).and_then(|item| item.line);
         let line_in_flight =
             marked.is_none() && selected_line.is_some() && self.applied_path.is_some();
-        let title = if self.cut {
+        let mut title = if self.cut {
             format!("{title} {RESULT_ROWS}+")
         } else {
             title.to_string()
         };
+        if self.corpus_cut {
+            title.push_str(" (");
+            title.push_str(super::tree::FAR_LISTING_CUT.trim_start_matches("… "));
+            title.push(')');
+        }
         let mut view = PickerView::new(title)
             .with_query(self.query.clone())
             .with_span_rows(rows)
@@ -683,6 +760,12 @@ fn same(a: &PickerItem, b: &PickerItem) -> bool {
 /// panic.
 fn join_display(root: &std::path::Path, rel: &str) -> String {
     root.join(rel).to_string_lossy().into_owned()
+}
+
+/// `rel` beneath the far root `root`, on the far host's `/` whatever this
+/// machine separates with.
+fn far_join(root: &str, rel: &str) -> String {
+    format!("{}/{rel}", root.trim_end_matches('/'))
 }
 
 /// Splits `item.label` into spans around its matched byte ranges: the

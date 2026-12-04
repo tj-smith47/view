@@ -3302,6 +3302,21 @@ mod tests {
         );
     }
 
+    /// A reattach to a far session is a remote session: the model names
+    /// the far host, so the picker and the tree ask the far editor, and
+    /// carries no far root, so both start at that editor's working folder.
+    #[test]
+    fn a_reattach_to_a_far_session_is_a_remote_session_rooted_at_its_editor() {
+        let mut cli = Cli::try_parse_from(["view", "--connect", "devbox:work"]).unwrap();
+        name_far_host(&mut cli).unwrap();
+        assert_eq!(pill_host(cli.remote.as_deref()).as_deref(), Some("devbox"));
+        assert_eq!(remote_root(cli.remote.as_deref()), None);
+
+        let mut local = Cli::try_parse_from(["view", "--connect", "work"]).unwrap();
+        name_far_host(&mut local).unwrap();
+        assert_eq!(pill_host(local.remote.as_deref()), None);
+    }
+
     /// The pill's left edge names the machine, so the destination the model
     /// carries is ssh's own, with the path and nothing else split off.
     #[test]

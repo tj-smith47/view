@@ -271,6 +271,24 @@ pub trait EngineOps {
     /// runs on; the answer comes back as `Msg::TreeDeleteFileResult` tagged
     /// `generation` (see `RpcCall::FarDeleteFile`).
     fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError>;
+    /// Lists `root` on the host the engine runs on for the picker; the
+    /// answer comes back as `Msg::FarPickerFiles` tagged `generation` (see
+    /// `RpcCall::ListFarFiles`).
+    fn list_far_files(&self, generation: u64, root: &str) -> Result<(), EngineError>;
+    /// Searches beneath `root` on the host the engine runs on for
+    /// `needle`; the matches come back as `Msg::FarGrepLines` tagged
+    /// `generation` (see `RpcCall::FarGrep`).
+    fn far_grep(&self, generation: u64, root: &str, needle: &str) -> Result<(), EngineError>;
+    /// Reads a window of the file at `path` on the host the engine runs
+    /// on; the answer comes back as `Msg::PickerPreviewFile` tagged
+    /// `generation` (see `RpcCall::FarPreviewWindow`).
+    fn far_preview_window(
+        &self,
+        generation: u64,
+        path: &str,
+        first_line: u64,
+        line_count: u64,
+    ) -> Result<(), EngineError>;
     /// Opens a file or buffer the picker or the tree chose in the window
     /// `how` names, never in one of the `claimed` windows; nvim's answer
     /// comes back as `Msg::PickedOpened` tagged `generation` (see
@@ -659,6 +677,21 @@ impl EngineOps for EngineHandle {
     fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
         self.far_delete_file(generation, root, path)
     }
+    fn list_far_files(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        self.list_far_files(generation, root)
+    }
+    fn far_grep(&self, generation: u64, root: &str, needle: &str) -> Result<(), EngineError> {
+        self.far_grep(generation, root, needle)
+    }
+    fn far_preview_window(
+        &self,
+        generation: u64,
+        path: &str,
+        first_line: u64,
+        line_count: u64,
+    ) -> Result<(), EngineError> {
+        self.far_preview_window(generation, path, first_line, line_count)
+    }
     fn open_picked(
         &self,
         target: &view_core::native::picker::Picked,
@@ -997,6 +1030,21 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
     }
     fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
         (**self).far_delete_file(generation, root, path)
+    }
+    fn list_far_files(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        (**self).list_far_files(generation, root)
+    }
+    fn far_grep(&self, generation: u64, root: &str, needle: &str) -> Result<(), EngineError> {
+        (**self).far_grep(generation, root, needle)
+    }
+    fn far_preview_window(
+        &self,
+        generation: u64,
+        path: &str,
+        first_line: u64,
+        line_count: u64,
+    ) -> Result<(), EngineError> {
+        (**self).far_preview_window(generation, path, first_line, line_count)
     }
     fn open_picked(
         &self,
@@ -1407,6 +1455,23 @@ impl EngineOps for FakeOps {
     fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
         self.record(format!("far_delete_file({generation},{root},{path})"))
     }
+    fn list_far_files(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        self.record(format!("list_far_files({generation},{root})"))
+    }
+    fn far_grep(&self, generation: u64, root: &str, needle: &str) -> Result<(), EngineError> {
+        self.record(format!("far_grep({generation},{root},{needle})"))
+    }
+    fn far_preview_window(
+        &self,
+        generation: u64,
+        path: &str,
+        first_line: u64,
+        line_count: u64,
+    ) -> Result<(), EngineError> {
+        self.record(format!(
+            "far_preview_window({generation},{path},{first_line},{line_count})"
+        ))
+    }
     fn open_picked(
         &self,
         target: &view_core::native::picker::Picked,
@@ -1803,6 +1868,21 @@ impl EngineOps for SlowOps {
         Ok(())
     }
     fn list_far_tree(&self, _generation: u64, _root: &str) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn list_far_files(&self, _generation: u64, _root: &str) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn far_grep(&self, _generation: u64, _root: &str, _needle: &str) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn far_preview_window(
+        &self,
+        _generation: u64,
+        _path: &str,
+        _first_line: u64,
+        _line_count: u64,
+    ) -> Result<(), EngineError> {
         Ok(())
     }
     fn far_git_status(&self, _generation: u64, _root: &str) -> Result<(), EngineError> {

@@ -73,6 +73,7 @@ pub(crate) mod look;
 mod mouse;
 mod open;
 mod paste;
+mod picker_far;
 pub(crate) mod picker_keys;
 mod resize;
 pub(super) mod review;
@@ -91,10 +92,7 @@ mod window_verbs;
 #[cfg(test)]
 use invoke::feature_invoke_notice;
 use paste::{paste_into_agent_composer, paste_into_focused_surface};
-use route::{
-    ai_scroll_for, dismiss_top_prompt, picker_query, reaches_past_a_panel_owner,
-    scroll_ai_transcript,
-};
+use route::{ai_scroll_for, dismiss_top_prompt, reaches_past_a_panel_owner, scroll_ai_transcript};
 use supervision::{note_engine_liveness, note_supervision_choice, restarts_at_standing_wedge};
 pub use surface_conflict::FLOAT_SCAN_THROTTLE;
 use surfaces::{message_history_key, notice_clipboard_unavailable, tree_git_refresh_effect};
@@ -1048,12 +1046,14 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
                 model.dirty = true;
                 Vec::new()
             } else {
-                vec![Effect::PickerPreviewFallbackWindow {
+                let first_line = p.preview_first_line();
+                vec![picker_far::preview_fallback(
+                    model,
                     generation,
                     path,
-                    first_line: p.preview_first_line(),
-                    line_count: crate::native::picker::PREVIEW_WINDOW_LINES,
-                }]
+                    first_line,
+                    crate::native::picker::PREVIEW_WINDOW_LINES,
+                )]
             }
         }
         Msg::PickerPreviewFile { generation, lines } => {
@@ -1084,6 +1084,18 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             paths,
             truncated,
         } => tree_far::on_listing(model, generation, root, paths, truncated),
+        Msg::FarPickerFiles {
+            generation,
+            root,
+            items,
+            truncated,
+        } => picker_far::on_files(model, generation, root, items, truncated),
+        Msg::FarGrepLines {
+            generation,
+            root,
+            items,
+            failure,
+        } => picker_far::on_grep(model, generation, root, items, failure),
         Msg::FarTreeScanResult {
             generation,
             root,

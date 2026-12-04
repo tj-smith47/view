@@ -100,15 +100,7 @@ pub fn spawn_file_scan(
 /// scrolls through -- nucleo's own top-N ranking already narrows what's
 /// shown -- but far below "stream millions of `PickerItem`s that spend
 /// injector-push and channel cost for candidates nothing will ever look at."
-pub const LIVE_GREP_MATCH_LIMIT: usize = 5_000;
-
-/// Ceiling on a single matched line's rendered length, in `char`s.
-/// Minified/generated/binary-ish files can contain a single line many
-/// megabytes long; without this, one match on such a line turns into a
-/// `PickerItem` label large enough to cost real time just laying out and
-/// diffing on every keystroke, long before a human could usefully read that
-/// much text in a picker row.
-pub const LIVE_GREP_LINE_CHAR_LIMIT: usize = 300;
+pub const LIVE_GREP_MATCH_LIMIT: usize = view_core::native::picker::GREP_MATCH_LIMIT;
 
 /// Walks `root` the same way [`spawn_file_scan`] does, but pushes one
 /// `PickerItem` per matching *line* rather than per file: `needle` is
@@ -311,18 +303,13 @@ pub(crate) mod scan_probe {
     }
 }
 
-/// Truncates `line` to [`LIVE_GREP_LINE_CHAR_LIMIT`] `char`s (not bytes --
+/// Truncates `line` to `GREP_LINE_CHAR_LIMIT` `char`s (not bytes --
 /// `grep-searcher` hands back already UTF-8-decoded text, and slicing by
 /// byte length risks splitting a multi-byte sequence), appending an ellipsis
 /// marker so a truncated label is visibly distinct from a short line that
 /// happens to end mid-word.
 fn truncate_line(line: &str) -> String {
-    if line.chars().count() <= LIVE_GREP_LINE_CHAR_LIMIT {
-        return line.to_string();
-    }
-    let mut truncated: String = line.chars().take(LIVE_GREP_LINE_CHAR_LIMIT).collect();
-    truncated.push(view_core::native::text::TRUNCATION_MARK);
-    truncated
+    view_core::native::picker::grep_line(line)
 }
 
 /// Escapes every regex metacharacter in `needle` so `RegexMatcher` treats it
@@ -780,9 +767,12 @@ mod tests {
 
     #[test]
     fn truncate_line_caps_long_lines_with_an_ellipsis_marker() {
-        let long_line = "x".repeat(LIVE_GREP_LINE_CHAR_LIMIT + 50);
+        let long_line = "x".repeat(view_core::native::picker::GREP_LINE_CHAR_LIMIT + 50);
         let truncated = truncate_line(&long_line);
-        assert_eq!(truncated.chars().count(), LIVE_GREP_LINE_CHAR_LIMIT + 1);
+        assert_eq!(
+            truncated.chars().count(),
+            view_core::native::picker::GREP_LINE_CHAR_LIMIT + 1
+        );
         assert!(truncated.ends_with('…'));
     }
 }

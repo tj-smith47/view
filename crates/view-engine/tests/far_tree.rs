@@ -677,6 +677,61 @@ fn a_grandchild_holding_the_pipe_never_holds_the_answer() {
     }
 }
 
+/// Starts a request whose program writes nothing and never ends, then
+/// ends the editor: the program, which leads a process group of its own,
+/// is ended with it.
+fn ends_with_the_editor(name: &str, ask: impl Fn(&Live, &str)) {
+    let _watchdog = view_test_support::watchdog();
+    let scratch = ScratchDir::new(name).unwrap();
+    let root = scratch.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = bin(
+        scratch.path(),
+        &[
+            ("git", fixture("fake-git-orphan")),
+            ("sleep", host_program("sleep")),
+        ],
+    );
+    let live = live();
+    live.path_only(&path);
+    ask(&live, root_str(&root));
+    let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(5));
+    let pid = loop {
+        let pid = read_pid(&root.join("grandchild.pid"));
+        if pid.is_some() || Instant::now() >= deadline {
+            break pid;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(live);
+    let left_behind = pid.filter(|pid| !ended(*pid));
+    if let Some(pid) = left_behind {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+    assert!(pid.is_some(), "the fixture never started");
+    assert!(left_behind.is_none(), "the program outlived the editor");
+}
+
+#[test]
+fn a_listing_ends_with_the_far_editor() {
+    ends_with_the_editor("far-tree-exit", |live, root| {
+        live.engine
+            .handle
+            .list_far_tree_with(1, root, 100, Duration::from_secs(60))
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_status_ends_with_the_far_editor() {
+    ends_with_the_editor("far-git-exit", |live, root| {
+        live.engine
+            .handle
+            .far_git_status_with(1, root, Duration::from_secs(60))
+            .unwrap();
+    });
+}
+
 /// A listing that never ends on its own answers once it reaches its cap,
 /// and the program writing it is ended.
 #[test]

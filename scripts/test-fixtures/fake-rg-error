@@ -1,0 +1,6 @@
+#!/bin/sh
+# A stand-in for an `rg` that fails on a root it may not read: it writes
+# the error rg writes and exits 2 with no match. For the far search, which
+# has to report that as a failure and never as an empty result.
+echo "rg: ./secret: Permission denied (os error 13)" >&2
+exit 2

@@ -515,8 +515,8 @@ pub(super) fn close_view_surfaces(model: &mut Model) -> Vec<Effect> {
         effects.push(Effect::TreeClose);
     }
     while let Some(overlay) = model.pop_focused_overlay() {
-        if matches!(overlay.kind, OverlayKind::Picker(_)) {
-            effects.push(Effect::PickerClose);
+        if let OverlayKind::Picker(p) = &overlay.kind {
+            effects.extend(super::picker_far::close(p.source()));
         }
     }
     model.dirty = true;

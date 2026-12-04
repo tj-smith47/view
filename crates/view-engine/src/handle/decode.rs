@@ -274,6 +274,9 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
         "window" => decode_window_status(params),
         "far_tree" => crate::nvim_api::far_tree::decode_far_tree(first, rest),
         "far_git" => crate::nvim_api::far_tree::decode_far_git(first, rest),
+        "far_files" => crate::nvim_api::far_picker::decode_far_files(first, rest),
+        "far_grep" => crate::nvim_api::far_picker::decode_far_grep(first, rest),
+        "far_preview" => crate::nvim_api::far_picker::decode_far_preview(first, rest),
         "far_create" => Some(Msg::TreeCreateFileResult {
             generation: first.as_u64()?,
             ok: rest.first()?.as_bool()?,

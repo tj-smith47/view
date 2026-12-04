@@ -4487,6 +4487,34 @@ pub(crate) mod tests {
                 v(&[s("far_git"), s(1), s(""), s(false), s("")]),
                 true,
             ),
+            (
+                "far_files",
+                v(&[
+                    s("far_files"),
+                    s(1),
+                    s("/r"),
+                    Value::Array(Vec::new()),
+                    s(false),
+                ]),
+                true,
+            ),
+            (
+                "far_grep",
+                v(&[
+                    s("far_grep"),
+                    s(1),
+                    s("/r"),
+                    Value::Array(Vec::new()),
+                    Value::Map(Vec::new()),
+                    Value::Nil,
+                ]),
+                true,
+            ),
+            (
+                "far_preview",
+                v(&[s("far_preview"), s(1), Value::Nil]),
+                true,
+            ),
             ("far_create", v(&[s("far_create"), s(1), s(true)]), true),
             ("far_delete", v(&[s("far_delete"), s(1), s(false)]), true),
             // each throttled scan ends with one

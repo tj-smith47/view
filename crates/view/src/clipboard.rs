@@ -1104,6 +1104,30 @@ mod tests {
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn list_far_files(
+            &self,
+            _generation: u64,
+            _root: &str,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn far_grep(
+            &self,
+            _generation: u64,
+            _root: &str,
+            _needle: &str,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn far_preview_window(
+            &self,
+            _generation: u64,
+            _path: &str,
+            _first_line: u64,
+            _line_count: u64,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn far_git_status(
             &self,
             _generation: u64,

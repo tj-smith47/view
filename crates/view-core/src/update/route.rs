@@ -419,20 +419,6 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
     }
 }
 
-/// One `Effect::PickerQuery` for the session `p` is in, at `generation`.
-///
-/// The single place the matcher worker's request is assembled, so a key
-/// edit and a paste cannot come to disagree about what one of its fields
-/// means.
-pub(super) fn picker_query(p: &crate::native::picker::PickerState, generation: u64) -> Effect {
-    Effect::PickerQuery {
-        generation,
-        needle: p.query().to_string(),
-        source: p.source().clone(),
-        resolved: None,
-    }
-}
-
 /// Retires the Prompt overlay if it is the topmost one, and the question it
 /// was asking with it -- the shared close every definitive resolution takes,
 /// whether it arrives as a tree prompt-reply RPC (create/rename/delete) or as

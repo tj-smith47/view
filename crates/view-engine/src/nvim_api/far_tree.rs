@@ -22,6 +22,30 @@ use crate::handle::{EngineError, EngineHandle};
 /// with what it has and ends its program.
 pub const FAR_LISTING_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The Lua that ends, as the editor exits, every process group a far
+/// request started and has not yet seen end. Each program is detached, to
+/// lead a group of its own, and so outlives the editor unless ended. Puts
+/// the pids it ends in `groups`, which a chunk fills as it starts a program
+/// and empties as the program ends.
+macro_rules! reaper {
+    () => {
+        "\
+local groups = _G.view_far_groups
+if not groups then
+  groups = {}
+  _G.view_far_groups = groups
+  vim.api.nvim_create_autocmd('VimLeavePre', { once = true,
+    callback = function()
+      for pid in pairs(groups) do
+        vim.uv.kill(-pid, 'sigkill')
+      end
+    end })
+end
+"
+    };
+}
+pub(super) use reaper;
+
 /// The Lua both chunks open with. It reads the arguments, resolves the
 /// root, and defines `answer`, which sends the reply once and stops the
 /// bound's timer, `stop`, which ends the running program's process group,
@@ -30,8 +54,10 @@ pub const FAR_LISTING_TIMEOUT: Duration = Duration::from_secs(10);
 /// records, or its whole output, to the caller.
 macro_rules! prelude {
     () => {
-        "\
-local channel, generation, root, timeout, cap = ...
+        concat!(
+            "local channel, generation, root, timeout, cap, event = ...\n",
+            reaper!(),
+            "\
 if root == '' then
   root = vim.fn.getcwd()
 end
@@ -95,17 +121,23 @@ local function run(cmd, on_record, on_exit)
       tail = tail:sub(from)
     end
   end
+  local pid
   local ok, started = pcall(vim.system, cmd, opts, function(out)
+    if pid then
+      groups[pid] = nil
+    end
     if not replied then
       on_exit(out)
     end
   end)
   if ok then
-    proc = started
+    proc, pid = started, started.pid
+    groups[pid] = true
   end
   return ok
 end
 "
+        )
     };
 }
 
@@ -124,7 +156,9 @@ end
 /// expanded.
 ///
 /// Takes view's channel id, the generation, the root, the bound in
-/// milliseconds and the cap. Answers with `far_tree`, the generation, the
+/// milliseconds, the cap and the event to answer with: `far_tree` for the
+/// tree, `far_files` for the picker. Answers with that event, the
+/// generation, the
 /// root as the absolute path nvim resolved, `{path, is_dir}` pairs
 /// relative to it, and whether the listing stopped short at its cap or
 /// its bound.
@@ -133,6 +167,9 @@ pub const FAR_TREE_CHUNK: &str = concat!(
     "\
 local paths, truncated, last = {}, false, nil
 local function reply()
+  if event == 'far_files' then
+    return answer('far_files', generation, root, paths, truncated)
+  end
   answer('far_tree', generation, root, paths, truncated)
 end
 if not vim.uv.fs_stat(root) then
@@ -314,6 +351,36 @@ impl EngineHandle {
         cap: usize,
         timeout: Duration,
     ) -> Result<(), EngineError> {
+        self.list_far("far_tree", generation, root, cap, timeout)
+    }
+
+    /// Asks the nvim at the other end of this connection to list `root` on
+    /// its own host for the picker, on the terms of
+    /// [`list_far_tree`](Self::list_far_tree). The answer crosses back as
+    /// `Msg::FarPickerFiles` tagged `generation`, holding the files alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn list_far_files(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        self.list_far(
+            "far_files",
+            generation,
+            root,
+            FAR_LISTING_CAP,
+            FAR_LISTING_TIMEOUT,
+        )
+    }
+
+    fn list_far(
+        &self,
+        event: &str,
+        generation: u64,
+        root: &str,
+        cap: usize,
+        timeout: Duration,
+    ) -> Result<(), EngineError> {
         self.notify(
             "nvim_exec_lua",
             vec![
@@ -323,7 +390,9 @@ impl EngineHandle {
                     Value::from(generation),
                     Value::from(root),
                     Value::from(millis(timeout)),
-                    Value::from(u64::try_from(cap).unwrap_or(u64::MAX)),
+                    // past i64 the far editor reads the cap as negative
+                    Value::from(i64::try_from(cap).unwrap_or(i64::MAX)),
+                    Value::from(event),
                 ]),
             ],
         )
@@ -370,12 +439,12 @@ impl EngineHandle {
     }
 }
 
-fn millis(timeout: Duration) -> u64 {
+pub(crate) fn millis(timeout: Duration) -> u64 {
     u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// A wire string as text, with any byte that is not UTF-8 replaced.
-fn text(value: &Value) -> Option<String> {
+pub(crate) fn text(value: &Value) -> Option<String> {
     match value {
         Value::String(s) => Some(String::from_utf8_lossy(s.as_bytes()).into_owned()),
         _ => None,

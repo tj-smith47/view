@@ -1,0 +1,6 @@
+#!/bin/sh
+# A stand-in for a git too old for a flag the far search passes, which
+# answers with its usage and exit 129. For the far search, which has to
+# read that as a failed git and go on to grep.
+echo "usage: git grep [<options>] [-e] <pattern> [<rev>...] [[--] <path>...]" >&2
+exit 129

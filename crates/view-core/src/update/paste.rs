@@ -9,8 +9,6 @@
 use crate::model::{Model, OverlayKind};
 use crate::msg::{Effect, RpcCall};
 
-use super::picker_query;
-
 /// Delivers one bracketed paste to whichever native surface owns the
 /// keyboard: the picker takes it into its filter, a `vim.fn.input()` prompt
 /// takes it as typed keys, the agent panel's composer takes it at its
@@ -35,7 +33,7 @@ pub(super) fn paste_into_focused_surface(model: &mut Model, text: &str) -> Vec<E
     let panel_has_the_keyboard = match model.focused_overlay_mut().map(|ov| &mut ov.kind) {
         Some(OverlayKind::Picker(p)) => {
             let generation = p.paste_query(text);
-            return vec![picker_query(p, generation)];
+            return super::picker_far::query(p, generation);
         }
         // the prompt's own keys reach nvim the same way (see this match's
         // `Prompt` arm in `route_key`), because the engine is blocked inside

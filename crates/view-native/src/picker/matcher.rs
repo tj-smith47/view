@@ -302,7 +302,9 @@ fn query_session<S: MsgSink>(
     };
     seed_or_scan(active, request.resolved, &request.needle);
     let pattern = match request.source {
-        Source::LiveGrep { .. } => escape_nucleo_atom_syntax(&request.needle),
+        Source::LiveGrep { .. } | Source::FarGrep { .. } => {
+            escape_nucleo_atom_syntax(&request.needle)
+        }
         _ => request.needle.clone(),
     };
     active.nucleo.pattern.reparse(
@@ -398,6 +400,10 @@ fn ensure_session(session: &mut Option<Session>, source: &Source) {
 /// [`restart_live_grep`] -- `Effect::PickerQuery`'s doc names this as the
 /// one source that never reuses a cached corpus).
 fn seed_or_scan(active: &mut Session, resolved: Option<Vec<PickerItem>>, needle: &str) {
+    if matches!(active.source, Source::FarGrep { .. }) {
+        add_far_matches(active, resolved, needle);
+        return;
+    }
     if let Some(items) = resolved {
         seed_resolved(active, items);
         return;
@@ -451,6 +457,25 @@ fn restart_live_grep(active: &mut Session, root: std::path::PathBuf, needle: &st
         active.pace(),
     );
     active.scan_handle = handle.ok();
+}
+
+/// A far grep's corpus arrives in batches, each one a `resolved` added to
+/// what the same query's earlier batches brought. A query carries no
+/// `resolved` and empties the corpus first, since its matches come from a
+/// new search, the same text asked again included.
+fn add_far_matches(active: &mut Session, items: Option<Vec<PickerItem>>, needle: &str) {
+    let Some(items) = items else {
+        active.nucleo.restart(true);
+        needle.clone_into(&mut active.grep_needle);
+        return;
+    };
+    let injector = active.nucleo.injector();
+    for item in items {
+        let match_start = item.match_start;
+        injector.push(item, |item, cols| {
+            cols[0] = item.label.get(match_start..).unwrap_or_default().into();
+        });
+    }
 }
 
 /// Replaces the cached instance's corpus wholesale with `items`, clearing
@@ -2104,5 +2129,111 @@ mod tests {
             elapsed < view_test_support::host_deadline(Duration::from_secs(1)),
             "keystroke -> first results at 100k resident took {elapsed:?}"
         );
+    }
+
+    /// The labels of the next result set for `generation` that `done`
+    /// accepts, read off the worker's answers within the host deadline.
+    fn labels_until(
+        rx: &mpsc::Receiver<Msg>,
+        generation: u64,
+        done: impl Fn(&[String]) -> bool,
+    ) -> Vec<String> {
+        let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(5));
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(Msg::PickerResults {
+                    generation: g,
+                    items,
+                }) if g == generation => {
+                    let labels: Vec<String> = items.into_iter().map(|i| i.label).collect();
+                    if done(&labels) {
+                        return labels;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => panic!("no accepted results for {generation}: {e}"),
+            }
+        }
+    }
+
+    fn far_grep(generation: u64, needle: &str, items: Option<Vec<PickerItem>>) -> WorkerRequest {
+        WorkerRequest::Query(MatchRequest {
+            generation,
+            needle: needle.to_string(),
+            source: Source::FarGrep {
+                root: "/far".to_string(),
+            },
+            resolved: items,
+        })
+    }
+
+    /// A far grep's batches add to what its query already holds, and the
+    /// next query starts from none of them.
+    #[test]
+    fn far_grep_batches_add_up_and_a_new_query_starts_empty() {
+        let (req_tx, req_rx) = mpsc::channel();
+        let (msg_tx, msg_rx) = mpsc::sync_channel(64);
+        let _worker = spawn_bounded(req_rx, msg_tx, 1);
+        req_tx.send(far_grep(1, "ab", None)).unwrap();
+        let first = PickerItem::grep_match("x.rs", 1, "ab one");
+        let second = PickerItem::grep_match("y.rs", 2, "two ab");
+        req_tx.send(far_grep(1, "ab", Some(vec![first]))).unwrap();
+        req_tx.send(far_grep(1, "ab", Some(vec![second]))).unwrap();
+        let both = labels_until(&msg_rx, 1, |labels| labels.len() == 2);
+        assert!(both.iter().any(|l| l == "x.rs:1: ab one"), "{both:?}");
+
+        let third = PickerItem::grep_match("z.rs", 3, "abc");
+        req_tx.send(far_grep(2, "abc", None)).unwrap();
+        req_tx.send(far_grep(2, "abc", Some(vec![third]))).unwrap();
+        let only = labels_until(&msg_rx, 2, |labels| !labels.is_empty());
+        assert_eq!(only, ["z.rs:3: abc"]);
+    }
+
+    /// The same text asked again, as a paste of only spaces asks it, is a
+    /// new search whose matches replace the first one's.
+    #[test]
+    fn far_grep_asked_again_with_the_same_text_starts_empty() {
+        let (req_tx, req_rx) = mpsc::channel();
+        let (msg_tx, msg_rx) = mpsc::sync_channel(64);
+        let _worker = spawn_bounded(req_rx, msg_tx, 1);
+        let hit = || vec![PickerItem::grep_match("x.rs", 1, "ab one")];
+        req_tx.send(far_grep(1, "ab", None)).unwrap();
+        req_tx.send(far_grep(1, "ab", Some(hit()))).unwrap();
+        assert_eq!(labels_until(&msg_rx, 1, |l| !l.is_empty()).len(), 1);
+        req_tx.send(far_grep(2, "ab", None)).unwrap();
+        req_tx.send(far_grep(2, "ab", Some(hit()))).unwrap();
+        let marker = vec![PickerItem::grep_match("z.rs", 2, "ab two")];
+        req_tx.send(far_grep(2, "ab", Some(marker))).unwrap();
+        let mut again = labels_until(&msg_rx, 2, |l| l.iter().any(|l| l.starts_with("z.rs")));
+        again.sort();
+        assert_eq!(again, ["x.rs:1: ab one", "z.rs:2: ab two"]);
+    }
+
+    /// A far Files session holds the listing it was handed and walks no
+    /// folder of this machine, though its root names one that exists here.
+    #[test]
+    fn far_files_hold_the_far_listing_and_walk_nothing_here() {
+        let (req_tx, req_rx) = mpsc::channel();
+        let (msg_tx, msg_rx) = mpsc::sync_channel(64);
+        let _worker = spawn_bounded(req_rx, msg_tx, 1);
+        let source = Source::FarFiles {
+            root: env!("CARGO_MANIFEST_DIR").to_string(),
+        };
+        let query = |generation, resolved| {
+            WorkerRequest::Query(MatchRequest {
+                generation,
+                needle: String::new(),
+                source: source.clone(),
+                resolved,
+            })
+        };
+        req_tx.send(query(1, None)).unwrap();
+        req_tx
+            .send(query(2, Some(vec![PickerItem::new("far/only.rs")])))
+            .unwrap();
+        assert_eq!(labels_until(&msg_rx, 2, |l| !l.is_empty()), ["far/only.rs"]);
+        req_tx.send(query(3, None)).unwrap();
+        assert_eq!(labels_until(&msg_rx, 3, |l| !l.is_empty()), ["far/only.rs"]);
     }
 }

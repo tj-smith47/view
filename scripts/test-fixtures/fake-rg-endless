@@ -1,0 +1,15 @@
+#!/bin/sh
+# A stand-in for an `rg` over a tree with no end, printing a match in
+# `rg --null` form until it is killed. For the far search's cap and its
+# cancellation, which have to end the program on their own.
+#
+# Its pid goes in a file named after the path it was started as, with
+# `.pid` appended, so the test can see it ended.
+set -eu
+
+echo "$$" > "$0.pid"
+i=0
+while :; do
+  i=$((i + 1))
+  printf 'dir%d/file%d.rs\0%d:let needle = %d;\n' $((i % 50)) "$i" "$i" "$i"
+done

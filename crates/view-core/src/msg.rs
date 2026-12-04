@@ -34,8 +34,10 @@ use crate::native::mappings::{MappingClaim, MappingSpec};
 use crate::native::picker::{PickerItem, Source};
 
 mod engine_request;
+mod far_grep;
 mod takeover;
 pub use engine_request::{EngineRequest, RegisterType, ReplyToken, ReplyValue};
+pub use far_grep::FarGrepFailure;
 pub use takeover::TakeoverStep;
 
 /// Every input `update()` can react to.
@@ -901,6 +903,28 @@ pub enum Msg {
     PickerBuffers {
         generation: u64,
         buffers: Vec<(u64, String)>,
+    },
+    /// The far host's listing of `root` for a remote session's Files
+    /// picker, tagged with the generation the session opened under: each
+    /// file relative to `root`, the folder nvim resolved, with what a local
+    /// Files walk leaves out (folders, hidden names) left out here too, and
+    /// `truncated` set where the listing stopped at its cap or its bound.
+    FarPickerFiles {
+        generation: u64,
+        root: String,
+        items: Vec<PickerItem>,
+        truncated: bool,
+    },
+    /// One batch of a far live-grep search's matched lines, tagged with
+    /// the query generation it was asked under, relative to `root`, the
+    /// folder nvim resolved. `failure` says why the search could not
+    /// search, on the batch that ends it, boxed to keep every message
+    /// small.
+    FarGrepLines {
+        generation: u64,
+        root: String,
+        items: Vec<PickerItem>,
+        failure: Option<Box<FarGrepFailure>>,
     },
     /// The window nvim opened for one of view's own surfaces, answering
     /// one `RpcCall::OpenNativeWindow`. Binding the handle to the surface
@@ -2796,6 +2820,39 @@ pub enum RpcCall {
     ListFarTree {
         generation: u64,
         root: String,
+    },
+    /// Lists `root` on the host the engine runs on for a remote session's
+    /// Files picker, on [`RpcCall::ListFarTree`]'s terms.
+    ///
+    /// Async: the answer comes back as [`Msg::FarPickerFiles`] carrying
+    /// `generation`.
+    ListFarFiles {
+        generation: u64,
+        root: String,
+    },
+    /// Searches the files beneath `root` on the host the engine runs on
+    /// for the literal text `needle`, for a remote session's live grep,
+    /// ending whatever search an earlier generation started there. An
+    /// empty `needle` ends that search and starts none.
+    ///
+    /// Async: the matches come back in batches as [`Msg::FarGrepLines`]
+    /// carrying `generation`.
+    FarGrep {
+        generation: u64,
+        root: String,
+        needle: String,
+    },
+    /// Reads `line_count` lines of the file at `path` on the host the
+    /// engine runs on from the 1-based `first_line` on, for the picker's
+    /// preview of a far file no buffer holds.
+    ///
+    /// Async: the answer comes back as [`Msg::PickerPreviewFile`] carrying
+    /// `generation`.
+    FarPreviewWindow {
+        generation: u64,
+        path: String,
+        first_line: u64,
+        line_count: u64,
     },
     /// Reads the git status of `root` on the host the engine runs on, for
     /// the tree in a remote session, on [`RpcCall::ListFarTree`]'s terms

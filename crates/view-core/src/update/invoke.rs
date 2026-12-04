@@ -3,7 +3,7 @@
 
 use super::ai::open_ai_trust_prompt;
 use super::surfaces::{
-    self, notice_ai_disabled, open_ai_panel, open_picker, picker_source_for_verb, toggle_ai_panel,
+    self, notice_ai_disabled, open_ai_panel, open_picker, toggle_ai_panel,
     toggle_notifications_stream, toggle_tree_sidebar,
 };
 use super::{dvr, fleet, key_log, look, resize, review};
@@ -60,6 +60,21 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
         }
         return Vec::new();
     }
+    // the agent runs on this machine in this machine's folder, so in a
+    // remote session it would read, write and run commands beside files
+    // the far editor never opens; closing launches nothing
+    if feature == "ai" && verb != "close" {
+        if let Some(host) = model.remote.clone() {
+            model.dirty = true;
+            return model.engine.record_native_notice(
+                format!(
+                    "view: the AI agent works on this machine's files, and this session's \
+                     files are on {host}; it is off in a remote session"
+                ),
+                false,
+            );
+        }
+    }
     // `ai_trusted` is plain data the bin seeded (see `Model`'s own
     // doc on the field): the pure core decides the gate from it and
     // names nothing outside itself to do so. Checked ahead of every
@@ -92,7 +107,7 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
         return Vec::new();
     }
     if feature == "picker" {
-        if let Some(source) = picker_source_for_verb(&verb, &model.cwd) {
+        if let Some(source) = super::picker_far::source_for_verb(model, &verb) {
             return open_picker(model, source);
         }
     }
@@ -319,3 +334,6 @@ fn session_detach(model: &mut Model) -> Vec<Effect> {
         false,
     )
 }
+
+#[cfg(test)]
+mod tests;

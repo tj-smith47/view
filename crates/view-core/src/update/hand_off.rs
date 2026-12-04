@@ -105,6 +105,9 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         | RpcCall::RegisterClipboard { .. }
         | RpcCall::ListBuffers { .. }
         | RpcCall::ListFarTree { .. }
+        | RpcCall::ListFarFiles { .. }
+        | RpcCall::FarGrep { .. }
+        | RpcCall::FarPreviewWindow { .. }
         | RpcCall::FarGitStatus { .. }
         | RpcCall::FarCreateFile { .. }
         | RpcCall::FarDeleteFile { .. }

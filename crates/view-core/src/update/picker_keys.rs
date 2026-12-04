@@ -7,7 +7,6 @@ use crate::native::open::OpenTarget;
 use crate::native::picker::Picked;
 
 use super::open::{dispatch, open_chosen};
-use super::route::picker_query;
 
 /// What one picker key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,7 +90,7 @@ pub(super) fn picker_key(model: &mut Model, notation: &str) -> Vec<Effect> {
         None if crate::native::keys::notation_char(notation).is_none() => Vec::new(),
         None | Some(PickerAction::Erase) => {
             let generation = p.edit_query(notation);
-            vec![picker_query(p, generation)]
+            super::picker_far::query(p, generation)
         }
         Some(PickerAction::Move(delta)) => {
             if !p.move_selection(delta) {
@@ -102,16 +101,18 @@ pub(super) fn picker_key(model: &mut Model, notation: &str) -> Vec<Effect> {
             super::image::picker_preview(model)
         }
         Some(PickerAction::Close) => {
+            let source = p.source().clone();
             model.pop_focused_overlay();
             model.dirty = true;
             // the matcher drops its session, so a scan of a large tree
             // stops walking once nothing reads it
-            vec![Effect::PickerClose]
+            super::picker_far::close(&source)
         }
         Some(PickerAction::Open(how)) => {
             let Some(target) = p.selected_target() else {
                 return Vec::new();
             };
+            let source = p.source().clone();
             model.pop_focused_overlay();
             model.dirty = true;
             let mut effects = match target {
@@ -121,7 +122,7 @@ pub(super) fn picker_key(model: &mut Model, notation: &str) -> Vec<Effect> {
                 }
                 buffer => open_chosen(model, buffer, how),
             };
-            effects.push(Effect::PickerClose);
+            effects.extend(super::picker_far::close(&source));
             effects
         }
     }
