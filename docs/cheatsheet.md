@@ -20,8 +20,8 @@ then exits.
 | Flag | What it does |
 | --- | --- |
 | `--remote [USER@]HOST[:PATH]` | Runs the editor on another machine over ssh and opens PATH there. |
-| `--ssh-port PORT` | Uses this ssh port for `--remote`. |
-| `--ssh-opt KEY=VALUE` | Passes an ssh option through for `--remote`. You can repeat it. |
+| `--ssh-port PORT` | Uses this ssh port for the host `--remote`, `--connect`, `--list` or `--kill` names. |
+| `--ssh-opt KEY=VALUE` | Passes an ssh option through to that host. You can repeat it. |
 | `--nvim-bin PATH` | Uses this editor binary. With `--remote` it names the one on the other machine. |
 | `--tier full`, `standard` or `basic` | Tells view what your terminal can do. View skips asking the terminal. |
 | `--theme NAME` | Starts with this colorscheme. |
@@ -32,6 +32,11 @@ then exits.
 | `--appname NAME` | Reads your editor config from `~/.config/NAME`. |
 | `--config PATH` | Reads this `view.toml`. |
 | `--version` | Prints the version. |
+| `--detachable` | Starts a session that keeps running when view closes, named after the directory. |
+| `--session NAME` | Starts the session `NAME`. |
+| `--connect [TARGET]` | Comes back to a session. Takes a name, `HOST:NAME` or a socket path. |
+| `--list [HOST]` | Lists the sessions running here or on `HOST`, then exits. |
+| `--kill NAME` | Stops a session, or `HOST:NAME` on another machine. Add `--force` to discard unsaved changes. |
 
 Every other argument goes to the editor as you typed it, so `+42`, `-R` and file
 names work. View's own flags go first.
@@ -351,6 +356,14 @@ When view asks whether to branch:
 
 view adds no clipboard keys of its own. `y` copies the selected row inside the
 message history and the key log, as listed above.
+
+## Sessions
+
+| Command | What it does |
+| --- | --- |
+| `:View session detach` | Closes view and leaves the session running. The terminal shows the command that comes back. |
+
+Starting, listing and stopping sessions is in [`sessions.md`](sessions.md).
 
 ## Everything else
 

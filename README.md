@@ -99,6 +99,12 @@ What typing over a link feels like is under [Performance](#performance).
 
 ![a sentence typed into a file on a remote host over SSH, each key showing as it is pressed](assets/tapes/remote-editing.gif)
 
+**Leave a session running and come back to it.** Start with `view --detachable`,
+step away by closing the terminal or with `:View session detach`, and
+`view --connect` puts you back where you were, unsaved text included. It works
+the same on another machine over SSH. See
+[`docs/sessions.md`](docs/sessions.md).
+
 **Your work survives a crash.** If Neovim hangs or crashes underneath
 view, it is interrupted or restarted with your buffers restored, and the
 screen never goes blank. Unsaved changes come back when swap files are on,
@@ -185,8 +191,6 @@ view brings together ideas from across the open-source community:
 - **Windows.** A first-class Windows Terminal experience.
 - **Panes for anything.** An image, a video, another machine's file
   tree, or a vim-driven web browser, each in a pane beside your code.
-- **Detach and reconnect.** Drop a remote connection and pick up where
-  you left off, the way tmux does.
 
 Beyond the feature list there is one standing direction: syntax
 highlighting and LSP UI are drawn by view itself, one piece at a time.

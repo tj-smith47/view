@@ -1,0 +1,286 @@
+# Sessions
+
+A session is an editor that keeps running when view closes. You can leave it,
+close the terminal or lose the connection, and come back to it later with
+every buffer and its unsaved text where you left it.
+
+## Start, step away, come back
+
+Start view as a session:
+
+```console
+$ cd ~/notes
+$ view --detachable
+```
+
+The session is named after the directory you started in, here `notes`. Give
+it a name of your own with `--session`:
+
+```console
+$ view --session work
+```
+
+Step away with `:View session detach`, or nvim's own `:detach`. view closes,
+the editor keeps running, and the terminal shows how to come back:
+
+```
+Detached from session 'notes'. Reattach: view --connect notes
+```
+
+Closing the terminal window leaves the session running too.
+
+Come back to it:
+
+```console
+$ view --connect notes
+```
+
+The screen comes back with the unsaved text on it. With one session running,
+`view --connect` on its own reaches it.
+
+`--connect` also takes the path of any nvim listening on a socket:
+
+```console
+$ view --connect /tmp/nvim.sock
+```
+
+Leaving that editor prints the same note with the path in it:
+
+```
+Detached from /tmp/nvim.sock. Reattach: view --connect /tmp/nvim.sock
+```
+
+If the editor of a session you started dies, view starts it again under the
+same name.
+
+## See what is running
+
+```console
+$ view --list
+  notes            pid 41233  ~/notes   1 unsaved    detached
+  work             pid 41510  /src      12 unsaved   attached (3)
+  wedged-session   pid 7      not answering
+  lost             pid ?      not answering
+```
+
+| column | what it shows |
+| --- | --- |
+| first | the session's name |
+| `pid` | the editor's process id, `?` when the session has no pid file |
+| directory | where the editor is working, with your home written `~` |
+| `unsaved` | the buffers `:qa` would refuse to quit over |
+| last | `detached`, or how many views are attached |
+
+A session whose editor gives no answer within a second is listed as
+`not answering`. With no session running, `--list` prints nothing.
+
+## Stop a session
+
+```console
+$ view --kill notes
+view: session 'notes' has unsaved changes: notes.md. Use --force to discard them.
+$ view --kill notes --force
+$
+```
+
+`--kill` asks the editor to quit and prints nothing once it has stopped. It
+sends no signal. `--force` discards the unsaved changes, asks the editor to
+quit, and kills it if it is still running 2.5 seconds later. view kills a
+process only while it is still the one serving that session.
+
+## Two views on one session
+
+Run `view --connect notes` in a second terminal while the first is still
+attached. Both show the same buffers.
+
+- `view --list` shows `attached (2)`.
+- A view key or a `:View` command acts in the view you typed it in.
+- `:View session detach` in one view closes that view. The other keeps the
+  session.
+- A quit typed in either view ends the session, and both views exit with
+  status 0.
+- The screen takes the size of the smaller terminal.
+- A paste from the system clipboard reads the clipboard of the view that
+  attached last.
+
+## Sessions on another machine
+
+A session can run on another machine over ssh. The editor runs there, and it
+keeps running when view detaches or the connection drops.
+
+```console
+$ view --remote devbox:~/src --session work
+view: starting session on devbox
+```
+
+| command | what it does |
+| --- | --- |
+| `view --remote devbox:~/src --session work` | starts the session `work` on devbox |
+| `view --remote devbox:~/src --detachable` | starts a session named after the directory on devbox, here `src` |
+| `view --connect devbox:work` | comes back to it |
+| `view --list devbox` | lists the sessions on devbox, with the same columns, `~` being your home there |
+| `view --kill devbox:work` | stops one, with the same refusals and the same `--force` |
+
+Without `--session`, the name comes from the path after the host: the
+directory it names, the directory holding it when it names a file, or your
+home there when no path is given.
+
+An IPv6 host is written in brackets: `view --connect [::1]:work`.
+
+`--ssh-port` and `--ssh-opt` work beside each of these commands. The note view
+prints when you detach repeats them, so the command it gives you reaches the
+session again:
+
+```console
+$ view --remote devbox:~/src --session work --ssh-port 2222
+```
+
+```
+Detached from session 'devbox:work'. Reattach: view --connect devbox:work --ssh-port 2222
+```
+
+An `--ssh-opt` value with a space in it is repeated quoted
+(`--ssh-opt 'ProxyJump bastion'`), and `--nvim-bin` is repeated as well when
+you gave one.
+
+Coming back prints one line first, while view finds the session:
+
+```console
+$ view --connect devbox:work --ssh-port 2222
+view: reaching devbox
+```
+
+When the ssh connection drops, view connects again to the same editor on
+devbox, with the unsaved text intact. A connection that dies without a word is
+noticed in about 15 seconds. A `ServerAliveInterval` or `ServerAliveCountMax`
+you pass with `--ssh-opt` is used in place of view's own.
+
+## Commands inside a session
+
+| typed in a session | what happens |
+| --- | --- |
+| `:View session detach` | view closes and the editor keeps running. The terminal shows the command that comes back. |
+| `:detach` | the same as `:View session detach` |
+| `:restart` | the editor restarts and view shows the restarted one, still under the session's name. `--list` and `--kill` reach it. |
+| `:connect PATH` | this view moves to the editor at `PATH`. The session keeps running, and `:detach` there brings you back to it. |
+| `:connect! PATH` | the session's editor quits as nvim's `:connect!` makes it, and its unsaved text goes with it. A notice names the files. |
+| `:q`, `:qa` | the editor quits and the session ends. Every view attached exits with status 0. |
+| `:cq 3` | the session ends, and view exits with status 3 |
+
+In a view started without a session, `:View session detach` says the first
+line below, and `:detach` leaves view attached and says the second:
+
+```
+This session is not detachable. Start it with view --detachable.
+This session is not detachable; view stayed attached. Start it with view --detachable.
+```
+
+In a session on another machine, `:connect PATH` is refused, because the path
+names a socket on this machine:
+
+```
+:connect reaches a socket on this host, and this session runs on another; view stayed attached.
+```
+
+## Where sessions are kept
+
+Each session is a socket and a pid file in `~/.local/state/view/sessions`, or
+`$XDG_STATE_HOME/view/sessions` when that is set. A session on another machine
+is kept in the same place there.
+
+```
+~/.local/state/view/sessions/
+├── notes.sock
+├── notes.pid
+├── work.sock
+└── work.pid
+```
+
+The `sessions` directory is made readable by you alone (mode `0700`). view
+refuses the state directory, the `view` directory in it and `sessions` when
+one of them is a link, belongs to another user or is open to other users. A
+socket nothing answers on is cleaned up the next time view looks.
+
+## Names
+
+A session name holds letters, digits, `.`, `_` and `-`.
+
+| how you start it | the name |
+| --- | --- |
+| `view --session work` | `work` |
+| `view --detachable` in `~/src/my notes!` | `mynotes`, the directory's name with every other character taken out |
+| `view --detachable` in a directory whose name keeps none of them | `session` |
+| a second `view --session work` while `work` runs | `work-2`, then `work-3` and on |
+
+The name of a session whose editor has died is free again.
+
+## Every launch a session
+
+To make every launch a session, set the key in `~/.config/view/view.toml`:
+
+```toml
+[engine]
+detachable = true
+```
+
+or the environment variable, which takes `true`, `false`, `1` or `0`:
+
+```console
+$ export VIEW_ENGINE_DETACHABLE=1
+```
+
+`--detachable` and `--session` come first, then the variable, then the file.
+This covers launches with `--remote` as well.
+
+## Exit codes and refusals
+
+| exit | when |
+| --- | --- |
+| `0` | a detach, a quit, a `--list`, a `--kill` that stopped the session |
+| `1` | a refusal from the list below |
+| `2` | `--ssh-port` or `--ssh-opt` with no host named |
+| other | the status a `:cq` named |
+
+Each refusal starts with one line naming the problem.
+
+| line | what to do |
+| --- | --- |
+| `view: no sessions are running. Start one with view --detachable.` | start one with `view --detachable` |
+| `view: 2 sessions are running; name one:` followed by the `--list` table | run `view --connect NAME` with a name from the table |
+| `view: no session 'notes' is running` | check the name with `view --list`. A leftover socket and pid file for that name are removed. |
+| `view: no session 'devbox:work' is running` | check the name with `view --list devbox` |
+| `view: no editor listens on /tmp/nvim.sock` | check the path, or start that editor with `nvim --listen /tmp/nvim.sock` |
+| `view: session 'notes' does not answer` | the editor is stuck. Stop it with `view --kill notes --force`. |
+| `view: session 'notes' has unsaved changes: notes.md. Use --force to discard them.` | attach and save, or pass `--force` to throw the changes away |
+| `view: session 'notes' is still running. Use --force to kill it.` | the editor did not quit when asked. Pass `--force`. |
+| `view: session 'notes' does not answer. Use --force to kill it.` | pass `--force` |
+| `view: session 'notes': its server refused to quit: E37: ...` | the editor gave the error shown. Attach and deal with it, or pass `--force`. |
+| `view: session 'notes' does not answer and has no pid file to kill it by.` | find the process yourself with `ps` and end it |
+| `view: session 'devbox:work' does not answer, and devbox cannot confirm which process serves it, so nothing was killed.` | log in to devbox and end the process yourself |
+| `view: devbox has no nvim to run` | install nvim on devbox, or name it with `--nvim-bin` |
+| `view: "devbox:" is no session: name one, a socket path, or HOST:NAME` | write both halves, as in `devbox:work` |
+| `Error: "a b" is not a session name: use letters, digits, '.', '_' and '-'` | pick a name from those characters |
+| `error: --ssh-port and --ssh-opt need a host: --remote HOST, --connect HOST:NAME, --list HOST or --kill HOST:NAME` | add the host, as in `view --list devbox --ssh-port 2222` |
+| `Error: Detachable sessions arrive with Windows support.` | run sessions on Linux or macOS. On Windows, start view without session flags. |
+
+A refusal about the sessions directory names the directory and what is wrong
+with it: that it is a link, belongs to another user or is open to other users,
+or that the socket path in it is too long. Fix the permissions with
+`chmod 700` on the directory it names, or set `XDG_STATE_HOME` to a shorter
+path.
+
+## Limits
+
+- Windows runs no sessions yet.
+- A machine whose login manager ends a user's processes at logout
+  (`KillUserProcesses=yes` in systemd-logind) ends a detached editor when your
+  last login there ends.
+- A home directory on a filesystem that cannot hold Unix sockets cannot hold
+  sessions. Set `XDG_STATE_HOME` to a directory on a local disk.
+- On another machine, a login shell of csh or tcsh cannot run view's launch,
+  as with any `--remote` launch, and fish changes a value holding a backslash.
+- A forced stop of an editor that does not answer on another machine works
+  when that machine runs Linux or macOS. Anywhere else view cannot confirm
+  which process serves the session, and kills nothing.
+- A session started on a machine itself and one started there over ssh at
+  the same moment under the same name end in a refusal for one of them.

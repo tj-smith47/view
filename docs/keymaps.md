@@ -1119,3 +1119,4 @@ Forms with no default key:
 | `:View ui panes tiles` | gives every window a frame of its own |
 | `:View ui panes nvim` | keeps the shape nvim draws, with its separator column |
 | `:View ui panes auto` | uses the look view picks for this terminal, as `panes = "auto"` does |
+| `:View session detach` | closes view and leaves the session running; see [`sessions.md`](sessions.md) |
