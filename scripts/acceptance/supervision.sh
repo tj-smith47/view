@@ -66,6 +66,11 @@ cleanup() {
     local code=$?
     local pid session root
     reap_views || code=1
+    # a detachable session's server outlives view by design, and a detach
+    # taken for a death respawns one the leg never read a pid for
+    if [ -s "${DETACH_PID_FILE:-}" ]; then
+        NVIM_PIDS+=("$(cat "$DETACH_PID_FILE")")
+    fi
     for pid in ${NVIM_PIDS[@]+"${NVIM_PIDS[@]}"}; do
         # continued before it is killed: the write-side leg leaves its
         # engine stopped, and a stopped process reaped by nothing outlives
@@ -308,6 +313,49 @@ EOF
     # pane process itself
     watch_view "$SESSION" || return 1
     read_engine_pid || return 1
+}
+
+# A detachable session named `$DETACH_NAME` in a pane whose shell outlives
+# view, under the shipped supervision defaults. Every root it writes, the
+# runtime directory included, is the leg's own.
+DETACH_NAME=acc
+start_detach_session() {
+    SESSION="view-acc-$$-detach"
+    ROOT=$(mktemp -d "${TMPDIR:-/tmp}/view-acc-detach-XXXXXX")
+    ROOTS+=("$ROOT")
+    cp -R "$FIXTURE" "$ROOT/xdg_config_home"
+    mkdir -p "$ROOT/xdg_data_home" "$ROOT/xdg_state_home" \
+        "$ROOT/xdg_cache_home" "$ROOT/run"
+    chmod 700 "$ROOT/run"
+    printf '%s\n' "$EXIT_SEED" >"$ROOT/scratch.txt"
+    DETACH_SOCK=$ROOT/xdg_state_home/view/sessions/$DETACH_NAME.sock
+    DETACH_PID_FILE=$ROOT/xdg_state_home/view/sessions/$DETACH_NAME.pid
+
+    cat >"$ROOT/run.sh" <<EOF
+env VIEW_COMPAT_SOCK=$ROOT/compat.sock \
+    XDG_CONFIG_HOME=$ROOT/xdg_config_home \
+    XDG_DATA_HOME=$ROOT/xdg_data_home \
+    XDG_STATE_HOME=$ROOT/xdg_state_home \
+    XDG_CACHE_HOME=$ROOT/xdg_cache_home \
+    XDG_RUNTIME_DIR=$ROOT/run \
+    VIEW_LOG=$ROOT/view.log \
+    TERM=xterm-256color COLORTERM=truecolor \
+    "$VIEW_BIN" --session $DETACH_NAME "$ROOT/scratch.txt"
+printf '%s' "\$?" >"$ROOT/exit.code"
+printf '$SHELL_BACK\n'
+exec sleep 600
+EOF
+
+    tmux kill-session -t "$SESSION" 2>/dev/null || true
+    SESSIONS+=("$SESSION")
+    tmux new-session -d -s "$SESSION" -x "$COLS" -y "$ROWS" -c "$ROOT" \
+        "sh $ROOT/run.sh"
+    wait_on_pane "$EXIT_SEED" 30 "the seeded buffer" >/dev/null || return 1
+    watch_view "$SESSION" || return 1
+    [ -s "$DETACH_PID_FILE" ] || {
+        fail "the session wrote no pid file at $DETACH_PID_FILE"
+        return 1
+    }
 }
 
 # Opens the agent panel and gets a stub agent genuinely running underneath
@@ -561,7 +609,7 @@ assert_within "$unanswered" "$INTERRUPT_MIN" "$INTERRUPT_MAX" "the unanswered-in
 tmux send-keys -t "$SESSION" "$RESTART_KEY"
 assert_restart_recovered "$UNSAVED" "LIVE-LUA-$$" "$BUSY_TITLE"
 end_session
-printf '[1/6] %-33s ... %s  OK\n' 'read-side wedge (blocked Lua)' \
+printf '[1/7] %-33s ... %s  OK\n' 'read-side wedge (blocked Lua)' \
     "banner at ${banner}s, modal at ${modal}s after it, interrupt unanswered at ${unanswered}s, restart recovers (swap rehydrated)"
 
 CURRENT_LEG='read-side-vimscript'
@@ -596,7 +644,7 @@ assert_within "$(plus "$dead_notice" "$dead_modal")" 0 "$DEAD_MAX" "the dead-con
 tmux send-keys -t "$SESSION" "$RESTART_KEY"
 assert_restart_recovered "$UNSAVED" "LIVE-DEAD-$$" "$GONE_TITLE"
 end_session
-printf '[2/6] %-33s ... %s  OK\n' 'dead connection (SIGKILL)' \
+printf '[2/7] %-33s ... %s  OK\n' 'dead connection (SIGKILL)' \
     "banner+modal at $(plus "$dead_notice" "$dead_modal")s (Dead skips the grace period), restart recovers, swap rehydrated"
 
 CURRENT_LEG='write-side'
@@ -623,7 +671,7 @@ if holds "$READ_NOTICE" "$(pane)"; then
 fi
 kill -CONT "$NVIM_PID"
 end_session
-printf '[3/6] %-33s ... %s  OK\n' 'write-side wedge (existing)' \
+printf '[3/7] %-33s ... %s  OK\n' 'write-side wedge (existing)' \
     "banner at ${write_notice}s (regression check, unchanged)"
 
 # The two legs below are about the exit rather than the wedge: an engine
@@ -638,7 +686,7 @@ tmux send-keys -t "$SESSION" Escape
 type_line ':q'
 assert_exit_was_clean 0
 end_session
-printf '[4/6] %-33s ... %s  OK\n' 'user quit under a live panel' \
+printf '[4/7] %-33s ... %s  OK\n' 'user quit under a live panel' \
     'exits 0, termios identical, alternate screen left, caret shown, no children behind'
 
 # the deaths view does not choose. SIGHUP is the one the field incident was
@@ -659,6 +707,42 @@ for signal in HUP TERM; do
     want=$((128 + $(kill -l "$signal")))
     assert_exit_was_clean "$want"
     end_session
-    printf '[%d/6] %-33s ... %s  OK\n' "$leg" "SIG$signal under a live panel" \
+    printf '[%d/7] %-33s ... %s  OK\n' "$leg" "SIG$signal under a live panel" \
         "exits $want, termios identical, alternate screen left, caret shown, no children behind"
 done
+
+# A detach leaves a detachable session's server running, and view exits
+# cleanly. The shipped default restarts a dead engine without asking, so a
+# detach read as a death shows up here as a new server under the same name.
+CURRENT_LEG='detach-not-death'
+start_detach_session
+DETACH_SERVER=$(cat "$DETACH_PID_FILE")
+NVIM_PIDS+=("$DETACH_SERVER")
+type_line ':View session detach'
+if ! wait_on_pane "$SHELL_BACK" 30 "the shell after the detach" >/dev/null; then
+    fail "view is still running after the detach, and the pid file names $(cat "$DETACH_PID_FILE" 2>/dev/null || echo 'no server') where it named $DETACH_SERVER" || exit 1
+fi
+code=$(cat "$ROOT/exit.code" 2>/dev/null || true)
+if [ "$code" != 0 ]; then
+    fail "view left the detach with status ${code:-<none>}, expected 0" || exit 1
+fi
+if ! holds "Detached from session '$DETACH_NAME'" "$(pane)"; then
+    fail "view left without the note 'Detached from session '$DETACH_NAME''" || exit 1
+fi
+now_server=$(cat "$DETACH_PID_FILE" 2>/dev/null || true)
+if [ "$now_server" != "$DETACH_SERVER" ]; then
+    fail "the pid file names ${now_server:-no server} after the detach, where it named $DETACH_SERVER: the detach was taken for a death and the server respawned" || exit 1
+fi
+# `ps` and not `kill -0`, which a zombie answers
+case "$(ps -o stat= -p "$DETACH_SERVER" 2>/dev/null | tr -d ' ')" in
+('' | Z*)
+    fail "the session's server (pid $DETACH_SERVER) stopped with the detach" || exit 1
+    ;;
+esac
+on_socket=$(pgrep -f -- "$DETACH_SOCK" | tr '\n' ' ' || true)
+if [ "$on_socket" != "$DETACH_SERVER " ]; then
+    fail "the processes on $DETACH_SOCK are '${on_socket% }' after the detach, where only the server $DETACH_SERVER should be" || exit 1
+fi
+end_session
+printf '[7/7] %-33s ... %s  OK\n' 'detach is not a death' \
+    "exits 0 with the detach note, the server (pid $DETACH_SERVER) runs on, nothing respawned"

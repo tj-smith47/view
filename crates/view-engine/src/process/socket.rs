@@ -587,7 +587,11 @@ mod tests {
         assert!(live.exists(), "a running view's directory was swept");
         assert!(remote.exists(), "a running editor's directory was swept");
         assert!(!dead.exists(), "a dead pid's directory survived the sweep");
-        assert!(!junk.exists(), "an entry naming no pid survived the sweep");
+        assert!(
+            !junk.exists(),
+            "an entry naming no pid survived the sweep; its socket now answers {:?}",
+            connect(&junk.join(SOCKET_NAME)).err()
+        );
         assert!(!empty.exists(), "a dead pid's empty directory survived");
         assert!(
             answering.exists(),

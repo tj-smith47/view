@@ -225,7 +225,7 @@ tasks:
     cmd: bash scripts/hold-awake.sh cargo test -p view-harness --test user_fixture -- --ignored --test-threads=1
 
   acceptance:
-    desc: Engine-supervision, overlay-chrome visual sweep, remote-reconnect, media-player handoff, pictures (sharp on kitty under Xvfb, half-blocks under tmux) and ACP-agent conformance against a real terminal session, then the RTT-injection proof that speculative echo hides transport latency (~9 min; needs tmux, and node/npm plus agent credentials for the agent leg; the picture legs are Linux-only and each skips when one of xvfb-run, kitty, kitten, xwininfo, import, magick, perl, pgrep or tmux is missing, and the real-config picture leg skips without ~/.config/nvim; the RTT leg announces a skip off controlled-linux -- CLASS=controlled-linux task acceptance takes it on a quiet host; the real-host socket leg skips without VIEW_REMOTE_HOST)
+    desc: Engine-supervision, overlay-chrome visual sweep, remote-reconnect, session detach and reattach, media-player handoff, pictures (sharp on kitty under Xvfb, half-blocks under tmux) and ACP-agent conformance against a real terminal session, then the RTT-injection proof that speculative echo hides transport latency (~10 min; needs tmux, python3 for the far-host reattach leg, and node/npm plus agent credentials for the agent leg; the picture legs are Linux-only and each skips when one of xvfb-run, kitty, kitten, xwininfo, import, magick, perl, pgrep or tmux is missing, and the real-config picture leg skips without ~/.config/nvim; the RTT leg announces a skip off controlled-linux -- CLASS=controlled-linux task acceptance takes it on a quiet host; the real-host socket leg skips without VIEW_REMOTE_HOST)
     # its own target rather than a step of `task ci`, on the same terms as
     # oracle, compat and bench: it drives a real pty through tmux and most
     # of its runtime is spent waiting out the very thresholds it measures,
@@ -242,6 +242,7 @@ tasks:
       # invisible at that layer and plain in one `capture-pane -e`
       - task: acceptance:visual:matrix
       - bash scripts/acceptance/remote-reconnect.sh
+      - bash scripts/acceptance/reattach.sh
       - bash scripts/acceptance/remote-rtt.sh
       - bash scripts/acceptance/remote-socket.sh
       - bash scripts/acceptance/media.sh
