@@ -2,9 +2,6 @@ schema = 1
 engine_pin = "v0.12.4"
 machine_class = "dev-linux"
 
-[withdrawn.reattach.user]
-settled_ratio_p50 = "not yet recorded: the row was added without a measurement, and its first seat run on this class records it"
-
 [ai_composer.heavy]
 p99_ms = 0.203731
 
@@ -99,6 +96,9 @@ match_paint_p50_ms = 2.070906
 match_paint_p99_ms = 4.815875
 
 [reattach.user]
+first_frame_cold_ms = 36.320091
+first_frame_ratio_p99 = 3.853059918114195
+settled_ratio_p50 = 4.532649163140176
 
 [remote_memory.minimal]
 local_pss_mb = 8.4345703125

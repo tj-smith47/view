@@ -41,10 +41,16 @@ screen you left.
 
 | | view | Neovim | on |
 |---|---|---|---|
-| the screen you left, back on screen | not yet recorded | not yet recorded | your config, same host, same run |
+| the screen you left, back on screen | 19.1 ms | 4.2 ms | your config (lazy.nvim, noice, nvim-notify), same host, same run |
 
 The bar is level with Neovim's own client reattaching to a running Neovim
-under the same config.
+under the same config. view is 14.9 ms behind on the screen you left, so this
+row is a bar view has not met.
+
+What makes it that number: a session you come back to sends a returning
+screen only the cells that changed, and view needs every window whole. view
+asks the session to lay every window out once for a second screen and once
+more for its own, and those two layouts are most of the wait.
 
 ## You type
 

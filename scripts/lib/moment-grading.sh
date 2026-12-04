@@ -366,6 +366,12 @@ MOMENT_GRADE_AWK="$GRADE_COMMON_AWK"'
       pat[n] = "screen ready|screen you can start working in"
       ms[n] = ""
       rt[n] = "startup.settled_ratio_p50"
+      # Coming back to a session, a ratio cell and no millisecond one, as
+      # the settled launch above is.
+      n++
+      pat[n] = "screen you left"
+      ms[n] = ""
+      rt[n] = "reattach.settled_ratio_p50"
       n++
       pat[n] = "own process holds"
       ms[n] = "memory.pss_mb"

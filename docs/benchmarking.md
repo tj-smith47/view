@@ -204,13 +204,13 @@ column reads `n/a`.
 
 Every felt row is recorded on the `user` fixture, and the matrix seats six
 cells there: `echo.user`, `echo_speculated.user`, `scroll.user`,
-`flood.user`, `startup.user` and `reattach.user`. `reattach.user` is not yet
-recorded on any class, and the rest of this section up to the class table is
-about the other five. dev-linux records all five, re-recorded
-2026-10-02 at `7f1762e8` on kernel 7.0.0-34 with a view built by rustc 1.99.0.
-The record took two runs of the whole matrix and kept the lower reading of
-each cell. The conditions those two runs were taken under, which no cell
-records:
+`flood.user`, `startup.user` and `reattach.user`. `reattach.user` is recorded
+on dev-linux alone and has its own paragraph under the class table, and the
+rest of this section up to that table is about the other five. dev-linux
+records all five, re-recorded 2026-10-02 at `7f1762e8` on kernel 7.0.0-34 with
+a view built by rustc 1.99.0. The record took two runs of the whole matrix and
+kept the lower reading of each cell. The conditions those two runs were taken
+under, which no cell records:
 
 ```text
 2026-10-02  first run    1-minute load 2.05 rising to 7.15
@@ -298,15 +298,27 @@ on demand, outside any gate, and a run of `--all` there selects the same five.
 `reattach.settled_ratio_p50` is the felt row of `reattach.user`:
 `view --connect` to a running session until the screen it left is showing
 again, paired with `nvim --remote-ui` against a headless server on the same
-config. It is not yet recorded. `dev-linux`, `dev-macos`, `gh-linux` and
-`gh-macos` each commit the cell empty with a `[withdrawn.reattach.user]`
-reason, and `controlled-linux` holds no cell for it, as it holds none for
-the five.
+config.
+
+On dev-linux `reattach.settled_ratio_p50` reads 4.533 on the `user` fixture
+against the 1.0 bar, unmet and ledgered as a `[[shortfall]]`, recorded
+2026-12-04 at `3ad41e7f`.
+
+Three shared classes still owe the cell and commit it empty with a
+`[withdrawn.reattach.user]` reason: the Mac dev host and the two hosted
+runners. The controlled class holds no cell for it, as it holds none for the
+five.
+
+| cell, `user` fixture | view | bare Neovim | reading |
+|---|---|---|---|
+| `reattach.settled_ratio_p50` (`user`) | 19.136 ms p50 | 4.222 ms p50 | 4.533 against the 1.0 bar, unmet |
 
 The key path over a detachable session, `detach_input.key_to_rpc_p99_us` on
 `minimal`, is a diagnostic of `echo.view_p99_ms`. It runs on
-`controlled-linux` alone and is not yet recorded there, so its cell is
-committed empty with a `[withdrawn.detach_input.minimal]` reason.
+`controlled-linux` alone.
+
+On controlled-linux `detach_input.key_to_rpc_p99_us` reads 68.199 us p99 on
+the `minimal` fixture, inside its 100 us bar.
 
 Recording them is one quiet-host session per class:
 

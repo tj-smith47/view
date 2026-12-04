@@ -579,7 +579,7 @@ config = "real"
 # what the 2026-09-06 retake under the answering pty made visible, an entry
 # each with the bar unchanged.
 #
-# Listed below: 18 entries -- 8 dev-linux, 10 dev-macos.
+# Listed below: 19 entries -- 9 dev-linux, 10 dev-macos.
 #
 # A count stated in prose about the file's own contents is a fact the file
 # can check, so the line above is pinned against the parsed entries; the
@@ -661,6 +661,14 @@ metric = "settled_ratio_p50"
 class = "dev-linux"
 accepted = 1.0468426566521711
 why = "the felt launch on the config it claims: settled_ratio_p50 reads 1.0468, which is 4.7 percent over the 1.0 bar. The record run was taken 2026-10-02 at 7f1762e8 on kernel 7.0.0-34 with a view built by rustc 1.99.0, under lazy.nvim, noice and nvim-notify, 1000 samples interleaved spawn-for-spawn against bare nvim, and view's p50 sat under two and a half milliseconds behind bare nvim's. The diagnostic that decomposes this cell, server_delta_ms, reads 2.635 ms, inside its own 5 ms bound. What remains is the attach's full-screen redraw, which travels over RPC and is re-rendered by view where bare nvim's own TUI reads the same screen out of process memory, and the attach-and-takeover round trip the pump runs inside VimEnter. Removing the redraw needs the UI attached before init.lua runs, which is what the late attach exists to avoid, and removing the round trip needs the takeover to stop being one. The residual is routed to the pre-v0.1.0 performance-and-stability session. The bar is untouched, and this entry records the gap."
+
+[[shortfall]]
+scenario = "reattach"
+fixture = "user"
+metric = "settled_ratio_p50"
+class = "dev-linux"
+accepted = 4.532649163140176
+why = "the felt reattach on the config it claims: settled_ratio_p50 reads 4.5326, which is 353.3 percent over the 1.0 bar. The record run was taken 2026-12-04 at 3ad41e7f on kernel 7.0.0-44 with a view built by rustc 1.99.0, under lazy.nvim, noice and nvim-notify, 1000 samples interleaved launch-for-launch against nvim --remote-ui on a headless server. A returning multigrid UI is sent only changed cells and no window positions, so view runs a single-grid pass before its own attach: a second connection attaches a throwaway UI one row taller and detaches it, which makes the server lay out and redraw every window, and view's own attach then makes it do so again. One timeline put most of the gap in those two layouts, with the probe connection that refuses a gone session and the handshake making up the rest. Taking the pass off the reconnect path needs another way to have every window resent whole, and that is owed to the pre-v0.1.0 performance session. The bar is untouched, and this entry records the gap."
 
 [[shortfall]]
 scenario = "echo"
