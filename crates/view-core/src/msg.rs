@@ -35,9 +35,11 @@ use crate::native::picker::{PickerItem, Source};
 
 mod engine_request;
 mod far_grep;
+mod media;
 mod takeover;
 pub use engine_request::{EngineRequest, RegisterType, ReplyToken, ReplyValue};
 pub use far_grep::FarGrepFailure;
+pub use media::{LoanOutcome, MediaCall, MediaCommand, TerminalLoan};
 pub use takeover::TakeoverStep;
 
 /// Every input `update()` can react to.
@@ -1020,6 +1022,21 @@ pub enum Msg {
         purpose: ImageUse,
         image: Result<std::sync::Arc<crate::model::DecodedImage>, String>,
     },
+    /// The media tile's player reporting where run `generation` is.
+    MediaStatus {
+        generation: u64,
+        status: crate::native::media_view::MediaStatus,
+    },
+    /// The picture run `generation` drew last.
+    MediaFrame {
+        generation: u64,
+        frame: crate::model::LiveFrame,
+    },
+    /// Run `generation` is over, and how it ended.
+    MediaEnded {
+        generation: u64,
+        outcome: LoanOutcome,
+    },
     /// The `ignore`-walked filesystem scan's answer for one
     /// `Effect::TreeScan`, tagged `generation`
     /// (`TreeState::generation` at the moment `update()` emitted the
@@ -1598,6 +1615,8 @@ pub enum Effect {
     /// Hands the terminal to another program until it gives it back, which
     /// [`Msg::TerminalReturned`] reports.
     LendTerminal(TerminalLoan),
+    /// Hands the media tile's player a call (see [`MediaCall`]).
+    Media(MediaCall),
     /// Mirrors into view's own clipboard state a copy nvim's OSC 52
     /// provider has already performed, the second half of the same
     /// `ui_send` payload [`TermWrite`](Self::TermWrite) carries out.
@@ -2165,46 +2184,6 @@ pub enum ImageUse {
     PickerPreview,
     /// The file tree's hover preview.
     TreeHover,
-}
-
-/// Who the terminal is lent to.
-///
-/// Exhaustive, so every site that carries a loan out answers a new
-/// borrower at compile time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TerminalLoan {
-    /// The shell view was started from, until its `fg` (nvim's `suspend`,
-    /// the `<C-z>` key).
-    Shell,
-    /// The media player, until it exits: every path in one run.
-    Media {
-        /// `[media] player`.
-        player: std::path::PathBuf,
-        /// The files it plays, in the order they were opened.
-        paths: Vec<std::path::PathBuf>,
-        /// Whether the terminal shows pictures, which picks the player's
-        /// video output.
-        kitty_graphics: bool,
-    },
-}
-
-/// How a loan of the terminal ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoanOutcome {
-    /// The borrower is done and the session goes on.
-    Resumed,
-    /// The player was not found, and the terminal was never lent.
-    PlayerMissing {
-        /// The player as `[media] player` names it.
-        player: std::path::PathBuf,
-    },
-    /// The player was found and could not be started.
-    PlayerFailed(String),
-    /// The player ran and exited, with its exit code when it has one.
-    PlayerExited {
-        /// `None` when a signal ended it.
-        code: Option<i32>,
-    },
 }
 
 /// The window a picker result opens in.

@@ -7180,3 +7180,136 @@ fn the_agent_caret_sits_on_the_composer_the_panel_paints() {
         }
     }
 }
+
+/// A media tile in the left slot of a two-tile layout `width` cells wide,
+/// its window placed, playing a file whose title is `title`, or one that
+/// has said nothing yet when `title` is `None`. Answers the model and the
+/// tile's pane.
+fn media_tile_in_the_left_slot(width: u16, title: Option<&str>) -> (Model, ratatui::layout::Rect) {
+    use view_core::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    use view_core::native::media_view::MediaStatus;
+    use view_core::native::open::MediaMode;
+
+    let tiles = tiled_at(true, (width, TILED_HEIGHT), 0);
+    let (row, col, slot_width, height) = tiles.slots[0];
+    let mut model = tiles.model;
+    model.open.media = true;
+    model.open.media_mode = MediaMode::Pane;
+    model.media_pane_available = true;
+    model.surfaces.set_layout(
+        NativeSurface::Media,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 50),
+    );
+    let effects = update(
+        &mut model,
+        Msg::OpenPaths {
+            paths: vec!["talk.flac".into(), "second.flac".into()],
+        },
+    );
+    let (window, run) = effects
+        .iter()
+        .fold((None, None), |(window, run), effect| match effect {
+            view_core::msg::Effect::Rpc(view_core::msg::RpcCall::OpenNativeWindow {
+                generation,
+                ..
+            }) => (Some(*generation), run),
+            view_core::msg::Effect::Media(view_core::msg::MediaCall::Start {
+                generation, ..
+            }) => (window, Some(*generation)),
+            _ => (window, run),
+        });
+    let window = window.expect("a windowed tile asks for its window");
+    let run = run.expect("the tile starts a run");
+    if let Some(title) = title {
+        let mut status = MediaStatus::default();
+        status.title = title.to_string();
+        status.position_ms = 83_000;
+        status.duration_ms = Some(296_000);
+        status.volume = 80;
+        status.count = 2;
+        let _ = update(
+            &mut model,
+            Msg::MediaStatus {
+                generation: run,
+                status,
+            },
+        );
+    }
+    let _ = update(
+        &mut model,
+        Msg::NativeWindowOpened {
+            generation: window,
+            surface: NativeSurface::Media,
+            win: WinHandle(1000),
+        },
+    );
+    drive(
+        &mut model,
+        vec![
+            UiEvent::WinPos {
+                grid: LEFT,
+                win: WinHandle(1000),
+                startrow: u64::from(row),
+                startcol: u64::from(col),
+                width: u64::from(slot_width),
+                height: u64::from(height),
+            },
+            UiEvent::Flush,
+        ],
+    );
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let pane = shadow.native_panes.first().expect("the tile has a pane").0;
+    (model, pane)
+}
+
+/// The media tile's frame under tiles: titled with the file, its bottom
+/// edge carrying what the player last said, and the file name alone before
+/// it has said anything. At every width the edge's text stays on the edge
+/// row between its corners, a two-cell title included.
+#[test]
+fn a_media_tile_frame_under_tiles() {
+    let (model, pane) = media_tile_in_the_left_slot(TILED_WIDTH, Some("A Talk"));
+    let frame = tiled_frame(&model);
+    let top = row_text(&frame, pane.y - 1);
+    let bottom = row_text(&frame, pane.y + pane.height);
+    assert!(top.contains("Media: talk.flac"), "{top}");
+    assert!(
+        bottom.contains("▶ 01:23 / 04:56 A Talk vol 80% 1/2"),
+        "{bottom}"
+    );
+
+    let (model, pane) = media_tile_in_the_left_slot(TILED_WIDTH, None);
+    let bottom = row_text(&tiled_frame(&model), pane.y + pane.height);
+    assert!(bottom.contains(" talk.flac "), "{bottom}");
+    assert!(!bottom.contains('▶'), "{bottom}");
+
+    for width in [80_u16, 50, 36, 28, 22] {
+        for title in ["A Talk", "日本語のタイトルの長い名前"] {
+            let (model, pane) = media_tile_in_the_left_slot(width, Some(title));
+            let frame = tiled_frame(&model);
+            let edge = pane.y + pane.height;
+            let cells = row_cells(&frame, edge);
+            let (left, right) = (usize::from(pane.x - 1), usize::from(pane.x + pane.width));
+            let text: String = cells[left..=right].concat();
+            assert!(
+                cells[left].chars().all(|c| "╰└├┴┼".contains(c))
+                    && cells[right].chars().all(|c| "╯┘┤┴┼".contains(c)),
+                "{width} {title}: the edge's corners were written over: {text:?}"
+            );
+            assert!(
+                text.contains('▶'),
+                "{width} {title}: the play mark is gone: {text:?}"
+            );
+            let outside: String = cells[right + 1..].concat();
+            assert!(
+                !outside.contains('▶') && !outside.contains("vol"),
+                "{width} {title}: the status ran past the tile: {outside:?}"
+            );
+        }
+    }
+}

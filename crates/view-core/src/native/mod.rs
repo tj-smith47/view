@@ -20,6 +20,7 @@ pub mod image_view;
 pub mod key_log;
 pub mod keys;
 pub mod mappings;
+pub mod media_view;
 pub mod open;
 pub mod palette;
 pub mod picker;

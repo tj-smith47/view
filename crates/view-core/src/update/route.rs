@@ -146,14 +146,10 @@ fn ai_panel_size(model: &Model) -> (usize, usize) {
 pub(super) const SUSPEND_KEY: &str = "<C-z>";
 
 /// Whether keys at `focus` go straight to the engine and no surface of
-/// view's own holds the keyboard. The palette is nvim's command line and
-/// the media surface plays in a window of its own, so neither takes keys
-/// from the engine.
+/// view's own holds the keyboard. The palette is nvim's command line, so it
+/// takes no keys from the engine.
 fn engine_takes_keys(focus: Focus) -> bool {
-    matches!(
-        focus,
-        Focus::Engine | Focus::Pane(NativeSurface::Palette | NativeSurface::Media)
-    )
+    matches!(focus, Focus::Engine | Focus::Pane(NativeSurface::Palette))
 }
 
 /// Whether [`SUSPEND_KEY`] is view's to answer: a surface of view's own
@@ -236,9 +232,8 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
         // so this arm never actually sees `Focus::Pane(Palette)`; it is
         // grouped with the engine because typing into the command line is
         // nvim's own input-capturing mode either way, and the match needs
-        // every `NativeSurface` named somewhere. Nothing opens a window for
-        // the media surface yet, so its arm is unreachable in the same way.
-        Focus::Engine | Focus::Pane(NativeSurface::Palette) | Focus::Pane(NativeSurface::Media) => {
+        // every `NativeSurface` named somewhere.
+        Focus::Engine | Focus::Pane(NativeSurface::Palette) => {
             // A sticky error outlives every incidental keypress by design
             // (`MessageEntry::is_persistent`), which without a way out is a
             // box that occludes the buffer until some later error happens to
@@ -303,6 +298,9 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
         ),
         Focus::Pane(NativeSurface::Image) => {
             sequence_key(model, notation, modal_was_open, super::image::viewer_key)
+        }
+        Focus::Pane(NativeSurface::Media) => {
+            sequence_key(model, notation, modal_was_open, super::media::media_key)
         }
         Focus::Native(_) => match model.focused_overlay_mut().map(|ov| &mut ov.kind) {
             // an nvim-relayed prompt answers by feeding the engine a
@@ -409,6 +407,9 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
             }
             Some(OverlayKind::Image(_)) => {
                 sequence_key(model, notation, modal_was_open, super::image::viewer_key)
+            }
+            Some(OverlayKind::Media(_)) => {
+                sequence_key(model, notation, modal_was_open, super::media::media_key)
             }
             // the key belongs to the overlay on top of the stack,
             // and no other overlay kind carries a key handler yet,
@@ -560,15 +561,25 @@ fn sequence_answer(model: &Model) -> Option<Answer> {
         Focus::Pane(NativeSurface::Tree) => Some(surfaces::tree_key),
         Focus::Pane(NativeSurface::Notifications) => Some(surfaces::notifications_pane_key),
         Focus::Pane(NativeSurface::Image) => Some(super::image::viewer_key),
+        Focus::Pane(NativeSurface::Media) => Some(super::media::media_key),
         Focus::Native(_) => match &model.focused_overlay()?.kind {
             OverlayKind::Tree(_) => Some(surfaces::tree_key),
             OverlayKind::MessageHistory(_) => Some(message_history_key),
             OverlayKind::KeyLog(_) => Some(super::key_log::key),
             OverlayKind::Image(_) => Some(super::image::viewer_key),
+            OverlayKind::Media(_) => Some(super::media::media_key),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// The handler of the focused surface for a key of its own it let a key
+/// sequence try first, which it answers once no sequence follows. Only the
+/// media tile holds keys back so (see [`super::media::media_key`]).
+fn held_back_answer(model: &Model) -> Option<Answer> {
+    let media = model.focus() == Focus::Pane(NativeSurface::Media) || floating_media_focused(model);
+    media.then_some(super::media::held_key as Answer)
 }
 
 fn holds_sequences(model: &Model) -> bool {
@@ -578,7 +589,7 @@ fn holds_sequences(model: &Model) -> bool {
 /// Whether the user's own mappings reach nvim from the focused surface:
 /// one with a window of its own, where nvim's cursor is, as it is in a
 /// buffer tile.
-fn passes_user_keys(model: &Model) -> bool {
+pub(super) fn passes_user_keys(model: &Model) -> bool {
     matches!(model.focus(), Focus::Pane(_))
 }
 
@@ -651,9 +662,15 @@ fn resolve_held(
         }
         Sequence::User => forward_invocation(model, keys, None, modal_was_open),
         Sequence::Prefix | Sequence::Neither => {
-            // the first key is one the surface answered nothing to
-            let mut effects = Vec::new();
-            for key in keys.into_iter().skip(1) {
+            // the first key is one the surface answered nothing to, unless
+            // it held the key back for the sequence to try first
+            let mut keys = keys.into_iter();
+            let first = keys.next();
+            let mut effects = match (first, held_back_answer(model)) {
+                (Some(first), Some(held)) => held(model, &first).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            for key in keys {
                 effects.extend(answer(model, &key).unwrap_or_default());
             }
             effects
@@ -686,9 +703,10 @@ pub(super) fn expire_sequence(model: &mut Model, generation: u64) -> Vec<Effect>
 /// window, so a verb acting on the focused tile acts on the surface. A
 /// floating surface is left first, the way its `<Esc>` leaves it, so a
 /// verb that moves the cursor or the tabpage takes the keyboard with it.
-/// Two stay: a surface invoking its own feature, whose toggle is what
-/// closes it, and a panel with a permission request waiting, whose
-/// `<Esc>` would cancel the request.
+/// Three stay: a surface invoking its own feature, whose toggle is what
+/// closes it, a panel with a permission request waiting, whose `<Esc>`
+/// would cancel the request, and the media tile, whose `<Esc>` would stop
+/// the music.
 ///
 /// A window-command prefix the tree or a panel was holding, with its count
 /// or `g`, is dropped: none of it reaches nvim, so the chord runs as its
@@ -708,6 +726,7 @@ fn forward_invocation(
     if !matches!(model.focus(), Focus::Pane(_))
         && focused_feature(model) != feature
         && !permission_owns_the_keys(model)
+        && !floating_media_focused(model)
     {
         effects.extend(route_key(model, "<Esc>".to_string(), modal_was_open));
     }
@@ -718,6 +737,15 @@ fn forward_invocation(
         effects.push(Effect::Rpc(RpcCall::ConfirmWindowLeave));
     }
     effects
+}
+
+/// Whether the floating media tile holds the keyboard.
+fn floating_media_focused(model: &Model) -> bool {
+    matches!(model.focus(), Focus::Native(_))
+        && matches!(
+            model.focused_overlay().map(|ov| &ov.kind),
+            Some(OverlayKind::Media(_))
+        )
 }
 
 /// The feature whose floating surface holds the keyboard.
@@ -737,11 +765,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn media_takes_keys_the_way_the_palette_does() {
-        assert_eq!(
-            engine_takes_keys(Focus::Pane(NativeSurface::Media)),
-            engine_takes_keys(Focus::Pane(NativeSurface::Palette))
-        );
-        assert!(engine_takes_keys(Focus::Pane(NativeSurface::Media)));
+    fn the_media_tile_holds_the_keyboard_and_the_palette_does_not() {
+        assert!(!engine_takes_keys(Focus::Pane(NativeSurface::Media)));
+        assert!(engine_takes_keys(Focus::Pane(NativeSurface::Palette)));
     }
 }

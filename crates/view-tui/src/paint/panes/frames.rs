@@ -209,23 +209,30 @@ fn paint_edges(
                 paint_name(title(), is_active, theme, edge, buf);
             }
             if let Some(edge) = bottom.filter(|edge| damage.covers(edge.y)) {
-                paint_segments(kind, status, None, is_active, state, theme, edge, buf);
+                let edge_text = EdgeText {
+                    title: None,
+                    media: media_tile(model),
+                };
+                paint_segments(kind, status, edge_text, is_active, state, theme, edge, buf);
             }
         } else if let Some(edge) =
             gapless_edge(pane, joins, area, foot, buf.area).filter(|edge| damage.covers(edge.y))
         {
-            paint_segments(
-                kind,
-                status,
-                Some(title()),
-                is_active,
-                state,
-                theme,
-                edge,
-                buf,
-            );
+            let edge_text = EdgeText {
+                title: Some(title()),
+                media: media_tile(model),
+            };
+            paint_segments(kind, status, edge_text, is_active, state, theme, edge, buf);
         }
     }
+}
+
+/// The media tile's state, wherever it sits in the stack.
+fn media_tile(model: &Model) -> Option<&view_core::native::media_view::MediaViewState> {
+    model.overlays().iter().find_map(|open| match &open.kind {
+        view_core::model::OverlayKind::Media(tile) => Some(tile),
+        _ => None,
+    })
 }
 
 /// The name `names` holds for `surface`, empty when it holds none.
@@ -238,8 +245,9 @@ pub(in crate::paint) fn name_of(names: &[TileName], surface: NativeSurface) -> &
 
 /// Appends the name a native surface's tile edge carries to `out`: the
 /// agent panel's agent, numbered while a second one runs, or the attention
-/// list's title while it is open; the picture the viewer shows; a remote
-/// tree's host and root; and nothing for a surface holding no one thing.
+/// list's title while it is open; the picture the viewer shows; the file
+/// the media tile plays; a remote tree's host and root; and nothing for a
+/// surface holding no one thing.
 pub(in crate::paint) fn write_native_name(model: &Model, surface: NativeSurface, out: &mut String) {
     match surface {
         NativeSurface::Agent => {
@@ -260,6 +268,11 @@ pub(in crate::paint) fn write_native_name(model: &Model, surface: NativeSurface,
                 _ => None,
             }) {
                 viewer.write_title(out);
+            }
+        }
+        NativeSurface::Media => {
+            if let Some(tile) = media_tile(model) {
+                tile.write_title(out);
             }
         }
         NativeSurface::Tree => {
@@ -351,24 +364,43 @@ pub(crate) fn paint_name(
     write_edge(&[title], edge_style(active, theme), theme, edge, buf);
 }
 
-/// Writes one tile's status segments into a frame edge, after `title`.
-///
-/// A gapless tile has one edge row and no top run of its own, so its title
-/// leads the segments there; a gapped tile's title is already in the top
-/// edge and passes none.
+/// What a bottom edge carries besides the window's own segments.
+pub(crate) struct EdgeText<'a> {
+    /// The tile's title, leading the segments. A gapless tile has one edge
+    /// row and no top run of its own, so its title leads the segments
+    /// there; a gapped tile's title is already in the top edge and passes
+    /// none.
+    pub(crate) title: Option<Vec<Span>>,
+    /// The media tile's state, whose status the media tile's edge carries.
+    pub(crate) media: Option<&'a view_core::native::media_view::MediaViewState>,
+}
+
+/// Writes one tile's status segments into a frame edge, after its title.
+/// The media tile's status takes the room the groups before it leave,
+/// shortened by its own rules (see
+/// [`MediaViewState::edge_groups`](view_core::native::media_view::MediaViewState::edge_groups)).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_segments(
     kind: &TileKind,
     status: &WindowStatus,
-    title: Option<Vec<Span>>,
+    text: EdgeText<'_>,
     active: bool,
     state: &StatuslineState,
     theme: &Theme,
     edge: Rect,
     buf: &mut Buffer,
 ) {
-    let mut groups: Vec<Vec<Span>> = title.into_iter().collect();
+    let mut groups: Vec<Vec<Span>> = text.title.into_iter().collect();
     groups.extend(state.tile_segments(kind, status, active));
+    if let Some(media) = text.media.filter(|_| kind.segments().media) {
+        let (first, last) = view_surface::overlay::title_cells(edge.width);
+        let room = last.saturating_add(1).saturating_sub(first);
+        let used = groups
+            .iter()
+            .map(|group| group_width(group).saturating_add(1))
+            .fold(0, u16::saturating_add);
+        groups.extend(media.edge_groups(room.saturating_sub(used)));
+    }
     write_edge(&groups, edge_style(active, theme), theme, edge, buf);
 }
 

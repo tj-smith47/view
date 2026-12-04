@@ -365,6 +365,15 @@ fn native_pane_content(
                 }),
                 _ => None,
             }),
+        NativeSurface::Media => model
+            .overlays()
+            .iter()
+            .find_map(|overlay| match &overlay.kind {
+                OverlayKind::Media(state) => {
+                    Some(LayerKind::Stream(view_surface::media_frame(state, width)))
+                }
+                _ => None,
+            }),
         // `NativeSurface` is `#[non_exhaustive]`: every variant this crate
         // knows about is matched above, so a future one paints nothing
         // until its own arm lands here.

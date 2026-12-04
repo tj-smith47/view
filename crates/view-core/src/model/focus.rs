@@ -79,6 +79,7 @@ impl Model {
             OverlayKind::Ai => !self.surfaces.windowed(NativeSurface::Agent),
             OverlayKind::MessageHistory(_) => !self.surfaces.windowed(NativeSurface::Notifications),
             OverlayKind::Image(_) => !self.surfaces.windowed(NativeSurface::Image),
+            OverlayKind::Media(_) => !self.surfaces.windowed(NativeSurface::Media),
             _ => true,
         }
     }
@@ -243,6 +244,19 @@ impl Model {
         };
         self.take_overlay_at(pos);
         true
+    }
+
+    /// Closes the media tile, wherever it sits in the stack, and returns
+    /// its state.
+    pub fn close_media_tile(&mut self) -> Option<crate::native::media_view::MediaViewState> {
+        let pos = self
+            .overlays
+            .iter()
+            .position(|overlay| matches!(overlay.kind, OverlayKind::Media(_)))?;
+        match self.take_overlay_at(pos).kind {
+            OverlayKind::Media(state) => Some(state),
+            _ => None,
+        }
     }
 
     /// Records that the frame rendered from this model reached the

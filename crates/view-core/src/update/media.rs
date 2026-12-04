@@ -1,0 +1,354 @@
+//! The media tile: opening it on an open's audio, the keys it answers, and
+//! what the player says back.
+
+use std::path::PathBuf;
+
+use crate::model::{LiveFrame, Model, OverlayKind};
+use crate::msg::{Effect, LoanOutcome, MediaCall, MediaCommand, RpcCall};
+use crate::native::geometry::{NativeSurface, OverlayBox};
+use crate::native::keys::canonical;
+use crate::native::media_view::{MediaStatus, MediaViewState};
+use crate::native::submit_hold::Sequence;
+
+/// What one media key does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaAction {
+    /// Hands the player a command.
+    Command(MediaCommand),
+    /// Stops playback and closes the tile.
+    Close,
+    /// Goes back to the previous window from a tile in a window of its own,
+    /// and closes a floating one.
+    Leave,
+}
+
+/// Every key the media tile answers, what it does, and how it reads in
+/// `docs/keymaps.md`. [`media_key`] dispatches from it, matching each key
+/// in every spelling nvim reads as that key (the space is `<Space>`, the
+/// `<` is `<lt>`). The keys are mpv's own defaults, apart from `n` and `p`,
+/// which step the list as the picture viewer's do.
+pub(crate) const MEDIA_KEYS: &[(&str, MediaAction, &str)] = &[
+    (
+        " ",
+        MediaAction::Command(MediaCommand::TogglePause),
+        "pause, or play",
+    ),
+    (
+        "<Left>",
+        MediaAction::Command(MediaCommand::Seek { seconds: -5 }),
+        "back 5 seconds",
+    ),
+    (
+        "<Right>",
+        MediaAction::Command(MediaCommand::Seek { seconds: 5 }),
+        "forward 5 seconds",
+    ),
+    (
+        "<Up>",
+        MediaAction::Command(MediaCommand::Seek { seconds: 60 }),
+        "forward a minute",
+    ),
+    (
+        "<Down>",
+        MediaAction::Command(MediaCommand::Seek { seconds: -60 }),
+        "back a minute",
+    ),
+    (
+        "9",
+        MediaAction::Command(MediaCommand::Volume { percent: -2 }),
+        "turn the volume down",
+    ),
+    (
+        "0",
+        MediaAction::Command(MediaCommand::Volume { percent: 2 }),
+        "turn the volume up",
+    ),
+    (
+        "m",
+        MediaAction::Command(MediaCommand::ToggleMute),
+        "mute, or unmute",
+    ),
+    (
+        "n",
+        MediaAction::Command(MediaCommand::Step { delta: 1 }),
+        "play the next file",
+    ),
+    (
+        ">",
+        MediaAction::Command(MediaCommand::Step { delta: 1 }),
+        "play the next file",
+    ),
+    (
+        "p",
+        MediaAction::Command(MediaCommand::Step { delta: -1 }),
+        "play the previous file",
+    ),
+    (
+        "<",
+        MediaAction::Command(MediaCommand::Step { delta: -1 }),
+        "play the previous file",
+    ),
+    ("q", MediaAction::Close, "stop and close the player"),
+    (
+        "<Esc>",
+        MediaAction::Leave,
+        "stop and close the player, or in a window of its own go back to the window you came from",
+    ),
+];
+
+/// The pixels one cell is taken to cover: the terminal's own cell size is
+/// known only to the painter.
+const ASSUMED_CELL_PX: (u32, u32) = (10, 20);
+
+/// Opens the tile on `paths`, replacing one already open and stopping its
+/// run, and starts a run playing them. In a window of its own the window
+/// opens, or is entered when it stands already.
+pub(super) fn open_media(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> {
+    let Some(mut state) = MediaViewState::open(paths) else {
+        return Vec::new();
+    };
+    let mut effects: Vec<Effect> = model
+        .close_media_tile()
+        .map(|old| stop(&old))
+        .into_iter()
+        .collect();
+    if let Some(tree) = model.tree_mut() {
+        tree.close_hover();
+    }
+    let px = tile_px(model);
+    let _ = state.note_px(px);
+    effects.push(Effect::Media(MediaCall::Start {
+        generation: state.generation(),
+        paths: state.paths().to_vec(),
+        px,
+    }));
+    let geometry = tile_box(model);
+    let prompt_is_topmost = matches!(
+        model.overlays().last().map(|overlay| &overlay.kind),
+        Some(OverlayKind::Prompt(_))
+    );
+    if prompt_is_topmost {
+        model.insert_overlay_beneath_top(geometry, OverlayKind::Media(state));
+    } else {
+        model.push_overlay(geometry, OverlayKind::Media(state));
+    }
+    model.dirty = true;
+    if model.surfaces.windowed(NativeSurface::Media) {
+        effects.push(Effect::Rpc(super::surfaces::open_native_window(
+            model,
+            NativeSurface::Media,
+            true,
+        )));
+    }
+    effects
+}
+
+/// The tile's size in pixels: its window's text area once the window is
+/// placed, and otherwise the share of the terminal its placement covers.
+fn tile_px(model: &Model) -> (u32, u32) {
+    let pane = model
+        .surfaces
+        .windowed(NativeSurface::Media)
+        .then(|| model.engine.grids().native_pane_text(NativeSurface::Media))
+        .flatten();
+    let (width, height) = match pane {
+        Some((_, _, width, height)) => (u32::from(width), u32::from(height)),
+        None => {
+            let size = u32::from(model.surfaces.layout(NativeSurface::Media).size);
+            let share = |total: u16| u32::from(total) * size / 100;
+            (share(model.term_width), share(model.term_height))
+        }
+    };
+    (width * ASSUMED_CELL_PX.0, height * ASSUMED_CELL_PX.1)
+}
+
+/// Tells the run the tile's size when it differs from the size the run was
+/// last told: a window resized or placed, a ring move, a terminal resize.
+pub(super) fn resize(model: &mut Model) -> Option<Effect> {
+    media(model)?;
+    let px = tile_px(model);
+    let state = media_mut(model)?;
+    state.note_px(px).then(|| {
+        Effect::Media(MediaCall::Resize {
+            generation: state.generation(),
+            px,
+        })
+    })
+}
+
+/// The share of the terminal a floating tile covers.
+fn tile_box(model: &Model) -> OverlayBox {
+    let size = model.surfaces.layout(NativeSurface::Media).size;
+    OverlayBox::new(size, size)
+}
+
+/// Takes a floating tile off the stack with its run still playing, for
+/// [`restore_floating`] to put back.
+pub(super) fn take_floating(model: &mut Model) -> Option<MediaViewState> {
+    if model.surfaces.windowed(NativeSurface::Media) {
+        return None;
+    }
+    model.close_media_tile()
+}
+
+/// Puts back on top of the stack a tile [`take_floating`] took.
+pub(super) fn restore_floating(model: &mut Model, state: Option<MediaViewState>) {
+    if let Some(state) = state {
+        let geometry = tile_box(model);
+        model.push_overlay(geometry, OverlayKind::Media(state));
+        model.dirty = true;
+    }
+}
+
+/// Answers `notation` for the tile holding the keyboard, in either
+/// placement, or `None` for a key it does not answer.
+///
+/// In a window of its own, window commands are the picture viewer's (see
+/// [`super::image::pane_chord`]). One of its keys that begins a key
+/// sequence nvim maps waits for the keys after it, and comes back to
+/// [`held_key`] when none follows: `<Space>` is pause here and the leader
+/// in most configs.
+pub(super) fn media_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
+    let windowed = model.surfaces.windowed(NativeSurface::Media);
+    if windowed && notation != "<Esc>" {
+        if let Some(effects) = super::image::pane_chord(model, NativeSurface::Media, notation) {
+            return Some(effects);
+        }
+    }
+    let action = action(notation)?;
+    let typed = [notation.to_owned()];
+    let user = super::route::passes_user_keys(model);
+    if matches!(model.submit_hold.sequence(&typed, user), Sequence::Prefix) {
+        return None;
+    }
+    Some(act(model, action, windowed))
+}
+
+/// Answers one of the tile's keys that [`media_key`] let a key sequence
+/// try first, once no sequence followed it.
+pub(super) fn held_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
+    let action = action(notation)?;
+    let windowed = model.surfaces.windowed(NativeSurface::Media);
+    Some(act(model, action, windowed))
+}
+
+/// The action [`MEDIA_KEYS`] gives `notation`.
+fn action(notation: &str) -> Option<MediaAction> {
+    let typed = canonical(notation);
+    MEDIA_KEYS
+        .iter()
+        .find(|(key, ..)| canonical(key) == typed)
+        .map(|&(_, action, _)| action)
+}
+
+fn act(model: &mut Model, action: MediaAction, windowed: bool) -> Vec<Effect> {
+    match action {
+        MediaAction::Command(cmd) => media(model)
+            .map(|state| {
+                Effect::Media(MediaCall::Command {
+                    generation: state.generation(),
+                    cmd,
+                })
+            })
+            .into_iter()
+            .collect(),
+        MediaAction::Leave if windowed => vec![Effect::Rpc(RpcCall::FocusPreviousWindow)],
+        MediaAction::Close | MediaAction::Leave => close_media(model),
+    }
+}
+
+/// Closes the tile, and the window it sits in when it has one, and stops
+/// its run.
+pub(super) fn close_media(model: &mut Model) -> Vec<Effect> {
+    let close = release_window(model);
+    let mut effects = close_media_state(model);
+    effects.extend(close);
+    effects
+}
+
+/// Drops the tile's state wherever it sits in the stack, and stops its run.
+pub(super) fn close_media_state(model: &mut Model) -> Vec<Effect> {
+    model.dirty = true;
+    model
+        .close_media_tile()
+        .map(|state| stop(&state))
+        .into_iter()
+        .collect()
+}
+
+/// Gives up the tile's window and retires an open still in flight,
+/// answering the close the window owes nvim.
+fn release_window(model: &mut Model) -> Option<Effect> {
+    let win = model.engine.grids().native_window(NativeSurface::Media);
+    if let Some(win) = win {
+        model.engine.grids_mut().release_native_window(win);
+    }
+    if model.surfaces.pending_open(NativeSurface::Media) {
+        // an open still in flight would claim a window this close no
+        // longer wants (see `close_windowed_tree`)
+        model.surfaces.cancel_pending_open(NativeSurface::Media);
+    }
+    win.map(|win| Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 }))
+}
+
+fn stop(state: &MediaViewState) -> Effect {
+    Effect::Media(MediaCall::Stop {
+        generation: state.generation(),
+    })
+}
+
+/// Takes the player's report on its run, when the run is the tile's.
+pub(super) fn status(model: &mut Model, generation: u64, status: MediaStatus) -> Vec<Effect> {
+    if media_mut(model).is_some_and(|state| state.take_status(generation, status)) {
+        model.dirty = true;
+    }
+    Vec::new()
+}
+
+/// Takes a picture the player drew, when the run is the tile's.
+pub(super) fn frame(model: &mut Model, generation: u64, frame: LiveFrame) -> Vec<Effect> {
+    if media_mut(model).is_some_and(|state| state.take_frame(generation, frame)) {
+        model.dirty = true;
+    }
+    Vec::new()
+}
+
+/// Closes the tile once its run is over, with a notice when the player
+/// could not start or failed. The run is already over, so nothing is
+/// stopped.
+pub(super) fn ended(model: &mut Model, generation: u64, outcome: LoanOutcome) -> Vec<Effect> {
+    if media(model).map(MediaViewState::generation) != Some(generation) {
+        return Vec::new();
+    }
+    let mut effects: Vec<Effect> = release_window(model).into_iter().collect();
+    let _ = model.close_media_tile();
+    model.dirty = true;
+    if let Some(notice) = super::open::loan_notice(outcome) {
+        effects.extend(model.engine.record_native_notice(notice, false));
+    }
+    effects
+}
+
+/// The open tile's state, wherever it sits in the stack.
+pub(super) fn media(model: &Model) -> Option<&MediaViewState> {
+    model
+        .overlays()
+        .iter()
+        .find_map(|overlay| match &overlay.kind {
+            OverlayKind::Media(state) => Some(state),
+            _ => None,
+        })
+}
+
+fn media_mut(model: &mut Model) -> Option<&mut MediaViewState> {
+    model
+        .overlays_mut()
+        .iter_mut()
+        .find_map(|overlay| match &mut overlay.kind {
+            OverlayKind::Media(state) => Some(state),
+            _ => None,
+        })
+}
+
+#[cfg(test)]
+mod tests;

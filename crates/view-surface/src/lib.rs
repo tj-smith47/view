@@ -6,10 +6,12 @@
 //! `Surface` into pixels.
 
 pub mod cache;
+mod media;
 pub mod overlay;
 mod picture;
 
 pub use cache::SurfaceCache;
+pub use media::media_frame;
 pub use picture::{fit_picture, live_layer, picture_frame};
 use picture::{picture_layer, tree_hover_layer};
 
@@ -1226,6 +1228,7 @@ fn layer_kind(model: &Model, kind: &OverlayKind, height: u16, width: u16) -> Opt
         // a titled box with no prompt row and no rule
         OverlayKind::KeyLog(state) => Some(LayerKind::Stream(state.view())),
         OverlayKind::Image(state) => Some(LayerKind::Stream(picture_frame(&state.view()))),
+        OverlayKind::Media(state) => Some(LayerKind::Stream(media_frame(state, width))),
         // a titled box with a message line and a fixed answer list is what
         // the confirm prompt's own layer already draws; the busy modal
         // carries no field that shape does not
@@ -1330,8 +1333,9 @@ fn cursor_spec(model: &Model, origin: (u16, u16), layers: &[Layer]) -> Option<Cu
     if let Some(spec) = overlay_cursor(model, layers) {
         return Some(spec);
     }
-    // a picture has no insertion point, and the engine's own cursor stands
-    // in the window the viewer covers, where it would show over the picture
+    // a picture or a playing file has no insertion point, and the engine's
+    // own cursor stands in the window the tile covers, where it would show
+    // over it
     if viewing_a_picture(model) {
         return None;
     }
@@ -1518,12 +1522,15 @@ fn pane_cursor(model: &Model, origin: (u16, u16)) -> Option<CursorSpec> {
     })
 }
 
-/// Whether the picture viewer holds the keyboard, as a float or in its pane.
+/// Whether the picture viewer or the media tile holds the keyboard, as a
+/// float or in its pane.
 fn viewing_a_picture(model: &Model) -> bool {
-    model.focus() == Focus::Pane(NativeSurface::Image)
-        || model
-            .focused_overlay()
-            .is_some_and(|overlay| matches!(overlay.kind, OverlayKind::Image(_)))
+    matches!(
+        model.focus(),
+        Focus::Pane(NativeSurface::Image | NativeSurface::Media)
+    ) || model.focused_overlay().is_some_and(|overlay| {
+        matches!(overlay.kind, OverlayKind::Image(_) | OverlayKind::Media(_))
+    })
 }
 
 /// The raw cmdline caret: the typed position on the grid's own bottom row,

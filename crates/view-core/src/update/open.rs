@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::Model;
 use crate::msg::{Effect, LoanOutcome, OpenIn, ReviewOpenTarget, RpcCall, TerminalLoan};
-use crate::native::open::{classify, names_a_path, OpenKind, OpenTarget};
+use crate::native::open::{classify, is_audio, names_a_path, MediaMode, OpenKind, OpenTarget};
 use crate::native::picker::Picked;
 use crate::native::submit_hold::hold_for_open;
 
@@ -146,28 +146,63 @@ fn sort(model: &Model, targets: Vec<OpenTarget>) -> Sorted {
     sorted
 }
 
-/// Lends the terminal to the player for the whole batch of media.
-fn play(model: &Model, paths: Vec<PathBuf>) -> Option<Effect> {
-    (!paths.is_empty()).then(|| {
-        Effect::LendTerminal(TerminalLoan::Media {
-            player: model.open.player.clone(),
-            paths,
-            kitty_graphics: model.caps.kitty_graphics,
-        })
-    })
+/// What `play` tells a person whose `[media] mode = "pane"` this build
+/// cannot honour.
+const PANE_UNAVAILABLE: &str =
+    "in-pane playback needs libmpv; playing full screen (set [media] mode)";
+
+/// Plays the whole batch of media in one run: in the media tile where
+/// `[media] mode` and this build allow it, and otherwise with the terminal
+/// lent to the player. `auto` uses the tile only for the default player,
+/// and `pane` without the tile says why it lends the terminal, once while
+/// the notice stands. Video is lent the terminal whatever the mode, since
+/// the tile draws no frames. A replay plays nothing.
+fn play(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> {
+    // a replayed open, or one nvim hands over while a replay drains, was
+    // heard when the person opened it
+    if paths.is_empty() || model.dvr.replaying() || model.dvr.draining() {
+        return Vec::new();
+    }
+    let audio = paths.iter().all(|path| is_audio(path));
+    let pane = model.media_pane_available && audio;
+    let mut effects = match model.open.media_mode {
+        MediaMode::Pane if pane => return super::media::open_media(model, paths),
+        MediaMode::Auto if pane && model.open.player == Path::new("mpv") => {
+            return super::media::open_media(model, paths)
+        }
+        MediaMode::Pane if audio => model
+            .engine
+            .record_native_notice_once(PANE_UNAVAILABLE, PANE_UNAVAILABLE.to_owned()),
+        _ => Vec::new(),
+    };
+    effects.push(Effect::LendTerminal(TerminalLoan::Media {
+        player: model.open.player.clone(),
+        paths,
+        kitty_graphics: model.caps.kitty_graphics,
+    }));
+    effects
 }
 
 /// Takes the screen back from a loan, with a notice when the player was
-/// missing, could not start, or failed. mpv exits 4 when it is quit by a
-/// key or a signal, which is no failure.
+/// missing, could not start, or failed.
 pub(super) fn returned(model: &mut Model, outcome: LoanOutcome) -> Vec<Effect> {
     model.dirty = true;
-    let notice = match outcome {
+    match loan_notice(outcome) {
+        Some(notice) => model.engine.record_native_notice(notice, false),
+        None => Vec::new(),
+    }
+}
+
+/// What a person is told about how a player's run ended, or `None` when it
+/// ended as asked. mpv exits 4 when it is quit by a key or a signal, which
+/// is no failure.
+pub(super) fn loan_notice(outcome: LoanOutcome) -> Option<String> {
+    Some(match outcome {
         LoanOutcome::Resumed
         | LoanOutcome::PlayerExited {
             code: None | Some(0 | 4),
         } => {
-            return Vec::new();
+            return None;
         }
         LoanOutcome::PlayerMissing { player } if names_a_path(&player) => {
             format!("{} not found; set [media] player", player.display())
@@ -179,8 +214,7 @@ pub(super) fn returned(model: &mut Model, outcome: LoanOutcome) -> Vec<Effect> {
         LoanOutcome::PlayerExited { code: Some(code) } => {
             format!("the media player exited with code {code}")
         }
-    };
-    model.engine.record_native_notice(notice, false)
+    })
 }
 
 #[cfg(test)]

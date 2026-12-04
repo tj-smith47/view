@@ -514,6 +514,10 @@ pub(super) fn close_view_surfaces(model: &mut Model) -> Vec<Effect> {
     if model.close_tree() {
         effects.push(Effect::TreeClose);
     }
+    // a windowed viewer or media tile takes no keyboard, so the pops below
+    // would leave it on the stack
+    model.close_image_viewer();
+    effects.extend(super::media::close_media_state(model));
     while let Some(overlay) = model.pop_focused_overlay() {
         if let OverlayKind::Picker(p) = &overlay.kind {
             effects.extend(super::picker_far::close(p.source()));
@@ -2960,6 +2964,37 @@ mod tests {
                 "{verb}: no agent was switched to"
             );
             assert_eq!(m.fleet().list_selected(), None, "{verb}");
+        }
+    }
+
+    /// While the replay drains, nvim's hand-over of audio a replayed edit
+    /// opened plays nothing, in the tile or with the terminal lent.
+    #[test]
+    fn audio_handed_over_while_the_replay_drains_plays_nothing() {
+        for pane in [true, false] {
+            let mut m = recorded();
+            m.open = crate::native::open::OpenConfig {
+                media: true,
+                media_mode: crate::native::open::MediaMode::Pane,
+                ..crate::native::open::OpenConfig::default()
+            };
+            m.media_pane_available = pane;
+            let _ = update(&mut m, key("x"));
+            m.dvr.note_frame(10, 2);
+            let _ = branched(&mut m, 10, 12);
+            assert!(m.dvr.draining(), "drains until nvim answers");
+            let effects = update(
+                &mut m,
+                Msg::OpenHandedOver {
+                    path: std::path::PathBuf::from("a.flac"),
+                },
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::Media(_) | Effect::LendTerminal(_))),
+                "pane {pane}: {effects:?}"
+            );
         }
     }
 }

@@ -104,11 +104,12 @@ impl Frame {
 ///   `attached` (it decides
 ///   only when the UI goes on, and the frame that follows is what flips
 ///   `chrome_painted`, which is here), `stdin_relay` (an attach option
-///   the session was started with), `open` (read only when a path is
-///   opened, to sort it), `pictures` (a picture reaches a layer only
-///   through the overlay that shows it), `tabline_follows_look` (it decides
-///   whether a look flip moves `ext_surfaces`, and the move itself reaches
-///   a layer through `offset`), `fit_active` (it decides only whether a
+///   the session was started with), `open` and `media_pane_available`
+///   (read only when a path is opened, to sort it), `pictures` (a picture
+///   reaches a layer only through the overlay that shows it),
+///   `tabline_follows_look` (it decides whether a look flip moves
+///   `ext_surfaces`, and the move itself reaches a layer through
+///   `offset`), `fit_active` (it decides only whether a
 ///   `VimEnter` or a look flip sends nvim the fit hook, and the resize
 ///   that follows reaches a layer through `grids`)
 /// - read through a field already here: `engine` (this destructures it),

@@ -103,6 +103,9 @@ pub struct Segments {
     pub count: bool,
     /// The pending command.
     pub showcmd: bool,
+    /// The media tile's own status: paused or playing, the position and
+    /// length, the title, the volume and the place in the list.
+    pub media: bool,
 }
 
 impl Segments {
@@ -113,6 +116,7 @@ impl Segments {
         position: false,
         count: false,
         showcmd: false,
+        media: false,
     };
 }
 
@@ -217,6 +221,10 @@ impl TileKind {
                 diagnostics: true,
                 ..Segments::NONE
             },
+            Self::Native(NativeSurface::Media) => Segments {
+                media: true,
+                ..Segments::NONE
+            },
             Self::Native(_) => Segments::NONE,
         }
     }
@@ -255,6 +263,7 @@ mod tests {
         position: true,
         count: false,
         showcmd: true,
+        media: false,
     };
     const POSITION: Segments = Segments {
         position: true,
@@ -465,7 +474,14 @@ mod tests {
                 Segments::NONE,
             ),
             (NativeSurface::Image, "Pictures", Segments::NONE),
-            (NativeSurface::Media, "Media", Segments::NONE),
+            (
+                NativeSurface::Media,
+                "Media",
+                Segments {
+                    media: true,
+                    ..Segments::NONE
+                },
+            ),
         ];
         assert_eq!(native.len(), NativeSurface::ALL.len());
         let unnamed = WindowStatus::default();
@@ -572,5 +588,41 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    /// The media tile's bottom edge carries its own status, read from what
+    /// the player last said: the position and length, the title, the volume
+    /// and the place in the list.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_media_tile_carries_position_volume_and_place() {
+        use crate::native::media_view::{MediaStatus, MediaViewState};
+
+        let shown = TileKind::Native(NativeSurface::Media).segments();
+        assert!(shown.media, "{shown:?}");
+        assert!(!shown.position && !shown.count && !shown.branch);
+        for other in NativeSurface::ALL
+            .into_iter()
+            .filter(|surface| *surface != NativeSurface::Media)
+        {
+            assert!(!TileKind::Native(other).segments().media, "{other:?}");
+        }
+        let mut state = MediaViewState::open(vec!["talk.mp4".into(), "second.mp4".into()]).unwrap();
+        let status = MediaStatus {
+            title: "talk".to_owned(),
+            position_ms: 83_000,
+            duration_ms: Some(296_000),
+            volume: 80,
+            index: 0,
+            count: 2,
+            ..MediaStatus::default()
+        };
+        assert!(state.take_status(state.generation(), status));
+        let read: Vec<String> = state
+            .edge_groups(80)
+            .iter()
+            .map(|group| group.iter().map(|span| span.text.as_str()).collect())
+            .collect();
+        assert_eq!(read, ["▶ 01:23 / 04:56", "talk", "vol 80%", "1/2"]);
     }
 }

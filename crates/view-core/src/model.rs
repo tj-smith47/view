@@ -260,6 +260,9 @@ pub struct Model {
     pub remote_root: Option<String>,
     /// Which classes an opened path may sort into besides text.
     pub open: crate::native::open::OpenConfig,
+    /// Whether this build can play media in a tile, found once at startup.
+    /// While it is false every play lends the terminal to the player.
+    pub media_pane_available: bool,
     /// Every listed buffer, as the bridge's `buffers` trigger last
     /// reported them. Empty until the first report, and replaced whole by
     /// each one after it.
@@ -497,6 +500,7 @@ impl Model {
             remote: None,
             remote_root: None,
             open: crate::native::open::OpenConfig::default(),
+            media_pane_available: false,
             buffers: Vec::new(),
             tabline_shows: crate::native::pill::TablineShows::default(),
             pill_caps: None,

@@ -219,6 +219,10 @@ pub struct Executor<E: EngineOps> {
     loans: Option<mpsc::Sender<view_core::msg::TerminalLoan>>,
 }
 
+/// Why a run the media tile asked for ended before it started, in the
+/// notice the tile raises: this binary carries no in-pane player.
+const NO_PANE_PLAYER: &str = "this build plays media full screen only";
+
 /// What the user is told when the confirming second look at `path`
 /// (`Effect::ReprobeExternalWrite`) could not be scheduled at all.
 ///
@@ -838,6 +842,20 @@ impl<E: EngineOps> Executor<E> {
             Effect::TermWrite { bytes } => {
                 if let Some(tx) = &self.osc52 {
                     let _ = tx.send(Osc52Job::Passthrough(bytes));
+                }
+                Flow::Continue
+            }
+            // this binary carries no in-pane player, so a run asked for
+            // ends before it starts and the tile says why; the other calls
+            // name a run that never began
+            Effect::Media(call) => {
+                if let view_core::msg::MediaCall::Start { generation, .. } = call {
+                    self.route_loop_msg(Msg::MediaEnded {
+                        generation,
+                        outcome: view_core::msg::LoanOutcome::PlayerFailed(
+                            NO_PANE_PLAYER.to_owned(),
+                        ),
+                    });
                 }
                 Flow::Continue
             }
@@ -1577,5 +1595,35 @@ mod tests {
             }) => assert_eq!((image.width, image.height), (4, 3)),
             other => panic!("expected the picture decoded, got {other:?}"),
         }
+    }
+
+    /// With no in-pane player in this binary, a run the media tile asks
+    /// for answers at once that it ended and why, so the tile closes with
+    /// a notice. The other calls name a run that never began and answer
+    /// nothing.
+    #[test]
+    fn a_media_start_with_no_pane_player_answers_that_the_run_ended() {
+        let ops = FakeOps::default();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(tx));
+        let _ = executor.run(Effect::Media(view_core::msg::MediaCall::Start {
+            generation: 7,
+            paths: vec!["a.flac".into()],
+            px: (400, 300),
+        }));
+        match rx.try_recv() {
+            Ok(Msg::MediaEnded {
+                generation: 7,
+                outcome: view_core::msg::LoanOutcome::PlayerFailed(why),
+            }) => assert_eq!(why, NO_PANE_PLAYER),
+            other => panic!("expected the run to end, got {other:?}"),
+        }
+        let _ = executor.run(Effect::Media(view_core::msg::MediaCall::Stop {
+            generation: 7,
+        }));
+        assert!(
+            rx.try_recv().is_err(),
+            "a stop answered a run that never began"
+        );
     }
 }

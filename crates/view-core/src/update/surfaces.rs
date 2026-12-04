@@ -218,8 +218,7 @@ fn surface_is_open(model: &Model, surface: NativeSurface) -> bool {
         // `model.overlays()` -- see `open_native_window`'s doc
         NativeSurface::Palette => model.engine.cmdline.is_some(),
         NativeSurface::Image => super::image::viewer(model).is_some(),
-        // nothing opens the media surface yet, so it holds no state
-        NativeSurface::Media => false,
+        NativeSurface::Media => super::media::media(model).is_some(),
     }
 }
 
@@ -447,7 +446,7 @@ pub(super) fn native_window_closed(
 }
 
 /// Drops `surface`'s own state once its window is gone, returning what the
-/// close owes the executor (the tree's scan cancel).
+/// close owes the executor (the tree's scan cancel, the media tile's stop).
 fn close_windowed_state(model: &mut Model, surface: NativeSurface) -> Vec<Effect> {
     model.dirty = true;
     match surface {
@@ -464,12 +463,13 @@ fn close_windowed_state(model: &mut Model, surface: NativeSurface) -> Vec<Effect
             model.close_image_viewer();
             Vec::new()
         }
+        NativeSurface::Media => super::media::close_media_state(model),
         // the palette's window is a paint target for state nvim owns
         // (`Model::engine.cmdline`), never a thing view opened or closed on
         // the user's behalf -- releasing the claim above is the whole of
         // what a lost window owes it, and the next keystroke's own
         // `CmdlineShow` reopens a tile if the placement still wants one
-        NativeSurface::Palette | NativeSurface::Tree | NativeSurface::Media => Vec::new(),
+        NativeSurface::Palette | NativeSurface::Tree => Vec::new(),
     }
 }
 
@@ -518,9 +518,10 @@ pub(super) fn forget_native_windows(model: &mut Model) -> Vec<Effect> {
         if let Some((win, _)) = claim {
             model.engine.grids_mut().release_native_window(*win);
         }
-        // the viewer's pictures are view's own, so they wait out the
-        // restart for the window to open again
-        if surface != NativeSurface::Image {
+        // the viewer's pictures and the media tile's run are view's own,
+        // so they wait out the restart for the window to open again, and
+        // the music plays on through it
+        if !matches!(surface, NativeSurface::Image | NativeSurface::Media) {
             effects.extend(close_windowed_state(model, surface));
         }
     }
@@ -534,7 +535,7 @@ pub(super) fn reopen_after_restart(model: &mut Model) -> Vec<Effect> {
     for surface in model.surfaces.take_reopen() {
         let open = surface_is_open(model, surface);
         effects.extend(match surface {
-            NativeSurface::Image if open => Vec::new(),
+            NativeSurface::Image | NativeSurface::Media if open => Vec::new(),
             _ if open => continue,
             NativeSurface::Tree => open_tree_state(model, false),
             NativeSurface::Agent => open_ai_panel(model),

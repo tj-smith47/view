@@ -70,6 +70,7 @@ pub(crate) mod image;
 mod invoke;
 pub(crate) mod key_log;
 pub(crate) mod look;
+pub(crate) mod media;
 mod mouse;
 mod open;
 mod paste;
@@ -150,11 +151,16 @@ pub fn prepare_branch(model: &mut Model) -> Vec<Effect> {
 /// Readies the model for an engine attached in place of the one that left
 /// it: what a branch closes, with no surface to reopen, since the server
 /// kept every buffer and window, and no glyph predicted for the engine that
-/// left.
+/// left. A floating media tile stays open and its music plays on.
 #[must_use]
 pub fn prepare_reattach(model: &mut Model) -> Vec<Effect> {
     model.speculate.reset_epoch();
-    prepare_branch(model)
+    // a windowed tile still stops: only a restart's `VimEnter` would open
+    // its window again, and an attach after `:connect` sends none
+    let floating = media::take_floating(model);
+    let effects = prepare_branch(model);
+    media::restore_floating(model, floating);
+    effects
 }
 
 /// The attach the engine owes ([`Model::takes_attach`]), followed by the
@@ -216,6 +222,7 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
     fleet::note_front(model, front);
     hand_off::note_focus_hand_off(model, &mut effects);
     image::close_unheld_hover(model);
+    effects.extend(media::resize(model));
     effects
 }
 
@@ -801,6 +808,12 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             purpose,
             image,
         } => image::decoded(model, generation, purpose, image),
+        Msg::MediaStatus { generation, status } => media::status(model, generation, status),
+        Msg::MediaFrame { generation, frame } => media::frame(model, generation, frame),
+        Msg::MediaEnded {
+            generation,
+            outcome,
+        } => media::ended(model, generation, outcome),
         // `update` releases the hold, and notes the report's answer, around
         // this dispatch
         Msg::SubmitHoldExpired { .. }

@@ -223,25 +223,13 @@ pub(super) fn picker_preview(model: &mut Model) -> Vec<Effect> {
 /// Answers `notation` for the viewer holding the keyboard, in either
 /// placement, or `None` for a key it does not answer.
 ///
-/// In a window of its own, a `<C-w>` prefix and its follower go to nvim
-/// together, unless the pair is view's own resize chord, which resizes the
-/// window, as in the tree's.
+/// In a window of its own, window commands go the way [`pane_chord`]
+/// sends them.
 pub(super) fn viewer_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
     let windowed = model.surfaces.windowed(NativeSurface::Image);
     if windowed && notation != "<Esc>" {
-        let armed_before = model.pending_chord.as_deref() == Some("<C-w>");
-        match take_binding(model, notation) {
-            Some(Resolved::Act(Action::Resize(direction))) => {
-                return Some(resize_windowed_step(
-                    model,
-                    NativeSurface::Image,
-                    direction.widens(),
-                ));
-            }
-            Some(Resolved::Act(Action::ResizeMode)) => return Some(super::resize::enter(model)),
-            Some(Resolved::Pending) if !armed_before => return Some(Vec::new()),
-            _ if armed_before => return Some(super::hand_off::window_command(model, notation)),
-            _ => {}
+        if let Some(effects) = pane_chord(model, NativeSurface::Image, notation) {
+            return Some(effects);
         }
     }
     let action = IMAGE_VIEW_KEYS
@@ -263,6 +251,27 @@ pub(super) fn viewer_key(model: &mut Model, notation: &str) -> Option<Vec<Effect
         ImageAction::Leave if windowed => vec![Effect::Rpc(RpcCall::FocusPreviousWindow)],
         ImageAction::Close | ImageAction::Leave => close_viewer(model),
     })
+}
+
+/// What `notation` does as part of a window command typed in `surface`'s
+/// own window, or `None` for a key that is no part of one: a `<C-w>`
+/// prefix waits, its follower goes to nvim with it, and view's own resize
+/// chord resizes the window, as in the tree's.
+pub(super) fn pane_chord(
+    model: &mut Model,
+    surface: NativeSurface,
+    notation: &str,
+) -> Option<Vec<Effect>> {
+    let armed_before = model.pending_chord.as_deref() == Some("<C-w>");
+    match take_binding(model, notation) {
+        Some(Resolved::Act(Action::Resize(direction))) => {
+            Some(resize_windowed_step(model, surface, direction.widens()))
+        }
+        Some(Resolved::Act(Action::ResizeMode)) => Some(super::resize::enter(model)),
+        Some(Resolved::Pending) if !armed_before => Some(Vec::new()),
+        _ if armed_before => Some(super::hand_off::window_command(model, notation)),
+        _ => None,
+    }
 }
 
 /// Closes the viewer, and the window it sits in when it has one.

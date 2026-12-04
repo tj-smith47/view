@@ -183,6 +183,10 @@ pub enum OverlayKind {
     /// image surface is windowed, the pane nvim lays out draws it. See
     /// [`crate::native::image_view::ImageViewState`].
     Image(crate::native::image_view::ImageViewState),
+    /// The media tile over the files one open named. Rides the stack in
+    /// both placements, like [`OverlayKind::Image`]. See
+    /// [`crate::native::media_view::MediaViewState`].
+    Media(crate::native::media_view::MediaViewState),
 }
 
 /// Opaque identifier for an open native overlay, handed out by

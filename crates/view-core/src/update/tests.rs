@@ -8959,6 +8959,7 @@ fn walked(kind: &OverlayKind) -> bool {
         | OverlayKind::MessageHistory(_)
         | OverlayKind::KeyLog(_)
         | OverlayKind::Image(_)
+        | OverlayKind::Media(_)
         | OverlayKind::Ai => true,
         // nvim's own input loop reads every key
         // (`a_meta_key_at_a_relayed_prompt_reaches_nvim_whole`)
@@ -9040,6 +9041,80 @@ fn focused_windowed_image() -> Model {
     m
 }
 
+/// A model with the media tile open on one file, in a window of its own
+/// when `windowed`.
+fn media_tile(windowed: bool) -> Model {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let mut m = model();
+    m.open.media = true;
+    m.open.media_mode = crate::native::open::MediaMode::Pane;
+    m.media_pane_available = true;
+    if windowed {
+        m.surfaces.set_layout(
+            NativeSurface::Media,
+            SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 40),
+        );
+    }
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 80,
+            height: 24,
+        },
+    );
+    let effects = update(
+        &mut m,
+        Msg::OpenPaths {
+            paths: vec!["a.flac".into()],
+        },
+    );
+    if windowed {
+        let _ = update(
+            &mut m,
+            Msg::NativeWindowOpened {
+                generation: opened_generation(&effects),
+                surface: NativeSurface::Media,
+                win: MEDIA_WIN,
+            },
+        );
+    }
+    m
+}
+
+/// nvim's window for the media tile in the fixtures below.
+const MEDIA_WIN: crate::events::WinHandle = crate::events::WinHandle(7373);
+
+/// The media tile in a window of its own, placed, with the cursor in it.
+fn focused_windowed_media() -> Model {
+    const MEDIA_GRID: u64 = 13;
+    let mut m = media_tile(true);
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: MEDIA_GRID,
+                width: 40,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: MEDIA_GRID,
+                win: MEDIA_WIN,
+                startrow: 0,
+                startcol: 40,
+                width: 40,
+                height: 24,
+            },
+            UiEvent::GridCursorGoto {
+                grid: MEDIA_GRID,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    m
+}
+
 /// Every surface of view's own that takes the keyboard, on each placement
 /// it has, and whether it types text.
 fn keyboard_surfaces() -> Vec<(&'static str, Model, bool)> {
@@ -9086,9 +9161,10 @@ fn keyboard_surfaces() -> Vec<(&'static str, Model, bool)> {
             // nvim's own command line under either placement: every key is
             // the engine's
             NativeSurface::Palette => {}
-            // nothing opens the media surface yet, so it never holds the
-            // keyboard
-            NativeSurface::Media => {}
+            NativeSurface::Media => {
+                surfaces.push(("windowed media tile", focused_windowed_media(), false));
+                surfaces.push(("media tile float", media_tile(false), false));
+            }
         }
     }
     surfaces.push(("picker", invoked("picker", "files"), true));
@@ -9242,7 +9318,8 @@ fn keys_typed_behind_leaving_a_windowed_surface_reach_nvim() {
             "windowed tree",
             "windowed agent panel",
             "windowed message stream",
-            "windowed picture viewer"
+            "windowed picture viewer",
+            "windowed media tile"
         ]
     );
 }
@@ -9417,15 +9494,16 @@ fn every_window_command_from_a_view_window_is_moved_refused_or_passed_on() {
             "windowed tree",
             "windowed agent panel",
             "windowed message stream",
-            "windowed picture viewer"
+            "windowed picture viewer",
+            "windowed media tile"
         ]
     );
 }
 
-/// A media surface configured windowed opens nothing on any ring stop:
-/// nothing plays in it yet, so it owns no window and takes no keys.
+/// A media surface configured windowed opens nothing on any ring stop
+/// while nothing plays in it: it owns no window and takes no keys.
 #[test]
-fn a_configured_media_surface_opens_no_window() {
+fn a_media_surface_with_nothing_playing_opens_no_window() {
     use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
     let mut m = model();
     let mut layouts = SurfaceLayout::defaults();
@@ -9496,7 +9574,10 @@ fn the_tabpage_a_view_window_moves_to_is_labelled_with_the_surface() {
             .collect();
         assert_eq!(labels, ["a.rs", surface.title()], "{name}");
     }
-    assert_eq!(walked, ["Tree", "Agent", "Notifications", "Pictures"]);
+    assert_eq!(
+        walked,
+        ["Tree", "Agent", "Notifications", "Pictures", "Media"]
+    );
 }
 
 /// A window command typed in an editor window is nvim's own: it reaches
@@ -9710,7 +9791,8 @@ fn every_way_out_of_a_windowed_surface_hands_off_until_nvim_answers() {
             "windowed tree",
             "windowed agent panel",
             "windowed message stream",
-            "windowed picture viewer"
+            "windowed picture viewer",
+            "windowed media tile"
         ]
     );
 }
@@ -9766,7 +9848,8 @@ fn a_buffer_picked_from_the_pill_in_a_view_window_opens_the_way_the_picker_does(
             "windowed tree",
             "windowed agent panel",
             "windowed message stream",
-            "windowed picture viewer"
+            "windowed picture viewer",
+            "windowed media tile"
         ]
     );
     let mut m = focused_windowed_tree();
@@ -10363,7 +10446,8 @@ fn a_count_reaches_view_s_own_window_keys() {
             "windowed tree",
             "windowed agent panel",
             "windowed message stream",
-            "windowed picture viewer"
+            "windowed picture viewer",
+            "windowed media tile"
         ]
     );
 }
