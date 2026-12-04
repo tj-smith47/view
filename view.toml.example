@@ -198,6 +198,23 @@ mode = "auto"     # auto | pane | handoff: where audio and video play.
 [image]
 enabled = true    # false: pictures open as text in the editor
 
+# [browser] opens web pages in the browser tile with :View browser open,
+# drawn by a Chromium-family browser installed on this machine. view never
+# downloads one and does not start one as root. Where the tile sits is
+# [ui.surfaces.browser].
+
+[browser]
+enabled = true          # false: :View browser answers with a notice
+# binary = "chromium"   # default: the first of chromium, chromium-browser,
+                        # google-chrome-stable, google-chrome, brave-browser,
+                        # microsoft-edge-stable on your PATH, then the macOS
+                        # application folders
+profile = "ephemeral"   # ephemeral: a fresh profile, removed when the tile
+                        # closes. persistent: one kept in view's state
+                        # folder, logins included
+home = "about:blank"    # the page :View browser opens on; http, https or
+                        # about:blank, and a bare host opens over https
+
 # [engine] names the editor view runs and the profile it runs under, and
 # both are derived when the key is absent. A release ships a pinned nvim
 # beside the view binary and runs that one; a build with none beside it
@@ -400,6 +417,15 @@ anchor = "center"          # default: "center" under "overlay"; "right"
 placement = "overlay"      # default: "overlay". "windowed" opens it as a
                            # window of its own. Audio and video play here
                            # as [media] mode says
+anchor = "center"          # default: "center" under "overlay"; "right"
+                           # under "windowed". overlay: center. windowed:
+                           # left | right | top | bottom
+# size = 70                # default: 70 under "overlay"; 50 under
+                           # "windowed"
+
+[ui.surfaces.browser]
+placement = "overlay"      # default: "overlay". "windowed" opens it as a
+                           # window of its own
 anchor = "center"          # default: "center" under "overlay"; "right"
                            # under "windowed". overlay: center. windowed:
                            # left | right | top | bottom

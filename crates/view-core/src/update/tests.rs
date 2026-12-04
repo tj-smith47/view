@@ -8960,6 +8960,7 @@ fn walked(kind: &OverlayKind) -> bool {
         | OverlayKind::KeyLog(_)
         | OverlayKind::Image(_)
         | OverlayKind::Media(_)
+        | OverlayKind::Browser(_)
         | OverlayKind::Ai => true,
         // nvim's own input loop reads every key
         // (`a_meta_key_at_a_relayed_prompt_reaches_nvim_whole`)
@@ -9115,6 +9116,71 @@ fn focused_windowed_media() -> Model {
     m
 }
 
+/// A model with the browser tile open, in a window of its own when
+/// `windowed`, placed with the cursor in it.
+fn browser_tile(windowed: bool) -> Model {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    const BROWSER_WIN: crate::events::WinHandle = crate::events::WinHandle(7474);
+    const BROWSER_GRID: u64 = 14;
+    let mut m = model();
+    if windowed {
+        m.surfaces.set_layout(
+            NativeSurface::Browser,
+            SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 40),
+        );
+    }
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 80,
+            height: 24,
+        },
+    );
+    let effects = update(
+        &mut m,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "browser".to_string(),
+            verb: "open docs.rs".to_string(),
+        },
+    );
+    if windowed {
+        let _ = update(
+            &mut m,
+            Msg::NativeWindowOpened {
+                generation: opened_generation(&effects),
+                surface: NativeSurface::Browser,
+                win: BROWSER_WIN,
+            },
+        );
+        let _ = update(
+            &mut m,
+            Msg::Redraw(vec![
+                UiEvent::GridResize {
+                    grid: BROWSER_GRID,
+                    width: 40,
+                    height: 24,
+                },
+                UiEvent::WinPos {
+                    grid: BROWSER_GRID,
+                    win: BROWSER_WIN,
+                    startrow: 0,
+                    startcol: 40,
+                    width: 40,
+                    height: 24,
+                },
+                UiEvent::GridCursorGoto {
+                    grid: BROWSER_GRID,
+                    row: 0,
+                    col: 0,
+                },
+                UiEvent::Flush,
+            ]),
+        );
+    }
+    m
+}
+
 /// Every surface of view's own that takes the keyboard, on each placement
 /// it has, and whether it types text.
 fn keyboard_surfaces() -> Vec<(&'static str, Model, bool)> {
@@ -9164,6 +9230,10 @@ fn keyboard_surfaces() -> Vec<(&'static str, Model, bool)> {
             NativeSurface::Media => {
                 surfaces.push(("windowed media tile", focused_windowed_media(), false));
                 surfaces.push(("media tile float", media_tile(false), false));
+            }
+            NativeSurface::Browser => {
+                surfaces.push(("windowed browser tile", browser_tile(true), false));
+                surfaces.push(("browser tile float", browser_tile(false), false));
             }
         }
     }
@@ -9319,7 +9389,8 @@ fn keys_typed_behind_leaving_a_windowed_surface_reach_nvim() {
             "windowed agent panel",
             "windowed message stream",
             "windowed picture viewer",
-            "windowed media tile"
+            "windowed media tile",
+            "windowed browser tile"
         ]
     );
 }
@@ -9495,7 +9566,8 @@ fn every_window_command_from_a_view_window_is_moved_refused_or_passed_on() {
             "windowed agent panel",
             "windowed message stream",
             "windowed picture viewer",
-            "windowed media tile"
+            "windowed media tile",
+            "windowed browser tile"
         ]
     );
 }
@@ -9576,7 +9648,14 @@ fn the_tabpage_a_view_window_moves_to_is_labelled_with_the_surface() {
     }
     assert_eq!(
         walked,
-        ["Tree", "Agent", "Notifications", "Pictures", "Media"]
+        [
+            "Tree",
+            "Agent",
+            "Notifications",
+            "Pictures",
+            "Media",
+            "Browser"
+        ]
     );
 }
 
@@ -9792,7 +9871,8 @@ fn every_way_out_of_a_windowed_surface_hands_off_until_nvim_answers() {
             "windowed agent panel",
             "windowed message stream",
             "windowed picture viewer",
-            "windowed media tile"
+            "windowed media tile",
+            "windowed browser tile"
         ]
     );
 }
@@ -9849,7 +9929,8 @@ fn a_buffer_picked_from_the_pill_in_a_view_window_opens_the_way_the_picker_does(
             "windowed agent panel",
             "windowed message stream",
             "windowed picture viewer",
-            "windowed media tile"
+            "windowed media tile",
+            "windowed browser tile"
         ]
     );
     let mut m = focused_windowed_tree();
@@ -10447,7 +10528,8 @@ fn a_count_reaches_view_s_own_window_keys() {
             "windowed agent panel",
             "windowed message stream",
             "windowed picture viewer",
-            "windowed media tile"
+            "windowed media tile",
+            "windowed browser tile"
         ]
     );
 }

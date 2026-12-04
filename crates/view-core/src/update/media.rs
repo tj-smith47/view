@@ -164,7 +164,23 @@ pub(super) fn open_media(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> 
 /// medium carries. `(0, 0)` while the tile is not on screen, which the run
 /// answers by drawing nothing.
 fn tile_px(model: &Model) -> (u32, u32) {
-    let Some((cols, rows)) = picture_cells(model) else {
+    live_px(model, NativeSurface::Media, |kind| {
+        matches!(kind, OverlayKind::Media(_))
+    })
+}
+
+/// The pixels a live picture in `surface`'s tile is drawn at, the tile's
+/// overlay being the one `is_tile` picks: the cells its picture stands in,
+/// at the pixels a cell of its terminal shows, held to what the medium
+/// carries. `(0, 0)` while the tile is not on screen.
+fn live_px(model: &Model, surface: NativeSurface, is_tile: fn(&OverlayKind) -> bool) -> (u32, u32) {
+    cells_px(model, picture_cells(model, surface, is_tile))
+}
+
+/// The pixels `cells` columns and rows of a live picture show at, held to
+/// what the medium carries, or `(0, 0)` for `None`.
+pub(super) fn cells_px(model: &Model, cells: Option<(u32, u32)>) -> (u32, u32) {
+    let Some((cols, rows)) = cells else {
         return (0, 0);
     };
     let cell = model.caps.picture_cell_px();
@@ -180,21 +196,22 @@ fn tile_px(model: &Model) -> (u32, u32) {
     fit_pixels(width, height, max)
 }
 
-/// The cells the tile's picture stands in: its window's text area in a
+/// The cells a tile's picture stands in: its window's text area in a
 /// window of its own, and a floating tile's box less its border and its
 /// status row. `None` for a window not on screen.
-fn picture_cells(model: &Model) -> Option<(u32, u32)> {
-    if model.surfaces.windowed(NativeSurface::Media) {
-        let (_, _, width, height) = model
-            .engine
-            .grids()
-            .native_pane_text(NativeSurface::Media)?;
+fn picture_cells(
+    model: &Model,
+    surface: NativeSurface,
+    is_tile: fn(&OverlayKind) -> bool,
+) -> Option<(u32, u32)> {
+    if model.surfaces.windowed(surface) {
+        let (_, _, width, height) = model.engine.grids().native_pane_text(surface)?;
         return Some((u32::from(width), u32::from(height)));
     }
     let overlay = model
         .overlays()
         .iter()
-        .find(|overlay| matches!(overlay.kind, OverlayKind::Media(_)))?;
+        .find(|overlay| is_tile(&overlay.kind))?;
     let rect = model.overlay_rect(overlay);
     Some((
         u32::from(rect.width.saturating_sub(2)),

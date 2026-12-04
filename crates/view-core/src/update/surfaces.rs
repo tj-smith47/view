@@ -219,6 +219,7 @@ fn surface_is_open(model: &Model, surface: NativeSurface) -> bool {
         NativeSurface::Palette => model.engine.cmdline.is_some(),
         NativeSurface::Image => super::image::viewer(model).is_some(),
         NativeSurface::Media => super::media::media(model).is_some(),
+        NativeSurface::Browser => super::browser::browser(model).is_some(),
     }
 }
 
@@ -464,6 +465,7 @@ fn close_windowed_state(model: &mut Model, surface: NativeSurface) -> Vec<Effect
             Vec::new()
         }
         NativeSurface::Media => super::media::close_media_state(model),
+        NativeSurface::Browser => super::browser::close_browser_state(model),
         // the palette's window is a paint target for state nvim owns
         // (`Model::engine.cmdline`), never a thing view opened or closed on
         // the user's behalf -- releasing the claim above is the whole of
@@ -518,10 +520,13 @@ pub(super) fn forget_native_windows(model: &mut Model) -> Vec<Effect> {
         if let Some((win, _)) = claim {
             model.engine.grids_mut().release_native_window(*win);
         }
-        // the viewer's pictures and the media tile's run are view's own,
-        // so they wait out the restart for the window to open again, and
-        // the music plays on through it
-        if !matches!(surface, NativeSurface::Image | NativeSurface::Media) {
+        // the viewer's pictures, the media tile's run and the browser are
+        // view's own, so they wait out the restart for the window to open
+        // again, and the music plays on through it
+        if !matches!(
+            surface,
+            NativeSurface::Image | NativeSurface::Media | NativeSurface::Browser
+        ) {
             effects.extend(close_windowed_state(model, surface));
         }
     }
@@ -535,12 +540,17 @@ pub(super) fn reopen_after_restart(model: &mut Model) -> Vec<Effect> {
     for surface in model.surfaces.take_reopen() {
         let open = surface_is_open(model, surface);
         effects.extend(match surface {
-            NativeSurface::Image | NativeSurface::Media if open => Vec::new(),
+            NativeSurface::Image | NativeSurface::Media | NativeSurface::Browser if open => {
+                Vec::new()
+            }
             _ if open => continue,
             NativeSurface::Tree => open_tree_state(model, false),
             NativeSurface::Agent => open_ai_panel(model),
             NativeSurface::Notifications => open_message_history(model),
-            NativeSurface::Palette | NativeSurface::Image | NativeSurface::Media => continue,
+            NativeSurface::Palette
+            | NativeSurface::Image
+            | NativeSurface::Media
+            | NativeSurface::Browser => continue,
         });
         if model.surfaces.windowed(surface) {
             effects.push(Effect::Rpc(open_native_window(model, surface, false)));
@@ -592,7 +602,8 @@ pub(super) fn sync_stacked_siblings(
             NativeSurface::Notifications
             | NativeSurface::Palette
             | NativeSurface::Image
-            | NativeSurface::Media => {}
+            | NativeSurface::Media
+            | NativeSurface::Browser => {}
         }
     }
 }

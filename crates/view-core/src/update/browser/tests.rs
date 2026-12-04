@@ -1,0 +1,1010 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use super::{browser, BrowserAction, BROWSER_KEYS};
+use crate::events::{UiEvent, WinHandle};
+use crate::model::{DecodedImage, Focus, LiveFrame, Model};
+use crate::msg::{BrowserCall, BrowserScroll, Effect, Key, MouseInput, Msg, RpcCall};
+use crate::native::browser_view::{BrowseMode, BrowserConfig};
+use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+use crate::update::update;
+
+const BROWSER_WIN: WinHandle = WinHandle(7373);
+const BROWSER_GRID: u64 = 13;
+
+fn model() -> Model {
+    let mut m = Model::new();
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 80,
+            height: 24,
+        },
+    );
+    m
+}
+
+fn invoke(m: &mut Model, verb: &str) -> Vec<Effect> {
+    update(
+        m,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "browser".to_owned(),
+            verb: verb.to_owned(),
+        },
+    )
+}
+
+fn press(m: &mut Model, notation: &str) -> Vec<Effect> {
+    update(
+        m,
+        Msg::Key(Key {
+            notation: notation.to_owned(),
+        }),
+    )
+}
+
+fn started(effects: &[Effect]) -> Option<(u64, String)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Browser(BrowserCall::Start {
+            generation, url, ..
+        }) => Some((*generation, url.clone())),
+        _ => None,
+    })
+}
+
+fn stops(effects: &[Effect], generation: u64) -> bool {
+    effects.iter().any(|effect| {
+        matches!(effect, Effect::Browser(BrowserCall::Stop { generation: g }) if *g == generation)
+    })
+}
+
+/// The browser calls among `effects`, in order.
+fn calls(effects: &[Effect]) -> Vec<BrowserCall> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Browser(call) => Some(call.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `effects` when they are browser calls and nothing else.
+fn only_calls(effects: &[Effect]) -> Vec<BrowserCall> {
+    let calls = calls(effects);
+    assert_eq!(calls.len(), effects.len(), "{effects:?}");
+    calls
+}
+
+fn reaches_nvim(effects: &[Effect]) -> bool {
+    effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Rpc(RpcCall::Input { .. })))
+}
+
+fn notices(m: &Model) -> Vec<String> {
+    m.engine
+        .messages
+        .entries
+        .iter()
+        .filter(|entry| entry.is_native())
+        .filter_map(|entry| entry.content().first().map(|(_, line)| line.clone()))
+        .collect()
+}
+
+fn window_placed() -> Msg {
+    Msg::Redraw(vec![
+        UiEvent::GridResize {
+            grid: BROWSER_GRID,
+            width: 40,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid: BROWSER_GRID,
+            win: BROWSER_WIN,
+            startrow: 0,
+            startcol: 40,
+            width: 40,
+            height: 24,
+        },
+        UiEvent::GridCursorGoto {
+            grid: BROWSER_GRID,
+            row: 0,
+            col: 0,
+        },
+        UiEvent::Flush,
+    ])
+}
+
+/// A floating tile open on `docs.rs`, holding the keyboard.
+fn floating() -> Model {
+    let mut m = model();
+    let _ = invoke(&mut m, "open docs.rs");
+    assert!(matches!(m.focus(), Focus::Native(_)), "{:?}", m.focus());
+    m
+}
+
+/// A tile in a window of its own, placed, with the cursor inside it.
+fn windowed() -> Model {
+    let mut m = model();
+    m.surfaces.set_layout(
+        NativeSurface::Browser,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 50),
+    );
+    let effects = invoke(&mut m, "open docs.rs");
+    let generation = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Rpc(RpcCall::OpenNativeWindow {
+                generation,
+                surface: NativeSurface::Browser,
+                ..
+            }) => Some(*generation),
+            _ => None,
+        })
+        .expect("a windowed tile asks for its window");
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Browser,
+            win: BROWSER_WIN,
+        },
+    );
+    let _ = update(&mut m, window_placed());
+    assert_eq!(m.focus(), Focus::Pane(NativeSurface::Browser));
+    m
+}
+
+fn mouse(button: &str, action: &str, row: u16, col: u16) -> Msg {
+    Msg::Mouse(MouseInput {
+        button: button.to_owned(),
+        action: action.to_owned(),
+        modifier: String::new(),
+        row,
+        col,
+    })
+}
+
+/// Moves nvim's cursor out of the tile's window into the window beside
+/// it.
+fn cursor_leaves(m: &mut Model) {
+    let _ = update(
+        m,
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: 2,
+                width: 40,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: 2,
+                win: WinHandle(1000),
+                startrow: 0,
+                startcol: 0,
+                width: 40,
+                height: 24,
+            },
+            UiEvent::GridCursorGoto {
+                grid: 2,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_ne!(m.focus(), Focus::Pane(NativeSurface::Browser));
+}
+
+fn stop_count(effects: &[Effect], generation: u64) -> usize {
+    effects
+        .iter()
+        .filter(|effect| {
+            matches!(effect, Effect::Browser(BrowserCall::Stop { generation: g }) if *g == generation)
+        })
+        .count()
+}
+
+fn navigated(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Browser(BrowserCall::Navigate { url, .. }) => Some(url.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A small float over the middle of the screen that takes the keyboard.
+fn cover(m: &mut Model) {
+    let state = crate::native::palette::MessageHistoryState::snapshot(&m.engine.toast_history);
+    let _ = m.push_overlay(
+        crate::native::geometry::OverlayBox::new(20, 20),
+        crate::model::OverlayKind::MessageHistory(state),
+    );
+}
+
+fn trust_prompt() -> crate::model::OverlayKind {
+    crate::model::OverlayKind::Prompt(crate::native::prompt::PromptState::ai_trust_prompt(
+        std::path::PathBuf::from("/p"),
+        "open".to_owned(),
+        "Trust?".to_owned(),
+    ))
+}
+
+fn frame(seq: u64) -> LiveFrame {
+    LiveFrame::new(
+        900,
+        seq,
+        Arc::new(DecodedImage {
+            id: 900,
+            width: 1,
+            height: 1,
+            rgba: Arc::new(vec![0; 4]),
+        }),
+    )
+}
+
+#[test]
+fn view_browser_open_with_a_url_opens_the_tile() {
+    let mut m = model();
+    let effects = invoke(&mut m, "open docs.rs/std");
+    let (generation, url) = started(&effects).expect("the tile starts a browser");
+    assert_eq!(url, "https://docs.rs/std");
+    let state = browser(&m).expect("the tile is open");
+    assert_eq!(state.generation(), generation);
+    assert_eq!(state.url(), "https://docs.rs/std");
+    assert!(matches!(m.focus(), Focus::Native(_)));
+    // a second open sends the open browser elsewhere and starts nothing
+    let again = invoke(&mut m, "open https://example.org");
+    assert!(started(&again).is_none(), "{again:?}");
+    assert!(again.iter().any(|effect| matches!(
+        effect,
+        Effect::Browser(BrowserCall::Navigate { generation: g, url })
+            if *g == generation && url == "https://example.org"
+    )));
+    // the bare form and `focus` open on the home page
+    let mut m = model();
+    m.browser = BrowserConfig::new(true, "https://example.org/home".to_owned());
+    let (_, url) = started(&invoke(&mut m, "")).unwrap();
+    assert_eq!(url, "https://example.org/home");
+    let mut m = model();
+    let (_, url) = started(&invoke(&mut m, "focus")).unwrap();
+    assert_eq!(url, "about:blank");
+    // in a window of its own the window opens and takes the cursor
+    let m = windowed();
+    assert_eq!(browser(&m).unwrap().url(), "https://docs.rs");
+}
+
+#[test]
+fn a_refused_address_opens_nothing_and_says_why() {
+    let mut m = model();
+    let effects = invoke(&mut m, "open javascript:alert(1)");
+    assert!(started(&effects).is_none(), "{effects:?}");
+    assert!(browser(&m).is_none());
+    let said = notices(&m);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("javascript:"), "{said:?}");
+}
+
+#[test]
+fn the_browser_turned_off_answers_every_form_with_a_notice() {
+    let mut m = model();
+    m.browser = BrowserConfig::new(false, "about:blank".to_owned());
+    for verb in ["", "focus", "open docs.rs"] {
+        let effects = invoke(&mut m, verb);
+        assert!(started(&effects).is_none(), "{verb:?}: {effects:?}");
+    }
+    assert!(browser(&m).is_none());
+    assert!(notices(&m)
+        .iter()
+        .all(|n| n.contains("[browser] enabled = true")));
+}
+
+#[test]
+fn view_browser_close_stops_the_browser() {
+    let mut m = windowed();
+    let generation = browser(&m).unwrap().generation();
+    let effects = invoke(&mut m, "close");
+    assert!(stops(&effects, generation), "{effects:?}");
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Rpc(RpcCall::CloseNativeWindow { win }) if *win == BROWSER_WIN.0
+    )));
+    assert!(browser(&m).is_none());
+}
+
+#[test]
+fn i_enters_insert_and_esc_leaves_it() {
+    for mut m in [floating(), windowed()] {
+        assert!(press(&mut m, "i").is_empty());
+        assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Insert);
+        let effects = press(&mut m, "<Esc>");
+        assert!(effects.is_empty(), "{effects:?}");
+        assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+        assert!(browser(&m).is_some(), "<Esc> in insert closed the tile");
+    }
+}
+
+#[test]
+fn insert_mode_forwards_every_key_but_esc() {
+    for mut m in [floating(), windowed()] {
+        let generation = browser(&m).unwrap().generation();
+        let _ = press(&mut m, "i");
+        for key in [
+            "j", "q", "i", "o", ":", "g", "<C-w>", " ", "<CR>", "<BS>", "<C-a>", "<Left>", "é",
+            "<C-z>",
+        ] {
+            let effects = press(&mut m, key);
+            assert!(!reaches_nvim(&effects), "{key} reached nvim: {effects:?}");
+            assert_eq!(
+                only_calls(&effects),
+                vec![BrowserCall::Key {
+                    generation,
+                    notation: key.to_owned(),
+                }],
+                "{key}"
+            );
+            assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Insert, "{key}");
+        }
+        assert!(press(&mut m, "<Esc>").is_empty());
+    }
+}
+
+#[test]
+fn every_documented_browser_key_answers_a_real_keystroke() {
+    for &(key, action, _) in BROWSER_KEYS {
+        for windowed_tile in [false, true] {
+            let mut m = if windowed_tile {
+                windowed()
+            } else {
+                floating()
+            };
+            let place = if windowed_tile {
+                "windowed"
+            } else {
+                "floating"
+            };
+            let generation = browser(&m).unwrap().generation();
+            let doubled = key.len() == 2 && key.chars().all(|c| c == key.chars().next().unwrap());
+            let effects = if doubled {
+                let half = &key[..1];
+                let first = press(&mut m, half);
+                assert!(first.is_empty(), "{place} {key}: {first:?}");
+                press(&mut m, half)
+            } else {
+                press(&mut m, key)
+            };
+            let sent = |call: &BrowserCall| calls(&effects).contains(call);
+            match action {
+                BrowserAction::Scroll(by) => assert!(
+                    sent(&BrowserCall::Scroll {
+                        generation,
+                        by,
+                        cell: None
+                    }),
+                    "{place} {key}: {effects:?}"
+                ),
+                BrowserAction::History(delta) => assert!(
+                    sent(&BrowserCall::History { generation, delta }),
+                    "{place} {key}: {effects:?}"
+                ),
+                BrowserAction::Reload => assert!(
+                    sent(&BrowserCall::Reload { generation }),
+                    "{place} {key}: {effects:?}"
+                ),
+                BrowserAction::Insert => {
+                    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Insert, "{place}");
+                }
+                BrowserAction::Open => {
+                    assert!(effects.is_empty(), "{place} {key}: {effects:?}");
+                    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Address, "{place}");
+                }
+                BrowserAction::Yank => assert!(
+                    effects.iter().any(|effect| matches!(
+                        effect,
+                        Effect::ClipboardWrite { lines, .. } if lines == &["https://docs.rs"]
+                    )) && effects
+                        .iter()
+                        .any(|effect| matches!(effect, Effect::Osc52Copy { .. })),
+                    "{place} {key}: {effects:?}"
+                ),
+                BrowserAction::Leave if windowed_tile => {
+                    assert!(
+                        effects
+                            .iter()
+                            .any(|e| matches!(e, Effect::Rpc(RpcCall::FocusPreviousWindow))),
+                        "{place} {key}: {effects:?}"
+                    );
+                    assert!(browser(&m).is_some(), "{place} {key} closed the tile");
+                }
+                BrowserAction::Close | BrowserAction::Leave => {
+                    assert!(stops(&effects, generation), "{place} {key}: {effects:?}");
+                    assert!(browser(&m).is_none(), "{place} {key} left the tile open");
+                }
+            }
+            assert!(!reaches_nvim(&effects), "{place} {key}: {effects:?}");
+        }
+    }
+}
+
+#[test]
+fn a_key_after_a_half_typed_double_drops_the_half() {
+    let mut m = floating();
+    let generation = browser(&m).unwrap().generation();
+    assert!(press(&mut m, "g").is_empty());
+    let effects = press(&mut m, "j");
+    assert_eq!(
+        only_calls(&effects),
+        vec![BrowserCall::Scroll {
+            generation,
+            by: BrowserScroll::Lines(1),
+            cell: None,
+        }]
+    );
+    // the `g` was spent, so one more `g` waits again
+    assert!(press(&mut m, "g").is_empty());
+}
+
+#[test]
+fn a_stale_frame_is_dropped() {
+    let mut m = model();
+    let (first, _) = started(&invoke(&mut m, "open docs.rs")).unwrap();
+    let _ = invoke(&mut m, "close");
+    let (second, _) = started(&invoke(&mut m, "open docs.rs")).unwrap();
+    assert_ne!(first, second);
+    let _ = update(
+        &mut m,
+        Msg::BrowserFrame {
+            generation: first,
+            frame: frame(1),
+        },
+    );
+    assert!(browser(&m).unwrap().frame().is_none(), "a stale frame drew");
+    let _ = update(
+        &mut m,
+        Msg::BrowserPage {
+            generation: first,
+            url: "https://old.example".to_owned(),
+            title: "Old".to_owned(),
+        },
+    );
+    assert_eq!(browser(&m).unwrap().url(), "https://docs.rs");
+    assert_eq!(browser(&m).unwrap().title(), "");
+    let _ = update(
+        &mut m,
+        Msg::BrowserFrame {
+            generation: second,
+            frame: frame(2),
+        },
+    );
+    assert_eq!(browser(&m).unwrap().frame(), Some(&frame(2)));
+    let _ = update(
+        &mut m,
+        Msg::BrowserPage {
+            generation: second,
+            url: "https://docs.rs/std".to_owned(),
+            title: "std".to_owned(),
+        },
+    );
+    assert_eq!(browser(&m).unwrap().title(), "std");
+    // an old browser's end closes nothing; the tile's own closes it once
+    let _ = update(
+        &mut m,
+        Msg::BrowserEnded {
+            generation: first,
+            reason: "view: old".to_owned(),
+        },
+    );
+    assert!(browser(&m).is_some());
+    let ended = |m: &mut Model| {
+        update(
+            m,
+            Msg::BrowserEnded {
+                generation: second,
+                reason: "view: no Chromium-family browser found".to_owned(),
+            },
+        )
+    };
+    let effects = ended(&mut m);
+    assert!(!stops(&effects, second), "an ended browser was stopped");
+    assert!(browser(&m).is_none());
+    let _ = ended(&mut m);
+    let said: Vec<String> = notices(&m)
+        .into_iter()
+        .filter(|n| n.contains("Chromium"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
+#[test]
+fn a_click_and_a_wheel_on_the_page_reach_the_page_at_their_cell() {
+    let mut m = floating();
+    let generation = browser(&m).unwrap().generation();
+    let overlay = m
+        .overlays()
+        .iter()
+        .find(|overlay| super::is_tile(&overlay.kind))
+        .unwrap();
+    let rect = m.overlay_rect(overlay);
+    let (row, col) = (rect.row + 1 + 3, rect.col + 1 + 4);
+    let pressed = update(&mut m, mouse("left", "press", row, col));
+    assert_eq!(
+        only_calls(&pressed),
+        vec![BrowserCall::Mouse {
+            generation,
+            cell: (4, 3),
+            button: "left".to_owned(),
+            action: "press".to_owned(),
+        }]
+    );
+    // the release lands on the page's edge however far the pointer went
+    let released = update(&mut m, mouse("left", "release", 0, 0));
+    assert_eq!(
+        only_calls(&released),
+        vec![BrowserCall::Mouse {
+            generation,
+            cell: (0, 0),
+            button: "left".to_owned(),
+            action: "release".to_owned(),
+        }]
+    );
+    let wheel = update(&mut m, mouse("wheel", "down", row, col));
+    assert_eq!(
+        only_calls(&wheel),
+        vec![BrowserCall::Scroll {
+            generation,
+            by: BrowserScroll::Lines(3),
+            cell: Some((4, 3)),
+        }]
+    );
+    // the page starts on the first row inside the box, and the address
+    // on the bottom edge belongs to the tile
+    let first = update(&mut m, mouse("left", "press", rect.row + 1, col));
+    assert!(
+        calls(&first)
+            .iter()
+            .any(|call| matches!(call, BrowserCall::Mouse { cell: (4, 0), .. })),
+        "{first:?}"
+    );
+    let _ = update(&mut m, mouse("left", "release", rect.row + 1, col));
+    let on_address = update(
+        &mut m,
+        mouse("left", "press", rect.row + rect.height - 1, col),
+    );
+    assert!(
+        !on_address
+            .iter()
+            .any(|effect| matches!(effect, Effect::Browser(_))),
+        "{on_address:?}"
+    );
+}
+
+#[test]
+fn a_reattach_keeps_a_floating_tile_and_a_branch_closes_it() {
+    let mut m = floating();
+    let generation = browser(&m).unwrap().generation();
+    let effects = crate::update::prepare_reattach(&mut m);
+    assert!(!stops(&effects, generation), "{effects:?}");
+    assert!(browser(&m).is_some());
+    let effects = crate::update::prepare_branch(&mut m);
+    assert!(stops(&effects, generation), "{effects:?}");
+    assert!(browser(&m).is_none());
+}
+
+#[test]
+fn o_types_an_address_on_the_edge_and_cr_opens_it_whole() {
+    for mut m in [floating(), windowed()] {
+        let generation = browser(&m).unwrap().generation();
+        let mut effects = press(&mut m, "o");
+        for key in [
+            "e", "x", ".", "c", "o", "/", "a", "<Bar>", "!", "t", "\"", "q", "<Space>", "z",
+        ] {
+            effects.extend(press(&mut m, key));
+        }
+        assert_eq!(browser(&m).unwrap().typed(), "ex.co/a|!t\"q z");
+        effects.extend(press(&mut m, "<CR>"));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Rpc(_))),
+            "the address went through nvim: {effects:?}"
+        );
+        assert_eq!(
+            calls(&effects),
+            vec![BrowserCall::Navigate {
+                generation,
+                url: "https://ex.co/a|!t\"q%20z".to_owned(),
+            }]
+        );
+        assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+        assert_eq!(browser(&m).unwrap().url(), "https://ex.co/a|!t\"q%20z");
+    }
+}
+
+#[test]
+fn a_pasted_address_is_taken_whole_and_esc_drops_it() {
+    for mut m in [floating(), windowed()] {
+        let _ = press(&mut m, "o");
+        let pasted = update(
+            &mut m,
+            Msg::Paste("https://example.com/a|b\"c\n".to_owned()),
+        );
+        assert!(pasted.is_empty(), "{pasted:?}");
+        let effects = press(&mut m, "<CR>");
+        assert_eq!(navigated(&effects), ["https://example.com/a|b\"c"]);
+        // `<Esc>` drops what was typed and keeps the tile open
+        let _ = press(&mut m, "o");
+        let _ = press(&mut m, "x");
+        let effects = press(&mut m, "<Esc>");
+        assert!(effects.is_empty(), "{effects:?}");
+        assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+        assert_eq!(browser(&m).unwrap().url(), "https://example.com/a|b\"c");
+        // a refused address opens nothing, says why, and leaves the mode
+        let _ = press(&mut m, "o");
+        let _ = update(&mut m, Msg::Paste("file:///etc/passwd".to_owned()));
+        let effects = press(&mut m, "<CR>");
+        assert!(navigated(&effects).is_empty(), "{effects:?}");
+        assert!(
+            notices(&m).iter().any(|n| n.contains("file:")),
+            "{:?} {effects:?}",
+            notices(&m)
+        );
+        assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    }
+}
+
+#[test]
+fn ctrl_z_in_insert_mode_goes_to_the_page() {
+    for mut m in [floating(), windowed()] {
+        let generation = browser(&m).unwrap().generation();
+        let _ = press(&mut m, "i");
+        let effects = press(&mut m, "<C-z>");
+        assert_eq!(
+            only_calls(&effects),
+            vec![BrowserCall::Key {
+                generation,
+                notation: "<C-z>".to_owned(),
+            }]
+        );
+    }
+}
+
+#[test]
+fn esc_after_a_half_typed_double_drops_only_the_half() {
+    for mut m in [floating(), windowed()] {
+        for half in ["g", "y"] {
+            assert!(press(&mut m, half).is_empty());
+            let effects = press(&mut m, "<Esc>");
+            assert!(effects.is_empty(), "{half}: {effects:?}");
+            assert!(browser(&m).is_some(), "{half} then <Esc> closed the tile");
+            // nothing is held after it
+            let effects = press(&mut m, "g");
+            assert!(effects.is_empty(), "{effects:?}");
+            let _ = press(&mut m, "<Esc>");
+        }
+    }
+}
+
+#[test]
+fn y_then_g_drops_the_y_and_waits_on_the_g() {
+    let mut m = floating();
+    let generation = browser(&m).unwrap().generation();
+    assert!(press(&mut m, "y").is_empty());
+    assert!(press(&mut m, "g").is_empty());
+    let effects = press(&mut m, "g");
+    assert_eq!(
+        only_calls(&effects),
+        vec![BrowserCall::Scroll {
+            generation,
+            by: BrowserScroll::Top,
+            cell: None,
+        }]
+    );
+}
+
+#[test]
+fn a_window_chord_after_a_half_typed_double_is_the_windows() {
+    let mut m = windowed();
+    let width = m.surfaces.layout(NativeSurface::Browser).size;
+    assert!(press(&mut m, "g").is_empty());
+    let _ = press(&mut m, "<C-w>");
+    let effects = press(&mut m, ">");
+    assert_ne!(
+        m.surfaces.layout(NativeSurface::Browser).size,
+        width,
+        "{effects:?}"
+    );
+    assert!(
+        !calls(&effects)
+            .iter()
+            .any(|call| matches!(call, BrowserCall::Scroll { .. })),
+        "{effects:?}"
+    );
+    assert!(browser(&m).is_some());
+    // the `g` was dropped, so `g` alone waits again
+    assert!(press(&mut m, "g").is_empty());
+}
+
+#[test]
+fn a_press_on_a_windowed_page_moves_the_keyboard_to_the_tile() {
+    let mut m = windowed();
+    let generation = browser(&m).unwrap().generation();
+    cursor_leaves(&mut m);
+    let area = super::page_area(&m).unwrap();
+    let effects = update(&mut m, mouse("left", "press", area.row + 1, area.col + 2));
+    assert!(
+        calls(&effects).contains(&BrowserCall::Mouse {
+            generation,
+            cell: (2, 1),
+            button: "left".to_owned(),
+            action: "press".to_owned(),
+        }),
+        "{effects:?}"
+    );
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::OpenNativeWindow {
+                surface: NativeSurface::Browser,
+                enter: true,
+                ..
+            })
+        )),
+        "{effects:?}"
+    );
+    // a tile already holding the keyboard is not entered again
+    let mut m = windowed();
+    let effects = update(&mut m, mouse("left", "press", area.row + 1, area.col + 2));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Rpc(RpcCall::OpenNativeWindow { .. }))),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_press_on_a_floating_page_under_another_float_raises_the_tile() {
+    let mut m = floating();
+    let generation = browser(&m).unwrap().generation();
+    cover(&mut m);
+    assert!(!matches!(
+        m.focused_overlay().map(|o| &o.kind),
+        Some(crate::model::OverlayKind::Browser(_))
+    ));
+    let area = super::page_area(&m).unwrap();
+    let effects = update(&mut m, mouse("left", "press", area.row, area.col));
+    assert!(
+        calls(&effects).contains(&BrowserCall::Mouse {
+            generation,
+            cell: (0, 0),
+            button: "left".to_owned(),
+            action: "press".to_owned(),
+        }),
+        "{effects:?}"
+    );
+    assert!(matches!(
+        m.focused_overlay().map(|o| &o.kind),
+        Some(crate::model::OverlayKind::Browser(_))
+    ));
+    assert!(browser(&m).unwrap().pressed(), "the press was forgotten");
+    // under a prompt, the raised tile stays beneath it
+    let mut m = floating();
+    cover(&mut m);
+    let _ = m.push_overlay(
+        crate::native::geometry::OverlayBox::new(20, 20),
+        trust_prompt(),
+    );
+    let _ = update(&mut m, mouse("left", "press", area.row, area.col));
+    let kinds: Vec<_> = m.overlays().iter().map(|o| &o.kind).collect();
+    assert!(
+        matches!(
+            kinds[..],
+            [
+                ..,
+                crate::model::OverlayKind::Browser(_),
+                crate::model::OverlayKind::Prompt(_)
+            ]
+        ),
+        "{kinds:?}"
+    );
+}
+
+#[test]
+fn a_float_over_the_page_takes_the_click() {
+    for mut m in [floating(), windowed()] {
+        cover(&mut m);
+        let covered = m
+            .overlays()
+            .last()
+            .map(|overlay| m.overlay_rect(overlay))
+            .unwrap();
+        let area = super::page_area(&m).unwrap();
+        let (row, col) = (covered.row + 1, covered.col.max(area.col) + 1);
+        assert!(area.contains(row, col));
+        let effects = update(&mut m, mouse("left", "press", row, col));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Browser(_))),
+            "{effects:?}"
+        );
+    }
+}
+
+#[test]
+fn a_terminal_resize_tells_the_browser_the_new_size() {
+    for mut m in [floating(), windowed()] {
+        let generation = browser(&m).unwrap().generation();
+        let effects = update(
+            &mut m,
+            Msg::Resized {
+                width: 120,
+                height: 40,
+            },
+        );
+        let px = super::tile_px(&m);
+        assert_ne!(px, (0, 0));
+        let resized: Vec<_> = calls(&effects)
+            .into_iter()
+            .filter(|call| matches!(call, BrowserCall::Resize { .. }))
+            .collect();
+        if m.surfaces.windowed(NativeSurface::Browser) {
+            // the window keeps its size until nvim lays it out again
+            assert!(resized.is_empty(), "{effects:?}");
+        } else {
+            assert_eq!(resized, vec![BrowserCall::Resize { generation, px }]);
+        }
+        let again = update(
+            &mut m,
+            Msg::Resized {
+                width: 120,
+                height: 40,
+            },
+        );
+        assert!(
+            !calls(&again)
+                .iter()
+                .any(|call| matches!(call, BrowserCall::Resize { .. })),
+            "{again:?}"
+        );
+    }
+}
+
+#[test]
+fn nvim_closing_the_tiles_window_stops_the_browser_once() {
+    let mut m = windowed();
+    let generation = browser(&m).unwrap().generation();
+    let effects = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: BROWSER_GRID },
+            UiEvent::GridDestroy { grid: BROWSER_GRID },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(stop_count(&effects, generation), 1, "{effects:?}");
+    assert!(browser(&m).is_none());
+    let later = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: BROWSER_GRID },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(stop_count(&later, generation), 0, "{later:?}");
+}
+
+#[test]
+fn a_restart_keeps_a_windowed_tile_and_reopens_its_window() {
+    let mut m = windowed();
+    let generation = browser(&m).unwrap().generation();
+    let closed = crate::update::forget_native_windows(&mut m);
+    assert_eq!(stop_count(&closed, generation), 0, "{closed:?}");
+    m.engine.forget_overlays();
+    m.forget_engine_windows();
+    let reopened = update(
+        &mut m,
+        Msg::EngineRequest(crate::msg::EngineRequest::VimEnter {
+            token: crate::msg::ReplyToken { msgid: 99 },
+            leader: crate::msg::DEFAULT_MAPLEADER.to_string(),
+        }),
+    );
+    assert!(
+        reopened.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::OpenNativeWindow {
+                surface: NativeSurface::Browser,
+                ..
+            })
+        )),
+        "{reopened:?}"
+    );
+    assert!(started(&reopened).is_none(), "{reopened:?}");
+    assert_eq!(browser(&m).map(|s| s.generation()), Some(generation));
+}
+
+#[test]
+fn a_reattach_stops_a_windowed_tile_once() {
+    let mut m = windowed();
+    let generation = browser(&m).unwrap().generation();
+    let effects = crate::update::prepare_reattach(&mut m);
+    assert_eq!(stop_count(&effects, generation), 1, "{effects:?}");
+    assert!(browser(&m).is_none());
+}
+
+#[test]
+fn a_reattach_keeps_the_two_floating_tiles_in_their_order() {
+    use crate::model::OverlayKind;
+    let order = |m: &Model| -> Vec<&'static str> {
+        m.overlays()
+            .iter()
+            .filter_map(|overlay| match overlay.kind {
+                OverlayKind::Media(_) => Some("media"),
+                OverlayKind::Browser(_) => Some("browser"),
+                _ => None,
+            })
+            .collect()
+    };
+    let media = || {
+        OverlayKind::Media(
+            crate::native::media_view::MediaViewState::open(vec![std::path::PathBuf::from(
+                "a.flac",
+            )])
+            .unwrap(),
+        )
+    };
+    // the browser under the media tile
+    let mut m = floating();
+    let _ = m.push_overlay(crate::native::geometry::OverlayBox::new(50, 50), media());
+    assert_eq!(order(&m), ["browser", "media"]);
+    let _ = crate::update::prepare_reattach(&mut m);
+    assert_eq!(order(&m), ["browser", "media"]);
+    // and over it
+    let mut m = model();
+    let _ = m.push_overlay(crate::native::geometry::OverlayBox::new(50, 50), media());
+    let _ = invoke(&mut m, "open docs.rs");
+    assert_eq!(order(&m), ["media", "browser"]);
+    let _ = crate::update::prepare_reattach(&mut m);
+    assert_eq!(order(&m), ["media", "browser"]);
+}
+
+#[test]
+fn ended_on_a_windowed_tile_closes_its_window() {
+    let mut m = windowed();
+    let generation = browser(&m).unwrap().generation();
+    let effects = update(
+        &mut m,
+        Msg::BrowserEnded {
+            generation,
+            reason: "view: gone".to_owned(),
+        },
+    );
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Rpc(RpcCall::CloseNativeWindow { win }) if *win == BROWSER_WIN.0
+        )),
+        "{effects:?}"
+    );
+    assert_eq!(stop_count(&effects, generation), 0);
+    assert!(browser(&m).is_none());
+}
+
+#[test]
+fn focus_keeps_the_tile_under_a_topmost_prompt() {
+    let mut m = floating();
+    let _ = m.push_overlay(
+        crate::native::geometry::OverlayBox::new(20, 20),
+        trust_prompt(),
+    );
+    let _ = invoke(&mut m, "focus");
+    assert!(matches!(
+        m.overlays().last().map(|o| &o.kind),
+        Some(crate::model::OverlayKind::Prompt(_))
+    ));
+    assert!(browser(&m).is_some());
+}

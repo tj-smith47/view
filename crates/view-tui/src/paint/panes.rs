@@ -378,6 +378,18 @@ fn native_pane_content(
                 }),
                 _ => None,
             }),
+        // the page once the browser has drawn it, and an empty pane until
+        // then, the title and the address standing on the tile's edges
+        NativeSurface::Browser => model
+            .overlays()
+            .iter()
+            .find_map(|overlay| match &overlay.kind {
+                OverlayKind::Browser(state) => Some(match state.frame() {
+                    Some(frame) => LayerKind::Live(frame.clone()),
+                    None => LayerKind::Stream(view_surface::browser_frame(state, width)),
+                }),
+                _ => None,
+            }),
         // `NativeSurface` is `#[non_exhaustive]`: every variant this crate
         // knows about is matched above, so a future one paints nothing
         // until its own arm lands here.

@@ -514,10 +514,11 @@ pub(super) fn close_view_surfaces(model: &mut Model) -> Vec<Effect> {
     if model.close_tree() {
         effects.push(Effect::TreeClose);
     }
-    // a windowed viewer or media tile takes no keyboard, so the pops below
-    // would leave it on the stack
+    // a windowed viewer, media tile or browser takes no keyboard, so the
+    // pops below would leave it on the stack
     model.close_image_viewer();
     effects.extend(super::media::close_media_state(model));
+    effects.extend(super::browser::close_browser_state(model));
     while let Some(overlay) = model.pop_focused_overlay() {
         if let OverlayKind::Picker(p) = &overlay.kind {
             effects.extend(super::picker_far::close(p.source()));

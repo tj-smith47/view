@@ -218,7 +218,7 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
         let _ = model.engine.messages.dismiss_answered_prompt();
         model.dirty = true;
     }
-    if notation == SUSPEND_KEY && holds_the_keyboard(model) {
+    if notation == SUSPEND_KEY && holds_the_keyboard(model) && !super::browser::takes_text(model) {
         return suspend(model);
     }
     if matches!(model.focus(), Focus::Pane(_)) {
@@ -302,6 +302,7 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
         Focus::Pane(NativeSurface::Media) => {
             sequence_key(model, notation, modal_was_open, super::media::media_key)
         }
+        Focus::Pane(NativeSurface::Browser) => browser_tile_key(model, notation, modal_was_open),
         Focus::Native(_) => match model.focused_overlay_mut().map(|ov| &mut ov.kind) {
             // an nvim-relayed prompt answers by feeding the engine a
             // keystroke -- the engine is blocked in its own input
@@ -411,6 +412,7 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
             Some(OverlayKind::Media(_)) => {
                 sequence_key(model, notation, modal_was_open, super::media::media_key)
             }
+            Some(OverlayKind::Browser(_)) => browser_tile_key(model, notation, modal_was_open),
             // the key belongs to the overlay on top of the stack,
             // and no other overlay kind carries a key handler yet,
             // so consuming it is the whole of that routing. <Esc>
@@ -562,12 +564,18 @@ fn sequence_answer(model: &Model) -> Option<Answer> {
         Focus::Pane(NativeSurface::Notifications) => Some(surfaces::notifications_pane_key),
         Focus::Pane(NativeSurface::Image) => Some(super::image::viewer_key),
         Focus::Pane(NativeSurface::Media) => Some(super::media::media_key),
+        Focus::Pane(NativeSurface::Browser) if !super::browser::takes_text(model) => {
+            Some(super::browser::browser_key)
+        }
         Focus::Native(_) => match &model.focused_overlay()?.kind {
             OverlayKind::Tree(_) => Some(surfaces::tree_key),
             OverlayKind::MessageHistory(_) => Some(message_history_key),
             OverlayKind::KeyLog(_) => Some(super::key_log::key),
             OverlayKind::Image(_) => Some(super::image::viewer_key),
             OverlayKind::Media(_) => Some(super::media::media_key),
+            OverlayKind::Browser(_) if !super::browser::takes_text(model) => {
+                Some(super::browser::browser_key)
+            }
             _ => None,
         },
         _ => None,
@@ -703,10 +711,10 @@ pub(super) fn expire_sequence(model: &mut Model, generation: u64) -> Vec<Effect>
 /// window, so a verb acting on the focused tile acts on the surface. A
 /// floating surface is left first, the way its `<Esc>` leaves it, so a
 /// verb that moves the cursor or the tabpage takes the keyboard with it.
-/// Three stay: a surface invoking its own feature, whose toggle is what
+/// Four stay: a surface invoking its own feature, whose toggle is what
 /// closes it, a panel with a permission request waiting, whose `<Esc>`
-/// would cancel the request, and the media tile, whose `<Esc>` would stop
-/// the music.
+/// would cancel the request, the media tile, whose `<Esc>` would stop the
+/// music, and the browser tile, whose `<Esc>` would close the page.
 ///
 /// A window-command prefix the tree or a panel was holding, with its count
 /// or `g`, is dropped: none of it reaches nvim, so the chord runs as its
@@ -727,6 +735,10 @@ fn forward_invocation(
         && focused_feature(model) != feature
         && !permission_owns_the_keys(model)
         && !floating_media_focused(model)
+        && !matches!(
+            model.focused_overlay().map(|ov| &ov.kind),
+            Some(OverlayKind::Browser(_))
+        )
     {
         effects.extend(route_key(model, "<Esc>".to_string(), modal_was_open));
     }
@@ -737,6 +749,17 @@ fn forward_invocation(
         effects.push(Effect::Rpc(RpcCall::ConfirmWindowLeave));
     }
     effects
+}
+
+/// A key for the browser tile: in insert mode the page's and while an
+/// address is typed the address's, whatever it is, and in normal mode the
+/// tile's own, with a key sequence nvim maps tried as from any surface
+/// that types no text.
+fn browser_tile_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<Effect> {
+    if super::browser::takes_text(model) {
+        return super::browser::browser_key(model, &notation).unwrap_or_default();
+    }
+    sequence_key(model, notation, modal_was_open, super::browser::browser_key)
 }
 
 /// Whether the floating media tile holds the keyboard.

@@ -1007,6 +1007,21 @@ mode = "auto"              # auto | pane | handoff -- pane plays in the
                            # the player, auto takes the tile where the
                            # player library is found
 
+[ui.surfaces.browser]
+placement = "overlay"      # overlay | windowed -- the browser tile
+anchor = "center"          # overlay: center; windowed: left | right
+size = 70                  # share of the terminal; 50 when windowed
+
+[browser]
+enabled = true             # false: :View browser answers with a notice
+binary = "chromium"        # optional; otherwise the first Chromium-family
+                           # browser on PATH or in the macOS application
+                           # folders
+profile = "ephemeral"      # ephemeral | persistent -- persistent keeps
+                           # logins in view's state directory
+home = "about:blank"       # http, https or about:blank; a bare host
+                           # opens over https
+
 [engine]
 nvim_bin = "bundled"       # "bundled" | absolute path
 detachable = false         # true: every launch is a session that survives detach

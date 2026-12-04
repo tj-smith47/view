@@ -6,7 +6,7 @@ use super::surfaces::{
     self, notice_ai_disabled, open_ai_panel, open_picker, toggle_ai_panel,
     toggle_notifications_stream, toggle_tree_sidebar,
 };
-use super::{dvr, fleet, key_log, look, resize, review};
+use super::{browser, dvr, fleet, key_log, look, resize, review};
 use crate::model::Model;
 use crate::msg::{Effect, RpcCall};
 use crate::native::mappings::FLEET_VERBS;
@@ -202,6 +202,9 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
     }
     if feature == "session" && verb == "detach" {
         return session_detach(model);
+    }
+    if feature == "browser" {
+        return browser::invoke(model, &verb);
     }
     // a bare `:View` asks for nothing, and nvim's completion for
     // `:View` lists every registered form, so the line reopened

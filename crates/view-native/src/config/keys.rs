@@ -36,7 +36,8 @@ pub struct ConfigKey {
 
 /// Every key a user may set in `view.toml`, grouped by table:
 /// `[ui]`, `[ui.surfaces.<surface>]`, `[engine]`, `[native]`, `[keys]`,
-/// `[supervision]`, `[dvr]`, `[media]`, `[image]`, `[ai]`, `[ai.review]`.
+/// `[supervision]`, `[dvr]`, `[media]`, `[image]`, `[browser]`, `[ai]`,
+/// `[ai.review]`.
 ///
 /// The scope is the shipped example's own: every key that file documents
 /// has a row here, and a row here is a key that file documents
@@ -329,6 +330,32 @@ pub fn keys() -> &'static [ConfigKey] {
                 derived: Some("true"),
             },
             ConfigKey {
+                table: "browser",
+                key: "enabled",
+                flag: None,
+                derived: Some("true"),
+            },
+            ConfigKey {
+                table: "browser",
+                key: "binary",
+                flag: None,
+                // searched for on `PATH` and in the application folders when
+                // the tile opens, so no fixed text names it
+                derived: None,
+            },
+            ConfigKey {
+                table: "browser",
+                key: "profile",
+                flag: None,
+                derived: Some("ephemeral"),
+            },
+            ConfigKey {
+                table: "browser",
+                key: "home",
+                flag: None,
+                derived: Some("about:blank"),
+            },
+            ConfigKey {
                 table: "ai",
                 key: "enabled",
                 flag: None,
@@ -474,6 +501,7 @@ mod tests {
                 "ui.surfaces.notifications",
                 "ui.surfaces.image",
                 "ui.surfaces.media",
+                "ui.surfaces.browser",
                 "engine",
                 "native",
                 "keys",
@@ -482,6 +510,7 @@ mod tests {
                 "dvr",
                 "media",
                 "image",
+                "browser",
                 "ai",
                 "ai.review"
             ],

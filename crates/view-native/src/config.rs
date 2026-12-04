@@ -19,6 +19,7 @@
 //! list written out here, so a feature can never exist in the table and be
 //! unspellable in config.
 
+mod browser;
 mod dvr;
 mod image;
 mod keys;
@@ -32,6 +33,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub use browser::{BrowserProfile, BrowserSettings, BrowserTable};
 pub use dvr::{DvrConfig, DvrTable};
 pub use image::ImageTable;
 pub use keys::{env_name, keys, ConfigKey};
@@ -100,6 +102,8 @@ struct ViewFile {
     #[serde(default)]
     image: ImageTable,
     #[serde(default)]
+    browser: BrowserTable,
+    #[serde(default)]
     keys: KeysTable,
     #[serde(default)]
     engine: EngineTable,
@@ -167,6 +171,8 @@ struct SurfacesTable {
     image: SurfaceTable,
     #[serde(default)]
     media: SurfaceTable,
+    #[serde(default)]
+    browser: SurfaceTable,
 }
 
 impl SurfacesTable {
@@ -186,6 +192,7 @@ impl SurfacesTable {
             &self.notifications,
             &self.image,
             &self.media,
+            &self.browser,
         ];
         tables
             .get(surface.index())
@@ -1159,6 +1166,8 @@ pub struct ViewConfig {
     media_file: MediaTable,
     /// The `[image]` table as the document wrote it.
     image_file: ImageTable,
+    /// The `[browser]` table as the document wrote it.
+    browser_file: BrowserTable,
     /// The `[keys]` table's resolved answers.
     pub keys: KeysConfig,
     /// The `[engine]` table's answers. Crate-private, unlike its
@@ -1190,6 +1199,7 @@ impl ViewConfig {
             dvr_file: DvrTable::default(),
             media_file: MediaTable::default(),
             image_file: ImageTable::default(),
+            browser_file: BrowserTable::default(),
             keys: KeysConfig::default(),
             engine: EngineFile::default(),
             ui: UiFile::default(),
@@ -1238,6 +1248,7 @@ impl ViewConfig {
             dvr_file: file.dvr.clone(),
             media_file: file.media.clone(),
             image_file: file.image.clone(),
+            browser_file: file.browser.clone(),
             keys: KeysConfig {
                 bindings,
                 notices,
@@ -1524,42 +1535,35 @@ fn spelled_keys(file: &ViewFile) -> Vec<(&'static str, &'static str)> {
             spelled.push(("keys.desktop", chord.id));
         }
     }
-    if file.supervision.auto_restart.is_some() {
-        spelled.push(("supervision", "auto_restart"));
-    }
-    if file.dvr.enabled.is_some() {
-        spelled.push(("dvr", "enabled"));
-    }
-    if file.dvr.max_mb.is_some() {
-        spelled.push(("dvr", "max_mb"));
-    }
-    if file.media.enabled.is_some() {
-        spelled.push(("media", "enabled"));
-    }
-    if file.media.player.is_some() {
-        spelled.push(("media", "player"));
-    }
-    if file.media.mode.is_some() {
-        spelled.push(("media", "mode"));
-    }
-    if file.image.enabled.is_some() {
-        spelled.push(("image", "enabled"));
-    }
-    // the wire value's presence, not the resolved one's: `nvim_bin =
-    // "bundled"` resolves to the same absent path a missing key does, and
-    // only one of the two is the file's own answer
-    if file.engine.nvim_bin.is_some() {
-        spelled.push(("engine", "nvim_bin"));
-    }
-    if file.engine.appname.is_some() {
-        spelled.push(("engine", "appname"));
-    }
-    if file.engine.single_grid.is_some() {
-        spelled.push(("engine", "single_grid"));
-    }
-    if file.engine.detachable.is_some() {
-        spelled.push(("engine", "detachable"));
-    }
+    let set = [
+        (
+            "supervision",
+            "auto_restart",
+            file.supervision.auto_restart.is_some(),
+        ),
+        ("dvr", "enabled", file.dvr.enabled.is_some()),
+        ("dvr", "max_mb", file.dvr.max_mb.is_some()),
+        ("media", "enabled", file.media.enabled.is_some()),
+        ("media", "player", file.media.player.is_some()),
+        ("media", "mode", file.media.mode.is_some()),
+        ("image", "enabled", file.image.enabled.is_some()),
+        ("browser", "enabled", file.browser.enabled.is_some()),
+        ("browser", "binary", file.browser.binary.is_some()),
+        ("browser", "profile", file.browser.profile.is_some()),
+        ("browser", "home", file.browser.home.is_some()),
+        // the wire value's presence, not the resolved one's: `nvim_bin =
+        // "bundled"` resolves to the same absent path a missing key does, and
+        // only one of the two is the file's own answer
+        ("engine", "nvim_bin", file.engine.nvim_bin.is_some()),
+        ("engine", "appname", file.engine.appname.is_some()),
+        ("engine", "single_grid", file.engine.single_grid.is_some()),
+        ("engine", "detachable", file.engine.detachable.is_some()),
+    ];
+    spelled.extend(
+        set.into_iter()
+            .filter(|&(.., set)| set)
+            .map(|(table, key, _)| (table, key)),
+    );
     if file.ui.tier.is_some() {
         spelled.push(("ui", "tier"));
     }
@@ -1819,7 +1823,7 @@ mod tests {
     /// Hand-written, and unavoidably so: it is a transcription of the spec,
     /// which no build artifact carries. What is *not* hand-written is which
     /// of them this build reads -- see [`loaded_tables`].
-    static SPECIFIED_TABLES: [&str; 19] = [
+    static SPECIFIED_TABLES: [&str; 21] = [
         "native",
         "keys",
         "keys.desktop",
@@ -1827,6 +1831,7 @@ mod tests {
         "dvr",
         "media",
         "image",
+        "browser",
         "engine",
         "ui",
         "ui.tokens",
@@ -1837,6 +1842,7 @@ mod tests {
         "ui.surfaces.notifications",
         "ui.surfaces.image",
         "ui.surfaces.media",
+        "ui.surfaces.browser",
         "ai",
         "ai.review",
     ];
@@ -2117,6 +2123,10 @@ mod tests {
             ("media", "player") => "\"/opt/mpv\"",
             ("media", "mode") => "\"handoff\"",
             ("image", "enabled") => "false",
+            ("browser", "enabled") => "false",
+            ("browser", "binary") => "\"/opt/chromium\"",
+            ("browser", "profile") => "\"persistent\"",
+            ("browser", "home") => "\"https://docs.rs\"",
             ("ui", "tier") => "\"basic\"",
             ("ui", "theme") => "\"gruvbox\"",
             ("ui", "panes") => "\"nvim\"",

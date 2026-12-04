@@ -73,8 +73,9 @@ pub enum Detection {
         /// What was looked for, in search order: the `PATH` names, then
         /// each bundle executable path under the roots.
         searched: Vec<String>,
-        /// Why no search ran at all, `None` when one did and found nothing.
-        reason: Option<&'static str>,
+        /// Why no search ran at all, or why the configured binary will not
+        /// do, `None` when a search ran and found nothing.
+        reason: Option<String>,
     },
     /// A browser may exist but will not be run; the text says why and what
     /// to do.
@@ -83,7 +84,10 @@ pub enum Detection {
 
 /// Which browser the tile would drive.
 ///
-/// `configured` is `[browser] binary`, used as named. Otherwise the first
+/// `configured` is `[browser] binary`, used as named when it is an
+/// executable file (a bare name is looked for on `path_var`), and answered
+/// [`Detection::Absent`] with a reason naming it when it is not. Otherwise
+/// the first
 /// of [`CHROMIUM_NAMES`] found as an executable file in an absolute
 /// directory of `path_var` wins (relative entries are skipped), then the
 /// first [`MACOS_BUNDLES`] executable under each of `roots` in order (the caller
@@ -109,7 +113,7 @@ fn detect_on(
     if windows {
         return Detection::Absent {
             searched: Vec::new(),
-            reason: Some(WINDOWS_ABSENT),
+            reason: Some(WINDOWS_ABSENT.to_owned()),
         };
     }
     if euid_is_root {
@@ -117,13 +121,23 @@ fn detect_on(
     }
     if let Some(named) = configured {
         let resolved = if names_a_path(named) {
-            Some(named.to_path_buf())
+            Some(named.to_path_buf()).filter(|path| is_executable(path))
         } else {
             on_path(named, path_var)
         };
-        return Detection::Found {
-            path: named.to_path_buf(),
-            confinement: resolved.as_deref().and_then(confinement_of),
+        return match resolved {
+            Some(resolved) => Detection::Found {
+                path: named.to_path_buf(),
+                confinement: confinement_of(&resolved),
+            },
+            None => Detection::Absent {
+                searched: vec![named.display().to_string()],
+                reason: Some(format!(
+                    "view: [browser] binary is {}, which is no program view can run. Install \
+                     chromium, or set [browser] binary to the path of a Chromium-family browser",
+                    named.display()
+                )),
+            },
         };
     }
     let bundles = roots.iter().flat_map(|root| {
@@ -257,7 +271,7 @@ pub fn notice(detection: &Detection) -> Option<String> {
         Detection::Absent {
             reason: Some(reason),
             ..
-        } => Some((*reason).to_string()),
+        } => Some(reason.clone()),
         Detection::Absent {
             searched,
             reason: None,
@@ -449,35 +463,68 @@ mod tests {
     #[test]
     fn a_configured_binary_is_used_as_named() {
         let dir = scratch("configured");
-        touch(&dir.join("chromium"));
-        let path = path_of(&[&dir]);
-        for named in ["/opt/odd/my-chrome", "my-chrome", "relative/dir/chrome"] {
+        touch(&dir.join("bin/my-chrome"));
+        touch(&dir.join("opt/odd/my-chrome"));
+        let path = path_of(&[&dir.join("bin")]);
+        let absolute = dir.join("opt/odd/my-chrome");
+        for named in [absolute.as_path(), Path::new("my-chrome")] {
             assert_eq!(
-                detect_on(false, Some(Path::new(named)), Some(&path), &[], false),
+                detect_on(false, Some(named), Some(&path), &[], false),
                 Detection::Found {
-                    path: PathBuf::from(named),
+                    path: named.to_path_buf(),
                     confinement: None
                 },
-                "{named}"
+                "{}",
+                named.display()
+            );
+            assert_eq!(
+                notice(&detect_on(false, Some(named), Some(&path), &[], false)),
+                None
             );
         }
+        // a confined browser is flagged when named
+        let flatpak = dir.join("flatpak/exports/bin/org.chromium.Chromium");
+        touch(&flatpak);
         assert_eq!(
-            detect_on(
-                false,
-                Some(Path::new("/snap/bin/chromium")),
-                None,
-                &[],
-                false
-            ),
+            detect_on(false, Some(&flatpak), None, &[], false),
             Detection::Found {
-                path: PathBuf::from("/snap/bin/chromium"),
-                confinement: Some(Confinement::Snap)
+                path: flatpak.clone(),
+                confinement: Some(Confinement::Flatpak)
             }
         );
-        assert_eq!(
-            notice(&detect_on(false, Some(Path::new("x")), None, &[], false)),
-            None
-        );
+    }
+
+    #[test]
+    fn a_configured_binary_that_cannot_run_is_absent_naming_it() {
+        let dir = scratch("configured-missing");
+        let path = path_of(&[&dir]);
+        let missing = dir.join("no/such/chrome");
+        let mut cases = vec![missing.clone(), PathBuf::from("not-on-path-chrome")];
+        #[cfg(unix)]
+        {
+            let unrunnable_file = dir.join("plain/chrome");
+            unrunnable(&unrunnable_file);
+            cases.push(unrunnable_file);
+            cases.push(dir.join("plain"));
+        }
+        for named in cases {
+            let found = detect_on(false, Some(&named), Some(&path), &[], false);
+            assert!(
+                matches!(
+                    &found,
+                    Detection::Absent {
+                        reason: Some(_),
+                        ..
+                    }
+                ),
+                "{}: {found:?}",
+                named.display()
+            );
+            let line = notice(&found).unwrap();
+            assert!(line.starts_with("view: "), "{line}");
+            assert!(line.contains(&named.display().to_string()), "{line}");
+            assert!(line.contains("[browser] binary"), "{line}");
+        }
     }
 
     #[test]
@@ -540,7 +587,7 @@ mod tests {
             found,
             Detection::Absent {
                 searched: Vec::new(),
-                reason: Some(WINDOWS_ABSENT)
+                reason: Some(WINDOWS_ABSENT.to_owned())
             }
         );
         assert_eq!(notice(&found).as_deref(), Some(WINDOWS_ABSENT));

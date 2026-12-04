@@ -80,6 +80,7 @@ impl Model {
             OverlayKind::MessageHistory(_) => !self.surfaces.windowed(NativeSurface::Notifications),
             OverlayKind::Image(_) => !self.surfaces.windowed(NativeSurface::Image),
             OverlayKind::Media(_) => !self.surfaces.windowed(NativeSurface::Media),
+            OverlayKind::Browser(_) => !self.surfaces.windowed(NativeSurface::Browser),
             _ => true,
         }
     }
@@ -255,6 +256,19 @@ impl Model {
             .position(|overlay| matches!(overlay.kind, OverlayKind::Media(_)))?;
         match self.take_overlay_at(pos).kind {
             OverlayKind::Media(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    /// Closes the browser tile, wherever it sits in the stack, and returns
+    /// its state.
+    pub fn close_browser_tile(&mut self) -> Option<crate::native::browser_view::BrowserState> {
+        let pos = self
+            .overlays
+            .iter()
+            .position(|overlay| matches!(overlay.kind, OverlayKind::Browser(_)))?;
+        match self.take_overlay_at(pos).kind {
+            OverlayKind::Browser(state) => Some(state),
             _ => None,
         }
     }

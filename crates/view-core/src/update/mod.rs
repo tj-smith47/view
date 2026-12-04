@@ -63,6 +63,7 @@ const _: () = assert!(
 mod ai;
 mod ai_fs;
 mod bridge;
+pub(crate) mod browser;
 pub(crate) mod dvr;
 mod fleet;
 mod hand_off;
@@ -151,15 +152,28 @@ pub fn prepare_branch(model: &mut Model) -> Vec<Effect> {
 /// Readies the model for an engine attached in place of the one that left
 /// it: what a branch closes, with no surface to reopen, since the server
 /// kept every buffer and window, and no glyph predicted for the engine that
-/// left. A floating media tile stays open and its music plays on.
+/// left. A floating media tile stays open and its music plays on, and a
+/// floating browser tile keeps its page, the two in the order they stood.
 #[must_use]
 pub fn prepare_reattach(model: &mut Model) -> Vec<Effect> {
     model.speculate.reset_epoch();
+    let at = |model: &Model, tile: fn(&OverlayKind) -> bool| {
+        model.overlays().iter().position(|o| tile(&o.kind))
+    };
+    let media_below = at(model, |kind| matches!(kind, OverlayKind::Media(_)))
+        < at(model, |kind| matches!(kind, OverlayKind::Browser(_)));
     // a windowed tile still stops: only a restart's `VimEnter` would open
     // its window again, and an attach after `:connect` sends none
     let floating = media::take_floating(model);
+    let page = browser::take_floating(model);
     let effects = prepare_branch(model);
-    media::restore_floating(model, floating);
+    if media_below {
+        media::restore_floating(model, floating);
+        browser::restore_floating(model, page);
+    } else {
+        browser::restore_floating(model, page);
+        media::restore_floating(model, floating);
+    }
     effects
 }
 
@@ -223,6 +237,7 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
     hand_off::note_focus_hand_off(model, &mut effects);
     image::close_unheld_hover(model);
     effects.extend(media::resize(model));
+    effects.extend(browser::resize(model));
     effects
 }
 
@@ -443,6 +458,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
                     | NativeSurface::Notifications
                     | NativeSurface::Image
                     | NativeSurface::Media
+                    | NativeSurface::Browser
             )
         )
     {
@@ -815,6 +831,13 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             generation,
             outcome,
         } => media::ended(model, generation, outcome),
+        Msg::BrowserFrame { generation, frame } => browser::frame(model, generation, frame),
+        Msg::BrowserPage {
+            generation,
+            url,
+            title,
+        } => browser::page(model, generation, url, title),
+        Msg::BrowserEnded { generation, reason } => browser::ended(model, generation, reason),
         // `update` releases the hold, and notes the report's answer, around
         // this dispatch
         Msg::SubmitHoldExpired { .. }

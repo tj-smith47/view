@@ -876,6 +876,14 @@ impl<E: EngineOps> Executor<E> {
                 }
                 Flow::Continue
             }
+            // a start is answered from a thread of its own on the loop's
+            // channel; one the host refused a thread for is answered here
+            Effect::Browser(call) => {
+                if let Some(msg) = crate::browser::answer(call, self.toast_timer.clone()) {
+                    self.route_loop_msg(msg);
+                }
+                Flow::Continue
+            }
             // only the loop owns `Term`, so the loan is handed to it
             Effect::LendTerminal(loan) => {
                 if let Some(tx) = &self.loans {

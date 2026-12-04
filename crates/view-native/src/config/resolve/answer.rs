@@ -218,6 +218,9 @@ impl ResolvedConfig {
                 return self.tree_hover_answer(key)
             }
             ("image", "enabled") => (self.image_enabled.to_string(), self.image_source),
+            ("browser", key) => {
+                return crate::config::browser::report(key, &self.browser, self.browser_sources)
+            }
             _ => return None,
         })
     }

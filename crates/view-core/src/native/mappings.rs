@@ -420,7 +420,7 @@ pub struct CommandForm {
 /// [`REGISTRY_EXEMPT_FEATURES`] entry: both exist to report a key claim and
 /// to carry the off switch that gives the key back, and a form that claims
 /// no key has neither to answer for.
-static COMMAND_ONLY_FORMS: [CommandForm; 20] = [
+static COMMAND_ONLY_FORMS: [CommandForm; 23] = [
     CommandForm {
         feature: "ai",
         verb: "open",
@@ -440,6 +440,18 @@ static COMMAND_ONLY_FORMS: [CommandForm; 20] = [
     CommandForm {
         feature: "tree",
         verb: "focus",
+    },
+    CommandForm {
+        feature: "browser",
+        verb: "open",
+    },
+    CommandForm {
+        feature: "browser",
+        verb: "focus",
+    },
+    CommandForm {
+        feature: "browser",
+        verb: "close",
     },
     CommandForm {
         feature: "ui",
@@ -788,6 +800,17 @@ fn render_media_keys() -> String {
     render_overlay_table(&keys)
 }
 
+/// The browser tile's keys as a markdown table, pinned to the page for the
+/// reason [`render_history_table`] is.
+#[cfg(test)]
+fn render_browser_keys() -> String {
+    let keys: Vec<(&str, &str)> = crate::update::browser::BROWSER_KEYS
+        .iter()
+        .map(|&(key, _, does)| (key, does))
+        .collect();
+    render_overlay_table(&keys)
+}
+
 /// A table of keys an overlay answers itself, one `(key, does)` row each.
 #[cfg(test)]
 fn render_overlay_table(keys: &[(&str, &str)]) -> String {
@@ -830,7 +853,7 @@ pub struct ExemptFeatureDesc {
 /// a feature lands here.
 ///
 /// [`registry::FeatureDesc`]: crate::native::registry::FeatureDesc
-static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 7] = [
+static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 8] = [
     ExemptFeatureDesc {
         id: "ai",
         off_switch: "ai.enabled = false",
@@ -858,6 +881,12 @@ static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 7] = [
     ExemptFeatureDesc {
         id: "media",
         off_switch: "media.enabled = false",
+    },
+    // the browser has no key of its own; it is switched by its own
+    // `[browser]` table
+    ExemptFeatureDesc {
+        id: "browser",
+        off_switch: "browser.enabled = false",
     },
     // `ui` has no on/off switch of its own (see the `Msg::FeatureInvoke`
     // "ui" arm) -- its two `DEFAULT_MAPS` keys can only be rebound, so the
@@ -937,6 +966,12 @@ mod tests {
     fn the_media_feature_names_its_off_switch() {
         let exempt = exempt_feature("media").expect("media must be a registered exemption");
         assert_eq!(exempt.off_switch, "media.enabled = false");
+    }
+
+    #[test]
+    fn the_browser_feature_names_its_off_switch() {
+        let exempt = exempt_feature("browser").expect("browser must be a registered exemption");
+        assert_eq!(exempt.off_switch, "browser.enabled = false");
     }
 
     #[test]
@@ -1275,6 +1310,18 @@ mod tests {
     #[test]
     fn image_view_keys_table_matches_the_docs() {
         let table = render_image_view_keys();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keymaps.md");
+        let text = std::fs::read_to_string(&path).expect("docs/keymaps.md must be readable");
+        assert!(
+            text.contains(&table),
+            "docs/keymaps.md is stale, it must carry:\n{table}"
+        );
+    }
+
+    /// The browser tile's table, pinned the same way as the picker's.
+    #[test]
+    fn browser_keys_table_matches_the_docs() {
+        let table = render_browser_keys();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keymaps.md");
         let text = std::fs::read_to_string(&path).expect("docs/keymaps.md must be readable");
         assert!(

@@ -566,6 +566,7 @@ mod tests {
                 SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::TopRight, 30),
                 SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Center, 70),
                 SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 50),
+                SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Center, 70),
             ],
             [true; NativeSurface::COUNT],
         );
@@ -599,7 +600,7 @@ mod tests {
 
     #[test]
     fn every_surface_round_trips_its_id() {
-        assert_eq!(NativeSurface::ALL.len(), 6);
+        assert_eq!(NativeSurface::ALL.len(), 7);
         for surface in NativeSurface::ALL {
             assert_eq!(NativeSurface::ALL[surface.index()], surface);
             assert_eq!(NativeSurface::from_id(surface.id()), Some(surface));
@@ -618,23 +619,28 @@ mod tests {
         }
         assert_eq!(NativeSurface::Media.id(), "media");
         assert_eq!(NativeSurface::Media.title(), "Media");
+        assert_eq!(NativeSurface::Browser.id(), "browser");
+        assert_eq!(NativeSurface::Browser.title(), "Browser");
     }
 
     #[test]
-    fn media_takes_the_right_edge_windowed_by_default() {
-        let mut state = SurfaceState::default();
-        assert_eq!(
-            state.layout(NativeSurface::Media).placement,
-            SurfacePlacement::Overlay
-        );
-        let (placement, changed) = state.toggle_placement(NativeSurface::Media);
-        assert_eq!((placement, changed), (SurfacePlacement::Windowed, true));
-        let layout = state.layout(NativeSurface::Media);
-        assert_eq!((layout.anchor, layout.size), (Anchor::Right, 50));
-        let windowed = state.advance_ring();
-        let (_, placement, _) = windowed[NativeSurface::Media.index()];
-        assert_eq!(placement, SurfacePlacement::Windowed);
-        assert_eq!(state.layout(NativeSurface::Media).anchor, Anchor::Right);
+    fn media_and_the_browser_take_the_right_edge_windowed_by_default() {
+        for surface in [NativeSurface::Media, NativeSurface::Browser] {
+            let mut state = SurfaceState::default();
+            assert_eq!(
+                state.layout(surface).placement,
+                SurfacePlacement::Overlay,
+                "{surface:?}"
+            );
+            let (placement, changed) = state.toggle_placement(surface);
+            assert_eq!((placement, changed), (SurfacePlacement::Windowed, true));
+            let layout = state.layout(surface);
+            assert_eq!((layout.anchor, layout.size), (Anchor::Right, 50));
+            let windowed = state.advance_ring();
+            let (_, placement, _) = windowed[surface.index()];
+            assert_eq!(placement, SurfacePlacement::Windowed);
+            assert_eq!(state.layout(surface).anchor, Anchor::Right);
+        }
     }
 
     #[test]

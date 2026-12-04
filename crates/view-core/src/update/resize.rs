@@ -66,9 +66,10 @@ pub(super) fn set_sidebar_share(
             model.dirty = true;
             super::surfaces::resize_windowed_agent(model)
         }
-        NativeSurface::Notifications | NativeSurface::Image | NativeSurface::Media => {
-            super::surfaces::resize_windowed_share(model, surface, pct)
-        }
+        NativeSurface::Notifications
+        | NativeSurface::Image
+        | NativeSurface::Media
+        | NativeSurface::Browser => super::surfaces::resize_windowed_share(model, surface, pct),
         NativeSurface::Palette => Vec::new(),
     }
 }
@@ -95,6 +96,7 @@ pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -
         NativeSurface::Notifications,
         NativeSurface::Image,
         NativeSurface::Media,
+        NativeSurface::Browser,
     ] {
         let layout = model.surfaces.layout(surface);
         let vertical = crate::msg::WinSplit::for_anchor(layout.anchor).is_vertical();
@@ -203,7 +205,8 @@ pub(super) fn keep_size_set_in_nvim(
         NativeSurface::Notifications
         | NativeSurface::Palette
         | NativeSurface::Image
-        | NativeSurface::Media => {}
+        | NativeSurface::Media
+        | NativeSurface::Browser => {}
     }
     model.surfaces.set_layout(
         surface,
@@ -260,7 +263,8 @@ fn target(model: &Model) -> Option<Option<NativeSurface>> {
             | NativeSurface::Agent
             | NativeSurface::Notifications
             | NativeSurface::Image
-            | NativeSurface::Media),
+            | NativeSurface::Media
+            | NativeSurface::Browser),
         ) => Some(Some(surface)),
         Focus::Native(_) => match model.focused_overlay().map(|overlay| &overlay.kind) {
             Some(OverlayKind::Tree(_)) => Some(Some(NativeSurface::Tree)),

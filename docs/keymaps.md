@@ -206,12 +206,61 @@ playlist would, in the player or full screen. A URL you name yourself still
 plays. `<C-z>` pauses the music until `fg`. In a remote session audio and
 video open as text, since the file is on the other machine.
 
+## The browser
+
+`:View browser open docs.rs` opens a web page in the browser tile, and
+`:View browser` puts your keys back in it. A bare host or word opens over
+https, and `localhost`, `127.0.0.1` or `[::1]` over http. Only http, https
+and `about:blank` addresses open. The page's title stands on the tile's
+frame and its address on the bottom edge.
+
+On the command line the editor reads `|` as the end of a command and `"`
+as the start of a comment, so an address holding either is cut there.
+`o` takes any address as you type or paste it.
+
+| key | does |
+| --- | --- |
+| `j` | scroll down |
+| `k` | scroll up |
+| `<C-d>` | scroll half a screen down |
+| `<C-u>` | scroll half a screen up |
+| `gg` | scroll to the top of the page |
+| `G` | scroll to the bottom of the page |
+| `i` | type into the page: every key goes to it until `<Esc>` |
+| `o` | open an address, typed on the tile's bottom edge and opened with `<CR>` |
+| `H` | go back a page |
+| `L` | go forward a page |
+| `r` | load the page again |
+| `yy` | copy the page's address, to the system clipboard and over OSC 52 |
+| `q` | close the browser |
+| `<Esc>` | close the browser, or in a window of its own go back to the window you came from |
+
+A click and the mouse wheel go to the page under the pointer, and a click
+on the page puts your keys in the tile. While keys go to the page the bottom
+edge says `insert`. After `o` the bottom edge says `open` and shows the
+address as you type it: `<CR>` opens it, `<Esc>` drops it, `<BS>` deletes a
+character and `<C-u>` all of them.
+
+The browser is a float by default. Under `[ui.surfaces.browser]`,
+`placement = "windowed"` opens it in a window of its own, and the resize
+keys under [Resizing the sidebars](#resizing-the-sidebars) work there too.
+
+The tile runs a Chromium-family browser installed on your machine:
+`chromium`, Google Chrome, Brave or Microsoft Edge, or the program
+`[browser] binary` names. view never downloads one, and it does not start
+one while it runs as root. `[browser] home` is the page `:View browser`
+opens on, `about:blank` unless you set one. `[browser] profile` is
+`"ephemeral"` by default, a fresh profile removed when the tile closes, or
+`"persistent"` to keep logins between sessions. With
+`[browser] enabled = false`, `:View browser` answers with a notice.
+
 ## Ctrl-Z
 
 `<C-z>` puts view in the background from anywhere: a buffer, the tree, the
 picker, the agent panel, the message history, the key log, the picture
-viewer, the media player, a prompt and the screen rewind. `fg` brings view
-back to where you left it, as it was.
+viewer, the media player, the browser, a prompt and the screen rewind. `fg`
+brings view back to where you left it, as it was. While you type into a web
+page or an address in the browser, `<C-z>` goes to what you type into.
 
 In a buffer and on nvim's command line the key reaches nvim, and your own
 `<C-z>` mapping runs. In the tree, the picker, the picture viewer, a prompt
@@ -1165,6 +1214,9 @@ Forms with no default key:
 | `:View ai close` | closes the agent panel; the agent session keeps running |
 | `:View ai dismiss` | takes down the agent's crash banner |
 | `:View tree focus` | opens the file tree when it is closed, and puts your keys in it |
+| `:View browser open` | opens the address after it in the browser, or `[browser] home` with none |
+| `:View browser focus` | opens the browser when it is closed, and puts your keys in it |
+| `:View browser close` | closes the browser |
 | `:View ui panes` | says which panes look is on, and whose the top row is |
 | `:View ui panes tiles` | gives every window a frame of its own |
 | `:View ui panes nvim` | keeps the shape nvim draws, with its separator column |

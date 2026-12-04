@@ -11,7 +11,7 @@ pub mod overlay;
 mod picture;
 
 pub use cache::SurfaceCache;
-pub use media::media_frame;
+pub use media::{browser_frame, media_frame};
 pub use picture::{fit_live, fit_picture, live_layer, picture_frame};
 use picture::{picture_layer, tree_hover_layer};
 
@@ -1229,6 +1229,7 @@ fn layer_kind(model: &Model, kind: &OverlayKind, height: u16, width: u16) -> Opt
         OverlayKind::KeyLog(state) => Some(LayerKind::Stream(state.view())),
         OverlayKind::Image(state) => Some(LayerKind::Stream(picture_frame(&state.view()))),
         OverlayKind::Media(state) => Some(LayerKind::Stream(media_frame(state, width))),
+        OverlayKind::Browser(state) => Some(LayerKind::Stream(browser_frame(state, width))),
         // a titled box with a message line and a fixed answer list is what
         // the confirm prompt's own layer already draws; the busy modal
         // carries no field that shape does not
@@ -1522,14 +1523,17 @@ fn pane_cursor(model: &Model, origin: (u16, u16)) -> Option<CursorSpec> {
     })
 }
 
-/// Whether the picture viewer or the media tile holds the keyboard, as a
-/// float or in its pane.
+/// Whether the picture viewer, the media tile or the browser tile holds
+/// the keyboard, as a float or in its pane.
 fn viewing_a_picture(model: &Model) -> bool {
     matches!(
         model.focus(),
-        Focus::Pane(NativeSurface::Image | NativeSurface::Media)
+        Focus::Pane(NativeSurface::Image | NativeSurface::Media | NativeSurface::Browser)
     ) || model.focused_overlay().is_some_and(|overlay| {
-        matches!(overlay.kind, OverlayKind::Image(_) | OverlayKind::Media(_))
+        matches!(
+            overlay.kind,
+            OverlayKind::Image(_) | OverlayKind::Media(_) | OverlayKind::Browser(_)
+        )
     })
 }
 

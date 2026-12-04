@@ -263,6 +263,8 @@ pub struct Model {
     /// Whether this build can play media in a tile, found once at startup.
     /// While it is false every play lends the terminal to the player.
     pub media_pane_available: bool,
+    /// `[browser] enabled` and `[browser] home`, set once at startup.
+    pub browser: crate::native::browser_view::BrowserConfig,
     /// Every listed buffer, as the bridge's `buffers` trigger last
     /// reported them. Empty until the first report, and replaced whole by
     /// each one after it.
@@ -501,6 +503,7 @@ impl Model {
             remote_root: None,
             open: crate::native::open::OpenConfig::default(),
             media_pane_available: false,
+            browser: crate::native::browser_view::BrowserConfig::default(),
             buffers: Vec::new(),
             tabline_shows: crate::native::pill::TablineShows::default(),
             pill_caps: None,

@@ -212,6 +212,7 @@ fn paint_edges(
                 let edge_text = EdgeText {
                     title: None,
                     media: media_tile(model),
+                    browser: browser_tile(model),
                 };
                 paint_segments(kind, status, edge_text, is_active, state, theme, edge, buf);
             }
@@ -221,6 +222,7 @@ fn paint_edges(
             let edge_text = EdgeText {
                 title: Some(title()),
                 media: media_tile(model),
+                browser: browser_tile(model),
             };
             paint_segments(kind, status, edge_text, is_active, state, theme, edge, buf);
         }
@@ -231,6 +233,14 @@ fn paint_edges(
 fn media_tile(model: &Model) -> Option<&view_core::native::media_view::MediaViewState> {
     model.overlays().iter().find_map(|open| match &open.kind {
         view_core::model::OverlayKind::Media(tile) => Some(tile),
+        _ => None,
+    })
+}
+
+/// The browser tile's state, wherever it sits in the stack.
+fn browser_tile(model: &Model) -> Option<&view_core::native::browser_view::BrowserState> {
+    model.overlays().iter().find_map(|open| match &open.kind {
+        view_core::model::OverlayKind::Browser(tile) => Some(tile),
         _ => None,
     })
 }
@@ -246,8 +256,8 @@ pub(in crate::paint) fn name_of(names: &[TileName], surface: NativeSurface) -> &
 /// Appends the name a native surface's tile edge carries to `out`: the
 /// agent panel's agent, numbered while a second one runs, or the attention
 /// list's title while it is open; the picture the viewer shows; the file
-/// the media tile plays; a remote tree's host and root; and nothing for a
-/// surface holding no one thing.
+/// the media tile plays; the browser's page title; a remote tree's host and
+/// root; and nothing for a surface holding no one thing.
 pub(in crate::paint) fn write_native_name(model: &Model, surface: NativeSurface, out: &mut String) {
     match surface {
         NativeSurface::Agent => {
@@ -272,6 +282,11 @@ pub(in crate::paint) fn write_native_name(model: &Model, surface: NativeSurface,
         }
         NativeSurface::Media => {
             if let Some(tile) = media_tile(model) {
+                tile.write_title(out);
+            }
+        }
+        NativeSurface::Browser => {
+            if let Some(tile) = browser_tile(model) {
                 tile.write_title(out);
             }
         }
@@ -373,6 +388,9 @@ pub(crate) struct EdgeText<'a> {
     pub(crate) title: Option<Vec<Span>>,
     /// The media tile's state, whose status the media tile's edge carries.
     pub(crate) media: Option<&'a view_core::native::media_view::MediaViewState>,
+    /// The browser tile's state, whose address the browser tile's edge
+    /// carries.
+    pub(crate) browser: Option<&'a view_core::native::browser_view::BrowserState>,
 }
 
 /// Writes one tile's status segments into a frame edge, after its title.
@@ -400,6 +418,15 @@ pub(crate) fn paint_segments(
             .map(|group| group_width(group).saturating_add(1))
             .fold(0, u16::saturating_add);
         groups.extend(media.edge_groups(room.saturating_sub(used)));
+    }
+    if let Some(browser) = text.browser.filter(|_| kind.segments().browser) {
+        let (first, last) = view_surface::overlay::title_cells(edge.width);
+        let room = last.saturating_add(1).saturating_sub(first);
+        let used = groups
+            .iter()
+            .map(|group| group_width(group).saturating_add(1))
+            .fold(0, u16::saturating_add);
+        groups.extend(browser.edge_groups(room.saturating_sub(used)));
     }
     write_edge(&groups, edge_style(active, theme), theme, edge, buf);
 }

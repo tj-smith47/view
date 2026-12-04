@@ -106,6 +106,9 @@ pub struct Segments {
     /// The media tile's own status: paused or playing, the position and
     /// length, the title, the volume and the place in the list.
     pub media: bool,
+    /// The browser tile's own edge: the page's address, and `insert` while
+    /// keys go to the page.
+    pub browser: bool,
 }
 
 impl Segments {
@@ -117,6 +120,7 @@ impl Segments {
         count: false,
         showcmd: false,
         media: false,
+        browser: false,
     };
 }
 
@@ -225,6 +229,10 @@ impl TileKind {
                 media: true,
                 ..Segments::NONE
             },
+            Self::Native(NativeSurface::Browser) => Segments {
+                browser: true,
+                ..Segments::NONE
+            },
             Self::Native(_) => Segments::NONE,
         }
     }
@@ -264,6 +272,7 @@ mod tests {
         count: false,
         showcmd: true,
         media: false,
+        browser: false,
     };
     const POSITION: Segments = Segments {
         position: true,
@@ -479,6 +488,14 @@ mod tests {
                 "Media",
                 Segments {
                     media: true,
+                    ..Segments::NONE
+                },
+            ),
+            (
+                NativeSurface::Browser,
+                "Browser",
+                Segments {
+                    browser: true,
                     ..Segments::NONE
                 },
             ),

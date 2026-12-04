@@ -238,6 +238,11 @@ pub struct ResolvedConfig {
     pub image_enabled: bool,
     /// Where `[image] enabled` came from.
     image_source: Source,
+    /// The `[browser]` table's answers.
+    pub browser: super::BrowserSettings,
+    /// Where `[browser] enabled`, `binary`, `profile` and `home` came from,
+    /// in that order.
+    browser_sources: [Source; 4],
     /// The tree's picture preview: its delay, its size, and where each came
     /// from.
     pub(super) tree_hover: super::tree_hover::TreeHover,
@@ -570,6 +575,7 @@ pub fn resolve_with(
     let (dvr, dvr_enabled, dvr_max_mb) = super::dvr::resolve(&file.dvr_file, env, &mut notices);
     let (media, media_sources) = super::media::resolve(&file.media_file, env, &mut notices);
     let (image_enabled, image_source) = super::image::resolve(&file.image_file, env, &mut notices);
+    let (browser, browser_sources) = super::browser::resolve(&file.browser_file, env, &mut notices);
     let tree_hover = super::tree_hover::resolve(file, env, &mut notices);
     let (profile, profile_marker) = resolve_profile(file, env, &mut notices);
     let desktop_modifier = layer(
@@ -619,6 +625,7 @@ pub fn resolve_with(
             dvr_file: file.dvr_file.clone(),
             media_file: file.media_file.clone(),
             image_file: file.image_file.clone(),
+            browser_file: file.browser_file.clone(),
             keys: KeysConfig {
                 bindings,
                 notices: file.keys.notices().to_vec(),
@@ -644,6 +651,8 @@ pub fn resolve_with(
         media_sources,
         image_enabled,
         image_source,
+        browser,
+        browser_sources,
         tree_hover,
         inherited_appname: env(INHERITED_APPNAME_ENV).filter(|name| !name.is_empty()),
     }
@@ -1253,6 +1262,9 @@ mod tests {
             ("keys", _) => "<C-w>>",
             ("dvr", "max_mb") => "128",
             ("media", "mode") => "handoff",
+            ("browser", "binary") => "/opt/chromium",
+            ("browser", "profile") => "persistent",
+            ("browser", "home") => "https://docs.rs",
             _ => "false",
         }
     }

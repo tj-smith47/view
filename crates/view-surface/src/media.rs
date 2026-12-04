@@ -1,6 +1,8 @@
-//! The media tile's box: the playing file's name over what the player last
-//! said about it.
+//! The media tile's box, the playing file's name over what the player last
+//! said about it, and the browser tile's, the page's title over its
+//! address.
 
+use view_core::native::browser_view::BrowserState;
 use view_core::native::geometry::interior_text_width;
 use view_core::native::media_view::MediaViewState;
 use view_core::native::views::{PaletteRow, PaletteView};
@@ -18,6 +20,18 @@ pub fn media_frame(state: &MediaViewState, width: u16) -> PaletteView {
         .map(|group| group.iter().map(|span| span.text.as_str()).collect())
         .collect();
     PaletteView::new(title).with_rows(vec![PaletteRow::new(line.join(" "))])
+}
+
+/// The browser tile's box `width` cells wide: the page's title on its top
+/// edge and the page's address on its bottom one, the way its frame edges
+/// read under tiles, with every row inside the border left to the page.
+#[must_use]
+pub fn browser_frame(state: &BrowserState, width: u16) -> PaletteView {
+    let mut title = String::new();
+    state.write_title(&mut title);
+    let (first, last) = crate::overlay::title_cells(width);
+    let room = last.saturating_add(1).saturating_sub(first);
+    PaletteView::new(title).with_edge(state.edge_groups(room))
 }
 
 #[cfg(test)]
@@ -54,5 +68,36 @@ mod tests {
             media_frame(&state, 60).rows[0].label,
             "▶ 01:01 / 02:00 日本語のタイトル vol 70%"
         );
+    }
+
+    #[test]
+    fn the_browser_box_names_the_page_on_its_top_edge_and_the_address_on_its_bottom() {
+        use crate::overlay::{rows, BorderSet};
+        use crate::LayerKind;
+        let read = |state: &BrowserState, width: u16| -> Vec<String> {
+            let kind = LayerKind::Stream(browser_frame(state, width));
+            rows(width, 6, &kind, BorderSet::ROUNDED)
+                .lines
+                .iter()
+                .map(|line| line.iter().map(|span| span.text.as_str()).collect())
+                .collect()
+        };
+        let mut state = BrowserState::open("https://docs.rs/std/collections".to_owned());
+        assert!(state.take_page(
+            state.generation(),
+            "https://docs.rs/std/collections".to_owned(),
+            "std::collections - Rust".to_owned()
+        ));
+        let lines = read(&state, 40);
+        assert!(lines[0].contains("std::collections - Rust"), "{lines:?}");
+        assert!(!lines[0].contains("https://"), "{lines:?}");
+        assert_eq!(lines[1].trim_matches(['│', ' ']), "", "{lines:?}");
+        assert_eq!(lines[5], "╰ https://docs.rs/std/collections ─────╯");
+        for width in [2_u16, 4, 8, 12, 20] {
+            for line in read(&state, width) {
+                assert_eq!(text_width(&line), width, "{width}: {line:?}");
+            }
+        }
+        assert_eq!(read(&state, 12)[5], "╰ https:/… ╯");
     }
 }

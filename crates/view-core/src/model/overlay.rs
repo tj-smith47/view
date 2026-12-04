@@ -187,6 +187,10 @@ pub enum OverlayKind {
     /// both placements, like [`OverlayKind::Image`]. See
     /// [`crate::native::media_view::MediaViewState`].
     Media(crate::native::media_view::MediaViewState),
+    /// The browser tile over the page it shows. Rides the stack in both
+    /// placements, like [`OverlayKind::Media`]. See
+    /// [`crate::native::browser_view::BrowserState`].
+    Browser(crate::native::browser_view::BrowserState),
 }
 
 /// Opaque identifier for an open native overlay, handed out by

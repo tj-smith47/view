@@ -42,6 +42,9 @@ pub(super) fn route(model: &mut Model, input: MouseInput) -> Vec<Effect> {
             };
         }
     }
+    if let Some(effects) = super::browser::mouse(model, &input) {
+        return effects;
+    }
     let owner = match input.action.as_str() {
         "press" => {
             // a refused press claims no gesture, whose grid id could name

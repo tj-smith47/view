@@ -33,10 +33,14 @@ use crate::native::ai_event::{AgentId, AiCommand, AiEvent};
 use crate::native::mappings::{MappingClaim, MappingSpec};
 use crate::native::picker::{PickerItem, Source};
 
+mod browser;
+mod engine_leave;
 mod engine_request;
 mod far_grep;
 mod media;
 mod takeover;
+pub use browser::{BrowserCall, BrowserScroll};
+pub use engine_leave::EngineLeave;
 pub use engine_request::{EngineRequest, RegisterType, ReplyToken, ReplyValue};
 pub use far_grep::FarGrepFailure;
 pub use media::{LoanOutcome, MediaCall, MediaCommand, TerminalLoan};
@@ -1037,6 +1041,23 @@ pub enum Msg {
         generation: u64,
         outcome: LoanOutcome,
     },
+    /// A frame the browser `generation` drew.
+    BrowserFrame {
+        generation: u64,
+        frame: crate::model::LiveFrame,
+    },
+    /// The page the browser `generation` shows now: its address and title.
+    BrowserPage {
+        generation: u64,
+        url: String,
+        title: String,
+    },
+    /// The browser `generation` stopped or never started, with the line a
+    /// person is shown saying why.
+    BrowserEnded {
+        generation: u64,
+        reason: String,
+    },
     /// The `ignore`-walked filesystem scan's answer for one
     /// `Effect::TreeScan`, tagged `generation`
     /// (`TreeState::generation` at the moment `update()` emitted the
@@ -1449,58 +1470,6 @@ pub struct ExitInfo {
     pub by_signal: bool,
 }
 
-/// Why the engine's channel closed, as the engine announced it before EOF.
-///
-/// More than one can arrive before EOF, and the highest [`rank`](Self::rank)
-/// wins: `Restarting` and `Connecting` (an address to go to), then `Quit`
-/// (`VimLeavePre`, so the server is ending), then `Detached` (`error_exit`
-/// with code 0 and nothing else), then `Unannounced`. Of two equal ranks the
-/// first recorded is kept. `:restart` sends its event and then fires
-/// `VimLeavePre`; `:connect` sends its event and then `error_exit 0`.
-/// `:connect!` fires `VimLeavePre` as well, but only once the channel has
-/// closed, so its quit does not reach view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum EngineLeave {
-    /// The channel closed with no announcement: a crash or a kill.
-    Unannounced,
-    /// `VimLeavePre` announced a quit.
-    Quit,
-    /// The engine sent `error_exit` with code 0 and no quit: a `:detach`.
-    Detached,
-    /// The engine sent `restart`; the new server listens at `listen`.
-    Restarting { listen: String },
-    /// The engine sent `connect` (`:connect {addr}`), with the address as
-    /// typed. `quit_announced` is set when a `VimLeavePre` also arrived,
-    /// before the `connect` or after it.
-    Connecting { addr: String, quit_announced: bool },
-}
-
-impl EngineLeave {
-    /// Where this leave stands in the precedence the type states: a higher
-    /// rank replaces a lower one.
-    #[must_use]
-    pub fn rank(&self) -> u8 {
-        match self {
-            Self::Restarting { .. } | Self::Connecting { .. } => 3,
-            Self::Quit => 2,
-            Self::Detached => 1,
-            Self::Unannounced => 0,
-        }
-    }
-
-    /// Whether this leave carries an announced quit: the server ends on its
-    /// own, so nothing is left for view to stop.
-    #[must_use]
-    pub fn announces_quit(&self) -> bool {
-        match self {
-            Self::Quit | Self::Restarting { .. } => true,
-            Self::Connecting { quit_announced, .. } => *quit_announced,
-            Self::Detached | Self::Unannounced => false,
-        }
-    }
-}
-
 /// The leader nvim uses when `g:mapleader` is unset or empty.
 pub const DEFAULT_MAPLEADER: &str = "\\";
 
@@ -1617,6 +1586,8 @@ pub enum Effect {
     LendTerminal(TerminalLoan),
     /// Hands the media tile's player a call (see [`MediaCall`]).
     Media(MediaCall),
+    /// Hands the browser tile's browser a call (see [`BrowserCall`]).
+    Browser(BrowserCall),
     /// Mirrors into view's own clipboard state a copy nvim's OSC 52
     /// provider has already performed, the second half of the same
     /// `ui_send` payload [`TermWrite`](Self::TermWrite) carries out.

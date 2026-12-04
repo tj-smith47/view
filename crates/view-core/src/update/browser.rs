@@ -1,0 +1,627 @@
+//! The browser tile: opening it on an address, the keys and clicks it
+//! answers, and what the browser says back.
+
+use crate::model::{LiveFrame, Model, OverlayKind};
+use crate::msg::{BrowserCall, BrowserScroll, Effect, MouseInput, RpcCall};
+use crate::native::browser_view::{admit_url, BrowseMode, BrowserState};
+use crate::native::geometry::{NativeSurface, OverlayBox, OverlayRect};
+use crate::native::keys::canonical;
+
+/// What one browser key does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BrowserAction {
+    /// Scrolls the page.
+    Scroll(BrowserScroll),
+    /// Sends every key after it to the page until `<Esc>`.
+    Insert,
+    /// Types an address on the tile's bottom edge, opened with `<CR>`.
+    Open,
+    /// Moves through the page history, back when negative.
+    History(i8),
+    /// Loads the page again.
+    Reload,
+    /// Copies the page's address.
+    Yank,
+    /// Stops the browser and closes the tile.
+    Close,
+    /// Goes back to the previous window from a tile in a window of its own,
+    /// and closes a floating one.
+    Leave,
+}
+
+/// Every key the browser tile answers in normal mode, what it does, and how
+/// it reads in `docs/keymaps.md`. [`browser_key`] dispatches from it. A
+/// doubled key (`gg`, `yy`) is two presses of one key.
+pub(crate) const BROWSER_KEYS: &[(&str, BrowserAction, &str)] = &[
+    (
+        "j",
+        BrowserAction::Scroll(BrowserScroll::Lines(1)),
+        "scroll down",
+    ),
+    (
+        "k",
+        BrowserAction::Scroll(BrowserScroll::Lines(-1)),
+        "scroll up",
+    ),
+    (
+        "<C-d>",
+        BrowserAction::Scroll(BrowserScroll::HalfPages(1)),
+        "scroll half a screen down",
+    ),
+    (
+        "<C-u>",
+        BrowserAction::Scroll(BrowserScroll::HalfPages(-1)),
+        "scroll half a screen up",
+    ),
+    (
+        "gg",
+        BrowserAction::Scroll(BrowserScroll::Top),
+        "scroll to the top of the page",
+    ),
+    (
+        "G",
+        BrowserAction::Scroll(BrowserScroll::Bottom),
+        "scroll to the bottom of the page",
+    ),
+    (
+        "i",
+        BrowserAction::Insert,
+        "type into the page: every key goes to it until `<Esc>`",
+    ),
+    (
+        "o",
+        BrowserAction::Open,
+        "open an address, typed on the tile's bottom edge and opened with `<CR>`",
+    ),
+    ("H", BrowserAction::History(-1), "go back a page"),
+    ("L", BrowserAction::History(1), "go forward a page"),
+    ("r", BrowserAction::Reload, "load the page again"),
+    (
+        "yy",
+        BrowserAction::Yank,
+        "copy the page's address, to the system clipboard and over OSC 52",
+    ),
+    ("q", BrowserAction::Close, "close the browser"),
+    (
+        "<Esc>",
+        BrowserAction::Leave,
+        "close the browser, or in a window of its own go back to the window you came from",
+    ),
+];
+
+/// Lines one wheel notch scrolls the page.
+const WHEEL_LINES: i32 = 3;
+
+/// Answers `:View browser <verb>`: `open <address>`, `focus` (or nothing),
+/// and `close`. With `[browser] enabled = false` every form answers a
+/// notice.
+pub(super) fn invoke(model: &mut Model, verb: &str) -> Vec<Effect> {
+    if !model.browser.enabled {
+        return notice(
+            model,
+            "view: the browser is off; set [browser] enabled = true in view.toml to use it"
+                .to_owned(),
+        );
+    }
+    let verb = verb.trim();
+    let (word, rest) = verb.split_once(char::is_whitespace).unwrap_or((verb, ""));
+    match word {
+        "" | "focus" => focus(model),
+        "open" if rest.trim().is_empty() => {
+            let home = model.browser.home.clone();
+            open(model, &home)
+        }
+        "open" => open(model, rest),
+        "close" => close_browser(model),
+        _ => notice(
+            model,
+            "view: :View browser takes open <address>, focus or close".to_owned(),
+        ),
+    }
+}
+
+/// Opens `typed` in the tile, starting a browser when none is open and
+/// sending the open one there otherwise, and moves the keyboard to the
+/// tile when it does not hold it. An address [`admit_url`] refuses opens nothing and says why.
+fn open(model: &mut Model, typed: &str) -> Vec<Effect> {
+    let url = match admit_url(typed) {
+        Ok(url) => url,
+        Err(why) => return notice(model, why.to_string()),
+    };
+    let Some(state) = browser_mut(model) else {
+        return start(model, url);
+    };
+    state.navigate(url.clone());
+    let generation = state.generation();
+    model.dirty = true;
+    let mut effects = vec![Effect::Browser(BrowserCall::Navigate { generation, url })];
+    if !holds_keyboard(model) {
+        effects.extend(enter(model));
+    }
+    effects
+}
+
+/// Moves the keyboard to the tile, opening it on `[browser] home` when it
+/// is not open.
+fn focus(model: &mut Model) -> Vec<Effect> {
+    if browser(model).is_none() {
+        let home = model.browser.home.clone();
+        return open(model, &home);
+    }
+    enter(model)
+}
+
+/// Enters the open tile's window, or raises a floating one to the top of
+/// the stack, under a prompt standing there.
+fn enter(model: &mut Model) -> Vec<Effect> {
+    if model.surfaces.windowed(NativeSurface::Browser) {
+        return vec![Effect::Rpc(super::surfaces::open_native_window(
+            model,
+            NativeSurface::Browser,
+            true,
+        ))];
+    }
+    let state = model.close_browser_tile();
+    restore_floating(model, state);
+    Vec::new()
+}
+
+/// Puts a tile on the stack for `url` and starts its browser. In a window
+/// of its own the window opens.
+fn start(model: &mut Model, url: String) -> Vec<Effect> {
+    let state = BrowserState::open(url.clone());
+    let generation = state.generation();
+    if let Some(tree) = model.tree_mut() {
+        tree.close_hover();
+    }
+    place(model, state);
+    let px = tile_px(model);
+    if let Some(state) = browser_mut(model) {
+        let _ = state.note_px(px);
+    }
+    let mut effects = vec![Effect::Browser(BrowserCall::Start {
+        generation,
+        url,
+        px,
+    })];
+    model.dirty = true;
+    if model.surfaces.windowed(NativeSurface::Browser) {
+        effects.push(Effect::Rpc(super::surfaces::open_native_window(
+            model,
+            NativeSurface::Browser,
+            true,
+        )));
+    }
+    effects
+}
+
+fn is_tile(kind: &OverlayKind) -> bool {
+    matches!(kind, OverlayKind::Browser(_))
+}
+
+/// The pixels the browser draws its page at.
+fn tile_px(model: &Model) -> (u32, u32) {
+    let cells = page_area(model).map(|area| (u32::from(area.width), u32::from(area.height)));
+    super::media::cells_px(model, cells)
+}
+
+/// Puts the tile on top of the stack, or under the prompt on top of it,
+/// which keeps the keyboard.
+fn place(model: &mut Model, state: BrowserState) {
+    let geometry = tile_box(model);
+    let prompt_is_topmost = matches!(
+        model.overlays().last().map(|overlay| &overlay.kind),
+        Some(OverlayKind::Prompt(_))
+    );
+    if prompt_is_topmost {
+        model.insert_overlay_beneath_top(geometry, OverlayKind::Browser(state));
+    } else {
+        model.push_overlay(geometry, OverlayKind::Browser(state));
+    }
+    model.dirty = true;
+}
+
+/// The share of the terminal a floating tile covers.
+fn tile_box(model: &Model) -> OverlayBox {
+    let size = model.surfaces.layout(NativeSurface::Browser).size;
+    OverlayBox::new(size, size)
+}
+
+/// Tells the browser the tile's size when it differs from the size it was
+/// last told.
+pub(super) fn resize(model: &mut Model) -> Option<Effect> {
+    browser(model)?;
+    let px = tile_px(model);
+    let state = browser_mut(model)?;
+    state.note_px(px).then(|| {
+        Effect::Browser(BrowserCall::Resize {
+            generation: state.generation(),
+            px,
+        })
+    })
+}
+
+/// Takes a floating tile off the stack with its browser still running, for
+/// [`restore_floating`] to put back.
+pub(super) fn take_floating(model: &mut Model) -> Option<BrowserState> {
+    if model.surfaces.windowed(NativeSurface::Browser) {
+        return None;
+    }
+    model.close_browser_tile()
+}
+
+/// Puts back on top of the stack, under a prompt standing there, a tile
+/// [`take_floating`] took.
+pub(super) fn restore_floating(model: &mut Model, state: Option<BrowserState>) {
+    if let Some(state) = state {
+        place(model, state);
+    }
+}
+
+/// Whether the tile holds the keyboard and takes every key as text: the
+/// page's in insert mode, and the address's while one is typed.
+pub(super) fn takes_text(model: &Model) -> bool {
+    holds_keyboard(model) && browser(model).is_some_and(|state| state.mode() != BrowseMode::Normal)
+}
+
+/// Whether the tile holds the keyboard: its window has the cursor, or it
+/// is the float that takes keys.
+fn holds_keyboard(model: &Model) -> bool {
+    if model.surfaces.windowed(NativeSurface::Browser) {
+        return model.focus() == crate::model::Focus::Pane(NativeSurface::Browser);
+    }
+    model
+        .focused_overlay()
+        .is_some_and(|overlay| is_tile(&overlay.kind))
+}
+
+/// Takes a paste into the address being typed, when the tile holding the
+/// keyboard is typing one, or `None`.
+pub(super) fn paste(model: &mut Model, text: &str) -> Option<Vec<Effect>> {
+    if !holds_keyboard(model) {
+        return None;
+    }
+    let state = browser_mut(model).filter(|state| state.mode() == BrowseMode::Address)?;
+    state.paste_address(text);
+    model.dirty = true;
+    Some(Vec::new())
+}
+
+/// Answers `notation` for the tile holding the keyboard, in either
+/// placement, or `None` for a key it does not answer.
+///
+/// In insert mode every key but `<Esc>` goes to the page, and while an
+/// address is typed every key edits it. In normal mode, in a window of its
+/// own, window commands are the picture viewer's (see
+/// [`super::image::pane_chord`]), and the first key of a doubled one waits
+/// for the second, an `<Esc>` after it dropping it alone.
+pub(super) fn browser_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
+    let state = browser_mut(model)?;
+    let generation = state.generation();
+    if state.mode() == BrowseMode::Address {
+        return Some(address_key(model, notation));
+    }
+    if state.mode() == BrowseMode::Insert {
+        if notation == "<Esc>" {
+            let _ = state.set_mode(BrowseMode::Normal);
+            model.dirty = true;
+            return Some(Vec::new());
+        }
+        return Some(vec![Effect::Browser(BrowserCall::Key {
+            generation,
+            notation: notation.to_owned(),
+        })]);
+    }
+    let armed = state.take_pending();
+    if armed.is_some() && notation == "<Esc>" {
+        return Some(Vec::new());
+    }
+    let windowed = model.surfaces.windowed(NativeSurface::Browser);
+    if windowed && notation != "<Esc>" {
+        if let Some(effects) = super::image::pane_chord(model, NativeSurface::Browser, notation) {
+            return Some(effects);
+        }
+    }
+    let typed = canonical(notation);
+    let key = match armed {
+        Some(first) if typed.chars().eq([first]) => format!("{first}{first}"),
+        _ => typed,
+    };
+    let Some(action) = action(&key) else {
+        let mut chars = key.chars();
+        let (Some(first), None) = (chars.next(), chars.next()) else {
+            return None;
+        };
+        action(&format!("{first}{first}"))?;
+        browser_mut(model)?.arm(first);
+        return Some(Vec::new());
+    };
+    Some(act(model, action, windowed, generation))
+}
+
+/// The action [`BROWSER_KEYS`] gives `key`, already canonical.
+fn action(key: &str) -> Option<BrowserAction> {
+    BROWSER_KEYS
+        .iter()
+        .find(|(spelled, ..)| *spelled == key || canonical(spelled) == key)
+        .map(|&(_, action, _)| action)
+}
+
+fn act(model: &mut Model, action: BrowserAction, windowed: bool, generation: u64) -> Vec<Effect> {
+    let call = match action {
+        BrowserAction::Scroll(by) => BrowserCall::Scroll {
+            generation,
+            by,
+            cell: None,
+        },
+        BrowserAction::History(delta) => BrowserCall::History { generation, delta },
+        BrowserAction::Reload => BrowserCall::Reload { generation },
+        BrowserAction::Insert => {
+            if let Some(state) = browser_mut(model) {
+                let _ = state.set_mode(BrowseMode::Insert);
+            }
+            model.dirty = true;
+            return Vec::new();
+        }
+        BrowserAction::Open => {
+            if let Some(state) = browser_mut(model) {
+                let _ = state.set_mode(BrowseMode::Address);
+            }
+            model.dirty = true;
+            return Vec::new();
+        }
+        BrowserAction::Yank => {
+            let url = browser(model).map(|state| state.url().to_owned());
+            return super::surfaces::copy_selection(url);
+        }
+        BrowserAction::Leave if windowed => return vec![Effect::Rpc(RpcCall::FocusPreviousWindow)],
+        BrowserAction::Close | BrowserAction::Leave => return close_browser(model),
+    };
+    vec![Effect::Browser(call)]
+}
+
+/// One key while an address is typed: `<CR>` opens what was typed through
+/// [`admit_url`], `<Esc>` drops it, and every other key edits it. The text
+/// reaches the open whole, `|` and `"` among it, since no command line
+/// reads it.
+fn address_key(model: &mut Model, notation: &str) -> Vec<Effect> {
+    let Some(state) = browser_mut(model) else {
+        return Vec::new();
+    };
+    let effects = match notation {
+        "<CR>" => {
+            let typed = state.typed().to_owned();
+            let _ = state.set_mode(BrowseMode::Normal);
+            open(model, &typed)
+        }
+        "<Esc>" => {
+            let _ = state.set_mode(BrowseMode::Normal);
+            Vec::new()
+        }
+        _ => {
+            let _ = state.edit_address(notation);
+            Vec::new()
+        }
+    };
+    model.dirty = true;
+    effects
+}
+
+/// Sends a click, a drag or a wheel turn over the tile's page to the page,
+/// at the cell of the page it lands on, or `None` for an event that is not
+/// the page's. A drag or a release after a press on the page goes to it
+/// wherever the pointer is, held to the page's edge. A press on the page
+/// of a tile that does not hold the keyboard also gives it the keyboard.
+pub(super) fn mouse(model: &mut Model, input: &MouseInput) -> Option<Vec<Effect>> {
+    let area = page_area(model)?;
+    let inside = area.contains(input.row, input.col) && on_page(model, input.row, input.col);
+    let cell = (
+        input
+            .col
+            .saturating_sub(area.col)
+            .min(area.width.saturating_sub(1)),
+        input
+            .row
+            .saturating_sub(area.row)
+            .min(area.height.saturating_sub(1)),
+    );
+    let state = browser_mut(model)?;
+    let generation = state.generation();
+    let pressed = state.pressed();
+    let call = match (input.button.as_str(), input.action.as_str()) {
+        ("wheel", direction) if inside => {
+            let by = match direction {
+                "up" => BrowserScroll::Lines(-WHEEL_LINES),
+                "down" => BrowserScroll::Lines(WHEEL_LINES),
+                "left" => BrowserScroll::Columns(-WHEEL_LINES),
+                "right" => BrowserScroll::Columns(WHEEL_LINES),
+                _ => return None,
+            };
+            BrowserCall::Scroll {
+                generation,
+                by,
+                cell: Some(cell),
+            }
+        }
+        (_, "press") if inside => {
+            state.set_pressed(true);
+            let call = Effect::Browser(mouse_call(generation, cell, input));
+            let mut effects = vec![call];
+            if !holds_keyboard(model) {
+                effects.extend(enter(model));
+            }
+            return Some(effects);
+        }
+        (_, "drag") if pressed => mouse_call(generation, cell, input),
+        (_, "release") if pressed => {
+            state.set_pressed(false);
+            mouse_call(generation, cell, input)
+        }
+        ("move", _) if inside => mouse_call(generation, cell, input),
+        _ => return None,
+    };
+    Some(vec![Effect::Browser(call)])
+}
+
+fn mouse_call(generation: u64, cell: (u16, u16), input: &MouseInput) -> BrowserCall {
+    BrowserCall::Mouse {
+        generation,
+        cell,
+        button: input.button.clone(),
+        action: input.action.clone(),
+    }
+}
+
+/// Whether the page shows at terminal cell `(row, col)`: the floating tile
+/// is the topmost float there, or nothing floats there and the window under
+/// it is the tile's own.
+fn on_page(model: &Model, row: u16, col: u16) -> bool {
+    let top = model.overlay_at(row, col);
+    if !model.surfaces.windowed(NativeSurface::Browser) {
+        return top.is_some_and(|id| {
+            model
+                .overlays()
+                .iter()
+                .any(|overlay| overlay.id == id && is_tile(&overlay.kind))
+        });
+    }
+    let offset = model.look.grid_offset();
+    let grid_row = row
+        .checked_sub(model.chrome_rows())
+        .and_then(|row| row.checked_sub(offset));
+    let (Some(grid_row), Some(grid_col), None) = (grid_row, col.checked_sub(offset), top) else {
+        return false;
+    };
+    let grids = model.engine.painted_grids();
+    grids
+        .hit_test(grid_col, grid_row)
+        .is_some_and(|(grid, ..)| grids.native_surface(grid) == Some(NativeSurface::Browser))
+}
+
+/// The terminal cells the page is drawn in: a floating tile's box inside
+/// its border, the title on the top edge and the address on the bottom
+/// one, and the text area of a tile's window of its own.
+fn page_area(model: &Model) -> Option<OverlayRect> {
+    if model.surfaces.windowed(NativeSurface::Browser) {
+        browser(model)?;
+        let (row, col, width, height) = model
+            .engine
+            .grids()
+            .native_pane_text(NativeSurface::Browser)?;
+        let offset = model.look.grid_offset();
+        return Some(OverlayRect {
+            row: row
+                .saturating_add(model.chrome_rows())
+                .saturating_add(offset),
+            col: col.saturating_add(offset),
+            width,
+            height,
+        });
+    }
+    let overlay = model
+        .overlays()
+        .iter()
+        .find(|overlay| is_tile(&overlay.kind))?;
+    let rect = model.overlay_rect(overlay);
+    Some(OverlayRect {
+        row: rect.row.saturating_add(1),
+        col: rect.col.saturating_add(1),
+        width: rect.width.saturating_sub(2),
+        height: rect.height.saturating_sub(2),
+    })
+}
+
+/// Closes the tile, and the window it sits in when it has one, and stops
+/// its browser.
+pub(super) fn close_browser(model: &mut Model) -> Vec<Effect> {
+    let close = release_window(model);
+    let mut effects = close_browser_state(model);
+    effects.extend(close);
+    effects
+}
+
+/// Drops the tile's state wherever it sits in the stack, and stops its
+/// browser.
+pub(super) fn close_browser_state(model: &mut Model) -> Vec<Effect> {
+    model.dirty = true;
+    model
+        .close_browser_tile()
+        .map(|state| {
+            Effect::Browser(BrowserCall::Stop {
+                generation: state.generation(),
+            })
+        })
+        .into_iter()
+        .collect()
+}
+
+/// Gives up the tile's window and retires an open still in flight.
+fn release_window(model: &mut Model) -> Option<Effect> {
+    let win = model.engine.grids().native_window(NativeSurface::Browser);
+    if let Some(win) = win {
+        model.engine.grids_mut().release_native_window(win);
+    }
+    if model.surfaces.pending_open(NativeSurface::Browser) {
+        // an open still in flight would claim a window this close no
+        // longer wants (see `close_windowed_tree`)
+        model.surfaces.cancel_pending_open(NativeSurface::Browser);
+    }
+    win.map(|win| Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 }))
+}
+
+/// Takes the browser's report of the page it shows, when it is the tile's.
+pub(super) fn page(model: &mut Model, generation: u64, url: String, title: String) -> Vec<Effect> {
+    if browser_mut(model).is_some_and(|state| state.take_page(generation, url, title)) {
+        model.dirty = true;
+    }
+    Vec::new()
+}
+
+/// Takes a frame the browser drew, when it is the tile's.
+pub(super) fn frame(model: &mut Model, generation: u64, frame: LiveFrame) -> Vec<Effect> {
+    if browser_mut(model).is_some_and(|state| state.take_frame(generation, frame)) {
+        model.dirty = true;
+    }
+    Vec::new()
+}
+
+/// Closes the tile once its browser has stopped, and says why. The browser
+/// is already gone, so nothing is stopped.
+pub(super) fn ended(model: &mut Model, generation: u64, reason: String) -> Vec<Effect> {
+    if browser(model).map(BrowserState::generation) != Some(generation) {
+        return Vec::new();
+    }
+    let mut effects: Vec<Effect> = release_window(model).into_iter().collect();
+    let _ = model.close_browser_tile();
+    effects.extend(notice(model, reason));
+    effects
+}
+
+fn notice(model: &mut Model, text: String) -> Vec<Effect> {
+    model.dirty = true;
+    model.engine.record_native_notice(text, false)
+}
+
+/// The open tile's state, wherever it sits in the stack.
+pub(super) fn browser(model: &Model) -> Option<&BrowserState> {
+    model
+        .overlays()
+        .iter()
+        .find_map(|overlay| match &overlay.kind {
+            OverlayKind::Browser(state) => Some(state),
+            _ => None,
+        })
+}
+
+fn browser_mut(model: &mut Model) -> Option<&mut BrowserState> {
+    model
+        .overlays_mut()
+        .iter_mut()
+        .find_map(|overlay| match &mut overlay.kind {
+            OverlayKind::Browser(state) => Some(state),
+            _ => None,
+        })
+}
+
+#[cfg(test)]
+mod tests;

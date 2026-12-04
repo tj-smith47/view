@@ -177,6 +177,7 @@ pub(crate) const OPEN_NATIVE_WINDOW_CHUNK: &str = concat!(
 -- letting the open order of two `OpenNativeWindow` calls decide it
 local stack_order = {
   tree = 1, agent = 2, notifications = 3, image = 4, media = 5,
+  browser = 6,
 }
 local wins = vim.g.view_native_windows or {}
 local live = wins[id]

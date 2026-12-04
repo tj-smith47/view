@@ -1285,6 +1285,14 @@ fn start() -> Result<()> {
         .with_tree_icons(resolved.ui.tree_icons.value)
         .with_tile_titles(resolved.ui.tile_titles.value.clone());
     model.open = open;
+    model.browser = resolved.browser_config();
+    browser::configure(
+        resolved
+            .browser
+            .binary
+            .clone()
+            .map(std::path::PathBuf::from),
+    );
     // a file look, and no load: libmpv is opened by the first run, off the
     // loop. A remote session plays nothing here, since its files are on
     // the far machine

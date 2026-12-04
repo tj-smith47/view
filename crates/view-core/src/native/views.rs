@@ -1167,6 +1167,9 @@ pub struct PaletteView {
     /// nvim sent them, top first. Painted in place of `rows` when not
     /// empty; the selection is whatever highlight the cells carry.
     pub drawn: Vec<Vec<Span>>,
+    /// Groups of spans drawn into the bottom border, a space between each,
+    /// already fitted to the cells a name set into an edge may take.
+    pub edge: Vec<Vec<Span>>,
 }
 
 impl PaletteView {
@@ -1208,6 +1211,12 @@ impl PaletteView {
     #[must_use]
     pub fn with_drawn(self, drawn: Vec<Vec<Span>>) -> Self {
         Self { drawn, ..self }
+    }
+
+    /// The same palette with `edge` drawn into its bottom border.
+    #[must_use]
+    pub fn with_edge(self, edge: Vec<Vec<Span>>) -> Self {
+        Self { edge, ..self }
     }
 }
 

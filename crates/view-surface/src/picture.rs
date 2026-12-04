@@ -1,6 +1,6 @@
 //! The layers that carry a decoded picture: the viewer's, the picker's
 //! preview pane's, the tree's preview of its selection, and the media
-//! tile's frame. Each is a
+//! and browser tiles' frames. Each is a
 //! [`LayerKind::Image`], so every place a picture stands is drawn by the
 //! one image painter. A picture replaced frame after frame is a
 //! [`LayerKind::Live`], drawn by the same painter.
@@ -17,7 +17,8 @@ use crate::{Layer, LayerKind, Rect};
 
 /// The picture `kind` shows inside `frame`, fitted and centred in the room
 /// it has there, or `None` for an overlay with no decoded picture to show.
-/// The media tile's frame stands under its status line.
+/// The media tile's frame stands under its status line, and the browser
+/// tile's fills its box, the address standing on the bottom edge.
 pub(crate) fn picture_layer(model: &Model, kind: &OverlayKind, frame: &Layer) -> Option<Layer> {
     let (image, area) = match kind {
         OverlayKind::Image(state) => (Arc::clone(state.image()?), inside_border(frame.rect)),
@@ -31,6 +32,9 @@ pub(crate) fn picture_layer(model: &Model, kind: &OverlayKind, frame: &Layer) ->
                 state.frame()?,
                 below_status(inside_border(frame.rect)),
             );
+        }
+        OverlayKind::Browser(state) => {
+            return live_layer(model, state.frame()?, inside_border(frame.rect));
         }
         _ => return None,
     };

@@ -92,7 +92,8 @@ impl super::Model {
             NativeSurface::Notifications
             | NativeSurface::Palette
             | NativeSurface::Image
-            | NativeSurface::Media => self.surfaces.layout(surface).size,
+            | NativeSurface::Media
+            | NativeSurface::Browser => self.surfaces.layout(surface).size,
         }
     }
 
@@ -106,7 +107,8 @@ impl super::Model {
             NativeSurface::Notifications
             | NativeSurface::Palette
             | NativeSurface::Image
-            | NativeSurface::Media => {
+            | NativeSurface::Media
+            | NativeSurface::Browser => {
                 if WinSplit::for_anchor(self.surfaces.layout(surface).anchor).is_vertical() {
                     BorderAxis::Columns
                 } else {
