@@ -464,6 +464,7 @@ fn kind_name(kind: &crate::LayerKind) -> &'static str {
         crate::LayerKind::Pill(_) => "Pill",
         crate::LayerKind::Gutter => "Gutter",
         crate::LayerKind::Image(_) => "Image",
+        crate::LayerKind::Live(_) => "Live",
     }
 }
 
@@ -478,6 +479,39 @@ mod tests {
     use view_core::msg::Msg;
     use view_core::native::speculate::{SpecStamp, SPECULATION_MAX_AGE};
     use view_core::update::update;
+
+    #[test]
+    fn a_new_live_frame_seq_invalidates_the_cached_surface() {
+        use std::sync::Arc;
+        use view_core::model::{DecodedImage, LiveFrame};
+        let model = Model::with_term_size(30, 12);
+        let frame = |seq: u64, fill: u8| {
+            let image = Arc::new(DecodedImage {
+                id: 100 + u32::from(fill),
+                width: 4,
+                height: 4,
+                rgba: Arc::new(vec![fill; 64]),
+            });
+            LiveFrame::new(9, seq, image)
+        };
+        let area = crate::Rect::new(1, 1, 4, 2);
+        let surface = |seq, fill| {
+            let layer = crate::picture::live_layer(&model, &frame(seq, fill), area);
+            crate::Surface::from_layers(vec![layer.expect("room for the frame")])
+        };
+        assert_eq!(
+            surface(1, 0),
+            surface(1, 255),
+            "a frame re-read at the same seq is the same layer"
+        );
+        assert_ne!(surface(1, 0), surface(2, 0));
+        #[cfg(debug_assertions)]
+        assert!(
+            divergence_detail(&surface(1, 0), &surface(2, 0)).starts_with("layer 0: Live"),
+            "{}",
+            divergence_detail(&surface(1, 0), &surface(2, 0))
+        );
+    }
 
     /// Every field `header` declares, by name.
     fn declared_fields(source: &str, header: &str) -> Vec<String> {

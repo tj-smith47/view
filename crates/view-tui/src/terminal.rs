@@ -20,6 +20,8 @@ use view_surface::{CursorShape, Surface};
 
 mod graphics;
 
+pub(crate) use graphics::base64_into;
+
 /// Owns raw mode and the alternate screen for the lifetime of the value,
 /// restoring both (plus mouse capture and bracketed paste) on drop.
 /// [`enter`](Self::enter) performs the whole entry: raw mode, a panic hook
@@ -815,6 +817,11 @@ pub struct Term {
     /// The longest frame written that carried no picture, which a frame
     /// that carried one gives its buffer back down to.
     plain_peak: usize,
+    /// The live pictures' bytes a frame writes after its cells.
+    live_buf: Vec<u8>,
+    /// Where a live picture's pixels are written for the terminal to read,
+    /// used once the terminal has said it reads files this machine writes.
+    picture_dir: Option<std::path::PathBuf>,
 }
 
 impl Term {
@@ -882,6 +889,8 @@ impl Term {
             probe,
             transmitted: graphics::Transmitted::default(),
             plain_peak: 0,
+            live_buf: Vec::new(),
+            picture_dir: Some(std::env::temp_dir()),
         })
     }
 
@@ -1064,8 +1073,7 @@ impl Term {
         // one made before the frame is known to be empty pairs with the
         // next frame's write -- and still ahead of TAG_FLUSH_START, so
         // neither lands inside the bracket that isolates the pty write.
-        let frame = self.frame_buf.borrow_mut();
-        let wrote = !frame.is_empty();
+        let wrote = !self.frame_buf.borrow().is_empty();
         if wrote {
             #[cfg(all(unix, feature = "bench-taps"))]
             if surface.carries_speculation() {
@@ -1077,15 +1085,33 @@ impl Term {
             }
             #[cfg(all(unix, feature = "bench-taps"))]
             crate::tap::tap(crate::tap::TAG_FLUSH_START);
-            let mut out = std::io::stdout().lock();
+        }
+        self.write_frame(&mut std::io::stdout().lock())?;
+        Ok(wrote)
+    }
+
+    /// Writes the queued frame to `out`: its cells in one write, then the
+    /// pixels of the live pictures it re-sends in a second, so a frame that
+    /// answers a key reaches the terminal before any picture's bytes do.
+    fn write_frame<W: Write>(&mut self, out: &mut W) -> std::io::Result<()> {
+        let frame = self.frame_buf.borrow_mut();
+        let cells = !frame.is_empty();
+        if cells {
             out.write_all(&frame)?;
             out.flush()?;
-            drop(frame);
-            self.frame_written(std::time::Instant::now());
             #[cfg(all(unix, feature = "bench-taps"))]
             crate::tap::tap(crate::tap::TAG_TERM_WRITTEN);
         }
-        Ok(wrote)
+        drop(frame);
+        let pictures = !self.live_buf.is_empty();
+        if pictures {
+            out.write_all(&self.live_buf)?;
+            out.flush()?;
+        }
+        if cells || pictures {
+            self.frame_written(std::time::Instant::now());
+        }
+        Ok(())
     }
 
     /// Empties the frame buffer once its bytes reached the terminal at
@@ -1102,6 +1128,9 @@ impl Term {
             frame.clear();
         }
         drop(frame);
+        // kept at its size: a live picture's bytes are bounded and come
+        // again with the next frame of it
+        self.live_buf.clear();
         self.transmitted.flushed(now);
     }
 
@@ -1204,12 +1233,36 @@ impl Term {
         self.shadow.compose(model, surface, &damage);
         #[cfg(all(unix, feature = "bench-taps"))]
         crate::tap::tap(crate::tap::TAG_COMPOSED);
-        // ahead of the cells, so a placeholder never names a picture the
-        // terminal no longer holds or does not hold yet
+        // a still picture goes ahead of the cells, so a placeholder never
+        // names one the terminal does not hold yet. A live frame goes in a
+        // second write after them, its own bracket keeping the moment its
+        // re-send deletes the copy before it off the screen: a frame that
+        // answers a key carries no picture's bytes ahead of its cells, and
+        // the first frame of a stream leaves its cells blank for the length
+        // of that one pass
         if model.caps.kitty_graphics {
             let shown = crate::paint::image::shown(&self.shadow, surface, area);
-            self.transmitted
-                .sync(&mut sink, &shown, graphics::cell_pixels)?;
+            let files = self
+                .picture_dir
+                .as_deref()
+                .filter(|_| model.caps.picture_files);
+            let live_at = self.live_buf.len();
+            if model.caps.sync {
+                self.live_buf.extend_from_slice(b"\x1b[?2026h");
+            }
+            let live_content = self.live_buf.len();
+            self.transmitted.sync(
+                &mut sink,
+                &mut self.live_buf,
+                &shown,
+                files,
+                graphics::cell_pixels,
+            )?;
+            if self.live_buf.len() == live_content {
+                self.live_buf.truncate(live_at);
+            } else if model.caps.sync {
+                self.live_buf.extend_from_slice(b"\x1b[?2026l");
+            }
         }
         // a terminal that cannot hold a frame back draws each write as it
         // lands, so a shown caret travels with the emission and is seen over
@@ -1451,9 +1504,9 @@ impl Term {
         self.transmitted.settle_due(now)
     }
 
-    /// Marks `model` dirty when a picture's scaled copy has finished
-    /// building on its own thread, so the next frame sends it. Each copy
-    /// marks it once.
+    /// Marks `model` dirty when a picture's scaled copy or a live picture's
+    /// frame has finished building on its own thread, so the next frame
+    /// sends it. Each copy marks it once.
     pub fn owe_built_pictures(&mut self, model: &mut Model) {
         if self.transmitted.ready() {
             model.dirty = true;
@@ -1575,9 +1628,12 @@ impl Term {
     /// calling it; every other exit path is covered by `Drop` on the
     /// contained [`TerminalGuard`]. Delegates to the guard rather than
     /// calling `ratatui::restore()` directly, which would be a second,
-    /// independent teardown path alongside the guard's own.
+    /// independent teardown path alongside the guard's own. The live
+    /// pictures' frame files the terminal left go with it, since the
+    /// destructor that removes them never runs.
     pub fn restore_now(&mut self) {
         self.guard.restore_now();
+        self.transmitted.end_streams();
     }
 
     /// A terminal whose frames stop at [`FrameBuf`], for the byte-level pins
@@ -1611,6 +1667,8 @@ impl Term {
             probe: None,
             transmitted: graphics::Transmitted::default(),
             plain_peak: 0,
+            live_buf: Vec::new(),
+            picture_dir: None,
         })
     }
 
@@ -1916,6 +1974,7 @@ pub(crate) mod tests {
             colorterm: None,
             locale: Some("en_US.UTF-8".to_owned()),
             term_program: None,
+            picture_dir: None,
         };
         let mut term = Term::frame_probe(TermCaps::default());
         term.probe = Some(
@@ -2549,6 +2608,137 @@ pub(crate) mod tests {
     ) -> Vec<u8> {
         term.queue_frame(model, surface, damage).unwrap();
         std::mem::take(&mut *term.frame_buf.borrow_mut())
+    }
+
+    /// The writes a frame reaches the terminal in, each ended by a flush.
+    #[derive(Default)]
+    struct Writes {
+        done: Vec<Vec<u8>>,
+        open: Vec<u8>,
+    }
+
+    impl Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.open.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.done.push(std::mem::take(&mut self.open));
+            Ok(())
+        }
+    }
+
+    /// `model`'s frame with live stream 66 at `seq` on it, a 2 by 2 picture
+    /// of `fill`, and a predicted glyph on row 0 when `speculated`.
+    fn live_surface(model: &Model, seq: u64, fill: u8, speculated: bool) -> Surface {
+        let image = std::sync::Arc::new(view_core::model::DecodedImage {
+            id: 1000 + u32::from(fill),
+            width: 2,
+            height: 2,
+            rgba: std::sync::Arc::new(vec![fill; 16]),
+        });
+        let frame = view_core::model::LiveFrame::new(66, seq, image);
+        let at = view_surface::Rect::new(2, 3, 2, 1);
+        let mut surface = view_surface::render(model);
+        let live = view_surface::LayerKind::Live(frame);
+        surface
+            .layers
+            .push(view_surface::Layer::new(at, live, model.caps));
+        if speculated {
+            let mut state = view_core::native::speculate::SpeculateState::default();
+            let stamp = view_core::native::speculate::SpecStamp::new(std::time::Duration::ZERO);
+            let grid = view_core::grid::registry::GLOBAL_GRID;
+            let cell = state
+                .predict("insert", grid, char::from(b'a' + fill % 26), (0, 0), stamp)
+                .unwrap();
+            surface.layers.push(view_surface::Layer::new(
+                view_surface::Rect::new(0, 0, 1, 1),
+                view_surface::LayerKind::Speculated(vec![cell]),
+                model.caps,
+            ));
+        }
+        surface
+    }
+
+    /// The writes a frame of `surface` with `damage` reaches the terminal in.
+    fn writes(
+        term: &mut Term,
+        model: &Model,
+        surface: &Surface,
+        damage: &GridDamage,
+    ) -> Vec<String> {
+        term.queue_frame(model, surface, damage).unwrap();
+        let mut out = Writes::default();
+        term.write_frame(&mut out).unwrap();
+        assert!(out.open.is_empty(), "a write was left unflushed");
+        out.done
+            .into_iter()
+            .map(|write| String::from_utf8(write).unwrap())
+            .collect()
+    }
+
+    /// A key's frame, whether it carries a predicted glyph and no grid damage
+    /// or grid damage, writes its cells and closes their bracket before any
+    /// byte of a newer live frame, and the picture follows in a write of its
+    /// own in the same pass, inside a bracket of its own.
+    #[test]
+    fn a_keys_frame_writes_its_cells_before_a_newer_live_frame() {
+        let caps = TermCaps::from_probe(true, false, false).with_kitty_graphics(true);
+        let mut model = probe_model(caps);
+        for (label, speculated) in [("a predicted glyph", true), ("grid damage", false)] {
+            let mut term = Term::frame_probe(caps);
+            let damage = model.take_paint_damage();
+            writes(
+                &mut term,
+                &model,
+                &live_surface(&model, 1, 9, false),
+                &damage,
+            );
+            if !speculated {
+                model.engine.apply_grid(view_core::grid::GridOp::PutLine {
+                    row: 0,
+                    col_start: 0,
+                    cells: vec![("k".into(), 0, 1)],
+                });
+            }
+            let damage = model.take_paint_damage();
+            assert_eq!(damage.rows.is_empty(), speculated, "{label}: {damage:?}");
+            let surface = live_surface(&model, 2, 10, speculated);
+            let pass = writes(&mut term, &model, &surface, &damage);
+            assert_eq!(pass.len(), 2, "{label}: {pass:?}");
+            let (cells, picture) = (&pass[0], &pass[1]);
+            let closed = cells.find("\x1b[?2026l");
+            assert!(
+                closed.is_some(),
+                "{label}: the cells' bracket never closes: {cells:?}"
+            );
+            let closed = closed.unwrap();
+            assert!(
+                !cells[..closed].contains("\x1b_G"),
+                "{label}: a picture rode the key's frame: {cells:?}"
+            );
+            assert!(
+                cells.starts_with("\x1b[?2026h") && cells.len() > "\x1b[?2026h\x1b[?2026l".len(),
+                "{label}: the key's cells were not written: {cells:?}"
+            );
+            assert_eq!(
+                picture,
+                "\x1b[?2026h\x1b_Ga=t,f=32,s=2,v=2,i=66,q=2,m=0;CgoKCgoKCgoKCgoKCgoKCg==\x1b\\\
+                 \x1b_Ga=p,U=1,i=66,p=8196,c=2,r=1,q=2\x1b\\\x1b[?2026l",
+                "{label}"
+            );
+            model.dirty = false;
+            term.owe_built_pictures(&mut model);
+            assert!(!model.dirty, "{label}: a frame already sent is owed again");
+            // the render a first picture owes is the only wake left, and it
+            // is tens of milliseconds out: nothing polls for a frame held back
+            let due = term.pictures_due(std::time::Instant::now());
+            assert!(
+                due.is_none_or(|due| due > std::time::Duration::from_millis(5)),
+                "{label}: a frame already sent still wakes the loop in {due:?}"
+            );
+        }
     }
 
     /// A recorded frame and its bar replace what the terminal shows, so the

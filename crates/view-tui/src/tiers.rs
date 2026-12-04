@@ -127,6 +127,17 @@ const QUERY_KITTY_GRAPHICS: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\
 /// introducer, the graphics command letter and the query's own image id.
 const GRAPHICS_REPLY_HEAD: &[u8] = b"\x1b_Gi=31";
 
+/// The kitty graphics protocol's query action again, with the one-pixel
+/// picture written to a temporary file and named by its path (`t=t`). Only
+/// a terminal that reads this machine's files answers it `OK`, and the
+/// terminal deletes the file once it has read it. The base64 of the path
+/// and the string terminator follow these bytes, so this is the query's
+/// head (see [`picture_file_query`]).
+const QUERY_PICTURE_FILE: &[u8] = b"\x1b_Gi=32,s=1,v=1,a=q,t=t,f=24;";
+
+/// What every reply to [`QUERY_PICTURE_FILE`] opens with.
+const PICTURE_FILE_REPLY_HEAD: &[u8] = b"\x1b_Gi=32";
+
 /// The DA1 parameters a Windows ConPTY answers the fence with itself.
 const CONPTY_DA1_PARAMS: &[u8] = b"61;6;7;21;22;23;24;28;32;42";
 
@@ -142,6 +153,12 @@ const DCS_ANSWER_HEADS: [&[u8]; 3] = [b"\x1bP>|", b"\x1bP0$r", b"\x1bP1$r"];
 const QUERY_XTVERSION: &[u8] = b"\x1b[>0q";
 
 const QUERY_DA1_FENCE: &[u8] = b"\x1b[c";
+
+mod picture_files;
+pub(crate) use picture_files::PICTURE_FILE_MARK;
+#[cfg(test)]
+use picture_files::PICTURE_FILE_PIXEL;
+use picture_files::{local_picture_dir, picture_file_query, write_picture_file};
 
 /// The SGR parameters [`QUERY_TRUECOLOR`] sets, as the DECRQSS reply must
 /// echo them back for the terminal to count as truecolor: a 24-bit
@@ -271,6 +288,18 @@ const KITTY_GRAPHICS: CapabilityRow = CapabilityRow {
     fallback: Fallback::Unanswered,
 };
 
+/// Pictures handed over by temporary file, from the answer to
+/// [`QUERY_PICTURE_FILE`]: `OK` under its image id means the terminal read
+/// a file this machine wrote. Refused wherever pictures are, and never asked
+/// inside an ssh login or under a terminal named as one that draws no
+/// placeholder cells.
+const PICTURE_FILES: CapabilityRow = CapabilityRow {
+    capability: "picture_files",
+    query: QUERY_PICTURE_FILE,
+    read: |caps| caps.picture_files,
+    fallback: Fallback::Unanswered,
+};
+
 /// Every capability view consumes, as data rather than as a `match`, so the
 /// set is enumerable: the drift check that every probed [`TermCaps`] field
 /// still has a row has something to walk, and the resolution path and the
@@ -285,7 +314,14 @@ const KITTY_GRAPHICS: CapabilityRow = CapabilityRow {
 ///
 /// Ordered as the spec's register table lists them, which is also the order
 /// every listing of these bits has printed since before this table existed.
-static REGISTER: [CapabilityRow; 5] = [SYNC, TRUECOLOR, KITTY_KBD, UNICODE_BOXES, KITTY_GRAPHICS];
+static REGISTER: [CapabilityRow; 6] = [
+    SYNC,
+    TRUECOLOR,
+    KITTY_KBD,
+    UNICODE_BOXES,
+    KITTY_GRAPHICS,
+    PICTURE_FILES,
+];
 
 /// Every capability row -- see `REGISTER`.
 #[must_use]
@@ -333,6 +369,10 @@ pub struct EnvHints {
     /// from a terminal named here as one that draws no placeholder cells
     /// shows no pictures.
     pub term_program: Option<String>,
+    /// The directory the temporary-file query writes its picture into, or
+    /// `None` where it is not asked: inside an ssh login, whose terminal
+    /// runs on another machine, and off unix.
+    pub picture_dir: Option<std::path::PathBuf>,
 }
 
 impl EnvHints {
@@ -345,6 +385,7 @@ impl EnvHints {
                 .into_iter()
                 .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty())),
             term_program: std::env::var("TERM_PROGRAM").ok(),
+            picture_dir: local_picture_dir(|name| std::env::var_os(name).is_some()),
         }
     }
 }
@@ -445,6 +486,18 @@ pub struct Probe<'a> {
     buf: Vec<u8>,
     started: Instant,
     hints: EnvHints,
+    /// The file the temporary-file query named, removed when the probe ends
+    /// whether or not the terminal read and deleted it.
+    picture_file: Option<std::path::PathBuf>,
+}
+
+impl Drop for Probe<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.picture_file.take() {
+            // the terminal deleting it first is the answer the query hoped for
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 impl<'a> Probe<'a> {
@@ -474,6 +527,19 @@ impl<'a> Probe<'a> {
         // ahead of the glyph, whose `\r ESC [ K` erases the line: a terminal
         // that prints an APC it does not parse has that text cleared with it
         writer.write_all(QUERY_KITTY_GRAPHICS)?;
+        // a terminal named as one that draws no placeholder cells is never
+        // handed a file, since nothing it reads would be shown
+        let refused = hints
+            .term_program
+            .as_deref()
+            .is_some_and(|name| !placeholders_drawn_under(name.as_bytes()));
+        let picture_file = match &hints.picture_dir {
+            Some(dir) if !refused => write_picture_file(dir).ok(),
+            _ => None,
+        };
+        if let Some(path) = &picture_file {
+            writer.write_all(&picture_file_query(path))?;
+        }
         // behind the truecolor readback's own `ESC [ 0 m`, so the glyph it
         // prints is drawn in the terminal's default colors rather than the
         // 24-bit background that query just set
@@ -489,6 +555,7 @@ impl<'a> Probe<'a> {
             buf: Vec::new(),
             started: Instant::now(),
             hints: hints.clone(),
+            picture_file,
         };
         probe.read_until(first_window);
         Ok(probe)
@@ -547,12 +614,13 @@ impl<'a> Probe<'a> {
         let unicode_boxes = replies
             .unicode_boxes
             .unwrap_or_else(|| UNICODE_BOXES.fallback.resolve(&self.hints));
+        let pictures =
+            replies.kitty_graphics && !replies.pictures_refused(self.env_refuses_pictures());
         TermCaps::from_probe(replies.sync, truecolor, replies.kitty)
             .with_unicode_boxes(unicode_boxes)
             .with_boxes_measured(replies.unicode_boxes == Some(true))
-            .with_kitty_graphics(
-                replies.kitty_graphics && !replies.pictures_refused(self.env_refuses_pictures()),
-            )
+            .with_kitty_graphics(pictures)
+            .with_picture_files(pictures && replies.picture_files)
     }
 
     /// Whether `TERM_PROGRAM` names a terminal that draws no placeholder
@@ -767,6 +835,9 @@ pub(crate) struct Replies {
     /// error reply and no reply both leave this false, and neither has a
     /// hint to fall back to.
     kitty_graphics: bool,
+    /// Whether the terminal answered the temporary-file query with `OK`, on
+    /// the same terms.
+    picture_files: bool,
     /// Whether the name the terminal gave in its XTVERSION answer draws
     /// placeholder cells, `None` where it gave no name.
     placeholders: Option<bool>,
@@ -800,6 +871,12 @@ impl Replies {
         .with_unicode_boxes(known.unicode_boxes || self.unicode_boxes == Some(true))
         .with_boxes_measured(known.boxes_measured || self.unicode_boxes == Some(true))
         .with_kitty_graphics(known.kitty_graphics || (self.kitty_graphics && !pictures_refused))
+        .with_picture_files(
+            known.picture_files
+                || (self.picture_files
+                    && (known.kitty_graphics || self.kitty_graphics)
+                    && !pictures_refused),
+        )
     }
 
     /// Whether a graphics `OK` shows no pictures: decided by the name in
@@ -847,6 +924,9 @@ enum AnswerKind {
     /// A kitty graphics reply under the query's image id, and whether it
     /// says `OK`.
     Graphics(bool),
+    /// A kitty graphics reply under the temporary-file query's image id, and
+    /// whether it says `OK`.
+    PictureFile(bool),
     /// An XTVERSION reply, and whether the name in it draws placeholder
     /// cells. `None` where another escape sequence cut it off before its
     /// terminator.
@@ -973,16 +1053,27 @@ fn version_name(text: &[u8]) -> &[u8] {
     &text[..end]
 }
 
-/// The kitty graphics reply grammar, from the APC introducer on.
+/// A graphics reply's head and the answer a reply under it is.
+type ReplyHead = (&'static [u8], fn(bool) -> AnswerKind);
+
+/// The kitty graphics reply grammar, from the APC introducer on, for the
+/// two queries' image ids.
 ///
-/// A run shorter than [`GRAPHICS_REPLY_HEAD`] that is still a prefix of it
-/// is held as one a keypress can also produce, because `ESC _` is
-/// Alt+underscore. Once the whole head has arrived the run is the
+/// A run shorter than [`GRAPHICS_REPLY_HEAD`] that is still a prefix of a
+/// head is held as one a keypress can also produce, because `ESC _` is
+/// Alt+underscore. Once a whole head has arrived the run is the
 /// terminal's: it waits for its string terminator, and the message after
 /// the first `;` decides the answer.
 fn graphics_head(buf: &[u8]) -> AnswerHead {
-    let Some(rest) = buf.strip_prefix(GRAPHICS_REPLY_HEAD) else {
-        return if GRAPHICS_REPLY_HEAD.starts_with(buf) {
+    let heads: [ReplyHead; 2] = [
+        (GRAPHICS_REPLY_HEAD, AnswerKind::Graphics),
+        (PICTURE_FILE_REPLY_HEAD, AnswerKind::PictureFile),
+    ];
+    let Some((head, rest, kind)) = heads
+        .iter()
+        .find_map(|&(head, kind)| Some((head, buf.strip_prefix(head)?, kind)))
+    else {
+        return if heads.iter().any(|(head, _)| head.starts_with(buf)) {
             AnswerHead::Partial {
                 keyboard_possible: true,
             }
@@ -996,14 +1087,12 @@ fn graphics_head(buf: &[u8]) -> AnswerHead {
     }
     match string_end(rest) {
         StringEnd::Terminated { body, past } => AnswerHead::Complete {
-            len: GRAPHICS_REPLY_HEAD.len() + past,
-            kind: AnswerKind::Graphics(
-                body.splitn(2, |&b| b == b';').nth(1) == Some(b"OK".as_slice()),
-            ),
+            len: head.len() + past,
+            kind: kind(body.splitn(2, |&b| b == b';').nth(1) == Some(b"OK".as_slice())),
         },
         StringEnd::Aborted { at } => AnswerHead::Complete {
-            len: GRAPHICS_REPLY_HEAD.len() + at,
-            kind: AnswerKind::Graphics(false),
+            len: head.len() + at,
+            kind: kind(false),
         },
         StringEnd::Open => AnswerHead::Partial {
             keyboard_possible: false,
@@ -1144,6 +1233,7 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
     let mut truecolor = None;
     let mut unicode_boxes = None;
     let mut kitty_graphics = false;
+    let mut picture_files = false;
     let mut placeholders = None;
     let mut cpr_wanted = cpr_wanted;
     let mut residue = Vec::new();
@@ -1167,6 +1257,7 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
                         cpr_wanted = false;
                     }
                     AnswerKind::Graphics(ok) => kitty_graphics |= ok,
+                    AnswerKind::PictureFile(ok) => picture_files |= ok,
                     AnswerKind::Version(drawn) => placeholders = placeholders.or(drawn),
                 }
                 i += len;
@@ -1187,6 +1278,7 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
         truecolor,
         unicode_boxes,
         kitty_graphics,
+        picture_files,
         placeholders,
         residue,
         consumed: i,
@@ -1461,6 +1553,7 @@ mod tests {
             colorterm: Some(value.to_owned()),
             locale: None,
             term_program: None,
+            picture_dir: None,
         }
     }
 
@@ -1470,6 +1563,7 @@ mod tests {
             colorterm: None,
             locale: Some("en_US.UTF-8".to_owned()),
             term_program: None,
+            picture_dir: None,
         }
     }
 
@@ -1587,6 +1681,7 @@ mod tests {
                 colorterm: case.colorterm.map(str::to_owned),
                 locale: None,
                 term_program: None,
+                picture_dir: None,
             };
             let (caps, _residue) = detect(&mut source, &mut sink, PROBE_DEADLINE, &hints)
                 .expect("detect should not error against an in-memory writer");
@@ -1840,6 +1935,123 @@ mod tests {
             replies.upgraded(TermCaps::default(), false).kitty_graphics,
             "a late OK reaches the guard's upgrade"
         );
+    }
+
+    #[test]
+    fn scan_replies_reads_a_temp_file_medium_ok() {
+        let replies = scan_replies(b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62c", true);
+        assert!(replies.picture_files && replies.kitty_graphics && replies.da1);
+        assert!(replies.residue.is_empty(), "{:?}", replies.residue);
+        assert!(
+            replies.upgraded(TermCaps::default(), false).picture_files,
+            "a late OK reaches the guard's upgrade"
+        );
+        let refused = scan_replies(
+            b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;ENOENT:No such file\x1b\\\x1b[?62c",
+            true,
+        );
+        assert!(!refused.picture_files && refused.residue.is_empty());
+    }
+
+    /// The temporary-file query is written in the batch, ahead of the DA1
+    /// fence, names a file holding one pixel under the protocol's mark, and
+    /// the file is gone once the probe is.
+    #[test]
+    fn the_medium_query_precedes_the_da1_fence() {
+        let scratch = view_test_support::ScratchDir::new("probe-medium").unwrap();
+        let hints = EnvHints {
+            picture_dir: Some(scratch.path().to_path_buf()),
+            ..EnvHints::default()
+        };
+        let mut batch = Vec::new();
+        let mut source = ScriptedSource::new(vec![None]);
+        let probe = Probe::start(&mut source, &mut batch, PROBE_DEADLINE, &hints).unwrap();
+        let files: Vec<_> = std::fs::read_dir(scratch.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        let path = &files[0];
+        assert!(
+            path.to_string_lossy().contains(PICTURE_FILE_MARK),
+            "{path:?}"
+        );
+        assert_eq!(std::fs::read(path).unwrap(), PICTURE_FILE_PIXEL);
+        let query = picture_file_query(path);
+        let at = batch
+            .windows(query.len())
+            .position(|window| window == query.as_slice())
+            .unwrap_or_else(|| panic!("no medium query in {:?}", String::from_utf8_lossy(&batch)));
+        let fence = batch
+            .windows(QUERY_DA1_FENCE.len())
+            .rposition(|window| window == QUERY_DA1_FENCE)
+            .unwrap();
+        assert!(at < fence, "the medium query follows the fence");
+        drop(probe.finish(PROBE_DEADLINE));
+        assert!(!path.exists(), "the probe left its file behind");
+    }
+
+    /// No file is written or named inside an ssh login, off unix, or under
+    /// a terminal named as one that draws no placeholder cells.
+    #[test]
+    fn the_medium_query_is_not_sent_where_pictures_are_refused_or_the_terminal_is_remote() {
+        for var in ["SSH_CONNECTION", "SSH_TTY"] {
+            assert_eq!(local_picture_dir(|name| name == var), None, "{var}");
+        }
+        assert_eq!(local_picture_dir(|_| false).is_some(), cfg!(unix));
+        let scratch = view_test_support::ScratchDir::new("probe-refused").unwrap();
+        let hints = EnvHints {
+            term_program: Some("WezTerm".to_owned()),
+            picture_dir: Some(scratch.path().to_path_buf()),
+            ..EnvHints::default()
+        };
+        let mut batch = Vec::new();
+        let mut source = ScriptedSource::new(vec![None]);
+        let probe = Probe::start(&mut source, &mut batch, PROBE_DEADLINE, &hints).unwrap();
+        assert!(
+            !batch
+                .windows(QUERY_PICTURE_FILE.len())
+                .any(|w| w == QUERY_PICTURE_FILE),
+            "{:?}",
+            String::from_utf8_lossy(&batch)
+        );
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+        drop(probe);
+    }
+
+    /// A temporary-file `OK` shows nothing a graphics error or a terminal
+    /// named as one that draws no placeholder cells refuses.
+    #[test]
+    fn the_medium_is_refused_wherever_pictures_are() {
+        let scratch = view_test_support::ScratchDir::new("probe-answers").unwrap();
+        let hints = EnvHints {
+            picture_dir: Some(scratch.path().to_path_buf()),
+            ..EnvHints::default()
+        };
+        for (reply, files, label) in [
+            (
+                b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62c".as_slice(),
+                true,
+                "both OK",
+            ),
+            (
+                b"\x1b_Gi=31;EINVAL\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62c".as_slice(),
+                false,
+                "no pictures",
+            ),
+            (
+                b"\x1bP>|WezTerm 20240203\x1b\\\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62c"
+                    .as_slice(),
+                false,
+                "a terminal that draws no placeholders",
+            ),
+        ] {
+            let mut source = ScriptedSource::new(vec![Some(reply)]);
+            let outcome = Probe::start(&mut source, &mut Vec::new(), PROBE_DEADLINE, &hints)
+                .unwrap()
+                .finish(PROBE_DEADLINE);
+            assert_eq!(outcome.caps.picture_files, files, "{label}");
+        }
     }
 
     #[test]
@@ -2722,6 +2934,7 @@ mod tests {
                     colorterm: None,
                     locale: Some("C".to_owned()),
                     term_program: None,
+                    picture_dir: None,
                 },
                 false,
                 "the C locale",
@@ -3113,7 +3326,14 @@ mod tests {
     fn every_rows_probe_is_a_query_the_batch_actually_writes() {
         let mut source = ScriptedSource::new(vec![Some(b"\x1b[?62c".as_slice())]);
         let mut sink = Vec::new();
-        detect(&mut source, &mut sink, PROBE_DEADLINE, &EnvHints::default()).unwrap();
+        // with a directory to write the temporary-file query's picture into,
+        // which a local session has, so the batch is the whole batch
+        let scratch = view_test_support::ScratchDir::new("probe-batch").unwrap();
+        let hints = EnvHints {
+            picture_dir: Some(scratch.path().to_path_buf()),
+            ..EnvHints::default()
+        };
+        detect(&mut source, &mut sink, PROBE_DEADLINE, &hints).unwrap();
         for row in register() {
             assert!(
                 sink.windows(row.query.len()).any(|w| w == row.query),

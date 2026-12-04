@@ -2217,6 +2217,7 @@ mod focus;
 pub(crate) mod held;
 mod image;
 mod key_log;
+mod live;
 mod look;
 mod messages;
 pub(crate) mod notice;
@@ -2229,6 +2230,7 @@ pub use buffers::{reopen_order, unsaved_files, unsaved_without_swap, BufferEntry
 pub use caps::{TermCaps, Tier};
 pub use held::RESTART_LAYOUT_HOLD;
 pub use image::DecodedImage;
+pub use live::LiveFrame;
 pub use look::{Detected, Joined, Look, Panes, MIN_FRAMED_SLOT};
 use messages::is_standing_native_notice;
 pub use messages::{format_at, wrap_toast, MessageEntry, MessageId, Messages};

@@ -133,7 +133,21 @@ pub(super) fn composite_layers(
                 paint_speculated(cells, view_surface::grid_origin(model), damage, buf);
             }
             LayerKind::Gutter => paint_blank(area, ratatui::style::Style::default(), damage, buf),
-            LayerKind::Image(i) => image::paint(i, model.caps, theme.float_bg(), area, damage, buf),
+            LayerKind::Image(i) => {
+                image::paint(i.id, i, model.caps, theme.float_bg(), area, damage, buf);
+            }
+            LayerKind::Live(frame) => {
+                let backdrop = theme.float_bg();
+                image::paint(
+                    frame.stream,
+                    &frame.image,
+                    model.caps,
+                    backdrop,
+                    area,
+                    damage,
+                    buf,
+                );
+            }
             LayerKind::Palette(_) if model.palette_windowed_active() => {
                 panes::frames::paint_windowed_palette(
                     layer,

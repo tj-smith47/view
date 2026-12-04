@@ -956,6 +956,7 @@ fn body(kind: &LayerKind, text_width: u16, height: u16) -> Option<Body> {
         | LayerKind::Popupmenu(_)
         | LayerKind::Speculated(_)
         | LayerKind::Image(_)
+        | LayerKind::Live(_)
         | LayerKind::Pill(_)
         | LayerKind::Gutter
         | LayerKind::Shell => None,

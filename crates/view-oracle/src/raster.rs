@@ -253,7 +253,7 @@ fn paint_layer<'a>(
         LayerKind::Popupmenu(state) => paint_popupmenu(canvas, layer, state),
         // a picture is colour alone, so its text is the half block every
         // cell of it is drawn with
-        LayerKind::Image(_) => {
+        LayerKind::Image(_) | LayerKind::Live(_) => {
             let row_text = "\u{2580}".repeat(usize::from(layer.rect.width));
             for row in 0..layer.rect.height {
                 paint_text(

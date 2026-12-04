@@ -33,12 +33,17 @@ const SAMPLES: u32 = 4;
 /// Paints `image` scaled into `area`, on the rows `damage` repaints only.
 ///
 /// With `caps.kitty_graphics` every cell is a placeholder for the picture the
-/// terminal holds under `image.id`, on `backdrop`. Otherwise it is drawn in
+/// terminal holds under `id`, on `backdrop`. Otherwise it is drawn in
 /// half blocks: transparent pixels blend over `backdrop` (`0xRRGGBB`), the
 /// background of the pane the picture sits in. With no backdrop, a pixel
 /// under half opacity shows the terminal's own background and any other is
 /// drawn at its own colour.
+///
+/// `id` is the picture the placeholder cells name: `image.id` for a still
+/// picture, and the stream's for a live frame, so its cells stay the same
+/// from one frame to the next.
 pub(super) fn paint(
+    id: u32,
     image: &DecodedImage,
     caps: TermCaps,
     backdrop: Option<u32>,
@@ -47,7 +52,7 @@ pub(super) fn paint(
     buf: &mut Buffer,
 ) {
     if caps.kitty_graphics {
-        paint_placeholders(image.id, backdrop, area, damage, buf);
+        paint_placeholders(id, backdrop, area, damage, buf);
     } else {
         paint_picture(image, backdrop, area, damage, buf);
     }
@@ -163,35 +168,51 @@ pub(super) fn windowed_area(image: &DecodedImage, pane: TermRect) -> TermRect {
     TermRect::new(fitted.col, fitted.row, fitted.width, fitted.height)
 }
 
+/// A picture on screen: the id its cells name, the frame it shows when it
+/// is replaced in place, its pixels, and the cells it covers.
+#[derive(Debug, Clone)]
+pub(crate) struct Shown {
+    pub(crate) id: u32,
+    /// The live frame's seq, or `None` for a still picture.
+    pub(crate) seq: Option<u64>,
+    pub(crate) image: Arc<DecodedImage>,
+    pub(crate) area: TermRect,
+}
+
+/// The picture `kind` draws: the id its cells name, the live frame's seq,
+/// and its pixels, or `None` for a kind that draws no picture.
+pub(super) fn picture_of(kind: &LayerKind) -> Option<(u32, Option<u64>, &Arc<DecodedImage>)> {
+    match kind {
+        LayerKind::Image(image) => Some((image.id, None, image)),
+        LayerKind::Live(frame) => Some((frame.stream, Some(frame.seq), &frame.image)),
+        _ => None,
+    }
+}
+
 /// Every picture `surface` and the windowed panes `shadow` last laid out put
 /// on a `frame`-sized screen, with the cells it covers, at most
 /// [`MAX_PLACED`] columns and rows of them.
-pub(crate) fn shown(
-    shadow: &Shadow,
-    surface: &Surface,
-    frame: TermRect,
-) -> Vec<(Arc<DecodedImage>, TermRect)> {
-    let floats = surface.layers.iter().filter_map(|layer| match &layer.kind {
-        LayerKind::Image(image) => Some((image, super::clip_to_frame(layer.rect, frame))),
-        _ => None,
+pub(crate) fn shown(shadow: &Shadow, surface: &Surface, frame: TermRect) -> Vec<Shown> {
+    let floats = surface.layers.iter().filter_map(|layer| {
+        let (id, seq, image) = picture_of(&layer.kind)?;
+        Some((id, seq, image, super::clip_to_frame(layer.rect, frame)))
     });
-    let windows = shadow
-        .native_panes
-        .iter()
-        .filter_map(|(pane, kind, _)| match kind {
-            LayerKind::Image(image) => Some((image, windowed_area(image, *pane))),
-            _ => None,
-        });
+    let windows = shadow.native_panes.iter().filter_map(|(pane, kind, _)| {
+        let (id, seq, image) = picture_of(kind)?;
+        Some((id, seq, image, windowed_area(image, *pane)))
+    });
     floats
         .chain(windows)
-        .filter(|(_, area)| area.width > 0 && area.height > 0)
-        .map(|(image, area)| {
-            let placed = TermRect {
+        .filter(|(.., area)| area.width > 0 && area.height > 0)
+        .map(|(id, seq, image, area)| Shown {
+            id,
+            seq,
+            image: Arc::clone(image),
+            area: TermRect {
                 width: area.width.min(MAX_PLACED),
                 height: area.height.min(MAX_PLACED),
                 ..area
-            };
-            (Arc::clone(image), placed)
+            },
         })
         .collect()
 }
@@ -353,7 +374,16 @@ mod tests {
                 buf[(col, 0)].modifier = Modifier::UNDERLINED | Modifier::REVERSED;
             }
             let caps = TermCaps::default().with_kitty_graphics(kitty);
-            paint(&quadrants(), caps, Some(0), area, &Damage::full(), &mut buf);
+            let image = quadrants();
+            paint(
+                image.id,
+                &image,
+                caps,
+                Some(0),
+                area,
+                &Damage::full(),
+                &mut buf,
+            );
             for col in 0..2 {
                 assert_eq!(buf[(col, 0)].modifier, Modifier::empty(), "kitty {kitty}");
             }
@@ -370,6 +400,7 @@ mod tests {
         let area = TermRect::new(1, 1, 3, 2);
         let mut buf = Buffer::empty(TermRect::new(0, 0, 5, 4));
         paint(
+            image.id,
             &image,
             kitty,
             Some(0x0a_0b0c),
@@ -404,7 +435,15 @@ mod tests {
 
         let wide = TermRect::new(0, 0, MAX_PLACED + 1, 1);
         let mut buf = Buffer::empty(wide);
-        paint(&image, kitty, None, wide, &Damage::full(), &mut buf);
+        paint(
+            image.id,
+            &image,
+            kitty,
+            None,
+            wide,
+            &Damage::full(),
+            &mut buf,
+        );
         assert!(buf[(MAX_PLACED - 1, 0)].symbol().starts_with(PLACEHOLDER));
         assert_eq!(
             buf[(MAX_PLACED, 0)].symbol(),

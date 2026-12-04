@@ -269,9 +269,10 @@ fn paint_native_pane(
     } else {
         theme
     };
-    if let LayerKind::Image(image) = &kind {
+    if let Some((id, _, image)) = super::image::picture_of(&kind) {
         let area = super::image::windowed_area(image, pane_area);
-        return super::image::paint(image, model.caps, theme.normal().bg, area, damage, buf);
+        let backdrop = theme.normal().bg;
+        return super::image::paint(id, image, model.caps, backdrop, area, damage, buf);
     }
     let layer = Layer::new(
         Rect::new(pane_area.y, pane_area.x, pane_area.width, pane_area.height),

@@ -10,7 +10,7 @@ pub mod overlay;
 mod picture;
 
 pub use cache::SurfaceCache;
-pub use picture::{fit_picture, picture_frame};
+pub use picture::{fit_picture, live_layer, picture_frame};
 use picture::{picture_layer, tree_hover_layer};
 
 use std::borrow::Cow;
@@ -228,6 +228,10 @@ pub enum LayerKind {
     /// A decoded picture, scaled to fill its rect two pixels to a cell.
     /// Unframed: the picture viewer's frame is the layer under it.
     Image(std::sync::Arc<view_core::model::DecodedImage>),
+    /// A picture whose pixels are replaced in place, scaled like
+    /// [`LayerKind::Image`]. Equal across frames of one stream at one seq,
+    /// so a new seq repaints its rows and an unchanged one repaints nothing.
+    Live(view_core::model::LiveFrame),
     /// The agent panel's composer line and transcript rows.
     Ai(AiPanelView),
     /// Blank cells between an edge-anchored overlay's frame and the tiles
@@ -285,6 +289,7 @@ impl LayerKind {
             | Self::Popupmenu(_)
             | Self::Speculated(_)
             | Self::Image(_)
+            | Self::Live(_)
             | Self::Gutter
             | Self::Shell => false,
         }

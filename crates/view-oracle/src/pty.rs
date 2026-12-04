@@ -124,6 +124,11 @@ const KITTY_GRAPHICS: Answer = (
     b"\x1b_Gi=31;OK\x1b\\",
 );
 
+/// The temporary-file query's head, up to the base64 of the path it names,
+/// and the `OK` of a terminal that read the file. The responder answers once
+/// the head has arrived, and the path behind it is bytes it skips.
+const PICTURE_FILE: Answer = (b"\x1b_Gi=32,s=1,v=1,a=q,t=t,f=24;", b"\x1b_Gi=32;OK\x1b\\");
+
 /// XTVERSION, and the name kitty 0.45.0 answers it with (capture P in
 /// `docs/terminal-probe-wire-capture.md`). A child that reads a name that
 /// draws placeholder cells keeps the graphics `OK` below, whatever
@@ -200,6 +205,7 @@ const FULL_TIER: &[Answer] = &[
     TRUECOLOR,
     XTVERSION,
     KITTY_GRAPHICS,
+    PICTURE_FILE,
     BOX_GLYPH,
     CPR,
     DA1,
@@ -1191,6 +1197,8 @@ mod responder_tests {
         batch.extend_from_slice(TRUECOLOR.0);
         batch.extend_from_slice(XTVERSION.0);
         batch.extend_from_slice(KITTY_GRAPHICS.0);
+        batch.extend_from_slice(PICTURE_FILE.0);
+        batch.extend_from_slice(b"L3RtcC92aWV3LXR0eS1ncmFwaGljcy1wcm90b2NvbC0xLXByb2Jl\x1b\\");
         batch.extend_from_slice(BOX_GLYPH.0);
         batch.extend_from_slice(DA1.0);
         batch
@@ -1294,6 +1302,7 @@ mod responder_tests {
         expected.extend_from_slice(TRUECOLOR.1);
         expected.extend_from_slice(XTVERSION.1);
         expected.extend_from_slice(KITTY_GRAPHICS.1);
+        expected.extend_from_slice(PICTURE_FILE.1);
         expected.extend_from_slice(BOX_GLYPH.1);
         expected.extend_from_slice(DA1.1);
         assert_eq!(r.replies_for(&probe_batch()), expected);

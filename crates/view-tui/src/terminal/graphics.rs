@@ -1,12 +1,14 @@
 //! The pictures a terminal that speaks the kitty graphics protocol holds for
 //! the placeholder cells on its screen: each one sent once, placed at the
-//! cells it covers, and deleted once no cell shows it any more.
+//! cells it covers, and deleted once no cell shows it any more. A live
+//! picture's frames replace one another under its one id (see [`live`]).
 //!
 //! Every command carries `q=2`, so the terminal answers none of them and no
 //! frame waits on a reply.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::path::Path;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +16,9 @@ use std::time::{Duration, Instant};
 use ratatui::layout::Rect;
 use view_core::model::DecodedImage;
 
-use crate::paint::image::placement_id;
+use crate::paint::image::{placement_id, Shown};
+
+mod live;
 
 /// The most base64 bytes one transmission command carries, the protocol's
 /// own limit.
@@ -65,18 +69,21 @@ type Spawner = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 /// copy once its thread has handed it over, and whether
 /// [`Transmitted::ready`] has reported it.
 #[derive(Debug)]
-struct Build {
+struct Build<T> {
     cells: (u16, u16),
-    bitmap: mpsc::Receiver<Bitmap>,
-    built: Option<Bitmap>,
+    bitmap: mpsc::Receiver<T>,
+    built: Option<T>,
     reported: bool,
 }
 
-/// A picture the terminal holds: the cells its copy was fitted to, and the
-/// areas of cells it is placed at.
+/// A picture the terminal holds: the cells its copy was fitted to, the live
+/// frame it shows and the picture that frame came from when it is one, and
+/// the areas of cells it is placed at.
 #[derive(Debug)]
 struct Held {
     cells: (u16, u16),
+    seq: Option<u64>,
+    frame: Option<Arc<DecodedImage>>,
     areas: Vec<Rect>,
 }
 
@@ -87,7 +94,17 @@ enum Progress {
     Failed,
 }
 
-impl Build {
+impl<T> Build<T> {
+    /// A build for `cells` whose copy arrives on `bitmap`.
+    fn new(cells: (u16, u16), bitmap: mpsc::Receiver<T>) -> Self {
+        Self {
+            cells,
+            bitmap,
+            built: None,
+            reported: false,
+        }
+    }
+
     /// Takes the copy off its thread once it is there.
     fn progress(&mut self) -> Progress {
         if self.built.is_some() {
@@ -104,14 +121,16 @@ impl Build {
     }
 }
 
-/// The pictures the terminal holds, by id, the scaled copies still being
-/// built, the pictures whose copy for their cells could not be built, and
-/// when the terminal is next owed a render.
+/// The pictures the terminal holds, by id, the scaled copies of still
+/// pictures being built, the still pictures whose copy for their cells
+/// could not be built, the live pictures' streams, and when the terminal is
+/// next owed a render.
 #[derive(Debug)]
 pub(super) struct Transmitted {
     held: HashMap<u32, Held>,
-    building: HashMap<u32, Build>,
+    building: HashMap<u32, Build<Bitmap>>,
     failed: HashSet<(u32, (u16, u16))>,
+    live: live::Streams,
     owed: bool,
     sent: bool,
     written_at: Option<Instant>,
@@ -127,6 +146,7 @@ impl Default for Transmitted {
             held: HashMap::new(),
             building: HashMap::new(),
             failed: HashSet::new(),
+            live: live::Streams::default(),
             owed: false,
             sent: false,
             written_at: None,
@@ -139,31 +159,41 @@ impl Default for Transmitted {
 }
 
 impl Transmitted {
-    /// Writes to `out` what brings the terminal's pictures in line with
-    /// `shown`, the pictures on screen this frame with the cells each
-    /// covers: a delete for every placement no longer shown (the picture
-    /// itself once none of its areas is), the transmission of every shown
-    /// picture not held, or held for cells none of its areas has any more,
-    /// whose pixels are ready, and a placement for every area not yet
-    /// placed. A picture whose new copy is still being built stays placed
-    /// with the copy the terminal holds. `cell_px` answers one cell's size in
-    /// pixels when it is known, and is asked only when a picture is sent. A
-    /// frame that sends a picture while the terminal held none owes the
-    /// terminal a render once it has been written (see
-    /// [`flushed`](Self::flushed)).
+    /// Writes what brings the terminal's pictures in line with `shown`, the
+    /// pictures on screen this frame with the cells each covers: to `out`, a
+    /// delete for every placement no longer shown (the picture itself once
+    /// none of its areas is), the transmission of every still picture not
+    /// held, or held for cells none of its areas has any more, whose pixels
+    /// are ready, and a placement for every area not yet placed. A picture
+    /// whose new copy is still being built stays placed with the copy the
+    /// terminal holds.
+    ///
+    /// A live picture's newer frame and its placements go to `later`, which
+    /// the caller writes after the frame's cells, so a frame answering a key
+    /// carries no picture's bytes ahead of its cells. Its pixels are written
+    /// to a file in `files` when the terminal reads files, and sent inline
+    /// otherwise. Live frames are built on threads of their own (see
+    /// [`live::Streams::poll`]).
+    ///
+    /// `cell_px` answers one cell's size in pixels when it is known, and is
+    /// asked only when a picture is sent or a frame's build starts. A frame
+    /// that sends a picture while the terminal held none owes the terminal a
+    /// render once it has been written (see [`flushed`](Self::flushed)).
     ///
     /// # Errors
     ///
-    /// Returns the error `out` fails a write with.
+    /// Returns the error `out` or `later` fails a write with.
     pub(super) fn sync<W: Write>(
         &mut self,
         out: &mut W,
-        shown: &[(Arc<DecodedImage>, Rect)],
+        later: &mut Vec<u8>,
+        shown: &[Shown],
+        files: Option<&Path>,
         cell_px: impl Fn() -> Option<(u32, u32)>,
     ) -> std::io::Result<()> {
         let shown_at = |id: u32, cells: Option<(u16, u16)>| {
-            shown.iter().any(|(image, at)| {
-                image.id == id && cells.is_none_or(|cells| (at.width, at.height) == cells)
+            shown.iter().any(|s| {
+                s.id == id && cells.is_none_or(|cells| (s.area.width, s.area.height) == cells)
             })
         };
         let held_none = self.held.is_empty();
@@ -174,7 +204,7 @@ impl Transmitted {
                 return false;
             }
             held.areas.retain(|area| {
-                let kept = shown.iter().any(|(image, at)| image.id == id && at == area);
+                let kept = shown.iter().any(|s| s.id == id && s.area == *area);
                 if !kept {
                     deletes.push((id, Some(placement_id(*area))));
                 }
@@ -190,26 +220,45 @@ impl Transmitted {
         self.building
             .retain(|&id, build| shown_at(id, Some(build.cells)));
         self.failed.retain(|&(id, cells)| shown_at(id, Some(cells)));
-        for (image, area) in shown {
-            let current = self
-                .held
-                .get(&image.id)
-                .is_some_and(|held| shown_at(image.id, Some(held.cells)));
-            if !current {
-                let cells = (area.width, area.height);
-                if let Some((width, height, rgba)) = self.bitmap(image, cells, &cell_px) {
-                    transmit(out, image.id, width, height, &rgba)?;
-                    // the areas of the copy just replaced are placed again
-                    // below, under the new one
-                    let areas = Vec::new();
-                    self.held.insert(image.id, Held { cells, areas });
-                    self.sent = true;
+        self.live.retain_shown(shown);
+        let mut resent = Vec::new();
+        for picture in shown {
+            let cells = (picture.area.width, picture.area.height);
+            match picture.seq {
+                None => {
+                    let fitted = self
+                        .held
+                        .get(&picture.id)
+                        .is_some_and(|held| shown_at(picture.id, Some(held.cells)));
+                    if !fitted {
+                        if let Some((width, height, rgba)) = self.bitmap(picture, cells, &cell_px) {
+                            transmit(out, picture.id, width, height, &rgba)?;
+                            let held = Held {
+                                cells,
+                                seq: None,
+                                frame: None,
+                                areas: Vec::new(),
+                            };
+                            self.held.insert(picture.id, held);
+                            self.sent = true;
+                        }
+                    }
                 }
+                Some(seq) if !resent.contains(&picture.id) => {
+                    if self.sync_live(later, picture, seq, files, &cell_px)? {
+                        resent.push(picture.id);
+                    }
+                }
+                Some(_) => {}
             }
-            if let Some(held) = self.held.get_mut(&image.id) {
-                if !held.areas.contains(area) {
-                    place(out, image.id, *area)?;
-                    held.areas.push(*area);
+            if let Some(held) = self.held.get_mut(&picture.id) {
+                if !held.areas.contains(&picture.area) {
+                    if resent.contains(&picture.id) {
+                        place(later, picture.id, picture.area)?;
+                    } else {
+                        place(out, picture.id, picture.area)?;
+                    }
+                    held.areas.push(picture.area);
                 }
             }
         }
@@ -217,35 +266,31 @@ impl Transmitted {
         Ok(())
     }
 
-    /// `image`'s pixels as sent for `cells`, or `None` while a scaled copy
-    /// is still being built on its own thread, or when that thread could
-    /// not be started or panicked, which is remembered for as long as the
-    /// picture stays shown at those cells. The frame never scales a copy
-    /// larger than [`INLINE_PIXELS`] itself.
+    /// A still picture's pixels as sent for `cells`, or `None` while a
+    /// scaled copy is still being built on its own thread, or when that
+    /// thread could not be started or panicked, which is remembered for as
+    /// long as the picture stays shown at those cells. The frame never
+    /// scales a copy larger than [`INLINE_PIXELS`] itself.
     fn bitmap(
         &mut self,
-        image: &Arc<DecodedImage>,
+        picture: &Shown,
         cells: (u16, u16),
         cell_px: impl Fn() -> Option<(u32, u32)>,
     ) -> Option<Bitmap> {
-        if let Some(build) = self.building.get_mut(&image.id) {
+        let (id, image) = (picture.id, &picture.image);
+        if let Some(build) = self.building.get_mut(&id) {
             match build.progress() {
                 Progress::Running => return None,
-                Progress::Built => {
-                    return self
-                        .building
-                        .remove(&image.id)
-                        .and_then(|build| build.built)
-                }
+                Progress::Built => return self.building.remove(&id).and_then(|build| build.built),
                 Progress::Failed => {
-                    self.building.remove(&image.id);
-                    self.failed.insert((image.id, cells));
+                    self.building.remove(&id);
+                    self.failed.insert((id, cells));
                     self.fail(SCALER_PANICKED.to_owned());
                     return None;
                 }
             }
         }
-        if self.failed.contains(&(image.id, cells)) {
+        if self.failed.contains(&(id, cells)) {
             return None;
         }
         let (width, height) = fitted(image, cells, cell_px().unwrap_or(ASSUMED_CELL));
@@ -265,16 +310,10 @@ impl Transmitted {
             let _ = tx.send(scale(&source));
         })) {
             Ok(()) => {
-                let build = Build {
-                    cells,
-                    bitmap,
-                    built: None,
-                    reported: false,
-                };
-                self.building.insert(image.id, build);
+                self.building.insert(id, Build::new(cells, bitmap));
             }
             Err(err) => {
-                self.failed.insert((image.id, cells));
+                self.failed.insert((id, cells));
                 self.fail(format!(
                     "a picture's scaled copy could not be started, and the picture was not sent: {err}"
                 ));
@@ -295,10 +334,10 @@ impl Transmitted {
         self.failure.take()
     }
 
-    /// Whether a scaled copy has finished building since the last call, and
-    /// the next frame has a picture to send. Each copy is reported once,
-    /// whether or not a frame has sent it yet. A copy whose thread panicked
-    /// is dropped here.
+    /// Whether a scaled copy or a live frame has finished building since
+    /// the last call, and the next frame has a picture to send. Each is
+    /// reported once, whether or not a frame has sent it yet. One whose
+    /// thread panicked is dropped here.
     pub(super) fn ready(&mut self) -> bool {
         let mut ready = false;
         let mut failed = Vec::new();
@@ -317,7 +356,11 @@ impl Transmitted {
             self.failed.extend(failed);
             self.fail(SCALER_PANICKED.to_owned());
         }
-        ready
+        let (live, failure) = self.live.ready();
+        if let Some(why) = failure {
+            self.fail(why);
+        }
+        ready | live
     }
 
     /// Whether a picture was transmitted since the last call.
@@ -335,10 +378,17 @@ impl Transmitted {
         self.owed = false;
         self.written_at = None;
         self.building.clear();
+        self.live.end_all();
         for id in std::mem::take(&mut self.held).into_keys() {
             delete(out, id, None)?;
         }
         Ok(())
+    }
+
+    /// Forgets every live picture's stream and removes the frame files the
+    /// terminal left, for an exit that runs no destructor.
+    pub(super) fn end_streams(&mut self) {
+        self.live.end_all();
     }
 
     /// Records that the frame's bytes finished reaching the terminal at
@@ -360,16 +410,15 @@ impl Transmitted {
     }
 
     /// How long from `now` until [`settle`](Self::settle) has something to
-    /// write, or `None` when nothing is owed.
+    /// write, or a frame is owed for a scaled copy or a live frame being
+    /// built, or `None` when nothing is owed.
     pub(super) fn settle_due(&self, now: Instant) -> Option<Duration> {
         let settle = self
             .next_nudge()
             .map(|at| at.saturating_duration_since(now));
-        let build = self
-            .building
-            .values()
-            .any(|build| build.built.is_none())
-            .then_some(BUILD_POLL);
+        let build = (self.building.values().any(|build| build.built.is_none())
+            || self.live.running())
+        .then_some(BUILD_POLL);
         match (settle, build) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (only, None) | (None, only) => only,
@@ -450,7 +499,8 @@ fn place<W: Write>(out: &mut W, id: u32, area: Rect) -> std::io::Result<()> {
 }
 
 /// Sends `rgba`, a `width` by `height` picture, under `id`, in commands of
-/// at most [`CHUNK`] base64 bytes each.
+/// at most [`CHUNK`] base64 bytes each, encoded a chunk at a time straight
+/// into `out`.
 fn transmit<W: Write>(
     out: &mut W,
     id: u32,
@@ -458,10 +508,10 @@ fn transmit<W: Write>(
     height: u32,
     rgba: &[u8],
 ) -> std::io::Result<()> {
-    let data = base64(rgba);
-    let mut chunks = data.chunks(CHUNK).peekable();
+    let mut encoded = [0; CHUNK];
+    let mut chunks = rgba.chunks(RAW_CHUNK).peekable();
     let mut first = true;
-    while let Some(chunk) = chunks.next() {
+    while let Some(raw) = chunks.next() {
         let more = u8::from(chunks.peek().is_some());
         if first {
             write!(
@@ -472,7 +522,8 @@ fn transmit<W: Write>(
         } else {
             write!(out, "\x1b_Gm={more},q=2;")?;
         }
-        out.write_all(chunk)?;
+        let len = encode(raw, &mut encoded);
+        out.write_all(&encoded[..len])?;
         out.write_all(b"\x1b\\")?;
     }
     Ok(())
@@ -499,24 +550,39 @@ fn fitted(image: &DecodedImage, cells: (u16, u16), cell: (u32, u32)) -> (u32, u3
     )
 }
 
-/// `bytes` in standard base64 with padding.
-fn base64(bytes: &[u8]) -> Vec<u8> {
+/// How many raw bytes one [`CHUNK`] of base64 carries.
+const RAW_CHUNK: usize = CHUNK / 4 * 3;
+
+/// Appends `bytes` to `out` in standard base64 with padding, a chunk at a
+/// time, with no whole copy of the encoding held beside it.
+pub(crate) fn base64_into(bytes: &[u8], out: &mut Vec<u8>) {
+    let mut encoded = [0; CHUNK];
+    for raw in bytes.chunks(RAW_CHUNK) {
+        let len = encode(raw, &mut encoded);
+        out.extend_from_slice(&encoded[..len]);
+    }
+}
+
+/// Encodes `bytes`, at most [`RAW_CHUNK`] of them, into the front of `out`
+/// in standard base64 with padding, and answers how many bytes it wrote.
+fn encode(bytes: &[u8], out: &mut [u8; CHUNK]) -> usize {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
-    for group in bytes.chunks(3) {
+    let mut len = 0;
+    for (group, slot) in bytes.chunks(3).zip(out.as_chunks_mut::<4>().0) {
         let n = group
             .iter()
             .enumerate()
             .fold(0u32, |n, (i, &byte)| n | (u32::from(byte) << (16 - 8 * i)));
-        for i in 0..4 {
-            out.push(if i <= group.len() {
+        for (i, byte) in slot.iter_mut().enumerate() {
+            *byte = if i <= group.len() {
                 ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]
             } else {
                 b'='
-            });
+            };
         }
+        len += 4;
     }
-    out
+    len
 }
 
 #[cfg(test)]
@@ -530,6 +596,13 @@ mod tests {
 
     use super::super::Term;
     use super::*;
+
+    /// `bytes` in standard base64 with padding, whole.
+    fn base64(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        base64_into(bytes, &mut out);
+        out
+    }
 
     /// A 30 by 12 terminal showing the picture viewer on `paths` pictures,
     /// the first decoded as picture `id`.
@@ -579,6 +652,162 @@ mod tests {
             .skip(1)
             .map(|rest| rest.split("\x1b\\").next().unwrap())
             .collect()
+    }
+
+    /// A 30 by 12 terminal and the one layer showing frame `seq` of live
+    /// stream 66 at `area`: a 2 by 2 picture whose every byte is `fill`.
+    fn live(
+        kitty: bool,
+        seq: u64,
+        fill: u8,
+        area: view_surface::Rect,
+    ) -> (Model, view_surface::Surface) {
+        let mut model = Model::with_term_size(30, 12);
+        model.caps = TermCaps::default().with_kitty_graphics(kitty);
+        let image = picture(1000 + u32::from(fill), 2, 2, vec![fill; 16]);
+        let frame = view_core::model::LiveFrame::new(66, seq, image);
+        let layer =
+            view_surface::Layer::new(area, view_surface::LayerKind::Live(frame), model.caps);
+        (model, view_surface::Surface::from_layers(vec![layer]))
+    }
+
+    /// The bytes one frame of `surface` queues on `term`, painted with
+    /// `damage` as the grid's: its cells' write, then its pictures' write.
+    fn live_frame(
+        term: &mut Term,
+        (model, surface): &(Model, view_surface::Surface),
+        damage: &GridDamage,
+    ) -> (String, String) {
+        term.queue_frame(model, surface, damage).unwrap();
+        let cells = std::mem::take(&mut *term.frame_buf.borrow_mut());
+        let pictures = std::mem::take(&mut term.live_buf);
+        (
+            String::from_utf8(cells).unwrap(),
+            String::from_utf8(pictures).unwrap(),
+        )
+    }
+
+    /// The live tile [`live`] is drawn at: row 2, column 3, two cells wide and
+    /// one tall, which [`placement_id`] numbers 8196.
+    fn live_at() -> view_surface::Rect {
+        view_surface::Rect::new(2, 3, 2, 1)
+    }
+
+    #[test]
+    fn a_live_frame_with_a_new_seq_is_sent_again_under_the_same_id() {
+        for sync in [false, true] {
+            let (open, close) = if sync {
+                ("\x1b[?2026h", "\x1b[?2026l")
+            } else {
+                ("", "")
+            };
+            let caps = TermCaps::from_probe(sync, false, false).with_kitty_graphics(true);
+            let mut term = Term::frame_probe(caps);
+            let quiet = GridDamage::default();
+            let with_caps = |(mut model, surface): (Model, view_surface::Surface)| {
+                model.caps = caps;
+                (model, surface)
+            };
+            let (_, first) = live_frame(&mut term, &with_caps(live(true, 1, 9, live_at())), &quiet);
+            assert_eq!(
+                first,
+                format!(
+                    "{open}\x1b_Ga=t,f=32,s=2,v=2,i=66,q=2,m=0;CQkJCQkJCQkJCQkJCQkJCQ==\x1b\\\
+                     \x1b_Ga=p,U=1,i=66,p=8196,c=2,r=1,q=2\x1b\\{close}"
+                ),
+                "sync {sync}"
+            );
+            let frame_two = with_caps(live(true, 2, 10, live_at()));
+            let second = live_frame(&mut term, &frame_two, &quiet);
+            assert_eq!(
+                second,
+                (
+                    String::new(),
+                    format!(
+                        "{open}\x1b_Ga=t,f=32,s=2,v=2,i=66,q=2,m=0;CgoKCgoKCgoKCgoKCgoKCg==\x1b\\\
+                         \x1b_Ga=p,U=1,i=66,p=8196,c=2,r=1,q=2\x1b\\{close}"
+                    )
+                ),
+                "sync {sync}: the new frame is sent under the stream's id and placed again in \
+                 the pictures' write, and nothing else is written"
+            );
+            assert_eq!(term.transmitted.len(), 1);
+            let same = live_frame(&mut term, &frame_two, &quiet);
+            assert_eq!(
+                same,
+                (String::new(), String::new()),
+                "a frame at the seq already sent is sent once"
+            );
+        }
+    }
+
+    #[test]
+    fn placeholder_cells_do_not_change_between_live_frames() {
+        let mut term = Term::frame_probe(TermCaps::default().with_kitty_graphics(true));
+        let quiet = GridDamage::default();
+        let (first, _) = live_frame(&mut term, &live(true, 1, 9, live_at()), &quiet);
+        let row: String = ['\u{10EEEE}', '\u{0305}', '\u{0305}'].into_iter().collect();
+        assert!(first.contains(&row), "{first:?}");
+        for seq in 2..=5 {
+            let fill = u8::try_from(seq).unwrap();
+            let (cells, pictures) =
+                live_frame(&mut term, &live(true, seq, fill, live_at()), &quiet);
+            assert!(pictures.contains("a=t,f=32,"), "frame {seq} was not sent");
+            assert!(
+                !cells.contains('\u{10EEEE}') && !pictures.contains('\u{10EEEE}'),
+                "frame {seq} rewrote a placeholder cell: {cells:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn half_block_live_frames_repaint_the_tile_rows_only() {
+        let tile = view_surface::Rect::new(4, 5, 6, 3);
+        let mut term = Term::frame_probe(TermCaps::default());
+        let quiet = GridDamage::default();
+        let (first, _) = live_frame(&mut term, &live(false, 1, 40, tile), &quiet);
+        let frame_two = live(false, 2, 200, tile);
+        let (next, pictures) = live_frame(&mut term, &frame_two, &quiet);
+        assert!(
+            next.contains('\u{2580}'),
+            "the new frame was not drawn: {next:?}"
+        );
+        assert!(!next.contains("\x1b_G") && pictures.is_empty(), "{next:?}");
+        // every row outside the tile is overwritten with a mark after the
+        // first frame, so any byte the second frame prints there, however
+        // its cursor got to the cell, takes the mark away
+        let mut screen = vt100::Parser::new(12, 30, 0);
+        screen.process(first.as_bytes());
+        let outside: Vec<u16> = (0..12)
+            .filter(|row| !(tile.row..tile.row + tile.height).contains(row))
+            .collect();
+        for &row in &outside {
+            screen.process(format!("\x1b[0m\x1b[{};1H{}", row + 1, "#".repeat(30)).as_bytes());
+        }
+        screen.process(next.as_bytes());
+        for &row in &outside {
+            let text: String = (0..30)
+                .map(|col| {
+                    screen
+                        .screen()
+                        .cell(row, col)
+                        .unwrap()
+                        .contents()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(
+                text,
+                "#".repeat(30),
+                "row {row} outside the tile was repainted: {next:?}"
+            );
+        }
+        let same = live_frame(&mut term, &frame_two, &quiet);
+        assert_eq!(
+            same,
+            (String::new(), String::new()),
+            "a frame at the seq already drawn repaints nothing"
+        );
     }
 
     #[test]
@@ -793,19 +1022,31 @@ mod tests {
     }
 
     /// `image` shown at a `cols` by `rows` area in the top left corner.
-    fn at(image: &Arc<DecodedImage>, cols: u16, rows: u16) -> (Arc<DecodedImage>, Rect) {
-        (Arc::clone(image), Rect::new(0, 0, cols, rows))
+    fn at(image: &Arc<DecodedImage>, cols: u16, rows: u16) -> Shown {
+        placed(image, Rect::new(0, 0, cols, rows))
+    }
+
+    /// `image`, a still picture, shown at `area`.
+    fn placed(image: &Arc<DecodedImage>, area: Rect) -> Shown {
+        Shown {
+            id: image.id,
+            seq: None,
+            image: Arc::clone(image),
+            area,
+        }
     }
 
     /// The size and RGBA bytes `shown` sends once every build is done,
     /// with no cell size reported.
-    fn sent(shown: &[(Arc<DecodedImage>, Rect)]) -> Vec<(String, usize)> {
+    fn sent(shown: &[Shown]) -> Vec<(String, usize)> {
         let mut held = Transmitted::default();
         let mut out = Vec::new();
-        held.sync(&mut out, shown, || None).unwrap();
+        held.sync(&mut out, &mut Vec::new(), shown, None, || None)
+            .unwrap();
         held.wait_for_builds();
         assert_eq!(held.ready(), !held.building.is_empty());
-        held.sync(&mut out, shown, || None).unwrap();
+        held.sync(&mut out, &mut Vec::new(), shown, None, || None)
+            .unwrap();
         let out = String::from_utf8(out).unwrap();
         let sent = commands(&out);
         let mut pictures = Vec::new();
@@ -856,12 +1097,14 @@ mod tests {
         let mut held = Transmitted::default();
         let mut out = Vec::new();
         let full_screen = [at(&image, 200, 50)];
-        held.sync(&mut out, &full_screen, || None).unwrap();
+        held.sync(&mut out, &mut Vec::new(), &full_screen, None, || None)
+            .unwrap();
         assert!(out.is_empty() && held.building.len() == 1, "{out:?}");
         assert_eq!(held.settle_due(Instant::now()), Some(BUILD_POLL));
         held.wait_for_builds();
         assert!(held.ready());
-        held.sync(&mut out, &full_screen, || None).unwrap();
+        held.sync(&mut out, &mut Vec::new(), &full_screen, None, || None)
+            .unwrap();
         assert!(!out.is_empty() && held.building.is_empty());
         let now = Instant::now();
         assert_eq!(
@@ -959,12 +1202,10 @@ mod tests {
     fn a_picture_that_moves_keeps_its_copy_and_one_resized_is_sent_again() {
         let image = picture(4, 2, 2, vec![9; 16]);
         let step = |held: &mut Transmitted, area: Option<Rect>| {
-            let shown: Vec<_> = area
-                .map(|at| (Arc::clone(&image), at))
-                .into_iter()
-                .collect();
+            let shown: Vec<_> = area.map(|at| placed(&image, at)).into_iter().collect();
             let mut out = Vec::new();
-            held.sync(&mut out, &shown, || None).unwrap();
+            held.sync(&mut out, &mut Vec::new(), &shown, None, || None)
+                .unwrap();
             String::from_utf8(out).unwrap()
         };
         let heads = |bytes: &str| -> Vec<String> {
@@ -1007,8 +1248,14 @@ mod tests {
         let mut held = Transmitted::default();
         let sync = |held: &mut Transmitted, at: Rect| {
             let mut out = Vec::new();
-            held.sync(&mut out, &[(Arc::clone(&large), at)], || None)
-                .unwrap();
+            held.sync(
+                &mut out,
+                &mut Vec::new(),
+                &[placed(&large, at)],
+                None,
+                || None,
+            )
+            .unwrap();
             String::from_utf8(out).unwrap()
         };
         let (big, smaller) = (Rect::new(0, 0, 200, 50), Rect::new(0, 0, 190, 48));
@@ -1061,7 +1308,8 @@ mod tests {
             let mut logged = 0;
             for _ in 0..3 {
                 let mut out = Vec::new();
-                held.sync(&mut out, &shown, || None).unwrap();
+                held.sync(&mut out, &mut Vec::new(), &shown, None, || None)
+                    .unwrap();
                 held.wait_for_builds();
                 assert!(!held.ready());
                 assert!(out.is_empty(), "the frame scaled the picture itself");
@@ -1078,10 +1326,11 @@ mod tests {
         let image = picture(4, 2, 2, vec![9; 16]);
         let left = Rect::new(0, 0, 4, 2);
         let right = Rect::new(10, 3, 6, 3);
-        let both = [(Arc::clone(&image), left), (Arc::clone(&image), right)];
+        let both = [placed(&image, left), placed(&image, right)];
         let mut held = Transmitted::default();
         let mut out = Vec::new();
-        held.sync(&mut out, &both, || None).unwrap();
+        held.sync(&mut out, &mut Vec::new(), &both, None, || None)
+            .unwrap();
         let out = String::from_utf8(out).unwrap();
         let sent = commands(&out);
         let heads: Vec<&str> = sent.iter().map(|c| c.split(';').next().unwrap()).collect();
@@ -1095,9 +1344,10 @@ mod tests {
                 format!("a=p,U=1,i=4,p={p_right},c=6,r=3,q=2"),
             ]
         );
-        let step = |held: &mut Transmitted, shown: &[(Arc<DecodedImage>, Rect)]| {
+        let step = |held: &mut Transmitted, shown: &[Shown]| {
             let mut out = Vec::new();
-            held.sync(&mut out, shown, || None).unwrap();
+            held.sync(&mut out, &mut Vec::new(), shown, None, || None)
+                .unwrap();
             String::from_utf8(out).unwrap()
         };
         let one = step(&mut held, &both[..1]);
@@ -1139,5 +1389,255 @@ mod tests {
             capacity <= plain_len,
             "the buffer kept {capacity} bytes after a {picture_len} byte picture"
         );
+    }
+
+    /// Frame `seq` of live stream 66, a `width` by `height` picture whose
+    /// every byte is `fill`, shown at `cols` by `rows` cells.
+    fn live_shown(seq: u64, fill: u8, (width, height): (u32, u32), cols: u16, rows: u16) -> Shown {
+        let image = picture(
+            5000 + u32::from(fill),
+            width,
+            height,
+            vec![fill; (width * height * 4) as usize],
+        );
+        Shown {
+            id: 66,
+            seq: Some(seq),
+            image,
+            area: Rect::new(0, 0, cols, rows),
+        }
+    }
+
+    thread_local! {
+        /// The jobs [`deferred`] was handed and has not run.
+        static DEFERRED: std::cell::RefCell<Vec<Box<dyn FnOnce() + Send>>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A spawner whose jobs wait until the test runs them, a scale slower
+    /// than any number of frames.
+    fn deferred(job: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        DEFERRED.with(|jobs| jobs.borrow_mut().push(job));
+        Ok(())
+    }
+
+    /// Runs every job [`deferred`] holds, answering how many there were.
+    fn run_deferred() -> usize {
+        let jobs = DEFERRED.with(|jobs| std::mem::take(&mut *jobs.borrow_mut()));
+        let count = jobs.len();
+        for job in jobs {
+            job();
+        }
+        count
+    }
+
+    /// A spawner that runs its job before it returns.
+    fn inline(job: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        job();
+        Ok(())
+    }
+
+    /// One pass of `held` over `shown`, ten by twenty pixel cells, on the
+    /// direct medium or into `files`: the cells' write and the pictures'.
+    fn pass(
+        held: &mut Transmitted,
+        shown: &[Shown],
+        files: Option<&std::path::Path>,
+    ) -> (String, String) {
+        let (mut out, mut later) = (Vec::new(), Vec::new());
+        held.sync(&mut out, &mut later, shown, files, || Some((10, 20)))
+            .unwrap();
+        (
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(later).unwrap(),
+        )
+    }
+
+    #[test]
+    fn live_frames_advancing_faster_than_their_scale_still_reach_the_terminal() {
+        let mut held = Transmitted {
+            spawn: deferred,
+            ..Transmitted::default()
+        };
+        run_deferred();
+        let mut sent = Vec::new();
+        for seq in 1..=12 {
+            let shown = [live_shown(seq, u8::try_from(seq).unwrap(), (64, 32), 2, 1)];
+            let (cells, pictures) = pass(&mut held, &shown, None);
+            assert!(
+                !cells.contains("a=t"),
+                "frame {seq} scaled on the loop: {cells:?}"
+            );
+            if pictures.contains("a=t,") {
+                sent.push(seq);
+            }
+            // the scale takes three frames
+            if seq % 3 == 0 {
+                assert!(run_deferred() <= 1, "more than one scale in flight");
+                assert!(held.ready(), "a finished scale owes no frame");
+            }
+        }
+        assert_eq!(
+            sent,
+            [4, 7, 10],
+            "every finished scale is sent by the next frame, and the newest frame starts next"
+        );
+    }
+
+    #[test]
+    fn a_failed_scale_is_remembered_for_its_frame_and_the_next_frame_is_tried() {
+        let mut held = Transmitted {
+            spawn: refused,
+            ..Transmitted::default()
+        };
+        SPAWNS.set(0);
+        for _ in 0..2 {
+            pass(&mut held, &[live_shown(1, 1, (64, 32), 2, 1)], None);
+        }
+        assert_eq!(
+            SPAWNS.get(),
+            1,
+            "a frame whose scale failed was tried again"
+        );
+        pass(&mut held, &[live_shown(2, 2, (64, 32), 2, 1)], None);
+        assert_eq!(SPAWNS.get(), 2, "one failed scale stopped the stream");
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a live frame's seq was reused for other pixels")]
+    fn a_reused_seq_with_other_pixels_trips_an_assertion() {
+        let mut held = Transmitted::default();
+        pass(&mut held, &[live_shown(1, 1, (2, 2), 2, 1)], None);
+        pass(&mut held, &[live_shown(1, 2, (2, 2), 2, 1)], None);
+    }
+
+    #[test]
+    fn a_live_frame_on_the_direct_medium_stays_under_its_base64_budget() {
+        let mut held = Transmitted {
+            spawn: inline,
+            ..Transmitted::default()
+        };
+        let shown = [live_shown(1, 7, (2000, 1000), 200, 60)];
+        pass(&mut held, &shown, None);
+        let (_, pictures) = pass(&mut held, &[live_shown(2, 8, (2000, 1000), 200, 60)], None);
+        let commands = commands(&pictures);
+        let head = commands
+            .iter()
+            .find_map(|command| command.strip_prefix("a=t,f=32,"))
+            .unwrap_or_else(|| panic!("no frame was sent: {pictures:?}"));
+        let size: Vec<u32> = head
+            .split(',')
+            .take(2)
+            .map(|field| field[2..].parse().unwrap())
+            .collect();
+        let pixels = u64::from(size[0]) * u64::from(size[1]);
+        assert!(pixels <= live::MAX_LIVE_PIXELS, "{size:?}");
+        assert!(
+            pixels * 2 > live::MAX_LIVE_PIXELS,
+            "{size:?} is coarser than the cap needs"
+        );
+        assert_eq!(size[0] / size[1], 2, "{size:?} lost the picture's shape");
+        let base64: usize = commands
+            .iter()
+            .filter_map(|command| command.split_once(';'))
+            .map(|(_, payload)| payload.len())
+            .sum();
+        assert!(
+            u64::try_from(base64).unwrap() <= live::LIVE_BASE64_BUDGET,
+            "{base64} bytes of base64"
+        );
+    }
+
+    #[test]
+    fn the_live_pictures_buffer_keeps_its_size_across_frames() {
+        let mut model = Model::with_term_size(30, 12);
+        model.caps = TermCaps::default().with_kitty_graphics(true);
+        let mut term = Term::frame_probe(model.caps);
+        let mut written = Vec::new();
+        for seq in 1..=3 {
+            let surface = live(true, seq, u8::try_from(seq).unwrap(), live_at()).1;
+            term.queue_frame(&model, &surface, &GridDamage::default())
+                .unwrap();
+            let len = term.live_buf.len();
+            assert!(len > 0, "frame {seq} sent no picture");
+            term.write_frame(&mut written).unwrap();
+            assert!(term.live_buf.is_empty());
+            assert!(
+                term.live_buf.capacity() >= len,
+                "the pictures' buffer gave back its {len} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_frame_on_the_file_medium_names_a_file_the_terminal_reads_and_none_outlives_it() {
+        let scratch = view_test_support::ScratchDir::new("live-files").unwrap();
+        let dir = scratch.path();
+        let files = || -> Vec<std::path::PathBuf> {
+            let mut files: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            files.sort();
+            files
+        };
+        let mut held = Transmitted {
+            spawn: inline,
+            ..Transmitted::default()
+        };
+        let first = [live_shown(1, 9, (2, 2), 2, 1)];
+        let (cells, pictures) = pass(&mut held, &first, Some(dir));
+        let written = files();
+        assert_eq!(written.len(), 1, "{written:?}");
+        let path = &written[0];
+        assert!(
+            path.to_string_lossy().contains("tty-graphics-protocol"),
+            "the terminal deletes no file without the mark: {path:?}"
+        );
+        assert_eq!(std::fs::read(path).unwrap(), vec![9; 16]);
+        let named = String::from_utf8(base64(path.as_os_str().as_encoded_bytes())).unwrap();
+        assert!(cells.is_empty(), "{cells:?}");
+        assert_eq!(
+            pictures,
+            format!(
+                "\x1b_Ga=t,f=32,s=2,v=2,i=66,t=t,q=2;{named}\x1b\\\
+                 \x1b_Ga=p,U=1,i=66,p=1,c=2,r=1,q=2\x1b\\"
+            ),
+            "the tty write is the escape naming the file"
+        );
+        let (_, again) = pass(&mut held, &first, Some(dir));
+        assert!(again.is_empty(), "the frame was sent twice: {again:?}");
+        for seq in 2..=12 {
+            pass(&mut held, &[live_shown(seq, 9, (2, 2), 2, 1)], Some(dir));
+        }
+        assert!(
+            files().len() <= live::FILES_KEPT,
+            "files a terminal that reads none left behind: {:?}",
+            files()
+        );
+        pass(&mut held, &[], Some(dir));
+        assert_eq!(
+            files(),
+            Vec::<std::path::PathBuf>::new(),
+            "the stream ended and left files"
+        );
+        pass(&mut held, &[live_shown(13, 9, (2, 2), 2, 1)], Some(dir));
+        held.release(&mut Vec::new()).unwrap();
+        assert_eq!(
+            files(),
+            Vec::<std::path::PathBuf>::new(),
+            "a release left files"
+        );
+        pass(&mut held, &[live_shown(14, 9, (2, 2), 2, 1)], Some(dir));
+        held.end_streams();
+        assert_eq!(
+            files(),
+            Vec::<std::path::PathBuf>::new(),
+            "the restore an exit makes left files"
+        );
+        pass(&mut held, &[live_shown(15, 9, (2, 2), 2, 1)], Some(dir));
+        drop(held);
+        assert_eq!(files(), Vec::<std::path::PathBuf>::new(), "exit left files");
     }
 }

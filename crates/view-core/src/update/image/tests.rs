@@ -336,6 +336,50 @@ fn a_windowed_viewer_forwards_window_chords_to_nvim() {
 }
 
 #[test]
+fn closing_the_picture_tile_with_c_w_q_closes_the_viewer() {
+    let mut m = focused_windowed_viewer(&["a.png", "b.png"]);
+    let mut effects = press(&mut m, "<C-w>");
+    effects.extend(press(&mut m, "q"));
+    let inputs: Vec<&str> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Rpc(RpcCall::Input { notation }) => Some(notation.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inputs, ["<C-w>q"], "the chord did not reach nvim whole");
+    assert!(viewer(&m).is_some(), "the viewer closed before nvim did");
+    // nvim closes the window and says so with `win_close` then
+    // `grid_destroy`
+    let effects = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: IMAGE_GRID },
+            UiEvent::GridDestroy { grid: IMAGE_GRID },
+            UiEvent::Flush,
+        ]),
+    );
+    assert!(viewer(&m).is_none(), "the viewer outlived its window");
+    assert_eq!(
+        m.engine.grids().native_window(NativeSurface::Image),
+        None,
+        "the closed window is still claimed"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::OpenNativeWindow { .. }))),
+        "the close reopened the tile: {effects:?}"
+    );
+    assert_ne!(m.focus(), Focus::Pane(NativeSurface::Image));
+    let effects = press(&mut m, "n");
+    assert!(
+        matches!(&effects[..], [Effect::Rpc(RpcCall::Input { notation })] if notation == "n"),
+        "a key after the close went to the viewer: {effects:?}"
+    );
+}
+
+#[test]
 fn the_image_surface_round_trips_overlay_and_window() {
     let mut m = model();
     let _ = open(&mut m, &["a.png"]);

@@ -31,6 +31,10 @@ pub struct TermCaps {
     /// Whether the terminal answered the kitty graphics protocol's query
     /// with `OK`, so it can show pictures as pixels.
     pub kitty_graphics: bool,
+    /// Whether the terminal read a picture view wrote to a temporary file
+    /// and named by its path, which only a terminal on the same machine can
+    /// do. False wherever [`Self::kitty_graphics`] is.
+    pub picture_files: bool,
 }
 
 impl Default for TermCaps {
@@ -74,6 +78,7 @@ impl TermCaps {
             unicode_boxes: false,
             boxes_measured: false,
             kitty_graphics: false,
+            picture_files: false,
         }
     }
 
@@ -104,6 +109,16 @@ impl TermCaps {
     pub fn with_kitty_graphics(self, kitty_graphics: bool) -> Self {
         Self {
             kitty_graphics,
+            ..self
+        }
+    }
+
+    /// The same capabilities with [`Self::picture_files`] set to what the
+    /// temporary-file query answered.
+    #[must_use]
+    pub fn with_picture_files(self, picture_files: bool) -> Self {
+        Self {
+            picture_files,
             ..self
         }
     }

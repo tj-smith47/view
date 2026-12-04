@@ -49,6 +49,12 @@ pub const MAX_AREA_JPEG: u64 = 56 * 1024 * 1024;
 /// The most pixels a lossy WebP with an alpha channel may name. Its alpha
 /// plane is decoded through a full-size buffer of its own.
 pub const MAX_AREA_WEBP_LOSSY_ALPHA: u64 = 40 * 1024 * 1024;
+/// The largest frame a stream hands over, in bytes: the size of a
+/// [`MAX_AREA_STREAM`] frame's own RGBA, which no camera or screen JPEG of
+/// that area reaches.
+pub const MAX_STREAM_FRAME_BYTES: u64 = MAX_AREA_STREAM * 4;
+/// The most pixels a stream frame's header may name: 3840 by 2160.
+pub const MAX_AREA_STREAM: u64 = 3840 * 2160;
 /// The largest width or height a decoded picture is given.
 pub const FIT: u32 = 1600;
 
@@ -225,27 +231,61 @@ impl Opened {
     pub fn decode(self, cancelled: impl Fn() -> bool) -> Result<DecodedImage, DecodeError> {
         let mut bytes = read_bounded(self.file, self.stamp.len, &cancelled)?;
         let format = sniff(&bytes).ok_or(DecodeError::Unsupported)?;
-        // a decoder crate that panics on a hostile file still gets an answer
-        // back to the person waiting for the picture
-        let decoded = {
-            let _decoding = Decoding::enter();
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match format {
-                Format::Png => png_rgba(&bytes, &cancelled),
-                Format::Jpeg => jpeg_rgba(&bytes, &cancelled),
-                Format::Gif => gif_rgba(&bytes, &cancelled),
-                Format::Webp => webp_rgba(&mut bytes, &cancelled),
-            }))
-        };
-        let decoded = decoded.map_err(|_| DecodeError::Malformed("the decoder failed".into()))?;
-        let (width, height, rgba) = decoded?;
-        let (width, height, rgba) = fit(width, height, rgba, &cancelled)?;
-        Ok(DecodedImage {
-            id: next_id(&NEXT_ID),
-            width,
-            height,
-            rgba: Arc::new(rgba),
+        finish(next_id(&NEXT_ID), &cancelled, || match format {
+            Format::Png => png_rgba(&bytes, &cancelled),
+            Format::Jpeg => jpeg_rgba(&bytes, MAX_AREA_JPEG, &cancelled),
+            Format::Gif => gif_rgba(&bytes, &cancelled),
+            Format::Webp => webp_rgba(&mut bytes, &cancelled),
         })
     }
+}
+
+/// Decodes a JPEG held in memory, a frame a stream handed over, as picture
+/// `id`, the stream's own (see [`fresh_id`]), within
+/// [`MAX_STREAM_FRAME_BYTES`] and [`MAX_AREA_STREAM`]. `cancelled` is asked
+/// as [`decode`] asks it.
+///
+/// # Errors
+///
+/// [`DecodeError::TooLarge`] for bytes or a header past those limits,
+/// [`DecodeError::Malformed`] for a damaged frame, including one the
+/// decoder panicked on, [`DecodeError::Unsupported`] for a colour space
+/// that cannot be widened to RGBA, and [`DecodeError::Cancelled`] once
+/// `cancelled` answers true.
+pub fn decode_jpeg_bytes(
+    id: u32,
+    bytes: &[u8],
+    cancelled: impl Fn() -> bool,
+) -> Result<DecodedImage, DecodeError> {
+    if bytes.len() as u64 > MAX_STREAM_FRAME_BYTES {
+        return Err(DecodeError::TooLarge);
+    }
+    finish(id, &cancelled, || {
+        jpeg_rgba(bytes, MAX_AREA_STREAM, &cancelled)
+    })
+}
+
+/// Runs `decoder`, fits what it produced to [`FIT`] and names it `id`. A
+/// decoder crate that panics on hostile bytes still gets an answer back to
+/// the person waiting for the picture.
+fn finish(
+    id: u32,
+    cancelled: &impl Fn() -> bool,
+    decoder: impl FnOnce() -> Result<Pixels, DecodeError>,
+) -> Result<DecodedImage, DecodeError> {
+    let decoded = {
+        let _decoding = Decoding::enter();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(decoder))
+    };
+    let decoded = decoded.map_err(|_| DecodeError::Malformed("the decoder failed".into()))?;
+    let (width, height, rgba) = decoded?;
+    let (width, height, rgba) = fit(width, height, rgba, cancelled)?;
+    Ok(DecodedImage {
+        id,
+        width,
+        height,
+        rgba: Arc::new(rgba),
+    })
 }
 
 thread_local! {
@@ -278,6 +318,13 @@ pub fn decoding_here() -> bool {
 }
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+/// A 24-bit picture id no decode in this process shares, never 0: the id a
+/// picture that is replaced in place keeps for as long as it is shown.
+#[must_use]
+pub fn fresh_id() -> u32 {
+    next_id(&NEXT_ID)
+}
 
 /// The next 24-bit id off `counter`. The kitty graphics protocol carries an
 /// image id in a cell's 24-bit foreground colour, and 0 there means no
@@ -421,7 +468,11 @@ fn widen(src: &[u8], channels: usize, out: &mut Vec<u8>) {
     }
 }
 
-fn jpeg_rgba(bytes: &[u8], cancelled: &impl Fn() -> bool) -> Result<Pixels, DecodeError> {
+fn jpeg_rgba(
+    bytes: &[u8],
+    max_area: u64,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Pixels, DecodeError> {
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
     // the decoder's own side limit is lifted to the format's, so the limits
@@ -436,7 +487,7 @@ fn jpeg_rgba(bytes: &[u8], cancelled: &impl Fn() -> bool) -> Result<Pixels, Deco
         .info()
         .ok_or_else(|| DecodeError::Malformed("no header".into()))?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
-    check_size(width, height, MAX_AREA_JPEG)?;
+    check_size(width, height, max_area)?;
     if cancelled() {
         return Err(DecodeError::Cancelled);
     }
@@ -788,6 +839,97 @@ mod tests {
 
     fn near(got: [u8; 4], want: [u8; 4]) -> bool {
         got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 8)
+    }
+
+    #[test]
+    fn fresh_ids_never_repeat_the_decoders_ids() {
+        let decoded = decode(&fixture("photo.jpg"), || false).unwrap().id;
+        let fresh = fresh_id();
+        let again = decode(&fixture("photo.jpg"), || false).unwrap().id;
+        assert!(fresh != 0 && fresh <= 0xFF_FFFF, "{fresh}");
+        assert_ne!(fresh, decoded);
+        assert_ne!(fresh, again);
+        assert_ne!(fresh, fresh_id());
+    }
+
+    #[test]
+    fn decode_jpeg_bytes_matches_a_file_decode() {
+        for name in ["photo.jpg", "gray.jpg"] {
+            let bytes = std::fs::read(fixture(name)).unwrap();
+            let from_file = decode(&fixture(name), || false).unwrap();
+            let from_bytes = decode_jpeg_bytes(0x00AB_CDEF, &bytes, || false).unwrap();
+            assert_eq!(
+                (from_bytes.width, from_bytes.height),
+                (from_file.width, from_file.height),
+                "{name}"
+            );
+            assert_eq!(from_bytes.rgba, from_file.rgba, "{name}");
+            assert_eq!(from_bytes.id, 0x00AB_CDEF, "{name}: the caller's id");
+        }
+        let photo = std::fs::read(fixture("photo.jpg")).unwrap();
+        assert!(matches!(
+            decode_jpeg_bytes(7, &photo, || true),
+            Err(DecodeError::Cancelled)
+        ));
+        assert!(matches!(
+            decode_jpeg_bytes(7, &photo[..photo.len() / 2], || false),
+            Err(DecodeError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_jpeg_bytes(7, &jpeg_naming(16384, 16384), || false),
+            Err(DecodeError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_stream_frame_past_4k_is_too_large_and_one_at_4k_is_not() {
+        let at_4k = jpeg_naming(3840, 2160);
+        assert!(
+            !matches!(
+                decode_jpeg_bytes(7, &at_4k, || false),
+                Err(DecodeError::TooLarge)
+            ),
+            "a 3840x2160 frame is within the stream's limit"
+        );
+        for (width, height) in [(3841, 2160), (3840, 2161), (8000, 6000)] {
+            assert!(
+                matches!(
+                    decode_jpeg_bytes(7, &jpeg_naming(width, height), || false),
+                    Err(DecodeError::TooLarge)
+                ),
+                "a {width}x{height} frame decoded under a file's limit"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_frame_past_its_byte_limit_is_refused_before_it_is_read() {
+        let mut bytes = std::fs::read(fixture("photo.jpg")).unwrap();
+        let limit = usize::try_from(MAX_STREAM_FRAME_BYTES).unwrap();
+        bytes.resize(limit, 0);
+        assert!(
+            !matches!(
+                decode_jpeg_bytes(7, &bytes, || false),
+                Err(DecodeError::TooLarge)
+            ),
+            "a frame at the limit is read"
+        );
+        bytes.push(0);
+        assert!(matches!(
+            decode_jpeg_bytes(7, &bytes, || false),
+            Err(DecodeError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_decoder_that_panics_on_a_frame_answers_malformed() {
+        let decoded = finish(7, &|| false, || -> Result<Pixels, DecodeError> {
+            std::panic::resume_unwind(Box::new("a hostile frame"))
+        });
+        assert!(
+            matches!(decoded, Err(DecodeError::Malformed(_))),
+            "{decoded:?}"
+        );
     }
 
     /// Writes `bytes` to a file of its own and decodes it.

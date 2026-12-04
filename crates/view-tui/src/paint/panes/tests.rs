@@ -3569,6 +3569,57 @@ fn a_windowed_picture_sits_on_the_normal_background() {
     assert_ne!(margin.symbol(), "~", "the margin shows its grid's cell");
 }
 
+/// A windowed picture is a tile: under `panes = "tiles"` view frames it and
+/// titles the frame `Pictures: <name>`, and under `panes = "nvim"` it sits
+/// in nvim's own window with no frame of view's. Either way its cells stay
+/// inside the pane nvim gave it.
+#[test]
+fn a_windowed_picture_is_a_framed_tile_titled_pictures() {
+    for panes in [
+        view_core::model::Panes::Tiles,
+        view_core::model::Panes::Nvim,
+    ] {
+        let (model, pane) = viewer_in_the_left_tile(Some(0x10_20_30), true, panes);
+        let frame = tiled_frame(&model);
+        let rows: Vec<String> = (0..frame.area.height)
+            .map(|row| row_text(&frame, row))
+            .collect();
+        let screen = rows.join("\n");
+        let drawn: Vec<(u16, u16)> = (0..frame.area.height)
+            .flat_map(|row| (0..frame.area.width).map(move |col| (col, row)))
+            .filter(|&at| frame[at].symbol() == "\u{2580}" || frame[at].symbol() == "\u{2584}")
+            .collect();
+        assert!(!drawn.is_empty(), "{panes:?}: no picture cell:\n{screen}");
+        for (col, row) in drawn {
+            assert!(
+                (pane.x..pane.x + pane.width).contains(&col)
+                    && (pane.y..pane.y + pane.height).contains(&row),
+                "{panes:?}: a picture cell at ({col}, {row}) is outside its pane {pane:?}:\n{screen}"
+            );
+        }
+        let titled = rows.iter().position(|row| row.contains("Pictures: a.png"));
+        match panes {
+            view_core::model::Panes::Tiles => {
+                let edge = pane.y.checked_sub(1).expect("a frame row above the pane");
+                assert_eq!(
+                    titled,
+                    Some(usize::from(edge)),
+                    "the tile's top edge is not titled:\n{screen}"
+                );
+                let top = &rows[usize::from(edge)];
+                assert!(
+                    top.contains(['\u{256d}', '\u{250c}', '\u{252c}', '\u{251c}']),
+                    "the title is on no frame edge:\n{screen}"
+                );
+            }
+            _ => assert!(
+                !screen.contains(['\u{256d}', '\u{256e}', '\u{2570}', '\u{256f}']),
+                "view framed a window nvim draws:\n{screen}"
+            ),
+        }
+    }
+}
+
 /// Stepping from a wide picture to a tall one repaints the margins the wide
 /// one covered, so none of its cells stay on screen beside the new one.
 #[test]

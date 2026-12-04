@@ -1,11 +1,12 @@
 //! The layers that carry a decoded picture: the viewer's, the picker's
 //! preview pane's, and the tree's preview of its selection. Each is a
 //! [`LayerKind::Image`], so every place a picture stands is drawn by the
-//! one image painter.
+//! one image painter. A picture replaced frame after frame is a
+//! [`LayerKind::Live`], drawn by the same painter.
 
 use std::sync::Arc;
 
-use view_core::model::{Model, OverlayKind};
+use view_core::model::{LiveFrame, Model, OverlayKind};
 use view_core::native::geometry::{interior_text_width, NativeSurface};
 use view_core::native::tree::TreeState;
 use view_core::native::views::PaletteView;
@@ -26,6 +27,15 @@ pub(crate) fn picture_layer(model: &Model, kind: &OverlayKind, frame: &Layer) ->
     };
     let fitted = fit_picture(&image, area);
     (fitted.width > 0).then(|| Layer::new(fitted, LayerKind::Image(image), model.caps))
+}
+
+/// `frame` fitted and centred in `area`, or `None` when `area` has no room
+/// for a cell of it.
+#[must_use]
+pub fn live_layer(model: &Model, frame: &LiveFrame, area: Rect) -> Option<Layer> {
+    let fitted = fit_picture(&frame.image, area);
+    (fitted.width > 0 && fitted.height > 0)
+        .then(|| Layer::new(fitted, LayerKind::Live(frame.clone()), model.caps))
 }
 
 /// The tree's preview of its selection, beside the tree on the side with
