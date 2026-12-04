@@ -1,0 +1,513 @@
+//! A far host's file listing and git status, asked of the nvim running
+//! there.
+//!
+//! Each chunk starts its program through `vim.system` and returns at once,
+//! so the editor goes on reading keys while the program runs. The answer
+//! comes back later as a `view_bridge` notification carrying the
+//! generation it was asked under. Each request answers once, by
+//! [`FAR_LISTING_TIMEOUT`] at the latest, and the listing answers at its
+//! cap. Either way the program is ended together with every process it
+//! started, so neither a huge tree, a wedged git nor a process git left
+//! holding its output keeps a child running or the answer waiting.
+
+use rmpv::Value;
+use std::time::Duration;
+use view_core::msg::Msg;
+use view_core::native::porcelain::{from_prefix, parse_porcelain_v2_z};
+use view_core::native::tree::FAR_LISTING_CAP;
+
+use crate::handle::{EngineError, EngineHandle};
+
+/// How long a far listing or status request runs before nvim answers it
+/// with what it has and ends its program.
+pub const FAR_LISTING_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The Lua both chunks open with. It reads the arguments, resolves the
+/// root, and defines `answer`, which sends the reply once and stops the
+/// bound's timer, `stop`, which ends the running program's process group,
+/// `bound`, which answers through its argument once the bound passes, and
+/// `run`, which starts a program in the root and hands its NUL-ended
+/// records, or its whole output, to the caller.
+macro_rules! prelude {
+    () => {
+        "\
+local channel, generation, root, timeout, cap = ...
+if root == '' then
+  root = vim.fn.getcwd()
+end
+root = vim.fs.normalize(vim.fn.fnamemodify(root, ':p'), { expand_env = false })
+local stat = vim.uv.fs_stat(root)
+if stat and stat.type ~= 'directory' then
+  root = vim.fs.dirname(root)
+end
+local replied, proc, timer = false, nil, nil
+local function answer(event, ...)
+  if replied then
+    return
+  end
+  replied = true
+  if timer then
+    timer:stop()
+    timer:close()
+  end
+  local args = { ... }
+  vim.schedule(function()
+    pcall(vim.rpcnotify, channel, 'view_bridge', event, unpack(args))
+  end)
+end
+local function stop()
+  if proc and vim.uv.kill(-proc.pid, 'sigkill') ~= 0 then
+    pcall(proc.kill, proc, 'sigkill')
+  end
+end
+-- vim.system calls on_exit only once the output pipe closes, which a
+-- process the program started can hold open long after it is gone, so
+-- the bound answers on a timer of its own
+local function bound(on_timeout)
+  timer = vim.uv.new_timer()
+  timer:start(timeout, 0, function()
+    stop()
+    on_timeout()
+  end)
+end
+local function run(cmd, on_record, on_exit)
+  if replied then
+    return true
+  end
+  -- detached, the program leads a process group of its own for stop
+  local opts = { cwd = root, detach = true, text = false, stderr = false }
+  if on_record then
+    local tail = ''
+    opts.stdout = function(_, data)
+      if not data or replied then
+        return
+      end
+      tail = tail .. data
+      local from = 1
+      while not replied do
+        local nul = tail:find('\\0', from, true)
+        if not nul then
+          break
+        end
+        on_record(tail:sub(from, nul - 1))
+        from = nul + 1
+      end
+      tail = tail:sub(from)
+    end
+  end
+  local ok, started = pcall(vim.system, cmd, opts, function(out)
+    if not replied then
+      on_exit(out)
+    end
+  end)
+  if ok then
+    proc = started
+  end
+  return ok
+end
+"
+    };
+}
+
+/// Lists a root on the host nvim runs on, the way view's own scan lists a
+/// folder on this one. Inside a git work tree, git lists the tracked and
+/// untracked files and leaves out what it ignores and tracked files gone
+/// from disk; a submodule, a nested repository and a link to a folder are
+/// listed as folders with nothing beneath them, and the root's own `.git`
+/// with what sits directly in it. Elsewhere, or where git is missing or
+/// refuses, `find` lists every path beneath the root, printing a folder
+/// twice in a row so the reader can tell it from a file, a link to a
+/// folder as a folder it does not enter, and nothing deeper than what sits
+/// directly in a `.git` folder. An empty root names nvim's working folder,
+/// a relative one is taken from it, a file names the folder holding it, a
+/// root that does not exist lists nothing, and no part of the root is
+/// expanded.
+///
+/// Takes view's channel id, the generation, the root, the bound in
+/// milliseconds and the cap. Answers with `far_tree`, the generation, the
+/// root as the absolute path nvim resolved, `{path, is_dir}` pairs
+/// relative to it, and whether the listing stopped short at its cap or
+/// its bound.
+pub const FAR_TREE_CHUNK: &str = concat!(
+    prelude!(),
+    "\
+local paths, truncated, last = {}, false, nil
+local function reply()
+  answer('far_tree', generation, root, paths, truncated)
+end
+if not vim.uv.fs_stat(root) then
+  return reply()
+end
+bound(function()
+  truncated = true
+  reply()
+end)
+local function add(path, is_dir)
+  if #paths >= cap then
+    truncated = true
+    stop()
+    return reply()
+  end
+  paths[#paths + 1] = { path, is_dir }
+  last = path
+end
+local function is_folder(path)
+  local found = vim.uv.fs_stat(root .. '/' .. path)
+  return found ~= nil and found.type == 'directory'
+end
+local function find()
+  last = nil
+  local started = run({ 'find', '.', '-mindepth', '1',
+    '(', '-path', '*/.git/*/*', '-prune', ')', '-o',
+    '(', '-type', 'd', '-o', '(', '-type', 'l', '-exec', 'test', '-d', '{}',
+    ';', ')', ')', '-print0', '-print0', '-o', '-print0' },
+    function(record)
+      local path = record:gsub('^%./', '')
+      if path == last then
+        paths[#paths][2] = true
+      else
+        add(path, false)
+      end
+    end, reply)
+  if not started then
+    reply()
+  end
+end
+local function git_dir()
+  local dot = vim.uv.fs_stat(root .. '/.git')
+  if not dot or replied then
+    return
+  end
+  add('.git', dot.type == 'directory')
+  local dir = dot.type == 'directory' and vim.uv.fs_scandir(root .. '/.git')
+  while dir and not replied do
+    local name, kind = vim.uv.fs_scandir_next(dir)
+    if not name then
+      break
+    end
+    local path = '.git/' .. name
+    add(path, kind == 'directory' or (kind == 'link' and is_folder(path)))
+  end
+end
+-- `-t` tags a tracked file gone from disk `R` right after its own entry,
+-- and `-s` gives the mode that marks a submodule or a link
+local started = run({ 'git', '--no-optional-locks', '-C', root, 'ls-files',
+  '-z', '-t', '-s', '--cached', '--others', '--deleted', '--exclude-standard' },
+  function(record)
+    local path = record:match('^%? (.*)$')
+    if path then
+      -- an untracked nested repository ends in `/`, and git lists a link
+      -- as a file whatever it points at
+      if path:sub(-1) == '/' then
+        return add(path:sub(1, -2), true)
+      end
+      return add(path, is_folder(path))
+    end
+    local tag, mode
+    tag, mode, path = record:match('^(%S) (%d+) %x+ %d+\\t(.*)$')
+    if not tag then
+      return
+    end
+    if tag == 'R' then
+      if path == last then
+        paths[#paths] = nil
+        last = nil
+      end
+      return
+    end
+    if path ~= last then
+      add(path, mode == '160000' or (mode == '120000' and is_folder(path)))
+    end
+  end,
+  function(out)
+    -- git answers with nothing for a root inside a folder it ignores,
+    -- where the files are still there to list
+    if out.code ~= 0 or #paths == 0 then
+      paths, last = {}, nil
+      return vim.schedule(find)
+    end
+    git_dir()
+    reply()
+  end)
+if not started then
+  find()
+end"
+);
+
+/// Reads `git status --porcelain=v2 -z --untracked-files=all` for a root
+/// on the host nvim runs on, scoped to that root and resolving it as
+/// [`FAR_TREE_CHUNK`] does. A root that does not exist, or one outside a
+/// work tree, or a host with no git, answers with an empty status.
+///
+/// Takes view's channel id, the generation, the root and the bound in
+/// milliseconds. Answers with `far_git`, the generation, the raw output,
+/// whether the bound ended git, and the root's path from the top of its
+/// work tree, which every path in the output starts with.
+pub const FAR_GIT_CHUNK: &str = concat!(
+    prelude!(),
+    "\
+local function reply(text, timed_out, prefix)
+  answer('far_git', generation, text, timed_out, prefix)
+end
+if not vim.uv.fs_stat(root) then
+  return reply('', false, '')
+end
+bound(function()
+  reply('', true, '')
+end)
+local function status(prefix)
+  return run({ 'git', '--no-optional-locks', '-C', root, 'status',
+    '--porcelain=v2', '-z', '--untracked-files=all', '--', '.' }, nil,
+    function(out)
+      if out.code == 0 then
+        reply(out.stdout or '', false, prefix)
+      else
+        reply('', false, '')
+      end
+    end)
+end
+-- porcelain names a path from the top of the work tree, and the tree's
+-- rows name it from the root
+local started = run({ 'git', '--no-optional-locks', '-C', root, 'rev-parse',
+  '--show-prefix' }, nil, function(out)
+  if out.code ~= 0 then
+    return reply('', false, '')
+  end
+  local prefix = (out.stdout or ''):gsub('\\n$', '')
+  vim.schedule(function()
+    if not status(prefix) then
+      reply('', false, '')
+    end
+  end)
+end)
+if not started then
+  reply('', false, '')
+end"
+);
+
+impl EngineHandle {
+    /// Asks the nvim at the other end of this connection to list `root` on
+    /// its own host, stopping at [`FAR_LISTING_CAP`] paths. The answer
+    /// crosses back as `Msg::FarTreeListing` tagged `generation`. A notify:
+    /// nothing waits on nvim, and nvim starts the listing and returns to
+    /// the keys it is reading.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        self.list_far_tree_with(generation, root, FAR_LISTING_CAP, FAR_LISTING_TIMEOUT)
+    }
+
+    /// [`list_far_tree`](Self::list_far_tree), stopping at `cap` paths and
+    /// answering by `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn list_far_tree_with(
+        &self,
+        generation: u64,
+        root: &str,
+        cap: usize,
+        timeout: Duration,
+    ) -> Result<(), EngineError> {
+        self.notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from(FAR_TREE_CHUNK),
+                Value::Array(vec![
+                    Value::from(self.channel_id),
+                    Value::from(generation),
+                    Value::from(root),
+                    Value::from(millis(timeout)),
+                    Value::from(u64::try_from(cap).unwrap_or(u64::MAX)),
+                ]),
+            ],
+        )
+    }
+
+    /// Asks the nvim at the other end of this connection for the git status
+    /// of `root` on its own host. The answer crosses back as
+    /// `Msg::TreeGitResult` tagged `generation`, its paths relative to
+    /// `root` as the listing's are, on the terms of
+    /// [`list_far_tree`](Self::list_far_tree).
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn far_git_status(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        self.far_git_status_with(generation, root, FAR_LISTING_TIMEOUT)
+    }
+
+    /// [`far_git_status`](Self::far_git_status), answering by `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EngineError::Closed` if the connection's writer thread has
+    /// already exited.
+    pub fn far_git_status_with(
+        &self,
+        generation: u64,
+        root: &str,
+        timeout: Duration,
+    ) -> Result<(), EngineError> {
+        self.notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from(FAR_GIT_CHUNK),
+                Value::Array(vec![
+                    Value::from(self.channel_id),
+                    Value::from(generation),
+                    Value::from(root),
+                    Value::from(millis(timeout)),
+                ]),
+            ],
+        )
+    }
+}
+
+fn millis(timeout: Duration) -> u64 {
+    u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A wire string as text, with any byte that is not UTF-8 replaced.
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(String::from_utf8_lossy(s.as_bytes()).into_owned()),
+        _ => None,
+    }
+}
+
+/// Decodes a `far_tree` event's `(generation, root, pairs, truncated)`.
+/// nvim sends an empty Lua table as either an array or a map, so an empty
+/// map reads as no paths.
+///
+/// A far name is whatever bytes that host allowed, and one that is not
+/// UTF-8 has no text naming the same file, so it is left out and the
+/// listing reads as stopped short; a root that is not UTF-8 lists nothing
+/// on the same terms. Pairs past [`FAR_LISTING_CAP`] are left out the same
+/// way.
+pub(crate) fn decode_far_tree(generation: &Value, rest: &[Value]) -> Option<Msg> {
+    let [root, pairs, truncated, ..] = rest else {
+        return None;
+    };
+    let mut truncated = truncated.as_bool()?;
+    let pairs: &[Value] = match pairs {
+        Value::Array(pairs) => pairs,
+        Value::Map(map) if map.is_empty() => &[],
+        _ => return None,
+    };
+    let mut paths = Vec::with_capacity(pairs.len().min(FAR_LISTING_CAP));
+    if root.as_str().is_none() {
+        truncated = true;
+    } else {
+        for pair in pairs {
+            let Some([path, is_dir, ..]) = pair.as_array().map(Vec::as_slice) else {
+                continue;
+            };
+            let Some(is_dir) = is_dir.as_bool() else {
+                continue;
+            };
+            match path.as_str() {
+                _ if paths.len() == FAR_LISTING_CAP => {
+                    truncated = true;
+                    break;
+                }
+                Some(path) => paths.push((path.to_owned(), is_dir)),
+                None => truncated = true,
+            }
+        }
+    }
+    Some(Msg::FarTreeListing {
+        generation: generation.as_u64()?,
+        root: text(root)?,
+        paths,
+        truncated,
+    })
+}
+
+/// Decodes a `far_git` event's `(generation, output, timed_out, prefix)`,
+/// naming each path from the root by taking `prefix` off it.
+pub(crate) fn decode_far_git(generation: &Value, rest: &[Value]) -> Option<Msg> {
+    let [output, timed_out, prefix, ..] = rest else {
+        return None;
+    };
+    if !prefix.is_str() {
+        return None;
+    }
+    let status = match prefix.as_str() {
+        Some(prefix) => from_prefix(parse_porcelain_v2_z(&text(output)?), prefix),
+        // a root whose path is not UTF-8 names no row, so nothing decorates
+        None => Vec::new(),
+    };
+    Some(Msg::TreeGitResult {
+        generation: generation.as_u64()?,
+        status,
+        timed_out: timed_out.as_bool()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    fn pair(path: Value, is_dir: bool) -> Value {
+        Value::Array(vec![path, Value::from(is_dir)])
+    }
+
+    fn listing(msg: Option<Msg>) -> (Vec<(String, bool)>, bool) {
+        match msg {
+            Some(Msg::FarTreeListing {
+                paths, truncated, ..
+            }) => (paths, truncated),
+            other => panic!("not a listing: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_is_dropped_and_the_listing_says_so() {
+        // a msgpack str of the four bytes `bad` and 0xff
+        let bad = rmpv::decode::read_value(&mut &[0xa4, b'b', b'a', b'd', 0xff][..]).unwrap();
+        let rest = [
+            Value::from("/r"),
+            Value::Array(vec![pair(bad, false), pair(Value::from("good"), false)]),
+            Value::from(false),
+        ];
+        let (paths, truncated) = listing(decode_far_tree(&Value::from(1), &rest));
+        assert_eq!(paths, [("good".to_owned(), false)]);
+        assert!(truncated);
+    }
+
+    #[test]
+    fn a_listing_past_the_cap_is_cut_there_without_growing_past_it() {
+        let pairs = (0..FAR_LISTING_CAP + 5)
+            .map(|i| pair(Value::from(format!("f{i}")), false))
+            .collect();
+        let rest = [Value::from("/r"), Value::Array(pairs), Value::from(false)];
+        let (paths, truncated) = listing(decode_far_tree(&Value::from(1), &rest));
+        assert_eq!(paths.len(), FAR_LISTING_CAP);
+        assert!(paths.capacity() <= FAR_LISTING_CAP, "{}", paths.capacity());
+        assert!(truncated);
+    }
+
+    #[test]
+    fn a_status_names_its_paths_from_the_root() {
+        let output = "1 .M N... 100644 100644 100644 aaaa aaaa sub/t.txt\0? sub/u/g\0";
+        let rest = [Value::from(output), Value::from(false), Value::from("sub/")];
+        let Some(Msg::TreeGitResult { status, .. }) = decode_far_git(&Value::from(1), &rest) else {
+            panic!("not a status");
+        };
+        let paths: Vec<_> = status.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [std::path::PathBuf::from("t.txt"), "u/g".into()],
+            "{status:?}"
+        );
+    }
+}

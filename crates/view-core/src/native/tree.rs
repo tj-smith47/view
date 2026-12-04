@@ -19,6 +19,7 @@
 //! [`crate::native::picker::PickerState`] already established, for the same
 //! collision hazard a per-instance counter would reopen.
 
+use std::cmp::Ordering as Order;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -103,10 +104,104 @@ impl TreeEntry {
     }
 }
 
+/// The most paths a far host's listing carries.
+pub const FAR_LISTING_CAP: usize = 20_000;
+
+/// The line under a far listing [`FAR_LISTING_CAP`] cut short.
+pub const FAR_LISTING_CUT: &str = "… listing stopped at 20000 entries";
+
+/// The tree's entries for a flat list of `(path, is_dir)` pairs relative to
+/// its root, in the order [`tree_order`] gives, and whether `cap` cut the
+/// listing short. A folder holding a listed path is listed whether or not
+/// the pairs name it, so a listing of files alone still nests. A path that
+/// is empty, or holds anything but plain names (`..`, `.`, a root, a drive),
+/// is left out.
+#[must_use]
+pub fn entries_from_paths(paths: Vec<(PathBuf, bool)>, cap: usize) -> (Vec<TreeEntry>, bool) {
+    // the pairs come from another host, and a row joins its path onto the
+    // root to open it, so a path that is empty or climbs, roots or prefixes
+    // itself names no place inside the root
+    let paths: Vec<_> = paths
+        .into_iter()
+        .filter(|(path, _)| {
+            !path.as_os_str().is_empty()
+                && path
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+        })
+        .collect();
+    let mut dirs = HashSet::new();
+    for (path, is_dir) in &paths {
+        if *is_dir {
+            dirs.insert(path.clone());
+        }
+        for parent in path.ancestors().skip(1) {
+            if !parent.as_os_str().is_empty() {
+                dirs.insert(parent.to_path_buf());
+            }
+        }
+    }
+    let files: HashSet<PathBuf> = paths
+        .into_iter()
+        .filter(|(path, is_dir)| !is_dir && !dirs.contains(path))
+        .map(|(path, _)| path)
+        .collect();
+    let mut entries: Vec<TreeEntry> = dirs
+        .into_iter()
+        .map(|path| (path, true))
+        .chain(files.into_iter().map(|path| (path, false)))
+        .map(|(path, is_dir)| {
+            let depth =
+                u16::try_from(path.components().count().saturating_sub(1)).unwrap_or(u16::MAX);
+            TreeEntry::new(path, is_dir, depth)
+        })
+        .collect();
+    entries.sort_by(tree_order);
+    let truncated = entries.len() > cap;
+    entries.truncate(cap);
+    (entries, truncated)
+}
+
+/// The order of the depth-first listing, compared one path component at a
+/// time: a directory sorts ahead of everything beneath it, and each
+/// sibling group puts folders before files, each ordered by name without
+/// regard to case and then by its bytes. Every component but the last is a
+/// folder.
+#[must_use]
+pub fn tree_order(a: &TreeEntry, b: &TreeEntry) -> Order {
+    let mut left = a.path.components();
+    let mut right = b.path.components();
+    loop {
+        let (x, y) = match (left.next(), right.next()) {
+            (None, None) => return Order::Equal,
+            (None, Some(_)) => return Order::Less,
+            (Some(_), None) => return Order::Greater,
+            (Some(x), Some(y)) => (x, y),
+        };
+        if x == y {
+            continue;
+        }
+        let x_file = left.as_path().as_os_str().is_empty() && !a.is_dir;
+        let y_file = right.as_path().as_os_str().is_empty() && !b.is_dir;
+        return x_file
+            .cmp(&y_file)
+            .then_with(|| {
+                let (x, y) = (
+                    x.as_os_str().to_string_lossy(),
+                    y.as_os_str().to_string_lossy(),
+                );
+                x.chars()
+                    .flat_map(char::to_lowercase)
+                    .cmp(y.chars().flat_map(char::to_lowercase))
+            })
+            .then_with(|| x.as_os_str().cmp(y.as_os_str()));
+    }
+}
+
 /// One `git status --porcelain=v2` row, already collapsed to a path
 /// relative to the tree's root and the single decoration it maps to -- see
-/// `view_native::tree::git`'s doc for exactly how a two-character `XY` code
-/// collapses to one [`GitMark`].
+/// [`crate::native::porcelain`]'s doc for exactly how a two-character `XY`
+/// code collapses to one [`GitMark`].
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitEntry {
@@ -117,7 +212,7 @@ pub struct GitEntry {
 }
 
 impl GitEntry {
-    /// One row `view_native::tree::git::status` collapsed from a
+    /// One row [`crate::native::porcelain`] collapsed from a
     /// `git status --porcelain=v2` line. See [`TreeEntry::new`] for why
     /// this constructor exists rather than a struct literal.
     #[must_use]
@@ -171,6 +266,17 @@ pub struct TreeState {
     /// The selection's latest rest, echoed by the timer and the decode a
     /// preview waits on so an answer for a row since left is dropped.
     hover_generation: u64,
+    /// Set on a tree whose paths name files on the host the engine runs on.
+    far: Option<FarRoot>,
+}
+
+/// Where a far tree's paths live, and whether its listing stopped at
+/// [`FAR_LISTING_CAP`].
+#[derive(Debug, Clone, PartialEq)]
+struct FarRoot {
+    host: String,
+    root: String,
+    truncated: bool,
 }
 
 impl TreeState {
@@ -193,7 +299,31 @@ impl TreeState {
             git_refresh_pending: false,
             hover: None,
             hover_generation: next_generation(),
+            far: None,
         }
+    }
+
+    /// A tree listing `root` on `host`, the far end of a remote session.
+    /// An empty `root` names the engine's working folder there, and the
+    /// first listing's answer names the folder it resolved to.
+    #[must_use]
+    pub fn open_far(host: impl Into<String>, root: impl Into<String>) -> Self {
+        let root = root.into();
+        Self {
+            far: Some(FarRoot {
+                host: host.into(),
+                root: root.clone(),
+                truncated: false,
+            }),
+            ..Self::open(PathBuf::from(root))
+        }
+    }
+
+    /// The far tree's root as the engine names it, or `None` for a tree of
+    /// this machine's files.
+    #[must_use]
+    pub fn far_root(&self) -> Option<&str> {
+        self.far.as_ref().map(|far| far.root.as_str())
     }
 
     /// The root this tree was opened on.
@@ -263,6 +393,49 @@ impl TreeState {
         if self.selected_path() != before {
             self.close_hover();
         }
+    }
+
+    /// Writes a far tree's `host:root` into `out`, the host alone while
+    /// the root is the engine's working folder not yet resolved, and
+    /// nothing for a tree of this machine's files.
+    pub fn write_far_title(&self, out: &mut String) {
+        if let Some(far) = &self.far {
+            out.push_str(&far.host);
+            if !far.root.is_empty() {
+                out.push(':');
+                out.push_str(&far.root);
+            }
+        }
+    }
+
+    /// Forgets a git refresh still owed an answer, for an engine replaced
+    /// before giving it: the answer will never come.
+    pub fn forget_git_refresh(&mut self) {
+        self.git_refresh_in_flight = false;
+        self.git_refresh_pending = false;
+    }
+
+    /// Accepts a far host's listing for `generation`, on
+    /// [`TreeState::apply_scan`]'s terms, and takes `root` as the folder
+    /// the far paths are relative to. A tree of this machine's files takes
+    /// no far listing.
+    pub fn apply_far_listing(
+        &mut self,
+        generation: u64,
+        root: String,
+        entries: Vec<TreeEntry>,
+        truncated: bool,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        let Some(far) = &mut self.far else {
+            return;
+        };
+        far.truncated = truncated;
+        self.root = PathBuf::from(&root);
+        far.root = root;
+        self.apply_scan(generation, entries);
     }
 
     /// Decorations only; an empty status (no git) is a valid state, not
@@ -371,8 +544,16 @@ impl TreeState {
     /// tree.
     #[must_use]
     pub fn selected_path(&self) -> Option<PathBuf> {
-        self.selected_entry()
-            .map(|entry| self.root.join(&entry.path))
+        let entry = self.selected_entry()?;
+        Some(match &self.far {
+            // the far host's separator, whatever this machine joins with
+            Some(far) => PathBuf::from(format!(
+                "{}/{}",
+                far.root.trim_end_matches('/'),
+                entry.path.to_string_lossy()
+            )),
+            None => self.root.join(&entry.path),
+        })
     }
 
     /// The indices into `entries` currently visible: every entry whose full
@@ -446,7 +627,18 @@ impl TreeState {
                 row.with_status(mark).with_git(git)
             })
             .collect();
-        let mut view = TreeView::new(title(&self.root)).with_rows(rows);
+        let title = match &self.far {
+            Some(_) => {
+                let mut title = String::new();
+                self.write_far_title(&mut title);
+                title
+            }
+            None => title(&self.root),
+        };
+        let mut view = TreeView::new(title).with_rows(rows);
+        if self.far.as_ref().is_some_and(|far| far.truncated) {
+            view = view.with_footer(FAR_LISTING_CUT);
+        }
         if !visible.is_empty() {
             view = view.with_selected(self.selected.min(visible.len() - 1));
         }
@@ -481,6 +673,125 @@ mod tests {
             entry("target/debug", true, 1),
             entry("Cargo.toml", false, 0),
         ]
+    }
+
+    fn listed(entries: &[TreeEntry]) -> Vec<(String, bool, u16)> {
+        entries
+            .iter()
+            .map(|e| {
+                let parts: Vec<_> = e.path.iter().map(|p| p.to_string_lossy()).collect();
+                (parts.join("/"), e.is_dir, e.depth)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_cut_off_line_names_the_cap() {
+        assert_eq!(
+            FAR_LISTING_CUT,
+            format!("… listing stopped at {FAR_LISTING_CAP} entries")
+        );
+    }
+
+    #[test]
+    fn entries_from_paths_orders_as_the_local_scan() {
+        // the fixture `view_native::tree::fs`'s order test scans, given in
+        // no order and with `b_dir` left for the file beneath it to imply
+        let paths = [
+            "B.txt",
+            "b_dir/z_sub",
+            "a.txt",
+            "b_dir/y.rs",
+            "A_dir",
+            "C.txt",
+        ]
+        .into_iter()
+        .map(|p| (PathBuf::from(p), p.ends_with("dir") || p.ends_with("sub")))
+        .collect();
+        let (entries, truncated) = entries_from_paths(paths, 100);
+        assert!(!truncated);
+        let s = |p: &str, d: bool, n: u16| (p.to_owned(), d, n);
+        assert_eq!(
+            listed(&entries),
+            [
+                s("A_dir", true, 0),
+                s("b_dir", true, 0),
+                s("b_dir/z_sub", true, 1),
+                s("b_dir/y.rs", false, 1),
+                s("a.txt", false, 0),
+                s("B.txt", false, 0),
+                s("C.txt", false, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn entries_from_paths_derives_each_folder_once() {
+        let paths = vec![
+            (PathBuf::from("a/b/c.rs"), false),
+            (PathBuf::from("a/b/d.rs"), false),
+            (PathBuf::from("a/b"), true),
+        ];
+        let (entries, _) = entries_from_paths(paths, 100);
+        let s = |p: &str, d: bool, n: u16| (p.to_owned(), d, n);
+        assert_eq!(
+            listed(&entries),
+            [
+                s("a", true, 0),
+                s("a/b", true, 1),
+                s("a/b/c.rs", false, 2),
+                s("a/b/d.rs", false, 2),
+            ]
+        );
+        assert!(entries[0].entered, "a derived folder lists what is in it");
+        assert!(entries[2].icon.is_some(), "a file carries its icon");
+    }
+
+    #[test]
+    fn entries_from_paths_drops_a_path_that_leaves_or_names_no_place_in_the_root() {
+        let paths = ["../up", "/abs/f", "", "a/../b", "./c", "ok/f"]
+            .into_iter()
+            .map(|p| (PathBuf::from(p), false))
+            .chain([(PathBuf::new(), true)])
+            .collect();
+        let (entries, truncated) = entries_from_paths(paths, 100);
+        assert!(!truncated);
+        let s = |p: &str, d: bool, n: u16| (p.to_owned(), d, n);
+        assert_eq!(listed(&entries), [s("ok", true, 0), s("ok/f", false, 1)]);
+    }
+
+    #[test]
+    fn entries_from_paths_timing_for_a_capped_listing() {
+        let paths: Vec<_> = (0..FAR_LISTING_CAP)
+            .map(|i| {
+                (
+                    PathBuf::from(format!("d{}/s{}/f{i}.rs", i % 50, i % 7)),
+                    false,
+                )
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let (entries, _) = entries_from_paths(paths, FAR_LISTING_CAP);
+        let took = started.elapsed();
+        eprintln!("entries_from_paths: {} paths in {took:?}", FAR_LISTING_CAP);
+        assert_eq!(entries.len(), FAR_LISTING_CAP);
+    }
+
+    #[test]
+    fn entries_from_paths_stops_at_the_cap_and_says_so() {
+        let paths = (0..5)
+            .map(|i| (PathBuf::from(format!("d/f{i}")), false))
+            .collect();
+        let (entries, truncated) = entries_from_paths(paths, 3);
+        assert!(truncated);
+        let s = |p: &str, d: bool, n: u16| (p.to_owned(), d, n);
+        assert_eq!(
+            listed(&entries),
+            [s("d", true, 0), s("d/f0", false, 1), s("d/f1", false, 1)]
+        );
+        let (whole, truncated) = entries_from_paths(vec![(PathBuf::from("x"), false)], 1);
+        assert!(!truncated, "a listing the cap holds exactly is whole");
+        assert_eq!(whole.len(), 1);
     }
 
     #[test]

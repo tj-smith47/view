@@ -81,6 +81,14 @@ pub(crate) fn pill_host(remote: Option<&str>) -> Option<String> {
     remote.map(|value| split_remote_target(value).destination.to_string())
 }
 
+/// The folder a remote session's tree lists, as `--remote` named it, or
+/// `None` where it named none and the far editor's working folder stands.
+pub(crate) fn remote_root(remote: Option<&str>) -> Option<String> {
+    remote
+        .and_then(|value| split_remote_target(value).path)
+        .map(str::to_owned)
+}
+
 /// The [`RemoteSpec`] `cli`'s remote flags describe, for a `target` already
 /// split out of `--remote`'s value.
 ///

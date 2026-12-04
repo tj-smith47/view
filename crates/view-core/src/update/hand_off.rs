@@ -104,6 +104,10 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         | RpcCall::RestoreLineReport { .. }
         | RpcCall::RegisterClipboard { .. }
         | RpcCall::ListBuffers { .. }
+        | RpcCall::ListFarTree { .. }
+        | RpcCall::FarGitStatus { .. }
+        | RpcCall::FarCreateFile { .. }
+        | RpcCall::FarDeleteFile { .. }
         | RpcCall::FlushReplay { .. }
         | RpcCall::ReplayBlocking { .. }
         | RpcCall::PreviewBufferWindow { .. }

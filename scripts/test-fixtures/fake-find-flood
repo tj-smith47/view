@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for a `find` over a tree as large as the far listing's cap:
+# 20,000 NUL-ended paths three folders deep, printed as fast as the shell
+# can. For timing how long the far editor is held reading and sending them.
+set -eu
+
+i=0
+while [ "$i" -lt 20000 ]; do
+  i=$((i + 1))
+  printf './dir%d/sub%d/file%d.rs\0' $((i % 50)) $((i % 7)) "$i"
+done

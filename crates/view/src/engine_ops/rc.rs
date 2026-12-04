@@ -235,6 +235,18 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError> {
         (**self).select_buffer(buf)
     }
+    fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        (**self).list_far_tree(generation, root)
+    }
+    fn far_git_status(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        (**self).far_git_status(generation, root)
+    }
+    fn far_create_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
+        (**self).far_create_file(generation, root, path)
+    }
+    fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
+        (**self).far_delete_file(generation, root, path)
+    }
     fn open_picked(
         &self,
         target: &view_core::native::picker::Picked,

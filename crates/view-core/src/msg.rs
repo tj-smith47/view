@@ -33,7 +33,9 @@ use crate::native::ai_event::{AgentId, AiCommand, AiEvent};
 use crate::native::mappings::{MappingClaim, MappingSpec};
 use crate::native::picker::{PickerItem, Source};
 
+mod engine_request;
 mod takeover;
+pub use engine_request::{EngineRequest, RegisterType, ReplyToken, ReplyValue};
 pub use takeover::TakeoverStep;
 
 /// Every input `update()` can react to.
@@ -1004,6 +1006,26 @@ pub enum Msg {
         generation: u64,
         entries: Vec<crate::native::tree::TreeEntry>,
     },
+    /// A far host's listing of `root`, tagged `generation`: each path
+    /// relative to `root` with whether it is a folder, every path git
+    /// ignores left out inside a work tree, and `truncated` set where the
+    /// listing stopped at its cap or its bound. A root that does not exist
+    /// lists nothing.
+    FarTreeListing {
+        generation: u64,
+        root: String,
+        paths: Vec<(String, bool)>,
+        truncated: bool,
+    },
+    /// [`Msg::FarTreeListing`]'s answer as the tree's entries, already in
+    /// the order the tree lists them, built off the loop by the worker
+    /// `Effect::FarTreeEntries` hands the listing to.
+    FarTreeScanResult {
+        generation: u64,
+        root: String,
+        entries: Vec<crate::native::tree::TreeEntry>,
+        truncated: bool,
+    },
     /// `git status --porcelain=v2`'s answer for one `Effect::TreeGitScan`,
     /// tagged `generation` (`TreeState::git_generation` at the moment
     /// `update()` emitted the request). An empty `status` is not an
@@ -1445,123 +1467,6 @@ pub const DEFAULT_MAPLEADER: &str = "\\";
 /// mapped key sequence.
 pub const DEFAULT_TIMEOUTLEN: Duration = Duration::from_millis(1000);
 
-/// Engine-initiated requests, decoded to a closed vocabulary in
-/// `view-engine`; unknown methods never reach core (the reader auto-errors
-/// them, as built).
-///
-/// The engine BLOCKS awaiting the reply, so every arm MUST produce exactly
-/// one `Effect::Reply`; the reply routes through the writer thread's
-/// channel and never blocks the loop. Future request kinds (modal prompts,
-/// a clipboard provider) extend this enum; the one-reply-per-arm dispatch
-/// seam is the fixed contract any new variant must honor.
-#[non_exhaustive]
-#[derive(Debug, Clone)]
-pub enum EngineRequest {
-    VimEnter {
-        token: ReplyToken,
-        /// `g:mapleader` as the user's config left it, or
-        /// [`DEFAULT_MAPLEADER`] where it set none or set it empty, which
-        /// is the leader nvim itself falls back to.
-        leader: String,
-    },
-    /// `"+p`/`"*p`: the injected `g:clipboard.paste` closure blocks nvim on
-    /// this `rpcrequest`, so the loop must delegate rather than answer
-    /// inline -- see [`Effect::ClipboardRead`]. `register` is `'+'` or
-    /// `'*'`; view wires both to the same backend (see
-    /// `Effect::ClipboardRead`'s doc for why).
-    ClipboardGet { token: ReplyToken, register: char },
-    /// `"+yy`/`"*yy`: the injected `g:clipboard.copy` closure blocks nvim on
-    /// this `rpcrequest` the same way `ClipboardGet` does, so a copy and a
-    /// paste that race each other serialize through the same one-token,
-    /// one-reply contract instead of one silently overtaking the other.
-    /// `regtype` is nvim's own copy of the register type for these `lines`,
-    /// forwarded unchanged from the `copy` closure's second argument -- see
-    /// [`RegisterType`] for why the system-clipboard backend needs it at
-    /// all.
-    ClipboardSet {
-        token: ReplyToken,
-        register: char,
-        lines: Vec<String>,
-        regtype: RegisterType,
-    },
-}
-
-/// Identifies the pending msgpack-RPC request a reply must answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReplyToken {
-    pub msgid: u64,
-}
-
-/// nvim's register type for a `g:clipboard` copy/paste, per `:help
-/// setreg()`. Only the two shapes this provider's system-clipboard backend
-/// distinguishes: `Charwise` for `"v"`, `Linewise` for `"V"`. A blockwise
-/// regtype (`"\x16{width}"`, `:help blockwise-visual`) decodes to
-/// `Charwise` -- the system clipboard is plain text with no column-block
-/// concept to keep one for, and falling back loses only the block shape,
-/// never the copied text.
-///
-/// This is the fix for the cross-process yank/paste divergence a
-/// same-session round trip through view alone could not catch: nvim's own
-/// shell-based clipboard providers signal linewise by writing a trailing
-/// `\n` onto the plain text they hand the system clipboard tool (and read
-/// that same trailing `\n` back to reconstruct it), which is the exact
-/// signal a `char`-only register model has no field to carry. Threading
-/// this enum end to end -- into [`EngineRequest::ClipboardSet`],
-/// [`Effect::ClipboardWrite`], [`Effect::Osc52Copy`], and back out as half
-/// of the `[lines, regtype]` pair [`ReplyValue::ClipboardLines`] answers a
-/// paste with -- is what lets `view-native::clipboard`'s text/line
-/// conversion apply that same trailing-newline convention instead of
-/// discarding the one signal nvim itself relies on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegisterType {
-    Charwise,
-    Linewise,
-}
-
-impl RegisterType {
-    /// Decodes nvim's own regtype string (`"v"`, `"V"`, or a blockwise
-    /// `"\x16{width}"`) into the two shapes this provider keeps. Any string
-    /// not starting with `'V'` decodes to `Charwise`, matching nvim's own
-    /// default when a `g:clipboard.paste` closure omits a regtype
-    /// entirely (see [`RegisterType`]'s doc).
-    #[must_use]
-    pub fn from_nvim(regtype: &str) -> Self {
-        match regtype.chars().next() {
-            Some('V') => Self::Linewise,
-            _ => Self::Charwise,
-        }
-    }
-
-    /// nvim's own wire spelling for this shape, used when answering a
-    /// paste with the `[lines, regtype]` pair form (see
-    /// `docs/clipboard-provider-wire-capture.md`).
-    #[must_use]
-    pub fn as_nvim_str(self) -> &'static str {
-        match self {
-            Self::Charwise => "v",
-            Self::Linewise => "V",
-        }
-    }
-}
-
-/// The value an `Effect::Reply` sends back to the engine.
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
-pub enum ReplyValue {
-    Nil,
-    /// The system clipboard's current lines and register type, answering
-    /// [`EngineRequest::ClipboardGet`] with the `[lines, regtype]` pair
-    /// form `g:clipboard.paste` accepts -- the shape
-    /// `docs/clipboard-provider-wire-capture.md` verified against the
-    /// pinned engine and the one that round-trips linewise/charwise
-    /// fidelity through `"+yy`/`"+p` (see [`RegisterType`]'s doc for why a
-    /// bare list, which nvim would default to charwise, is not enough).
-    ClipboardLines {
-        lines: Vec<String>,
-        regtype: RegisterType,
-    },
-}
-
 /// The largest base64-encoded [`Effect::Osc52Copy`] payload the runtime
 /// loop will write to the terminal. A yank has no upper bound of its own
 /// (`"+yG` on a large file yanks the whole buffer), while OSC 52 is
@@ -1996,6 +1901,16 @@ pub enum Effect {
     TreeGitScan {
         generation: u64,
         root: std::path::PathBuf,
+    },
+    /// Hands a far host's listing to a worker off the loop thread, which
+    /// orders it into the tree's entries and answers
+    /// `Msg::FarTreeScanResult` carrying `generation`, `root` and whether
+    /// the listing or the ordering stopped short.
+    FarTreeEntries {
+        generation: u64,
+        root: String,
+        paths: Vec<(String, bool)>,
+        truncated: bool,
     },
     /// Tells the tree's scan worker to cancel any filesystem walk still in
     /// flight, the moment the sidebar closes -- see `Effect::PickerClose`'s
@@ -2872,6 +2787,48 @@ pub enum RpcCall {
         how: OpenIn,
         claimed: Vec<crate::events::WinHandle>,
         generation: u64,
+    },
+    /// Lists `root` on the host the engine runs on, for the tree in a
+    /// remote session. An empty `root` names the engine's working folder.
+    ///
+    /// Async: the answer comes back as [`Msg::FarTreeListing`] carrying
+    /// `generation`.
+    ListFarTree {
+        generation: u64,
+        root: String,
+    },
+    /// Reads the git status of `root` on the host the engine runs on, for
+    /// the tree in a remote session, on [`RpcCall::ListFarTree`]'s terms
+    /// for an empty `root`.
+    ///
+    /// Async: the answer comes back as [`Msg::TreeGitResult`] carrying
+    /// `generation`.
+    FarGitStatus {
+        generation: u64,
+        root: String,
+    },
+    /// Creates an empty file at `path` on the host the engine runs on, for
+    /// the tree in a remote session, on `Effect::TreeCreateFile`'s terms:
+    /// an existing path, a missing folder or a path outside `root` is
+    /// refused.
+    ///
+    /// Async: the answer comes back as [`Msg::TreeCreateFileResult`]
+    /// carrying `generation`.
+    FarCreateFile {
+        generation: u64,
+        root: String,
+        path: String,
+    },
+    /// Deletes the file at `path` on the host the engine runs on, for the
+    /// tree in a remote session, on `Effect::TreeDeleteFile`'s terms: a
+    /// folder, a missing path or a path outside `root` is refused.
+    ///
+    /// Async: the answer comes back as [`Msg::TreeDeleteFileResult`]
+    /// carrying `generation`.
+    FarDeleteFile {
+        generation: u64,
+        root: String,
+        path: String,
     },
     /// Opens the file an agent's question is about with the cursor on its
     /// line: in the window already showing it, or where `open_target`

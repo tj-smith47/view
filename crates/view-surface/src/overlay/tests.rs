@@ -860,6 +860,33 @@ fn a_tree_row_shows_its_depth_and_whether_it_can_be_opened() {
     );
 }
 
+/// More rows than the frame holds, with the selection scrolled to the
+/// last: the footer stays on the frame's last inner row either way.
+#[test]
+fn a_tree_footer_stays_under_rows_that_overflow_the_frame() {
+    use view_core::native::views::{TreeRow, TreeView};
+    let rows_of = |selected: usize| {
+        let view = TreeView::new("Explorer")
+            .with_rows((0..20).map(|i| TreeRow::leaf(0, format!("f{i}"))).collect())
+            .with_selected(selected)
+            .with_footer("… listing stopped at 20000 entries");
+        rows(40, 7, &LayerKind::Tree(view), BorderSet::ASCII)
+    };
+    for selected in [0, 19] {
+        let framed = rows_of(selected);
+        let text: Vec<_> = framed.lines.iter().map(|line| line_text(line)).collect();
+        let last_inner = text.len() - 2;
+        assert!(
+            text[last_inner].contains("… listing stopped at 20000 entries"),
+            "{selected}: {text:?}"
+        );
+        assert!(
+            text[last_inner - 1].contains(&format!("f{}", selected.max(3))),
+            "{selected}: {text:?}"
+        );
+    }
+}
+
 #[test]
 fn a_git_decorated_tree_row_carries_a_styled_glyph_span_before_its_label() {
     use view_core::native::views::{GitMark, TreeRow};

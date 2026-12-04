@@ -85,7 +85,9 @@ impl Frame {
 ///   `key_profile_report_requested`
 ///   (`update()` only records a `:View keys profile` flip or bare report
 ///   request here; `NativeSession` is what reissues the registration or
-///   reports, and no layer reads which profile is live), `cwd`, `colorscheme`,
+///   reports, and no layer reads which profile is live), `cwd`,
+///   `remote_root` (read once when the tree opens, which keeps the root it
+///   draws in its own state), `colorscheme`,
 ///   `detected_look` (what `panes = "auto"` answered and the variable that
 ///   decided it, read by the `:View ui panes` notice and the config report),
 ///   `mouse_capture`, `mouse_on`, `colon_mapped` (it gates whether a `:` is

@@ -4471,6 +4471,24 @@ pub(crate) mod tests {
                 v(&[s("user_owners"), Value::Array(Vec::new())]),
                 true,
             ),
+            (
+                "far_tree",
+                v(&[
+                    s("far_tree"),
+                    s(1),
+                    s("/r"),
+                    Value::Array(Vec::new()),
+                    s(false),
+                ]),
+                true,
+            ),
+            (
+                "far_git",
+                v(&[s("far_git"), s(1), s(""), s(false), s("")]),
+                true,
+            ),
+            ("far_create", v(&[s("far_create"), s(1), s(true)]), true),
+            ("far_delete", v(&[s("far_delete"), s(1), s(false)]), true),
             // each throttled scan ends with one
             ("float_sweep", v(&[s("float_sweep")]), false),
         ];

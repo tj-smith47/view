@@ -25,6 +25,7 @@ pub mod palette;
 pub mod picker;
 pub mod pill;
 pub mod placement;
+pub mod porcelain;
 pub mod prompt;
 pub mod registry;
 pub mod speculate;

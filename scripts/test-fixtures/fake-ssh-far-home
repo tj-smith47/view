@@ -1,0 +1,15 @@
+#!/bin/sh
+# `fake-ssh` with the remote user's home somewhere view's own is not:
+# `VIEW_FAR_HOME` names it, and the remote command starts there with `HOME`
+# pointing at it, as a login on another host would. A path relative to the
+# far side's working folder, or under its `~`, then names a file this host's
+# view never sees from its own working folder.
+#
+# Run through a link, so it finds `fake-ssh` beside the link it was run as.
+set -eu
+
+HOME="$VIEW_FAR_HOME"
+export HOME
+cd "$HOME"
+
+exec "$(dirname "$0")/fake-ssh" "$@"

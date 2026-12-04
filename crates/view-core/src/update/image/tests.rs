@@ -528,8 +528,8 @@ fn a_picture_preview_that_cannot_decode_says_why() {
     assert!(view.picture.is_none());
 }
 
-/// A floating tree open over `names`, its scan answered, the selection on
-/// the first row.
+/// A floating tree open over `names`, its scan answered, the far host's
+/// listing in a remote session, the selection on the first row.
 fn tree_over(m: &mut Model, names: &[&str]) {
     let effects = update(
         m,
@@ -542,20 +542,31 @@ fn tree_over(m: &mut Model, names: &[&str]) {
     let generation = effects
         .iter()
         .find_map(|effect| match effect {
-            Effect::TreeScan { generation, .. } => Some(*generation),
+            Effect::TreeScan { generation, .. }
+            | Effect::Rpc(RpcCall::ListFarTree { generation, .. }) => Some(*generation),
             _ => None,
         })
         .expect("opening the tree must issue its scan");
-    let _ = update(
-        m,
+    let listing = if m.remote.is_some() {
+        Msg::FarTreeScanResult {
+            generation,
+            root: "/far".to_string(),
+            entries: names
+                .iter()
+                .map(|name| crate::native::tree::TreeEntry::new((*name).into(), false, 0))
+                .collect(),
+            truncated: false,
+        }
+    } else {
         Msg::TreeScanResult {
             generation,
             entries: names
                 .iter()
                 .map(|name| crate::native::tree::TreeEntry::new((*name).into(), false, 0))
                 .collect(),
-        },
-    );
+        }
+    };
+    let _ = update(m, listing);
 }
 
 /// The hover timer `effects` arms, as its generation and delay.

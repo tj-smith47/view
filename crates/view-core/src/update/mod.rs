@@ -83,6 +83,7 @@ pub(crate) mod surfaces;
 mod theme;
 mod thread_ends;
 mod toast_exit;
+mod tree_far;
 mod ui_event;
 mod watch;
 mod window_verbs;
@@ -559,19 +560,23 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         // `VimEnter`, so a chain that waited for that event would never hear
         // about the recovery that failed. The reading is gated engine-side
         // and answers "nothing yet" until `VimEnter` has fired
-        Msg::EngineAttached => vec![
-            Effect::Rpc(RpcCall::ProbeSwapRecovery {
-                generation: model.supervision.begin_swap_probe(),
-            }),
-            // armed from the attach rather than from the connection, which
-            // exists a config's whole sourcing earlier: the hold is what
-            // withholds a holder's startup messages from the screen, and
-            // there is no screen to withhold them from until this arrives
-            Effect::ScheduleStartupHold {
-                after: STARTUP_HOLD_DEADLINE,
-                generation: model.surface_conflicts.engine_generation(),
-            },
-        ],
+        Msg::EngineAttached => {
+            let mut effects = vec![
+                Effect::Rpc(RpcCall::ProbeSwapRecovery {
+                    generation: model.supervision.begin_swap_probe(),
+                }),
+                // armed from the attach rather than from the connection, which
+                // exists a config's whole sourcing earlier: the hold is what
+                // withholds a holder's startup messages from the screen, and
+                // there is no screen to withhold them from until this arrives
+                Effect::ScheduleStartupHold {
+                    after: STARTUP_HOLD_DEADLINE,
+                    generation: model.surface_conflicts.engine_generation(),
+                },
+            ];
+            effects.extend(tree_far::reask(model));
+            effects
+        }
         Msg::EngineDown(exit) => {
             model.running = false;
             vec![Effect::Quit {
@@ -1073,6 +1078,18 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.dirty = true;
             Vec::new()
         }
+        Msg::FarTreeListing {
+            generation,
+            root,
+            paths,
+            truncated,
+        } => tree_far::on_listing(model, generation, root, paths, truncated),
+        Msg::FarTreeScanResult {
+            generation,
+            root,
+            entries,
+            truncated,
+        } => tree_far::on_entries(model, generation, root, entries, truncated),
         Msg::TreeGitResult {
             generation,
             status,
@@ -1122,12 +1139,8 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             let Some(t) = model.tree_mut() else {
                 return Vec::new();
             };
-            let root = t.root().to_path_buf();
             let rescan_generation = t.request_rescan();
-            vec![Effect::TreeScan {
-                generation: rescan_generation,
-                root,
-            }]
+            vec![tree_far::scan(t, rescan_generation)]
         }
         // the reply is this prompt's definitive resolution, unlike the
         // ordinary confirm() dialogs `Msg::Key`'s lazy-dismiss guard exists
@@ -1169,24 +1182,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
                     .engine
                     .record_native_notice(format!("view: invalid file name {name:?}"), false);
             }
-            // creates inside the selected directory, or alongside the
-            // selected file (its parent), or at the tree's own root when
-            // nothing is selected -- the same "beside what's under the
-            // cursor" placement a file manager's own new-file action uses
-            let target_dir = match t.selected_entry() {
-                Some(entry) if entry.is_dir => t.root().join(&entry.path),
-                Some(entry) => t
-                    .root()
-                    .join(&entry.path)
-                    .parent()
-                    .map(std::path::Path::to_path_buf)
-                    .unwrap_or_else(|| t.root().to_path_buf()),
-                None => t.root().to_path_buf(),
-            };
-            vec![Effect::TreeCreateFile {
-                path: target_dir.join(name),
-                generation: t.generation(),
-            }]
+            vec![tree_far::create(t, &name)]
         }
         Msg::TreeRenamePromptReply {
             generation,
@@ -1225,14 +1221,12 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
                     .engine
                     .record_native_notice(format!("view: invalid file name {new_name:?}"), false);
             }
-            let old = std::path::PathBuf::from(&old_path);
-            let Some(parent) = old.parent() else {
+            let Some(new_path) = tree_far::renamed(t, &old_path, &new_name) else {
                 return Vec::new();
             };
-            let new_path = parent.join(new_name);
             vec![Effect::Rpc(RpcCall::RenameFile {
                 old_path,
-                new_path: path_to_wire(&new_path),
+                new_path,
                 generation: t.generation(),
             })]
         }
@@ -1255,10 +1249,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
                     if generation != t.generation() {
                         return Vec::new();
                     }
-                    vec![Effect::TreeDeleteFile {
-                        path: std::path::PathBuf::from(path),
-                        generation: t.generation(),
-                    }]
+                    vec![tree_far::delete(t, path)]
                 }
             }
         }
@@ -1277,12 +1268,8 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             let Some(t) = model.tree_mut() else {
                 return Vec::new();
             };
-            let root = t.root().to_path_buf();
             let rescan_generation = t.request_rescan();
-            vec![Effect::TreeScan {
-                generation: rescan_generation,
-                root,
-            }]
+            vec![tree_far::scan(t, rescan_generation)]
         }
         Msg::TreeDeleteFileResult { generation: _, ok } => {
             model.dirty = true;
@@ -1294,12 +1281,8 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             let Some(t) = model.tree_mut() else {
                 return Vec::new();
             };
-            let root = t.root().to_path_buf();
             let rescan_generation = t.request_rescan();
-            vec![Effect::TreeScan {
-                generation: rescan_generation,
-                root,
-            }]
+            vec![tree_far::scan(t, rescan_generation)]
         }
         // The agent vocabulary crosses into the loop here; `ai::on_ai_event`
         // folds what the panel renders and no-ops the rest, unconditionally

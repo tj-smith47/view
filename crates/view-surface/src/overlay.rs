@@ -715,10 +715,12 @@ struct Body {
     /// the last-pushed permission option) and above everything else. See
     /// [`chat_fit`] for the exact tier order.
     rule: bool,
-    /// Rows pinned to the bottom of a `header_keep_tail` body, under the
-    /// rule: the agent panel's composer, so the newest transcript row sits
-    /// directly above what the user is typing. Kept from the tail, since
-    /// the last row is where the cursor is. Empty for every other kind.
+    /// Rows pinned to the bottom of the body. Under a `header_keep_tail`
+    /// body's rule: the agent panel's composer, so the newest transcript
+    /// row sits directly above what the user is typing, kept from the tail
+    /// since the last row is where the cursor is. Under any other body's
+    /// items, which scroll above it: the tree's line saying its listing
+    /// was cut short.
     footer: Vec<Line>,
 }
 
@@ -817,7 +819,8 @@ impl RunFit {
 
 /// Cuts `body` down to exactly `height` rows of exactly `width` cells: the
 /// header first (see [`Body::rule`] for where its own row fits into that),
-/// then a window over the items that keeps the selection on screen.
+/// the footer at the bottom, then a window over the items between them
+/// that keeps the selection on screen.
 ///
 /// The window is the smallest scroll that shows the selection: it stays at
 /// the top of the list while the selection is already visible, and
@@ -838,7 +841,8 @@ fn lay_out(body: &Body, width: u16, height: u16, borders: BorderSet) -> Rows {
         lines.push(fit(&Line::Rule, width, borders));
     }
     let header_rows = lines.len();
-    let item_rows = usize::from(height).saturating_sub(header_rows);
+    let footer_rows = body.footer.len().min(budget - header_rows);
+    let item_rows = budget - header_rows - footer_rows;
     // an index past the end selects nothing rather than being clamped onto
     // a row the feature never chose
     let selected = body.selected.filter(|i| *i < body.items.len());
@@ -854,8 +858,11 @@ fn lay_out(body: &Body, width: u16, height: u16, borders: BorderSet) -> Rows {
         };
         lines.push(fit(&marked(item, marker), width, borders));
     }
-    while lines.len() < usize::from(height) {
+    while lines.len() < budget - footer_rows {
         lines.push(vec![Span::plain(" ".repeat(usize::from(width)))]);
+    }
+    for line in &body.footer[..footer_rows] {
+        lines.push(fit(&marked(line, UNSELECTED_MARK), width, borders));
     }
     let selected_row = selected
         .filter(|i| item_rows > 0 && *i >= first)
@@ -996,7 +1003,11 @@ fn tree_body(view: &TreeView) -> Body {
         header_keep_tail: false,
         header_first: false,
         rule: false,
-        footer: Vec::new(),
+        footer: view
+            .footer
+            .map(|line| Line::Text(plain_spans(line.to_owned())))
+            .into_iter()
+            .collect(),
     }
 }
 

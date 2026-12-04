@@ -900,6 +900,12 @@ impl PumpShared {
             | Msg::EngineSettled { .. }
             | Msg::ChannelHeld { .. }
             | Msg::LayoutReported(_) => self.route_queued(msg),
+            // one answer per request, and a dropped one leaves the tree
+            // waiting on a generation nothing will answer
+            Msg::FarTreeListing { .. }
+            | Msg::TreeGitResult { .. }
+            | Msg::TreeCreateFileResult { .. }
+            | Msg::TreeDeleteFileResult { .. } => self.route_queued(msg),
             // sent only when they moved, so nothing re-sends a refused one
             Msg::UserMappingsRead { .. }
             | Msg::UserMappingOwners { .. }

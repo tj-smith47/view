@@ -1097,6 +1097,36 @@ mod tests {
         fn select_buffer(&self, _buf: u64) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn list_far_tree(
+            &self,
+            _generation: u64,
+            _root: &str,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn far_git_status(
+            &self,
+            _generation: u64,
+            _root: &str,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn far_create_file(
+            &self,
+            _generation: u64,
+            _root: &str,
+            _path: &str,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn far_delete_file(
+            &self,
+            _generation: u64,
+            _root: &str,
+            _path: &str,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn open_picked(
             &self,
             _target: &view_core::native::picker::Picked,

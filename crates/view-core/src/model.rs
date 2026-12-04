@@ -255,6 +255,9 @@ pub struct Model {
     /// pill's left edge: three windows open on three machines look alike
     /// until one of them says which machine it is.
     pub remote: Option<String>,
+    /// The folder the `--remote` value named on the far host, as typed, or
+    /// `None` where it named none. The tree in a remote session lists it.
+    pub remote_root: Option<String>,
     /// Which classes an opened path may sort into besides text.
     pub open: crate::native::open::OpenConfig,
     /// Every listed buffer, as the bridge's `buffers` trigger last
@@ -492,6 +495,7 @@ impl Model {
             cmdline_floats: crate::native::palette::CmdlineFloats::default(),
             cwd: PathBuf::new(),
             remote: None,
+            remote_root: None,
             open: crate::native::open::OpenConfig::default(),
             buffers: Vec::new(),
             tabline_shows: crate::native::pill::TablineShows::default(),
@@ -835,6 +839,14 @@ impl Model {
     #[must_use]
     pub fn with_remote(mut self, remote: Option<String>) -> Self {
         self.remote = remote;
+        self
+    }
+
+    /// The folder the `--remote` value named on the far host, learned at
+    /// startup beside [`Model::with_remote`].
+    #[must_use]
+    pub fn with_remote_root(mut self, root: Option<String>) -> Self {
+        self.remote_root = root;
         self
     }
 

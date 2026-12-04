@@ -14,12 +14,11 @@
 //! `ignore::WalkBuilder`'s defaults, which skip dotfiles, and leaves the
 //! order to its fuzzy matcher. The two differ in those two respects.
 
-use std::cmp::Ordering as Order;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use view_core::native::tree::TreeEntry;
+use view_core::native::tree::{tree_order, TreeEntry};
 
 /// Walks `root` and returns every entry beneath it (never `root` itself),
 /// depth-first: a directory's entry is always immediately followed by every
@@ -123,41 +122,6 @@ fn link_target(path: &Path, real_root: &Path) -> String {
         Err(_) => std::fs::read_link(path)
             .map(|target| target.to_string_lossy().into_owned())
             .unwrap_or_default(),
-    }
-}
-
-/// The order of the depth-first listing, compared one path component at a
-/// time: a directory sorts ahead of everything beneath it, and each
-/// sibling group puts folders before files, each ordered by name without
-/// regard to case and then by its bytes. Every component but the last is a
-/// folder.
-fn tree_order(a: &TreeEntry, b: &TreeEntry) -> Order {
-    let mut left = a.path.components();
-    let mut right = b.path.components();
-    loop {
-        let (x, y) = match (left.next(), right.next()) {
-            (None, None) => return Order::Equal,
-            (None, Some(_)) => return Order::Less,
-            (Some(_), None) => return Order::Greater,
-            (Some(x), Some(y)) => (x, y),
-        };
-        if x == y {
-            continue;
-        }
-        let x_file = left.as_path().as_os_str().is_empty() && !a.is_dir;
-        let y_file = right.as_path().as_os_str().is_empty() && !b.is_dir;
-        return x_file
-            .cmp(&y_file)
-            .then_with(|| {
-                let (x, y) = (
-                    x.as_os_str().to_string_lossy(),
-                    y.as_os_str().to_string_lossy(),
-                );
-                x.chars()
-                    .flat_map(char::to_lowercase)
-                    .cmp(y.chars().flat_map(char::to_lowercase))
-            })
-            .then_with(|| x.as_os_str().cmp(y.as_os_str()));
     }
 }
 

@@ -272,6 +272,16 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
             })
         }
         "window" => decode_window_status(params),
+        "far_tree" => crate::nvim_api::far_tree::decode_far_tree(first, rest),
+        "far_git" => crate::nvim_api::far_tree::decode_far_git(first, rest),
+        "far_create" => Some(Msg::TreeCreateFileResult {
+            generation: first.as_u64()?,
+            ok: rest.first()?.as_bool()?,
+        }),
+        "far_delete" => Some(Msg::TreeDeleteFileResult {
+            generation: first.as_u64()?,
+            ok: rest.first()?.as_bool()?,
+        }),
         "buffers" => Some(Msg::BufferList {
             buffers: decode_buffer_entries(first)?,
         }),

@@ -2863,9 +2863,16 @@ fn statusline_false_under_tiles_keeps_the_row_and_empties_the_segments() {
 /// claims the window, the redraw places the same slot again, and the scan
 /// answers with two rows.
 fn tree_in_the_left_tile(gaps: bool) -> Tiles {
+    tree_in_the_left_tile_on(gaps, None)
+}
+
+/// [`tree_in_the_left_tile`] in a session on `remote`, when one is named,
+/// whose listing the far host answers from `/far/root`.
+fn tree_in_the_left_tile_on(gaps: bool, remote: Option<&str>) -> Tiles {
     let tiles = tiled(gaps);
     let slots = tiles.slots;
     let mut model = tiles.model;
+    model.remote = remote.map(str::to_owned);
     model.surfaces.set_layout(
         view_core::native::geometry::NativeSurface::Tree,
         view_core::native::geometry::SurfaceLayout::new(
@@ -2890,7 +2897,11 @@ fn tree_in_the_left_tile(gaps: bool) -> Tiles {
                 generation: g,
                 ..
             }) => generation = *g,
-            view_core::msg::Effect::TreeScan { generation: g, .. } => scan = *g,
+            view_core::msg::Effect::TreeScan { generation: g, .. }
+            | view_core::msg::Effect::Rpc(view_core::msg::RpcCall::ListFarTree {
+                generation: g,
+                ..
+            }) => scan = *g,
             _ => {}
         }
     }
@@ -2902,16 +2913,26 @@ fn tree_in_the_left_tile(gaps: bool) -> Tiles {
             win: WinHandle(1000),
         },
     );
-    let _ = update(
-        &mut model,
+    let listing = if remote.is_some() {
+        Msg::FarTreeScanResult {
+            generation: scan,
+            root: "/far/root".to_string(),
+            entries: vec![
+                view_core::native::tree::TreeEntry::new("alpha.rs".into(), false, 0),
+                view_core::native::tree::TreeEntry::new("beta.rs".into(), false, 0),
+            ],
+            truncated: false,
+        }
+    } else {
         Msg::TreeScanResult {
             generation: scan,
             entries: vec![
                 view_core::native::tree::TreeEntry::new("alpha.rs".into(), false, 0),
                 view_core::native::tree::TreeEntry::new("beta.rs".into(), false, 0),
             ],
-        },
-    );
+        }
+    };
+    let _ = update(&mut model, listing);
     let (row, col, width, height) = slots[0];
     drive(
         &mut model,
@@ -2968,6 +2989,24 @@ fn a_windowed_trees_own_change_damages_its_pane_rows() {
         &tiled_frame(&model),
         "the tree's moved selection left stale rows on screen"
     );
+}
+
+/// A windowed tree in a remote session names the host and the far root on
+/// its tile's edge, with gaps and without.
+#[test]
+fn a_windowed_far_tree_names_its_host_and_root() {
+    for gaps in [false, true] {
+        let model = tree_in_the_left_tile_on(gaps, Some("prod")).model;
+        let front: String = tiled_frame(&model)
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(
+            front.contains("prod:/far/root") && front.contains("alpha.rs"),
+            "gaps {gaps}: {front:?}"
+        );
+    }
 }
 
 /// A tree selection step leaves the tile's title as it was, so the edge

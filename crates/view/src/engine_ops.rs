@@ -255,6 +255,22 @@ pub trait EngineOps {
     /// Switches nvim to a buffer, for a click on a pill buffer;
     /// fire-and-forget, no reply (see `RpcCall::SelectBuffer`).
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError>;
+    /// Lists `root` on the host the engine runs on; the answer comes back
+    /// as `Msg::FarTreeListing` tagged `generation` (see
+    /// `RpcCall::ListFarTree`).
+    fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError>;
+    /// Reads the git status of `root` on the host the engine runs on; the
+    /// answer comes back as `Msg::TreeGitResult` tagged `generation` (see
+    /// `RpcCall::FarGitStatus`).
+    fn far_git_status(&self, generation: u64, root: &str) -> Result<(), EngineError>;
+    /// Creates an empty file at `path` beneath `root` on the host the
+    /// engine runs on; the answer comes back as `Msg::TreeCreateFileResult`
+    /// tagged `generation` (see `RpcCall::FarCreateFile`).
+    fn far_create_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError>;
+    /// Deletes the file at `path` beneath `root` on the host the engine
+    /// runs on; the answer comes back as `Msg::TreeDeleteFileResult` tagged
+    /// `generation` (see `RpcCall::FarDeleteFile`).
+    fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError>;
     /// Opens a file or buffer the picker or the tree chose in the window
     /// `how` names, never in one of the `claimed` windows; nvim's answer
     /// comes back as `Msg::PickedOpened` tagged `generation` (see
@@ -631,6 +647,18 @@ impl EngineOps for EngineHandle {
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError> {
         self.select_buffer(buf)
     }
+    fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        self.list_far_tree(generation, root)
+    }
+    fn far_git_status(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        self.far_git_status(generation, root)
+    }
+    fn far_create_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
+        self.far_create_file(generation, root, path)
+    }
+    fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
+        self.far_delete_file(generation, root, path)
+    }
     fn open_picked(
         &self,
         target: &view_core::native::picker::Picked,
@@ -957,6 +985,18 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
 
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError> {
         (**self).select_buffer(buf)
+    }
+    fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        (**self).list_far_tree(generation, root)
+    }
+    fn far_git_status(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        (**self).far_git_status(generation, root)
+    }
+    fn far_create_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
+        (**self).far_create_file(generation, root, path)
+    }
+    fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
+        (**self).far_delete_file(generation, root, path)
     }
     fn open_picked(
         &self,
@@ -1355,6 +1395,18 @@ impl EngineOps for FakeOps {
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError> {
         self.record(format!("select_buffer({buf})"))
     }
+    fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        self.record(format!("list_far_tree({generation},{root})"))
+    }
+    fn far_git_status(&self, generation: u64, root: &str) -> Result<(), EngineError> {
+        self.record(format!("far_git_status({generation},{root})"))
+    }
+    fn far_create_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
+        self.record(format!("far_create_file({generation},{root},{path})"))
+    }
+    fn far_delete_file(&self, generation: u64, root: &str, path: &str) -> Result<(), EngineError> {
+        self.record(format!("far_delete_file({generation},{root},{path})"))
+    }
     fn open_picked(
         &self,
         target: &view_core::native::picker::Picked,
@@ -1748,6 +1800,28 @@ impl EngineOps for SlowOps {
         Ok(())
     }
     fn select_buffer(&self, _buf: u64) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn list_far_tree(&self, _generation: u64, _root: &str) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn far_git_status(&self, _generation: u64, _root: &str) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn far_create_file(
+        &self,
+        _generation: u64,
+        _root: &str,
+        _path: &str,
+    ) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn far_delete_file(
+        &self,
+        _generation: u64,
+        _root: &str,
+        _path: &str,
+    ) -> Result<(), EngineError> {
         Ok(())
     }
     fn open_picked(

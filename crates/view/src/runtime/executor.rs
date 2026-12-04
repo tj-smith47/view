@@ -585,6 +585,22 @@ impl<E: EngineOps> Executor<E> {
                     RpcCall::SetUiExt { surface, on } => self.ops.set_ui_ext(surface.as_str(), on),
                     RpcCall::SelectTab { tab } => self.ops.select_tab(tab),
                     RpcCall::SelectBuffer { buf } => self.ops.select_buffer(buf),
+                    RpcCall::ListFarTree { generation, root } => {
+                        self.ops.list_far_tree(generation, &root)
+                    }
+                    RpcCall::FarGitStatus { generation, root } => {
+                        self.ops.far_git_status(generation, &root)
+                    }
+                    RpcCall::FarCreateFile {
+                        generation,
+                        root,
+                        path,
+                    } => self.ops.far_create_file(generation, &root, &path),
+                    RpcCall::FarDeleteFile {
+                        generation,
+                        root,
+                        path,
+                    } => self.ops.far_delete_file(generation, &root, &path),
                     RpcCall::OpenPicked {
                         target,
                         how,
@@ -1143,6 +1159,32 @@ impl<E: EngineOps> Executor<E> {
                 }
                 Flow::Continue
             }
+            // ordering a listing at the cap costs tens of milliseconds, so
+            // it runs here on a thread of its own, as the local scan does
+            Effect::FarTreeEntries {
+                generation,
+                root,
+                paths,
+                truncated,
+            } => {
+                if let Some(tx) = &self.toast_timer {
+                    let tx = tx.clone();
+                    spawn_or_log("far-tree-entries", move || {
+                        let paths = paths.into_iter().map(|(p, d)| (p.into(), d)).collect();
+                        let (entries, cut) = view_core::native::tree::entries_from_paths(
+                            paths,
+                            view_core::native::tree::FAR_LISTING_CAP,
+                        );
+                        let _ = tx.send(Msg::FarTreeScanResult {
+                            generation,
+                            root,
+                            entries,
+                            truncated: truncated || cut,
+                        });
+                    });
+                }
+                Flow::Continue
+            }
             // Flips the still-running scan's cancel flag (if any) and clears
             // the slot: see `tree_scan_cancel`'s own doc for why this, not a
             // generation check inside `tree::fs::scan` itself, is what stops
@@ -1310,6 +1352,85 @@ mod tests {
         }));
         assert!(matches!(flow, Flow::Continue));
         assert_eq!(*ops.calls.borrow(), vec!["release_option(laststatus)"]);
+    }
+
+    /// A far listing is ordered on a worker, and the loop receives the rows
+    /// in the tree's order with nothing left to sort.
+    #[test]
+    fn a_far_listing_is_ordered_off_the_loop() {
+        let ops = FakeOps::default();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(tx));
+        let flow = executor.run(Effect::FarTreeEntries {
+            generation: 7,
+            root: "/far".into(),
+            paths: vec![("b.txt".into(), false), ("src/a.rs".into(), false)],
+            truncated: false,
+        });
+        assert!(matches!(flow, Flow::Continue));
+        let msg = rx
+            .recv_timeout(view_test_support::host_deadline(
+                std::time::Duration::from_secs(5),
+            ))
+            .expect("the ordered rows arrive from the worker");
+        let Msg::FarTreeScanResult {
+            generation,
+            root,
+            entries,
+            truncated,
+        } = msg
+        else {
+            panic!("not the ordered rows: {msg:?}");
+        };
+        assert_eq!((generation, root.as_str(), truncated), (7, "/far", false));
+        let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                std::path::PathBuf::from("src"),
+                std::path::PathBuf::from("src").join("a.rs"),
+                std::path::PathBuf::from("b.txt"),
+            ]
+        );
+    }
+
+    /// Every far tree call reaches the engine as a send, and the executor goes
+    /// on without waiting for the listing.
+    #[test]
+    fn a_far_tree_call_reaches_the_engine() {
+        let ops = FakeOps::default();
+        let executor = Executor::new(&ops);
+        for call in [
+            RpcCall::ListFarTree {
+                generation: 3,
+                root: "~/app".into(),
+            },
+            RpcCall::FarGitStatus {
+                generation: 4,
+                root: String::new(),
+            },
+            RpcCall::FarCreateFile {
+                generation: 5,
+                root: "/r".into(),
+                path: "/r/a b".into(),
+            },
+            RpcCall::FarDeleteFile {
+                generation: 6,
+                root: "/r".into(),
+                path: "/r/c".into(),
+            },
+        ] {
+            assert!(matches!(executor.run(Effect::Rpc(call)), Flow::Continue));
+        }
+        assert_eq!(
+            *ops.calls.borrow(),
+            vec![
+                "list_far_tree(3,~/app)",
+                "far_git_status(4,)",
+                "far_create_file(5,/r,/r/a b)",
+                "far_delete_file(6,/r,/r/c)",
+            ]
+        );
     }
 
     #[test]

@@ -46,7 +46,7 @@ use view_native::config::{
 use view_tui::terminal::Term;
 use view_tui::tiers::CapsSource;
 
-use remote_target::{pill_host, remote_spec, split_remote_target};
+use remote_target::{pill_host, remote_root, remote_spec, split_remote_target};
 
 /// What this build calls itself, in `--version` and in its own startup
 /// diagnostics.
@@ -1278,6 +1278,7 @@ fn start() -> Result<()> {
         // ssh's own destination as the user typed it, which is the only
         // thing on screen that says which machine the session is on
         .with_remote(pill_host(cli.remote.as_deref()))
+        .with_remote_root(remote_root(cli.remote.as_deref()))
         .with_tabline_shows(resolved.tables.native.tabline_shows())
         .with_pill_caps(resolved.ui.pill_caps.value)
         .with_tree_icons(resolved.ui.tree_icons.value)
@@ -3279,6 +3280,25 @@ mod tests {
             cfg.extra_args.is_empty(),
             "a bare destination named no file, so none may be forwarded: {:?}",
             cfg.extra_args
+        );
+    }
+
+    /// The tree in a remote session lists the folder `--remote` named, so
+    /// the model carries the path half of the value as typed.
+    #[test]
+    fn the_remote_root_reaches_the_model_at_startup() {
+        for (value, root) in [
+            (Some("deploy@prod-box:~/app"), Some("~/app")),
+            (Some("deploy@prod-box"), None),
+            (Some("deploy@prod-box:"), None),
+            (None, None),
+        ] {
+            assert_eq!(remote_root(value).as_deref(), root, "{value:?}");
+        }
+        assert!(
+            startup_body().contains(".with_remote_root(remote_root(cli.remote.as_deref()))"),
+            "fn start builds its model without the far root, so a remote tree \
+             would list the far editor's working folder"
         );
     }
 

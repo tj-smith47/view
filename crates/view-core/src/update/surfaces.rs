@@ -126,9 +126,8 @@ pub(super) fn tree_git_refresh_effect(model: &mut Model) -> Vec<Effect> {
     let Some(tree) = model.tree_mut() else {
         return Vec::new();
     };
-    let root = tree.root().to_path_buf();
     match tree.request_git_refresh() {
-        Some(generation) => vec![Effect::TreeGitScan { generation, root }],
+        Some(generation) => vec![super::tree_far::git(tree, generation)],
         None => Vec::new(),
     }
 }
@@ -875,13 +874,15 @@ pub(super) fn open_native_window(
 /// step. `beneath_top` puts the tree under the overlay already on top,
 /// which is what a tree opened while a prompt is blocking owes that prompt.
 fn open_tree_state(model: &mut Model, beneath_top: bool) -> Vec<Effect> {
-    let mut state = crate::native::tree::TreeState::open(model.cwd.clone());
-    let scan_generation = state.generation();
+    let mut state = super::tree_far::open(model);
+    let mut effects = vec![super::tree_far::scan(&state, state.generation())];
     // a freshly opened `TreeState` has never had a refresh in flight, so
     // this always allocates rather than coalescing -- the `Option` is
     // still handled rather than assumed, so a future change to `open`'s
     // initial state cannot silently turn this into a missing git scan
-    let git_generation = state.request_git_refresh();
+    if let Some(generation) = state.request_git_refresh() {
+        effects.push(super::tree_far::git(&state, generation));
+    }
     // the tree takes a side, never a band: both config layers accept only
     // `left` and `right` for it, so the box is a share of the width at full
     // height whichever side the anchor names
@@ -893,16 +894,6 @@ fn open_tree_state(model: &mut Model, beneath_top: bool) -> Vec<Effect> {
         model.push_overlay(geometry, OverlayKind::Tree(state));
     }
     model.dirty = true;
-    let mut effects = vec![Effect::TreeScan {
-        generation: scan_generation,
-        root: model.cwd.clone(),
-    }];
-    if let Some(generation) = git_generation {
-        effects.append(&mut vec![Effect::TreeGitScan {
-            generation,
-            root: model.cwd.clone(),
-        }]);
-    }
     effects
 }
 

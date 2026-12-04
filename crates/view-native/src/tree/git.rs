@@ -1,7 +1,8 @@
 //! The tree sidebar's git-status refresh: shells out to
-//! `git status --porcelain=v2` on `root`, off the loop, and collapses each
-//! reported entry down to the single [`GitMark`] a tree row can carry as a
-//! letter, beside the [`GitIcons`] set it draws as glyphs, which keeps the
+//! `git status --porcelain=v2 -z` on `root`, off the loop, and collapses each
+//! reported entry down to the single [`GitMark`](view_core::native::views::GitMark)
+//! a tree row can carry as a letter, beside the
+//! [`GitIcons`](view_core::native::views::GitIcons) set it draws as glyphs, which keeps the
 //! staged and unstaged halves of the `XY` code apart.
 //!
 //! Shelling out rather than depending on a git library: `git`'s own
@@ -13,20 +14,8 @@
 //! an error -- the tree renders undecorated either way, never blocked on
 //! git being installed.
 //!
-//! # `XY` code collapsing
-//!
-//! `--porcelain=v2` reports a staged (`X`) and unstaged (`Y`) status
-//! character per changed entry. This module shows the change closest to
-//! what the editor displays: the unstaged character when it names one,
-//! falling back to the staged character otherwise. `A`/`D`/`R`/`C` map onto
-//! their like-named [`GitMark`]; `M` and `T` (a type change, e.g. a file
-//! becoming a symlink) both read as [`GitMark::Modified`] -- a tree row has
-//! no glyph of its own for "type changed", and folding it into "modified"
-//! still tells a user the entry needs a look rather than hiding it. Type-2
-//! (renamed/copied) lines carry the same `XY` shape and reuse the same
-//! mapping; type-`u` (unmerged) lines always map to
-//! [`GitMark::Conflicted`] regardless of their own `XY`, since porcelain v2
-//! reserves that line type for the conflict states themselves.
+//! `view_core::native::porcelain` reads the output and collapses each
+//! entry's `XY` code.
 
 use std::io::Read;
 use std::path::Path;
@@ -34,7 +23,6 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use view_core::native::tree::GitEntry;
-use view_core::native::views::{GitIcons, GitMark};
 
 /// How long a `git status` child is given before this module gives up on it
 /// and reports a timeout rather than blocking forever. Matches
@@ -214,14 +202,22 @@ fn run_git_status(
     program: &Path,
     timeout: Duration,
 ) -> std::io::Result<(Vec<GitEntry>, bool)> {
-    let cmd = git_in(
+    let deadline = Instant::now() + timeout;
+    // porcelain names a path from the top of the work tree, and the tree's
+    // rows name it from `root`
+    let prefix = match git_output(root, program, deadline, &["rev-parse", "--show-prefix"])? {
+        Answer::TimedOut => return Ok((Vec::new(), true)),
+        Answer::Refused => return Ok((Vec::new(), false)),
+        Answer::Wrote(out) => String::from_utf8_lossy(&out).trim_end().to_owned(),
+    };
+    let out = match git_output(
         root,
         program,
+        deadline,
         &[
-            "-c",
-            "core.quotePath=false",
             "status",
             "--porcelain=v2",
+            "-z",
             "--untracked-files=all",
             // scopes the report to `root` itself: without this, a `root` that
             // is not a repository's own top level (a subdirectory tree, or --
@@ -233,29 +229,62 @@ fn run_git_status(
             "--",
             ".",
         ],
-    );
-    let (child, group) = spawn_in_own_group(cmd)?;
+    )? {
+        Answer::TimedOut => return Ok((Vec::new(), true)),
+        Answer::Refused => return Ok((Vec::new(), false)),
+        Answer::Wrote(out) => out,
+    };
+    // the NUL-separated form carries every name unquoted, and the lossy
+    // decode costs a name that is not UTF-8 only its own entry
+    let text = String::from_utf8_lossy(&out);
+    Ok((
+        view_core::native::porcelain::from_prefix(
+            view_core::native::porcelain::parse_porcelain_v2_z(&text),
+            &prefix,
+        ),
+        false,
+    ))
+}
+
+/// How one bounded `git` run ended.
+enum Answer {
+    /// The deadline passed first, and the run was ended.
+    TimedOut,
+    /// `git` exited with a failure code.
+    Refused,
+    /// `git` succeeded and wrote this to its standard output.
+    Wrote(Vec<u8>),
+}
+
+/// Runs `git args` in `root` in a process group of its own, ended at
+/// `deadline`.
+///
+/// # Errors
+///
+/// A spawn that fails, a wait that fails, or a `git` a signal ended.
+fn git_output(
+    root: &Path,
+    program: &Path,
+    deadline: Instant,
+    args: &[&str],
+) -> std::io::Result<Answer> {
+    let (child, group) = spawn_in_own_group(git_in(root, program, args))?;
+    let timeout = deadline.saturating_duration_since(Instant::now());
     let Some(output) = wait_with_timeout(child, timeout, |child| end_group(child, &group))? else {
-        return Ok((Vec::new(), true));
+        return Ok(Answer::TimedOut);
     };
     match output.status.code() {
         // a directory outside any repository is `git`'s own 128, and every
         // other refusal it reports reads the same way here: nothing to
         // decorate
-        Some(code) if code != 0 => return Ok((Vec::new(), false)),
+        Some(0) => Ok(Answer::Wrote(output.stdout)),
+        Some(_) => Ok(Answer::Refused),
         // no code at all is a signal, which is not `git` answering
-        None => {
-            return Err(std::io::Error::other(format!(
-                "git did not exit on its own: {}",
-                output.status
-            )))
-        }
-        Some(_) => {}
+        None => Err(std::io::Error::other(format!(
+            "git did not exit on its own: {}",
+            output.status
+        ))),
     }
-    let Ok(text) = String::from_utf8(output.stdout) else {
-        return Ok((Vec::new(), false));
-    };
-    Ok((parse_porcelain_v2(&text), false))
 }
 
 /// How long the read of a `git` that exited on its own may run past the
@@ -411,103 +440,12 @@ fn drained(chunks: &std::sync::mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Op
     }
 }
 
-fn parse_porcelain_v2(text: &str) -> Vec<GitEntry> {
-    text.lines().filter_map(parse_line).collect()
-}
-
-fn parse_line(line: &str) -> Option<GitEntry> {
-    match line.split(' ').next()? {
-        "1" => parse_ordinary(line),
-        "2" => parse_rename_or_copy(line),
-        "u" => parse_unmerged(line),
-        "?" => parse_untracked(line),
-        "!" => parse_ignored(line),
-        _ => None,
-    }
-}
-
-/// `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>` -- 9 space-separated
-/// fields, the last of which is the path itself (which may contain spaces,
-/// hence `splitn`).
-fn parse_ordinary(line: &str) -> Option<GitEntry> {
-    let mut parts = line.splitn(9, ' ');
-    parts.next()?; // "1"
-    let xy = parts.next()?;
-    for _ in 0..6 {
-        parts.next()?; // sub, mH, mI, mW, hH, hI
-    }
-    let path = parts.next()?;
-    Some(GitEntry::new(path.into(), mark_from_xy(xy)?).with_icons(GitIcons::from_xy(xy)))
-}
-
-/// `2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\t<origPath>` --
-/// 10 space-separated fields, the last carrying the current path and the
-/// rename/copy source separated by a tab.
-fn parse_rename_or_copy(line: &str) -> Option<GitEntry> {
-    let mut parts = line.splitn(10, ' ');
-    parts.next()?; // "2"
-    let xy = parts.next()?;
-    for _ in 0..7 {
-        parts.next()?; // sub, mH, mI, mW, hH, hI, X-score
-    }
-    let rest = parts.next()?;
-    let path = rest.split('\t').next()?;
-    Some(GitEntry::new(path.into(), mark_from_xy(xy)?).with_icons(GitIcons::from_xy(xy)))
-}
-
-/// `u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>` -- 11
-/// space-separated fields. Always [`GitMark::Conflicted`]: this line type
-/// exists precisely for the unmerged states, regardless of its own `XY`.
-fn parse_unmerged(line: &str) -> Option<GitEntry> {
-    let mut parts = line.splitn(11, ' ');
-    parts.next()?; // "u"
-    let xy = parts.next()?;
-    for _ in 0..8 {
-        parts.next()?; // sub, m1, m2, m3, mW, h1, h2, h3
-    }
-    let path = parts.next()?;
-    Some(GitEntry::new(path.into(), GitMark::Conflicted).with_icons(GitIcons::from_xy(xy)))
-}
-
-/// `? <path>` -- the path is everything after the first space.
-fn parse_untracked(line: &str) -> Option<GitEntry> {
-    let mut parts = line.splitn(2, ' ');
-    parts.next()?; // "?"
-    let path = parts.next()?;
-    Some(GitEntry::new(path.into(), GitMark::Untracked).with_icons(GitIcons::from_xy("??")))
-}
-
-/// `! <path>`, the shape of `?` with the ignored mark.
-fn parse_ignored(line: &str) -> Option<GitEntry> {
-    let mut parts = line.splitn(2, ' ');
-    parts.next()?; // "!"
-    let path = parts.next()?;
-    Some(GitEntry::new(path.into(), GitMark::Ignored).with_icons(GitIcons::from_xy("!!")))
-}
-
-/// Collapses a two-character `XY` porcelain code to the single character
-/// this module maps to a [`GitMark`] -- see the module doc for why the
-/// unstaged half wins when both are present.
-fn mark_from_xy(xy: &str) -> Option<GitMark> {
-    let mut chars = xy.chars();
-    let x = chars.next()?;
-    let y = chars.next()?;
-    let code = if y == '.' { x } else { y };
-    match code {
-        'A' => Some(GitMark::Added),
-        'D' => Some(GitMark::Deleted),
-        'R' => Some(GitMark::Renamed),
-        'C' => Some(GitMark::Copied),
-        'M' | 'T' => Some(GitMark::Modified),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use view_core::native::views::GitMark;
 
     fn scratch(nonce: &str) -> std::path::PathBuf {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -588,6 +526,72 @@ mod tests {
         assert_eq!(find("untracked.txt").mark, GitMark::Untracked);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// git quotes a name holding a quote, a backslash or a control
+    /// character in its line form, and a name that is not UTF-8 made the
+    /// whole answer unreadable, so each of those left files unmarked.
+    #[test]
+    fn a_modified_file_is_marked_whatever_its_name_holds() {
+        let root = scratch("names");
+        init_repo(&root);
+        let mut names = vec!["with space.txt".to_owned(), "naïve.txt".to_owned()];
+        if cfg!(unix) {
+            names.push("quote\"d.txt".to_owned());
+            names.push("back\\slash.txt".to_owned());
+        }
+        for name in &names {
+            std::fs::write(root.join(name), "one\n").expect("write a named file");
+        }
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        for name in &names {
+            std::fs::write(root.join(name), "two\n").expect("modify a named file");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let raw = std::ffi::OsStr::from_bytes(b"latin\xe9.txt");
+            std::fs::write(root.join(raw), "new\n").expect("write a non-UTF-8 name");
+        }
+
+        let entries = status(&root);
+        for name in &names {
+            let entry = entries
+                .iter()
+                .find(|e| e.path == std::path::Path::new(name))
+                .unwrap_or_else(|| panic!("{name} missing from status: {entries:?}"));
+            assert_eq!(entry.mark, GitMark::Modified, "{name}");
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_tree_rooted_in_a_subfolder_names_its_marks_from_that_folder() {
+        let top = scratch("subfolder");
+        init_repo(&top);
+        let root = top.join("sub");
+        std::fs::create_dir_all(root.join("deep")).expect("create sub/deep");
+        std::fs::write(root.join("t.txt"), "one\n").expect("write sub/t.txt");
+        git(&top, &["add", "."]);
+        git(&top, &["commit", "-q", "-m", "init"]);
+        std::fs::write(root.join("t.txt"), "two\n").expect("modify sub/t.txt");
+        std::fs::write(root.join("deep/u.txt"), "new\n").expect("write sub/deep/u.txt");
+
+        let entries = status(&root);
+        let mut paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                std::path::PathBuf::from("deep").join("u.txt"),
+                std::path::PathBuf::from("t.txt"),
+            ],
+            "{entries:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]
@@ -1409,49 +1413,5 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn parses_a_rename() {
-        let line = "2 R. N... 100644 100644 100644 aaaa bbbb R100 new.txt\told.txt";
-        let entry = parse_line(line).expect("rename line parses");
-        assert_eq!(entry.path, std::path::Path::new("new.txt"));
-        assert_eq!(entry.mark, GitMark::Renamed);
-    }
-
-    #[test]
-    fn parses_an_unmerged_conflict() {
-        let line = "u UU N... 100644 100644 100644 100644 aaaa bbbb cccc conflict.txt";
-        let entry = parse_line(line).expect("unmerged line parses");
-        assert_eq!(entry.path, std::path::Path::new("conflict.txt"));
-        assert_eq!(entry.mark, GitMark::Conflicted);
-    }
-
-    #[test]
-    fn an_ignored_line_is_marked_and_a_header_line_is_no_decoration() {
-        let ignored = parse_line("! ignored.txt").expect("an ignored line parses");
-        assert_eq!(ignored.mark, GitMark::Ignored);
-        assert_eq!(ignored.icons, GitIcons::from_xy("!!"));
-        assert!(parse_line("# branch.oid deadbeef").is_none());
-    }
-
-    #[test]
-    fn a_status_line_carries_its_staged_and_unstaged_states_apart() {
-        use view_core::native::views::GitIcon;
-        let both = parse_line("1 MM N... 100644 100644 100644 aaaa bbbb both.rs")
-            .expect("an ordinary line parses");
-        assert_eq!(both.mark, GitMark::Modified);
-        assert_eq!(
-            both.icons.iter().collect::<Vec<_>>(),
-            [GitIcon::Staged, GitIcon::Unstaged]
-        );
-        let conflict = parse_line("u UU N... 100644 100644 100644 100644 aaaa bbbb cccc c.txt")
-            .expect("an unmerged line parses");
-        assert_eq!(
-            conflict.icons.iter().collect::<Vec<_>>(),
-            [GitIcon::Unmerged]
-        );
-        let new = parse_line("? new.txt").expect("an untracked line parses");
-        assert_eq!(new.icons.iter().collect::<Vec<_>>(), [GitIcon::Untracked]);
     }
 }

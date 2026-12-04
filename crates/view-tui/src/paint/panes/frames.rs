@@ -238,8 +238,8 @@ pub(in crate::paint) fn name_of(names: &[TileName], surface: NativeSurface) -> &
 
 /// Appends the name a native surface's tile edge carries to `out`: the
 /// agent panel's agent, numbered while a second one runs, or the attention
-/// list's title while it is open; the picture the viewer shows; and nothing
-/// for a surface holding no one thing.
+/// list's title while it is open; the picture the viewer shows; a remote
+/// tree's host and root; and nothing for a surface holding no one thing.
 pub(in crate::paint) fn write_native_name(model: &Model, surface: NativeSurface, out: &mut String) {
     match surface {
         NativeSurface::Agent => {
@@ -260,6 +260,14 @@ pub(in crate::paint) fn write_native_name(model: &Model, surface: NativeSurface,
                 _ => None,
             }) {
                 viewer.write_title(out);
+            }
+        }
+        NativeSurface::Tree => {
+            if let Some(tree) = model.overlays().iter().find_map(|open| match &open.kind {
+                view_core::model::OverlayKind::Tree(tree) => Some(tree),
+                _ => None,
+            }) {
+                tree.write_far_title(out);
             }
         }
         _ => {}

@@ -12,6 +12,8 @@ mod lifecycle;
 mod buffers;
 mod clipboard;
 mod decode;
+mod far_files;
+pub(crate) mod far_tree;
 #[macro_use]
 mod layout;
 mod bridge;
