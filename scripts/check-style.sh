@@ -637,6 +637,7 @@ crates/view-oracle/src/pty.rs 2 the pty funnel: setsid and TIOCSCTTY make the ch
 crates/view-oracle/src/remote.rs 1 a stub ssh client, waited on to completion
 crates/view-proc/src/lib.rs 5 the thread spawner every production thread starts through, not a process; the watcher off Linux, which is the tie itself and ends on the pipe this process closes by ending; the suspended spawn on windows that is tied and put in its own job before it runs; and the detached spawn, the server of a detachable session, the one child meant to outlive view, which ends when a person quits the session
 crates/view-test-support/src/lib.rs 2 the two process-table probes off Linux, each waited on to completion
+crates/view-test-support/src/reap.rs 3 the process-table reads and the kill a guard sends, each waited on to completion
 crates/view-tui/src/terminal.rs 1 the keyboard reader thread, not a process
 crates/view-tui/src/terminal/graphics.rs 1 the picture scaler thread, not a process
 crates/view/src/media.rs 1 the media player, tied, in its own job on windows from before it runs, and waited on to its exit while it holds the terminal
@@ -723,6 +724,7 @@ crates/view-native/src/tree/git.rs 1 the starter of the git file-watching daemon
 crates/view-oracle/src/compat.rs 2 probe subprocesses and the plugin-cache bootstrap, never tied
 crates/view-oracle/src/pty.rs 4 the pty funnel, a session leader and never tied
 crates/view-proc/src/lib.rs 3 the two reaps that tell the tie, and the windows exit check, which reaps nothing a watcher holds
+crates/view-test-support/src/reap.rs 1 a child of the test, killed and reaped by the guard holding it, never tied
 crates/view/src/remote_guard.rs 2 an ssh probe, never tied
 '
 check_reap_sites() {

@@ -146,14 +146,17 @@ fn within_liveness_bound<T: Send + 'static>(
          to be scheduled. The child was killed on the way out of this failure, \
          since nothing here can reach a shutdown that never returned"
     );
-    let produced = rx
-        .recv_timeout(GRACEFUL_EXIT_LIVENESS_BOUND)
-        .expect(&wedged);
-    // work returned, so it reaped the child itself and the pid is no
-    // longer this test's to signal
-    orphan_guard.disarm();
-    let _ = worker.join();
-    produced
+    let received = rx.recv_timeout(GRACEFUL_EXIT_LIVENESS_BOUND);
+    if !matches!(received, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+        // work returned or unwound, and either way the engine it held was
+        // dropped, which reaped the child: the pid is no longer this test's
+        // to signal
+        orphan_guard.disarm();
+        if let Err(panic) = worker.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+    received.expect(&wedged)
 }
 
 #[test]
@@ -318,8 +321,13 @@ fn a_live_child_reports_no_stop_and_is_not_asked_to_quit() {
         .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
         .unwrap();
 
+    let report = engine.leave_report_if_exited();
+    // a report means the child was reaped, and its pid is free for reuse
+    if report.is_some() {
+        orphan_guard.disarm();
+    }
     assert!(
-        engine.leave_report_if_exited().is_none(),
+        report.is_none(),
         "a running child has no stop to report, and saying otherwise is what \
          turns a write error into an exit"
     );
@@ -332,8 +340,12 @@ fn a_live_child_reports_no_stop_and_is_not_asked_to_quit() {
         "the engine stopped answering, so the observation ended the session \
          it was supposed to be observing"
     );
+    let report = engine.leave_report_if_exited();
+    if report.is_some() {
+        orphan_guard.disarm();
+    }
     assert!(
-        engine.leave_report_if_exited().is_none(),
+        report.is_none(),
         "asking twice must not be what kills it either"
     );
 
@@ -368,8 +380,8 @@ fn a_child_whose_connection_closed_is_reported_as_a_stop_not_a_broken_write() {
     let (exit, _) = engine
         .leave_report_if_exited()
         .expect("a connection that has closed is a stop, whatever try_wait has caught up with");
-    assert_eq!(exit.code, Some(0), "nvim's own status, got {exit:?}");
     orphan_guard.disarm();
+    assert_eq!(exit.code, Some(0), "nvim's own status, got {exit:?}");
 }
 
 /// A restart's teardown never asks a live child to quit.
@@ -638,6 +650,7 @@ fn an_editor_that_can_bind_no_address_at_all_starts_without_one() {
 fn an_address_the_caller_names_and_the_editor_cannot_bind_fails_the_spawn() {
     let refused = Engine::spawn(
         EngineConfig::default()
+            .with_isolated_sockets(true)
             .with_arg("--clean")
             .with_arg("--listen")
             .with_arg("/dev/null/view-caller.sock"),
@@ -689,6 +702,7 @@ fn a_pipe_the_caller_names_and_the_editor_cannot_create_fails_the_spawn() {
     let _held = hold_pipe(&name);
     let err = Engine::spawn(
         EngineConfig::default()
+            .with_isolated_sockets(true)
             .with_arg("--clean")
             .with_env("NVIM_LOG_FILE", &log)
             .with_arg("--listen")
@@ -879,8 +893,12 @@ fn an_editor_that_floods_its_standard_error_and_binds_is_started_once() {
 #[test]
 fn an_editor_that_binds_its_socket_is_served_there_every_time() {
     for _ in 0..50 {
-        let engine = Engine::spawn(EngineConfig::default().with_arg("--clean"))
-            .expect("an editor that binds never started");
+        let engine = Engine::spawn(
+            EngineConfig::default()
+                .with_isolated_sockets(true)
+                .with_arg("--clean"),
+        )
+        .expect("an editor that binds never started");
         socket_dir(&engine);
     }
 }
@@ -894,6 +912,7 @@ fn an_address_the_caller_names_and_the_editor_binds_is_served_there() {
     let path = scratch.path().join("caller.sock");
     let engine = Engine::spawn(
         EngineConfig::default()
+            .with_isolated_sockets(true)
             .with_arg("--clean")
             .with_arg("--listen")
             .with_arg(&path),
@@ -936,6 +955,7 @@ fn an_editor_whose_config_is_slow_is_served_on_views_socket() {
     let started = std::time::Instant::now();
     let engine = Engine::spawn(
         EngineConfig::default()
+            .with_isolated_sockets(true)
             .with_late_attach(80, 24)
             .with_env("XDG_CONFIG_HOME", &config)
             .with_env("XDG_DATA_HOME", scratch.path().join("data"))
@@ -957,9 +977,16 @@ fn an_editor_whose_config_is_slow_is_served_on_views_socket() {
 fn a_child_killed_after_announcing_its_quit_keeps_the_kills_status() {
     let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
     let pid = engine.pid();
-    let announce = "local chan for _, c in ipairs(vim.api.nvim_list_chans()) do \
-        if c.stream == 'stdio' then chan = c.id end end \
-        vim.schedule(function() vim.rpcrequest(chan, 'view_leaving', 0) end)";
+    // a quit that announces with view's own call and then holds inside
+    // `VimLeavePre`, so the kill lands after the announcement
+    let announce = format!(
+        "local channel for _, c in ipairs(vim.api.nvim_list_chans()) do \
+         if c.stream == 'stdio' then channel = c.id end end \
+         vim.api.nvim_create_autocmd('VimLeavePre', {{callback = function() \
+         {} vim.uv.sleep(60000) end}}) \
+         vim.schedule(function() vim.cmd('qa!') end)",
+        view_engine::nvim_api::LEAVE_CALL
+    );
     engine
         .handle
         .request_timeout(

@@ -28,6 +28,7 @@ use common::{channel_group_autocmds, pid_at, try_remote_expr, wait_until};
 use view_core::msg::{EngineRequest, Msg, ReplyValue};
 use view_engine::process::{AttachTarget, EngineAddr, EngineConfig};
 use view_engine::Engine;
+use view_test_support::reap::Stray;
 use view_test_support::{host_deadline, ScratchDir};
 
 /// Asserts the server at `address` still runs with the unsaved text and
@@ -841,9 +842,11 @@ fn assert_a_quit_returns_to_the_session(view: &mut Launch, pid: u32) {
 fn a_restart_of_a_guest_keeps_the_session() {
     let far = ScratchDir::for_sockets("sessions-guest-restart-g").unwrap();
     let sock = far.join("g.sock");
+    // the restarted guest takes this socket outside the session's runtime
+    // directory, so its own guard is on the socket, made before it exists
+    let restarts = Stray::holding(sock.to_string_lossy());
     let other = guest(&sock);
-    let (mut view, mut guard, pid) =
-        on_a_guest_with_nothing_unsaved("sessions-guest-restart", &sock);
+    let (mut view, _guard, pid) = on_a_guest_with_nothing_unsaved("sessions-guest-restart", &sock);
     view.type_keys(":set nomodified\r:restart\r");
     let address = sock.display().to_string();
     let first = other.0.id();
@@ -856,9 +859,7 @@ fn a_restart_of_a_guest_keeps_the_session() {
         "the guest was not restarted:\n{}",
         view.session.screen()
     );
-    if let Some(restarted) = restarted {
-        guard.note(restarted);
-    }
+    assert_eq!(restarts.assert_held(), [restarted.unwrap()]);
     view.assert_shows("GUEST LINE");
     assert_a_quit_returns_to_the_session(&mut view, pid);
 }
@@ -1144,6 +1145,9 @@ fn session_refusals_are_one_view_line_with_status_1() {
             ("XDG_CACHE_HOME", cache.as_os_str().to_owned()),
         ]
     };
+    // every refusal names a session under the runtime directory, so a
+    // server one let through is ended here
+    let _servers = Stray::holding_dir(runtime.path()).if_started();
     let refused = |args: &[&str], state: &Path, line: &str| {
         let env = homes(state);
         let env: Vec<(&str, &std::ffi::OsStr)> =

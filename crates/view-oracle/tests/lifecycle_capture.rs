@@ -13,7 +13,7 @@
 //!
 //! Every socket and runtime directory is a scratch one. Every child is
 //! killed and reaped on drop, and every server the engine starts on its own
-//! is killed by the pid it was listed under.
+//! is killed by a guard on the scratch directory its socket is in.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -25,6 +25,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use view_engine::process::EngineConfig;
 use view_engine::{EngineHandle, EngineNotification};
+use view_test_support::reap::Stray;
 use view_test_support::ScratchDir;
 
 const COLS: u16 = 80;
@@ -50,8 +51,8 @@ const PIDS_VAR: &str = "VIEW_CAPTURE_PIDS";
 const PARENT_VAR: &str = "VIEW_CAPTURE_PARENT";
 
 /// The `--cmd` every server here starts with: a server whose parent is not
-/// this test process appends its pid to the file [`PIDS_VAR`] names, for
-/// [`Strays`]. `:restart` copies it into the server it starts with every
+/// this test process appends its pid to the file [`PIDS_VAR`] names.
+/// `:restart` copies it into the server it starts with every
 /// other argument. Written with no single quote, so a remote shell command
 /// can quote it whole.
 const PID_NOTE: &str = "lua if vim.uv.os_getppid() ~= tonumber(vim.env.VIEW_CAPTURE_PARENT) \
@@ -64,20 +65,25 @@ const CMD_RAN: &str = "let g:view_cmd_ran = 1";
 /// The variable a `VimLeavePre` hook reads its marker path from.
 const MARKER_VAR: &str = "VIEW_CAPTURE_MARKER";
 
-/// The variable [`LEAVE_HOOK`] reads its children file from, kept apart from
+/// The variable [`leave_hook`] reads its children file from, kept apart from
 /// [`PIDS_VAR`]'s so a pid in one cannot be mistaken for a pid in the other.
 const CHILDREN_VAR: &str = "VIEW_CAPTURE_CHILDREN";
 
-/// Writes the marker file and notifies the UI channel, the two things a
-/// `VimLeavePre` hook can be seen doing from outside the process, and lists
-/// the server's own children for [`Strays`]: the server `:restart` starts is
-/// one of them by then.
-const LEAVE_HOOK: &str = "lua vim.api.nvim_create_autocmd('VimLeavePre', \
-    {callback = function() vim.fn.writefile({'VimLeavePre'}, vim.env.VIEW_CAPTURE_MARKER) \
-    for _, p in ipairs(vim.api.nvim_get_proc_children(vim.fn.getpid())) do \
-    vim.fn.writefile({tostring(p)}, vim.env.VIEW_CAPTURE_CHILDREN, 'a') end \
-    for _, c in ipairs(vim.api.nvim_list_chans()) do if c.stream == 'stdio' then \
-    pcall(vim.rpcnotify, c.id, 'view_leaving') end end end})";
+/// Writes the marker file and announces the quit on the UI channel with
+/// view's own call, the two things a `VimLeavePre` hook can be seen doing
+/// from outside the process, and lists the server's own children: the
+/// server `:restart` starts is one of them by then.
+fn leave_hook() -> String {
+    format!(
+        "lua vim.api.nvim_create_autocmd('VimLeavePre', \
+         {{callback = function() vim.fn.writefile({{'VimLeavePre'}}, vim.env.VIEW_CAPTURE_MARKER) \
+         for _, p in ipairs(vim.api.nvim_get_proc_children(vim.fn.getpid())) do \
+         vim.fn.writefile({{tostring(p)}}, vim.env.VIEW_CAPTURE_CHILDREN, 'a') end \
+         for _, c in ipairs(vim.api.nvim_list_chans()) do if c.stream == 'stdio' then \
+         local channel = c.id {} end end end}})",
+        view_engine::nvim_api::LEAVE_CALL
+    )
+}
 
 /// Replaces each scratch path and pid in `text` with its placeholder,
 /// longest path first so a socket inside a scratch directory keeps its own
@@ -134,26 +140,6 @@ impl Reaped {
     }
 }
 
-/// The servers no process here is the parent of (the one `:restart`
-/// starts, the one a remote shell backgrounds), as [`PID_NOTE`] and
-/// [`LEAVE_HOOK`] listed them in the files of `scratch`. Each still running
-/// an nvim is killed on drop.
-struct Strays<'a>(&'a Path);
-
-impl Drop for Strays<'_> {
-    fn drop(&mut self) {
-        for file in ["pids", "children"] {
-            for pid in pids_in(&self.0.join(file)) {
-                // a listed pid may have been reused by another process since
-                if command_line(pid).is_some_and(|line| line.contains("nvim")) {
-                    let pid = nix::unistd::Pid::from_raw(pid);
-                    let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
-                }
-            }
-        }
-    }
-}
-
 /// The pids listed one per line in `file`.
 fn pids_in(file: &Path) -> Vec<i32> {
     std::fs::read_to_string(file)
@@ -161,20 +147,6 @@ fn pids_in(file: &Path) -> Vec<i32> {
         .lines()
         .filter_map(|line| line.trim().parse().ok())
         .collect()
-}
-
-/// The command line of a running `pid`, or `None` when no process has it.
-fn command_line(pid: i32) -> Option<String> {
-    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-        return Some(String::from_utf8_lossy(&raw).replace('\0', " "));
-    }
-    let out = Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !line.is_empty()).then_some(line)
 }
 
 /// An RPC client on `sock`, retried for up to `within` while the socket is
@@ -239,7 +211,7 @@ impl Ui {
         if !swap {
             command.args(["-n", "--cmd", "set updatecount=0"]);
         }
-        command.arg("--cmd").arg(LEAVE_HOOK);
+        command.arg("--cmd").arg(leave_hook());
         for cmd in cmds {
             command.arg("--cmd").arg(cmd);
         }
@@ -537,18 +509,33 @@ fn connect_bang_stops_the_old_server() {
 #[test]
 fn restart_announces_its_listen_address_before_the_channel_closes() {
     let scratch = ScratchDir::for_sockets("lc-restart").unwrap();
-    let _strays = Strays(&scratch);
+    let strays = Stray::holding_dir(&scratch);
     let sock = scratch.join("s.sock");
     let mut names = Names::new();
     names.add(&sock, "<SOCK>");
     names.add(&*scratch, "<RUNTIME>");
-    names.add(LEAVE_HOOK, "<LEAVE_HOOK>");
+    names.add(leave_hook(), "<LEAVE_HOOK>");
     names.add(PID_NOTE, "<PID_NOTE>");
     let mut ui = Ui::spawn(&scratch, Some(&sock), false, &[CMD_RAN]);
+    strays.assert_held();
     let old_pid = ui.child.0.id().to_string();
     let old_argv = ui.handle.eval_str("join(v:argv, ' | ')").unwrap();
     let issued = ui.issue("restart");
     let mut events = ui.until_eof();
+    // the handle answers the `view_leaving` request on its reader and
+    // forwards nothing, so what it recorded is the announcement's trace
+    let settled = ui
+        .handle
+        .wait_until_settled(view_test_support::host_deadline(WAIT));
+    events.push(format!(
+        "recorded leave: {:?}{}",
+        ui.handle.leave(),
+        if settled {
+            ""
+        } else {
+            ", reader still running"
+        }
+    ));
     let listen = events.iter().find_map(|line| {
         line.strip_prefix("redraw restart [\"")
             .and_then(|rest| rest.strip_suffix("\"]"))
@@ -818,7 +805,7 @@ fn remote_server_outlives_the_channel_only_with_its_stdio_on_dev_null() {
         "the stand-in ssh client is missing"
     );
     let scratch = ScratchDir::for_sockets("lc-remote").unwrap();
-    let _strays = Strays(&scratch);
+    let strays = Stray::holding_dir(&scratch);
     let nvim_bin = EngineConfig::isolated().nvim_bin;
     let bin = nvim_bin.display();
     let mut lines = Vec::new();
@@ -837,6 +824,7 @@ fn remote_server_outlives_the_channel_only_with_its_stdio_on_dev_null() {
         .spawn()
         .unwrap(),
     );
+    strays.assert_held();
     let accepting = dial(&embed, view_test_support::host_deadline(WAIT)).is_some();
     lines.push(format!(
         "--embed, stdio is the channel: accepting before the drop: {accepting}"

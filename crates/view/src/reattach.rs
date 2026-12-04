@@ -985,7 +985,7 @@ mod unattached_tests {
                 stop: Some(pipe.to_owned()),
                 notice: None,
             }),
-            "a :restart stops the server it started, then restarts"
+            "a typed restart stops the server it started, then restarts"
         );
         // the restarted server of a remote engine runs on the far host,
         // where a pipe of the same name on this one is somebody else's
@@ -1036,6 +1036,7 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
     use view_core::msg::Key;
+    use view_test_support::reap::{ChildGuard, Stray};
 
     fn wait_until(what: &str, mut probe: impl FnMut() -> bool) {
         let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(30));
@@ -1064,12 +1065,22 @@ mod tests {
         executor: Executor<EngineHandle>,
         _jobs: Box<dyn std::any::Any>,
         _pump: view_engine::DamagePump,
+        /// Every server that listened on a socket of this fixture's: the
+        /// server a `:restart` starts takes its predecessor's socket and is
+        /// no child of the test.
+        servers: Vec<Stray>,
     }
 
     /// A spawned engine with a UI and the bridge view registers, whose
-    /// `VimLeavePre` hook says a quit is a restart's.
-    fn bridged_spawn() -> Engine {
+    /// `VimLeavePre` hook says a quit is a restart's, and a guard on its
+    /// socket, made before a restart can start a server there.
+    fn bridged_spawn() -> (Engine, Stray) {
         let engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let Some(EngineAddr::Socket(sock)) = engine.addr().cloned() else {
+            panic!("a spawned engine listens on a socket");
+        };
+        let guard = Stray::holding(sock.to_string_lossy());
+        guard.assert_held();
         engine
             .handle
             .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
@@ -1078,11 +1089,11 @@ mod tests {
             .handle
             .register_bridge(engine.api_info.channel_id)
             .unwrap();
-        engine
+        (engine, guard)
     }
 
     impl Fixture {
-        fn new() -> Self {
+        fn spawned() -> Self {
             let (msg_tx, msg_rx) = mpsc::sync_channel(256);
             let (clipboard, clipboard_jobs) = mpsc::channel();
             let (osc52, osc52_jobs) = mpsc::channel();
@@ -1104,7 +1115,7 @@ mod tests {
                 ),
                 msg,
             };
-            let mut engine = bridged_spawn();
+            let (mut engine, server) = bridged_spawn();
             let (pump, _) = engine.start_pump(channels.msg.clone());
             let route = crate::clipboard::ReplyRoute::new(engine.handle.clone());
             let ai_route = crate::ai_context_worker::OpsRoute::new(engine.handle.clone());
@@ -1120,6 +1131,7 @@ mod tests {
                 executor,
                 _jobs: Box::new((clipboard_jobs, osc52_jobs, picker_requests, ai_context_jobs)),
                 _pump: pump,
+                servers: vec![server],
             }
         }
 
@@ -1149,7 +1161,8 @@ mod tests {
         /// Swaps in an engine view spawned, as a recovery or a branch
         /// installs one, and returns the engine it replaced.
         fn replace_engine(&mut self) -> Engine {
-            let mut engine = bridged_spawn();
+            let (mut engine, server) = bridged_spawn();
+            self.servers.push(server);
             let (pump, _) = engine.start_pump(self.channels.msg.clone());
             self._pump = pump;
             self.executor = self
@@ -1191,7 +1204,7 @@ mod tests {
 
     #[test]
     fn paint_continues_while_reattaching() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let pid = f.engine.pid();
         let stop = f.detach();
         let barrier = Arc::new(Barrier::new(2));
@@ -1244,7 +1257,7 @@ mod tests {
 
     #[test]
     fn the_restart_attach_waits_for_no_answer() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let stop = f.stop_after("restart");
         let (tx, rx) = mpsc::channel();
         let mut reattach = Reattach::default();
@@ -1269,8 +1282,7 @@ mod tests {
         let (pid, stopped) = rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(30)))
             .unwrap();
-        let _held = Stopped(pid);
-        assert!(stopped, "the restarted server was stopped");
+        assert!(stopped, "the restarted server {pid} was stopped");
         let mut pending = VecDeque::new();
         let mut longest = Duration::ZERO;
         wait_until("the restarted server is installed", || {
@@ -1286,18 +1298,38 @@ mod tests {
         );
     }
 
+    /// The engine a restart left keeps the socket the restarted server
+    /// listens on when it is reaped, and the server is then attached.
+    #[test]
+    fn the_engine_a_restart_left_keeps_its_socket_past_the_reap() {
+        let mut f = Fixture::spawned();
+        let Some(EngineAddr::Socket(sock)) = f.engine.addr().cloned() else {
+            panic!("a spawned engine listens on a socket");
+        };
+        let stop = f.stop_after("restart");
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        assert!(reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state));
+        let _ = f.engine.kill_exit();
+        assert!(
+            sock.exists(),
+            "the reap removed the socket the restarted server listens on"
+        );
+        let mut pending = VecDeque::new();
+        f.installed(&mut reattach, &mut pending);
+    }
+
     /// A server whose startup waits for a UI, as an `--embed` spawn's
     /// restart does, is attached and runs its startup.
     #[test]
     fn a_restarted_server_waiting_for_its_ui_runs_its_startup() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let stop = f.stop_after("restart");
         let mut reattach = Reattach::default();
         let wake = f.channels.msg.clone();
         assert!(reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state));
         let mut pending = VecDeque::new();
         f.installed(&mut reattach, &mut pending);
-        let _held = Stopped(f.engine.pid());
         let entered = || {
             f.engine
                 .handle
@@ -1309,7 +1341,7 @@ mod tests {
 
     #[test]
     fn agent_sessions_outlive_a_reattach() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         f.channels.ai.dispatch_to(
             view_core::native::ai_event::AgentId::FIRST,
             view_core::native::ai_event::AiCommand::Prompt {
@@ -1336,7 +1368,7 @@ mod tests {
 
     #[test]
     fn a_detach_from_a_detachable_session_is_left_to_the_loop() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         f.model.supervision.mark_detachable("notes".into());
         let stop = f.detach();
         let mut reattach = Reattach::default();
@@ -1359,7 +1391,7 @@ mod tests {
     /// server it started is found at the address its event named.
     #[test]
     fn a_restart_that_announced_no_quit_is_found_and_attached() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let old = f.engine.pid();
         let Some(EngineAddr::Socket(sock)) = f.engine.addr().cloned() else {
             panic!("a spawned engine listens on a socket");
@@ -1374,7 +1406,6 @@ mod tests {
         );
         let mut pending = VecDeque::new();
         f.installed(&mut reattach, &mut pending);
-        let _held = Stopped(f.engine.pid());
         assert_ne!(f.engine.pid(), old, "the restarted server is attached");
         let probe = Engine::attach(
             &AttachTarget::new(EngineAddr::Socket(sock), true),
@@ -1392,7 +1423,7 @@ mod tests {
     /// quit, and nothing answers at its address: the stop is a crash's.
     #[test]
     fn a_crash_after_a_refused_restart_is_handed_back_as_a_crash() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let generation = f.engine.generation();
         let _ = f
             .engine
@@ -1441,7 +1472,7 @@ mod tests {
 
     #[test]
     fn a_failed_reattach_hands_the_stop_back_ahead_of_the_held_input() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let generation = f.engine.generation();
         let stop = f.detach();
         let mut reattach = Reattach::default();
@@ -1474,7 +1505,7 @@ mod tests {
 
     #[test]
     fn an_install_the_reattach_did_not_make_leaves_no_guest_behind() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let other = Engine::spawn(EngineConfig::isolated()).unwrap();
         let Some(EngineAddr::Socket(sock)) = other.addr().cloned() else {
             panic!("a spawned engine listens on a socket");
@@ -1512,22 +1543,14 @@ mod tests {
         );
     }
 
-    /// Kills, by pid, a child the test stopped, whoever holds it.
-    struct Stopped(u32);
-
-    impl Drop for Stopped {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("kill")
-                .args(["-KILL", &self.0.to_string()])
-                .status();
-        }
-    }
-
     #[test]
     fn an_engine_retired_with_its_child_running_is_dropped_off_the_loop() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let old = f.engine.pid();
-        let held = Stopped(old);
+        let Some(EngineAddr::Socket(sock)) = f.engine.addr().cloned() else {
+            panic!("a spawned engine listens on a socket");
+        };
+        let held = Stray::new(old, sock.to_string_lossy());
         // a stopped child answers no quit, so a drop of its engine waits
         // out the whole grace before it kills
         let stopped = std::process::Command::new("kill")
@@ -1549,7 +1572,7 @@ mod tests {
 
     #[test]
     fn a_failed_window_grid_pass_still_reattaches() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let pid = f.engine.pid();
         let stop = f.detach();
         let mut reattach = Reattach::default();
@@ -1577,7 +1600,7 @@ mod tests {
 
     #[test]
     fn a_stop_of_another_connection_starts_nothing() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let _ = f.detach();
         let stale = Ok(Msg::EngineStopped {
             generation: f.engine.generation().wrapping_add(1),
@@ -1661,7 +1684,7 @@ mod tests {
 
     #[test]
     fn a_typed_detach_restarts_with_a_notice_where_no_engine_can_be_attached() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         restarts_unattached(&mut f, "detach", Some(DETACH_UNAVAILABLE_NOTICE));
     }
 
@@ -1672,7 +1695,7 @@ mod tests {
             panic!("a spawned engine listens on a socket");
         };
         for bang in ["", "!"] {
-            let mut f = Fixture::new();
+            let mut f = Fixture::spawned();
             let typed = format!("connect{bang} {}", sock.display());
             restarts_unattached(&mut f, &typed, Some(CONNECT_UNAVAILABLE_NOTICE));
         }
@@ -1687,9 +1710,9 @@ mod tests {
             .is_ok_and(|status| status.success())
     }
 
-    /// Types `:restart` on the engine, and returns the stop it posts and a
-    /// guard on the server the restart started.
-    fn typed_restart(f: &mut Fixture) -> (Result<Msg, mpsc::RecvError>, Stopped) {
+    /// Types `:restart` on the engine, and returns the stop it posts and the
+    /// pid of the server the restart started, which the fixture guards.
+    fn typed_restart(f: &mut Fixture) -> (Result<Msg, mpsc::RecvError>, u32) {
         let Some(addr) = f.engine.addr().cloned() else {
             panic!("a spawned engine listens on a socket");
         };
@@ -1700,7 +1723,7 @@ mod tests {
         let pid = successor.pid();
         drop(successor);
         assert_ne!(pid, f.engine.pid(), "the restarted server answers");
-        (stop, Stopped(pid))
+        (stop, pid)
     }
 
     /// Advances until the stop has answered and the restart is requested.
@@ -1726,17 +1749,14 @@ mod tests {
 
     #[test]
     fn a_typed_restart_stops_the_restarted_server_where_no_engine_can_be_attached() {
-        let mut f = Fixture::new();
-        let (stop, held) = typed_restart(&mut f);
-        let pid = held.0;
+        let mut f = Fixture::spawned();
+        let (stop, pid) = typed_restart(&mut f);
         let mut reattach = Reattach::default();
         let wake = f.channels.msg.clone();
         assert!(reattach.restart_unattached(&stop, &f.engine, &mut f.state, &wake));
         let mut pending = VecDeque::new();
         restart_requested(&mut f, &mut reattach, &mut pending);
         wait_until("the restarted server exits", || !alive(pid));
-        // gone, so its pid may already be another process's
-        std::mem::forget(held);
         assert_eq!(
             notices_after_restart(&mut f, &mut reattach, &mut pending),
             Vec::<String>::new(),
@@ -1746,7 +1766,7 @@ mod tests {
 
     #[test]
     fn the_stop_of_the_restarted_server_holds_neither_the_loop_nor_the_input() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let (stop, _successor) = typed_restart(&mut f);
         let dir = view_test_support::ScratchDir::for_sockets("reattach-stop-off-loop").unwrap();
         let hang = dir.path().join("nvim.hang").to_str().unwrap().to_owned();
@@ -1817,7 +1837,7 @@ mod tests {
         };
         let stops: [fn(&str, Duration) -> std::io::Result<bool>; 2] = [failed, panicked];
         for stop_server in stops {
-            let mut f = Fixture::new();
+            let mut f = Fixture::spawned();
             let (stop, _successor) = typed_restart(&mut f);
             let wake = f.channels.msg.clone();
             let mut reattach = Reattach::default();
@@ -1840,7 +1860,7 @@ mod tests {
     #[test]
     fn begin_restarts_on_windows_and_attaches_elsewhere() {
         for windows in [true, false] {
-            let mut f = Fixture::new();
+            let mut f = Fixture::spawned();
             let stop = f.detach();
             let wake = f.channels.msg.clone();
             let mut reattach = Reattach::default();
@@ -1927,16 +1947,6 @@ mod tests {
     /// Set on the re-executed copy of this binary to the stop case it runs.
     const STOP_CASE: &str = "VIEW_REATTACH_STOP_CASE";
 
-    /// A server a test started, killed and reaped by its pid on drop.
-    struct Reaped(std::process::Child);
-
-    impl Drop for Reaped {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
     /// The re-executed half of the live stop tests, a no-op in an ordinary
     /// run. The client's socket directory is picked from this process's
     /// runtime directory, so each case runs in a copy with one of its own.
@@ -1960,13 +1970,13 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let mut server = Reaped(child);
+        let mut server = ChildGuard::new(child, sock.to_string_lossy());
         wait_until("the server listens", || {
             std::os::unix::net::UnixStream::connect(&sock).is_ok()
         });
         if !answers {
             let stopped = std::process::Command::new("kill")
-                .args(["-STOP", &server.0.id().to_string()])
+                .args(["-STOP", &server.id().to_string()])
                 .status()
                 .unwrap();
             assert!(stopped.success());
@@ -1983,7 +1993,7 @@ mod tests {
         );
         if answers {
             wait_until("the server exits", || {
-                server.0.try_wait().is_ok_and(|exit| exit.is_some())
+                server.child().try_wait().is_ok_and(|exit| exit.is_some())
             });
         }
     }
@@ -2082,7 +2092,7 @@ mod tests {
     #[test]
     fn the_flag_for_a_return_follows_the_session_left() {
         let other = Engine::spawn(EngineConfig::isolated()).unwrap();
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let mut reattach = Reattach::default();
         let (_, session) = connect_from_a_session(&mut f, &mut reattach, &other);
         let mut pending = VecDeque::new();
@@ -2104,7 +2114,7 @@ mod tests {
         assert!(!f.state.returns_to_session, "the return left the flag set");
 
         let third = Engine::spawn(EngineConfig::isolated()).unwrap();
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let mut reattach = Reattach::default();
         let _ = connect_from_a_session(&mut f, &mut reattach, &third);
         f.installed(&mut reattach, &mut pending);
@@ -2121,7 +2131,7 @@ mod tests {
     #[test]
     fn a_quit_on_a_guest_stays_once_the_session_is_gone() {
         let other = Engine::spawn(EngineConfig::isolated()).unwrap();
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let mut reattach = Reattach::default();
         let _ = connect_from_a_session(&mut f, &mut reattach, &other);
         let mut pending = VecDeque::new();
@@ -2140,7 +2150,7 @@ mod tests {
     #[test]
     fn an_engine_that_exited_is_never_parked() {
         let other = Engine::spawn(EngineConfig::isolated()).unwrap();
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let mut reattach = Reattach::default();
         let _ = connect_from_a_session(&mut f, &mut reattach, &other);
         let mut pending = VecDeque::new();
@@ -2165,7 +2175,7 @@ mod tests {
     #[test]
     fn a_failed_attach_drops_a_session_that_exited() {
         let other = Engine::spawn(EngineConfig::isolated()).unwrap();
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let mut reattach = Reattach::default();
         let _ = connect_from_a_session(&mut f, &mut reattach, &other);
         let mut pending = VecDeque::new();
@@ -2204,7 +2214,7 @@ mod tests {
     /// to the session's server, and elsewhere is left to the loop.
     #[test]
     fn a_restart_on_a_guest_of_a_session_goes_back_to_it() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::spawned();
         let mut reattach = Reattach::default();
         let wake = f.channels.msg.clone();
         assert!(

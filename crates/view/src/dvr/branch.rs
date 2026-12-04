@@ -1278,7 +1278,7 @@ mod tests {
         std::fs::write(&file, "").expect("write the file");
         let file = file.display().to_string();
         // the editor kills itself, so its socket goes where it is removed
-        let socket = view_engine::SocketDir::create();
+        let socket = view_engine::SocketDir::isolated();
         let listen: Vec<std::ffi::OsString> = socket
             .iter()
             .flat_map(|socket| ["--listen".into(), socket.socket().into_os_string()])

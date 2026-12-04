@@ -12,7 +12,7 @@
 
 use rmpv::Value;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use view_core::msg::{EngineLeave, EngineRequest, Msg, ReplyValue};
@@ -21,6 +21,7 @@ use view_engine::process::{
     AttachTarget, Engine, EngineAddr, EngineConfig, ADOPTED_QUIT_BOUND, JOB_KILL_GRACE,
 };
 use view_engine::EngineError;
+use view_test_support::reap::{ChildGuard, Stray, StrayLedger};
 use view_test_support::ScratchDir;
 
 /// The ceiling on any one wait here.
@@ -34,38 +35,20 @@ fn wait() -> Duration {
 }
 
 /// A headless server this file started, killed and reaped on drop.
-struct Server(Child);
+type Server = ChildGuard;
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// A server that is no child of this process, killed on drop by its pid
-/// while its command line still shows an nvim.
-struct Stray(u32);
-
-impl Drop for Stray {
-    fn drop(&mut self) {
-        if command_line(self.0).is_some_and(|line| line.contains("nvim")) {
-            let _ = Command::new("kill")
-                .args(["-KILL", &self.0.to_string()])
-                .status();
-        }
-    }
-}
-
-/// The server `:restart` started on `sock` in place of `old`, guarded as
-/// soon as it answers there.
-fn restarted(sock: &Path, old: u32) -> Stray {
+/// The pid of the server `:restart` started on `sock` in place of `old`,
+/// and a guard on every server listening there, made before the wait so a
+/// server that never answers is ended too.
+fn restarted(sock: &Path, old: u32) -> (u32, Stray) {
+    let guard = Stray::holding(sock.to_string_lossy());
     let mut found = None;
     until("no restarted server answered", || {
         found = served_by(sock).filter(|&pid| pid != old);
         found.is_some()
     });
-    Stray(found.unwrap())
+    guard.assert_held();
+    (found.unwrap(), guard)
 }
 
 /// The pid `getpid()` answers with on a fresh connection to `sock`, each
@@ -93,19 +76,6 @@ fn served_by(sock: &Path) -> Option<u32> {
     }
 }
 
-fn command_line(pid: u32) -> Option<String> {
-    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-        return Some(String::from_utf8_lossy(&raw).replace('\0', " "));
-    }
-    let out = Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !line.is_empty()).then_some(line)
-}
-
 /// A headless server listening on `sock`, with `args` after the isolated
 /// config's own, once it accepts.
 fn server(sock: &Path, args: &[&str]) -> Server {
@@ -129,7 +99,7 @@ fn server(sock: &Path, args: &[&str]) -> Server {
         .stderr(Stdio::null())
         .spawn()
         .expect("the pinned nvim must be on PATH");
-    let server = Server(child);
+    let server = ChildGuard::new(child, sock.to_string_lossy());
     let deadline = Instant::now() + wait();
     while std::os::unix::net::UnixStream::connect(sock).is_err() {
         assert!(Instant::now() < deadline, "the server never accepted");
@@ -180,7 +150,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 fn server_exit(server: &mut Server) -> std::process::ExitStatus {
     let mut status = None;
     until("the server never exited", || {
-        status = server.0.try_wait().unwrap();
+        status = server.child().try_wait().unwrap();
         status.is_some()
     });
     status.unwrap()
@@ -235,7 +205,7 @@ fn attach_to_a_listen_server_completes_the_handshake() {
     let mut server = server(&sock, &["-n"]);
     let engine = Engine::attach(&target(&sock, false), &EngineConfig::isolated()).unwrap();
     assert!(engine.api_info.channel_id > 0);
-    assert_eq!(engine.pid(), server.0.id());
+    assert_eq!(engine.pid(), server.id());
     assert_eq!(engine.addr(), Some(&EngineAddr::Socket(sock.clone())));
     assert_eq!(eval(&engine, "1 + 1"), Value::from(2));
     assert_eq!(fuses(&engine), Value::from(0), "an attach installs nothing");
@@ -363,7 +333,11 @@ fn the_reattached_view() {
 
 fn the_socket_dir_moves_with_a_reattach() {
     let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
-    let cfg = || EngineConfig::isolated().with_default_address_link(true);
+    let cfg = || {
+        EngineConfig::isolated()
+            .with_default_address_link(true)
+            .with_isolated_sockets(false)
+    };
     let engine = detached(cfg());
     let link = runtime.join(format!("nvim.{}.0", engine.pid()));
     let (target, sock) = own_target(&engine);
@@ -381,7 +355,11 @@ fn the_socket_dir_moves_with_a_reattach() {
 
 fn a_failed_reattach_leaves_the_engine_whole() {
     let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
-    let cfg = || EngineConfig::isolated().with_default_address_link(true);
+    let cfg = || {
+        EngineConfig::isolated()
+            .with_default_address_link(true)
+            .with_isolated_sockets(false)
+    };
     let engine = detached(cfg());
     let pid = engine.pid();
     let link = runtime.join(format!("nvim.{pid}.0"));
@@ -454,7 +432,7 @@ fn an_engine_attached_through_a_forward_reaches_the_far_server() {
     let remote = view_engine::process::RemoteSpec::new("devbox").with_ssh_bin(forwarding_ssh());
     let target = AttachTarget::new(EngineAddr::forwarded(remote, far.clone()), true);
     let engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
-    assert_eq!(engine.pid(), server.0.id(), "getpid crossed the forward");
+    assert_eq!(engine.pid(), server.id(), "getpid crossed the forward");
     let forwards = forward_pids();
     assert_eq!(forwards.len(), 1, "one forward per attach: {forwards:?}");
     let views = runtime.join("view");
@@ -474,7 +452,7 @@ fn an_engine_attached_through_a_forward_reaches_the_far_server() {
     });
     assert_eq!(own(&views), 0, "the forward's socket directory outlived it");
     assert!(
-        server.0.try_wait().unwrap().is_none(),
+        server.child().try_wait().unwrap().is_none(),
         "the far server of a detachable session keeps running"
     );
 }
@@ -490,7 +468,7 @@ fn a_dropped_forward_ends_the_engine_and_spares_the_far_server() {
     let err = engine.kill_exit().unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
     assert!(
-        server.0.try_wait().unwrap().is_none(),
+        server.child().try_wait().unwrap().is_none(),
         "a far server was signalled"
     );
     let forward = forward_pids()[0];
@@ -502,7 +480,7 @@ fn a_dropped_forward_ends_the_engine_and_spares_the_far_server() {
     });
     assert_eq!(report.unwrap().1, EngineLeave::Unannounced);
     assert!(
-        server.0.try_wait().unwrap().is_none(),
+        server.child().try_wait().unwrap().is_none(),
         "the far server ended with the forward"
     );
 }
@@ -522,6 +500,7 @@ fn a_launched_far_session_is_attached_and_outlives_its_engine() {
     };
     let far = view_engine::sessions::launch_remote(&cfg(), "work", "").unwrap();
     let sessions = far_state.join("view").join("sessions");
+    let _far_server = Stray::new(far.pid(), sessions.join("work.sock").to_string_lossy());
     assert_eq!(far.name(), "work");
     let engine = Engine::spawn(cfg().with_connect(far.started())).unwrap();
     assert_eq!(
@@ -552,10 +531,13 @@ fn reexec(case: &str) {
     std::fs::create_dir_all(&far_runtime).unwrap();
     std::fs::set_permissions(&far_runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
     let log = scratch.path().join("out.log");
-    let mut child = Server(
+    let strays = StrayLedger::new(scratch.path());
+    let (strays_var, strays_file) = strays.env();
+    let mut child = ChildGuard::new(
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "the_reattached_view", "--nocapture"])
             .env(CASE, case)
+            .env(strays_var, strays_file)
             .env("XDG_RUNTIME_DIR", &runtime)
             .env("FAKE_SSH_FORWARD_PIDS", scratch.path().join("forwards"))
             .env("FAKE_SSH_FAR_RUNTIME", &far_runtime)
@@ -565,10 +547,11 @@ fn reexec(case: &str) {
             .stderr(std::fs::File::create(scratch.path().join("err.log")).unwrap())
             .spawn()
             .unwrap(),
+        "the_reattached_view",
     );
     let mut status = None;
     until("the re-executed case never finished", || {
-        status = child.0.try_wait().unwrap();
+        status = child.child().try_wait().unwrap();
         status.is_some()
     });
     assert!(
@@ -616,7 +599,7 @@ fn a_restarted_server_is_adopted_at_the_old_address() {
     let (target, sock) = own_target(&engine);
     engine.hold_socket();
     let _ = engine.handle.command("restart");
-    let stray = restarted(&sock, old);
+    let (restarted_pid, _stray) = restarted(&sock, old);
     assert!(
         engine.handle.wait_until_settled(wait()),
         "restart closed no channel"
@@ -641,7 +624,10 @@ fn a_restarted_server_is_adopted_at_the_old_address() {
         .reattach(&target, &EngineConfig::isolated(), Some(old))
         .unwrap();
     let new = engine.pid();
-    assert_eq!(new, stray.0, "the restarted server is the one adopted");
+    assert_eq!(
+        new, restarted_pid,
+        "the restarted server is the one adopted"
+    );
     assert!(
         !view_test_support::pid_running(old),
         "the old server is reaped"
@@ -692,7 +678,7 @@ fn a_reattach_in_place_of_an_adopted_server_keeps_it() {
     let (target, sock) = own_target(&engine);
     engine.hold_socket();
     let _ = engine.handle.command("restart");
-    let stray = restarted(&sock, old);
+    let (restarted_pid, _stray) = restarted(&sock, old);
     assert!(
         engine.handle.wait_until_settled(wait()),
         "restart closed no channel"
@@ -702,7 +688,10 @@ fn a_reattach_in_place_of_an_adopted_server_keeps_it() {
         .reattach(&target, &EngineConfig::isolated(), Some(old))
         .unwrap();
     let new = engine.pid();
-    assert_eq!(new, stray.0, "the restarted server is the one adopted");
+    assert_eq!(
+        new, restarted_pid,
+        "the restarted server is the one adopted"
+    );
     // in place, with the old channel still open
     let engine = engine
         .reattach(&target, &EngineConfig::isolated(), None)
@@ -949,7 +938,7 @@ fn dropping_an_adopted_server_keeps_its_unsaved_text() {
         started.elapsed() < JOB_KILL_GRACE,
         "the drop waited out a quit the server refused"
     );
-    if let Some(status) = server.0.try_wait().unwrap() {
+    if let Some(status) = server.child().try_wait().unwrap() {
         assert_eq!(
             swap_files(&swaps),
             1,
@@ -989,7 +978,7 @@ fn dropping_an_adopted_server_that_cannot_answer_waits_only_the_quit_bound() {
         took < ADOPTED_QUIT_BOUND * 2,
         "the drop waited {took:?} on a server that could not answer"
     );
-    assert!(server.0.try_wait().unwrap().is_none());
+    assert!(server.child().try_wait().unwrap().is_none());
 }
 
 #[test]
@@ -1010,7 +999,7 @@ fn dropping_an_adopted_engine_whose_channel_closed_does_not_wait() {
         started.elapsed() < JOB_KILL_GRACE,
         "the drop waited on a server it could no longer ask to quit"
     );
-    assert!(server.0.try_wait().unwrap().is_none());
+    assert!(server.child().try_wait().unwrap().is_none());
 }
 
 #[test]
@@ -1101,13 +1090,13 @@ fn orphan_fuse_waits_from_the_last_ui_that_left() {
     // past the first leave's fuse, inside the second's
     sleep_until(first_left + fuse * 5 / 4);
     assert!(
-        server.0.try_wait().unwrap().is_none(),
+        server.child().try_wait().unwrap().is_none(),
         "the first leave's fuse fired after a later UI left"
     );
     let _third = ui_on(&sock);
     std::thread::sleep(view_test_support::host_deadline(fuse * 2));
     assert!(
-        server.0.try_wait().unwrap().is_none(),
+        server.child().try_wait().unwrap().is_none(),
         "the fuse fired with a UI on"
     );
 }
@@ -1164,7 +1153,7 @@ fn orphan_fuse_spares_a_server_a_ui_is_still_on() {
         ORPHAN_FUSE_MS * 2,
     )));
     assert!(
-        server.0.try_wait().unwrap().is_none(),
+        server.child().try_wait().unwrap().is_none(),
         "the fuse fired with a UI on"
     );
     drop(second);

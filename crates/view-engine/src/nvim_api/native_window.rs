@@ -4012,7 +4012,7 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
         // the socket directory is held until the editor is reaped below,
         // so the default-address socket nvim would otherwise leave in the
         // runtime directory is never made
-        let socket = crate::SocketDir::create();
+        let socket = crate::SocketDir::isolated();
         let mut command = Command::new("nvim");
         command.args(["--clean", "--headless"]);
         // no directory is made where the server is a named pipe, and the
@@ -4054,13 +4054,13 @@ io.write(vim.o.winwidth .. ' ' .. vim.o.winheight .. ' sets=' .. _G.sets)"
             .stderr(Stdio::piped())
             .spawn()
             .expect("nvim runs");
-        child
+        // checked once the editor is reaped, so a failed write leaves none
+        let fed = child
             .stdin
             .take()
-            .expect("piped stdin")
-            .write_all(script.as_bytes())
-            .expect("the script reaches nvim");
+            .map(|mut stdin| stdin.write_all(script.as_bytes()));
         let out = wait_bounded(child, Duration::from_secs(60));
+        fed.expect("piped stdin").expect("the script reaches nvim");
         drop(socket);
         assert!(
             out.status.success(),

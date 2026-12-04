@@ -360,7 +360,9 @@ impl ReferenceSession {
     ///
     /// As [`spawn`](Self::spawn).
     pub fn spawn_with_ext(cols: u16, rows: u16, surfaces: &[&str]) -> Result<Self, OracleError> {
-        Self::spawn_configured(EngineConfig::isolated(), cols, rows, surfaces)
+        // on the runtime directory's filesystem, where view's own engine listens
+        let cfg = EngineConfig::isolated().with_isolated_sockets(false);
+        Self::spawn_configured(cfg, cols, rows, surfaces)
     }
 
     /// Same as [`spawn`](Self::spawn), but with a caller-supplied

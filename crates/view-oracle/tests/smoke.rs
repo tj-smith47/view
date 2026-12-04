@@ -1923,7 +1923,7 @@ fn plant_swap_truncated_to(
     std::fs::create_dir_all(swaps).expect("the swap dir must be creatable");
     let ready = swaps.join("planted");
     // the engine is killed below, so its socket goes where it is removed
-    let socket = view_engine::SocketDir::create();
+    let socket = view_engine::SocketDir::isolated();
     let mut command = std::process::Command::new("nvim");
     if let Some(socket) = &socket {
         command.arg("--listen").arg(socket.socket());
@@ -2608,7 +2608,8 @@ fn the_shipped_attach_composites_a_split_and_single_grid_hands_it_back() {
 /// something else: a pipe on stdin for the relay, a pipe on stderr for the
 /// descriptor a session is supposed to leave untouched.
 struct HandRolledPty {
-    child: std::process::Child,
+    /// Killed and reaped on drop, so a failed assertion leaves no view.
+    child: view_test_support::reap::ChildGuard,
     master: std::fs::File,
     /// The same `PTY_ISOLATION` read guard every `ViewPtySession` holds: a
     /// session spawned outside it is an nvim starting on the cores a
@@ -2705,7 +2706,7 @@ fn spawn_view_on_hand_rolled_pty(
     drop(pty.slave);
 
     HandRolledPty {
-        child,
+        child: view_test_support::reap::ChildGuard::new(child, "view"),
         master: std::fs::File::from(pty.master),
         _isolation: isolation,
     }
@@ -2923,7 +2924,7 @@ fn piped_stdin_content_reaches_the_first_buffer_and_survives_wq() {
 
     // A genuinely deadlocked stdin relay is the parent's own copy of the
     // relay fd never closing, so the engine never sees EOF.
-    let Some(status) = wait_bounded(&mut child, Duration::from_secs(15)) else {
+    let Some(status) = wait_bounded(child.child(), Duration::from_secs(15)) else {
         panic!(
             "view never exited within 15s of the stdin-relay :w + :qa! sequence \
              (stdin relay deadlock); last pty bytes:\n{:?}",
@@ -3024,7 +3025,7 @@ fn piped_stdin_on_an_unsized_terminal_starts_and_reflows() {
     master
         .write_all(write_cmd.as_bytes())
         .expect("write the explicit :w + :qa! sequence to the pty master");
-    let Some(status) = wait_bounded(&mut child, Duration::from_secs(15)) else {
+    let Some(status) = wait_bounded(child.child(), Duration::from_secs(15)) else {
         panic!(
             "view never exited within 15s of the :w + :qa! sequence on a \
              relayed 0x0 session; last pty bytes:\n{:?}",
@@ -3087,7 +3088,7 @@ fn a_session_writes_nothing_to_its_own_stderr() {
     master
         .write_all(b"\x1b:qa!\r")
         .expect("write :qa! to the pty master");
-    let Some(status) = wait_bounded(&mut child, Duration::from_secs(15)) else {
+    let Some(status) = wait_bounded(child.child(), Duration::from_secs(15)) else {
         panic!(
             "view never exited within 15s of :qa!; last pty bytes:\n{:?}",
             pty_dump(&screen)

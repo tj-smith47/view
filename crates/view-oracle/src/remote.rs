@@ -374,7 +374,8 @@ fn parentless_open() -> Result<Vec<Divergence>, OracleError> {
         )
     };
     let mut remote = opening(stub_config()?)?;
-    let mut local = opening(EngineConfig::isolated())?;
+    // on the runtime directory's filesystem, where view's own engine listens
+    let mut local = opening(EngineConfig::isolated().with_isolated_sockets(false))?;
 
     let mut divergences = Vec::new();
     let (remote_probe, remote_view) = write_and_probe(&mut remote)?;

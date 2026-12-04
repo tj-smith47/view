@@ -134,7 +134,8 @@ fn a_remote_ui_client_draws_the_headless_servers_buffer_and_echoes_typing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The line the intermediate writes to stderr once its server is listening.
+/// The line the intermediate writes to stderr once its server is listening,
+/// followed by the server's pid and the socket it listens on.
 const PID_MARKER: &str = "remote-ui control server pid ";
 
 /// Turns this binary into a harness that owns a live control server and then
@@ -161,9 +162,10 @@ fn the_intermediate_parent() {
     };
     let dir = scratch("orphan-intermediate");
     let bare = bare_spec(nvim, &dir);
-    let server = RemoteUiServer::start(&bare, dir.join("ui.sock")).expect("headless server");
+    let socket = dir.join("ui.sock");
+    let server = RemoteUiServer::start(&bare, socket.clone()).expect("headless server");
     let mut stderr = std::io::stderr();
-    writeln!(stderr, "{PID_MARKER}{}", server.pid()).unwrap();
+    writeln!(stderr, "{PID_MARKER}{} {}", server.pid(), socket.display()).unwrap();
     stderr.flush().unwrap();
     // parks here holding the server: the case below kills this process
     // without ever writing a byte
@@ -192,7 +194,7 @@ fn a_control_server_dies_with_a_harness_that_was_killed_outright() {
         );
         return;
     }
-    let mut harness = std::process::Command::new(std::env::current_exe().unwrap())
+    let harness = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["the_intermediate_parent", "--exact", "--nocapture"])
         .env(INTERMEDIATE, "1")
         // the park above reads this, so it stays open rather than
@@ -202,23 +204,23 @@ fn a_control_server_dies_with_a_harness_that_was_killed_outright() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("re-exec this test binary as the intermediate harness");
-    let reader = std::io::BufReader::new(harness.stderr.take().unwrap());
-    let server = reader
+    let mut harness = view_test_support::reap::ChildGuard::new(harness, "the_intermediate_parent");
+    let reader = std::io::BufReader::new(harness.child().stderr.take().unwrap());
+    let (server, socket) = reader
         .lines()
         .map_while(Result::ok)
         .find_map(|line| {
-            line.strip_prefix(PID_MARKER)
-                .and_then(|pid| pid.trim().parse::<u32>().ok())
+            let (pid, socket) = line.strip_prefix(PID_MARKER)?.split_once(' ')?;
+            Some((pid.parse::<u32>().ok()?, socket.to_owned()))
         })
         .unwrap_or_else(|| {
-            // the intermediate parked on a pipe this process holds, so it
-            // would leave on its own once the panic drops it; killed here
-            // anyway, because a case that failed before the kill it exists
-            // to perform should not also be the one leaving a live server
-            let _ = harness.kill();
-            let _ = harness.wait();
-            panic!("the intermediate harness must report the pid of the server it started")
+            panic!(
+                "the intermediate harness must report the pid and socket of the server it started"
+            )
         });
+    // the server is no child of this process, so a failed case ends it
+    // here, matched by the socket only it listens on
+    let mut server_guard = view_test_support::reap::Stray::new(server, socket);
     assert!(
         live(server),
         "the server was already gone before its harness was killed, so nothing below is \
@@ -226,9 +228,13 @@ fn a_control_server_dies_with_a_harness_that_was_killed_outright() {
     );
 
     harness
+        .child()
         .kill()
         .expect("kill the intermediate harness outright");
-    harness.wait().expect("reap the intermediate harness");
+    harness
+        .child()
+        .wait()
+        .expect("reap the intermediate harness");
 
     let deadline = std::time::Instant::now() + view_test_support::host_deadline(REAPED);
     while live(server) {
@@ -240,6 +246,8 @@ fn a_control_server_dies_with_a_harness_that_was_killed_outright() {
         );
         std::thread::sleep(POLL);
     }
+    // gone, so its pid may already name another process
+    server_guard.disarm();
 }
 
 /// Whether `pid` still runs. A killed orphan keeps its table entry until a

@@ -1,6 +1,22 @@
 //! The `view_bridge` autocommand group: every editor-state trigger view
 //! listens to, registered once per engine.
 
+/// The call view's `VimLeavePre` hook makes on the channel bound to
+/// `channel`: a request carrying the exit status and the reason nvim gives.
+macro_rules! leave_call_lua {
+    () => {
+        "pcall(vim.rpcrequest, channel, 'view_leaving', vim.v.exiting,
+      vim.fn.eval([[get(v:, 'exitreason', '')]]))"
+    };
+}
+
+/// The call [`REGISTER_BRIDGE_CHUNK`]'s `VimLeavePre` hook makes, for the
+/// tests whose own nvim stands in for that hook, which bind `channel`
+/// first. Gated behind `test-support` for the reason
+/// [`super::HIDDEN_LOAD_CHUNK`] is.
+#[cfg(any(test, feature = "test-support"))]
+pub const LEAVE_CALL: &str = leave_call_lua!();
+
 /// The lua chunk [`EngineHandle::register_bridge`] runs inside nvim, taking
 /// view's channel id as its single vararg. Constant by construction for the
 /// same reason as [`FEED_KEYS_CHUNK`]: no caller data is interpolated into
@@ -644,8 +660,9 @@ vim.api.nvim_create_autocmd('OptionSet', {
 vim.api.nvim_create_autocmd('VimLeavePre', {
   group = group,
   callback = function()
-    pcall(vim.rpcrequest, channel, 'view_leaving', vim.v.exiting,
-      vim.fn.eval([[get(v:, 'exitreason', '')]]))
+    ",
+    leave_call_lua!(),
+    "
     -- a session's server closes view's socket channel once the quit is
     -- announced, so view ends even when a later VimLeave hangs
     if vim.tbl_contains(vim.g.view_channels or {}, channel) then
@@ -666,6 +683,20 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// The leave hook makes the call the stand-ins share, in the text the
+    /// chunk carried before the call was shared.
+    #[test]
+    fn the_leave_hook_makes_the_call_the_stand_ins_share() {
+        let call = concat!(
+            "  callback = function()\n",
+            "    pcall(vim.rpcrequest, channel, 'view_leaving', vim.v.exiting,\n",
+            "      vim.fn.eval([[get(v:, 'exitreason', '')]]))\n",
+            "    -- a session's",
+        );
+        assert!(REGISTER_BRIDGE_CHUNK.contains(call));
+        assert!(REGISTER_BRIDGE_CHUNK.contains(LEAVE_CALL));
+    }
 
     /// Every trigger the bridge exists to carry lives in the one group, and
     /// that group clears itself: a consumer added later must not need its own

@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use view_oracle::PtySession;
+use view_test_support::reap::Stray;
 use view_test_support::{host_deadline, ScratchDir};
 
 use super::{view_command_with, wait_until};
@@ -28,34 +29,56 @@ pub const BUDGET: Duration = Duration::from_secs(20);
 /// `JOB_KILL_GRACE`, which only a quit waits out.
 pub const EXIT_BOUND: Duration = Duration::from_millis(2000);
 
-/// One launch: its scratch home, the runtime directory its sessions live
-/// under (in [`state_home`]), and its pty session.
+/// One launch: its pty session, a guard on every server under its runtime
+/// directory (a `:restart` or a detached session starts one that is no
+/// child of view), its scratch home and the runtime directory its sessions
+/// live under (in [`state_home`]).
 pub struct Launch {
+    pub session: PtySession,
+    _servers: Stray,
     pub home: ScratchDir,
     pub runtime: ScratchDir,
-    pub session: PtySession,
 }
 
-/// Kills the server a session's pid file names, once its command line
-/// shows an nvim, when the test ends on any path. Made before the launch
-/// and declared before it, so it runs after the session is dropped.
+/// Kills the server a session's pid file names, while its command line
+/// still names the session's socket, when the test ends on any path. Made
+/// before the launch and declared before it, so it runs after the session
+/// is dropped.
 pub struct ServerGuard {
     pub pid_file: PathBuf,
-    seen: Vec<u32>,
+    socket: String,
+    seen: Vec<Stray>,
+    /// Every server under the runtime directory, the one a `:restart`
+    /// starts before any pid of it is seen included.
+    _under: Stray,
 }
 
 impl ServerGuard {
     pub fn new(runtime: &Path, name: &str) -> Self {
+        let sessions = sessions_dir(runtime);
         Self {
-            pid_file: sessions_dir(runtime).join(format!("{name}.pid")),
+            pid_file: sessions.join(format!("{name}.pid")),
+            socket: sessions.join(format!("{name}.sock")).display().to_string(),
             seen: Vec::new(),
+            // proven in `note` against every running server it is told of;
+            // a launch with no session starts none
+            _under: Stray::holding_dir(runtime).if_started(),
         }
     }
 
     /// Remembers `pid` for the drop, a server the pid file does not name.
     pub fn note(&mut self, pid: u32) {
-        if !self.seen.contains(&pid) {
-            self.seen.push(pid);
+        if !self.seen.iter().any(|stray| stray.pid() == Some(pid)) {
+            self.seen.push(Stray::new(pid, self.socket.as_str()));
+        }
+        if view_test_support::reap::command_line(pid).is_some() {
+            let under = self._under.held();
+            // a server on its way out at a restart can exit between the
+            // two reads, so only one still running is owed a match
+            assert!(
+                under.contains(&pid) || view_test_support::reap::command_line(pid).is_none(),
+                "the runtime directory's guard does not hold the running server {pid}: {under:?}"
+            );
         }
     }
 
@@ -74,14 +97,6 @@ impl ServerGuard {
 impl Drop for ServerGuard {
     fn drop(&mut self) {
         let _ = self.pid();
-        for pid in &self.seen {
-            if running_process(*pid) && command_of(*pid).contains("nvim") {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .stderr(Stdio::null())
-                    .status();
-            }
-        }
     }
 }
 
@@ -151,11 +166,15 @@ pub fn launch_in(
     for (name, value) in env {
         cmd.env(name, value);
     }
+    // proven in `shows` against every running server a session pid file
+    // names; a launch with no session, or a refused one, starts none
+    let servers = Stray::holding_dir(runtime.path()).if_started();
     let session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
     Launch {
+        session,
+        _servers: servers,
         home,
         runtime,
-        session,
     }
 }
 
@@ -174,9 +193,40 @@ impl Launch {
 
     pub fn shows(&mut self, text: &str) -> bool {
         let text = text.to_owned();
-        wait_until(&mut self.session, BUDGET, |session| {
+        let shown = wait_until(&mut self.session, BUDGET, |session| {
             session.screen().contains(&text)
-        })
+        });
+        if shown {
+            self.assert_guarded();
+        }
+        shown
+    }
+
+    /// Fails unless the runtime directory's guard holds every running
+    /// server a session pid file under it names.
+    fn assert_guarded(&self) {
+        let Ok(entries) = std::fs::read_dir(sessions_dir(self.runtime.path())) else {
+            return;
+        };
+        let running = entries
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pid"))
+            .filter_map(|entry| {
+                std::fs::read_to_string(entry.path())
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+            .filter(|&pid| view_test_support::reap::command_line(pid).is_some());
+        for pid in running {
+            let held = self._servers.held();
+            // as in `ServerGuard::note`: gone between the two reads
+            assert!(
+                held.contains(&pid) || view_test_support::reap::command_line(pid).is_none(),
+                "the runtime directory's guard does not hold the running server {pid}: {held:?}"
+            );
+        }
     }
 
     pub fn assert_shows(&mut self, text: &str) {

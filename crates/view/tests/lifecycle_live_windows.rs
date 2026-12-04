@@ -118,12 +118,16 @@ fn editor_children(parent: u32) -> Vec<u32> {
     editors
 }
 
-/// The pids of the running `nvim.exe` processes whose command line names
-/// `home`. Every editor a launch's view starts reads its config from there,
+/// The pids of the running `nvim.exe` processes whose command line names a
+/// path under `home`. Every editor a launch's view starts reads its config from there,
 /// and so does the server a `:restart` makes the old one start, whose
 /// parent has exited by then and which listens on a pipe of its own.
 fn editors_reading(home: &std::path::Path) -> Vec<u32> {
-    let home = home.display().to_string().replace('\'', "''");
+    // the trailing separator keeps a sibling whose name extends `home`'s out
+    let mut home = home.display().to_string().replace('\'', "''");
+    if !home.ends_with(std::path::MAIN_SEPARATOR) {
+        home.push(std::path::MAIN_SEPARATOR);
+    }
     let query = format!(
         "Get-CimInstance Win32_Process -Filter \"Name='nvim.exe'\" | \
          Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{home}') }} | \
@@ -144,24 +148,14 @@ fn editors_reading(home: &std::path::Path) -> Vec<u32> {
     editors
 }
 
-/// Whether `pid` names a running `nvim.exe`.
-fn running_editor(pid: u32) -> bool {
-    view_proc::pid_running(pid)
-        && processes()
-            .iter()
-            .any(|p| p.pid == pid && p.name.eq_ignore_ascii_case("nvim.exe"))
-}
-
-/// Ends `pid` if it still names a running `nvim.exe`.
-fn end_editor(pid: u32) {
-    if running_editor(pid) {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+/// Ends `pid` with `taskkill`.
+fn end_pid(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Waits until `pid` has exited.
@@ -190,22 +184,25 @@ fn evaluates(address: &str, expr: &str, want: i64) -> bool {
     }
 }
 
-/// Ends every editor a test learned of, by pid.
+/// Ends every editor a test learned of, by pid, while its command line
+/// still names the scratch home of the launch it was learned from.
 #[derive(Default)]
-struct Strays(Vec<u32>);
+struct Strays(Vec<(u32, std::path::PathBuf)>);
 
 impl Strays {
-    fn watch(&mut self, pid: u32) {
-        if !self.0.contains(&pid) {
-            self.0.push(pid);
+    fn watch(&mut self, pid: u32, home: &std::path::Path) {
+        if !self.0.iter().any(|(seen, _)| *seen == pid) {
+            self.0.push((pid, home.to_path_buf()));
         }
     }
 }
 
 impl Drop for Strays {
     fn drop(&mut self) {
-        for &pid in &self.0 {
-            end_editor(pid);
+        for (pid, home) in &self.0 {
+            if editors_reading(home).contains(pid) {
+                end_pid(*pid);
+            }
         }
     }
 }
@@ -263,7 +260,7 @@ impl Drop for Launch {
     /// ends view itself.
     fn drop(&mut self) {
         for pid in editors_reading(self.home.path()) {
-            end_editor(pid);
+            end_pid(pid);
         }
     }
 }
@@ -320,7 +317,7 @@ impl Launch {
             address: address.to_owned(),
             pid: pid.parse().unwrap(),
         };
-        strays.watch(engine.pid);
+        strays.watch(engine.pid, self.home.path());
         engine
     }
 
@@ -388,7 +385,7 @@ impl Launch {
             editors = editors_reading(self.home.path());
         }
         for &pid in &editors {
-            strays.watch(pid);
+            strays.watch(pid, self.home.path());
         }
         assert_eq!(
             editors,

@@ -39,9 +39,11 @@ fn the_linked_view() {
 }
 
 /// An isolated engine that asks for the link the view binary's own engine
-/// gets.
+/// gets, with its socket in the runtime directory as that engine's is.
 fn linked() -> EngineConfig {
-    EngineConfig::isolated().with_default_address_link(true)
+    EngineConfig::isolated()
+        .with_default_address_link(true)
+        .with_isolated_sockets(false)
 }
 
 /// Starts an engine, asks it for its pid through the one default address a
@@ -93,12 +95,22 @@ fn no_link_under_the_fallback() {
 }
 
 /// An isolated engine is a test's, which a person's theme switcher has no
-/// business reaching, so it leaves no default address behind it.
+/// business reaching, so it leaves no default address behind it and puts
+/// nothing in the runtime directory.
 fn no_link_for_an_isolated_engine() {
     let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
     let engine = Engine::spawn(EngineConfig::isolated()).unwrap();
     let found = default_addresses(&runtime);
+    let written: Vec<_> = std::fs::read_dir(&runtime)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
     drop(engine);
+    assert!(
+        written.is_empty(),
+        "an isolated engine wrote {written:?} into the runtime directory"
+    );
     assert!(
         found.is_empty(),
         "an isolated engine is reached at {found:?}"

@@ -4,8 +4,7 @@
 //!
 //! Every socket and runtime directory is a scratch one. Every child is killed
 //! and reaped on drop, and the server `:restart` starts, which is no child of
-//! this process, is killed by the pid its parent listed, once its command
-//! line shows it is still an nvim.
+//! this process, is killed by a guard on the socket it takes over.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -18,28 +17,36 @@ use std::time::{Duration, Instant};
 use view_core::msg::EngineLeave;
 use view_engine::process::{Engine, EngineConfig};
 use view_engine::{EngineHandle, EngineNotification};
+use view_test_support::reap::Stray;
 use view_test_support::ScratchDir;
 
 /// The ceiling on the channel closing after the command.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// The variable [`LEAVE_HOOK`] reads its children file from.
+/// The variable [`leave_hook`] reads its children file from.
 const CHILDREN_VAR: &str = "VIEW_LEAVE_CHILDREN";
 
-/// The variable [`LEAVE_HOOK`] reads the file it creates when it runs from.
+/// The variable [`leave_hook`] reads the file it creates when it runs from.
 const MARKER_VAR: &str = "VIEW_LEAVE_MARKER";
 
 /// Marks that it ran, lists the server's own children, the server
 /// `:restart` starts among them, and announces the quit the way view's
 /// bridge does: a request on the stdio channel.
-const LEAVE_HOOK: &str = "lua vim.api.nvim_create_autocmd('VimLeavePre', \
-    {callback = function() \
-    vim.fn.writefile({}, vim.env.VIEW_LEAVE_MARKER) \
-    for _, p in ipairs(vim.api.nvim_get_proc_children(vim.fn.getpid())) do \
-    vim.fn.writefile({tostring(p)}, vim.env.VIEW_LEAVE_CHILDREN, 'a') end \
-    for _, c in ipairs(vim.api.nvim_list_chans()) do if c.stream == 'stdio' then \
-    pcall(vim.rpcrequest, c.id, 'view_leaving', vim.v.exiting, \
-    vim.fn.eval([[get(v:, 'exitreason', '')]])) end end end})";
+fn leave_hook() -> String {
+    format!(
+        "lua vim.api.nvim_create_autocmd('VimLeavePre', \
+         {{callback = function() \
+         vim.fn.writefile({{}}, vim.env.VIEW_LEAVE_MARKER) \
+         for _, p in ipairs( \
+         vim.api.nvim_get_proc_children(vim.fn.getpid())) do \
+         vim.fn.writefile({{tostring(p)}}, \
+         vim.env.VIEW_LEAVE_CHILDREN, 'a') end \
+         for _, c in ipairs(vim.api.nvim_list_chans()) do \
+         if c.stream == 'stdio' then \
+         local channel = c.id {} end end end}})",
+        view_engine::nvim_api::LEAVE_CALL
+    )
+}
 
 /// A child nvim this file spawned, killed and reaped on drop.
 struct Reaped(Child);
@@ -51,42 +58,13 @@ impl Drop for Reaped {
     }
 }
 
-/// The servers [`LEAVE_HOOK`] listed in `file`, each killed on drop while
-/// its command line still shows an nvim.
-struct Strays<'a>(&'a Path);
-
-impl Drop for Strays<'_> {
-    fn drop(&mut self) {
-        for pid in listed(self.0) {
-            // a listed pid may have been reused by another process since
-            if command_line(pid).is_some_and(|line| line.contains("nvim")) {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .status();
-            }
-        }
-    }
-}
-
+/// The pids [`leave_hook`] listed in `file`.
 fn listed(file: &Path) -> Vec<u32> {
     std::fs::read_to_string(file)
         .unwrap_or_default()
         .lines()
         .filter_map(|line| line.trim().parse().ok())
         .collect()
-}
-
-fn command_line(pid: u32) -> Option<String> {
-    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-        return Some(String::from_utf8_lossy(&raw).replace('\0', " "));
-    }
-    let out = Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !line.is_empty()).then_some(line)
 }
 
 /// `nvim` with the isolated config's environment, `scratch` as its runtime
@@ -140,7 +118,7 @@ fn spawn_ui(scratch: &Path, sock: &Path) -> (Reaped, EngineHandle, Receiver<Engi
         .arg(sock)
         .args(["--embed", "--clean", "-n", "--cmd", "set updatecount=0"])
         .arg("--cmd")
-        .arg(LEAVE_HOOK)
+        .arg(leave_hook())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -171,7 +149,7 @@ fn restart_is_recorded_as_restarting_with_its_address() {
     let scratch = ScratchDir::for_sockets("leave-restart").unwrap();
     let sock = scratch.path().join("nvim.sock");
     let children = scratch.path().join("children");
-    let _strays = Strays(&children);
+    let strays = Stray::holding(sock.to_string_lossy());
     let (_child, handle, notifications) = spawn_ui(scratch.path(), &sock);
 
     let _ = handle.command("restart");
@@ -189,6 +167,7 @@ fn restart_is_recorded_as_restarting_with_its_address() {
         !listed(&children).is_empty(),
         "the restarted server was not listed, so nothing reaps it"
     );
+    strays.assert_held();
 }
 
 #[test]

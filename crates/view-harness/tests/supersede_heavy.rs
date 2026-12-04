@@ -137,6 +137,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
 fn session(config: &Path, scratch: &Path) -> Engine {
     let mut engine = Engine::spawn(
         EngineConfig::default()
+            .with_isolated_sockets(true)
             .with_env("XDG_CONFIG_HOME", config)
             .with_env("XDG_DATA_HOME", data_home())
             .with_env("XDG_STATE_HOME", scratch.join("xdg_state_home"))

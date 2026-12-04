@@ -20,9 +20,10 @@ fn the_spawning_view() {
     if std::env::var_os(SPAWNER).is_none() {
         return;
     }
-    let engine =
-        view_engine::process::Engine::spawn(view_engine::process::EngineConfig::isolated())
-            .unwrap();
+    let engine = view_engine::process::Engine::spawn(
+        view_engine::process::EngineConfig::isolated().with_isolated_sockets(false),
+    )
+    .unwrap();
     drop(engine);
 }
 

@@ -3,7 +3,8 @@
 //! Each test drives the view binary in a pty on a config that records its
 //! engine at `VimEnter`, types the command, and reads the screen and the
 //! servers' own answers over their sockets. Every process a server reports
-//! is ended by pid when the test ends, its command line checked first.
+//! is ended by pid when the test ends, while its command line still names
+//! the socket it reported.
 //!
 //! Unix only: the engines answer on Unix sockets, and a process's command
 //! line and state are read through `ps`.
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use common::{channel_group_autocmds, pid_at, try_remote_expr, view_command, wait_until};
 use view_oracle::PtySession;
+use view_test_support::reap::Stray;
 use view_test_support::{host_deadline, ScratchDir};
 
 const COLS: u16 = 120;
@@ -45,35 +47,24 @@ const STOPS: &str = "The previous engine stops when view exits";
 /// engine it left, with room to paint.
 const NOTICE_WAIT: Duration = view_engine::process::DEFAULT_SHUTDOWN_TIMEOUT.saturating_mul(4);
 
-/// One launch: its scratch home, its runtime directory and its pty session.
+/// One launch: its pty session, a guard on every server listening in its
+/// runtime directory (a `:restart` starts one that is no child of the test),
+/// its scratch home and its runtime directory.
 struct Launch {
+    session: PtySession,
+    _servers: Stray,
     home: ScratchDir,
     _runtime: ScratchDir,
-    session: PtySession,
 }
 
-/// Ends, by pid, every server a test learned of that is still running,
-/// once its command line shows it is an nvim. Declared after the session,
-/// so it runs first.
+/// Ends every engine a test learned of, by pid, while its command line
+/// still names the socket it reported.
 #[derive(Default)]
-struct Strays(Vec<u32>);
+struct Strays(Vec<Stray>);
 
 impl Strays {
-    fn watch(&mut self, pid: u32) {
-        self.0.push(pid);
-    }
-}
-
-impl Drop for Strays {
-    fn drop(&mut self) {
-        for pid in &self.0 {
-            if running_process(*pid) && command_of(*pid).contains("nvim") {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .stderr(Stdio::null())
-                    .status();
-            }
-        }
+    fn watch(&mut self, pid: u32, address: &str) {
+        self.0.push(Stray::new(pid, address));
     }
 }
 
@@ -147,11 +138,13 @@ fn launch(label: &str, files: &[&str]) -> Launch {
         cmd.arg(home.join(file));
     }
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    let servers = Stray::holding_dir(runtime.path());
     let session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
     Launch {
+        session,
+        _servers: servers,
         home,
         _runtime: runtime,
-        session,
     }
 }
 
@@ -171,7 +164,8 @@ impl Launch {
             panic!("the fixture's VimEnter record is malformed: {text:?}");
         };
         let pid = pid.parse().unwrap();
-        strays.watch(pid);
+        strays.watch(pid, servername);
+        let _ = self._servers.held();
         (servername.to_owned(), pid)
     }
 
@@ -185,9 +179,15 @@ impl Launch {
 
     fn shows_within(&mut self, text: &str, budget: Duration) -> bool {
         let text = text.to_owned();
-        wait_until(&mut self.session, budget, |session| {
+        let shown = wait_until(&mut self.session, budget, |session| {
             session.screen().contains(&text)
-        })
+        });
+        // a screen view drew comes from an engine under the runtime
+        // directory, so the guard's marker has a holder to match
+        if shown {
+            let _ = self._servers.held();
+        }
+        shown
     }
 
     /// Whether `text` leaves the screen and stays off it for
@@ -261,15 +261,6 @@ fn running_process(pid: u32) -> bool {
             let stat = String::from_utf8_lossy(&out.stdout);
             !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
         })
-}
-
-/// The command line of `pid`, through `ps`.
-fn command_of(pid: u32) -> String {
-    Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-        .unwrap_or_default()
 }
 
 /// Waits until `pid` has exited.

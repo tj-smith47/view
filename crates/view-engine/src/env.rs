@@ -614,6 +614,16 @@ fn build_target_dir() -> PathBuf {
     root.join("target")
 }
 
+/// Where an isolated engine's socket directories go
+/// ([`crate::SocketDir::isolated`]): under the build tree, so a test or a
+/// harness never writes into the runtime directory a person's own editors
+/// share, and short enough that a socket under it fits macOS's 104-byte
+/// limit from any ordinary checkout.
+#[must_use]
+pub fn isolated_socket_root() -> PathBuf {
+    build_target_dir().join("view-run")
+}
+
 /// The directory a hermetic child receives as its `HOME`
 /// ([`HERMETIC_HOME_VAR`]), prepared by [`prepare_hermetic_home`] at the
 /// same funnels that prepare [`empty_search_path`].

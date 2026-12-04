@@ -371,7 +371,8 @@ impl SpecSession {
     /// Spawns an isolated engine, attaches a UI and installs the quiesce
     /// protocol's hooks.
     fn spawn() -> Result<Self, OracleError> {
-        let mut engine = Engine::spawn(EngineConfig::isolated())?;
+        // on the runtime directory's filesystem, where view's own engine listens
+        let mut engine = Engine::spawn(EngineConfig::isolated().with_isolated_sockets(false))?;
         let (sink, _unused_rx) = sync_channel(64);
         let (pump, _cutover) = engine.start_pump(sink);
         engine

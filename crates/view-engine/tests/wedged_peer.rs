@@ -16,19 +16,30 @@ use view_engine::{EngineError, EngineHandle};
 
 mod common;
 
+/// A child killed and reaped on drop: the fixture never exits on its own.
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn request_timeout_bounds_write_phase_against_wedged_peer() {
     // the hang fixture never touches stdin or stdout and blocks until
     // killed: exactly the "peer never reads stdin" shape this test needs,
     // reused rather than duplicated as a second fixture.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_view-engine-hang-fixture"))
+    let child = Command::new(env!("CARGO_BIN_EXE_view-engine-hang-fixture"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let stdin = child.stdin.take().unwrap();
+    let mut child = Killed(child);
+    let stdout = child.0.stdout.take().unwrap();
+    let stdin = child.0.stdin.take().unwrap();
     let (handle, _notifications) = EngineHandle::start(stdout, stdin);
 
     // well over the ~64 KiB default pipe buffer, so the writer thread's
@@ -57,7 +68,4 @@ fn request_timeout_bounds_write_phase_against_wedged_peer() {
          plus round-trip slack, the {bound:?} bound; the write phase is \
          leaking outside the timeout again"
     );
-
-    let _ = child.kill();
-    let _ = child.wait();
 }

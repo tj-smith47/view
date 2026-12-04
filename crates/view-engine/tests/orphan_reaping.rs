@@ -67,7 +67,7 @@ fn the_intermediate_parent() {
     // its own full length on a host other suites share. The two endings this
     // file measures run no destructor at all, so the guard reaches only the
     // paths where the case itself gave up
-    let untied = EndedOnDrop(untied.id());
+    let untied = EndedOnDrop::new(untied.id());
     // typed rather than requested: a blocking request for work that never
     // returns could not be waited on and then reported
     engine
@@ -88,7 +88,7 @@ fn the_intermediate_parent() {
     }
     let mut stderr = std::io::stderr();
     writeln!(stderr, "{PID_MARKER}{}", engine.pid()).unwrap();
-    writeln!(stderr, "{UNTIED_MARKER}{}", untied.0).unwrap();
+    writeln!(stderr, "{UNTIED_MARKER}{}", untied.pid()).unwrap();
     stderr.flush().unwrap();
     let mut byte = [0_u8; 1];
     let _ = std::io::stdin().read(&mut byte);
@@ -114,6 +114,8 @@ fn a_wedged_engine_is_ended_by(end: fn(&mut std::process::Child), ending: &str) 
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    // ended here on a failed case, before the ending below runs
+    let mut parent_guard = EndedOnDrop::new(parent.id());
     let mut reported = std::io::BufReader::new(parent.stderr.take().unwrap())
         .lines()
         .map_while(Result::ok);
@@ -127,15 +129,23 @@ fn a_wedged_engine_is_ended_by(end: fn(&mut std::process::Child), ending: &str) 
             .unwrap_or_else(|| panic!("the intermediate must report {marker}"))
     };
     let engine_pid = pid_after(PID_MARKER);
-    let untied = EndedOnDrop(pid_after(UNTIED_MARKER));
+    // the engine the case exists to see end, ended here when it does not
+    let mut engine_guard = EndedOnDrop::new(engine_pid);
+    let mut untied = EndedOnDrop::new(pid_after(UNTIED_MARKER));
+    let engine_alive = common::pid_running(engine_pid);
+    if !engine_alive {
+        engine_guard.disarm();
+    }
     assert!(
-        common::pid_running(engine_pid),
+        engine_alive,
         "the engine was already gone before its parent was \
          ended, so nothing below is evidence about the ending"
     );
 
     end(&mut parent);
     parent.wait().unwrap();
+    // reaped, so its pid is free for any process to take
+    parent_guard.disarm();
 
     // asks whether the engine still runs: once killed it is reparented, and
     // its table entry stands until a reaper the host's load may starve
@@ -152,10 +162,15 @@ fn a_wedged_engine_is_ended_by(end: fn(&mut std::process::Child), ending: &str) 
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    // gone, so its pid may already name another process
+    engine_guard.disarm();
     // read before the guard ends it, asserted after: the reading is the
     // evidence and the ending is the cleanup, and one of them has to run
     // whether the other passes or not
-    let untied_alive = common::pid_running(untied.0);
+    let untied_alive = common::pid_running(untied.pid());
+    if !untied_alive {
+        untied.disarm();
+    }
     assert!(
         untied_alive,
         "a child the parent spawned without a tie went with it ({ending}): \
@@ -181,16 +196,34 @@ fn long_running() -> std::process::Command {
     command
 }
 
-/// Ends the process it names when the case leaves, however the case leaves.
+/// Ends the process it names when the case leaves, however the case leaves,
+/// unless the case saw that process end first.
 ///
 /// By pid on both sides of the pin: in the intermediate a `Child` is in hand
 /// but must not be waited on, and in the driver the process is one the case
 /// never spawned itself.
-struct EndedOnDrop(u32);
+struct EndedOnDrop(Option<u32>);
+
+impl EndedOnDrop {
+    fn new(pid: u32) -> Self {
+        Self(Some(pid))
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.unwrap_or_default()
+    }
+
+    /// Signals nothing on drop: a pid whose process is gone can be reused.
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
 
 impl Drop for EndedOnDrop {
     fn drop(&mut self) {
-        end_pid(self.0);
+        if let Some(pid) = self.0 {
+            end_pid(pid);
+        }
     }
 }
 

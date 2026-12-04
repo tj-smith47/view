@@ -179,7 +179,7 @@ impl RawUi {
         let cfg = EngineConfig::isolated();
         view_engine::env::prepare_empty_search_path().unwrap();
         view_engine::env::prepare_hermetic_home().unwrap();
-        let socket = view_engine::SocketDir::create();
+        let socket = view_engine::SocketDir::isolated();
         let mut command = Command::new(&cfg.nvim_bin);
         command.arg("--embed").args(&cfg.extra_args);
         if let Some(socket) = &socket {
@@ -199,14 +199,16 @@ impl RawUi {
         let stdout = child.stdout.take().unwrap();
         let stdin = child.stdin.take().unwrap();
         let (handle, notifications) = EngineHandle::start(stdout, stdin);
-        handle.ui_attach(COLS, ROWS, surfaces).unwrap();
-        Self {
+        // built before the attach, so a failed one still kills the child
+        let ui = Self {
             child,
             _socket: socket,
             handle,
             notifications,
             undecoded: Vec::new(),
-        }
+        };
+        ui.handle.ui_attach(COLS, ROWS, surfaces).unwrap();
+        ui
     }
 
     /// Drains every redraw notification the engine has queued for the step

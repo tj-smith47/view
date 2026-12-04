@@ -1226,6 +1226,9 @@ mod tests {
     }
 
     fn refused(cfg: &EngineConfig, slot: &SessionSlot) -> String {
+        // a server a refusal let through is ended on the panic below
+        let _server =
+            view_test_support::reap::Stray::holding(slot.socket().to_string_lossy()).if_started();
         match spawn_server(cfg, slot) {
             Ok(engine) => {
                 let _ = view_proc::kill_pid(engine.pid(), || true);
@@ -1271,6 +1274,10 @@ mod tests {
     #[test]
     fn a_session_spawn_kills_a_server_it_cannot_attach_to() {
         let dir = scratch("sess-noattach");
+        // every server started under the directory, ended on any exit path;
+        // the one started here is killed inside the spawn, so no point exists
+        // at which the test can see it running
+        let _servers = view_test_support::reap::Stray::holding_dir(dir.path()).if_started();
         let slot = allocate_in(dir.path(), "work").unwrap();
         let recorded = dir.path().join("started");
         let bin =
@@ -1384,6 +1391,8 @@ mod tests {
     #[test]
     fn two_sessions_started_at_once_under_one_name_get_a_name_each() {
         let dir = scratch("sess-race");
+        // every server started under the directory, ended on any exit path
+        let servers = view_test_support::reap::Stray::holding_dir(dir.path());
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
         let starts: Vec<_> = (0..2)
             .map(|_| {
@@ -1401,6 +1410,7 @@ mod tests {
             })
             .collect();
         let started: Vec<_> = starts.into_iter().map(|t| t.join().unwrap()).collect();
+        servers.assert_held();
         let _guards: Vec<_> = started
             .iter()
             .filter_map(|(_, pid)| pid.as_ref().ok().map(|&pid| Started(pid)))
@@ -1578,6 +1588,9 @@ mod tests {
     fn a_server_still_starting_and_its_restart_each_ask_view_vim_enter_once() {
         let dir = scratch("sess-vim-enter");
         let slot = allocate_in(dir.path(), "work").unwrap();
+        // the server `:restart` starts takes this socket before any pid of
+        // it is known
+        let servers = view_test_support::reap::Stray::holding(slot.socket().to_string_lossy());
         let cfg = EngineConfig::isolated()
             .with_late_attach(80, 24)
             .with_session(slot.clone());
@@ -1607,6 +1620,7 @@ mod tests {
             "no restarted server answered"
         );
         let _restarted = Started(new.unwrap());
+        servers.assert_held();
         drop((engine, pump));
         let (_engine, _pump, asked) = readied(slot.socket());
         assert_eq!(

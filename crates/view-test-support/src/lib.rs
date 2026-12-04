@@ -30,6 +30,8 @@
 //! `[dev-dependencies]` entry adds no edge to the direction
 //! `scripts/audit-deps.sh` enforces.
 
+#[cfg(unix)]
+pub mod reap;
 pub mod rust_source;
 pub mod wide_term;
 

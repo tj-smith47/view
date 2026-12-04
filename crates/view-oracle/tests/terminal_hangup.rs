@@ -57,6 +57,14 @@ fn engine_child_of(_pid: u32) -> Option<u32> {
     None
 }
 
+/// The socket `pid` was started to listen on.
+fn listen_path(pid: u32) -> Option<String> {
+    let line = view_test_support::reap::command_line(pid)?;
+    let mut args = line.split_whitespace();
+    args.find(|&arg| arg == "--listen")?;
+    args.next().map(str::to_owned)
+}
+
 /// Whether the OS still holds a process-table entry for `pid`.
 #[cfg(target_os = "linux")]
 fn still_running(pid: u32) -> bool {
@@ -104,7 +112,10 @@ fn a_session_whose_pty_master_closed_ends_instead_of_spinning() {
     cmd.stdout(slave_dup("stdout"));
     cmd.stderr(slave_dup("stderr"));
     // no setsid and no TIOCSCTTY on purpose: see this file's module doc
-    let mut child = cmd.spawn().expect("spawn view on the hand-rolled pty");
+    let child = cmd.spawn().expect("spawn view on the hand-rolled pty");
+    // killed and reaped on drop, so the failure this test exists to catch
+    // leaves no view behind
+    let mut child = view_test_support::reap::ChildGuard::new(child, "view");
     // the child owns its own dups; a copy left open here would keep the pty
     // from ever hanging up
     drop(pty.slave);
@@ -167,12 +178,16 @@ fn a_session_whose_pty_master_closed_ends_instead_of_spinning() {
         std::thread::sleep(view_test_support::host_deadline(Duration::from_millis(10)));
     };
     let rendered = screen.screen().contents();
+    // the engine is the view's child, so a failed case ends it here; its
+    // socket path is a marker no other process names
+    let mut engine_guard =
+        engine.and_then(|pid| Some(view_test_support::reap::Stray::new(pid, listen_path(pid)?)));
 
     drop(master);
 
     let leave_by = Instant::now() + view_test_support::host_deadline(LEAVES);
     let status = loop {
-        if let Some(status) = child.try_wait().expect("wait on the session") {
+        if let Some(status) = child.child().try_wait().expect("wait on the session") {
             break status;
         }
         assert!(
@@ -205,6 +220,10 @@ fn a_session_whose_pty_master_closed_ends_instead_of_spinning() {
             );
             std::thread::sleep(view_test_support::host_deadline(Duration::from_millis(10)));
         }
+    }
+    // gone, so its pid may already name another process
+    if let Some(guard) = engine_guard.as_mut() {
+        guard.disarm();
     }
     #[cfg(not(target_os = "linux"))]
     let _ = engine;

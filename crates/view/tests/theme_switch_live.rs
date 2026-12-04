@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
 use view_oracle::PtySession;
+use view_test_support::reap::Stray;
 use view_test_support::{host_deadline, ScratchDir};
 
 const COLS: u16 = 100;
@@ -68,19 +69,11 @@ struct EngineFacts {
     pid: u32,
 }
 
-/// Kills the engine by pid on drop. The engine runs in a session of its own,
-/// so the group kill the pty session sends view does not reach it. Declared
-/// after the session, so it runs first, while view still holds the engine's
-/// pid and no other process can have been given it.
-struct EngineGuard(u32);
-
-impl Drop for EngineGuard {
-    fn drop(&mut self) {
-        let _ = Command::new("kill")
-            .args(["-KILL", &self.0.to_string()])
-            .stderr(Stdio::null())
-            .status();
-    }
+/// A guard killing the engine on drop while its command line still names
+/// its socket. The engine runs in a session of its own, so the group kill
+/// the pty session sends view does not reach it.
+fn engine_guard(engine: &EngineFacts) -> Stray {
+    Stray::new(engine.pid, engine.servername.as_str())
 }
 
 /// The config line that applies `scheme`.
@@ -506,9 +499,9 @@ fn an_outside_colorscheme_change_rethemes_a_running_view() {
     let mut cold = launch("theme-switch-cold", &colorscheme(AFTER));
     let engine = running.wait_started();
     let view_pid = running.session.pid().expect("view's pid");
-    let _engine_guard = EngineGuard(engine.pid);
+    let _engine_guard = engine_guard(&engine);
     let cold_engine = cold.wait_started();
-    let _cold_guard = EngineGuard(cold_engine.pid);
+    let _cold_guard = engine_guard(&cold_engine);
 
     // the address a switcher finds: the only default address under this
     // launch's runtime directory, named for the engine's pid and leading to
@@ -699,7 +692,7 @@ fn an_outside_colorscheme_change_rethemes_a_running_view() {
 fn a_launch_with_no_colorscheme_draws_its_frame_in_one_scheme_from_the_first() {
     let mut plain = launch("theme-launch-plain", "");
     let engine = plain.wait_started();
-    let _guard = EngineGuard(engine.pid);
+    let _guard = engine_guard(&engine);
     let settled = settled_chrome(&mut plain.session);
     let (judged, mixed) = mixed_launch_frames(&mut plain, &settled);
     assert!(judged > 0, "no launch frame drew the frame");
@@ -725,9 +718,9 @@ fn a_user_colorscheme_handler_is_painted_with_the_scheme_it_follows() {
         &format!("{transparent}{}", colorscheme(AFTER)),
     );
     let engine = running.wait_started();
-    let _engine_guard = EngineGuard(engine.pid);
+    let _engine_guard = engine_guard(&engine);
     let cold_engine = cold.wait_started();
-    let _cold_guard = EngineGuard(cold_engine.pid);
+    let _cold_guard = engine_guard(&cold_engine);
 
     let mut mixes = Vec::new();
     let before = settled_chrome(&mut running.session);

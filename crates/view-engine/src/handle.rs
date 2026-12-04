@@ -1699,7 +1699,7 @@ fn encode_message(msg: &RpcMessage) -> Result<Vec<u8>, EngineError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::decode::{
         decode_accent_probe_reply, decode_float_rows_reply, decode_hl_probe_reply,
@@ -1778,11 +1778,19 @@ mod tests {
         (h, pump, peer_read, peer_write)
     }
 
+    /// Writes the request `method` with the params nvim's own call sends:
+    /// the leader for `view_vim_enter`, the exit status and reason for
+    /// `view_leaving`, none for anything else.
     fn write_request(peer_write: &mut impl Write, msgid: u32, method: &str) {
+        let params = match method {
+            "view_vim_enter" => vec![Value::Nil],
+            "view_leaving" => vec![Value::from(0), Value::from("")],
+            _ => vec![],
+        };
         let req = RpcMessage::Request {
             msgid,
             method: method.to_owned(),
-            params: vec![],
+            params,
         };
         rmpv::encode::write_value(peer_write, &req.to_value()).unwrap();
         peer_write.flush().unwrap();
@@ -1986,7 +1994,7 @@ mod tests {
         let req = RpcMessage::Request {
             msgid: 15,
             method: "view_leaving".to_owned(),
-            params: vec![Value::from(3)],
+            params: vec![Value::from(3), Value::from("")],
         };
         rmpv::encode::write_value(&mut peer_write, &req.to_value()).unwrap();
         peer_write.flush().unwrap();
@@ -2718,10 +2726,10 @@ mod tests {
 
     /// Every diagnostic line this test binary's engines wrote, once
     /// [`capture_diagnostics`] has installed the sink.
-    static DIAGNOSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    pub(crate) static DIAGNOSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     /// Installs the sink [`DIAGNOSED`] collects from.
-    fn capture_diagnostics() {
+    pub(crate) fn capture_diagnostics() {
         crate::set_diagnostics(|line| {
             DIAGNOSED
                 .lock()

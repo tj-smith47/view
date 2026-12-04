@@ -15,12 +15,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
+use view_test_support::reap::Stray;
 use view_test_support::{host_deadline, ScratchDir};
 
 use crate::compat::CompatSession;
@@ -144,47 +145,42 @@ impl Far {
     }
 }
 
-/// Kills, when the test ends on any path, every nvim server this side's
-/// probes have reported and the one its session's pid file names, since a
-/// detachable or restarted server is no child of the pty and outlives its
-/// process group.
+/// Kills, when the test ends on any path, every server this side's probes
+/// have reported and the one its session's pid file names, while its
+/// command line still names the session's socket, since a detachable or
+/// restarted server is no child of the pty and outlives its process group.
 #[derive(Default)]
 struct ServerGuard {
-    seen: Vec<u32>,
+    socket: String,
+    seen: Vec<Stray>,
     /// Read at the drop, so a server no probe reached before a failure is
     /// still stopped.
-    pid_file: Option<PathBuf>,
+    pid_file: PathBuf,
 }
 
 impl ServerGuard {
+    fn on(socket: &Path) -> Self {
+        Self {
+            socket: socket.display().to_string(),
+            seen: Vec::new(),
+            pid_file: socket.with_extension("pid"),
+        }
+    }
+
     fn note(&mut self, pid: u32) {
-        if !self.seen.contains(&pid) {
-            self.seen.push(pid);
+        if !self.seen.iter().any(|stray| stray.pid() == Some(pid)) {
+            self.seen.push(Stray::new(pid, self.socket.as_str()));
         }
     }
 }
 
 impl Drop for ServerGuard {
     fn drop(&mut self) {
-        let named = self
-            .pid_file
-            .as_ref()
-            .and_then(|file| std::fs::read_to_string(file).ok())
+        let named = std::fs::read_to_string(&self.pid_file)
+            .ok()
             .and_then(|text| text.trim().parse().ok());
         if let Some(pid) = named {
             self.note(pid);
-        }
-        for pid in &self.seen {
-            let command = Command::new("ps")
-                .args(["-o", "command=", "-p", &pid.to_string()])
-                .output()
-                .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-                .unwrap_or_default();
-            if command.contains("nvim") {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .status();
-            }
         }
     }
 }
@@ -199,6 +195,9 @@ struct Side {
     view: Option<CompatSession>,
     // declared after `view`, so the server outlives the pty's own teardown
     guard: ServerGuard,
+    /// Every server listening under this side's runtime directories, the
+    /// one a `:restart` starts before any probe reaches it included.
+    _under: Vec<Stray>,
 }
 
 impl Side {
@@ -208,15 +207,21 @@ impl Side {
         std::fs::write(home.join("init.lua"), INIT).unwrap();
         std::fs::create_dir_all(home.join("work")).unwrap();
         std::fs::write(home.join("work").join(FILE), file_text()).unwrap();
+        let far = remote.then(|| Far::new(label));
+        let under = std::iter::once(&runtime)
+            .chain(far.as_ref().map(|far| &far.runtime))
+            .map(|dir| Stray::holding_dir(dir.path()))
+            .collect();
         let mut side = Self {
             label,
             home,
             runtime,
-            far: remote.then(|| Far::new(label)),
+            far,
             view: None,
             guard: ServerGuard::default(),
+            _under: under,
         };
-        side.guard.pid_file = Some(side.socket().with_extension("pid"));
+        side.guard = ServerGuard::on(&side.socket());
         side
     }
 
@@ -319,6 +324,11 @@ impl Side {
     fn guard_server(&mut self) {
         let pid = self.probe("getpid()").parse().unwrap();
         self.guard.note(pid);
+        // the answering server runs under one of these directories, and
+        // view's forward or its engine under the other
+        for under in &self._under {
+            let _ = under.held();
+        }
     }
 
     /// Types `keys`, then a marker command, and waits until the server has

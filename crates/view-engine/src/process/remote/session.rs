@@ -241,9 +241,7 @@ mod tests {
         let rt = scratch.path().join("x".repeat(100));
         let nvim = EngineConfig::default().nvim_bin;
         let out = launch(&rt, "work", "", nvim.to_str().unwrap(), &["--clean"]);
-        if let [_, pid, sock] = lines(&out).as_slice() {
-            quit(Path::new(sock), pid.parse().unwrap());
-        }
+        let _server = started(&out);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(err.lines().count(), 1, "{err}");
@@ -258,9 +256,7 @@ mod tests {
         std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o777)).unwrap();
         let nvim = EngineConfig::default().nvim_bin;
         let out = launch(&rt, "work", "", nvim.to_str().unwrap(), &["--clean"]);
-        if let [_, pid, sock] = lines(&out).as_slice() {
-            quit(Path::new(sock), pid.parse().unwrap());
-        }
+        let _server = started(&out);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(err.lines().count(), 1, "{err}");
@@ -280,6 +276,34 @@ mod tests {
         while view_proc::pid_running(pid) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// The server a launch reported, asked to quit on drop and killed if it
+    /// has not: it runs detached, so nothing else ends it once the test
+    /// fails.
+    struct Started {
+        sock: PathBuf,
+        stray: view_test_support::reap::Stray,
+    }
+
+    impl Drop for Started {
+        fn drop(&mut self) {
+            if let Some(pid) = self.stray.pid() {
+                quit(&self.sock, pid);
+            }
+        }
+    }
+
+    /// Guards the server `out` reports, if it reports one.
+    fn started(out: &Output) -> Option<Started> {
+        let got = lines(out);
+        let [_, pid, sock] = got.as_slice() else {
+            return None;
+        };
+        Some(Started {
+            sock: PathBuf::from(sock),
+            stray: view_test_support::reap::Stray::new(pid.parse().ok()?, sock.as_str()),
+        })
     }
 
     /// The lines of the script's reply, those after [`FAR_REPLY_MARK`].
@@ -304,6 +328,7 @@ mod tests {
         let nvim = nvim.to_str().unwrap();
         let args = ["--clean"];
         let first = launch(&rt, "", src.to_str().unwrap(), nvim, &args);
+        let _first = started(&first);
         let got = lines(&first);
         assert!(first.status.success(), "{first:?}");
         let sessions = rt.join("view").join("sessions");
@@ -323,6 +348,7 @@ mod tests {
         assert!(!sessions.join("src.start").exists(), "the guard was kept");
         let file = src.join("notes.md");
         let second = launch(&rt, "", file.to_str().unwrap(), nvim, &args);
+        let _second = started(&second);
         let again = lines(&second);
         let mut started = vec![(sock.clone(), pid)];
         if let [_, pid2, sock2] = again.as_slice() {
@@ -356,10 +382,8 @@ mod tests {
             .unwrap();
         let nvim = EngineConfig::default().nvim_bin;
         let out = launch(&rt, "work", "", nvim.to_str().unwrap(), &["--clean"]);
+        let _server = started(&out);
         let got = lines(&out);
-        if let [_, pid, sock] = got.as_slice() {
-            quit(Path::new(sock), pid.parse().unwrap());
-        }
         assert_eq!(got.first().map(String::as_str), Some("work"), "{out:?}");
     }
 
@@ -372,9 +396,7 @@ mod tests {
         let nvim = EngineConfig::default().nvim_bin;
         for name in ["../x", "a b", "x\ny"] {
             let out = launch(&rt, name, "", nvim.to_str().unwrap(), &["--clean"]);
-            if let [_, pid, sock] = lines(&out).as_slice() {
-                quit(Path::new(sock), pid.parse().unwrap());
-            }
+            let _server = started(&out);
             assert_eq!(out.status.code(), Some(1), "{name:?}: {out:?}");
             assert!(out.stdout.is_empty(), "{name:?}");
         }
@@ -400,7 +422,7 @@ mod tests {
             let sock = scratch.path().join(format!("{name}.sock"));
             let file = scratch.path().join(format!("{name}.pid"));
             let entered = scratch.path().join(format!("{name}.entered"));
-            let mut server = std::process::Command::new(&nvim)
+            let server = std::process::Command::new(&nvim)
                 .args(["--clean", "--headless", "--listen"])
                 .arg(&sock)
                 .args(["--cmd", SESSION_PID_FILE])
@@ -416,6 +438,8 @@ mod tests {
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
+            let mut server =
+                view_test_support::reap::ChildGuard::new(server, sock.to_string_lossy());
             let pid = server.id().to_string();
             let deadline = std::time::Instant::now()
                 + view_test_support::host_deadline(Duration::from_secs(10));
@@ -436,7 +460,9 @@ mod tests {
             // is sent until the server has gone
             let deadline = std::time::Instant::now()
                 + view_test_support::host_deadline(Duration::from_secs(10));
-            while matches!(server.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+            while matches!(server.child().try_wait(), Ok(None))
+                && std::time::Instant::now() < deadline
+            {
                 let _ = crate::process::attach::write_once(
                     &sock,
                     "nvim_command",
@@ -445,8 +471,7 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(50));
             }
-            let _ = server.kill();
-            let _ = server.wait();
+            drop(server);
             assert_eq!(written.trim(), pid, "{name}: the server wrote no pid file");
             let left = std::fs::read_to_string(&file).ok();
             assert_eq!(left.as_deref().map(str::trim), other, "{name}");

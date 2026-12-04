@@ -16,6 +16,8 @@
 //! otherwise is outside it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use view_test_support::rust_source::{blank_non_code, closing};
 
@@ -1231,4 +1233,468 @@ fn a_method_named_like_a_helper() {
         ],
         "a socket put by a helper of another file, and only those"
     );
+}
+
+/// What starts an editor that is no child of the test, as written in test
+/// code: a typed `:restart`, whose server the old one starts, a detachable
+/// session, whose server outlives view, and the calls that start a server
+/// detached or on the far side of a launch.
+const UNPARENTED_STARTS: &[&str] = &[
+    "command(\"restart",
+    "issue(\"restart",
+    "stop_after(\"restart",
+    "stop_after(\"noautocmd restart",
+    ":restart",
+    "| restart\"",
+    "\"--detachable\"",
+    "\"--session\"",
+    "spawn_detached(",
+    "spawn_server(",
+    "launch_remote(",
+];
+
+/// The guards that end such an editor on every exit path, a failed
+/// assertion included.
+const REAPING_GUARDS: &[&str] = &[
+    "Stray::holding(",
+    "Stray::holding_dir(",
+    "Stray::new(",
+    "StrayLedger::new(",
+    "ServerGuard::new(",
+];
+
+/// A file holding an [`UNPARENTED_STARTS`] site whose function binds no
+/// [`REAPING_GUARDS`] guard, as (path under `crates/`, a token the file holds that the
+/// grounds rest on, the grounds): an editor ended by a guard of the file's
+/// own, or a site that starts no editor.
+const DECLARED_STARTS: &[(&str, &str, &str)] = &[
+    (
+        "view/src/main.rs",
+        "Cli::parse_from(",
+        "parses the session flags and starts nothing",
+    ),
+    (
+        "view/src/sessions.rs",
+        "parse_from(",
+        "parses the session flags and starts nothing",
+    ),
+    (
+        "view-proc/src/lib.rs",
+        "Command::new(\"sleep\")",
+        "detaches a `sleep` or a shell, which the test kills itself",
+    ),
+    (
+        "view-bench/src/scenarios/reattach.rs",
+        "fn the_session_flag_stands_ahead_of_the_file_operand(",
+        "asserts the arguments a bench session's spec carries and starts nothing",
+    ),
+    (
+        "view-harness/src/bin/bench/taps_rows.rs",
+        "fn only_the_detachable_row_types_its_input_over_a_session(",
+        "asserts the arguments a bench session's spec carries and starts nothing",
+    ),
+];
+
+#[test]
+fn every_test_starting_an_editor_it_does_not_parent_reaps_it() {
+    let mut unreaped_sites = Vec::new();
+    let mut used = vec![0_usize; DECLARED_STARTS.len()];
+    let sources = common::workspace_test_sources();
+    let holders = guard_holders(&sources);
+    for (name, text) in sources {
+        if name == SELF_SOURCE {
+            continue;
+        }
+        let sites = unreaped(&name, &text, &holders);
+        if sites.is_empty() {
+            continue;
+        }
+        match DECLARED_STARTS.iter().position(|(file, ..)| *file == name) {
+            Some(at) if text.contains(DECLARED_STARTS[at].1) => used[at] += 1,
+            _ => unreaped_sites.extend(sites),
+        }
+    }
+    assert!(
+        unreaped_sites.is_empty(),
+        "a function naming a start of an editor the test does not parent \
+         (a restart, a detachable or session launch, a detached or remote \
+         spawn) binds no reaping guard in its own body; bind a \
+         `view_test_support::reap::Stray::holding` on the editor's socket, \
+         or `Stray::holding_dir` on its runtime directory, before the \
+         start:\n{}",
+        unreaped_sites.join("\n")
+    );
+    let unused: Vec<_> = DECLARED_STARTS
+        .iter()
+        .zip(&used)
+        .filter(|(_, used)| **used == 0)
+        .map(|((file, guard, _), _)| format!("{file}: {guard}"))
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "a declared start names a file with no unparented start, or a token \
+         the file no longer holds; remove it:\n{}",
+        unused.join("\n")
+    );
+}
+
+#[test]
+fn the_reaping_rule_reads_a_planted_site() {
+    let bare = "fn t() {\n    let _ = engine.handle.command(\"restart\");\n}\n";
+    assert_eq!(
+        unreaped("planted.rs", bare, &[]),
+        ["planted.rs:2: command(\"restart"]
+    );
+    let guarded = format!(
+        "fn t() {{\n    let _g = Stray::holding(sock);\n{}",
+        &bare[9..]
+    );
+    assert!(unreaped("planted.rs", &guarded, &[]).is_empty());
+    let guarded_elsewhere = format!("fn g() {{\n    let _g = Stray::holding(sock);\n}}\n{bare}");
+    assert_eq!(
+        unreaped("planted.rs", &guarded_elsewhere, &[]),
+        ["planted.rs:5: command(\"restart"]
+    );
+    let held = guard_holders(&[("held.rs".to_owned(), guarded_elsewhere.clone())]);
+    assert_eq!(held, ["g"]);
+    let through_a_holder = bare.replace("    let _ =", "    g();\n    let _ =");
+    assert!(unreaped("planted.rs", &through_a_holder, &held).is_empty());
+    let through_a_helper = format!(
+        "fn h() {{\n    g();\n}}\n{}",
+        bare.replace("    let _ =", "    h();\n    let _ =")
+    );
+    assert!(unreaped("planted.rs", &through_a_helper, &held).is_empty());
+    let held_type = "struct Launch {\n    _servers: Stray,\n}\n";
+    let held = guard_holders(&[("held.rs".to_owned(), held_type.to_owned())]);
+    assert_eq!(held, ["Launch"]);
+    let method = format!("impl Launch {{\n{bare}}}\n");
+    assert!(unreaped("planted.rs", &method, &held).is_empty());
+    let unrelated = "// a `:restart` in a comment\nrecovery::restart_engine(a);\n";
+    assert!(unreaped("planted.rs", unrelated, &[]).is_empty());
+}
+
+/// Every `Stray::if_started` guard per file, as (path under `crates/`, how
+/// many, the grounds): a guard whose drop proves nothing, since the test
+/// never sees its process running, so its marker is checked by no run.
+const UNPROVEN_GUARDS: &[(&str, usize, &str)] = &[
+    (
+        "view-engine/src/sessions.rs",
+        2,
+        "a refused spawn starts no server, and the one a failed attach \
+         started is killed inside the spawn",
+    ),
+    (
+        "view/tests/common/sessions.rs",
+        2,
+        "a launch with no session, or a refused one, starts no server; \
+         both directory guards are proven against each running server a \
+         session pid file names",
+    ),
+    (
+        "view/tests/sessions_live.rs",
+        1,
+        "every refusal is of a launch that starts no server",
+    ),
+    (
+        "view-test-support/src/reap.rs",
+        1,
+        "the test of the guard itself",
+    ),
+];
+
+#[test]
+fn every_guard_left_unproven_is_declared_with_its_grounds() {
+    let mut found: Vec<(String, usize)> = common::workspace_test_sources()
+        .into_iter()
+        .filter(|(name, _)| name != SELF_SOURCE)
+        .map(|(name, text)| (name, blank_non_code(&text).matches(".if_started()").count()))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    found.sort();
+    let mut declared: Vec<(String, usize)> = UNPROVEN_GUARDS
+        .iter()
+        .map(|(file, count, _)| ((*file).to_owned(), *count))
+        .collect();
+    declared.sort();
+    assert_eq!(
+        found, declared,
+        "a reaping guard made with `if_started` fails no run when its marker \
+         names nothing; call `held` or `assert_held` where its process runs, \
+         or declare the file's count in UNPROVEN_GUARDS with the grounds"
+    );
+}
+
+/// The guard types a struct's field can hold.
+const GUARD_TYPES: &[&str] = &["Stray", "StrayLedger", "ServerGuard"];
+
+/// Every name in `sources` that holds a [`REAPING_GUARDS`] guard itself: a
+/// struct with a field of a [`GUARD_TYPES`] type, and a function whose body
+/// binds a guard, recorded by its `impl`'s type where it has one, since a
+/// method's own name (`new`) says nothing of its type.
+fn guard_holders(sources: &[(String, String)]) -> Vec<String> {
+    let mut names = Vec::new();
+    for (_, text) in sources {
+        let code = blank_non_code(text);
+        names.extend(functions(&code).into_iter().filter_map(|(named, body)| {
+            REAPING_GUARDS
+                .iter()
+                .any(|guard| body.contains(guard))
+                .then_some(named)
+        }));
+        for (start, _) in code.match_indices("struct ") {
+            let named: String = code[start + 7..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if let Some((open, close)) = body_after(&code, start) {
+                if GUARD_TYPES
+                    .iter()
+                    .any(|ty| holds_word(&code[open..close], ty))
+                {
+                    names.push(named);
+                }
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// `holders`, with every function of blanked `code` that names one, and
+/// every function naming one of those, added: a helper of the same file
+/// that calls a guarding helper holds its guard too.
+fn file_holders(code: &str, holders: &[String]) -> Vec<String> {
+    let functions = functions(code);
+    let mut names = holders.to_vec();
+    loop {
+        let before = names.len();
+        for (named, body) in &functions {
+            if !names.contains(named) && names.iter().any(|held| holds_word(body, held)) {
+                names.push(named.clone());
+            }
+        }
+        if names.len() == before {
+            return names;
+        }
+    }
+}
+
+/// Every function of blanked `code` with a body, as (its `impl`'s type, or
+/// its own name outside one, its signature and body).
+fn functions(code: &str) -> Vec<(String, &str)> {
+    code.match_indices("fn ")
+        .filter_map(|(start, _)| {
+            let (_, close) = body_after(code, start)?;
+            let named = impl_type(code, start).unwrap_or_else(|| {
+                code[start + 3..]
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect()
+            });
+            (!named.is_empty()).then_some((named, &code[start..close]))
+        })
+        .collect()
+}
+
+/// The type of the innermost `impl` block in blanked `code` holding `at`.
+fn impl_type(code: &str, at: usize) -> Option<String> {
+    code.match_indices("impl")
+        // an item's `impl` opens its line; one in a signature is a type
+        .filter(|(start, _)| {
+            let line = code[..*start].rfind('\n').map_or(0, |n| n + 1);
+            *start < at && code[line..*start].trim().is_empty()
+        })
+        .filter_map(|(start, _)| {
+            let (open, close) = body_after(code, start)?;
+            (open < at && at < close).then_some((start, open))
+        })
+        .last()
+        .map(|(start, open)| {
+            let head = &code[start + 4..open];
+            let ty = head.rsplit(" for ").next().unwrap_or(head).trim_start();
+            let ty = ty.strip_prefix('<').map_or(ty, |rest| {
+                rest.split_once('>')
+                    .map_or(rest, |(_, after)| after)
+                    .trim_start()
+            });
+            ty.chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect()
+        })
+}
+
+/// Whether `code` holds `word` with no identifier character on either side.
+fn holds_word(code: &str, word: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices(word).any(|(at, _)| {
+        !code[..at].chars().next_back().is_some_and(ident)
+            && !code[at + word.len()..].chars().next().is_some_and(ident)
+    })
+}
+
+/// Every [`UNPARENTED_STARTS`] site in the test code `text` of `name` whose
+/// innermost enclosing function neither binds a [`REAPING_GUARDS`] guard
+/// nor names one of `holders` ([`guard_holders`]), or a function of this
+/// file that does, in its signature or body, and sits in no `impl` of one,
+/// as `name:line: token`. A token after `//` on its line is a comment's.
+fn unreaped(name: &str, text: &str, holders: &[String]) -> Vec<String> {
+    let code = blank_non_code(text);
+    let holders = file_holders(&code, holders);
+    let in_holder_impl = |at: usize| impl_type(&code, at).is_some_and(|ty| holders.contains(&ty));
+    let guarded = |at: usize| {
+        enclosing_function(&code, at).is_some_and(|(_, open, close)| {
+            // the signature counts: a fixture passed in holds its guard
+            let head = code[..open].rfind("fn ").unwrap_or(open);
+            let body = &code[head..close];
+            REAPING_GUARDS.iter().any(|guard| body.contains(guard))
+                || holders.iter().any(|h| holds_word(body, h))
+        }) || in_holder_impl(at)
+    };
+    let mut sites: Vec<(usize, &str)> = UNPARENTED_STARTS
+        .iter()
+        .flat_map(|token| text.match_indices(token).map(|(at, _)| (at, *token)))
+        .filter(|(at, token)| {
+            let word = token.ends_with(|c: char| c.is_alphanumeric());
+            let next = text[at + token.len()..].chars().next();
+            !(word && next.is_some_and(|c| c.is_alphanumeric() || c == '_'))
+        })
+        .filter(|(at, _)| {
+            let line_start = text[..*at].rfind('\n').map_or(0, |n| n + 1);
+            !text[line_start..*at].contains("//")
+        })
+        .filter(|(at, _)| !guarded(*at))
+        .collect();
+    sites.sort_unstable();
+    sites
+        .into_iter()
+        .map(|(at, token)| format!("{name}:{}: {token}", line_of(text, at)))
+        .collect()
+}
+
+/// This file, which quotes every token the walks above look for.
+const SELF_SOURCE: &str = "view-oracle/tests/nvim_sockets.rs";
+
+/// What writes into the runtime directory from test code: a socket
+/// directory made there, and an engine told to put its socket there.
+const RUNTIME_WRITES: &[&str] = &["SocketDir::create()", "with_isolated_sockets(false)"];
+
+/// A file that writes into the runtime directory from test code and hands
+/// none of its processes a scratch `XDG_RUNTIME_DIR`, as (path under
+/// `crates/`, the grounds).
+const RUNTIME_WRITERS: &[(&str, &str)] = &[];
+
+#[test]
+fn every_test_writing_into_the_runtime_directory_runs_under_a_scratch_one() {
+    let mut unscratched = Vec::new();
+    let mut used = vec![0_usize; RUNTIME_WRITERS.len()];
+    for (name, text) in common::workspace_test_sources() {
+        if name == SELF_SOURCE {
+            continue;
+        }
+        let sites = runtime_writes(&name, &text);
+        if sites.is_empty() {
+            continue;
+        }
+        match RUNTIME_WRITERS.iter().position(|(file, _)| *file == name) {
+            Some(at) => used[at] += 1,
+            None => unscratched.extend(sites),
+        }
+    }
+    assert!(
+        unscratched.is_empty(),
+        "a test file that makes a socket directory in the runtime directory \
+         (`SocketDir::create()`, `with_isolated_sockets(false)`, or an \
+         `Engine::spawn` of an inline `EngineConfig::default()`) sets no \
+         scratch `XDG_RUNTIME_DIR`, so it writes into the directory every \
+         editor of the person running it shares; use \
+         `view_engine::SocketDir::isolated` or `EngineConfig::isolated`, or \
+         re-execute the test with a scratch `XDG_RUNTIME_DIR`:\n{}",
+        unscratched.join("\n")
+    );
+    let unused: Vec<_> = RUNTIME_WRITERS
+        .iter()
+        .zip(&used)
+        .filter(|(_, used)| **used == 0)
+        .map(|((file, _), _)| (*file).to_string())
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "a runtime writer names a file that writes nothing there; remove \
+         it:\n{}",
+        unused.join("\n")
+    );
+}
+
+#[test]
+fn the_runtime_rule_reads_a_planted_site() {
+    let bare =
+        "fn t() {\n    let e = Engine::spawn(\n        EngineConfig::default(),\n    );\n}\n";
+    assert_eq!(
+        runtime_writes("planted.rs", bare),
+        ["planted.rs:2: Engine::spawn(EngineConfig::default())"]
+    );
+    let isolated = bare.replace("default()", "default().with_isolated_sockets(true)");
+    assert!(runtime_writes("planted.rs", &isolated).is_empty());
+    let remote = bare.replace("default()", "default().with_remote(spec)");
+    assert!(runtime_writes("planted.rs", &remote).is_empty());
+    let made = "fn t() {\n    let s = SocketDir::create();\n}\n";
+    assert_eq!(
+        runtime_writes("planted.rs", made),
+        ["planted.rs:2: SocketDir::create()"]
+    );
+    let scratch = format!("{made}fn p() {{ c.env(\"XDG_RUNTIME_DIR\", rt); }}\n");
+    assert!(runtime_writes("planted.rs", &scratch).is_empty());
+    let tuple = format!("{made}const E: (&str, &str) = (\"XDG_RUNTIME_DIR\", \"/r\");\n");
+    assert!(runtime_writes("planted.rs", &tuple).is_empty());
+    let read = format!("{made}fn p() {{ std::env::var(\"XDG_RUNTIME_DIR\"); }}\n");
+    assert_eq!(
+        runtime_writes("planted.rs", &read),
+        ["planted.rs:2: SocketDir::create()"]
+    );
+}
+
+/// Every place in the test code `text` of `name` that writes into the
+/// runtime directory, as `name:line: what`: a [`RUNTIME_WRITES`] token, or a
+/// local `Engine::spawn` of `EngineConfig::default()` left to that
+/// placement. None when the file sets `XDG_RUNTIME_DIR` for a process,
+/// through `.env("XDG_RUNTIME_DIR", ..)` or a `("XDG_RUNTIME_DIR", ..)` pair,
+/// which a re-executed copy of the test inherits; a read of it counts for
+/// nothing.
+fn runtime_writes(name: &str, text: &str) -> Vec<String> {
+    let code = blank_non_code(text);
+    let key = "\"XDG_RUNTIME_DIR\"";
+    let scratch = text.match_indices(key).any(|(at, _)| {
+        code.as_bytes().get(at) == Some(&b'"')
+            && code[..at].trim_end().ends_with('(')
+            && code[at + key.len()..].trim_start().starts_with(',')
+    });
+    if scratch {
+        return Vec::new();
+    }
+    let mut sites: Vec<(usize, String)> = RUNTIME_WRITES
+        .iter()
+        .flat_map(|token| {
+            code.match_indices(token)
+                .map(|(at, _)| (at, (*token).to_string()))
+        })
+        .collect();
+    for (at, _) in code.match_indices("Engine::spawn(") {
+        let open = at + "Engine::spawn".len();
+        let Some(close) = closing(&code, open) else {
+            continue;
+        };
+        let arg = &code[open..close];
+        if arg.contains("EngineConfig::default()")
+            && !arg.contains("with_isolated_sockets(true)")
+            && !arg.contains("with_remote(")
+        {
+            sites.push((at, "Engine::spawn(EngineConfig::default())".to_string()));
+        }
+    }
+    sites.sort();
+    sites
+        .into_iter()
+        .map(|(at, what)| format!("{name}:{}: {what}", line_of(text, at)))
+        .collect()
 }

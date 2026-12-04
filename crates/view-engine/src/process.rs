@@ -250,6 +250,11 @@ pub struct EngineConfig {
     /// [`isolated`](Self::isolated); set through
     /// [`with_default_address_link`](Self::with_default_address_link).
     default_address_link: bool,
+    /// Whether a local child's socket directory sits under
+    /// [`crate::env::isolated_socket_root`] in place of the runtime
+    /// directory. On for [`isolated`](Self::isolated), whose engine is no
+    /// editor a person runs, and off by default.
+    isolated_sockets: bool,
 }
 
 /// How long a spawn waits for the child's handshake, unless the config
@@ -299,6 +304,7 @@ impl Default for EngineConfig {
             bundled: None,
             remote: None,
             default_address_link: true,
+            isolated_sockets: false,
         }
     }
 }
@@ -366,6 +372,7 @@ impl EngineConfig {
             ],
             hermetic: true,
             default_address_link: false,
+            isolated_sockets: true,
             ..Self::default()
         }
     }
@@ -378,6 +385,16 @@ impl EngineConfig {
     #[must_use]
     pub fn with_default_address_link(mut self, link: bool) -> Self {
         self.default_address_link = link;
+        self
+    }
+
+    /// Whether a local child's socket directory sits under
+    /// [`crate::env::isolated_socket_root`] (`true`, as for
+    /// [`isolated`](Self::isolated)) or in the runtime directory (`false`,
+    /// as for [`default`](Self::default)).
+    #[must_use]
+    pub fn with_isolated_sockets(mut self, isolated: bool) -> Self {
+        self.isolated_sockets = isolated;
         self
     }
 
@@ -1164,11 +1181,7 @@ impl Engine {
     fn spawn_once(cfg: &EngineConfig, listen: bool) -> Result<Self, SpawnAttempt> {
         let remote = cfg.remote.is_some();
         let placed = listen && !socket::listens_by_caller(cfg);
-        let mut socket = if !placed || remote {
-            None
-        } else {
-            socket::SocketDir::create()
-        };
+        let mut socket = socket::placed_dir(cfg, listen);
         let mut command = build_command(cfg, socket.as_ref(), placed)?;
         // a remote child is its ssh client, whose standard error carries the
         // far side's
@@ -3638,7 +3651,11 @@ mod config_tests {
     #[cfg(not(unix))]
     #[test]
     fn a_spawn_on_a_named_pipe_platform_names_no_socket() {
-        let socket = socket::SocketDir::create();
+        assert!(
+            socket::placed_dir(&EngineConfig::default(), true).is_none(),
+            "a socket directory was made in the runtime directory for a named pipe"
+        );
+        let socket = socket::SocketDir::isolated();
         assert!(
             socket.is_none(),
             "a socket directory was made for a named pipe"

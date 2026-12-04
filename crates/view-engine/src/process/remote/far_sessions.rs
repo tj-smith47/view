@@ -647,6 +647,13 @@ mod tests {
             let reply =
                 String::from_utf8_lossy(after_mark(&out.stdout).unwrap_or_default()).into_owned();
             let started: Vec<&str> = reply.lines().collect();
+            let _server = match started.as_slice() {
+                [_, pid, sock] => Some(view_test_support::reap::Stray::new(
+                    pid.parse().unwrap(),
+                    *sock,
+                )),
+                _ => None,
+            };
             let listed = decode_list(&far_with(scratch.path(), Op::List, "", &env));
             if let [_, pid, sock] = started.as_slice() {
                 let _ = crate::process::attach::write_once(

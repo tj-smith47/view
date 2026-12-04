@@ -1035,7 +1035,10 @@ pub fn run_schedule(run: HangRun) -> Result<HangReport, OracleError> {
 
     let cfg = match (&dir, &file) {
         (Some(dir), Some(file)) => recoverable(dir, file),
-        _ => EngineConfig::isolated().with_shutdown_timeout(SHUTDOWN),
+        // in the runtime directory, as the recoverable arm's is
+        _ => EngineConfig::isolated()
+            .with_isolated_sockets(false)
+            .with_shutdown_timeout(SHUTDOWN),
     };
     let mut session = HangSession::spawn(cfg)?;
     session.model.supervision.auto_restart = run.auto_restart;
@@ -1081,7 +1084,10 @@ pub fn run_schedule(run: HangRun) -> Result<HangReport, OracleError> {
     let (mut session, restarted_after, recovered_line) = if requested {
         let cfg = match (&dir, &file) {
             (Some(dir), Some(file)) => recoverable(dir, file),
-            _ => EngineConfig::isolated().with_shutdown_timeout(SHUTDOWN),
+            // in the runtime directory, as the recoverable arm's is
+            _ => EngineConfig::isolated()
+                .with_isolated_sockets(false)
+                .with_shutdown_timeout(SHUTDOWN),
         };
         let (session, elapsed) = session.restart(cfg)?;
         let line = match &file {

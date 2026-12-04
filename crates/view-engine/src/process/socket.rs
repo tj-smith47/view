@@ -84,6 +84,31 @@ pub const REMOTE_SWEEP_BOUND: Duration = Duration::from_secs(1);
 /// after it.
 pub const REMOTE_SWEEP_POLL: Duration = Duration::from_millis(100);
 
+/// The socket directory a child of `cfg` is told to listen in, or `None`
+/// where it takes nvim's own default address: a remote child, one handed an
+/// address by its caller, and a retry with `listen` false. An isolated
+/// child left on that default address is logged, since its socket then sits
+/// in the runtime directory a person's own editors share.
+pub(super) fn placed_dir(cfg: &EngineConfig, listen: bool) -> Option<SocketDir> {
+    if cfg.remote.is_some() || listens_by_caller(cfg) {
+        return None;
+    }
+    if !cfg.isolated_sockets {
+        return listen.then(SocketDir::create).flatten();
+    }
+    let dir = listen.then(SocketDir::isolated).flatten();
+    // a named pipe leaves no file behind, so Windows has nothing to place
+    if dir.is_none() && cfg!(unix) {
+        crate::diagnose(|| {
+            format!(
+                "isolated socket placement fell back to nvim's default address (listen={listen}, root {})",
+                crate::env::isolated_socket_root().display()
+            )
+        });
+    }
+    dir
+}
+
 /// Whether `cfg`'s child is handed an address of its own: a `--listen` in
 /// its arguments, or [`LISTEN_VAR`] set by the caller's plan or, for a local
 /// child the plan leaves it to, by this process's environment. Such a child
@@ -147,12 +172,29 @@ impl SocketDir {
     #[cfg(unix)]
     #[must_use]
     pub fn create() -> Option<Self> {
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        Self::create_under(runtime_root()?, &SWEPT)
+    }
+
+    /// Makes a new directory as [`create`](Self::create) does, under
+    /// [`crate::env::isolated_socket_root`] in place of the runtime
+    /// directory: for an editor no person runs, a test's or a harness's,
+    /// whose socket a person's own scripts must never find.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn isolated() -> Option<Self> {
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        Self::create_under((crate::env::isolated_socket_root(), false), &SWEPT)
+    }
+
+    /// The directory under `root`, which is nvim's fallback when `nested`,
+    /// sweeping `root` once per `swept`.
+    #[cfg(unix)]
+    fn create_under((root, nested): (PathBuf, bool), swept: &std::sync::Once) -> Option<Self> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        static SWEPT: std::sync::Once = std::sync::Once::new();
 
-        let (root, nested) = runtime_root()?;
         let views = root.join("view");
         let seq = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = views.join(format!("{}.{seq}", std::process::id()));
@@ -183,7 +225,7 @@ impl SocketDir {
         if !(private(&root) && private(&views)) {
             return None;
         }
-        SWEPT.call_once(|| {
+        swept.call_once(|| {
             sweep(&views);
             sweep_default_sockets(&root, nested);
         });
@@ -194,6 +236,13 @@ impl SocketDir {
     #[cfg(not(unix))]
     #[must_use]
     pub fn create() -> Option<Self> {
+        None
+    }
+
+    /// No socket file outlives a Windows editor: its server is a named pipe.
+    #[cfg(not(unix))]
+    #[must_use]
+    pub fn isolated() -> Option<Self> {
         None
     }
 
@@ -496,6 +545,30 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn an_isolated_child_is_placed_under_the_isolated_root_or_logged() {
+        crate::handle::tests::capture_diagnostics();
+        let placed = placed_dir(&EngineConfig::isolated(), true).unwrap();
+        assert!(
+            placed
+                .socket()
+                .starts_with(crate::env::isolated_socket_root()),
+            "an isolated socket sits at {}",
+            placed.socket().display()
+        );
+        assert!(placed_dir(&EngineConfig::isolated(), false).is_none());
+        let logged = crate::handle::tests::DIAGNOSED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            logged
+                .iter()
+                .any(|line| line.contains("fell back to nvim's default address (listen=false")),
+            "the fallback left no log line: {logged:?}"
+        );
+    }
 
     #[test]
     fn the_remote_sweep_spends_the_bound_it_exports() {

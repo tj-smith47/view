@@ -32,7 +32,8 @@ from the raw `redraw` params there, before any decoding.
   directory the test removes.
 - Every UI child gets a `VimLeavePre` hook, passed as a `--cmd`. It writes a
   marker file, writes the pids of the server's children to a file of their
-  own, and sends a `view_leaving` notification on the stdio channel.
+  own, and sends view's `view_leaving` request on the stdio channel, which
+  the connection answers and records.
 - After the command, the capture lists every notification up to `EOF`. The
   screen updates every redraw carries are left out: `grid_*`, `hl_*`,
   `default_colors_set`, `option_set`, `mode_*`, `chdir`, `win_viewport` and
@@ -128,8 +129,8 @@ disk still holds its old text. The unsaved change is gone.
 old v:argv: nvim | --listen | <SOCK> | --cmd | <PID_NOTE> | --embed | --clean | -n | --cmd | set updatecount=0 | --cmd | <LEAVE_HOOK> | --cmd | let g:view_cmd_ran = 1
 :restart -> channel closed
 redraw restart ["<SOCK>"]
-notification view_leaving
 EOF
+recorded leave: Restarting { listen: "<SOCK>" }
 old server: exited
 VimLeavePre: fired
 restarted v:argv: nvim | --embed | --listen | <SOCK> | --cmd | <PID_NOTE> | --clean | -n | --cmd | set updatecount=0 | --cmd | <LEAVE_HOOK> | --cmd | let g:view_cmd_ran = 1
@@ -145,8 +146,9 @@ restarted parent is the old server: false
 restarted parent is the process that spawned the UI: false
 ```
 
-- `["restart", listen_addr]` arrives before the notification `VimLeavePre`
-  sends, and both arrive before `EOF`.
+- `["restart", listen_addr]` and the request `VimLeavePre` sends both arrive
+  before `EOF`. The connection records the leave as a restart to that
+  address.
 - `listen_addr` is the old server's own `--listen` path.
 - The new server is a new process. Its `v:argv` holds every argument of the
   old one, `--embed` and `--listen` included, with `--embed` moved to the

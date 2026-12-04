@@ -246,7 +246,7 @@ fn nvim_names(engine: &Path, home: &Path) -> Vec<Vec<String>> {
         ws_ypixel: 0,
     };
     rustix::termios::tcsetwinsize(&slave, size).unwrap();
-    let mut nvim = Command::new(engine)
+    let nvim = Command::new(engine)
         .args(["-u", "NONE", "-i", "NONE", "-n", "-c", &probe])
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -262,6 +262,7 @@ fn nvim_names(engine: &Path, home: &Path) -> Vec<Vec<String>> {
         .stderr(slave)
         .spawn()
         .unwrap();
+    let mut nvim = view_test_support::reap::ChildGuard::new(nvim, "nvim");
     let mut screen = std::fs::File::from(master.try_clone().unwrap());
     // nvim stops drawing on a full pty, so its screen is read and dropped
     std::thread::spawn(move || {
@@ -285,7 +286,7 @@ fn nvim_names(engine: &Path, home: &Path) -> Vec<Vec<String>> {
         }
     }
     let answered = entered && wait(&out);
-    let _ = nvim.kill();
+    let _ = nvim.child().kill();
     assert!(
         entered,
         "{} gave no UIEnter within the deadline",
@@ -301,6 +302,6 @@ fn nvim_names(engine: &Path, home: &Path) -> Vec<Vec<String>> {
         .lines()
         .map(|run| run.split_whitespace().map(str::to_owned).collect())
         .collect();
-    let _ = nvim.wait();
+    let _ = nvim.child().wait();
     names
 }

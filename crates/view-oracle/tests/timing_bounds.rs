@@ -176,7 +176,7 @@ const DECLARED_ABSOLUTES: &[DeclaredAbsolute] = &[
     },
     DeclaredAbsolute {
         file: "view-engine/tests/shutdown.rs",
-        line: ".recv_timeout(GRACEFUL_EXIT_LIVENESS_BOUND)",
+        line: "let received = rx.recv_timeout(GRACEFUL_EXIT_LIVENESS_BOUND);",
         grounds: "it is the same liveness bound the deadline above it is, \
                   spent waiting rather than compared",
     },
