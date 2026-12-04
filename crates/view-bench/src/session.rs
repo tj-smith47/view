@@ -302,6 +302,12 @@ impl BenchSession {
         self.pty.pid()
     }
 
+    /// Waits up to `within` for the child to exit on its own, killing and
+    /// reaping it at the bound. Returns whether it exited unprompted.
+    pub fn wait_exit(&mut self, within: Duration) -> bool {
+        self.pty.wait_for_exit(within).is_some()
+    }
+
     /// Best-effort shutdown: ask for a quit, then let the bounded exit
     /// wait kill and reap the child if it does not comply. A hung
     /// measurement target must never hang the harness.

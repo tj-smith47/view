@@ -74,6 +74,14 @@ const UNSILENCED: &[TypedCommand] = &[
                   ex-command prefix reaches either way",
     },
     TypedCommand {
+        file: "reattach.rs",
+        command: "View session detach",
+        built_by: "",
+        grounds: "setup between samples, exempt on message-freeness: view's \
+                  command reaches the editor as an `rpcnotify` that emits no \
+                  message for any config to route",
+    },
+    TypedCommand {
         file: "supervision.rs",
         command: "",
         built_by: "wedge_command",

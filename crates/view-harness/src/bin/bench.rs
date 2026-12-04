@@ -227,8 +227,8 @@ struct Cli {
     #[arg(long)]
     gate: bool,
     /// Path to the release view binary. Scope: the rows that measure the
-    /// shipped build (first_paint, startup, scroll, dvr_scroll, memory,
-    /// remote_memory, flood, picker, supervision, fleet). The rows that
+    /// shipped build (first_paint, startup, reattach, scroll, dvr_scroll,
+    /// memory, remote_memory, flood, picker, supervision, fleet). The rows that
     /// measure a bench arm take the flag naming that arm, and a run that
     /// passes this flag while one of them is selected without its own flag
     /// is refused, since this one would go unread for that row. Every one
@@ -239,7 +239,8 @@ struct Cli {
     #[arg(long)]
     nvim_bin: Option<PathBuf>,
     /// Path to the bench-taps build of view. Scope: echo_speculated,
-    /// input_path, dvr_input, ai_session_active, ai_composer, ai_fleet_active
+    /// input_path, dvr_input, detach_input, ai_session_active, ai_composer,
+    /// ai_fleet_active
     #[cfg(unix)]
     #[arg(long)]
     taps_view_bin: Option<PathBuf>,
@@ -675,6 +676,10 @@ fn platform_block(scenario: &str) -> Option<&'static str> {
     #[cfg(not(unix))]
     if matches!(scenario, "echo_control" | "remote_memory") {
         return Some("this row depends on a unix-only mechanism (echo_control's control socket, remote_memory's stub-ssh PATH symlink) with no validated equivalent off unix");
+    }
+    #[cfg(not(unix))]
+    if matches!(scenario, "reattach" | "detach_input") {
+        return Some("view runs detachable sessions on unix alone and refuses one on Windows");
     }
     // The agent list row opens its agents through the agent-session driver
     // the AI tap rows use, which is built with the tap channel.
@@ -2033,6 +2038,7 @@ mod tests {
         ("memory.rs", &["memory"], ""),
         ("mod.rs", &[], "the module list"),
         ("picker.rs", &["picker"], ""),
+        ("reattach.rs", &["reattach", "detach_input"], ""),
         ("remote_memory.rs", &["remote_memory"], ""),
         ("scroll.rs", &["scroll"], ""),
         ("startup.rs", &["startup"], ""),

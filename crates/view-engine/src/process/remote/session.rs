@@ -399,10 +399,16 @@ mod tests {
         for (name, other) in [("own", None), ("taken", Some("1"))] {
             let sock = scratch.path().join(format!("{name}.sock"));
             let file = scratch.path().join(format!("{name}.pid"));
+            let entered = scratch.path().join(format!("{name}.entered"));
             let mut server = std::process::Command::new(&nvim)
                 .args(["--clean", "--headless", "--listen"])
                 .arg(&sock)
                 .args(["--cmd", SESSION_PID_FILE])
+                .args([
+                    "--cmd",
+                    "autocmd VimEnter * call writefile([], $VIEW_TEST_ENTERED)",
+                ])
+                .env("VIEW_TEST_ENTERED", &entered)
                 .env("XDG_RUNTIME_DIR", scratch.path())
                 .env("XDG_STATE_HOME", scratch.path())
                 .stdin(std::process::Stdio::null())
@@ -415,7 +421,10 @@ mod tests {
                 + view_test_support::host_deadline(Duration::from_secs(10));
             let written = loop {
                 let held = std::fs::read_to_string(&file).unwrap_or_default();
-                if held.trim() == pid || std::time::Instant::now() >= deadline {
+                // the server writes the file again at VimEnter, which would
+                // undo the overwrite below
+                if (held.trim() == pid && entered.exists()) || std::time::Instant::now() >= deadline
+                {
                     break held;
                 }
                 std::thread::sleep(Duration::from_millis(20));

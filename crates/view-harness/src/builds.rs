@@ -52,6 +52,8 @@ pub const MEASURED_BUILD: &[(&str, Option<&str>)] = &[
     ("echo_speculated", Some(TAPS_VIEW_BIN)),
     ("input_path", Some(TAPS_VIEW_BIN)),
     ("dvr_input", Some(TAPS_VIEW_BIN)),
+    // the input boundary with the engine behind a detachable session
+    ("detach_input", Some(TAPS_VIEW_BIN)),
     ("output_path", Some(TAPS_NOSPEC_VIEW_BIN)),
     // the same two boundaries, with an agent turn streaming underneath
     ("ai_session_active", Some(TAPS_VIEW_BIN)),
@@ -62,6 +64,7 @@ pub const MEASURED_BUILD: &[(&str, Option<&str>)] = &[
     ("ai_fleet_active", Some(TAPS_VIEW_BIN)),
     ("first_paint", Some(VIEW_BIN)),
     ("startup", Some(VIEW_BIN)),
+    ("reattach", Some(VIEW_BIN)),
     ("scroll", Some(VIEW_BIN)),
     // the shipped build with the recording on, so its staleness reads
     // against the same build `scroll` measures
@@ -153,6 +156,7 @@ mod tests {
                 "echo_speculated",
                 "input_path",
                 "dvr_input",
+                "detach_input",
                 "ai_session_active",
                 "ai_composer",
                 "ai_fleet_active"
@@ -164,5 +168,6 @@ mod tests {
         );
         assert!(scenarios_reading(VIEW_BIN).contains(&"picker"));
         assert!(scenarios_reading(VIEW_BIN).contains(&"fleet"));
+        assert!(scenarios_reading(VIEW_BIN).contains(&"reattach"));
     }
 }

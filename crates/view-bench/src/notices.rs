@@ -505,6 +505,11 @@ mod tests {
         ("mod.rs", "the module list"),
         ("picker.rs", TAKES_THEM_DOWN),
         (
+            "reattach.rs",
+            "the boundary is the reattaching launch itself, timed to the startup row's \
+             marker, which is planted on more lines than the grid has rows",
+        ),
+        (
             "remote_memory.rs",
             "a pass-through to `memory::run` against a remote engine, so its sample is a \
              footprint too",
@@ -631,6 +636,26 @@ mod tests {
              fails there",
         ),
         (
+            "view-bench/src/scenarios/reattach.rs",
+            "..view.clone()",
+            "inherited from the side",
+            "the reattaching client keeps the spawn it derives from and changes its \
+             arguments; what runs is unchanged",
+        ),
+        (
+            "view-bench/src/scenarios/reattach.rs",
+            "None",
+            "never spawned",
+            "a test spec whose program is the one it measures",
+        ),
+        (
+            "view-bench/src/scenarios/reattach.rs",
+            "Some(PathBuf::from(\"/view/bin/view\"))",
+            "never spawned",
+            "a test base shaped like a wrapped spawn, so a guard that dropped the record \
+             fails there",
+        ),
+        (
             "view-bench/src/scenarios/remote_memory.rs",
             "None",
             "remote engine",
@@ -649,6 +674,18 @@ mod tests {
             "no operand",
             "the pty floor control spawns a shell that never becomes an editor, so there is \
              no view under it to measure",
+        ),
+        (
+            "view-bench/tests/detachable_live.rs",
+            "None",
+            "own",
+            "view spawned as itself on a scratch side, the session it starts measured live",
+        ),
+        (
+            "view-bench/tests/detachable_live.rs",
+            "None",
+            "own",
+            "a bare engine spawned as itself on a scratch side",
         ),
         (
             "view-bench/tests/nvim_arm_startup.rs",
@@ -685,6 +722,13 @@ mod tests {
             "None",
             "inherited from the side",
             "a remote row spawns view directly, reaching its engine over the transport",
+        ),
+        (
+            "view-harness/src/bin/bench/taps_rows.rs",
+            "Some(PathBuf::from(\"/view/no-such-view\"))",
+            "never spawned",
+            "a test base shaped like the tap shim's spawn, which the detachable input row \
+             starts its session from",
         ),
         (
             "view-harness/src/bin/rtt_acceptance/run.rs",

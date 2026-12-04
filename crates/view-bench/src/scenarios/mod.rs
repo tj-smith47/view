@@ -33,6 +33,9 @@ pub mod fleet;
 pub mod flood;
 pub mod memory;
 pub mod picker;
+// Detachable sessions run on unix alone; view refuses one on Windows.
+#[cfg(unix)]
+pub mod reattach;
 // The stub-arming trick this row needs (a symlink so PATH resolves `ssh`
 // to the committed stand-in client) is a unix mechanism, matching how
 // `view_oracle::remote` itself gates its own stub coverage.

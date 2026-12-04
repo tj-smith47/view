@@ -5,7 +5,7 @@
 //! loud-skips these rows off unix through `platform_block`.
 
 use super::*;
-use view_bench::scenarios::{echo_speculated, taps};
+use view_bench::scenarios::{echo_speculated, reattach, taps};
 
 /// Sampling for the pty floor control that runs alongside the `echo_path`
 /// row: a bare round trip has no editor in it, so a few hundred samples
@@ -81,9 +81,12 @@ pub(crate) fn run_taps_row(
         bins.taps_bins()?
     };
     let (pipe, spec, cwd) = taps_side(fixture, world, editor, agent.as_deref())?;
+    // bound after `pipe`, so the session's server, which holds the tap
+    // FIFO's write end, is ended before the reader is dropped
+    let (spec, _session) = over_session(scenario, spec)?;
     let deadline = settle_deadline(fixture);
     let (outcome, metric_key, unit) = match scenario {
-        "input_path" | "dvr_input" => (
+        "input_path" | "dvr_input" | "detach_input" => (
             taps::run_input_path(&spec, &pipe, protocol, deadline)
                 .with_context(|| format!("{scenario}/{fixture} run failed"))?,
             "key_to_rpc_p99_us",
@@ -342,6 +345,19 @@ fn composer_seed(fixture: &str) -> String {
     }
 }
 
+/// `spec` started as a detachable session for `detach_input`, with the
+/// guard that ends that session; any other row's spec, unchanged.
+fn over_session(
+    scenario: &str,
+    spec: SpawnSpec,
+) -> Result<(SpawnSpec, Option<reattach::SessionGuard>)> {
+    if scenario != "detach_input" {
+        return Ok((spec, None));
+    }
+    let (spec, guard) = reattach::over_session(&spec)?;
+    Ok((spec, Some(guard)))
+}
+
 /// Prepares one instrumented-build side: the tap FIFO and the shimmed
 /// spawn spec.
 ///
@@ -589,6 +605,26 @@ mod tests {
     use super::*;
     use view_bench::sampling::Distribution;
     use view_bench::scenarios::taps::TapRecord;
+
+    #[test]
+    fn only_the_detachable_row_types_its_input_over_a_session() {
+        let spec = SpawnSpec {
+            program: PathBuf::from("sh"),
+            args: vec![OsString::from("/view/scratch.txt")],
+            env: Vec::new(),
+            cwd: None,
+            measured_program: Some(PathBuf::from("/view/no-such-view")),
+        };
+        let (plain, guard) = over_session("input_path", spec.clone()).unwrap();
+        assert!(guard.is_none());
+        assert_eq!(plain.args, spec.args);
+        let (detached, guard) = over_session("detach_input", spec).unwrap();
+        assert!(guard.is_some());
+        assert_eq!(
+            detached.args,
+            ["--session", reattach::SESSION_NAME, "/view/scratch.txt"].map(OsString::from)
+        );
+    }
 
     /// The scenarios `rows.rs` routes to `run_taps_row`, each named in a
     /// match arm of it: an unlisted one reaching a catch-all would be

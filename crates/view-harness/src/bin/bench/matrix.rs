@@ -122,8 +122,17 @@ pub(crate) const CLASS_SCOPED: &[(&str, &[&str])] = &[
 /// separate, cross-platform undertaking (see ledger E4 on `picker`); this
 /// leg's own value is the recorded evidence its report captures, not a
 /// new budget.
+///
+/// `reattach/user` decomposes `startup.settled_ratio_p50`: the same
+/// settled screen, reached by `view --connect` to a running session and
+/// paired with `nvim --remote-ui` against a headless server.
+/// `detach_input/minimal` decomposes `echo.view_p99_ms`: the input path's
+/// key-to-RPC interval with the engine reached over a detachable session's
+/// socket.
 pub(crate) const DIAGNOSTIC_MATRIX: &[(&str, &str)] = &[
     ("echo_path", "minimal"),
     ("echo_path", "heavy"),
     ("memory", "heavy"),
+    ("reattach", USER_FIXTURE),
+    ("detach_input", "minimal"),
 ];

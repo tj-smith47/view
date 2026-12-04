@@ -1085,7 +1085,10 @@ mod tests {
             LoanOutcome::PlayerExited { code: None }
         ));
         let now = rustix::termios::tcgetattr(&tty).unwrap();
-        assert_eq!(now.local_modes, lent_mode.local_modes);
+        // PENDIN is the kernel's own note that input waits to be read again
+        // after a mode change, which macOS raises here; no setting restores it
+        let pending = rustix::termios::LocalModes::PENDIN;
+        assert_eq!(now.local_modes - pending, lent_mode.local_modes - pending);
         assert_eq!(now.input_modes, lent_mode.input_modes);
         assert_eq!(now.output_modes, lent_mode.output_modes);
         let mut written = [0_u8; 64];

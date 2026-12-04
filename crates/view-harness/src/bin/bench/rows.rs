@@ -78,8 +78,8 @@ pub(super) fn run_cell(
     // either measures or fails, so measure_cell keeps the simpler contract
     let outcome = match scenario.as_str() {
         #[cfg(unix)]
-        "input_path" | "dvr_input" | "output_path" | "ai_session_active" | "ai_streaming"
-        | "ai_composer" | "ai_fleet_active" => {
+        "input_path" | "dvr_input" | "detach_input" | "output_path" | "ai_session_active"
+        | "ai_streaming" | "ai_composer" | "ai_fleet_active" => {
             let mut world = CellWorld::create(fixture)?;
             if scenario == "dvr_input" {
                 world.enable_dvr();
@@ -439,6 +439,47 @@ fn measure_cell(
             // the planted marker is an added file, not an edit to one the
             // fixture ships, so the same during-the-run check the paired
             // cold row makes still holds over every committed file
+            verify_fixture_copies_untouched(&world, fixture)?;
+            Ok(metrics)
+        }
+        #[cfg(unix)]
+        "reattach" => {
+            let pair = paired_specs(&world, fixture, bins)?;
+            plant_startup_marker(&world, "view")?;
+            plant_startup_marker(&world, "nvim")?;
+            let socket = world.hermetic_dir.join("nvim").join("ui.sock");
+            let outcome = view_bench::scenarios::reattach::run(
+                ViewSpec(&pair.view),
+                NvimSpec(&pair.nvim),
+                socket,
+                protocol,
+                STARTUP_MARKER,
+            )
+            .with_context(|| format!("reattach/{fixture} run failed"))?;
+            println!(
+                "{}",
+                report::paired_cell(scenario, fixture, "view", &outcome.summary, protocol.warmup)
+            );
+            let mut metrics = CellMetrics::new();
+            for (metric, value) in [
+                (startup::FIRST_FRAME_METRIC, outcome.gated_settled_ms),
+                (
+                    startup::SETTLED_RATIO_METRIC,
+                    outcome.gated_settled_ratio_p50,
+                ),
+                ("first_frame_ratio_p99", outcome.gated_settled_ratio_p99),
+            ] {
+                println!(
+                    "{}",
+                    report::aggregate_line(
+                        metric,
+                        value,
+                        1,
+                        baselines::gate_headroom(metric, controlled).is_some()
+                    )
+                );
+                metrics.insert(metric.to_string(), value);
+            }
             verify_fixture_copies_untouched(&world, fixture)?;
             Ok(metrics)
         }

@@ -620,6 +620,7 @@ crates/view-ai/src/provision.rs 2 an npm install, bounded by its own deadline an
 crates/view-ai/src/watch.rs 2 a git ls-files, waited on with a deadline and killed on it
 crates/view-bench/src/remote_ui.rs 1 the headless control server, tied: it has no pty to hang up and no controlling terminal
 crates/view-bench/src/scenarios/echo_speculated_rtt.rs 3 an interpreter probe that runs to completion, and the relay fixture the row waits out and kills
+crates/view-bench/src/scenarios/reattach.rs 1 the view --kill that ends a bench session, tied and waited on, bounded by its own probe wait
 crates/view-bench/src/session.rs 1 a pty session leader, ended by the kernel when the master closes
 crates/view-engine/src/process.rs 3 the engine, tied through spawn_engine_child and started again by the ETXTBSY retry
 crates/view-engine/src/process/remote.rs 1 the remote leg ssh client, handed to spawn_engine_child, which ties it
