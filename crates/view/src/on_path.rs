@@ -66,7 +66,27 @@ pub(crate) fn locate(
                 .into_iter()
                 .map(move |name| dir.join(name))
         })
-        .find(|candidate| is_file(candidate))
+        .find(|candidate| can_run(candidate, path_ext))
+}
+
+/// Whether the search accepts `candidate`: a file, and on Unix one with an
+/// execute bit, since `exec*p` passes over a file it may not run. A search
+/// made with an extension list is Windows' own, where no such bit exists.
+fn can_run(candidate: &Path, path_ext: Option<&OsStr>) -> bool {
+    let Ok(meta) = std::fs::metadata(candidate) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    if path_ext.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        return meta.permissions().mode() & 0o111 != 0;
+    }
+    #[cfg(not(unix))]
+    let _ = path_ext;
+    true
 }
 
 /// Every filename `program` may be spelled as in a search directory: the
@@ -109,6 +129,16 @@ mod tests {
         ScratchDir::new(&format!("on-path-{name}")).expect("a scratch directory for this test")
     }
 
+    /// A file at `path` that a search for a program accepts: on Unix a link
+    /// to this test binary, which already carries the execute bit a file
+    /// written here would have to be given.
+    fn runnable(path: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), path).unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(path, b"").unwrap();
+    }
+
     #[test]
     fn locate_names_the_file_the_search_finds() {
         let scratch = scratch("locate");
@@ -116,7 +146,7 @@ mod tests {
         let holding = scratch.join("holding");
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::create_dir_all(&holding).unwrap();
-        std::fs::write(holding.join("nvim"), b"").unwrap();
+        runnable(&holding.join("nvim"));
         let path = std::env::join_paths([empty.clone(), holding.clone()]).unwrap();
         let found = holding.join("nvim");
         assert_eq!(
@@ -126,6 +156,30 @@ mod tests {
         assert_eq!(locate(&found, None, None), Some(found));
         assert_eq!(locate(&empty.join("nvim"), Some(&path), None), None);
         assert_eq!(locate(Path::new("nvim"), None, None), None);
+    }
+
+    /// A search that stops at a file it cannot run names a program the
+    /// spawn then passes over, or fails on.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_run_is_passed_over() {
+        let scratch = scratch("not-executable");
+        let early = scratch.join("early");
+        let late = scratch.join("late");
+        std::fs::create_dir_all(&early).unwrap();
+        std::fs::create_dir_all(&late).unwrap();
+        std::fs::write(early.join("ssh"), b"").unwrap();
+        runnable(&late.join("ssh"));
+        let path = std::env::join_paths([early.clone(), late.clone()]).unwrap();
+        assert_eq!(
+            locate(Path::new("ssh"), Some(&path), None),
+            Some(late.join("ssh"))
+        );
+        let only_early = std::env::join_paths([early]).unwrap();
+        assert_eq!(
+            resolve_program(Path::new("ssh"), Some(&only_early), None),
+            Presence::Absent
+        );
     }
 
     #[test]
@@ -145,7 +199,7 @@ mod tests {
         let holding = scratch.join("holding");
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::create_dir_all(&holding).unwrap();
-        std::fs::write(holding.join("ssh"), b"").unwrap();
+        runnable(&holding.join("ssh"));
         let path = std::env::join_paths([empty, holding]).unwrap();
         assert_eq!(
             resolve_program(Path::new("ssh"), Some(&path), None),
