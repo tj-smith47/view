@@ -2,6 +2,9 @@ schema = 1
 engine_pin = "v0.12.4"
 machine_class = "controlled-linux"
 
+[withdrawn.detach_input.minimal]
+key_to_rpc_p99_us = "not yet recorded: the row was added without a measurement, and its first seat run on this class records it"
+
 [ai_fleet_active.minimal]
 key_to_rpc_p99_us = 59.638
 
@@ -10,6 +13,8 @@ key_to_rpc_p99_us = 70.865
 
 [ai_streaming.minimal]
 p99_ms = 0.430603
+
+[detach_input.minimal]
 
 [dvr_input.minimal]
 key_to_rpc_p99_us = 47.539

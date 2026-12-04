@@ -113,6 +113,20 @@ decomposes = "echo.view_p99_ms"
 config = "fixture"
 fixtures = ["minimal"]
 
+# The key path with the engine reached over a detachable session's socket,
+# on controlled-linux alone, the class CLASS_SCOPED arms it on, at the bar
+# the input-path row above carries.
+[[budget]]
+spec_row = "view input path over a detachable session: key event read from the terminal -> RPC bytes written"
+scenario = "detach_input"
+metric = "key_to_rpc_p99_us"
+max = 100.0
+classes = ["controlled-linux"]
+kind = "diagnostic"
+decomposes = "echo.view_p99_ms"
+config = "fixture"
+fixtures = ["minimal"]
+
 # Two agents in one editor, both rows on controlled-linux alone, the class
 # CLASS_SCOPED arms them on. The key path holds the bar the single-agent
 # row carries. The list is view's own, with nothing in bare nvim to pair
@@ -313,6 +327,18 @@ metric = "server_delta_ms"
 max = 5.0
 kind = "diagnostic"
 decomposes = "startup.settled_ratio_p50"
+config = "real"
+
+# The settled screen again, reached by reattaching to a session left
+# running. Every class holds its cell empty and withdrawn until a record
+# run seats it.
+[[budget]]
+spec_row = "Reattach -> the settled screen, real config"
+scenario = "reattach"
+metric = "settled_ratio_p50"
+max = 1.0
+kind = "felt"
+felt = "view --connect -> the screen you left, paired with nvim --remote-ui on the same host in the same run"
 config = "real"
 
 # The flood row states its bound by reference: "coalesced paint stays inside

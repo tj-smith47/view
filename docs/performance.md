@@ -34,6 +34,18 @@ over the wire and is painted again by view, where Neovim's own terminal UI
 reads it out of the same process. That attach is inside the engine's own
 startup now, so the engine's "started" mark lands 2.63 ms later under view.
 
+## You come back to a session
+
+You left a session running, and you type `view --connect` to get back the
+screen you left.
+
+| | view | Neovim | on |
+|---|---|---|---|
+| the screen you left, back on screen | not yet recorded | not yet recorded | your config, same host, same run |
+
+The bar is level with Neovim's own client reattaching to a running Neovim
+under the same config.
+
 ## You type
 
 You press a key and the character appears.

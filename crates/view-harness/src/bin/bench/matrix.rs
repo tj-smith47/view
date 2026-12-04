@@ -38,11 +38,18 @@ pub(crate) const MATRIX: &[(&str, &str)] = &[
     // takeover alone in the delta
     ("startup", "minimal"),
     ("startup", USER_FIXTURE),
+    // the same settled screen reached by `view --connect` to a running
+    // session, paired with `nvim --remote-ui` against a headless server on
+    // the same config
+    ("reattach", USER_FIXTURE),
     ("memory", "minimal"),
     ("remote_memory", "minimal"),
     ("flood", "minimal"),
     ("flood", USER_FIXTURE),
     ("input_path", "minimal"),
+    // the same key path with the engine reached over a detachable
+    // session's socket
+    ("detach_input", "minimal"),
     ("output_path", "minimal"),
     ("picker", "minimal"),
     ("supervision", "minimal"),
@@ -92,7 +99,9 @@ pub(crate) const MATRIX: &[(&str, &str)] = &[
 ///
 /// The two fleet rows run on `controlled-linux` alone, the class their
 /// budget rows name. Their cells there are empty and withdrawn until the
-/// seat run records them, so that class gates them as unrecorded.
+/// seat run records them, so that class gates them as unrecorded. The key
+/// path over a detachable session is scoped the same way, for the same
+/// reason.
 pub(crate) const CLASS_SCOPED: &[(&str, &[&str])] = &[
     ("ai_session_active", &["dev-linux", "controlled-linux"]),
     ("ai_streaming", &["dev-linux", "controlled-linux"]),
@@ -104,6 +113,7 @@ pub(crate) const CLASS_SCOPED: &[(&str, &[&str])] = &[
     ("dvr_scroll", &["controlled-linux"]),
     ("fleet", &["controlled-linux"]),
     ("ai_fleet_active", &["controlled-linux"]),
+    ("detach_input", &["controlled-linux"]),
 ];
 
 /// Cells that decompose a gated row instead of being one. They are
@@ -122,17 +132,8 @@ pub(crate) const CLASS_SCOPED: &[(&str, &[&str])] = &[
 /// separate, cross-platform undertaking (see ledger E4 on `picker`); this
 /// leg's own value is the recorded evidence its report captures, not a
 /// new budget.
-///
-/// `reattach/user` decomposes `startup.settled_ratio_p50`: the same
-/// settled screen, reached by `view --connect` to a running session and
-/// paired with `nvim --remote-ui` against a headless server.
-/// `detach_input/minimal` decomposes `echo.view_p99_ms`: the input path's
-/// key-to-RPC interval with the engine reached over a detachable session's
-/// socket.
 pub(crate) const DIAGNOSTIC_MATRIX: &[(&str, &str)] = &[
     ("echo_path", "minimal"),
     ("echo_path", "heavy"),
     ("memory", "heavy"),
-    ("reattach", USER_FIXTURE),
-    ("detach_input", "minimal"),
 ];

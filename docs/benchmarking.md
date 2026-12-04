@@ -202,9 +202,11 @@ column reads `n/a`.
 
 ### The real-config legs, and which classes still owe them
 
-Every felt row is recorded on the `user` fixture, and the matrix seats five
+Every felt row is recorded on the `user` fixture, and the matrix seats six
 cells there: `echo.user`, `echo_speculated.user`, `scroll.user`,
-`flood.user` and `startup.user`. dev-linux records all five, re-recorded
+`flood.user`, `startup.user` and `reattach.user`. `reattach.user` is not yet
+recorded on any class, and the rest of this section up to the class table is
+about the other five. dev-linux records all five, re-recorded
 2026-10-02 at `7f1762e8` on kernel 7.0.0-34 with a view built by rustc 1.99.0.
 The record took two runs of the whole matrix and kept the lower reading of
 each cell. The conditions those two runs were taken under, which no cell
@@ -292,6 +294,19 @@ beside it. A gate run reports that state loudly (`GATE COVERAGE FAIL`), and an
 owed cell is never filled from the plugin-free leg's number. `controlled-linux`
 carries no withdrawal for them because it carries no cell either: it is recorded
 on demand, outside any gate, and a run of `--all` there selects the same five.
+
+`reattach.settled_ratio_p50` is the felt row of `reattach.user`:
+`view --connect` to a running session until the screen it left is showing
+again, paired with `nvim --remote-ui` against a headless server on the same
+config. It is not yet recorded. `dev-linux`, `dev-macos`, `gh-linux` and
+`gh-macos` each commit the cell empty with a `[withdrawn.reattach.user]`
+reason, and `controlled-linux` holds no cell for it, as it holds none for
+the five.
+
+The key path over a detachable session, `detach_input.key_to_rpc_p99_us` on
+`minimal`, is a diagnostic of `echo.view_p99_ms`. It runs on
+`controlled-linux` alone and is not yet recorded there, so its cell is
+committed empty with a `[withdrawn.detach_input.minimal]` reason.
 
 Recording them is one quiet-host session per class:
 

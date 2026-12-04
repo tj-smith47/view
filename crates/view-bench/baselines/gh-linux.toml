@@ -2,6 +2,9 @@ schema = 1
 engine_pin = "v0.12.4"
 machine_class = "gh-linux"
 
+[withdrawn.reattach.user]
+settled_ratio_p50 = "not yet recorded: the row was added without a measurement, and its first seat run on this class records it"
+
 [echo.heavy]
 paired_delta_p99_ms = 0.564674
 ratio_p50 = 1.0631182283384175
@@ -67,6 +70,8 @@ first_page_p50_ms = 3.486187
 first_page_p99_ms = 5.24563
 match_paint_p50_ms = 3.113045
 match_paint_p99_ms = 4.058813
+
+[reattach.user]
 
 [remote_memory.minimal]
 local_pss_mb = 6.27978515625
