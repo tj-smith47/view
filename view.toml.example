@@ -182,6 +182,8 @@ max_mb = 64       # memory the recording may hold; oldest whole frames are dropp
 [media]
 enabled = true    # false: audio and video open as text in the editor
 player = "mpv"    # the player program, by name on your PATH or by path
+mode = "auto"     # auto | pane | handoff: where the player plays. This build
+                  # hands it the terminal under all three
 
 # [image] shows a picture you open from the command line, the file tree or
 # the picker in view's picture viewer. Where the viewer sits is
@@ -387,6 +389,17 @@ anchor = "center"          # default: "center" under "overlay"; "right"
                            # height the viewer floats at, or of the width
                            # (left/right) or height (top/bottom) its window
                            # opens at
+
+[ui.surfaces.media]
+placement = "overlay"      # default: "overlay". "windowed" opens it as a
+                           # window of its own. This build opens nothing
+                           # here yet: audio and video take the terminal,
+                           # as [media] says
+anchor = "center"          # default: "center" under "overlay"; "right"
+                           # under "windowed". overlay: center. windowed:
+                           # left | right | top | bottom
+# size = 70                # default: 70 under "overlay"; 50 under
+                           # "windowed"
 
 # [ai] turns the agent panel and its ACP client on or off, and names which
 # agent view speaks to. "claude-code" is the one adapter this build knows

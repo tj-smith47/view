@@ -33,6 +33,8 @@ pub struct OpenConfig {
     pub media: bool,
     /// `[media] player`, the program media is handed to.
     pub player: PathBuf,
+    /// `[media] mode`: where media plays.
+    pub media_mode: MediaMode,
     /// `[ui.surfaces.tree] hover_preview_ms`: how long the tree's selection
     /// rests on a picture before it is previewed. Zero turns the preview
     /// off.
@@ -48,11 +50,50 @@ impl Default for OpenConfig {
             image: false,
             media: false,
             player: PathBuf::from("mpv"),
+            media_mode: MediaMode::Auto,
             tree_hover: Duration::from_millis(300),
             tree_hover_size: super::geometry::SurfaceLayout::default_for(
                 super::geometry::NativeSurface::Image,
             )
             .size,
+        }
+    }
+}
+
+/// Where audio and video play: `[media] mode`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaMode {
+    /// In a tile when the in-pane player can run, handed the terminal
+    /// otherwise.
+    #[default]
+    Auto,
+    /// In a tile.
+    Pane,
+    /// The player is handed the whole terminal until it exits.
+    Handoff,
+}
+
+impl MediaMode {
+    /// The word a user writes for this mode, and the word a report prints
+    /// back.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Pane => "pane",
+            Self::Handoff => "handoff",
+        }
+    }
+
+    /// The mode `word` names, or `None` for a word outside the three.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim() {
+            "auto" => Some(Self::Auto),
+            "pane" => Some(Self::Pane),
+            "handoff" => Some(Self::Handoff),
+            _ => None,
         }
     }
 }

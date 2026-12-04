@@ -89,9 +89,10 @@ impl super::Model {
         match surface {
             NativeSurface::Tree => self.tree_width_pct,
             NativeSurface::Agent => self.ai_panel_width_pct,
-            NativeSurface::Notifications | NativeSurface::Palette | NativeSurface::Image => {
-                self.surfaces.layout(surface).size
-            }
+            NativeSurface::Notifications
+            | NativeSurface::Palette
+            | NativeSurface::Image
+            | NativeSurface::Media => self.surfaces.layout(surface).size,
         }
     }
 
@@ -102,7 +103,10 @@ impl super::Model {
     pub fn sidebar_axis(&self, surface: NativeSurface) -> BorderAxis {
         match surface {
             NativeSurface::Tree | NativeSurface::Agent => BorderAxis::Columns,
-            NativeSurface::Notifications | NativeSurface::Palette | NativeSurface::Image => {
+            NativeSurface::Notifications
+            | NativeSurface::Palette
+            | NativeSurface::Image
+            | NativeSurface::Media => {
                 if WinSplit::for_anchor(self.surfaces.layout(surface).anchor).is_vertical() {
                     BorderAxis::Columns
                 } else {

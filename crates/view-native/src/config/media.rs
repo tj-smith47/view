@@ -1,16 +1,19 @@
 //! The `[media]` table: whether audio and video open in the media player,
-//! and which player that is.
+//! which player that is, and where it plays.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use view_core::config::{discarded_file, Source, BOOL_EXPECTED};
-use view_core::native::open::OpenConfig;
+use view_core::native::open::{MediaMode, OpenConfig};
 
 use super::resolve::{env_read, layer, parse_bool, ResolvedConfig};
 
 /// What a `[media] player` value has to be.
 const PLAYER_EXPECTED: &str = "a program name or path";
+
+/// What a `[media] mode` value has to be.
+const MODE_EXPECTED: &str = "auto, pane or handoff";
 
 /// The `[media]` table's wire shape. Unknown keys are refused, and each key
 /// is optional so a document that spelled the default stays
@@ -25,6 +28,9 @@ pub struct MediaTable {
     /// The player program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player: Option<String>,
+    /// Where media plays, as the word the document wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 /// The media player's resolved settings.
@@ -35,14 +41,17 @@ pub struct MediaConfig {
     pub enabled: bool,
     /// The player program, found on `PATH` when it is a bare name.
     pub player: String,
+    /// Where media plays.
+    pub mode: MediaMode,
 }
 
 impl Default for MediaConfig {
-    /// On, playing through `mpv`.
+    /// On, playing through `mpv`, in the mode the build picks.
     fn default() -> Self {
         Self {
             enabled: true,
             player: "mpv".to_string(),
+            mode: MediaMode::Auto,
         }
     }
 }
@@ -53,13 +62,14 @@ fn parse_player(value: &str) -> Option<String> {
 }
 
 /// The `[media]` table with the environment layered over `file`, and where
-/// `enabled` and `player` came from. An empty `player` in either layer is
-/// set aside with a notice and the layer below answers.
+/// `enabled`, `player` and `mode` came from, in that order. An empty
+/// `player` or a `mode` outside the three words in either layer is set
+/// aside with a notice and the layer below answers.
 pub(super) fn resolve(
     file: &MediaTable,
     env: &dyn Fn(&str) -> Option<String>,
     notices: &mut Vec<String>,
-) -> (MediaConfig, Source, Source) {
+) -> (MediaConfig, [Source; 3]) {
     let enabled = layer(
         None,
         env_read(env, "media", "enabled", BOOL_EXPECTED, parse_bool, notices),
@@ -91,24 +101,51 @@ pub(super) fn resolve(
         file_player,
         MediaConfig::default().player,
     );
+    let file_mode = file.mode.as_deref().and_then(|word| {
+        let mode = MediaMode::parse(word);
+        if mode.is_none() {
+            notices.push(discarded_file(
+                &format!("{word:?}"),
+                MODE_EXPECTED,
+                "media",
+                "mode",
+            ));
+        }
+        mode
+    });
+    let mode = layer(
+        None,
+        env_read(
+            env,
+            "media",
+            "mode",
+            MODE_EXPECTED,
+            MediaMode::parse,
+            notices,
+        ),
+        file_mode,
+        MediaConfig::default().mode,
+    );
     let config = MediaConfig {
         enabled: enabled.value,
         player: player.value,
+        mode: mode.value,
     };
-    (config, enabled.source, player.source)
+    (config, [enabled.source, player.source, mode.source])
 }
 
 /// One `[media]` key's rendered value and the layer it came from, with
-/// `sources` in `enabled`, `player` order.
+/// `sources` in `enabled`, `player`, `mode` order.
 pub(super) fn report(
     key: &str,
     cfg: &MediaConfig,
-    sources: [Source; 2],
+    sources: [Source; 3],
 ) -> Option<(String, Source)> {
-    let [enabled, player] = sources;
+    let [enabled, player, mode] = sources;
     match key {
         "enabled" => Some((cfg.enabled.to_string(), enabled)),
         "player" => Some((cfg.player.clone(), player)),
+        "mode" => Some((cfg.mode.label().to_string(), mode)),
         _ => None,
     }
 }
@@ -122,6 +159,7 @@ impl ResolvedConfig {
         OpenConfig {
             media: self.media.enabled,
             player: PathBuf::from(&self.media.player),
+            media_mode: self.media.mode,
             image: self.image_enabled,
             tree_hover,
             tree_hover_size,
@@ -135,7 +173,7 @@ mod tests {
 
     use std::path::Path;
 
-    use view_core::native::open::{classify, OpenKind};
+    use view_core::native::open::{classify, MediaMode, OpenKind};
 
     use super::*;
     use crate::config::{resolve_with, Overrides, ViewConfig};
@@ -171,6 +209,7 @@ mod tests {
             [
                 row("enabled", "true", Source::Derived),
                 row("player", "mpv", Source::Derived),
+                row("mode", "auto", Source::Derived),
             ]
         );
         assert!(absent.open().media);
@@ -197,10 +236,69 @@ mod tests {
             [
                 row("enabled", "true", Source::Env),
                 row("player", "vlc", Source::Env),
+                row("mode", "auto", Source::Derived),
             ]
         );
         let file = resolved("[media]\nplayer = \"/opt/mpv\"\n", &[]);
         assert_eq!(file.open().player, Path::new("/opt/mpv"));
+    }
+
+    #[test]
+    fn media_mode_auto_is_the_default() {
+        let absent = resolved("", &[]);
+        assert_eq!(rows(&absent)[2], row("mode", "auto", Source::Derived));
+        assert_eq!(absent.open().media_mode, MediaMode::Auto);
+        let file = resolved("[media]\nmode = \"handoff\"\n", &[]);
+        assert_eq!(rows(&file)[2], row("mode", "handoff", Source::File));
+        assert_eq!(file.open().media_mode, MediaMode::Handoff);
+        let env = resolved(
+            "[media]\nmode = \"handoff\"\n",
+            &[("VIEW_MEDIA_MODE", "pane")],
+        );
+        assert_eq!(rows(&env)[2], row("mode", "pane", Source::Env));
+        assert_eq!(env.open().media_mode, MediaMode::Pane);
+    }
+
+    #[test]
+    fn an_unknown_media_mode_is_set_aside_with_a_notice() {
+        let file = resolved("[media]\nmode = \"inline\"\n", &[]);
+        assert_eq!(rows(&file)[2], row("mode", "auto", Source::Derived));
+        assert!(
+            file.notices()
+                .iter()
+                .any(|n| n.contains("[media] mode") && n.contains("inline")),
+            "{:?}",
+            file.notices()
+        );
+        let env = resolved(
+            "[media]\nmode = \"pane\"\n",
+            &[("VIEW_MEDIA_MODE", "inline")],
+        );
+        assert_eq!(rows(&env)[2], row("mode", "pane", Source::File));
+        assert!(
+            env.notices()
+                .iter()
+                .any(|n| n.contains("VIEW_MEDIA_MODE") && n.contains("inline")),
+            "{:?}",
+            env.notices()
+        );
+    }
+
+    #[test]
+    fn an_invalid_env_mode_and_an_invalid_file_mode_each_get_a_notice() {
+        let both = resolved(
+            "[media]\nmode = \"inline\"\n",
+            &[("VIEW_MEDIA_MODE", "sideways")],
+        );
+        assert_eq!(rows(&both)[2], row("mode", "auto", Source::Derived));
+        let notices = both.notices();
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices
+            .iter()
+            .any(|n| n.contains("[media] mode") && n.contains("inline")));
+        assert!(notices
+            .iter()
+            .any(|n| n.contains("VIEW_MEDIA_MODE") && n.contains("sideways")));
     }
 
     #[test]

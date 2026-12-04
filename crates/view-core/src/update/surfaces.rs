@@ -218,6 +218,8 @@ fn surface_is_open(model: &Model, surface: NativeSurface) -> bool {
         // `model.overlays()` -- see `open_native_window`'s doc
         NativeSurface::Palette => model.engine.cmdline.is_some(),
         NativeSurface::Image => super::image::viewer(model).is_some(),
+        // nothing opens the media surface yet, so it holds no state
+        NativeSurface::Media => false,
     }
 }
 
@@ -467,7 +469,7 @@ fn close_windowed_state(model: &mut Model, surface: NativeSurface) -> Vec<Effect
         // the user's behalf -- releasing the claim above is the whole of
         // what a lost window owes it, and the next keystroke's own
         // `CmdlineShow` reopens a tile if the placement still wants one
-        NativeSurface::Palette | NativeSurface::Tree => Vec::new(),
+        NativeSurface::Palette | NativeSurface::Tree | NativeSurface::Media => Vec::new(),
     }
 }
 
@@ -537,7 +539,7 @@ pub(super) fn reopen_after_restart(model: &mut Model) -> Vec<Effect> {
             NativeSurface::Tree => open_tree_state(model, false),
             NativeSurface::Agent => open_ai_panel(model),
             NativeSurface::Notifications => open_message_history(model),
-            NativeSurface::Palette | NativeSurface::Image => continue,
+            NativeSurface::Palette | NativeSurface::Image | NativeSurface::Media => continue,
         });
         if model.surfaces.windowed(surface) {
             effects.push(Effect::Rpc(open_native_window(model, surface, false)));
@@ -586,7 +588,10 @@ pub(super) fn sync_stacked_siblings(
         match surface {
             NativeSurface::Tree => model.tree_width_pct = size,
             NativeSurface::Agent => model.ai_panel_width_pct = size,
-            NativeSurface::Notifications | NativeSurface::Palette | NativeSurface::Image => {}
+            NativeSurface::Notifications
+            | NativeSurface::Palette
+            | NativeSurface::Image
+            | NativeSurface::Media => {}
         }
     }
 }

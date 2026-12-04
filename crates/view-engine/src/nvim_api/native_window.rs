@@ -175,7 +175,9 @@ pub(crate) const OPEN_NATIVE_WINDOW_CHUNK: &str = concat!(
 -- closer to the edge, whichever one opened second -- design puts the
 -- tree above the agent panel, a rule this table states once rather than
 -- letting the open order of two `OpenNativeWindow` calls decide it
-local stack_order = { tree = 1, agent = 2, notifications = 3, image = 4 }
+local stack_order = {
+  tree = 1, agent = 2, notifications = 3, image = 4, media = 5,
+}
 local wins = vim.g.view_native_windows or {}
 local live = wins[id]
 if is_ours(live) then
@@ -3847,6 +3849,31 @@ pub(crate) mod tests {
             "the split command runs before the scan that decides which one \
              to use, so a shared edge is never stacked"
         );
+    }
+
+    /// Every surface that opens a window of its own has a rank in the
+    /// stacking table, so two sharing an edge stack by design and never by
+    /// the order their opens ran in. The palette's band is no window that
+    /// stacks.
+    #[test]
+    fn every_windowed_surface_has_a_stack_rank() {
+        use view_core::native::geometry::NativeSurface;
+        let start = OPEN_NATIVE_WINDOW_CHUNK
+            .find("local stack_order = {")
+            .expect("the chunk states the stacking table");
+        let table = OPEN_NATIVE_WINDOW_CHUNK[start..]
+            .split_once('}')
+            .map(|(table, _)| table)
+            .expect("the stacking table closes");
+        for surface in NativeSurface::ALL {
+            if surface == NativeSurface::Palette {
+                continue;
+            }
+            assert!(
+                table.contains(&format!(" {} = ", surface.id())),
+                "{surface:?} has no rank in {table}"
+            );
+        }
     }
 
     /// A third surface sharing an edge with two already-open ones has to

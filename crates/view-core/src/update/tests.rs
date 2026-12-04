@@ -9086,6 +9086,9 @@ fn keyboard_surfaces() -> Vec<(&'static str, Model, bool)> {
             // nvim's own command line under either placement: every key is
             // the engine's
             NativeSurface::Palette => {}
+            // nothing opens the media surface yet, so it never holds the
+            // keyboard
+            NativeSurface::Media => {}
         }
     }
     surfaces.push(("picker", invoked("picker", "files"), true));
@@ -9417,6 +9420,27 @@ fn every_window_command_from_a_view_window_is_moved_refused_or_passed_on() {
             "windowed picture viewer"
         ]
     );
+}
+
+/// A media surface configured windowed opens nothing on any ring stop:
+/// nothing plays in it yet, so it owns no window and takes no keys.
+#[test]
+fn a_configured_media_surface_opens_no_window() {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let mut m = model();
+    let mut layouts = SurfaceLayout::defaults();
+    layouts[NativeSurface::Media.index()] =
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 50);
+    m.surfaces
+        .set_layouts(layouts, [false; NativeSurface::COUNT]);
+    // four steps cover every stop and the move from overlay back onto
+    // the configured window
+    for _ in 0..4 {
+        let effects = super::surfaces::cycle_placements(&mut m);
+        assert!(effects.is_empty(), "{effects:?}");
+    }
+    assert_eq!(m.engine.grids().native_window(NativeSurface::Media), None);
+    assert_eq!(m.focus(), Focus::Engine);
 }
 
 /// The tabpage `<C-w>T` gives each surface's window is labelled with the

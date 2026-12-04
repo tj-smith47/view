@@ -435,6 +435,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
                     | NativeSurface::Agent
                     | NativeSurface::Notifications
                     | NativeSurface::Image
+                    | NativeSurface::Media
             )
         )
     {

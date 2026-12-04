@@ -991,6 +991,22 @@ anchor = "top-right"       # overlay: the toast stack's corner;
                            # windowed: left | right | top | bottom
 size = 30                  # share of the width (left/right) or height
 
+[ui.surfaces.image]
+placement = "overlay"      # overlay | windowed
+anchor = "center"          # overlay: center; windowed: left | right
+size = 70                  # share of the terminal; 50 when windowed
+
+[ui.surfaces.media]
+placement = "overlay"      # overlay | windowed -- the media tile
+anchor = "center"          # overlay: center; windowed: left | right
+size = 70                  # share of the terminal; 50 when windowed
+
+[media]
+mode = "auto"              # auto | pane | handoff -- pane plays in the
+                           # media tile, handoff lends the terminal to
+                           # the player, auto takes the tile where the
+                           # player library is found
+
 [engine]
 nvim_bin = "bundled"       # "bundled" | absolute path
 detachable = false         # true: every launch is a session that survives detach

@@ -116,7 +116,7 @@ pub fn keys() -> &'static [ConfigKey] {
         ];
         // every surface's own placement, anchor and size, walked off
         // `NativeSurface::ALL` and its own default layout, with no
-        // hand-written row per surface, so a fifth surface's rows exist
+        // hand-written row per surface, so a new surface's rows exist
         // here the moment it exists in `geometry.rs`
         rows.extend(NativeSurface::ALL.into_iter().flat_map(|surface| {
             let default = SurfaceLayout::default_for(surface);
@@ -317,6 +317,12 @@ pub fn keys() -> &'static [ConfigKey] {
                 derived: Some("mpv"),
             },
             ConfigKey {
+                table: "media",
+                key: "mode",
+                flag: None,
+                derived: Some("auto"),
+            },
+            ConfigKey {
                 table: "image",
                 key: "enabled",
                 flag: None,
@@ -467,6 +473,7 @@ mod tests {
                 "ui.surfaces.palette",
                 "ui.surfaces.notifications",
                 "ui.surfaces.image",
+                "ui.surfaces.media",
                 "engine",
                 "native",
                 "keys",

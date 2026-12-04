@@ -565,6 +565,7 @@ mod tests {
                 SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Center, 30),
                 SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::TopRight, 30),
                 SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Center, 70),
+                SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 50),
             ],
             [true; NativeSurface::COUNT],
         );
@@ -586,10 +587,54 @@ mod tests {
             back[NativeSurface::Agent.index()].1,
             SurfacePlacement::Overlay
         );
+        assert_eq!(
+            back[NativeSurface::Media.index()].1,
+            SurfacePlacement::Windowed
+        );
         // windowed again: the ring wraps past `config`
         for (_, placement, _) in state.advance_ring() {
             assert_eq!(placement, SurfacePlacement::Windowed);
         }
+    }
+
+    #[test]
+    fn every_surface_round_trips_its_id() {
+        assert_eq!(NativeSurface::ALL.len(), 6);
+        for surface in NativeSurface::ALL {
+            assert_eq!(NativeSurface::ALL[surface.index()], surface);
+            assert_eq!(NativeSurface::from_id(surface.id()), Some(surface));
+            assert_eq!(
+                NativeSurface::from_scratch_name(&format!(
+                    "{}{}",
+                    crate::native::geometry::SCRATCH_NAME_PREFIX,
+                    surface.id()
+                )),
+                Some(surface)
+            );
+            assert_eq!(
+                surface.dotted_table(),
+                format!("ui.surfaces.{}", surface.id())
+            );
+        }
+        assert_eq!(NativeSurface::Media.id(), "media");
+        assert_eq!(NativeSurface::Media.title(), "Media");
+    }
+
+    #[test]
+    fn media_takes_the_right_edge_windowed_by_default() {
+        let mut state = SurfaceState::default();
+        assert_eq!(
+            state.layout(NativeSurface::Media).placement,
+            SurfacePlacement::Overlay
+        );
+        let (placement, changed) = state.toggle_placement(NativeSurface::Media);
+        assert_eq!((placement, changed), (SurfacePlacement::Windowed, true));
+        let layout = state.layout(NativeSurface::Media);
+        assert_eq!((layout.anchor, layout.size), (Anchor::Right, 50));
+        let windowed = state.advance_ring();
+        let (_, placement, _) = windowed[NativeSurface::Media.index()];
+        assert_eq!(placement, SurfacePlacement::Windowed);
+        assert_eq!(state.layout(NativeSurface::Media).anchor, Anchor::Right);
     }
 
     #[test]

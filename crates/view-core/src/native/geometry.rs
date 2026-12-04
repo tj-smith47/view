@@ -428,6 +428,8 @@ pub enum NativeSurface {
     Notifications,
     /// The picture viewer.
     Image,
+    /// The audio and video player.
+    Media,
 }
 
 /// What the buffer of a surface's window is named, ahead of the surface's
@@ -437,7 +439,7 @@ pub const SCRATCH_NAME_PREFIX: &str = "view://";
 impl NativeSurface {
     /// How many surfaces there are: the length of every array indexed by
     /// [`Self::index`].
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6;
 
     /// Every surface, in the order a configured array is indexed by.
     pub const ALL: [NativeSurface; Self::COUNT] = [
@@ -446,6 +448,7 @@ impl NativeSurface {
         Self::Palette,
         Self::Notifications,
         Self::Image,
+        Self::Media,
     ];
 
     /// This surface's position in [`Self::ALL`], which is the index of its
@@ -458,6 +461,7 @@ impl NativeSurface {
             Self::Palette => 2,
             Self::Notifications => 3,
             Self::Image => 4,
+            Self::Media => 5,
         }
     }
 
@@ -472,6 +476,7 @@ impl NativeSurface {
             Self::Palette => "palette",
             Self::Notifications => "notifications",
             Self::Image => "image",
+            Self::Media => "media",
         }
     }
 
@@ -493,6 +498,7 @@ impl NativeSurface {
             Self::Palette => "Palette",
             Self::Notifications => "Notifications",
             Self::Image => "Pictures",
+            Self::Media => "Media",
         }
     }
 
@@ -515,6 +521,7 @@ impl NativeSurface {
             Self::Palette => "ui.surfaces.palette",
             Self::Notifications => "ui.surfaces.notifications",
             Self::Image => "ui.surfaces.image",
+            Self::Media => "ui.surfaces.media",
         }
     }
 }
@@ -588,12 +595,14 @@ impl SurfaceLayout {
             anchor: match surface {
                 NativeSurface::Tree => Anchor::Left,
                 NativeSurface::Agent => Anchor::Right,
-                NativeSurface::Palette | NativeSurface::Image => Anchor::Center,
+                NativeSurface::Palette | NativeSurface::Image | NativeSurface::Media => {
+                    Anchor::Center
+                }
                 NativeSurface::Notifications => Anchor::TopRight,
             },
             size: match surface {
                 NativeSurface::Palette => DEFAULT_PALETTE_HEIGHT_PCT,
-                NativeSurface::Image => MAX_PANEL_WIDTH_PCT,
+                NativeSurface::Image | NativeSurface::Media => MAX_PANEL_WIDTH_PCT,
                 NativeSurface::Tree | NativeSurface::Agent | NativeSurface::Notifications => {
                     DEFAULT_PANEL_WIDTH_PCT
                 }
@@ -615,18 +624,21 @@ impl SurfaceLayout {
             NativeSurface::Tree => Anchor::Left,
             NativeSurface::Agent => Anchor::Right,
             NativeSurface::Palette => Anchor::Bottom,
-            NativeSurface::Notifications | NativeSurface::Image => Anchor::Right,
+            NativeSurface::Notifications | NativeSurface::Image | NativeSurface::Media => {
+                Anchor::Right
+            }
         }
     }
 
     /// The share `surface` takes, windowed, with no size configured. The
-    /// picture viewer's float fills most of the screen, and a window that
-    /// size beside the tree would leave the buffer a few columns, so its
-    /// window takes half. Every other surface keeps its float's share.
+    /// picture viewer's and the media player's floats fill most of the
+    /// screen, and a window that size beside the tree would leave the
+    /// buffer a few columns, so their windows take half. Every other
+    /// surface keeps its float's share.
     #[must_use]
     pub const fn default_windowed_size(surface: NativeSurface) -> u16 {
         match surface {
-            NativeSurface::Image => 50,
+            NativeSurface::Image | NativeSurface::Media => 50,
             _ => Self::default_for(surface).size,
         }
     }
@@ -672,10 +684,13 @@ impl SurfaceLayout {
                 Anchor::BottomLeft,
                 Anchor::BottomRight,
             ],
-            (NativeSurface::Notifications | NativeSurface::Image, SurfacePlacement::Windowed) => {
-                &[Anchor::Left, Anchor::Right, Anchor::Top, Anchor::Bottom]
+            (
+                NativeSurface::Notifications | NativeSurface::Image | NativeSurface::Media,
+                SurfacePlacement::Windowed,
+            ) => &[Anchor::Left, Anchor::Right, Anchor::Top, Anchor::Bottom],
+            (NativeSurface::Image | NativeSurface::Media, SurfacePlacement::Overlay) => {
+                &[Anchor::Center]
             }
-            (NativeSurface::Image, SurfacePlacement::Overlay) => &[Anchor::Center],
             (NativeSurface::Tree | NativeSurface::Agent, _) => &[Anchor::Left, Anchor::Right],
         }
     }
@@ -690,6 +705,7 @@ impl SurfaceLayout {
             Self::default_for(NativeSurface::Palette),
             Self::default_for(NativeSurface::Notifications),
             Self::default_for(NativeSurface::Image),
+            Self::default_for(NativeSurface::Media),
         ]
     }
 

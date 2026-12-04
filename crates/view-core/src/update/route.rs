@@ -145,6 +145,17 @@ fn ai_panel_size(model: &Model) -> (usize, usize) {
 /// wherever the keyboard is.
 pub(super) const SUSPEND_KEY: &str = "<C-z>";
 
+/// Whether keys at `focus` go straight to the engine and no surface of
+/// view's own holds the keyboard. The palette is nvim's command line and
+/// the media surface plays in a window of its own, so neither takes keys
+/// from the engine.
+fn engine_takes_keys(focus: Focus) -> bool {
+    matches!(
+        focus,
+        Focus::Engine | Focus::Pane(NativeSurface::Palette | NativeSurface::Media)
+    )
+}
+
 /// Whether [`SUSPEND_KEY`] is view's to answer: a surface of view's own
 /// holds the keyboard, a prompt nvim relays included, or the engine is not
 /// answering, and no view binding claims the key. In a buffer and on nvim's
@@ -153,11 +164,7 @@ pub(super) const SUSPEND_KEY: &str = "<C-z>";
 /// counts as not answering from its first wedged reading: while the banner
 /// alone is up, and under the busy modal after it.
 fn holds_the_keyboard(model: &Model) -> bool {
-    (model.supervision.wedge().is_some()
-        || !matches!(
-            model.focus(),
-            Focus::Engine | Focus::Pane(NativeSurface::Palette)
-        ))
+    (model.supervision.wedge().is_some() || !engine_takes_keys(model.focus()))
         && model
             .key_bindings
             .resolve(model.pending_chord.as_deref(), SUSPEND_KEY)
@@ -229,8 +236,9 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
         // so this arm never actually sees `Focus::Pane(Palette)`; it is
         // grouped with the engine because typing into the command line is
         // nvim's own input-capturing mode either way, and the match needs
-        // every `NativeSurface` named somewhere.
-        Focus::Engine | Focus::Pane(NativeSurface::Palette) => {
+        // every `NativeSurface` named somewhere. Nothing opens a window for
+        // the media surface yet, so its arm is unreachable in the same way.
+        Focus::Engine | Focus::Pane(NativeSurface::Palette) | Focus::Pane(NativeSurface::Media) => {
             // A sticky error outlives every incidental keypress by design
             // (`MessageEntry::is_persistent`), which without a way out is a
             // box that occludes the buffer until some later error happens to
@@ -467,10 +475,7 @@ pub(super) fn route_unescaped(
     notation: String,
     modal_was_open: bool,
 ) -> Vec<Effect> {
-    let native = !matches!(
-        model.focus(),
-        Focus::Engine | Focus::Pane(NativeSurface::Palette)
-    );
+    let native = !engine_takes_keys(model.focus());
     // the lookup is spent only while a surface of view's own holds the
     // keyboard
     let unbound = native
@@ -724,5 +729,19 @@ fn focused_feature(model: &Model) -> Option<&'static str> {
         OverlayKind::Picker(_) => Some("picker"),
         OverlayKind::KeyLog(_) => Some("keys"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_takes_keys_the_way_the_palette_does() {
+        assert_eq!(
+            engine_takes_keys(Focus::Pane(NativeSurface::Media)),
+            engine_takes_keys(Focus::Pane(NativeSurface::Palette))
+        );
+        assert!(engine_takes_keys(Focus::Pane(NativeSurface::Media)));
     }
 }

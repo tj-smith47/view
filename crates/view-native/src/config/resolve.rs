@@ -231,8 +231,9 @@ pub struct ResolvedConfig {
     dvr: [Source; 2],
     /// The `[media]` table's answers.
     pub media: super::MediaConfig,
-    /// Where `[media] enabled` and `[media] player` came from, in that order.
-    media_sources: [Source; 2],
+    /// Where `[media] enabled`, `[media] player` and `[media] mode` came
+    /// from, in that order.
+    media_sources: [Source; 3],
     /// Whether pictures open in the viewer.
     pub image_enabled: bool,
     /// Where `[image] enabled` came from.
@@ -567,8 +568,7 @@ pub fn resolve_with(
         SupervisionConfig::default().auto_restart,
     );
     let (dvr, dvr_enabled, dvr_max_mb) = super::dvr::resolve(&file.dvr_file, env, &mut notices);
-    let (media, media_enabled, media_player) =
-        super::media::resolve(&file.media_file, env, &mut notices);
+    let (media, media_sources) = super::media::resolve(&file.media_file, env, &mut notices);
     let (image_enabled, image_source) = super::image::resolve(&file.image_file, env, &mut notices);
     let tree_hover = super::tree_hover::resolve(file, env, &mut notices);
     let (profile, profile_marker) = resolve_profile(file, env, &mut notices);
@@ -641,7 +641,7 @@ pub fn resolve_with(
         supervision: auto_restart.source,
         dvr: [dvr_enabled, dvr_max_mb],
         media,
-        media_sources: [media_enabled, media_player],
+        media_sources,
         image_enabled,
         image_source,
         tree_hover,
@@ -1252,6 +1252,7 @@ mod tests {
             ("keys", "key_log") => "<leader>x3",
             ("keys", _) => "<C-w>>",
             ("dvr", "max_mb") => "128",
+            ("media", "mode") => "handoff",
             _ => "false",
         }
     }

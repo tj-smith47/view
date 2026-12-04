@@ -165,6 +165,8 @@ struct SurfacesTable {
     notifications: SurfaceTable,
     #[serde(default)]
     image: SurfaceTable,
+    #[serde(default)]
+    media: SurfaceTable,
 }
 
 impl SurfacesTable {
@@ -183,6 +185,7 @@ impl SurfacesTable {
             &self.palette,
             &self.notifications,
             &self.image,
+            &self.media,
         ];
         tables
             .get(surface.index())
@@ -1536,6 +1539,9 @@ fn spelled_keys(file: &ViewFile) -> Vec<(&'static str, &'static str)> {
     if file.media.player.is_some() {
         spelled.push(("media", "player"));
     }
+    if file.media.mode.is_some() {
+        spelled.push(("media", "mode"));
+    }
     if file.image.enabled.is_some() {
         spelled.push(("image", "enabled"));
     }
@@ -1813,7 +1819,7 @@ mod tests {
     /// Hand-written, and unavoidably so: it is a transcription of the spec,
     /// which no build artifact carries. What is *not* hand-written is which
     /// of them this build reads -- see [`loaded_tables`].
-    static SPECIFIED_TABLES: [&str; 18] = [
+    static SPECIFIED_TABLES: [&str; 19] = [
         "native",
         "keys",
         "keys.desktop",
@@ -1830,6 +1836,7 @@ mod tests {
         "ui.surfaces.palette",
         "ui.surfaces.notifications",
         "ui.surfaces.image",
+        "ui.surfaces.media",
         "ai",
         "ai.review",
     ];
@@ -2108,6 +2115,7 @@ mod tests {
             ("dvr", "max_mb") => "32",
             ("media", "enabled") => "false",
             ("media", "player") => "\"/opt/mpv\"",
+            ("media", "mode") => "\"handoff\"",
             ("image", "enabled") => "false",
             ("ui", "tier") => "\"basic\"",
             ("ui", "theme") => "\"gruvbox\"",

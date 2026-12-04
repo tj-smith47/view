@@ -465,6 +465,7 @@ mod tests {
                 Segments::NONE,
             ),
             (NativeSurface::Image, "Pictures", Segments::NONE),
+            (NativeSurface::Media, "Media", Segments::NONE),
         ];
         assert_eq!(native.len(), NativeSurface::ALL.len());
         let unnamed = WindowStatus::default();
