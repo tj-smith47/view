@@ -17,8 +17,9 @@ use view_core::model::Model;
 use view_core::msg::{EngineLeave, Msg, RpcCall};
 use view_core::native::ext::Ext;
 use view_core::native::supervision::{
-    connect_notice, connect_unanswered_notice, left_engine_stopped_line, reattach_failed_notice,
-    CONNECT_UNAVAILABLE_NOTICE, DETACH_UNAVAILABLE_NOTICE, RESTARTED_SERVER_LEFT_NOTICE,
+    connect_notice, connect_session_notice, connect_unanswered_notice, left_engine_stopped_line,
+    reattach_failed_notice, CONNECT_UNAVAILABLE_NOTICE, DETACH_UNAVAILABLE_NOTICE,
+    RESTARTED_SERVER_LEFT_NOTICE,
 };
 use view_engine::process::{AttachTarget, EngineAddr};
 use view_engine::{Engine, EngineConfig, EngineError, EngineHandle};
@@ -43,9 +44,8 @@ pub(crate) struct Reattach {
     /// The engine the session is on is a server a `:connect` reached,
     /// which view never ends.
     guest: bool,
-    /// The unsaved files of the engine the next install replaces, when it
-    /// is parked.
-    park_next: Option<Vec<String>>,
+    /// The engine the next install replaces, when it is parked.
+    park_next: Option<Parking>,
     /// Whether the next install is this reattach's own.
     installing: bool,
     /// Input typed while an attach is in flight, in order.
@@ -75,6 +75,14 @@ struct Parked {
     engine: Engine,
     /// The files with unsaved text when the session left it.
     unsaved: Vec<String>,
+    /// The engine is a detachable session's server, which outlives view.
+    session: bool,
+}
+
+/// What a `:connect` parks of the engine it leaves, once it is replaced.
+struct Parking {
+    unsaved: Vec<String>,
+    session: bool,
 }
 
 /// Which typed command left the session.
@@ -363,6 +371,19 @@ impl Reattach {
                 return true;
             }
         }
+        // a guest that quit or died ends nothing of the session; a `:cq N`
+        // ends view with its status and leaves the session running
+        let ended = match leave {
+            EngineLeave::Quit => matches!(engine.handle.quit_code(), None | Some(0)),
+            EngineLeave::Unannounced => true,
+            _ => false,
+        };
+        if ended && self.returns_to_session() && self.session_runs() {
+            if let Some(plan) = self.back_to_session(generation) {
+                self.launch(plan, engine, model, wake, state, attach);
+                return true;
+            }
+        }
         let (leave, addr, gone, notice) = match (leave, &own) {
             (EngineLeave::Detached, _) => (
                 Leave::Detach,
@@ -417,6 +438,42 @@ impl Reattach {
             probe,
         };
         self.launch(plan, engine, model, wake, state, attach);
+        true
+    }
+
+    /// Whether the engine the session is on is a guest a `:connect` reached
+    /// from a detachable session's own server, so a quit or a death of the
+    /// guest goes back to that server.
+    fn returns_to_session(&self) -> bool {
+        self.guest && self.parked.last().is_some_and(|parked| parked.session)
+    }
+
+    /// Whether the last engine parked still runs.
+    fn session_runs(&self) -> bool {
+        self.parked
+            .last()
+            .is_some_and(|parked| !has_exited(&parked.engine))
+    }
+
+    /// Takes a restart the loop owes as a return to the session's own
+    /// server when the engine the session is on is a guest that would go
+    /// back to it, and returns whether it did. A restart there would start
+    /// the session again under its name, which the parked server still
+    /// serves.
+    pub(crate) fn restart_to_session(
+        &mut self,
+        engine: &Engine,
+        model: &Model,
+        wake: &LoopSender,
+        state: &mut LoopState,
+    ) -> bool {
+        if self.flight.is_some() || !self.returns_to_session() || !self.session_runs() {
+            return false;
+        }
+        let Some(plan) = self.back_to_session(engine.generation()) else {
+            return false;
+        };
+        self.launch(plan, engine, model, wake, state, Engine::attach_replacing);
         true
     }
 
@@ -558,6 +615,7 @@ impl Reattach {
     ) -> Option<Restarted> {
         self.advance_restart(engine, model, executor, &channels.msg, state, pending);
         self.settle_owed(model, executor);
+        state.returns_to_session = self.returns_to_session();
         let attached = match self.flight.as_ref()?.stage.try_recv() {
             Err(TryRecvError::Empty) => return None,
             Ok(Stage::Attached(attached)) => *attached,
@@ -571,7 +629,8 @@ impl Reattach {
             Ok(fresh) => fresh,
             Err(err) => {
                 crate::vlog::log_with("engine", || format!("reattach failed: {err}"));
-                self.parked.extend(flight.from);
+                self.parked
+                    .extend(flight.from.filter(|from| !has_exited(&from.engine)));
                 let own = engine.addr().cloned();
                 let left_running = !engine.reaper().exited_by(Instant::now()).unwrap_or(true);
                 if let (Leave::Connect, true, Some(own)) = (flight.leave, left_running, own) {
@@ -635,8 +694,10 @@ impl Reattach {
             notice(model, &restarted.executor, text);
         }
         self.guest = flight.guest_after;
-        self.park_next =
-            (flight.leave == Leave::Connect && !flight.left_guest).then(|| flight.unsaved.clone());
+        self.park_next = (flight.leave == Leave::Connect && !flight.left_guest).then(|| Parking {
+            unsaved: flight.unsaved.clone(),
+            session: model.supervision.detachable_session().is_some(),
+        });
         self.installing = true;
         if flight.leave == Leave::Connect {
             self.owed = Some(Owed {
@@ -654,23 +715,29 @@ impl Reattach {
 
     /// Takes the engine an install replaced: parked when a `:connect` left
     /// view's own child running, dropped otherwise, on a thread of its own
-    /// while its far side runs. An install this reattach did not make puts
+    /// while its far side runs, and sets `state`'s flag for a guest that
+    /// goes back to the session. An install this reattach did not make puts
     /// the session on an engine view spawned.
-    pub(crate) fn retire(&mut self, old: Engine) {
+    pub(crate) fn retire(&mut self, old: Engine, state: &mut LoopState) {
         if !std::mem::take(&mut self.installing) {
             self.guest = false;
             self.park_next = None;
         }
-        if let Some(unsaved) = self.park_next.take() {
+        let parking = self.park_next.take();
+        if has_exited(&old) {
+            drop(old);
+        } else if let Some(Parking { unsaved, session }) = parking {
             self.parked.push(Parked {
                 engine: old,
                 unsaved,
+                session,
             });
-        } else if !old.reaper().exited_by(Instant::now()).unwrap_or(false) {
+        } else {
             // a drop asks a live child to quit and waits out a grace before
             // it kills
             crate::runtime::spawn_or_log("view-retire", move || drop(old));
         }
+        state.returns_to_session = self.returns_to_session();
     }
 
     /// Raises the `:connect` notice once the engine it left has answered.
@@ -683,18 +750,36 @@ impl Reattach {
             Ok(Stage::OldExited(exited)) => exited,
             Ok(Stage::Attached(_)) | Err(TryRecvError::Disconnected) => false,
         };
-        // a guest left running is no engine of view's to stop
-        if exited || !owed.left_guest {
-            notice(model, executor, connect_notice(exited, &owed.unsaved));
+        if exited && !owed.left_guest {
+            // the engine view left quit, as `:connect!` quits it: there is
+            // no session left to go back to or to start again
+            model.supervision.session_ended();
+        }
+        let session = model.supervision.detachable_session().map(str::to_owned);
+        match (exited, owed.left_guest, session) {
+            (false, false, Some(name)) => notice(model, executor, connect_session_notice(&name)),
+            // a guest left running is no engine of view's to stop
+            (false, true, _) => {}
+            _ => notice(model, executor, connect_notice(exited, &owed.unsaved)),
         }
         self.owed = None;
     }
 }
 
 impl Reattach {
-    /// Ends the engines this session holds, and returns a line for each
-    /// engine a `:connect` left that had to be stopped holding unsaved
-    /// text, for after the terminal is restored.
+    /// Owes the shell the line a detach prints when a detachable session's
+    /// server is parked and still runs, which view leaves running.
+    pub(crate) fn note_kept_session(&self, model: &mut Model) {
+        let kept = |parked: &Parked| parked.session && !has_exited(&parked.engine);
+        if self.parked.iter().any(kept) {
+            model.supervision.note_left_running();
+        }
+    }
+
+    /// Ends the engines this session holds, a detachable session's server
+    /// excepted, and returns a line for each engine a `:connect` left that
+    /// had to be stopped holding unsaved text, for after the terminal is
+    /// restored.
     pub(crate) fn finish(mut self) -> Vec<String> {
         self.end()
     }
@@ -708,8 +793,16 @@ impl Reattach {
         for Parked {
             mut engine,
             unsaved,
+            session,
         } in self.parked.drain(..)
         {
+            // a session's server is left running, its link closing the
+            // channel and signalling nothing, and an engine that already
+            // quit was stopped by nobody
+            if session || has_exited(&engine) {
+                drop(engine);
+                continue;
+            }
             let killed = engine.quit_through_socket().unwrap_or(true);
             if let (true, false, Some(EngineAddr::Socket(at))) =
                 (killed, unsaved.is_empty(), engine.addr())
@@ -796,6 +889,11 @@ fn stop_restarted(nvim: &OsStr, listen: &str, within: Duration) -> std::io::Resu
     child.kill()?;
     view_proc::wait(&mut child)?;
     Ok(false)
+}
+
+/// Whether `engine`'s far side has exited.
+fn has_exited(engine: &Engine) -> bool {
+    engine.reaper().exited_by(Instant::now()).unwrap_or(false)
 }
 
 /// Records `text` on the notice surface.
@@ -1085,7 +1183,7 @@ mod tests {
             });
             let restarted = restarted.unwrap();
             let replaced = std::mem::replace(&mut self.engine, restarted.engine);
-            reattach.retire(replaced);
+            reattach.retire(replaced, &mut self.state);
             self.executor = restarted.executor;
             self._pump = restarted.pump;
         }
@@ -1389,7 +1487,7 @@ mod tests {
         f.installed(&mut reattach, &mut pending);
         assert_eq!(f.engine.pid(), other.pid(), "the session is on the guest");
         let replaced = f.replace_engine();
-        reattach.retire(replaced);
+        reattach.retire(replaced, &mut f.state);
         let stop = f.stop_after("restart");
         let (tx, rx) = mpsc::channel();
         assert!(reattach.begin_with(
@@ -1440,7 +1538,7 @@ mod tests {
         let mut reattach = Reattach::default();
         let replaced = f.replace_engine();
         let began = Instant::now();
-        reattach.retire(replaced);
+        reattach.retire(replaced, &mut f.state);
         let took = began.elapsed();
         assert!(
             took < view_test_support::host_deadline(Duration::from_millis(50)),
@@ -1554,7 +1652,7 @@ mod tests {
             notices(&f.model)
         );
         let replaced = f.replace_engine();
-        reattach.retire(replaced);
+        reattach.retire(replaced, &mut f.state);
         assert!(f.advance(&mut reattach, &mut pending).is_none());
         let expected: Vec<String> = notice.iter().map(|&n| n.to_owned()).collect();
         assert_eq!(notices(&f.model), expected);
@@ -1621,7 +1719,7 @@ mod tests {
         pending: &mut VecDeque<Msg>,
     ) -> Vec<String> {
         let replaced = f.replace_engine();
-        reattach.retire(replaced);
+        reattach.retire(replaced, &mut f.state);
         assert!(f.advance(reattach, pending).is_none());
         notices(&f.model)
     }
@@ -1937,5 +2035,224 @@ mod tests {
     #[test]
     fn a_remote_quit_killed_at_its_bound_leaves_no_socket() {
         assert_eq!(left_by_the_stop("stopped"), Vec::<PathBuf>::new());
+    }
+
+    /// The socket `engine` listens on.
+    fn socket_of(engine: &Engine) -> PathBuf {
+        let Some(EngineAddr::Socket(sock)) = engine.addr().cloned() else {
+            panic!("a spawned engine listens on a socket");
+        };
+        sock
+    }
+
+    /// Marks the fixture's session detachable and types `:connect` to
+    /// `guest` there, up to the stop it posts, and returns the pid of the
+    /// engine the session left.
+    fn connect_from_a_session(
+        f: &mut Fixture,
+        reattach: &mut Reattach,
+        guest: &Engine,
+    ) -> (Result<Msg, mpsc::RecvError>, u32) {
+        f.model.supervision.mark_detachable("notes".into());
+        let session = f.engine.pid();
+        let stop = f.stop_after(&format!("connect {}", socket_of(guest).display()));
+        let wake = f.channels.msg.clone();
+        assert!(reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state));
+        (stop, session)
+    }
+
+    /// Kills `pid`, a child of this test, and waits for its engine's reaper
+    /// to see it gone.
+    fn kill_and_reap(engine: &Engine) {
+        let pid = engine.pid().to_string();
+        let killed = std::process::Command::new("kill")
+            .args(["-KILL", &pid])
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(killed, "pid {pid} could not be killed");
+        let reaper = engine.reaper();
+        wait_until("the killed engine is reaped", || {
+            reaper.exited_by(Instant::now()).unwrap_or(false)
+        });
+    }
+
+    /// The loop's flag for a guest whose quit goes back to the session is
+    /// set as the `:connect` is retired, read on every pass, and cleared by
+    /// the return and by an install another path makes.
+    #[test]
+    fn the_flag_for_a_return_follows_the_session_left() {
+        let other = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let mut f = Fixture::new();
+        let mut reattach = Reattach::default();
+        let (_, session) = connect_from_a_session(&mut f, &mut reattach, &other);
+        let mut pending = VecDeque::new();
+        f.installed(&mut reattach, &mut pending);
+        assert!(
+            f.state.returns_to_session,
+            "the install that put the session on the guest left the flag unset"
+        );
+        assert!(f.advance(&mut reattach, &mut pending).is_none());
+        assert!(f.state.returns_to_session, "a pass cleared the flag");
+        let stop = f.stop_after("qa!");
+        let wake = f.channels.msg.clone();
+        assert!(
+            reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state),
+            "a quit on the guest did not go back to the session"
+        );
+        f.installed(&mut reattach, &mut pending);
+        assert_eq!(f.engine.pid(), session, "view is not on the session");
+        assert!(!f.state.returns_to_session, "the return left the flag set");
+
+        let third = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let mut f = Fixture::new();
+        let mut reattach = Reattach::default();
+        let _ = connect_from_a_session(&mut f, &mut reattach, &third);
+        f.installed(&mut reattach, &mut pending);
+        let replaced = f.replace_engine();
+        reattach.retire(replaced, &mut f.state);
+        assert!(
+            !f.state.returns_to_session,
+            "an engine another path installed is no guest"
+        );
+    }
+
+    /// A quit on the guest goes back to the session only while the
+    /// session's server runs.
+    #[test]
+    fn a_quit_on_a_guest_stays_once_the_session_is_gone() {
+        let other = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let mut f = Fixture::new();
+        let mut reattach = Reattach::default();
+        let _ = connect_from_a_session(&mut f, &mut reattach, &other);
+        let mut pending = VecDeque::new();
+        f.installed(&mut reattach, &mut pending);
+        kill_and_reap(&reattach.parked[0].engine);
+        let stop = f.stop_after("qa!");
+        let wake = f.channels.msg.clone();
+        assert!(
+            !reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state),
+            "a quit on the guest went back to a session that is gone"
+        );
+    }
+
+    /// An engine that exited before its retirement is not parked, so
+    /// nothing goes back to it.
+    #[test]
+    fn an_engine_that_exited_is_never_parked() {
+        let other = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let mut f = Fixture::new();
+        let mut reattach = Reattach::default();
+        let _ = connect_from_a_session(&mut f, &mut reattach, &other);
+        let mut pending = VecDeque::new();
+        let mut restarted = None;
+        wait_until("the guest is installed", || {
+            restarted = f.advance(&mut reattach, &mut pending);
+            restarted.is_some()
+        });
+        kill_and_reap(&f.engine);
+        let restarted = restarted.unwrap();
+        let replaced = std::mem::replace(&mut f.engine, restarted.engine);
+        reattach.retire(replaced, &mut f.state);
+        f.executor = restarted.executor;
+        f._pump = restarted.pump;
+        assert!(reattach.parked.is_empty(), "an exited engine was parked");
+        assert!(f.advance(&mut reattach, &mut pending).is_none());
+        assert!(!f.state.returns_to_session);
+    }
+
+    /// A return to the session that fails once its server has exited keeps
+    /// nothing to go back to.
+    #[test]
+    fn a_failed_attach_drops_a_session_that_exited() {
+        let other = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let mut f = Fixture::new();
+        let mut reattach = Reattach::default();
+        let _ = connect_from_a_session(&mut f, &mut reattach, &other);
+        let mut pending = VecDeque::new();
+        f.installed(&mut reattach, &mut pending);
+        let pid = reattach.parked[0].engine.pid().to_string();
+        let reaper = reattach.parked[0].engine.reaper();
+        let stop = f.stop_after("qa!");
+        let wake = f.channels.msg.clone();
+        assert!(reattach.begin_with(
+            &stop,
+            &mut f.engine,
+            &f.model,
+            &wake,
+            &mut f.state,
+            |_, _, _| Err(EngineError::Closed),
+        ));
+        let killed = std::process::Command::new("kill")
+            .args(["-KILL", &pid])
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(killed);
+        wait_until("the session's server is reaped", || {
+            reaper.exited_by(Instant::now()).unwrap_or(false)
+        });
+        wait_until("the attach fails", || {
+            let _ = f.advance(&mut reattach, &mut pending);
+            reattach.flight.is_none()
+        });
+        assert!(
+            reattach.parked.is_empty(),
+            "the failed attach parked a session that exited"
+        );
+    }
+
+    /// A restart the loop owes on a guest of a detachable session goes back
+    /// to the session's server, and elsewhere is left to the loop.
+    #[test]
+    fn a_restart_on_a_guest_of_a_session_goes_back_to_it() {
+        let mut f = Fixture::new();
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        assert!(
+            !reattach.restart_to_session(&f.engine, &f.model, &wake, &mut f.state),
+            "a restart of view's own engine was taken"
+        );
+        let other = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let (_, session) = connect_from_a_session(&mut f, &mut reattach, &other);
+        let mut pending = VecDeque::new();
+        f.installed(&mut reattach, &mut pending);
+        let (_answers, stage) = mpsc::channel();
+        reattach.flight = Some(Flight {
+            stage,
+            leave: Leave::Connect,
+            from: None,
+            unsaved: Vec::new(),
+            generation: f.engine.generation(),
+            guest_after: true,
+            left_guest: true,
+            target: PathBuf::new(),
+            notice: None,
+            probe: false,
+        });
+        assert!(
+            !reattach.restart_to_session(&f.engine, &f.model, &wake, &mut f.state),
+            "a return began while another attach is in flight"
+        );
+        reattach.flight = None;
+        assert!(
+            reattach.restart_to_session(&f.engine, &f.model, &wake, &mut f.state),
+            "a restart on the guest started the session again"
+        );
+        f.installed(&mut reattach, &mut pending);
+        assert_eq!(f.engine.pid(), session, "view is not on the session");
+    }
+
+    /// An engine a `:connect` left that quit on its own is not reported as
+    /// one view stopped at exit.
+    #[test]
+    fn an_engine_that_quit_is_not_reported_as_stopped() {
+        let left = Engine::spawn(EngineConfig::isolated()).unwrap();
+        kill_and_reap(&left);
+        let mut reattach = Reattach::default();
+        reattach.parked.push(Parked {
+            engine: left,
+            unsaved: vec!["notes.txt".to_owned()],
+            session: false,
+        });
+        assert_eq!(reattach.finish(), Vec::<String>::new());
     }
 }

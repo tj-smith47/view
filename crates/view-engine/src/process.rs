@@ -591,6 +591,19 @@ impl EngineConfig {
         self
     }
 
+    /// Leaves the spawn outside any detachable session, undoing
+    /// [`with_session`](Self::with_session).
+    #[must_use]
+    pub fn without_session(self) -> Self {
+        #[cfg(unix)]
+        return Self {
+            session: None,
+            ..self
+        };
+        #[cfg(not(unix))]
+        self
+    }
+
     /// Makes the spawn attach to the running server `target` and start
     /// nothing: the server is readied as a reattach readies one, and sends
     /// its windows whole to the UI view attaches. Takes precedence over

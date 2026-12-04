@@ -27,7 +27,8 @@ the editor keeps running, and the terminal shows how to come back:
 Detached from session 'notes'. Reattach: view --connect notes
 ```
 
-Closing the terminal window leaves the session running too.
+Closing the terminal window leaves the session running too. That holds while
+view shows an editor `:connect` reached from the session.
 
 Come back to it:
 
@@ -84,9 +85,10 @@ $
 ```
 
 `--kill` asks the editor to quit and prints nothing once it has stopped. It
-sends no signal. `--force` discards the unsaved changes, asks the editor to
-quit, and kills it if it is still running 2.5 seconds later. view kills a
-process only while it is still the one serving that session.
+sends no signal. An editor still running a second after it was asked keeps
+running, and `--kill` says so. `--force` discards the unsaved changes, asks
+the editor to quit, and kills it if it is still running 2.5 seconds later.
+view kills a process only while it is still the one serving that session.
 
 ## Two views on one session
 
@@ -162,8 +164,10 @@ you pass with `--ssh-opt` is used in place of view's own.
 | `:View session detach` | view closes and the editor keeps running. The terminal shows the command that comes back. |
 | `:detach` | the same as `:View session detach` |
 | `:restart` | the editor restarts and view shows the restarted one, still under the session's name. `--list` and `--kill` reach it. |
-| `:connect PATH` | this view moves to the editor at `PATH`. The session keeps running, and `:detach` there brings you back to it. |
-| `:connect! PATH` | the session's editor quits as nvim's `:connect!` makes it, and its unsaved text goes with it. A notice names the files. |
+| `:connect PATH` | this view moves to the editor at `PATH`. A notice says the session keeps running, and `:detach` there brings you back to it. |
+| `:q` or `:qa!` in the editor `:connect` reached | that editor quits and view goes back to the session. The same happens when that editor dies. |
+| `:cq 3` in the editor `:connect` reached | that editor quits and view exits with status 3. The session keeps running, and the terminal shows the command that comes back. |
+| `:connect! PATH` | the session's editor quits as nvim's `:connect!` makes it, and its unsaved text goes with it. A notice names the files. The session has ended, and a quit in the editor at `PATH` ends view. |
 | `:q`, `:qa` | the editor quits and the session ends. Every view attached exits with status 0. |
 | `:cq 3` | the session ends, and view exits with status 3 |
 
@@ -259,15 +263,15 @@ Each refusal starts with one line naming the problem.
 | `view: session 'devbox:work' does not answer, and devbox cannot confirm which process serves it, so nothing was killed.` | log in to devbox and end the process yourself |
 | `view: devbox has no nvim to run` | install nvim on devbox, or name it with `--nvim-bin` |
 | `view: "devbox:" is no session: name one, a socket path, or HOST:NAME` | write both halves, as in `devbox:work` |
-| `Error: "a b" is not a session name: use letters, digits, '.', '_' and '-'` | pick a name from those characters |
+| `view: "a b" is not a session name: use letters, digits, '.', '_' and '-'` | pick a name from those characters |
 | `error: --ssh-port and --ssh-opt need a host: --remote HOST, --connect HOST:NAME, --list HOST or --kill HOST:NAME` | add the host, as in `view --list devbox --ssh-port 2222` |
-| `Error: Detachable sessions arrive with Windows support.` | run sessions on Linux or macOS. On Windows, start view without session flags. |
+| `view: Detachable sessions arrive with Windows support.` | run sessions on Linux or macOS. On Windows, start view without session flags. |
 
 A refusal about the sessions directory names the directory and what is wrong
 with it: that it is a link, belongs to another user or is open to other users,
-or that the socket path in it is too long. Fix the permissions with
-`chmod 700` on the directory it names, or set `XDG_STATE_HOME` to a shorter
-path.
+that its path holds a `:`, or that the socket path in it is too long. Fix the
+permissions with `chmod 700` on the directory it names, or set
+`XDG_STATE_HOME` to a shorter path with no `:` in it.
 
 ## Limits
 

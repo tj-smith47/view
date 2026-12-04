@@ -83,6 +83,10 @@ pub(crate) struct LoopState {
     /// `:restart` or `:connect` left ([`crate::reattach::Reattach`]): a
     /// write that fails meanwhile went to the engine that left.
     pub(crate) reattaching: bool,
+    /// The engine is a guest a `:connect` reached from a detachable
+    /// session, whose quit or death takes view back to the session's own
+    /// server on the reader's stop ([`crate::reattach::Reattach`]).
+    pub(crate) returns_to_session: bool,
 }
 
 /// Whether replacing `engine` is a reconnect -- spaced by the backoff and
@@ -385,7 +389,11 @@ pub(crate) fn restart_engine(
     // read before anything below is forgotten: the list is the dead
     // engine's last report of what the session had open
     let reopen = view_core::model::reopen_order(&model.buffers);
-    let cfg = respawn(&reopen);
+    let mut cfg = respawn(&reopen);
+    // a session whose server quit is not started again under its name
+    if model.supervision.detachable_session().is_none() {
+        cfg = cfg.without_session();
+    }
     // what the replacement's swap reading is checked against, so a file that
     // comes back from disk alone is named. A server still running holds the
     // unsaved text itself and comes back from no disk
@@ -615,13 +623,18 @@ pub(crate) fn resolve<E: EngineOps>(
                 format!("stop from a failed write leave={leave:?}")
             });
             // the reader's own stop is queued behind this write and starts
-            // the reattach the typed command asked for
-            if matches!(
-                leave,
-                EngineLeave::Detached
-                    | EngineLeave::Restarting { .. }
-                    | EngineLeave::Connecting { .. }
-            ) {
+            // the reattach the typed command asked for, or the return from a
+            // guest to the session's own server
+            let returns = state.returns_to_session
+                && matches!(leave, EngineLeave::Quit | EngineLeave::Unannounced);
+            if returns
+                || matches!(
+                    leave,
+                    EngineLeave::Detached
+                        | EngineLeave::Restarting { .. }
+                        | EngineLeave::Connecting { .. }
+                )
+            {
                 state.write_lost = true;
                 return None;
             }
@@ -820,13 +833,17 @@ mod tests {
     /// What a failed write whose stop reports `leave` resolves to: the code
     /// the session ends with, and the loop state it leaves behind.
     fn a_failed_write_on(leave: EngineLeave) -> (Option<i32>, LoopState) {
+        a_failed_write_in(LoopState::default(), leave)
+    }
+
+    /// [`a_failed_write_on`] from `state`.
+    fn a_failed_write_in(mut state: LoopState, leave: EngineLeave) -> (Option<i32>, LoopState) {
         let ops = crate::engine_ops::FakeOps::default();
         *ops.fail_next.borrow_mut() = true;
         let executor = Executor::new(&ops);
         let mut native = crate::native::NativeSession::inert();
         let mut theme = crate::bridge::ThemeBridge::new(None, None);
         let mut model = Model::with_term_size(80, 24);
-        let mut state = LoopState::default();
         let stop = Some(EngineStop {
             exit: ExitInfo {
                 code: Some(0),
@@ -855,6 +872,22 @@ mod tests {
         let (code, state) = a_failed_write_on(EngineLeave::Unannounced);
         assert_eq!(code, None, "a crash is recovered from");
         assert!(state.connection_lost, "a crash is a lost connection");
+    }
+
+    /// A guest of a detachable session that quit or died is left to the
+    /// reader's stop, which takes view back to the session's server.
+    #[test]
+    fn a_failed_write_on_a_guest_of_a_session_leaves_it_to_the_readers_stop() {
+        for leave in [EngineLeave::Quit, EngineLeave::Unannounced] {
+            let on_guest = LoopState {
+                returns_to_session: true,
+                ..LoopState::default()
+            };
+            let (code, state) = a_failed_write_in(on_guest, leave.clone());
+            assert_eq!(code, None, "{leave:?} ended the session");
+            assert!(state.write_lost, "{leave:?}");
+            assert!(!state.connection_lost, "{leave:?} was recovered from swap");
+        }
     }
 
     /// A `:detach`, `:restart` or `:connect` is the reattach's to resolve,

@@ -598,6 +598,13 @@ pub fn connect_notice(old_exited: bool, unsaved: &[String]) -> String {
     }
 }
 
+/// The notice a `:connect` typed in the detachable session `name` raises
+/// about the session's own engine, which keeps running.
+#[must_use]
+pub fn connect_session_notice(name: &str) -> String {
+    format!("Session '{name}' keeps running; :detach brings you back to it")
+}
+
 /// The notice a `:connect` raises when nothing answered at `addr` and view
 /// went back to the engine it left.
 #[must_use]
@@ -848,6 +855,18 @@ enum DetachTarget {
     Socket(String),
 }
 
+impl DetachTarget {
+    /// The line the shell is shown once view has left this server running.
+    fn detached_note(&self) -> String {
+        match self {
+            Self::Session(name) => {
+                format!("Detached from session '{name}'. Reattach: view --connect {name}")
+            }
+            Self::Socket(path) => format!("Detached from {path}. Reattach: view --connect {path}"),
+        }
+    }
+}
+
 impl Default for SupervisionState {
     /// Automatic recovery on, no episode offered yet, nothing recovered and
     /// no exit observed.
@@ -880,6 +899,22 @@ impl SupervisionState {
     /// from it.
     pub fn mark_connected_socket(&mut self, path: String) {
         self.session = Some(DetachTarget::Socket(path));
+    }
+
+    /// Forgets the server a detach would leave running, once it has quit
+    /// while view stays on another editor: a detach is then a default
+    /// session's, and a restart starts no session.
+    pub fn session_ended(&mut self) {
+        self.session = None;
+    }
+
+    /// Owes the shell the line a detach prints, unless a line is owed
+    /// already: view leaves the server running as it exits from another
+    /// editor.
+    pub fn note_left_running(&mut self) {
+        if self.exit_note.is_none() {
+            self.exit_note = self.session.as_ref().map(DetachTarget::detached_note);
+        }
     }
 
     /// The name of the detachable session this view runs, or the socket
@@ -1042,14 +1077,7 @@ impl SupervisionState {
             EngineLeave::Detached => match &self.session {
                 Some(target) => {
                     self.exit_code = Some(0);
-                    self.exit_note = Some(match target {
-                        DetachTarget::Session(name) => format!(
-                            "Detached from session '{name}'. Reattach: view --connect {name}"
-                        ),
-                        DetachTarget::Socket(path) => {
-                            format!("Detached from {path}. Reattach: view --connect {path}")
-                        }
-                    });
+                    self.exit_note = Some(target.detached_note());
                     StopVerdict::Left
                 }
                 None => StopVerdict::Detached,
@@ -1748,6 +1776,10 @@ mod tests {
         );
         assert_eq!(connect_notice(true, &[]), "The previous engine quit");
         assert_eq!(
+            connect_session_notice("notes"),
+            "Session 'notes' keeps running; :detach brings you back to it"
+        );
+        assert_eq!(
             connect_notice(true, &["a.txt".to_owned(), "b.rs".to_owned()]),
             "The previous engine quit and discarded the unsaved text of a.txt, b.rs"
         );
@@ -1869,5 +1901,48 @@ mod tests {
             StopVerdict::Quit
         );
         assert_eq!(state.take_exit_note(), None);
+    }
+
+    /// The session a quit leaves running behind a guest is named on the
+    /// shell as a detach names it, once, and never over a note a detach
+    /// already owes.
+    #[test]
+    fn a_session_left_running_owes_the_detach_note_once() {
+        let mut state = SupervisionState::default();
+        state.note_left_running();
+        assert_eq!(
+            state.take_exit_note(),
+            None,
+            "a default session leaves nothing"
+        );
+        state.mark_detachable("notes".into());
+        state.note_left_running();
+        assert_eq!(
+            state.take_exit_note().as_deref(),
+            Some("Detached from session 'notes'. Reattach: view --connect notes")
+        );
+        let _ = state.note_engine_leave(stop(None, false), EngineLeave::Detached);
+        state.mark_connected_socket("/run/g.sock".into());
+        state.note_left_running();
+        assert_eq!(
+            state.take_exit_note().as_deref(),
+            Some("Detached from session 'notes'. Reattach: view --connect notes"),
+            "the note a detach owes was replaced"
+        );
+        assert_eq!(state.take_exit_note(), None, "the note is printed once");
+    }
+
+    /// A session whose server quit is no longer one: nothing is left to
+    /// detach from, and a detach reads as a default session's.
+    #[test]
+    fn an_ended_session_is_a_default_one() {
+        let mut state = SupervisionState::default();
+        state.mark_detachable("notes".into());
+        state.session_ended();
+        assert_eq!(state.detachable_session(), None);
+        assert_eq!(
+            state.note_engine_leave(stop(None, false), EngineLeave::Detached),
+            StopVerdict::Detached
+        );
     }
 }

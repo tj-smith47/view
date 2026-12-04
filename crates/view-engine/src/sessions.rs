@@ -1513,9 +1513,15 @@ mod tests {
     ) -> Vec<Value> {
         let quiet = view_test_support::host_deadline(std::time::Duration::from_secs(1));
         let mut asked = Vec::new();
-        while let Ok(msg) = rx.recv_timeout(quiet) {
+        // counted from the last request: a steady stream of other messages
+        // would otherwise hold the window open for good
+        let mut until = std::time::Instant::now() + quiet;
+        while let Ok(msg) =
+            rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+        {
             use view_core::msg::{EngineRequest, Msg};
             if let Msg::EngineRequest(EngineRequest::VimEnter { token, .. }) = msg {
+                until = std::time::Instant::now() + quiet;
                 let entered = engine
                     .handle
                     .request("nvim_eval", vec![Value::from("v:vim_did_enter")])

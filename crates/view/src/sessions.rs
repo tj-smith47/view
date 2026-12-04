@@ -3,10 +3,11 @@
 //! sessions, and what view owes the shell and the session directory when it
 //! leaves.
 
-use anyhow::Result;
 use view_core::model::Model;
 use view_core::msg::EngineLeave;
 use view_engine::process::EngineConfig;
+
+use crate::refusal::Refusal;
 
 /// The refusal a detachable session meets where view cannot run one.
 const WINDOWS_REFUSAL: &str = "Detachable sessions arrive with Windows support.";
@@ -97,41 +98,38 @@ fn far(value: &str) -> Option<(&str, &str)> {
 }
 
 /// Runs `--list` or `--kill`, ahead of any engine and of the terminal, and
-/// returns the exit code. `None` when neither was given. On unix the
-/// outcome is printed here: the listing to stdout, a refusal to stderr. A
-/// host they name is reached with `cfg`'s remote spec.
-///
-/// # Errors
-///
-/// On Windows, which runs no detachable session.
-pub(crate) fn run_command(args: &SessionArgs, cfg: &EngineConfig) -> Result<Option<i32>> {
+/// returns the exit code. `None` when neither was given. The listing goes
+/// to stdout; a refusal, and either flag on Windows, which runs no
+/// detachable session, exits through [`Refusal::exit`]. A host they name is
+/// reached with `cfg`'s remote spec.
+pub(crate) fn run_command(args: &SessionArgs, cfg: &EngineConfig) -> Option<i32> {
     if args.list.is_none() && args.kill.is_none() {
-        return Ok(None);
+        return None;
     }
+    match command(args, cfg) {
+        Ok(out) => {
+            print!("{out}");
+            Some(0)
+        }
+        Err(refusal) => refusal.exit(),
+    }
+}
+
+/// What `--list` or `--kill` prints.
+fn command(args: &SessionArgs, cfg: &EngineConfig) -> Result<String, Refusal> {
     refusal(cfg!(windows), args.reach_sessions())?;
     #[cfg(unix)]
-    {
-        let outcome = match (&args.list, &args.kill) {
-            (Some(host), _) => list_command(host.is_some(), cfg),
-            (None, Some(name)) => kill_command(name, args.force, cfg),
-            (None, None) => Ok(String::new()),
-        };
-        Ok(Some(match outcome {
-            Ok(out) => {
-                print!("{out}");
-                0
-            }
-            Err(why) => {
-                eprintln!("view: {why}");
-                1
-            }
-        }))
-    }
+    let out = match (&args.list, &args.kill) {
+        (Some(host), _) => list_command(host.is_some(), cfg)?,
+        (None, Some(name)) => kill_command(name, args.force, cfg)?,
+        (None, None) => String::new(),
+    };
     #[cfg(not(unix))]
-    {
+    let out = {
         let _ = cfg;
-        Ok(Some(1))
-    }
+        String::new()
+    };
+    Ok(out)
 }
 
 /// What `--list` prints: a row per session, nothing when none runs; the
@@ -395,29 +393,25 @@ impl Session {
     /// unchanged, and a detachable one is allocated under the name `named`,
     /// else the working directory's, and set on `cfg`.
     ///
+    /// With `--connect`, the session or the socket it names is attached to
+    /// in place of a spawn.
+    ///
     /// # Errors
     ///
-    /// On Windows when `detachable`, and when the session directory or the
-    /// name is refused.
-    ///
-    /// With `--connect`, the session or the socket it names is attached to
-    /// in place of a spawn, and a refusal is printed to stderr and answered
-    /// as `Err` carrying the status view exits with.
+    /// On Windows when `detachable`, when the session directory or the name
+    /// is refused, and when what `--connect` names cannot be attached to.
     pub(crate) fn place(
         cfg: EngineConfig,
         args: &SessionArgs,
         detachable: bool,
-    ) -> Result<Result<(EngineConfig, Self), i32>> {
+    ) -> Result<(EngineConfig, Self), Refusal> {
         refusal(cfg!(windows), detachable || args.reach_sessions())?;
         #[cfg(unix)]
         if let Some(value) = &args.connect {
-            return Ok(Self::connect(cfg, value.as_deref()).map_err(|why| {
-                eprintln!("view: {why}");
-                1
-            }));
+            return Ok(Self::connect(cfg, value.as_deref())?);
         }
         if !detachable {
-            return Ok(Ok((cfg, Self::default())));
+            return Ok((cfg, Self::default()));
         }
         #[cfg(unix)]
         if let Some(remote) = cfg.remote() {
@@ -426,15 +420,15 @@ impl Session {
             }
             progress(&format!("starting session on {}", remote.target));
             let far_base = Some(args.session.clone().unwrap_or_default());
-            return Ok(Ok((
+            return Ok((
                 cfg,
                 Self {
                     far_base,
                     ..Self::default()
                 },
-            )));
+            ));
         }
-        Self::allocate(cfg, args.session.as_deref()).map(Ok)
+        Self::allocate(cfg, args.session.as_deref())
     }
 
     /// `cfg` attached to what `value` names. A session by name carries its
@@ -520,7 +514,7 @@ impl Session {
     }
 
     #[cfg(unix)]
-    fn allocate(cfg: EngineConfig, named: Option<&str>) -> Result<(EngineConfig, Self)> {
+    fn allocate(cfg: EngineConfig, named: Option<&str>) -> Result<(EngineConfig, Self), Refusal> {
         let cwd = std::env::current_dir().unwrap_or_default();
         let name = session_name(named, &cwd);
         let slot = view_engine::sessions::allocate(&name)?;
@@ -536,33 +530,28 @@ impl Session {
     }
 
     #[cfg(not(unix))]
-    fn allocate(cfg: EngineConfig, _named: Option<&str>) -> Result<(EngineConfig, Self)> {
+    fn allocate(cfg: EngineConfig, _named: Option<&str>) -> Result<(EngineConfig, Self), Refusal> {
         Ok((cfg, Self::default()))
     }
 
-    /// [`place`](Self::place), exiting with its status on a refused
-    /// `--connect`, and refusing a session on another host whose ssh client
-    /// is absent.
-    ///
-    /// # Errors
-    ///
-    /// As [`place`](Self::place), and when the ssh client is absent.
+    /// [`place`](Self::place), and a launch on another host whose ssh
+    /// client is absent refused, each refusal exiting through
+    /// [`Refusal::exit`].
     pub(crate) fn place_or_exit(
         cfg: EngineConfig,
         args: &SessionArgs,
         detachable: bool,
-    ) -> Result<(EngineConfig, Self)> {
-        let (cfg, session) = match Self::place(cfg, args, detachable)? {
-            Ok(placed) => placed,
-            Err(code) => std::process::exit(code),
-        };
+    ) -> (EngineConfig, Self) {
+        let (cfg, session) = Self::place(cfg, args, detachable).unwrap_or_else(|r| r.exit());
         // ahead of `Term::init`: a session with no client to run has nothing
         // to show, and a refusal printed after the alternate screen has been
         // entered and left is a refusal the user watches flash past
         if let Some(remote) = cfg.remote() {
-            crate::remote_guard::deny_absent_ssh(remote)?;
+            if let Err(err) = crate::remote_guard::deny_absent_ssh(remote) {
+                Refusal::from(err).exit();
+            }
         }
-        Ok((cfg, session))
+        (cfg, session)
     }
 
     /// [`launch`](Self::launch), exiting with status 1 on a refusal, which
@@ -578,8 +567,7 @@ impl Session {
             Ok(cfg) => cfg,
             Err(why) => {
                 drop(stderr.take());
-                eprintln!("view: {why}");
-                std::process::exit(1)
+                Refusal::from(why).exit()
             }
         }
     }
@@ -731,9 +719,9 @@ fn session_name(named: Option<&str>, cwd: &std::path::Path) -> String {
 
 /// Refuses a detachable session on Windows, which has no Unix socket for its
 /// server to outlive view on.
-fn refusal(windows: bool, detachable: bool) -> Result<()> {
+fn refusal(windows: bool, detachable: bool) -> Result<(), Refusal> {
     if windows && detachable {
-        anyhow::bail!(WINDOWS_REFUSAL);
+        return Err(WINDOWS_REFUSAL.into());
     }
     Ok(())
 }
@@ -747,8 +735,8 @@ mod tests {
     fn windows_refuses_a_detachable_session_and_nothing_else() {
         let err = refusal(true, true).unwrap_err();
         assert_eq!(
-            err.to_string(),
-            "Detachable sessions arrive with Windows support."
+            err.line(),
+            "view: Detachable sessions arrive with Windows support."
         );
         assert!(refusal(true, false).is_ok());
         assert!(refusal(false, true).is_ok());
@@ -779,8 +767,8 @@ mod tests {
                 .with_late_attach(80, 24)
         };
         let (cfg, mut session) = Session::place(configured(), &SessionArgs::default(), false)
-            .unwrap()
-            .unwrap();
+            .ok()
+            .expect("a remote default session was refused");
         let cfg = session.launch(cfg, Some("devbox:notes.md")).unwrap();
         let want = configured();
         assert_eq!(cfg.remote(), want.remote());
@@ -805,8 +793,13 @@ mod tests {
                 ..SessionArgs::default()
             };
             let cfg = EngineConfig::default().with_remote(spec.clone());
-            let placed = Session::place(cfg, &args, true);
-            assert!(placed.is_err(), "{name:?} was placed");
+            let refused = Session::place(cfg, &args, true).err();
+            assert_eq!(
+                refused.map(|refused| refused.line()),
+                Some(format!(
+                    "view: {name:?} is not a session name: use letters, digits, '.', '_' and '-'"
+                ))
+            );
         }
     }
 
@@ -834,7 +827,7 @@ mod tests {
             &["view", "--kill", "devbox:work"],
         ] {
             let err = refusal(true, parse(argv).reach_sessions()).unwrap_err();
-            assert_eq!(err.to_string(), WINDOWS_REFUSAL, "{argv:?}");
+            assert_eq!(err.line(), format!("view: {WINDOWS_REFUSAL}"), "{argv:?}");
         }
         assert!(!parse(&["view"]).reach_sessions());
     }
@@ -991,12 +984,10 @@ mod tests {
 
     #[test]
     fn a_default_session_is_placed_unchanged() {
-        let placed =
-            Session::place(EngineConfig::default(), &SessionArgs::default(), false).unwrap();
-        assert_eq!(placed.as_ref().err(), None, "a default session was refused");
-        let Ok((cfg, session)) = placed else {
-            return;
-        };
+        let (cfg, session) =
+            Session::place(EngineConfig::default(), &SessionArgs::default(), false)
+                .ok()
+                .expect("a default session was refused");
         #[cfg(unix)]
         assert!(cfg.session().is_none());
         let _ = cfg;
@@ -1008,12 +999,75 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_refused_connect_returns_its_status() {
-        let args = SessionArgs {
-            connect: Some(Some("/view/no-such-dir/g.sock".to_owned())),
-            ..SessionArgs::default()
+    fn a_refused_connect_is_one_view_line() {
+        let refused = |value: &str| {
+            let args = SessionArgs {
+                connect: Some(Some(value.to_owned())),
+                ..SessionArgs::default()
+            };
+            Session::place(EngineConfig::default(), &args, false)
+                .err()
+                .map(|refused| refused.line())
         };
-        let placed = Session::place(EngineConfig::default(), &args, false).unwrap();
-        assert_eq!(placed.err(), Some(1));
+        assert_eq!(
+            refused("/view/no-such-dir/g.sock").as_deref(),
+            Some("view: no editor listens on /view/no-such-dir/g.sock")
+        );
+        assert_eq!(
+            refused("devbox:").as_deref(),
+            Some("view: \"devbox:\" is no session: name one, a socket path, or HOST:NAME")
+        );
+    }
+
+    /// Every refusal of a session flag leaves through [`Refusal::exit`]:
+    /// the production code here names no `anyhow` item a refusal could be
+    /// raised as, exits nowhere itself, and writes to stderr only from the
+    /// progress line and the note `finish` owes the shell.
+    #[test]
+    fn every_refusal_leaves_through_the_one_printer() {
+        let source = include_str!("sessions.rs");
+        let production = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+        assert!(
+            !production.contains("anyhow::") && !production.contains("bail!"),
+            "a refusal raised through anyhow reaches main's `Error:` report"
+        );
+        assert_eq!(production.matches("process::exit(").count(), 0);
+        assert_eq!(production.matches("eprint!(").count(), 0);
+        for (at, _) in production.match_indices("eprintln!(") {
+            let name = enclosing_fn(&production[..at]);
+            assert!(
+                ["progress", "finish"].contains(&name),
+                "fn {name} writes to stderr past the refusal printer"
+            );
+        }
+    }
+
+    /// The name of the last function `before` opens, read from item lines
+    /// alone.
+    fn enclosing_fn(before: &str) -> &str {
+        before
+            .lines()
+            .rev()
+            .find_map(|line| {
+                let item = line.trim_start();
+                let item = item.strip_prefix("pub(crate) ").unwrap_or(item);
+                let item = item.strip_prefix("pub ").unwrap_or(item);
+                item.strip_prefix("fn ")
+            })
+            .and_then(|rest| rest.split(['(', '<']).next())
+            .unwrap_or("")
+    }
+
+    /// A function is named by its item line alone: `fn ` in a comment or a
+    /// string inside the body names nothing.
+    #[test]
+    fn the_enclosing_function_is_named_by_its_item_line() {
+        let body =
+            "    pub(crate) fn finish(&self) {\n        // a fn here\n        let s = \"fn x(\";\n";
+        assert_eq!(enclosing_fn(body), "finish");
+        assert_eq!(enclosing_fn("fn progress<T>(line: T) {\n"), "progress");
     }
 }

@@ -1358,14 +1358,16 @@ pub fn run(
         // happens once, with nothing borrowed from the engine it replaces.
         if state.restart_requested {
             state.restart_requested = false;
-            // a dropped remote connection is the one replacement that waits:
-            // the far side is often briefly unreachable, and an immediate
-            // retry would spin the ssh client against a host that is still
-            // coming back (see `ReconnectSchedule`)
-            reconnect.request(
-                reconnects(engine, state.connection_lost),
-                std::time::Instant::now(),
-            );
+            if !reattach.restart_to_session(engine, &model, &channels.msg, &mut state) {
+                // a dropped remote connection is the one replacement that
+                // waits: the far side is often briefly unreachable, and an
+                // immediate retry would spin the ssh client against a host
+                // that is still coming back (see `ReconnectSchedule`)
+                reconnect.request(
+                    reconnects(engine, state.connection_lost),
+                    std::time::Instant::now(),
+                );
+            }
         }
         if let Some(plan) = dvr.as_mut().and_then(crate::dvr::DvrLoop::take_branch) {
             state.branching = true;
@@ -1413,7 +1415,7 @@ pub fn run(
             match outcome {
                 Ok(fresh) => {
                     reconnect.clear();
-                    reattach.retire(std::mem::replace(engine, fresh.engine));
+                    reattach.retire(std::mem::replace(engine, fresh.engine), &mut state);
                     if let Some(player) = playing.as_mut() {
                         crate::media::engine_replaced(player, &engine.heartbeat);
                     }
@@ -2054,7 +2056,7 @@ mod tests {
         );
         assert!(
             in_loop.contains(
-                "reattach.retire(std::mem::replace(engine, fresh.engine));\n                    if let Some(player) = playing.as_mut() {\n                        crate::media::engine_replaced(player, &engine.heartbeat);"
+                "reattach.retire(std::mem::replace(engine, fresh.engine), &mut state);\n                    if let Some(player) = playing.as_mut() {\n                        crate::media::engine_replaced(player, &engine.heartbeat);"
             ),
             "a restart during playback leaves the new engine's heartbeat to the old one's state"
         );

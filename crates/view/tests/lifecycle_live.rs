@@ -443,6 +443,30 @@ fn typed_connect_switches_to_the_other_server() {
     );
 }
 
+/// A quit typed on the server a `:connect` reached from a default session
+/// ends view, and view ends the engine it started and left, which has no
+/// session to return to: nothing of it is left running.
+#[test]
+fn a_quit_on_a_connected_server_ends_the_engine_view_left() {
+    for (label, quit) in [
+        ("lifecycle-guest-q", ":q\r"),
+        ("lifecycle-guest-qa", ":qa!\r"),
+    ] {
+        let mut strays = Strays::default();
+        let other = other_server(&format!("{label}-other"));
+        let mut view = launch(label, &[]);
+        let (_, pid) = view.engine(&mut strays);
+        view.assert_shows(MARKER);
+        view.type_keys("ggIleft \x1b");
+        view.assert_shows("left LIFECYCLE");
+        view.type_keys(&format!(":connect {}\r", other.sock.display()));
+        view.assert_shows(OTHER);
+        view.type_keys(&format!(":set nomodified\r{quit}"));
+        view.assert_exited();
+        assert!(gone(pid), "{quit:?} left the engine view started running");
+    }
+}
+
 /// Whether the notice whose first line holds `opening` names `name` on
 /// that line or the three under it, at or right of the column the notice
 /// starts at.

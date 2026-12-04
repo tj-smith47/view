@@ -19,6 +19,7 @@ mod osc52;
 mod panic_report;
 mod reattach;
 mod recovery;
+mod refusal;
 mod remote_guard;
 mod remote_target;
 mod runtime;
@@ -312,10 +313,10 @@ const NO_DISPLAY_EXIT: i32 = 3;
 fn print_clipboard(register: char) -> Result<()> {
     let mut clip = match arboard::Clipboard::new() {
         Ok(clip) => clip,
-        Err(err) => {
-            eprintln!("view: no system clipboard available for register '{register}': {err}");
-            std::process::exit(NO_DISPLAY_EXIT);
-        }
+        Err(err) => refusal::Refusal::from(format!(
+            "no system clipboard available for register '{register}': {err}"
+        ))
+        .exit_with(NO_DISPLAY_EXIT),
     };
     let text = clip
         .get_text()
@@ -372,14 +373,14 @@ fn deny_inert_ssh_opts(cli: &Cli) -> Result<()> {
             .find(|(name, _)| key.eq_ignore_ascii_case(name))
         {
             anyhow::bail!(
-                "view: `--ssh-opt {opt}` cannot take effect, and is refused \
+                "`--ssh-opt {opt}` cannot take effect, and is refused \
                  rather than accepted and discarded: {reason}."
             );
         }
         if key.eq_ignore_ascii_case("Port") {
             if let Some(port) = cli.ssh_port {
                 anyhow::bail!(
-                    "view: `--ssh-opt {opt}` and `--ssh-port {port}` both set \
+                    "`--ssh-opt {opt}` and `--ssh-port {port}` both set \
                      the port, and view's own `-p` leads the ssh command line, \
                      so the client would keep {port} and discard this entry. \
                      Set the port once, through either flag."
@@ -431,13 +432,13 @@ fn deny_incoherent_remote(cli: &Cli) -> Result<()> {
     // after a full alternate-screen enter and exit
     if remote.is_empty() {
         anyhow::bail!(
-            "view: `--remote` was given an empty destination, so there is no \
+            "`--remote` was given an empty destination, so there is no \
              host to start the editor on. Name one as `[user@]host[:path]`."
         );
     }
     if remote.starts_with('-') {
         anyhow::bail!(
-            "view: `--remote {remote}` names no host: a destination beginning \
+            "`--remote {remote}` names no host: a destination beginning \
              with a dash is read by the ssh client as one of its own options, \
              so it would configure the connection instead of naming its far \
              end. Give the destination as `[user@]host[:path]`, and pass \
@@ -447,7 +448,7 @@ fn deny_incoherent_remote(cli: &Cli) -> Result<()> {
     deny_inert_ssh_opts(cli)?;
     if !stdin_operands(&cli.passthrough).is_empty() {
         anyhow::bail!(
-            "view: `--remote {remote}` and `-` (read piped stdin into the \
+            "`--remote {remote}` and `-` (read piped stdin into the \
              first buffer) cannot be combined: the ssh client's own standard \
              input is already the RPC channel this session talks to the \
              remote editor over, so there is no descriptor left to carry the \
@@ -460,7 +461,7 @@ fn deny_incoherent_remote(cli: &Cli) -> Result<()> {
     if let Some(bin) = &cli.nvim_bin {
         if bin.to_str().is_none() {
             anyhow::bail!(
-                "view: `--nvim-bin {}` is not valid UTF-8, and `--remote \
+                "`--nvim-bin {}` is not valid UTF-8, and `--remote \
                  {remote}` sends the editor's name to the far side as text: \
                  an ssh command line carries no encoding a byte sequence \
                  like this survives. Name the remote editor with a UTF-8 \
@@ -667,7 +668,7 @@ fn deny_piped_stdin_relay(passthrough: &[std::ffi::OsString], piped: bool) -> Re
     let wants_stdin = !stdin_operands(passthrough).is_empty();
     if wants_stdin && piped {
         anyhow::bail!(
-            "view: `-` (read piped stdin into the first buffer) is not \
+            "`-` (read piped stdin into the first buffer) is not \
              supported on this platform yet: nvim's own fd 0 here is \
              already the --embed RPC channel this process spawns it over, \
              and there is no relay mechanism to give nvim a separate \
@@ -1040,7 +1041,15 @@ fn log_untied_child(note: &str) {
     vlog::log("proc", note);
 }
 
-fn main() -> Result<()> {
+fn main() {
+    if let Err(err) = start() {
+        refusal::Refusal::from(err).exit();
+    }
+}
+
+/// The session `main` runs. An error it returns ends view after the
+/// terminal, if it was started, has been given back.
+fn start() -> Result<()> {
     // startup's own VIEW_LOG "startup" line (see startup::paint_shell_frame)
     // measures the shell-paint budget from this instant, not from
     // Term::init: the capability probe that init() runs is itself startup
@@ -1091,11 +1100,11 @@ fn main() -> Result<()> {
         return print_caps_and_exit(&cli, &resolved, &config_path);
     }
     let cfg = engine_config(&cli, &resolved.engine);
-    if let Some(code) = sessions::run_command(&cli.sessions, &cfg)? {
+    if let Some(code) = sessions::run_command(&cli.sessions, &cfg) {
         std::process::exit(code);
     }
     let detachable = resolved.engine.detachable.value;
-    let (cfg, session) = sessions::Session::place_or_exit(cfg, &cli.sessions, detachable)?;
+    let (cfg, session) = sessions::Session::place_or_exit(cfg, &cli.sessions, detachable);
     // read off the config rather than re-derived from `cli`: the client this
     // resolves is the client the spawn below runs, and the spec is gone once
     // `attach_in_background` consumes the config it belongs to
@@ -1668,7 +1677,7 @@ fn main() -> Result<()> {
     let respawn = |open: &[String]| session.carry(respawn_config_for(&cli, &resolved.engine, open));
     let mut flight = crate::dvr::branch::FlightSlot::default();
     let mut reattach = reattach::Reattach::default();
-    let outcome = runtime::run(
+    let mut outcome = runtime::run(
         model,
         recovery::EngineSession {
             engine: &mut engine,
@@ -1698,13 +1707,11 @@ fn main() -> Result<()> {
     // because its own diagnostic (on a cache-write failure) is a plain
     // stderr write, valid only once the terminal is no longer
     // raw-mode/alternate-screen owned.
-    let exit_code = end_session(
-        || term.restore_now(),
-        &mut engine,
-        flight,
-        reattach,
-        outcome.as_ref().map_or(1, |(_, code, _)| *code),
-    );
+    let code = outcome.as_ref().map_or(1, |(_, code, _)| *code);
+    if let Ok((model, _, _)) = outcome.as_mut() {
+        reattach.note_kept_session(model);
+    }
+    let exit_code = end_session(|| term.restore_now(), &mut engine, flight, reattach, code);
     let (mut model, _, dvr) = outcome?;
     vlog::log_with("engine", || format!("exit code={exit_code}"));
     // after the restore, so a stalled disk holds a restored terminal for
@@ -2065,7 +2072,7 @@ mod tests {
         );
     }
 
-    /// `fn main`'s own body, and nothing else in the file: the sequence
+    /// `fn start`'s own body, and nothing else in the file: the sequence
     /// these pins describe is a sequence only inside one function, so a
     /// step hoisted into a helper -- above `main` or below it -- must read
     /// as "this pin can no longer see it" rather than as an ordering that
@@ -2074,8 +2081,8 @@ mod tests {
     fn startup_body() -> String {
         let source = include_str!("main.rs");
         let (_, body) = source
-            .split_once("\nfn main() -> Result<()> {")
-            .expect("main.rs still defines fn main");
+            .split_once("\nfn start() -> Result<()> {")
+            .expect("main.rs still defines fn start");
         code_only(body.split_once("\n}\n").map_or(body, |(body, _)| body))
     }
 
@@ -2087,7 +2094,7 @@ mod tests {
     /// a pin measuring the mention rather than the call keeps passing with
     /// the call moved out of the window.
     ///
-    /// Quote-blind, deliberately: `fn main` holds no string containing a
+    /// Quote-blind, deliberately: `fn start` holds no string containing a
     /// comment introducer (only comments containing quotes, which go
     /// whole), and the failure mode of stripping too much is loud rather
     /// than silent. Deleting text never reorders what is left, so an
@@ -2165,7 +2172,7 @@ mod tests {
     fn offset_of(marker: &str) -> usize {
         startup_body()
             .find(marker)
-            .expect("fn main no longer performs this step itself")
+            .expect("fn start no longer performs this step itself")
     }
 
     /// `nvim --embed` sources nothing and opens nothing until a UI
@@ -2226,7 +2233,7 @@ mod tests {
         }
     }
 
-    /// Every call `fn main` performs before the engine spawn, in source
+    /// Every call `fn start` performs before the engine spawn, in source
     /// order, paths and method calls alike.
     ///
     /// Deliberately unfiltered past the two things that are not calls at
@@ -2238,7 +2245,7 @@ mod tests {
         let body = startup_body();
         let spawn = body
             .find("startup::attach_in_background(")
-            .expect("fn main no longer spawns the engine itself");
+            .expect("fn start no longer spawns the engine itself");
         let code = code_only(&body[..spawn]);
         let bytes = code.as_bytes();
         code.match_indices('(')
@@ -2439,7 +2446,7 @@ mod tests {
         let body = startup_body();
         let (_, call) = body
             .split_once("attach.release(")
-            .expect("fn main no longer releases the attach itself");
+            .expect("fn start no longer releases the attach itself");
         let call = call.split_once(';').map_or(call, |(call, _)| call);
         assert!(
             call.contains("spawn_size.0") && call.contains("spawn_size.1"),
@@ -2600,7 +2607,7 @@ mod tests {
         let body = startup_body();
         let taken = body
             .find("open_args::take_opens(")
-            .expect("fn main no longer takes the command line's opens");
+            .expect("fn start no longer takes the command line's opens");
         let call = &body[taken..];
         let call = call.split_once(';').map_or(call, |(call, _)| call);
         assert!(call.contains("cli.remote.is_some()"), "{call}");
@@ -2639,7 +2646,7 @@ mod tests {
         );
         let (_, call) = body
             .split_once("open_args::take_opens(")
-            .expect("fn main no longer takes the command line's opens");
+            .expect("fn start no longer takes the command line's opens");
         let call = call.split_once(';').map_or(call, |(call, _)| call);
         assert!(call.contains("&open)"), "the split reads `{call}`");
         assert!(
@@ -3288,7 +3295,7 @@ mod tests {
         );
         assert!(
             startup_body().contains(".with_remote(pill_host(cli.remote.as_deref()))"),
-            "fn main builds its model without the destination, so the pill \
+            "fn start builds its model without the destination, so the pill \
              would name no machine however well the helper answers"
         );
         let local = view_core::model::Model::with_term_size(80, 24).with_remote(pill_host(None));

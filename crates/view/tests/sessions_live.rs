@@ -21,9 +21,10 @@ mod common;
 
 use common::sessions::{
     assert_refused, beside, command_of, dirs, eventually, init_lua, launch, launch_with, run_view,
-    running_process, sessions_dir, Launch, ServerGuard, BUDGET, EXIT_BOUND, MARKER, PICKER,
+    run_view_in, running_process, sessions_dir, Launch, ServerGuard, BUDGET, EXIT_BOUND, MARKER,
+    PICKER,
 };
-use common::{channel_group_autocmds, try_remote_expr, wait_until};
+use common::{channel_group_autocmds, pid_at, try_remote_expr, wait_until};
 use view_core::msg::{EngineRequest, Msg, ReplyValue};
 use view_engine::process::{AttachTarget, EngineAddr, EngineConfig};
 use view_engine::Engine;
@@ -583,6 +584,371 @@ fn losing_the_terminal_on_a_guest_keeps_the_session() {
     );
 }
 
+/// How the guest a `:connect` reached ends.
+enum GuestEnd {
+    /// Typed in view while it is on the guest.
+    Typed(&'static str),
+    /// Killed from outside, so it announces nothing.
+    Killed,
+}
+
+/// A guest a `:connect` reached from the session `notes` ends as `end`
+/// says: view goes back to the session's server, which still holds its
+/// unsaved text, is listed, and is reached by `view --connect notes`.
+fn a_guest_that_ends_returns_to_the_session(label: &str, end: GuestEnd) {
+    let (home, runtime) = dirs(label);
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let far = ScratchDir::for_sockets(&format!("{label}-g")).unwrap();
+    let sock = far.join("g.sock");
+    let mut other = guest(&sock);
+    let mut view = launch(home, runtime, &["--session", "notes"], ".");
+    view.edit_unsaved();
+    let pid = guard.pid().expect("the session wrote its server's pid");
+    view.type_keys(&format!(":connect {}\r", sock.display()));
+    view.assert_shows("GUEST LINE");
+    view.assert_shows("Session 'notes' keeps running");
+    match end {
+        GuestEnd::Typed(quit) => {
+            view.type_keys(&format!(":set nomodified\r{quit}\r"));
+        }
+        GuestEnd::Killed => other.0.kill().unwrap(),
+    }
+    assert!(
+        eventually(|| other.0.try_wait().unwrap().is_some()),
+        "the guest never ended"
+    );
+    view.assert_shows("unsaved SESSION MARKER");
+    assert!(running_process(pid), "the session's server stopped");
+    let address = view.address("notes");
+    assert_eq!(
+        try_remote_expr(&address, "getline(1)").as_deref(),
+        Some("unsaved SESSION MARKER"),
+        "the session's server lost its text"
+    );
+    let listed = view.run_cli(&["--list"]);
+    assert!(
+        listed.out.contains("notes "),
+        "--list no longer shows the session: {:?}",
+        listed.out
+    );
+    view.detach();
+    let (_home, mut again) = beside(
+        view.runtime.path(),
+        &format!("{label}-2"),
+        &["--connect", "notes"],
+    );
+    assert!(
+        wait_until(&mut again, BUDGET, |s| s
+            .screen()
+            .contains("unsaved SESSION MARKER")),
+        "view --connect notes never showed the session:\n{}",
+        again.screen()
+    );
+    again.send(b":detach\r").unwrap();
+    assert!(again.wait_for_exit(host_deadline(BUDGET)).is_some());
+    assert!(running_process(pid), "the session's server stopped");
+}
+
+#[test]
+fn a_quit_on_a_guest_returns_to_the_session() {
+    a_guest_that_ends_returns_to_the_session("sessions-guest-q", GuestEnd::Typed(":q"));
+}
+
+#[test]
+fn a_quit_all_on_a_guest_returns_to_the_session() {
+    a_guest_that_ends_returns_to_the_session("sessions-guest-qa", GuestEnd::Typed(":qa!"));
+}
+
+#[test]
+fn a_guest_killed_from_outside_returns_to_the_session() {
+    a_guest_that_ends_returns_to_the_session("sessions-guest-kill", GuestEnd::Killed);
+}
+
+/// A session `notes` with nothing unsaved, on the guest at `sock` a
+/// `:connect` reached, and the pid of the session's server.
+fn on_a_guest_with_nothing_unsaved(label: &str, sock: &Path) -> (Launch, ServerGuard, u32) {
+    let (home, runtime) = dirs(label);
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let mut view = launch(home, runtime, &["--session", "notes"], ".");
+    view.assert_shows(MARKER);
+    let pid = guard.pid().expect("the session wrote its server's pid");
+    view.type_keys(&format!(":connect {}\r", sock.display()));
+    view.assert_shows("GUEST LINE");
+    view.assert_shows("Session 'notes' keeps running");
+    (view, guard, pid)
+}
+
+/// Asserts the session `notes`, holding nothing unsaved, outlived a view
+/// that left it from a guest: its server `pid` runs and answers, `--list`
+/// names it, and view said nothing about stopping it.
+fn assert_the_session_outlived_view(view: &mut Launch, pid: u32) {
+    assert!(
+        running_process(pid),
+        "the session's server stopped with view"
+    );
+    assert_eq!(
+        try_remote_expr(&view.address("notes"), "getline(1)").as_deref(),
+        Some(MARKER)
+    );
+    let listed = view.run_cli(&["--list"]);
+    assert!(
+        listed.out.contains("notes "),
+        "--list no longer shows the session: {:?}",
+        listed.out
+    );
+    let screen = view.session.screen();
+    assert!(
+        !screen.contains("view stopped the editor"),
+        "view said it stopped the session:\n{screen}"
+    );
+}
+
+/// A lost terminal on a guest leaves the session's server running when it
+/// holds nothing unsaved, which a quit would have ended.
+#[test]
+fn losing_the_terminal_on_a_guest_keeps_a_session_with_nothing_unsaved() {
+    let far = ScratchDir::for_sockets("sessions-guest-hup-saved-g").unwrap();
+    let sock = far.join("g.sock");
+    let _other = guest(&sock);
+    let (mut view, _guard, pid) =
+        on_a_guest_with_nothing_unsaved("sessions-guest-hup-saved", &sock);
+    let view_pid = view.session.pid().unwrap();
+    let _ = Command::new("kill")
+        .args(["-HUP", &view_pid.to_string()])
+        .status();
+    let _ = view.exit_code();
+    assert_the_session_outlived_view(&mut view, pid);
+}
+
+/// `:View session detach` on a guest detaches the session when it holds
+/// nothing unsaved, and names it once.
+#[test]
+fn session_detach_on_a_guest_detaches_a_session_with_nothing_unsaved() {
+    let far = ScratchDir::for_sockets("sessions-guest-sd-saved-g").unwrap();
+    let sock = far.join("g.sock");
+    let mut other = guest(&sock);
+    let (mut view, _guard, pid) = on_a_guest_with_nothing_unsaved("sessions-guest-sd-saved", &sock);
+    view.type_keys(":View session detach\r");
+    assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
+    let note = "Detached from session 'notes'. Reattach: view --connect notes";
+    view.assert_shows(note);
+    assert_eq!(view.session.screen().matches(note).count(), 1);
+    assert!(other.0.try_wait().unwrap().is_none(), "the guest stopped");
+    assert_the_session_outlived_view(&mut view, pid);
+}
+
+/// `:cq 3` on a guest exits view with status 3, ends the guest, and leaves
+/// the session running with the line that says how to reattach.
+#[test]
+fn cquit_on_a_guest_exits_with_its_status_and_keeps_the_session() {
+    let far = ScratchDir::for_sockets("sessions-guest-cq-g").unwrap();
+    let sock = far.join("g.sock");
+    let mut other = guest(&sock);
+    let (mut view, _guard, pid) = on_a_guest_with_nothing_unsaved("sessions-guest-cq", &sock);
+    view.type_keys(":cq 3\r");
+    assert_eq!(view.exit_code(), 3, "the status :cq named was lost");
+    assert!(
+        eventually(|| other.0.try_wait().unwrap().is_some()),
+        "the guest outlived :cq"
+    );
+    view.assert_shows("Detached from session 'notes'. Reattach: view --connect notes");
+    assert_the_session_outlived_view(&mut view, pid);
+}
+
+/// A session `notes` that `:connect!` ended for the guest at `sock`, and
+/// the guard on its server's pid file.
+fn ended_by_connect_bang(label: &str, sock: &Path) -> (Launch, ServerGuard) {
+    let (home, runtime) = dirs(label);
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let mut view = launch(home, runtime, &["--session", "notes"], ".");
+    view.assert_shows(MARKER);
+    let pid = guard.pid().expect("the session wrote its server's pid");
+    view.type_keys(&format!(":connect! {}\r", sock.display()));
+    view.assert_shows("GUEST LINE");
+    view.assert_shows("The previous engine quit");
+    assert!(
+        eventually(|| !running_process(pid)),
+        "the session's server outlived :connect!"
+    );
+    (view, guard)
+}
+
+/// Asserts nothing of the session `notes` is back: no socket, no pid file,
+/// nothing in `--list`, and no attach to it was tried.
+fn assert_the_session_stays_ended(view: &mut Launch, guard: &ServerGuard) {
+    let screen = view.session.screen();
+    for line in ["Reattaching", "view stopped the editor"] {
+        assert!(!screen.contains(line), "{line:?} on screen:\n{screen}");
+    }
+    assert!(!view.socket("notes").exists(), "the session came back");
+    assert!(!guard.pid_file.exists(), "the session came back");
+    assert_eq!(view.run_cli(&["--list"]).out, "", "--list shows it");
+}
+
+/// After `:connect!` ended the session, a quit on the guest ends view at
+/// once with status 0 and brings nothing of the session back.
+#[test]
+fn a_quit_on_a_guest_after_connect_bang_ends_view() {
+    let far = ScratchDir::for_sockets("sessions-bang-q-g").unwrap();
+    let sock = far.join("g.sock");
+    let _other = guest(&sock);
+    let (mut view, guard) = ended_by_connect_bang("sessions-bang-q", &sock);
+    let quit = Instant::now();
+    view.type_keys(":set nomodified\r:q\r");
+    assert_eq!(view.exit_code(), 0, "a quit is a clean exit");
+    let took = quit.elapsed();
+    assert!(
+        took < host_deadline(EXIT_BOUND),
+        "the quit took {took:?}, as long as an attach to nothing"
+    );
+    assert_the_session_stays_ended(&mut view, &guard);
+}
+
+/// After `:connect!` ended the session, the guest's death restarts view's
+/// own editor and starts no session.
+#[test]
+fn a_guest_dying_after_connect_bang_restarts_no_session() {
+    let far = ScratchDir::for_sockets("sessions-bang-kill-g").unwrap();
+    let sock = far.join("g.sock");
+    let mut other = guest(&sock);
+    let (mut view, guard) = ended_by_connect_bang("sessions-bang-kill", &sock);
+    other.0.kill().unwrap();
+    // the restarted editor runs the config, which writes the marker
+    view.assert_shows(MARKER);
+    assert_the_session_stays_ended(&mut view, &guard);
+    view.type_keys(":qa!\r");
+    assert_eq!(view.exit_code(), 0);
+}
+
+/// Asserts a `:q` on the guest view is on takes it back to the session
+/// `notes`, whose server `pid` runs, and detaches from it.
+fn assert_a_quit_returns_to_the_session(view: &mut Launch, pid: u32) {
+    view.type_keys(":set nomodified\r:q\r");
+    view.assert_shows(MARKER);
+    view.type_keys("ggIback \x1b");
+    view.assert_shows("back SESSION");
+    assert_eq!(
+        try_remote_expr(&view.address("notes"), "getline(1)").as_deref(),
+        Some("back SESSION MARKER"),
+        "view is not on the session's server"
+    );
+    assert!(running_process(pid), "the session's server stopped");
+    view.detach();
+}
+
+/// A `:restart` of the guest keeps the session to go back to.
+#[test]
+fn a_restart_of_a_guest_keeps_the_session() {
+    let far = ScratchDir::for_sockets("sessions-guest-restart-g").unwrap();
+    let sock = far.join("g.sock");
+    let other = guest(&sock);
+    let (mut view, mut guard, pid) =
+        on_a_guest_with_nothing_unsaved("sessions-guest-restart", &sock);
+    view.type_keys(":set nomodified\r:restart\r");
+    let address = sock.display().to_string();
+    let first = other.0.id();
+    let mut restarted = None;
+    assert!(
+        eventually(|| {
+            restarted = pid_at(&address).filter(|new| *new != first);
+            restarted.is_some()
+        }),
+        "the guest was not restarted:\n{}",
+        view.session.screen()
+    );
+    if let Some(restarted) = restarted {
+        guard.note(restarted);
+    }
+    view.assert_shows("GUEST LINE");
+    assert_a_quit_returns_to_the_session(&mut view, pid);
+}
+
+/// A `:connect` from the guest to a third editor keeps the session to go
+/// back to, and leaves the first guest running.
+#[test]
+fn a_connect_to_a_third_editor_keeps_the_session() {
+    let far = ScratchDir::for_sockets("sessions-guest-third-g").unwrap();
+    let sock = far.join("g.sock");
+    let third = far.join("t.sock");
+    let mut other = guest(&sock);
+    let _third = guest(&third);
+    let (mut view, _guard, pid) = on_a_guest_with_nothing_unsaved("sessions-guest-third", &sock);
+    view.type_keys(&format!(":connect {}\r", third.display()));
+    assert!(
+        eventually(
+            || try_remote_expr(&third.display().to_string(), "len(nvim_list_uis())").as_deref()
+                == Some("1")
+        ),
+        "view never reached the third editor"
+    );
+    assert_a_quit_returns_to_the_session(&mut view, pid);
+    assert!(
+        other.0.try_wait().unwrap().is_none(),
+        "the first guest stopped"
+    );
+}
+
+/// A `:connect!` from the guest quits the guest and keeps the session to go
+/// back to.
+#[test]
+fn a_connect_bang_from_a_guest_keeps_the_session() {
+    let far = ScratchDir::for_sockets("sessions-guest-bang-g").unwrap();
+    let sock = far.join("g.sock");
+    let third = far.join("t.sock");
+    let mut other = guest(&sock);
+    let _third = guest(&third);
+    let (mut view, _guard, pid) = on_a_guest_with_nothing_unsaved("sessions-guest-bang", &sock);
+    view.type_keys(&format!(":connect! {}\r", third.display()));
+    assert!(
+        eventually(|| other.0.try_wait().unwrap().is_some()),
+        "the guest outlived :connect!"
+    );
+    assert!(
+        eventually(
+            || try_remote_expr(&third.display().to_string(), "len(nvim_list_uis())").as_deref()
+                == Some("1")
+        ),
+        "view never reached the third editor"
+    );
+    assert_a_quit_returns_to_the_session(&mut view, pid);
+}
+
+/// `:connect!` typed in a session quits the session's server: the notice
+/// names the file whose unsaved text went with it, and nothing of the
+/// session is left in its directory or in `--list`.
+#[test]
+fn connect_bang_in_a_session_ends_it_and_names_the_lost_file() {
+    let (home, runtime) = dirs("sessions-connect-bang");
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let far = ScratchDir::for_sockets("sessions-connect-bang-g").unwrap();
+    let sock = far.join("g.sock");
+    let _other = guest(&sock);
+    let mut view = launch(home, runtime, &["--session", "notes"], ".");
+    view.assert_shows(MARKER);
+    view.type_keys(":file notes.txt\r");
+    view.edit_unsaved();
+    let pid = guard.pid().expect("the session wrote its server's pid");
+    view.type_keys(&format!(":connect! {}\r", sock.display()));
+    view.assert_shows("GUEST LINE");
+    view.assert_shows("The previous engine quit and discarded");
+    view.assert_shows("notes.txt");
+    assert!(
+        eventually(|| !running_process(pid)),
+        "the session's server outlived :connect!"
+    );
+    assert!(
+        eventually(|| !view.socket("notes").exists() && !guard.pid_file.exists()),
+        "the session's socket or pid file was left"
+    );
+    // the lock file outlives every session, since unlinking a flock file
+    // lets two views lock two files under one name; nothing may hold it
+    let lock = sessions_dir(view.runtime.path()).join("notes.lock");
+    if let Ok(file) = std::fs::File::open(&lock) {
+        assert!(file.try_lock().is_ok(), "the session's lock is still held");
+    }
+    assert_eq!(view.run_cli(&["--list"]).out, "", "--list still shows it");
+}
+
 /// `:cq 3` in a detachable session exits view with status 3 and stops the
 /// session's server.
 #[test]
@@ -763,6 +1129,94 @@ fn connect_to_a_session_that_is_not_running_names_it() {
     assert_refused(&ran, "no session 'nobody' is running");
 }
 
+/// Every refusal a session flag meets ahead of the terminal is the one
+/// line `view: <sentence>` and status 1: a bad name, a `HOST:` with no
+/// name, and a state home the sessions directory cannot be kept in.
+#[test]
+fn session_refusals_are_one_view_line_with_status_1() {
+    let (home, runtime) = dirs("sessions-refusals");
+    let config = home.join("config");
+    let cache = home.join("cache");
+    let homes = |state: &Path| {
+        vec![
+            ("XDG_STATE_HOME", state.as_os_str().to_owned()),
+            ("XDG_CONFIG_HOME", config.as_os_str().to_owned()),
+            ("XDG_CACHE_HOME", cache.as_os_str().to_owned()),
+        ]
+    };
+    let refused = |args: &[&str], state: &Path, line: &str| {
+        let env = homes(state);
+        let env: Vec<(&str, &std::ffi::OsStr)> =
+            env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+        let ran = run_view_in(runtime.path(), home.path(), args, &env);
+        assert_refused(&ran, line);
+    };
+    let state = common::sessions::state_home(runtime.path());
+    refused(
+        &["--session", "a b"],
+        &state,
+        "\"a b\" is not a session name: use letters, digits, '.', '_' and '-'",
+    );
+    refused(
+        &["--connect", "devbox:"],
+        &state,
+        "\"devbox:\" is no session: name one, a socket path, or HOST:NAME",
+    );
+    refused(
+        &["--connect", "/view/no-such-dir/g.sock"],
+        &state,
+        "no editor listens on /view/no-such-dir/g.sock",
+    );
+    let colon = runtime.join("a:b");
+    refused(
+        &["--detachable"],
+        &colon,
+        &format!(
+            "{} has a ':' in it, which nvim reads as a TCP address",
+            colon.join("view/sessions").display()
+        ),
+    );
+    let long = runtime.join("x".repeat(100));
+    refused(
+        &["--session", "notes"],
+        &long,
+        &format!(
+            "{} is too long for a socket address",
+            long.join("view/sessions/notes.sock").display()
+        ),
+    );
+    let bare = runtime.join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    let mut env = homes(&state);
+    env.push(("PATH", bare.as_os_str().to_owned()));
+    let env: Vec<(&str, &std::ffi::OsStr)> = env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+    let ran = run_view_in(
+        runtime.path(),
+        home.path(),
+        &["--remote", "devbox", "--session", "work"],
+        &env,
+    );
+    assert_eq!(ran.code, Some(1), "stderr: {}", ran.err);
+    assert!(
+        ran.err
+            .starts_with("view: `--remote devbox` needs the system ssh client"),
+        "{:?}",
+        ran.err
+    );
+    let open = runtime.join("open");
+    std::fs::create_dir_all(&open).unwrap();
+    std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
+    refused(
+        &["--detachable"],
+        &open,
+        &format!(
+            "{} is open to other users; view keeps sessions only in a directory of this \
+             user's own that nobody else can read",
+            open.display()
+        ),
+    );
+}
+
 #[test]
 fn kill_refuses_with_unsaved_buffers() {
     let (home, runtime) = dirs("sessions-kill-unsaved");
@@ -841,6 +1295,10 @@ fn kill_force_stops_a_wedged_server() {
     assert!(
         view.socket("notes").exists(),
         "a list removed a wedged session"
+    );
+    assert_refused(
+        &view.run_cli(&["--connect", "notes"]),
+        "session 'notes' does not answer",
     );
     let ran = view.run_cli(&["--kill", "notes"]);
     assert_refused(
