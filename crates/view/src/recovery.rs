@@ -385,12 +385,16 @@ pub(crate) fn restart_engine(
     // read before anything below is forgotten: the list is the dead
     // engine's last report of what the session had open
     let reopen = view_core::model::reopen_order(&model.buffers);
+    let cfg = respawn(&reopen);
     // what the replacement's swap reading is checked against, so a file that
-    // comes back from disk alone is named
-    model
-        .supervision
-        .note_restart_unsaved(view_core::model::unsaved_files(&model.buffers));
-    replace_engine(engine, respawn, model, channels, bound, &reopen, |model| {
+    // comes back from disk alone is named. A server still running holds the
+    // unsaved text itself and comes back from no disk
+    if !cfg.attaches_running() {
+        model
+            .supervision
+            .note_restart_unsaved(view_core::model::unsaved_files(&model.buffers));
+    }
+    replace_engine(engine, cfg, model, channels, bound, |model| {
         model.dvr.note_restart();
     })
 }
@@ -403,9 +407,9 @@ pub(crate) type Bound<'a> = (
     &'a Executor<EngineHandle>,
 );
 
-/// Replaces `engine` with one opening `open`, or the launch's files when
-/// `open` is empty, and runs `started` on the model once the replacement
-/// is up. See [`restart_engine`] for the order and its latency.
+/// Replaces `engine` with the one `cfg` describes, and runs `started` on
+/// the model once the replacement is up. See [`restart_engine`] for the
+/// order and its latency.
 ///
 /// A replacement that attached ahead of its startup is asked to settle
 /// here, behind `started`, which stages any replay the settle bounds. One
@@ -413,20 +417,18 @@ pub(crate) type Bound<'a> = (
 /// ([`view_core::update::take_attach`]).
 pub(crate) fn replace_engine(
     engine: &mut Engine,
-    respawn: &dyn Fn(&[String]) -> view_engine::EngineConfig,
+    cfg: view_engine::EngineConfig,
     model: &mut Model,
     channels: &LoopChannels,
     (route, ai_context_route, executor): Bound<'_>,
-    open: &[String],
     started: impl FnOnce(&mut Model),
 ) -> Result<Restarted, crate::startup::AttachFailure> {
     let (width, height) = model.grid_target();
     forget_engine(model, executor);
-    let engine = crate::startup::respawn_engine(
-        engine,
-        respawn(open).with_late_attach(width, height),
-        || model.takes_attach(),
-    )?;
+    let engine =
+        crate::startup::respawn_engine(engine, cfg.with_late_attach(width, height), || {
+            model.takes_attach()
+        })?;
     Ok(install(
         engine,
         model,
@@ -1421,6 +1423,62 @@ mod tests {
             (&route, &ai_context_route, &executor),
         );
         assert_eq!(*asked.borrow(), [vec!["/w/b.rs", "/w/a.rs"]]);
+    }
+
+    /// The unsaved files a restart from a session holding one records, with
+    /// the replacement built by `respawn`.
+    #[cfg(unix)]
+    fn unsaved_a_restart_records(
+        respawn: &dyn Fn(&[String]) -> view_engine::EngineConfig,
+    ) -> Vec<String> {
+        let (msg_tx, _msg_rx) = std::sync::mpsc::sync_channel(64);
+        let msg = crate::wake::LoopSender::new(msg_tx);
+        let channels = LoopChannels {
+            clipboard: mpsc::channel().0,
+            osc52: mpsc::channel().0,
+            picker: mpsc::channel().0,
+            ai: inert_ai_worker(&msg),
+            ai_context: mpsc::channel().0,
+            loans: mpsc::channel().0,
+            msg,
+        };
+        let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
+        let route = crate::clipboard::ReplyRoute::new(engine.handle.clone());
+        let ai_context_route = crate::ai_context_worker::OpsRoute::new(engine.handle.clone());
+        let mut model = Model::with_term_size(80, 24);
+        model.buffers = vec![
+            view_core::model::BufferEntry::new(1, String::new(), true, true)
+                .with_path("/w/a.rs".to_string()),
+        ];
+        let executor = channels.executor(engine.handle.clone(), route.epoch());
+        let _ = restart_engine(
+            &mut engine,
+            respawn,
+            &mut model,
+            &channels,
+            (&route, &ai_context_route, &executor),
+        );
+        model.supervision.take_restart_unsaved()
+    }
+
+    /// A replacement attached to the server still running, as a dropped
+    /// forward to a far session is reached again, holds the unsaved text
+    /// itself, so nothing is recorded for the swap reading to report lost.
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_that_attaches_to_the_running_server_records_no_unsaved_files() {
+        use view_engine::process::{AttachTarget, EngineAddr, EngineConfig};
+        let attach = |_: &[String]| {
+            EngineConfig::isolated()
+                .with_handshake_timeout(std::time::Duration::from_millis(50))
+                .with_connect(AttachTarget::new(
+                    EngineAddr::Socket("/nonexistent/view.sock".into()),
+                    true,
+                ))
+        };
+        assert_eq!(unsaved_a_restart_records(&attach), Vec::<String>::new());
+        let spawn = |_: &[String]| EngineConfig::isolated().with_nvim_bin("/nonexistent/nvim");
+        assert_eq!(unsaved_a_restart_records(&spawn), ["/w/a.rs"]);
     }
 
     /// A base a test can afford to wait out, with the shipped doubling and

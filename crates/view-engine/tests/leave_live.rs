@@ -38,7 +38,8 @@ const LEAVE_HOOK: &str = "lua vim.api.nvim_create_autocmd('VimLeavePre', \
     for _, p in ipairs(vim.api.nvim_get_proc_children(vim.fn.getpid())) do \
     vim.fn.writefile({tostring(p)}, vim.env.VIEW_LEAVE_CHILDREN, 'a') end \
     for _, c in ipairs(vim.api.nvim_list_chans()) do if c.stream == 'stdio' then \
-    pcall(vim.rpcrequest, c.id, 'view_leaving') end end end})";
+    pcall(vim.rpcrequest, c.id, 'view_leaving', vim.v.exiting, \
+    vim.fn.eval([[get(v:, 'exitreason', '')]])) end end end})";
 
 /// A child nvim this file spawned, killed and reaped on drop.
 struct Reaped(Child);

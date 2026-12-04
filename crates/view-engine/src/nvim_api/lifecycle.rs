@@ -207,7 +207,8 @@ end";
 /// share the server. A server view already runs with no record, the editor
 /// of a view that spawned it, is given one first: every open channel that
 /// owns a `view_bridge_<channel>` group. Then it sends `view_vim_enter` on
-/// that channel from the engine's loop, the way a spawn's `VimEnter` hook does.
+/// that channel from the engine's loop, the way a spawn's `VimEnter` hook does,
+/// on a server past its `VimEnter`; one still starting sends it from that hook.
 /// When view's UI attaches on that channel beside another UI, the second
 /// vararg, [`JOIN_REPAINT_CHUNK`], runs once for the current tab page and
 /// once for each other tab page the first time it is entered, after the
@@ -274,9 +275,13 @@ vim.api.nvim_create_autocmd('UIEnter', {
     return true
   end,
 })
-vim.schedule(function()
-  pcall(vim.rpcrequest, channel, 'view_vim_enter', vim.g.mapleader)
-end)"
+-- a restarted server is still starting, and its own VimEnter hook asks
+-- once its config is loaded; a takeover ahead of that is undone by it
+if vim.v.vim_did_enter == 1 then
+  vim.schedule(function()
+    pcall(vim.rpcrequest, channel, 'view_vim_enter', vim.g.mapleader)
+  end)
+end"
 );
 
 /// What a session's server reports about itself: a table of its `pid`, its

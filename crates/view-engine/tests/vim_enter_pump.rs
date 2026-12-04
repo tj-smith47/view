@@ -846,3 +846,43 @@ fn the_vim_enter_request_carries_the_configs_leader() {
         engine.handle.reply(token, ReplyValue::Nil).unwrap();
     }
 }
+
+/// A config that turns the tab line on while nothing has attached gives
+/// its windows every row back once a UI that draws the tab line itself
+/// attaches: nvim's own tab line takes no row then.
+#[test]
+fn a_tab_line_the_ui_draws_takes_no_row_from_the_windows() {
+    let dir = config("vim.o.showtabline = 2\n");
+    let mut engine = engine(&dir);
+    let _rx = answered(&mut engine);
+    let deadline = Instant::now() + common::rpc_deadline_for(3);
+    let read = loop {
+        let answer = engine
+            .handle
+            .request(
+                "nvim_eval",
+                vec![Value::from(
+                    "[v:vim_did_enter, &lines, &cmdheight, &laststatus > 0, winheight(0)]",
+                )],
+            )
+            .unwrap();
+        let read: Vec<i64> = answer
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_i64().or(value.as_bool().map(i64::from)).unwrap())
+            .collect();
+        if read[0] == 1 || Instant::now() >= deadline {
+            break read;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (entered, lines, cmdheight, status, height) = (read[0], read[1], read[2], read[3], read[4]);
+    assert_eq!(entered, 1, "startup never finished");
+    assert_eq!(
+        height + status + cmdheight,
+        lines,
+        "the window is {height} rows of {lines}, with {cmdheight} for the \
+         command line and {status} for its status line"
+    );
+}

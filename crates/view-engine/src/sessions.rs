@@ -814,9 +814,6 @@ pub(crate) fn spawn_server(cfg: &EngineConfig, slot: &SessionSlot) -> Result<Eng
     }
     let server = view_proc::spawn_detached(crate::process::local_command(cfg, None))?;
     let pid = server.pid();
-    if let Err(err) = std::fs::write(&slot.pid_file, format!("{pid}\n")) {
-        crate::diagnose(|| format!("no pid file at {}: {err}", slot.pid_file.display()));
-    }
     let target = AttachTarget::new(EngineAddr::Socket(slot.sock.clone()), true);
     let attached =
         Engine::attach(&target, cfg).and_then(|engine| ready_started(engine, pid, &slot.sock, cfg));
@@ -1505,5 +1502,111 @@ mod tests {
         std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o750)).unwrap();
         let err = sessions_under(dir.path()).unwrap_err();
         assert!(matches!(err, SessionError::NotPrivate { .. }), "{err}");
+    }
+
+    /// The `view_vim_enter` requests a server sends `engine` within a
+    /// quiet window, each answered, as the `v:vim_did_enter` the server
+    /// read while it asked.
+    fn vim_enters(
+        rx: &std::sync::mpsc::Receiver<view_core::msg::Msg>,
+        engine: &Engine,
+    ) -> Vec<Value> {
+        let quiet = view_test_support::host_deadline(std::time::Duration::from_secs(1));
+        let mut asked = Vec::new();
+        while let Ok(msg) = rx.recv_timeout(quiet) {
+            use view_core::msg::{EngineRequest, Msg};
+            if let Msg::EngineRequest(EngineRequest::VimEnter { token, .. }) = msg {
+                let entered = engine
+                    .handle
+                    .request("nvim_eval", vec![Value::from("v:vim_did_enter")])
+                    .unwrap();
+                asked.push(entered);
+                engine
+                    .handle
+                    .reply(token, view_core::msg::ReplyValue::Nil)
+                    .unwrap();
+            }
+        }
+        asked
+    }
+
+    /// The pid of the server answering at `sock`, if one does.
+    fn answering(sock: &Path) -> Option<u32> {
+        let target = AttachTarget::new(EngineAddr::Socket(sock.to_path_buf()), true);
+        let engine = Engine::attach(&target, &EngineConfig::isolated()).ok()?;
+        let pid = engine
+            .handle
+            .request_timeout(
+                "nvim_call_function",
+                vec![Value::from("getpid"), Value::Array(vec![])],
+                std::time::Duration::from_secs(5),
+            )
+            .ok()?;
+        u32::try_from(pid.as_u64()?).ok()
+    }
+
+    /// Readies the server at `sock` as a reattach does, with the UI
+    /// attached behind it, and answers what it asks.
+    fn readied(sock: &Path) -> (Engine, crate::DamagePump, Vec<Value>) {
+        let target = AttachTarget::new(EngineAddr::Socket(sock.to_path_buf()), true);
+        let mut engine = Engine::attach(&target, &EngineConfig::isolated()).unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(256);
+        let (pump, cutover) = engine.start_pump(tx.clone());
+        for msg in cutover.presink {
+            tx.send(msg).unwrap();
+        }
+        engine.handle.reattach(engine.api_info.channel_id).unwrap();
+        engine
+            .handle
+            .ui_attach_notify(80, 24, crate::nvim_api::UI_EXT_OPTIONS, false)
+            .unwrap();
+        let asked = vim_enters(&rx, &engine);
+        (engine, pump, asked)
+    }
+
+    /// A server still waiting for its view is readied with no
+    /// `view_vim_enter` of the reattach's own, and asks once, from the
+    /// `VimEnter` hook its startup runs, and so does the server a
+    /// `:restart` of it starts.
+    #[test]
+    fn a_server_still_starting_and_its_restart_each_ask_view_vim_enter_once() {
+        let dir = scratch("sess-vim-enter");
+        let slot = allocate_in(dir.path(), "work").unwrap();
+        let cfg = EngineConfig::isolated()
+            .with_late_attach(80, 24)
+            .with_session(slot.clone());
+        let old = view_proc::spawn_detached(crate::process::local_command(&cfg, None))
+            .unwrap()
+            .pid();
+        let _started = Started(old);
+        assert!(
+            wait_for_host(std::time::Duration::from_secs(10), || slot
+                .socket()
+                .exists()),
+            "the server never listened"
+        );
+        let (engine, pump, asked) = readied(slot.socket());
+        assert_eq!(
+            asked,
+            [Value::from(1)],
+            "the server still starting asked view_vim_enter other than once at its VimEnter"
+        );
+        let _ = engine.handle.command("restart");
+        let mut new = None;
+        assert!(
+            wait_for_host(std::time::Duration::from_secs(10), || {
+                new = answering(slot.socket()).filter(|&pid| pid != old);
+                new.is_some()
+            }),
+            "no restarted server answered"
+        );
+        let _restarted = Started(new.unwrap());
+        drop((engine, pump));
+        let (_engine, _pump, asked) = readied(slot.socket());
+        assert_eq!(
+            asked,
+            [Value::from(1)],
+            "the restarted server asked view_vim_enter other than once at its VimEnter"
+        );
     }
 }

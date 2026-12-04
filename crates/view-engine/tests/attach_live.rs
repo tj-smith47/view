@@ -206,6 +206,21 @@ fn detached(cfg: EngineConfig) -> Engine {
     engine
 }
 
+/// A spawned engine with a UI and the bridge view registers, whose
+/// `VimLeavePre` hook says a quit is a restart's.
+fn bridged_spawn() -> Engine {
+    let engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    engine
+        .handle
+        .register_bridge(engine.api_info.channel_id)
+        .unwrap();
+    engine
+}
+
 fn own_target(engine: &Engine) -> (AttachTarget, PathBuf) {
     let Some(EngineAddr::Socket(sock)) = engine.addr() else {
         panic!("a local engine has a socket");
@@ -596,11 +611,7 @@ fn a_forward_the_client_refuses_reports_the_clients_last_line() {
 
 #[test]
 fn a_restarted_server_is_adopted_at_the_old_address() {
-    let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
-    engine
-        .handle
-        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
-        .unwrap();
+    let mut engine = bridged_spawn();
     let old = engine.pid();
     let (target, sock) = own_target(&engine);
     engine.hold_socket();
@@ -646,11 +657,7 @@ fn a_restarted_server_is_adopted_at_the_old_address() {
 /// reaps the old server with the restarted one listening in its directory.
 #[test]
 fn a_stop_read_before_the_reattach_keeps_the_restarted_servers_socket() {
-    let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
-    engine
-        .handle
-        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
-        .unwrap();
+    let mut engine = bridged_spawn();
     let old = engine.pid();
     let (target, sock) = own_target(&engine);
     let _ = engine.handle.command("restart");
@@ -1299,5 +1306,113 @@ fn a_hold_reports_to_its_own_view_and_to_the_rest_once_it_left() {
     assert!(
         held_reported(&other_rx, "rulerformat"),
         "the view still attached was not told once the hold's view left"
+    );
+}
+
+/// Each `channel_held` report on `rx` within a short quiet window, as
+/// `option = value`, in arrival order.
+fn held_names(rx: &mpsc::Receiver<view_engine::EngineNotification>) -> Vec<String> {
+    let quiet = view_test_support::host_deadline(Duration::from_millis(500));
+    let mut names = Vec::new();
+    while let Ok(notification) = rx.recv_timeout(quiet) {
+        let params = &notification.params;
+        if notification.method == "view_bridge"
+            && params.first().and_then(Value::as_str) == Some("channel_held")
+        {
+            let text = |n: usize| params.get(n).and_then(Value::as_str).unwrap_or("");
+            names.push(format!("{} = {}", text(1), text(2)));
+        }
+    }
+    names
+}
+
+/// A view that holds an option another view on the same server already
+/// holds is told once what the first hold displaced, for a global option
+/// and for a window-local one, and a hold run again on the same channel
+/// tells it nothing more.
+#[test]
+fn a_second_view_holding_a_held_option_is_told_what_it_displaced_once() {
+    use view_engine::nvim_api::{OPTION_HOLD_CHUNK, WINDOW_OPTION_HOLD_CHUNK};
+    let scratch = ScratchDir::for_sockets("attach-hold-second").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let _server = server(
+        &sock,
+        &[
+            "-n",
+            "--cmd",
+            "set showtabline=2 laststatus=3 statusline=mine winbar=mine",
+        ],
+    );
+    let open = || {
+        let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let kept = stream.try_clone().unwrap();
+        let (handle, rx) = view_engine::EngineHandle::start(stream.try_clone().unwrap(), stream);
+        let info = handle.request("nvim_get_api_info", Vec::new()).unwrap();
+        let channel = info.as_array().unwrap()[0].as_u64().unwrap();
+        (handle, rx, channel, kept)
+    };
+    let (first, first_rx, first_channel, _first_stream) = open();
+    let (second, second_rx, second_channel, _second_stream) = open();
+    second
+        .request(
+            "nvim_command",
+            vec![Value::from(format!(
+                "let g:view_channels = [{first_channel}, {second_channel}]"
+            ))],
+        )
+        .unwrap();
+    let hold = |handle: &view_engine::EngineHandle, channel: u64| {
+        for (chunk, name, value) in [
+            (OPTION_HOLD_CHUNK, "laststatus", Value::from(0)),
+            (WINDOW_OPTION_HOLD_CHUNK, "winbar", Value::from("")),
+        ] {
+            let covered = view_core::native::channels::covered_beside(name);
+            let covered = covered.into_iter().map(Value::from).collect();
+            let args = vec![
+                Value::from(name),
+                value,
+                Value::from(channel),
+                Value::Array(covered),
+            ];
+            handle
+                .request(
+                    "nvim_exec_lua",
+                    vec![Value::from(chunk), Value::Array(args)],
+                )
+                .unwrap();
+        }
+    };
+    hold(&first, first_channel);
+    let mut first_told = held_names(&first_rx);
+    first_told.sort();
+    first_told.dedup();
+    assert_eq!(
+        first_told,
+        [
+            "laststatus = 3",
+            "showtabline = 2",
+            "statusline = mine",
+            "winbar = mine"
+        ],
+        "the first view"
+    );
+    hold(&second, second_channel);
+    let mut told = held_names(&second_rx);
+    told.sort();
+    told.dedup();
+    assert_eq!(
+        told, first_told,
+        "the second view was not told what the first view's holds displaced"
+    );
+    hold(&second, second_channel);
+    assert_eq!(
+        held_names(&second_rx),
+        Vec::<String>::new(),
+        "a hold run again told the same view twice"
+    );
+    assert_eq!(
+        held_names(&first_rx),
+        Vec::<String>::new(),
+        "the first view was told again"
     );
 }

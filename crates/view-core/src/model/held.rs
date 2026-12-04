@@ -18,7 +18,7 @@ use crate::msg::Effect;
 /// sidebars from startup autocmds a plugin manager runs after the attach,
 /// which takes a few hundred milliseconds on a loaded config; a replacement
 /// that never reopens one hands the screen back to its own layout here.
-pub(crate) const RESTART_LAYOUT_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
+pub const RESTART_LAYOUT_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What the dead engine last reported for each window of the held frame, by
 /// handle: the buffer a replacement window is matched by, and the title and

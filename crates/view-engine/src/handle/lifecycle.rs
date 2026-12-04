@@ -15,6 +15,12 @@ pub(crate) struct LeaveSlot {
 #[derive(Debug, Default)]
 struct Recorded {
     kept: Option<EngineLeave>,
+    /// The last `restart` event, which stands only once the quit after it
+    /// is announced as a restart's: nvim sends the event ahead of a quit
+    /// it can still refuse, and then goes on running.
+    restart: Option<EngineLeave>,
+    /// The quit announced was a restart's.
+    restart_quit: bool,
     /// A quit arrived, whatever outranked it, which a `connect` kept over
     /// it still carries.
     quit_seen: bool,
@@ -26,10 +32,16 @@ struct Recorded {
 
 impl LeaveSlot {
     /// Keeps `leave` when it outranks what is already recorded, by the
-    /// precedence [`EngineLeave`] states.
+    /// precedence [`EngineLeave`] states. A restart is kept apart, and
+    /// outranks the rest once its quit is announced
+    /// ([`record_quit`](Self::record_quit)).
     pub(crate) fn record(&self, leave: EngineLeave) {
         let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
         let recorded = &mut *recorded;
+        if matches!(leave, EngineLeave::Restarting { .. }) {
+            recorded.restart = Some(leave);
+            return;
+        }
         if leave == EngineLeave::Quit {
             recorded.quit_seen = true;
         }
@@ -40,13 +52,12 @@ impl LeaveSlot {
     }
 
     /// Records the quit an announcement carries, with the status it
-    /// leaves with when it names one.
-    pub(crate) fn record_quit(&self, code: Option<i32>) {
+    /// leaves with when it names one, and whether it is a restart's.
+    pub(crate) fn record_quit(&self, code: Option<i32>, restart: bool) {
         self.record(EngineLeave::Quit);
-        self.recorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .quit_code = code;
+        let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+        recorded.quit_code = code;
+        recorded.restart_quit = restart;
     }
 
     /// Records a detach view asked for.
@@ -74,14 +85,28 @@ impl LeaveSlot {
             .quit_code
     }
 
-    /// What was recorded, or [`EngineLeave::Unannounced`] when nothing was.
+    /// What was recorded, or [`EngineLeave::Unannounced`] when nothing was:
+    /// a restart whose quit was never announced as one is left out.
     pub(crate) fn leave(&self) -> EngineLeave {
-        self.recorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .kept
-            .clone()
+        let recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+        let restart = recorded.restart.as_ref().filter(|_| recorded.restart_quit);
+        restart
+            .or(recorded.kept.as_ref())
+            .cloned()
             .unwrap_or(EngineLeave::Unannounced)
+    }
+}
+
+impl LeaveSlot {
+    /// The `restart` event of a connection that announced no quit at all,
+    /// as a restart that ran no `VimLeavePre` leaves it, `None` when a quit
+    /// or any other leave was announced.
+    pub(crate) fn unannounced_restart(&self) -> Option<EngineLeave> {
+        let recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+        if recorded.kept.is_some() {
+            return None;
+        }
+        recorded.restart.clone()
     }
 }
 
@@ -138,6 +163,15 @@ impl super::EngineHandle {
         self.leave.detach_asked()
     }
 
+    /// The [`EngineLeave::Restarting`] a `restart` event named on a
+    /// connection that then closed announcing nothing, which a restart that
+    /// ran no `VimLeavePre` leaves as a crash does. Whether it was one is
+    /// told by whether a server other than this one answers at its address.
+    #[must_use]
+    pub fn unannounced_restart(&self) -> Option<EngineLeave> {
+        self.leave.unannounced_restart()
+    }
+
     /// The status nvim announced it leaves with, `None` before an announced
     /// quit or when it named none.
     #[must_use]
@@ -190,8 +224,52 @@ mod tests {
     fn restart_outranks_a_quit_announced_after_it() {
         let slot = LeaveSlot::default();
         slot.record(restart("/s/nvim.sock"));
-        slot.record(EngineLeave::Quit);
+        slot.record_quit(None, true);
         assert_eq!(slot.leave(), restart("/s/nvim.sock"));
+    }
+
+    /// The event alone is kept for a probe of its address, and any leave
+    /// announced after it takes it away.
+    #[test]
+    fn a_restart_event_with_nothing_announced_is_kept_for_a_probe() {
+        let slot = LeaveSlot::default();
+        assert_eq!(slot.unannounced_restart(), None);
+        slot.record(restart("/s/nvim.sock"));
+        assert_eq!(slot.unannounced_restart(), Some(restart("/s/nvim.sock")));
+        slot.record_quit(None, false);
+        assert_eq!(slot.unannounced_restart(), None);
+        let detached = LeaveSlot::default();
+        detached.record(restart("/s/nvim.sock"));
+        detached.record(EngineLeave::Detached);
+        assert_eq!(detached.unannounced_restart(), None);
+    }
+
+    /// nvim sends the event ahead of the quit, which it refuses over
+    /// unsaved text and goes on running.
+    #[test]
+    fn a_restart_whose_quit_never_came_stands_for_nothing() {
+        let slot = LeaveSlot::default();
+        slot.record(restart("/s/nvim.sock"));
+        assert_eq!(slot.leave(), EngineLeave::Unannounced);
+        slot.record(EngineLeave::Detached);
+        assert_eq!(slot.leave(), EngineLeave::Detached);
+    }
+
+    #[test]
+    fn a_plain_quit_after_a_refused_restart_reads_as_the_quit() {
+        let slot = LeaveSlot::default();
+        slot.record(restart("/s/nvim.sock"));
+        slot.record_quit(Some(0), false);
+        assert_eq!(slot.leave(), EngineLeave::Quit);
+    }
+
+    #[test]
+    fn a_restart_after_a_refused_one_is_the_one_kept() {
+        let slot = LeaveSlot::default();
+        slot.record(restart("/s/first.sock"));
+        slot.record(restart("/s/second.sock"));
+        slot.record_quit(None, true);
+        assert_eq!(slot.leave(), restart("/s/second.sock"));
     }
 
     /// `:connect` sends its event, then `error_exit 0`.
@@ -244,9 +322,13 @@ mod tests {
     #[test]
     fn the_first_of_two_equal_ranks_is_kept() {
         let slot = LeaveSlot::default();
-        slot.record(restart("/s/first.sock"));
-        slot.record(restart("/s/second.sock"));
-        assert_eq!(slot.leave(), restart("/s/first.sock"));
+        let to = |addr: &str| EngineLeave::Connecting {
+            addr: addr.to_string(),
+            quit_announced: false,
+        };
+        slot.record(to("/s/first.sock"));
+        slot.record(to("/s/second.sock"));
+        assert_eq!(slot.leave(), to("/s/first.sock"));
     }
 
     #[test]

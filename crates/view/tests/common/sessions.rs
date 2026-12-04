@@ -52,6 +52,13 @@ impl ServerGuard {
         }
     }
 
+    /// Remembers `pid` for the drop, a server the pid file does not name.
+    pub fn note(&mut self, pid: u32) {
+        if !self.seen.contains(&pid) {
+            self.seen.push(pid);
+        }
+    }
+
     /// The pid in the pid file, remembered for the drop.
     pub fn pid(&mut self) -> Option<u32> {
         let pid = std::fs::read_to_string(&self.pid_file)
@@ -59,9 +66,7 @@ impl ServerGuard {
             .trim()
             .parse()
             .ok()?;
-        if !self.seen.contains(&pid) {
-            self.seen.push(pid);
-        }
+        self.note(pid);
         Some(pid)
     }
 }
@@ -310,6 +315,65 @@ impl Launch {
     pub fn detach(&mut self) {
         self.type_keys(":View session detach\r");
         assert_eq!(self.exit_code(), 0, "a detach is a clean exit");
+    }
+
+    /// Types `:restart` over unsaved text, which nvim refuses with `E37`,
+    /// and asserts the server `pid` still runs.
+    pub fn refused_restart(&mut self, pid: u32) {
+        self.edit_unsaved();
+        self.type_keys(":restart\r");
+        self.assert_shows("E37");
+        assert!(
+            running_process(pid),
+            "the refused restart stopped the server"
+        );
+    }
+
+    /// After [`refused_restart`](Self::refused_restart): a detach exits 0
+    /// with its note, and the server `pid` keeps the text.
+    pub fn detach_after_a_refused_restart(&mut self, name: &str, pid: u32, address: &str) {
+        self.detach();
+        self.assert_shows(&format!("Detached from session '{name}'"));
+        assert!(running_process(pid), "the server stopped with view");
+        assert_eq!(
+            super::try_remote_expr(address, "getline(1)").as_deref(),
+            Some("unsaved SESSION MARKER")
+        );
+    }
+
+    /// After [`refused_restart`](Self::refused_restart): writes the text
+    /// and types `:restart` again, which nvim then performs, and view shows
+    /// the restarted server.
+    pub fn restart_after_a_refused_one(
+        &mut self,
+        guard: &mut ServerGuard,
+        address: &str,
+        pid: u32,
+    ) {
+        self.type_keys(":w notes.txt\r");
+        let _ = self.restarted(guard, address, pid);
+        self.type_keys("ggIagain \x1b");
+        self.assert_shows("again SESSION MARKER");
+    }
+
+    /// Types `:restart`, asserts the server at `address` then answers from
+    /// a pid other than `pid`, which `guard` stops, and returns that pid
+    /// once view shows the restarted server.
+    pub fn restarted(&mut self, guard: &mut ServerGuard, address: &str, pid: u32) -> u32 {
+        self.type_keys(":restart\r");
+        let mut new = None;
+        assert!(
+            eventually(|| {
+                new = super::pid_at(address).filter(|new| *new != pid);
+                new.is_some()
+            }),
+            "the second restart left the server:\n{}",
+            self.session.screen()
+        );
+        let new = new.unwrap_or(pid);
+        guard.note(new);
+        self.assert_shows(MARKER);
+        new
     }
 }
 

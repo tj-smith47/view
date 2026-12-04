@@ -580,6 +580,10 @@ impl Nvim {
         command
             .args(["--clean", "--headless", "--embed", "--listen"])
             .arg(&socket)
+            // the swap file of a buffer opened before a case names its own
+            // directory goes to the state home, and one a killed nvim leaves
+            // there is found by every later run of the same path
+            .env("XDG_STATE_HOME", run.join("state"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

@@ -359,6 +359,52 @@ fn typed_restart_leaves_one_engine_process() {
     assert!(gone(new), "the restarted engine outlived view");
 }
 
+/// `keys`, a restart that discards unsaved text, typed over unsaved text:
+/// view shows the restarted engine, which runs where the old one did.
+fn restart_discarding_unsaved_text(label: &str, keys: &str) {
+    let mut strays = Strays::default();
+    let mut view = launch(label, &[]);
+    let (address, old) = view.engine(&mut strays);
+    view.assert_shows(MARKER);
+    view.type_keys("ggIunsaved \x1b");
+    view.assert_shows("unsaved LIFECYCLE");
+    std::fs::remove_file(view.home.join("vimenter.txt")).unwrap();
+    view.type_keys(keys);
+    let (restarted, new) = view.engine(&mut strays);
+    assert_eq!(
+        restarted, address,
+        "the restarted engine listens where the old one did"
+    );
+    assert_ne!(new, old);
+    assert!(
+        wait_until(&mut view.session, BUDGET, |session| {
+            let screen = session.screen();
+            screen.contains(MARKER) && !screen.contains("unsaved LIFECYCLE")
+        }),
+        "view never showed the restarted engine:\n{}",
+        view.session.screen()
+    );
+    assert_eq!(
+        pid_at(&address),
+        Some(new),
+        "view is attached to the restarted engine"
+    );
+    view.type_keys("ggIrestarted \x1b");
+    view.assert_shows("restarted LIFECYCLE");
+    view.quit();
+    assert!(gone(new), "the restarted engine outlived view");
+}
+
+#[test]
+fn a_restart_with_a_quit_bang_discards_unsaved_text_and_restarts() {
+    restart_discarding_unsaved_text("lifecycle-restart-qall", ":restart +qall!\r");
+}
+
+#[test]
+fn a_counted_zr_discards_unsaved_text_and_restarts() {
+    restart_discarding_unsaved_text("lifecycle-restart-zr", "1ZR");
+}
+
 #[test]
 fn typed_connect_switches_to_the_other_server() {
     let mut strays = Strays::default();

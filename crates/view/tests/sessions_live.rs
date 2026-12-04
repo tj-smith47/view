@@ -860,3 +860,112 @@ fn kill_force_stops_a_wedged_server() {
     assert!(!view.socket("notes").exists(), "the socket was left");
     assert!(!guard.pid_file.exists(), "the pid file was left");
 }
+
+/// A `:restart` nvim refuses over unsaved text leaves the session where it
+/// was, and the detach after it is a clean one.
+#[test]
+fn a_detach_after_a_refused_restart_is_clean() {
+    let (home, runtime) = dirs("sessions-refused-restart");
+    let mut guard = ServerGuard::new(runtime.path(), "work");
+    let mut view = launch(home, runtime, &["--session", "work"], ".");
+    view.assert_shows(MARKER);
+    let pid = guard.pid().expect("the session wrote its server's pid");
+    view.refused_restart(pid);
+    let address = view.address("work");
+    view.detach_after_a_refused_restart("work", pid, &address);
+}
+
+/// A `:restart` typed again once the text is written restarts the server.
+#[test]
+fn a_restart_after_a_refused_one_restarts() {
+    let (home, runtime) = dirs("sessions-restart-again");
+    let mut guard = ServerGuard::new(runtime.path(), "work");
+    let mut view = launch(home, runtime, &["--session", "work"], ".");
+    view.assert_shows(MARKER);
+    let pid = guard.pid().expect("the session wrote its server's pid");
+    view.refused_restart(pid);
+    view.restart_after_a_refused_one(&mut guard, &view.address("work"), pid);
+}
+
+/// A `:restart +qall!` over unsaved text restarts the server, and view
+/// shows the restarted one.
+#[test]
+fn a_restart_with_a_quit_bang_restarts_over_unsaved_text() {
+    let (home, runtime) = dirs("sessions-restart-qall");
+    let mut guard = ServerGuard::new(runtime.path(), "work");
+    let mut view = launch(home, runtime, &["--session", "work"], ".");
+    view.edit_unsaved();
+    let old = guard.pid().expect("the session wrote its server's pid");
+    let address = view.address("work");
+    view.type_keys(":restart +qall!\r");
+    let mut new = None;
+    assert!(
+        eventually(|| {
+            new = common::pid_at(&address).filter(|new| *new != old);
+            new.is_some()
+        }),
+        "the restart left the server:\n{}",
+        view.session.screen()
+    );
+    guard.note(new.unwrap_or(old));
+    assert!(
+        wait_until(&mut view.session, BUDGET, |s| {
+            let screen = s.screen();
+            screen.contains(MARKER) && !screen.contains("unsaved SESSION")
+        }),
+        "view never showed the restarted server:\n{}",
+        view.session.screen()
+    );
+    view.type_keys("ggIagain \x1b");
+    view.assert_shows("again SESSION MARKER");
+}
+
+/// The server a `:restart` started is the one `--list` shows and `--kill`
+/// stops, and the stop leaves no pid file.
+#[test]
+fn kill_stops_the_server_a_restart_started() {
+    let (home, runtime) = dirs("sessions-restart-kill");
+    let mut guard = ServerGuard::new(runtime.path(), "work");
+    let mut view = launch(home, runtime, &["--session", "work"], ".");
+    view.assert_shows(MARKER);
+    let old = guard.pid().expect("the session wrote its server's pid");
+    let new = view.restarted(&mut guard, &view.address("work"), old);
+    view.detach();
+    let ran = view.run_cli(&["--list"]);
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.err);
+    assert!(ran.out.contains(&format!("pid {new} ")), "{}", ran.out);
+    let ran = view.run_cli(&["--kill", "work"]);
+    assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
+    assert!(
+        eventually(|| !running_process(new)),
+        "the restarted server outlived the kill"
+    );
+    assert!(!view.socket("work").exists(), "the socket was left");
+    assert!(!guard.pid_file.exists(), "the pid file was left");
+}
+
+/// A server a `:restart` started that stops answering is listed by its own
+/// pid, and `--kill --force` kills it.
+#[test]
+fn kill_force_stops_a_wedged_server_a_restart_started() {
+    let (home, runtime) = dirs("sessions-restart-wedged");
+    let mut guard = ServerGuard::new(runtime.path(), "work");
+    let mut view = launch(home, runtime, &["--session", "work"], ".");
+    view.assert_shows(MARKER);
+    let old = guard.pid().expect("the session wrote its server's pid");
+    let new = view.restarted(&mut guard, &view.address("work"), old);
+    view.detach();
+    let _ = Command::new("kill")
+        .args(["-STOP", &new.to_string()])
+        .status();
+    let ran = view.run_cli(&["--list"]);
+    assert_eq!(ran.out, format!("  work   pid {new}  not answering\n"));
+    let ran = view.run_cli(&["--kill", "work", "--force"]);
+    assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""));
+    assert!(
+        eventually(|| !running_process(new)),
+        "the wedged restarted server outlived --force"
+    );
+    assert!(!view.socket("work").exists(), "the socket was left");
+    assert!(!guard.pid_file.exists(), "the pid file was left");
+}

@@ -844,7 +844,8 @@ impl EngineHandle {
                                 .first()
                                 .and_then(Value::as_i64)
                                 .and_then(|code| i32::try_from(code).ok());
-                            reader_leave.record_quit(code);
+                            let restart = params.get(1).and_then(Value::as_str) == Some("restart");
+                            reader_leave.record_quit(code, restart);
                             crate::diagnose(|| "announced: nvim is leaving".to_string());
                             let resp = RpcMessage::Response {
                                 msgid,
@@ -983,7 +984,9 @@ impl EngineHandle {
     /// group ([`register_bridge`](Self::register_bridge)) as a blocking
     /// request this thread answers itself. `restart`, `connect` and
     /// `error_exit` are read out of the raw `redraw` stream before it is
-    /// decoded.
+    /// decoded. A `restart` stands only once the quit after it carries
+    /// `v:exitreason` `restart`: nvim sends the event ahead of a quit it
+    /// can still refuse.
     ///
     /// The platform-neutral evidence that a stop was intentional. An exit
     /// status cannot supply it: a signal death is only *reported* as one on
@@ -1937,7 +1940,8 @@ mod tests {
         peer_write.flush().unwrap();
     }
 
-    /// `:restart`'s wire order: the event in a redraw, then `VimLeavePre`.
+    /// `:restart`'s wire order: the event in a redraw, then `VimLeavePre`
+    /// announcing a restart's quit.
     #[test]
     fn a_restart_in_a_redraw_outranks_the_quit_announced_after_it() {
         let (h, _pump, _peer_read, mut peer_write) = pumped_peer();
@@ -1946,7 +1950,13 @@ mod tests {
             "restart",
             vec![Value::from("/s/nvim.sock")],
         );
-        write_request(&mut peer_write, 14, "view_leaving");
+        let leaving = RpcMessage::Request {
+            msgid: 14,
+            method: "view_leaving".to_owned(),
+            params: vec![Value::Nil, Value::from("restart")],
+        };
+        rmpv::encode::write_value(&mut peer_write, &leaving.to_value()).unwrap();
+        peer_write.flush().unwrap();
         drop(peer_write);
         assert!(h.wait_until_settled(view_test_support::host_deadline(Duration::from_secs(2))));
         assert_eq!(

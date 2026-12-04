@@ -82,21 +82,25 @@ rmdir "$d/$m.start"
 if [ ! -S "$s" ]; then rm -f "$d/$m.pid"; echo "view: the editor did not start on $s" >&2; exit 1; fi
 printf 'view-far-reply\n%s\n%s\n%s\n' "$m" "$q" "$s""#;
 
-/// The `--cmd` that writes the far server's pid to `<name>.pid` and removes
-/// the file when it exits, unless it names another server by then; nvim
-/// removes its own socket. No view is on the far host to keep the file,
-/// and a `:restart` starts a server with these arguments that the far
-/// script never saw.
-const FAR_PID_FILE: &str = "lua local file = vim.v.servername:gsub('%.sock$', '.pid') \
+/// The `--cmd` that writes a session server's pid to `<name>.pid`, again
+/// at `VimEnter` when the file no longer names it, and removes the file
+/// when it exits, unless it names another server by then; nvim removes its
+/// own socket. A local session's server runs it as a far one does: a
+/// `:restart` starts a server with these arguments that neither view nor
+/// the far script started.
+pub(crate) const SESSION_PID_FILE: &str =
+    "lua local file = vim.v.servername:gsub('%.sock$', '.pid') \
      local own = tostring(vim.fn.getpid()) \
-     if file ~= vim.v.servername then \
-     local out = io.open(file, 'w') if out then out:write(own, '\\n') out:close() end \
-     vim.api.nvim_create_autocmd('VimLeave', \
-     {group = vim.api.nvim_create_augroup('view_far_session', {}), \
-     callback = function() \
-     local held = io.open(file) local pid = held and held:read('*l') \
-     if held then held:close() end \
-     if pid == own then os.remove(file) end end}) end";
+     local function held() local f = io.open(file) \
+     local pid = f and f:read('*l') if f then f:close() end return pid end \
+     local function write() local out = io.open(file, 'w') \
+     if out then out:write(own, '\\n') out:close() end end \
+     if file ~= vim.v.servername then write() \
+     local group = vim.api.nvim_create_augroup('view_far_session', {}) \
+     vim.api.nvim_create_autocmd('VimEnter', {group = group, once = true, \
+     callback = function() if held() ~= own then write() end end}) \
+     vim.api.nvim_create_autocmd('VimLeave', {group = group, \
+     callback = function() if held() == own then os.remove(file) end end}) end";
 
 /// The command line a remote detachable launch hands `ssh`: `cfg`'s
 /// environment plan, then [`FAR_LAUNCH_SCRIPT`] with `base` and `hint`, then
@@ -123,7 +127,7 @@ pub(crate) fn far_launch_line(
     tokens.push(b"--cmd".to_vec());
     tokens.push(swap_recovery_cmd(cfg).as_bytes().to_vec());
     tokens.push(b"--cmd".to_vec());
-    tokens.push(FAR_PID_FILE.as_bytes().to_vec());
+    tokens.push(SESSION_PID_FILE.as_bytes().to_vec());
     if let Some((width, height)) = cfg.late_attach {
         let wait = cfg.handshake_timeout.saturating_mul(2);
         tokens.push(b"--cmd".to_vec());
@@ -398,7 +402,7 @@ mod tests {
             let mut server = std::process::Command::new(&nvim)
                 .args(["--clean", "--headless", "--listen"])
                 .arg(&sock)
-                .args(["--cmd", FAR_PID_FILE])
+                .args(["--cmd", SESSION_PID_FILE])
                 .env("XDG_RUNTIME_DIR", scratch.path())
                 .env("XDG_STATE_HOME", scratch.path())
                 .stdin(std::process::Stdio::null())
@@ -437,6 +441,51 @@ mod tests {
             assert_eq!(written.trim(), pid, "{name}: the server wrote no pid file");
             let left = std::fs::read_to_string(&file).ok();
             assert_eq!(left.as_deref().map(str::trim), other, "{name}");
+        }
+    }
+
+    /// A pid file removed or overwritten after the server wrote it, as the
+    /// old server's exit can at a `:restart`, is written again once the
+    /// server has started.
+    #[test]
+    fn the_server_writes_its_pid_file_again_once_started() {
+        let scratch = view_test_support::ScratchDir::for_sockets("pid-file-again").unwrap();
+        let nvim = EngineConfig::default().nvim_bin;
+        for (name, after) in [
+            ("removed", "os.remove(file)"),
+            ("other", "io.open(file, 'w'):write('1')"),
+        ] {
+            let sock = scratch.path().join(format!("{name}.sock"));
+            let file = scratch.path().join(format!("{name}.pid"));
+            let clobber = format!("lua local file = {:?} {after}", file.to_str().unwrap());
+            let mut server = std::process::Command::new(&nvim)
+                .args(["--clean", "--headless", "--listen"])
+                .arg(&sock)
+                .args(["--cmd", SESSION_PID_FILE, "--cmd", &clobber])
+                .env("XDG_RUNTIME_DIR", scratch.path())
+                .env("XDG_STATE_HOME", scratch.path())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = server.id().to_string();
+            let deadline = std::time::Instant::now()
+                + view_test_support::host_deadline(Duration::from_secs(10));
+            let written = loop {
+                let held = std::fs::read_to_string(&file).unwrap_or_default();
+                if held.trim() == pid || std::time::Instant::now() >= deadline {
+                    break held;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let _ = server.kill();
+            let _ = server.wait();
+            assert_eq!(
+                written.trim(),
+                pid,
+                "{name}: the pid file names {written:?}"
+            );
         }
     }
 

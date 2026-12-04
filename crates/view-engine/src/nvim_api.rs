@@ -186,11 +186,19 @@ vim.fn.feedkeys(vim.api.nvim_replace_termcodes(..., true, true, true), 't')";
 /// `report` reads `held_at` to name it. A hold's first run stores nothing
 /// in `held_at` yet, so that run's own finding is judged only against
 /// `stock`, as before.
+///
+/// What a channel has been told is kept in `_G.view_told[channel]`, so a
+/// hold run again on the same channel tells it nothing twice. A view that
+/// attaches to a server where another view's hold already set the option
+/// back finds it at its own value, and is told the value the first hold
+/// displaced (`record.value`), once, as a second launch would be.
 const HOLD_OPTION_CHUNK: &str = concat!(
     "local name, value, channel, covered = ...\n",
     view_send_lua!(),
     "\
-local seen = {}
+_G.view_told = _G.view_told or {}
+local seen = _G.view_told[channel] or {}
+_G.view_told[channel] = seen
 local defaults = {}
 local function stock(option)
   local memo = defaults[option]
@@ -241,6 +249,8 @@ local function hold()
     vim.api.nvim_set_option_value(name, value, {})
     report(name, held, name .. tostring(held), record.held_at)
     record.held_at = value
+  else
+    report(name, record.value, name .. tostring(record.value), value)
   end
   beside()
 end
@@ -318,12 +328,23 @@ before[name] = nil";
 /// options are global-local, where an empty window-local value means "use
 /// the global one", so holding every window empty while a global value
 /// stands leaves nvim drawing the global one in all of them.
+///
+/// Every value a window held is kept in `_G.view_displaced[name]`, and
+/// what a channel has been told in `_G.view_told[channel]`, the table the
+/// global hold keeps. A view that attaches after another view's hold set
+/// every window back is told each displaced value once, as a second launch
+/// would be.
 const HOLD_WINDOW_OPTION_CHUNK: &str = concat!(
     "local name, value, channel, covered = ...\n",
     view_send_lua!(),
     "\
 local seen = {}
-local stocked = {}
+_G.view_told = _G.view_told or {}
+local stocked = _G.view_told[channel] or {}
+_G.view_told[channel] = stocked
+_G.view_displaced = _G.view_displaced or {}
+local displaced = _G.view_displaced[name] or {}
+_G.view_displaced[name] = displaced
 local defaults = {}
 local function stock(option)
   local memo = defaults[option]
@@ -353,8 +374,19 @@ local function report(win, held)
     seen[key] = bucket
   end
   bucket[tostring(held)] = true
+  displaced[tostring(held)] = true
+  stocked[name .. '=' .. tostring(held)] = true
   send_own('view_bridge', 'channel_held',
     name, tostring(held))
+end
+local function replay()
+  for held in pairs(displaced) do
+    local key = name .. '=' .. held
+    if not stocked[key] then
+      stocked[key] = true
+      send_own('view_bridge', 'channel_held', name, held)
+    end
+  end
 end
 local function beside()
   for _, option in ipairs(covered) do
@@ -378,6 +410,7 @@ local function apply(win)
   report(win, held)
 end
 local function hold()
+  replay()
   beside()
   local ok, held = pcall(
     vim.api.nvim_get_option_value, name, { scope = 'global' })
@@ -570,6 +603,12 @@ vim.notify(text, vim.log.levels.INFO)";
 /// reason [`HIDDEN_LOAD_CHUNK`] is.
 #[cfg(any(test, feature = "test-support"))]
 pub const OPTION_HOLD_CHUNK: &str = HOLD_OPTION_CHUNK;
+
+/// [`HOLD_WINDOW_OPTION_CHUNK`] itself, for the live tests that run it on
+/// a channel of their own. Gated behind `test-support` for the reason
+/// [`HIDDEN_LOAD_CHUNK`] is.
+#[cfg(any(test, feature = "test-support"))]
+pub const WINDOW_OPTION_HOLD_CHUNK: &str = HOLD_WINDOW_OPTION_CHUNK;
 
 /// [`HOLD_NOTIFY_CHUNK`] itself, for the cross-crate pin that reads the
 /// augroup name this chunk builds. Gated behind `test-support` for the

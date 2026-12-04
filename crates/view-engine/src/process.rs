@@ -25,6 +25,7 @@ mod operands;
 pub(crate) mod remote;
 pub(crate) mod socket;
 mod spawn_attempt;
+mod startup_cmd;
 pub use attach::{AttachTarget, EngineAddr, ReattachError};
 use child_guard::ChildGuard;
 pub use operands::{file_operands, first_file_modifiers, stdin_operands};
@@ -32,6 +33,7 @@ pub use remote::RemoteSpec;
 use remote::{refuse_incoherent_remote, remote_command};
 pub use socket::{SocketDir, REFUSAL_WAIT, REMOTE_SWEEP_BOUND, REMOTE_SWEEP_POLL};
 use spawn_attempt::SpawnAttempt;
+use startup_cmd::late_attach_cmd;
 
 /// Backoff applied between successive reconnect attempts when the dead
 /// engine's config carries a `RemoteSpec`. A local engine restarts
@@ -227,7 +229,7 @@ pub struct EngineConfig {
     /// The terminal geometry the startup chunk lays the child out at, or
     /// `None` for a child that is not given one. Private for the reason
     /// `hermetic` is: it decides `--headless` and the startup chunk
-    /// together (see [`late_attach_cmd`] and [`EngineConfig::attaches_late`]),
+    /// together (see `late_attach_cmd` and [`EngineConfig::attaches_late`]),
     /// and a caller that could set the size alone would describe a child
     /// nobody ever hooked.
     late_attach: Option<(u16, u16)>,
@@ -598,6 +600,16 @@ impl EngineConfig {
     pub fn with_connect(mut self, target: AttachTarget) -> Self {
         self.connect = Some(target);
         self
+    }
+
+    /// Whether the spawn attaches to a server already running, set through
+    /// [`with_connect`](Self::with_connect), and starts none.
+    #[must_use]
+    pub fn attaches_running(&self) -> bool {
+        #[cfg(unix)]
+        return self.connect.is_some();
+        #[cfg(not(unix))]
+        false
     }
 
     /// The detachable session set by [`with_session`](Self::with_session).
@@ -2019,230 +2031,6 @@ const SWAP_RECOVERY_CMD: &str = "lua \
      end, \
      })";
 
-/// The single `--cmd` a late-attaching spawn adds
-/// ([`EngineConfig::with_late_attach`]), and everything that has to be in
-/// place before the user's `init.lua` is sourced.
-///
-/// `--headless` removes the barrier that used to guarantee that window:
-/// startup no longer waits for `nvim_ui_attach`, so nothing sent over RPC
-/// after the spawn is serviced until the config has finished sourcing --
-/// measured against the pinned engine, a notify written in the very first
-/// burst still ran with `v:vim_did_enter` at 1 and the config's own
-/// `:colorscheme` already applied. A `--cmd` runs before any of it, which
-/// is why the `VimEnter` hook, the `view_bridge` group and the
-/// `vim.notify` reading all ride here rather than over the channel. The
-/// `:View` command rides here too, so a `-c` argument and a config that
-/// call it find it defined.
-///
-/// The channel is discovered rather than passed: an `--embed` child's
-/// stdio channel exists by the time `--cmd` arguments run, and a spawn has
-/// no reply to read a channel id out of yet. `g:view_channels` wins where it
-/// is set: a server `:restart` started runs these arguments again once view
-/// attaches over its socket, after `REATTACH_CHUNK` named view's channel
-/// there, and its stdio channel leads nowhere.
-///
-/// The two chunks are loaded verbatim through `load` rather than pasted in,
-/// so what runs here is byte for byte what
-/// [`EngineHandle::register_bridge`](crate::handle::EngineHandle::register_bridge)
-/// and
-/// [`EngineHandle::read_notify_sink`](crate::handle::EngineHandle::read_notify_sink)
-/// send over the channel for a caller that does not spawn this way.
-///
-/// `g:view` is set for a config that wants to branch on which editor is
-/// driving it. Nothing in this workspace reads it; it is a user-facing
-/// marker and is set before the config that would read it.
-///
-/// # The UI that is not there yet
-///
-/// A plugin decides what to claim while it is setting itself up, and what
-/// it asks is `nvim_list_uis()`. On this spawn that list is empty for the
-/// whole of startup, and every such plugin therefore decides against a
-/// session it is being told does not exist: measured on the pinned engine
-/// against the compat suite's cmdline-replacing scenario, the config
-/// claims the cmdline, the message area and the popup menu through
-/// `vim.ui_attach` and keeps routing them after view's own attach lands,
-/// so a `vim.notify` view holds still ends up in that config's own
-/// history. A plugin manager reads the same list to decide it is running
-/// headless.
-///
-/// So the list answers for a UI, and the one it answers for is nvim's own
-/// terminal UI: the real size, `ext_linegrid` alone, `rgb` as the attach
-/// carries it. Startup then configures every plugin exactly as `nvim`
-/// itself does -- a config's health check passes silently instead of
-/// raising three errors into its own notifier, and nothing drags a
-/// markdown float and its `FileType` chain into `init.lua`. What view
-/// externalizes is settled afterwards, at the attach, by holding the
-/// channels that draw each surface, because a plugin that configured for
-/// a plain UI cannot be asked to re-decide when `ext_*` appears
-/// mid-session.
-///
-/// The shim delegates the moment a real UI exists, which makes it correct
-/// for the rest of the session rather than only until `VimEnter`, and it is
-/// the Lua binding alone -- a vimscript `nvim_list_uis()` still answers for
-/// what has attached.
-///
-/// Every key nvim's own `nvim_list_uis()` reports is spelled out, with the
-/// value the terminal UI answers: the three externalizations view has no
-/// vocabulary for (`ext_hlstate` and `ext_wildmenu` off, `ext_termcolors`
-/// on), the tty flags true, and `term_name` read out of the child's own
-/// `$TERM` rather than guessed here, because the child's environment is
-/// what a plugin asking would have seen. A missing key is not the same
-/// answer as a false one for a plugin that iterates the table or reads
-/// `term_name` to decide what its terminal can draw.
-///
-/// `term_colors` is derived from that same `$TERM` (and `$COLORTERM`)
-/// rather than from terminfo: nothing has opened a terminal on this side,
-/// and 256-vs-8 is the whole of what a plugin branches on.
-///
-/// # The attach applied inside `VimEnter`
-///
-/// The hook answers with a `vim.wait`, and that wait is the difference
-/// between one redraw of the settled screen and two. nvim stops draining
-/// the channel the moment the reply it is blocked on arrives, so
-/// everything written behind that reply -- and everything that arrived in
-/// the same read as it -- sits parked on the channel's own queue:
-/// measured on the pinned engine against the `user` fixture, the
-/// `nvim_ui_attach` view writes while answering this hook is not applied
-/// until the loop's first turn after startup, by which time nvim has
-/// already drawn the whole screen once for the UI that was not there, and
-/// the attach then asks for all of it again. The wait drains that queue
-/// here instead, so the attach, the takeover behind it and the colorscheme
-/// are in force before the startup does its own drawing, and the frame
-/// that drawing produces is the one view paints.
-///
-/// What the wait costs is spent inside `VimEnter`, and some of it is not
-/// view's own: the attach and the takeover run before the rest of startup
-/// rather than after it, and the loop turns the wait gives nvim also run
-/// whatever else is queued on it -- a callback a plugin armed with
-/// `vim.schedule` or `vim.defer_fn` while `init.lua` was sourcing runs
-/// here, ahead of every other plugin's `VimEnter`, rather than after
-/// startup. `vim.wait` is the only sanctioned way to let nvim service a
-/// channel from inside a callback, so that is the price of servicing it.
-///
-/// The condition reads the `nvim_list_uis` this chunk saved before
-/// shimming it, because the shim answers for a UI that has not attached
-/// yet and would end the wait on its first check. The 200 ms bound is for
-/// the one case that has no attach coming -- a view that died between the
-/// reply and the attach -- and it bounds a single startup, not something
-/// anything waits on twice. That whole bound is spent inside `VimEnter`
-/// when it is spent at all, so the rest of the user's startup waits it
-/// out. A spawn that keeps the startup barrier
-/// ([`EngineConfig::attaches_late`]) has attached before this hook runs at
-/// all, and its wait returns on the first check.
-///
-/// # The parse the hook runs, before nvim draws
-///
-/// Where a treesitter highlighter is attached to the current buffer, the
-/// callback parses its tree over the lines the window shows, in the hook
-/// itself: `LanguageTree:parse(range)` with no callback runs to completion
-/// rather than in the slices the asynchronous path schedules, and nvim's
-/// own first screen update -- which comes when startup ends, ahead of
-/// everything the loop has queued -- then finds a valid tree and draws the
-/// file with its colours. Left to that update the parse starts inside it,
-/// the highlighter's decoration provider taking its first slice there and
-/// scheduling the rest, and the continuations queue behind every plugin
-/// the config loads from `UIEnter`, so the colours arrive well after the
-/// text they belong to and read as a second paint of a screen that had
-/// already settled.
-///
-/// Running the parse rather than waiting the asynchronous one out, because
-/// a wall-clock deadline is the wrong instrument for this race. Inside
-/// `vim.wait` nvim services its deferred-event queue, its uv timers and
-/// the channel, so the parse's own continuations are queued behind the
-/// config's startup work and that work is what spends the deadline. What
-/// the wait answers is whether the deadline passed rather than whether the
-/// parse finished, because the predicate is only tested between callbacks
-/// and a callback that overruns the deadline can be the one the parse
-/// completes inside. And it bounds nothing: a callback longer than the
-/// deadline runs to its end before the deadline is tested again, so a
-/// plugin load queued ahead of the waiter is charged to startup in full.
-///
-/// The byte limit is on the buffer rather than on the range, because the
-/// root region is the whole document whatever the window shows: parsing
-/// any range of it parses all of it. A buffer big enough for that to cost
-/// more than a frame keeps the asynchronous path, which is the case that
-/// path exists for -- but the asynchronous path is not free: on a plugin
-/// config it lands the colour behind whatever else `UIEnter` queues, so
-/// the limit is not set where the inline parse first crosses a frame. It
-/// is set where the inline parse stays well under the delay the
-/// asynchronous path costs on a plugin config, priced per KiB by the
-/// probe in the change that set it, for rust, lua and typescript alike on
-/// the pinned engine with the community parsers installed -- and the
-/// readings are in that change's body.
-///
-/// A grammar whose injection query carries combined injections gets a
-/// smaller bound of its own, because that scan is the whole document
-/// whatever range is asked (`languagetree.lua`'s `full_scan`) and is paid
-/// on top of the root parse the bound above covers. A buffer over the
-/// smaller bound keeps the asynchronous path -- the text goes out at once
-/// and the colours arrive in slices, which is what bare nvim does with it.
-///
-/// Only the root's own flag decides that, so a grammar injecting a
-/// combined child while carrying none itself -- elixir routing
-/// `@moduledoc` into markdown, java its `javadoc` -- rides the byte bound
-/// like every other grammar: reading the child names costs a query load
-/// each on a path whose whole purpose is to finish inside a frame, and
-/// that load raises outright on an injected language whose query files
-/// ship without its parser, which is most of them on most machines.
-///
-/// The buffer and the range are read where this callback runs, which is
-/// before every `VimEnter` autocommand the config registers: a dashboard,
-/// a split or a session restore that changes the window afterwards is
-/// drawn first with the range this parse was given, so the parse buys
-/// colours for the lines the hook saw rather than for the ones that frame
-/// shows.
-///
-/// Only where the spawn had no UI before `VimEnter`, which is view's own
-/// shape: a spawn that had one (the stdin relay, `nvim -r` recovery, an
-/// attach deadline that fired early) gets nvim's own `UIEnter` when
-/// `VimEnter` returns, so the event scheduled below would be a second one
-/// running every non-`once` handler again. The parse stays under that same
-/// guard rather than in a startup shape nothing here has measured.
-///
-/// # The `UIEnter` this hook fires, and the one it leaves to nvim
-///
-/// nvim gives a UI applied inside a `vim.wait` no `UIEnter` at all: the
-/// event it fires for a UI that attached during startup has already gone
-/// by the time `VimEnter` runs, and the one it fires for a UI attaching
-/// afterwards needs the loop. So the hook fires that event itself, and
-/// only for an attach that landed while this callback was running. A spawn
-/// that had attached before the hook ran (the stdin relay, `nvim -r`
-/// recovery, an attach deadline that fired ahead of `VimEnter`) gets
-/// nvim's own event once `VimEnter` returns, and firing a second one here
-/// would run every non-`once` `UIEnter` autocommand twice. The reading
-/// that tells the two apart is taken on the callback's first line rather
-/// than after the request: nvim answers a request that arrives in its own
-/// read while it is blocked here, so an attach can land inside the request
-/// as well as inside the wait, and both are attaches nvim fires nothing
-/// for.
-///
-/// `vim.schedule` rather than inline, which is where nvim would have put
-/// it: on the loop's next turn, after every other `VimEnter` autocommand
-/// has run. A handler registered from a plugin's own `VimEnter`, or from a
-/// lazy `config` that runs there, is therefore registered before the event
-/// arrives -- a notifier's documented lazy spec installs it at exactly
-/// that event, and `view-engine/tests/notify_sink_takeover.rs` reads that
-/// notifier back.
-///
-/// What the event cannot carry is `v:event.chan`: `nvim_exec_autocmds`
-/// hands its `data` to the callback as `args.data`, and no API sets
-/// `v:event`, so a config reading the channel where `:help UIEnter`
-/// documents it reads nothing where nvim's own event gives it a number.
-/// `data.chan` is the channel, and is what a config can read here.
-///
-/// The `stdout_tty` reading is masked for the length of that event,
-/// because nvim's own OSC 52 plugin queries the terminal from `UIEnter`
-/// whenever it finds a `stdout_tty` UI.
-/// [`crate::handle::EngineHandle::claim_stdout_tty`] travels in the same
-/// read as the attach and is therefore in force by the time this event
-/// fires, where nvim firing it itself would have fired it on a UI that had
-/// not claimed the option yet -- and view answers no terminal query, so
-/// the plugin's would sit unanswered. Scheduling the event moves it out of
-/// `VimEnter` and onto the loop, which is where an unanswered query stops
-/// being startup's problem, but it does not answer the query: the mask
-/// stays, and what it costs is that a config deciding at this event
-/// whether it is on a terminal decides from the masked reading. Anything
-/// asking after the event, `SafeState` included, reads the real one.
 /// The byte size up to which the startup hook parses a buffer inline
 /// before nvim's first draw. The root parse is the whole document however
 /// few lines are visible, and the asynchronous path this bound refuses is
@@ -2255,140 +2043,6 @@ pub const SYNC_PARSE_BYTES: usize = 256 * 1024;
 /// that scan covers the whole document whatever range is asked, so the
 /// cost rides on the file and fits a frame only over a shorter one.
 pub const COMBINED_PARSE_BYTES: usize = 16 * 1024;
-
-/// The chunk a late-attaching spawn runs from `--cmd`. With `wait`, the
-/// chunk first waits that long for `g:view_channels`, which view sets once it
-/// has attached over the server's socket, and quits the server when it is
-/// not set by then, before any config or file is loaded.
-fn late_attach_cmd(width: u16, height: u16, wait: Option<Duration>) -> String {
-    let wait = wait.map_or_else(String::new, |wait| {
-        format!(
-            "if not vim.wait({}, function() \
-             return vim.g.view_channels ~= nil end, 5) \
-             then vim.cmd('qall!') end\n",
-            wait.as_millis()
-        )
-    });
-    let vocabulary: Vec<String> = crate::nvim_api::UI_EXT_OPTIONS_MULTIGRID
-        .iter()
-        .map(|name| format!("'{name}'"))
-        .collect();
-    let vocabulary = vocabulary.join(", ");
-    let bridge = crate::nvim_api::REGISTER_BRIDGE_CHUNK;
-    let throttle = crate::nvim_api::FLOAT_SCAN_THROTTLE_MS;
-    let notify_sink = crate::nvim_api::NOTIFY_SINK_CHUNK;
-    let window_status = crate::nvim_api::REGISTER_WINDOW_STATUS_CHUNK;
-    let buffers = crate::nvim_api::REGISTER_BUFFERS_CHUNK;
-    let command_chunk = crate::nvim_api::REGISTER_COMMAND_CHUNK;
-    let command_entries = crate::nvim_api::command_entries_lua();
-    let command = view_core::native::mappings::COMMAND;
-    let sync_parse_bytes = SYNC_PARSE_BYTES;
-    let combined_parse_bytes = COMBINED_PARSE_BYTES;
-    format!(
-        "lua vim.o.columns = {width} vim.o.lines = {height}\n\
-         vim.g.view = 1\n\
-         local sync_parse_bytes = {sync_parse_bytes}\n\
-         local combined_parse_bytes = {combined_parse_bytes}\n\
-         {wait}local channel = (vim.g.view_channels or {{}})[1]\n\
-         if not channel then\n\
-         for _, chan in ipairs(vim.api.nvim_list_chans()) do\n\
-         if chan.stream == 'stdio' then channel = chan.id end\n\
-         end\n\
-         end\n\
-         local term = vim.env.TERM or ''\n\
-         local pending = {{\n\
-         chan = channel,\n\
-         width = {width},\n\
-         height = {height},\n\
-         rgb = true,\n\
-         override = false,\n\
-         stdin_tty = true,\n\
-         stdout_tty = true,\n\
-         term_name = term,\n\
-         term_background = '',\n\
-         term_colors = (term:find('256', 1, true) or\n\
-         vim.env.COLORTERM) and 256 or 8,\n\
-         ext_hlstate = false,\n\
-         ext_wildmenu = false,\n\
-         ext_termcolors = true,\n\
-         }}\n\
-         for _, ext in ipairs({{ {vocabulary} }}) do pending[ext] = false end\n\
-         pending.ext_linegrid = true\n\
-         local attached = vim.api.nvim_list_uis\n\
-         local quiet_tty = false\n\
-         vim.api.nvim_list_uis = function()\n\
-         local uis = attached()\n\
-         if #uis > 0 then\n\
-         if quiet_tty then\n\
-         for _, ui in ipairs(uis) do ui.stdout_tty = false end\n\
-         end\n\
-         return uis\n\
-         end\n\
-         return {{ pending }}\n\
-         end\n\
-         vim.api.nvim_create_autocmd('VimEnter', {{\n\
-         once = true,\n\
-         callback = function()\n\
-         local had_ui = #attached() > 0\n\
-         vim.rpcrequest(channel, 'view_vim_enter', vim.g.mapleader)\n\
-         vim.wait(200, function() return #attached() > 0 end, 1)\n\
-         if not had_ui and #attached() > 0 then\n\
-         -- in the hook rather than on the loop: nvim's own first screen\n\
-         -- update draws this buffer when startup ends, before the loop\n\
-         -- drains anything scheduled here. Under its own pcall, as the\n\
-         -- dispatch below is: a raise costs the colours, never the event\n\
-         pcall(function()\n\
-         local buf = vim.api.nvim_get_current_buf()\n\
-         -- the buffer flag first: the highlighter sets it when it\n\
-         -- attaches, so a startup with no highlighter never loads the\n\
-         -- module to ask, and one that has it takes a memo hit\n\
-         local h = vim.b[buf].ts_highlight\n\
-         and require('vim.treesitter.highlighter').active[buf]\n\
-         local bytes = vim.api.nvim_buf_get_offset(buf,\n\
-         vim.api.nvim_buf_line_count(buf))\n\
-         if h and bytes <= sync_parse_bytes then\n\
-         -- the bytes first: every buffer under the smaller bound is\n\
-         -- parsed inline whatever it injects\n\
-         if bytes > combined_parse_bytes then\n\
-         -- the public field, and the root's own query alone: the\n\
-         -- highlighter fetched that query to start at all, so this is a\n\
-         -- memo hit, and the root's parser is loaded by construction so\n\
-         -- the compile behind it cannot raise. A renamed private field\n\
-         -- would read nil and run the parse this bound is here to hold\n\
-         local q = vim.treesitter.query.get(h.tree:lang(), 'injections')\n\
-         if q and q.has_combined_injections then return end\n\
-         end\n\
-         -- the range the highlighter's own on_start asks for, 0-based:\n\
-         -- no callback, so it runs to completion here\n\
-         h.tree:parse({{ vim.fn.line('w0') - 1, vim.fn.line('w$') + 1 }})\n\
-         end\n\
-         end)\n\
-         vim.schedule(function()\n\
-         quiet_tty = true\n\
-         pcall(vim.api.nvim_exec_autocmds, 'UIEnter',\n\
-         {{ data = {{ chan = channel }} }})\n\
-         quiet_tty = false\n\
-         end)\n\
-         end\n\
-         end,\n\
-         }})\n\
-         assert(load([==[\n\
-         {bridge}\n\
-         ]==]))(channel, {throttle})\n\
-         assert(load([==[\n\
-         {notify_sink}\n\
-         ]==]))(channel)\n\
-         assert(load([==[\n\
-         {window_status}\n\
-         ]==]))(channel)\n\
-         assert(load([==[\n\
-         {buffers}\n\
-         ]==]))(channel)\n\
-         assert(load([==[\n\
-         {command_chunk}\n\
-         ]==]))(channel, {command_entries}, '{command}')"
-    )
-}
 
 /// Everything a started engine can say about a swap recovery it performed,
 /// as one vimscript expression answering
@@ -2659,6 +2313,12 @@ pub(crate) fn local_command(cfg: &EngineConfig, socket: Option<&socket::SocketDi
         })
         .arg("--cmd")
         .arg(swap_recovery_cmd(cfg).as_ref());
+    // ahead of the late-attach chunk, which waits for view's attach: the
+    // pid file is written before any view can read it
+    #[cfg(unix)]
+    if session.is_some() {
+        command.arg("--cmd").arg(remote::session::SESSION_PID_FILE);
+    }
     if let Some((width, height)) = cfg.late_attach {
         if cfg.attaches_late() && session.is_none() {
             command.arg("--headless");
@@ -3152,8 +2812,9 @@ mod config_tests {
     use super::remote::shell_quote;
     use super::*;
 
-    /// A session's server runs headless on the slot's socket, and its
-    /// startup chunk waits for the channel view sets once attached.
+    /// A session's server runs headless on the slot's socket, writes its
+    /// own pid file, and then its startup chunk waits for the channel view
+    /// sets once attached.
     #[cfg(unix)]
     #[test]
     fn a_session_spawn_listens_headless_on_its_socket_and_waits_for_the_channel() {
@@ -3176,11 +2837,20 @@ mod config_tests {
         let wait = "if not vim.wait(2468, function() \
                     return vim.g.view_channels ~= nil end, 5) \
                     then vim.cmd('qall!') end";
+        let waits = args
+            .iter()
+            .position(|arg| arg.to_string_lossy().contains(wait));
+        let writes_pid = args
+            .iter()
+            .position(|arg| arg == remote::session::SESSION_PID_FILE);
         assert!(
-            args.iter().any(|arg| arg.to_string_lossy().contains(wait)),
-            "{args:?}"
+            writes_pid.is_some() && writes_pid < waits,
+            "the pid file is written after the wait for view: {args:?}"
         );
         let plain = local_command(&EngineConfig::default().with_late_attach(80, 24), None);
+        assert!(!plain
+            .get_args()
+            .any(|arg| arg == remote::session::SESSION_PID_FILE));
         assert_eq!(plain.get_args().next(), Some(OsStr::new("--embed")));
         assert!(!plain
             .get_args()

@@ -14,7 +14,8 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use view_core::model::Model;
-use view_core::msg::{EngineLeave, Msg};
+use view_core::msg::{EngineLeave, Msg, RpcCall};
+use view_core::native::ext::Ext;
 use view_core::native::supervision::{
     connect_notice, connect_unanswered_notice, left_engine_stopped_line, reattach_failed_notice,
     CONNECT_UNAVAILABLE_NOTICE, DETACH_UNAVAILABLE_NOTICE, RESTARTED_SERVER_LEFT_NOTICE,
@@ -100,6 +101,8 @@ struct Flight {
     target: PathBuf,
     /// The notice the install raises.
     notice: Option<String>,
+    /// Whether the attach probes for a restart no quit announced.
+    probe: bool,
 }
 
 /// One attach to start: what left, where to attach, and what to say once
@@ -112,6 +115,9 @@ struct Plan {
     from: Option<Parked>,
     notice: Option<String>,
     generation: u64,
+    /// The restart was read from its event alone, so a failed attach is the
+    /// crash the stop would otherwise have been.
+    probe: bool,
 }
 
 /// The `:connect` notice waiting on the engine it left.
@@ -338,7 +344,13 @@ impl Reattach {
             return false;
         };
         let detachable = model.supervision.detachable_session().is_some();
-        let leave = engine.handle.leave();
+        let mut leave = engine.handle.leave();
+        // a restart that ran no `VimLeavePre` closes the channel as a crash
+        // does, and the server it started is what tells the two apart
+        let probe = leave == EngineLeave::Unannounced;
+        if let (true, Some(restart)) = (probe, engine.handle.unannounced_restart()) {
+            leave = restart;
+        }
         if detachable && leave == EngineLeave::Detached {
             // the session's own server is left running and view exits, as
             // after `:View session detach` on a guest; a detach typed on a
@@ -402,6 +414,7 @@ impl Reattach {
             from,
             notice,
             generation,
+            probe,
         };
         self.launch(plan, engine, model, wake, state, attach);
         true
@@ -419,6 +432,7 @@ impl Reattach {
             from: self.parked.pop(),
             notice: None,
             generation,
+            probe: false,
         })
     }
 
@@ -443,6 +457,7 @@ impl Reattach {
             from,
             notice,
             generation,
+            probe,
         } = plan;
         let guest_after = match leave {
             Leave::Connect => from.is_none(),
@@ -504,6 +519,7 @@ impl Reattach {
             left_guest: self.guest,
             target: sock,
             notice,
+            probe,
         });
         state.reattaching = true;
         crate::vlog::log_with("engine", || format!("reattach after {leave:?} began"));
@@ -569,6 +585,7 @@ impl Reattach {
                         from: None,
                         notice: Some(connect_unanswered_notice(&addr)),
                         generation: flight.generation,
+                        probe: false,
                     };
                     let wake = channels.msg.clone();
                     self.launch(plan, engine, model, &wake, state, Engine::attach_replacing);
@@ -578,13 +595,15 @@ impl Reattach {
                 self.failed = Some(flight.generation);
                 let why = err.to_string();
                 // a restart has no engine left to recover from, and ends
-                let reason = (flight.leave == Leave::Restart)
+                let reason = (flight.leave == Leave::Restart && !flight.probe)
                     .then(|| format!("the restarted engine could not be attached: {why}"));
-                notice(
-                    model,
-                    executor,
-                    reattach_failed_notice(&why, reason.is_none()),
-                );
+                if !flight.probe {
+                    notice(
+                        model,
+                        executor,
+                        reattach_failed_notice(&why, reason.is_none()),
+                    );
+                }
                 for msg in held.into_iter().rev() {
                     pending.push_front(msg);
                 }
@@ -606,6 +625,11 @@ impl Reattach {
             let _ = executor.run(effect);
         }
         forget_engine(model, executor);
+        // a restarted server runs no startup until a UI attaches, and its
+        // own `VimEnter` then takes it over, as a spawn's does
+        if flight.leave == Leave::Restart {
+            attach_restarted(&fresh, model.takes_attach());
+        }
         let restarted = install(fresh, model, channels, (route, ai_context_route), |_| {});
         if let Some(text) = flight.notice {
             notice(model, &restarted.executor, text);
@@ -817,6 +841,29 @@ impl Drop for WakeOnEnd {
     }
 }
 
+/// Sends `attach`, the attach the session owes, to the restarted server
+/// `engine` reached, without waiting for its answer: the server's redraw
+/// is the answer, and a server that never gives one is reported through
+/// the pump's own stopped path.
+fn attach_restarted(engine: &Engine, attach: Option<RpcCall>) {
+    let Some(RpcCall::UiAttach {
+        width,
+        height,
+        surfaces,
+        stdin_relay,
+    }) = attach
+    else {
+        return;
+    };
+    let names: Vec<&str> = surfaces.iter().copied().map(Ext::as_str).collect();
+    if let Err(err) = engine
+        .handle
+        .ui_attach_notify(width, height, &names, stdin_relay)
+    {
+        crate::vlog::log_with("engine", || format!("the restart attach failed: {err}"));
+    }
+}
+
 #[cfg(test)]
 mod unattached_tests {
     use super::*;
@@ -921,6 +968,21 @@ mod tests {
         _pump: view_engine::DamagePump,
     }
 
+    /// A spawned engine with a UI and the bridge view registers, whose
+    /// `VimLeavePre` hook says a quit is a restart's.
+    fn bridged_spawn() -> Engine {
+        let engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+        engine
+            .handle
+            .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+            .unwrap();
+        engine
+            .handle
+            .register_bridge(engine.api_info.channel_id)
+            .unwrap();
+        engine
+    }
+
     impl Fixture {
         fn new() -> Self {
             let (msg_tx, msg_rx) = mpsc::sync_channel(256);
@@ -944,11 +1006,7 @@ mod tests {
                 ),
                 msg,
             };
-            let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
-            engine
-                .handle
-                .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
-                .unwrap();
+            let mut engine = bridged_spawn();
             let (pump, _) = engine.start_pump(channels.msg.clone());
             let route = crate::clipboard::ReplyRoute::new(engine.handle.clone());
             let ai_route = crate::ai_context_worker::OpsRoute::new(engine.handle.clone());
@@ -993,11 +1051,7 @@ mod tests {
         /// Swaps in an engine view spawned, as a recovery or a branch
         /// installs one, and returns the engine it replaced.
         fn replace_engine(&mut self) -> Engine {
-            let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
-            engine
-                .handle
-                .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
-                .unwrap();
+            let mut engine = bridged_spawn();
             let (pump, _) = engine.start_pump(self.channels.msg.clone());
             self._pump = pump;
             self.executor = self
@@ -1091,6 +1145,71 @@ mod tests {
     }
 
     #[test]
+    fn the_restart_attach_waits_for_no_answer() {
+        let mut f = Fixture::new();
+        let stop = f.stop_after("restart");
+        let (tx, rx) = mpsc::channel();
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        assert!(reattach.begin_with(
+            &stop,
+            &mut f.engine,
+            &f.model,
+            &wake,
+            &mut f.state,
+            move |target, cfg, gone| {
+                let fresh = Engine::attach_replacing(target, cfg, gone)?;
+                // a stopped server reads nothing and answers nothing
+                let stopped = std::process::Command::new("kill")
+                    .args(["-STOP", &fresh.pid().to_string()])
+                    .status()
+                    .is_ok_and(|status| status.success());
+                let _ = tx.send((fresh.pid(), stopped));
+                Ok(fresh)
+            },
+        ));
+        let (pid, stopped) = rx
+            .recv_timeout(view_test_support::host_deadline(Duration::from_secs(30)))
+            .unwrap();
+        let _held = Stopped(pid);
+        assert!(stopped, "the restarted server was stopped");
+        let mut pending = VecDeque::new();
+        let mut longest = Duration::ZERO;
+        wait_until("the restarted server is installed", || {
+            let began = Instant::now();
+            let restarted = f.advance(&mut reattach, &mut pending);
+            longest = longest.max(began.elapsed());
+            restarted.is_some()
+        });
+        let took = longest;
+        assert!(
+            took < view_test_support::host_deadline(Duration::from_millis(500)),
+            "the restart attach held the loop for {took:?}"
+        );
+    }
+
+    /// A server whose startup waits for a UI, as an `--embed` spawn's
+    /// restart does, is attached and runs its startup.
+    #[test]
+    fn a_restarted_server_waiting_for_its_ui_runs_its_startup() {
+        let mut f = Fixture::new();
+        let stop = f.stop_after("restart");
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        assert!(reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state));
+        let mut pending = VecDeque::new();
+        f.installed(&mut reattach, &mut pending);
+        let _held = Stopped(f.engine.pid());
+        let entered = || {
+            f.engine
+                .handle
+                .eval_str("v:vim_did_enter")
+                .is_ok_and(|entered| entered == "1")
+        };
+        wait_until("the restarted server never finished its startup", entered);
+    }
+
+    #[test]
     fn agent_sessions_outlive_a_reattach() {
         let mut f = Fixture::new();
         f.channels.ai.dispatch_to(
@@ -1136,6 +1255,90 @@ mod tests {
             "view reattached to a session it detached from"
         );
         assert!(!f.state.reattaching);
+    }
+
+    /// A `:restart` that runs no `VimLeavePre` announces no quit, and the
+    /// server it started is found at the address its event named.
+    #[test]
+    fn a_restart_that_announced_no_quit_is_found_and_attached() {
+        let mut f = Fixture::new();
+        let old = f.engine.pid();
+        let Some(EngineAddr::Socket(sock)) = f.engine.addr().cloned() else {
+            panic!("a spawned engine listens on a socket");
+        };
+        let stop = f.stop_after("noautocmd restart");
+        assert_eq!(f.engine.handle.leave(), EngineLeave::Unannounced);
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        assert!(
+            reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state),
+            "the restart was read as a crash"
+        );
+        let mut pending = VecDeque::new();
+        f.installed(&mut reattach, &mut pending);
+        let _held = Stopped(f.engine.pid());
+        assert_ne!(f.engine.pid(), old, "the restarted server is attached");
+        let probe = Engine::attach(
+            &AttachTarget::new(EngineAddr::Socket(sock), true),
+            &EngineConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            probe.pid(),
+            f.engine.pid(),
+            "at the address the event named"
+        );
+    }
+
+    /// A server that died after a refused `:restart` left the event and no
+    /// quit, and nothing answers at its address: the stop is a crash's.
+    #[test]
+    fn a_crash_after_a_refused_restart_is_handed_back_as_a_crash() {
+        let mut f = Fixture::new();
+        let generation = f.engine.generation();
+        let _ = f
+            .engine
+            .handle
+            .command("call setline(1, 'unsaved') | restart");
+        let pid = f.engine.pid();
+        let killed = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(killed);
+        let stop = loop {
+            match f
+                .msg_rx
+                .recv_timeout(view_test_support::host_deadline(Duration::from_secs(30)))
+            {
+                Ok(stop @ Msg::EngineStopped { generation: g, .. }) if g == generation => {
+                    break Ok(stop)
+                }
+                Ok(_) => {}
+                Err(err) => panic!("the engine posted no stop: {err}"),
+            }
+        };
+        assert_eq!(f.engine.handle.leave(), EngineLeave::Unannounced);
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        assert!(
+            reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state),
+            "the address the event named was not probed"
+        );
+        let mut pending = VecDeque::new();
+        wait_until("the probe gives up", || {
+            assert!(f.advance(&mut reattach, &mut pending).is_none());
+            !pending.is_empty()
+        });
+        assert!(
+            matches!(pending.pop_front(), Some(Msg::EngineStopped { generation: g, reason: None }) if g == generation),
+            "the crash is the loop's to recover: {pending:?}"
+        );
+        assert_eq!(
+            notices(&f.model),
+            Vec::<String>::new(),
+            "no reattach notice"
+        );
     }
 
     #[test]

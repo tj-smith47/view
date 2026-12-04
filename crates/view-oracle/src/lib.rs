@@ -61,6 +61,8 @@ mod minimize;
 mod parity;
 pub mod pty;
 pub mod raster;
+#[cfg(all(test, unix))]
+mod reattach;
 mod reference;
 pub mod remote;
 pub mod review;

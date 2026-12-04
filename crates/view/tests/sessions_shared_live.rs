@@ -13,7 +13,8 @@ use std::time::Duration;
 mod common;
 
 use common::sessions::{
-    beside, dirs, eventually, launch, running_process, Launch, ServerGuard, BUDGET, MARKER, PICKER,
+    beside, dirs, eventually, init_lua, launch, launch_with, running_process, Launch, ServerGuard,
+    BUDGET, MARKER, PICKER,
 };
 use common::{try_remote_expr, wait_until};
 use view_oracle::PtySession;
@@ -32,9 +33,14 @@ struct Two {
 
 impl Two {
     fn start(label: &str) -> Self {
+        Self::start_with(label, &init_lua())
+    }
+
+    /// [`start`](Self::start) with `config` as the first view's config.
+    fn start_with(label: &str, config: &str) -> Self {
         let (home, runtime) = dirs(label);
         let mut guard = ServerGuard::new(runtime.path(), "work");
-        let mut first = launch(home, runtime, &["--session", "work"], ".");
+        let mut first = launch_with(home, runtime, &["--session", "work"], ".", config);
         first.assert_shows(MARKER);
         first.assert_shows("╰ 1:1 ");
         let pid = guard.pid().unwrap();
@@ -557,4 +563,64 @@ fn the_message_area_hold_reports_to_the_views_attached() {
         Some("")
     );
     two.first.assert_shows(NOTIFY_TAKEN);
+}
+
+/// A `:restart` typed in one view puts both views on the restarted server,
+/// each with the keys and the screen view sets up there.
+#[test]
+fn a_restart_in_one_view_restarts_both() {
+    let flag = ScratchDir::for_sockets("shared-restart-flag").unwrap();
+    let flag = flag.join("restarting");
+    // the restarted server's startup waits for both views, so each one's
+    // reattach runs before its `VimEnter`
+    let config = format!(
+        "if vim.uv.fs_stat({flag:?}) then\n\
+         \x20 vim.wait({}, function() return #vim.api.nvim_list_uis() >= 2 end, 5)\n\
+         end\n{}",
+        host_deadline(BUDGET).as_millis(),
+        init_lua()
+    );
+    let mut two = Two::start_with("shared-restart", &config);
+    two.first.type_keys("ggIbefore \x1b:w before.txt\r");
+    two.first.assert_shows("before SESSION");
+    two.second_shows("before SESSION");
+    std::fs::write(&flag, "").unwrap();
+    let old = two.pid;
+    two.first.type_keys(":restart\r");
+    let address = two.address();
+    let mut new = None;
+    assert!(
+        eventually(|| {
+            new = common::pid_at(&address).filter(|new| *new != old);
+            new.is_some()
+        }),
+        "the restart left the server"
+    );
+    two.guard.note(new.unwrap_or(old));
+    assert!(
+        two.uis_become(2),
+        "a view was left off the restarted server"
+    );
+    for chan in ["g:view_channels[0]", "g:view_channels[1]"] {
+        assert!(
+            eventually(|| two
+                .expr(&format!("exists('#view_colon_map_' . {chan})"))
+                .as_deref()
+                == Some("1")),
+            "the view on {chan} was not set up on the restarted server"
+        );
+    }
+    for (which, screen) in [
+        ("first", &mut two.first.session),
+        ("second", &mut two.second),
+    ] {
+        assert!(
+            wait_until(screen, BUDGET, |s| {
+                let text = s.screen();
+                text.contains(MARKER) && !text.contains("before SESSION")
+            }),
+            "the {which} view never showed the restarted server:\n{}",
+            screen.screen()
+        );
+    }
 }

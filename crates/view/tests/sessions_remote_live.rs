@@ -480,3 +480,35 @@ fn a_dropped_forward_reconnects_to_the_same_far_editor() {
     assert!(running_process(pid), "the far server stopped with view");
     assert_forwards_ended(&far, &view);
 }
+
+/// A `:restart` nvim refuses over unsaved text in a far session leaves the
+/// session where it was, and the detach after it is a clean one.
+#[test]
+fn a_detach_after_a_refused_far_restart_is_clean() {
+    let far = Far::new("far-refused-restart");
+    let mut guard = far.guard("work");
+    let mut view = far.launch(
+        "far-refused-restart",
+        &["--remote", "devbox", "--session", "work"],
+    );
+    view.assert_shows(MARKER);
+    let pid = guard.pid().expect("the far session wrote its server's pid");
+    view.refused_restart(pid);
+    view.detach_after_a_refused_restart("devbox:work", pid, &far.address("work"));
+}
+
+/// A far `:restart` typed again once the text is written restarts the far
+/// server.
+#[test]
+fn a_far_restart_after_a_refused_one_restarts() {
+    let far = Far::new("far-restart-again");
+    let mut guard = far.guard("work");
+    let mut view = far.launch(
+        "far-restart-again",
+        &["--remote", "devbox", "--session", "work"],
+    );
+    view.assert_shows(MARKER);
+    let pid = guard.pid().expect("the far session wrote its server's pid");
+    view.refused_restart(pid);
+    view.restart_after_a_refused_one(&mut guard, &far.address("work"), pid);
+}
