@@ -1,5 +1,6 @@
 //! Native features: picker, file tree, statusline, notifications, palette.
 
+pub mod browser;
 pub mod claims;
 pub mod clipboard;
 pub mod config;

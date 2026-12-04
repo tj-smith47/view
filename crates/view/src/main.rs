@@ -6,6 +6,7 @@
 mod ai_context_worker;
 mod ai_worker;
 mod bridge;
+mod browser;
 mod clipboard;
 mod dvr;
 mod engine_ops;

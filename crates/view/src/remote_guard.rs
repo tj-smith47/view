@@ -586,7 +586,7 @@ fn last_line(stderr: &[u8]) -> Option<String> {
 /// (`U+061C`, `U+200E`, `U+200F`), the embedding and override controls
 /// (`U+202A`-`U+202E`) and the isolates (`U+2066`-`U+2069`) are the
 /// complete set as of Unicode 16.
-fn reorders_display(c: char) -> bool {
+pub(crate) fn reorders_display(c: char) -> bool {
     matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}')
         || ('\u{202a}'..='\u{202e}').contains(&c)
         || ('\u{2066}'..='\u{2069}').contains(&c)
