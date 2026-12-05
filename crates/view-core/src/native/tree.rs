@@ -111,10 +111,11 @@ pub const FAR_LISTING_CAP: usize = 20_000;
 pub const FAR_LISTING_CUT: &str = "… listing stopped at 20000 entries";
 
 /// The line a far tree or picker shows for a root that does not exist on
-/// `host`, naming the host and the path.
+/// `host`, naming the host and the path. The words come first, since a
+/// tree at its default width cuts the line inside the path.
 #[must_use]
 pub fn far_missing_line(host: &str, root: &str) -> String {
-    format!("{host}:{root} does not exist")
+    format!("Not found: {host}:{root}")
 }
 
 /// The tree's entries for a flat list of `(path, is_dir)` pairs relative to

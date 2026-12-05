@@ -453,7 +453,7 @@ fn a_missing_files_root_says_so_where_the_results_would_stand() {
             missing: true,
         },
     );
-    assert_eq!(row_text(&mut m), ["prod:/home/u/gone does not exist"]);
+    assert_eq!(row_text(&mut m), ["Not found: prod:/home/u/gone"]);
     assert_eq!(picker(&mut m).selected_target(), None);
     assert_eq!(picker(&mut m).view().selected, None);
 
@@ -486,7 +486,7 @@ fn a_missing_grep_root_says_so_where_the_results_would_stand() {
         },
     );
     assert!(effects.is_empty(), "{effects:?}");
-    assert_eq!(row_text(&mut m), ["prod:/srv/gone does not exist"]);
+    assert_eq!(row_text(&mut m), ["Not found: prod:/srv/gone"]);
 }
 
 /// A reattach to a far session names no root, so the first Files session

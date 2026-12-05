@@ -726,10 +726,7 @@ fn a_missing_root_shows_a_line_naming_the_host_and_path() {
     assert!(effects.is_empty(), "{effects:?}");
     let view = m.tree_mut().expect("the tree is open").view();
     assert!(view.rows.is_empty(), "{:?}", view.rows);
-    assert_eq!(
-        view.footer.as_deref(),
-        Some("prod:/home/u/gone does not exist")
-    );
+    assert_eq!(view.footer.as_deref(), Some("Not found: prod:/home/u/gone"));
     assert_eq!(view.title, "prod:/home/u/gone");
     assert_eq!(m.remote_root.as_deref(), Some("/home/u/gone"));
 
