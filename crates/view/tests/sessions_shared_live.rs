@@ -624,3 +624,132 @@ fn a_restart_in_one_view_restarts_both() {
         );
     }
 }
+
+/// Arms a `User ViewBusy` autocommand on the server that waits, inside
+/// `vim.wait`, until fewer than two UIs are attached and a key is typed, or
+/// `{bound}` milliseconds pass, marking `g:view_busy` 1 on entry and 2 on
+/// return, and fires it from a timer so the expression answers first. The
+/// key it waits for is read before nvim next waits for one, so no
+/// `SafeState` runs between the wait and the key.
+const BUSY_AUTOCMD: &str = "luaeval(\"(function() \
+     vim.api.nvim_create_autocmd('User', { pattern = 'ViewBusy', callback = function() \
+       vim.g.view_busy = 1 \
+       vim.wait({bound}, function() \
+         return #vim.api.nvim_call_function('nvim_list_uis', {}) < 2 \
+           and vim.fn.getchar(1) ~= 0 end, 10) \
+       vim.g.view_busy = 2 \
+     end }) \
+     vim.defer_fn(function() vim.cmd('doautocmd User ViewBusy') end, 0) \
+     return 1 end)()\")";
+
+/// nvim drops a UI whose channel closes while an autocommand reaching the
+/// event loop runs, and fires no `UILeave` for it, so the record keeps
+/// the killed view's channel and the view left is never told it is alone.
+/// A key typed in the view left while the record still names the killed
+/// view acts, the record is cut on the way, and an invocation no key
+/// preceded acts after it.
+#[test]
+fn a_view_key_acts_after_the_view_that_registered_last_dies_inside_an_autocommand() {
+    let mut two = Two::start("shared-key-busy");
+    let bound = host_deadline(BUDGET).as_millis().to_string();
+    assert_eq!(
+        two.expr(&BUSY_AUTOCMD.replace("{bound}", &bound))
+            .as_deref(),
+        Some("1")
+    );
+    assert!(
+        eventually(|| two.expr("get(g:, 'view_busy', 0)").as_deref() == Some("1")),
+        "the autocommand never started"
+    );
+    let pid = two.second.pid().unwrap();
+    let _ = Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    assert!(two.uis_become(1), "the killed view was not dropped");
+    assert_eq!(
+        two.expr("len(g:view_channels)").as_deref(),
+        Some("2"),
+        "nvim ran the killed view's UILeave inside the autocommand"
+    );
+    two.first.type_keys("\\ff");
+    two.first.assert_shows(PICKER);
+    assert_eq!(
+        two.expr("get(g:, 'view_busy', 0)").as_deref(),
+        Some("2"),
+        "the key was read outside the autocommand"
+    );
+    assert!(
+        eventually(|| two.expr("len(g:view_channels)").as_deref() == Some("1")),
+        "the record kept the killed view"
+    );
+    two.first.type_keys("\x1b");
+    assert!(
+        wait_until(&mut two.first.session, BUDGET, |s| !s
+            .screen()
+            .contains(PICKER)),
+        "the picker never closed:\n{}",
+        two.first.session.screen()
+    );
+    assert_eq!(
+        two.expr("execute('View picker files')").as_deref(),
+        Some("")
+    );
+    two.first.assert_shows(PICKER);
+}
+
+/// Arms a `BufWritePre` autocommand on the server that waits, inside
+/// `vim.wait`, until no UI is attached or `{bound}` milliseconds pass,
+/// marking `g:view_busy` 1 on entry and 2 on return: a format on save
+/// waiting on its language server.
+const FORMAT_ON_SAVE: &str = "luaeval(\"(function() \
+     vim.api.nvim_create_autocmd('BufWritePre', { callback = function() \
+       vim.g.view_busy = 1 \
+       vim.wait({bound}, function() \
+         return #vim.api.nvim_call_function('nvim_list_uis', {}) == 0 end, 10) \
+       vim.g.view_busy = 2 \
+     end }) \
+     return 1 end)()\")";
+
+/// The only view on a session, killed while a format on save waits, leaves
+/// the session's server running with the person's keys, clipboard and
+/// `g:view` as they were before view, as a view that leaves any other way
+/// does.
+#[test]
+fn the_last_view_killed_during_a_format_on_save_leaves_the_session_as_it_found_it() {
+    let (home, runtime) = dirs("shared-format-save");
+    let mut guard = ServerGuard::new(runtime.path(), "work");
+    let mut first = launch(home, runtime, &["--session", "work"], ".");
+    first.assert_shows(MARKER);
+    let pid = guard.pid().unwrap();
+    let address = first.address("work");
+    let expr = |expr: &str| try_remote_expr(&address, expr);
+    assert!(
+        eventually(|| expr("maparg('\\ff', 'n')").is_some_and(|rhs| !rhs.is_empty())),
+        "the view never registered its keys"
+    );
+    let bound = host_deadline(BUDGET).as_millis().to_string();
+    assert_eq!(
+        expr(&FORMAT_ON_SAVE.replace("{bound}", &bound)).as_deref(),
+        Some("1")
+    );
+    first.type_keys(":w saved.txt\r");
+    assert!(
+        eventually(|| expr("get(g:, 'view_busy', 0)").as_deref() == Some("1")),
+        "the write never started"
+    );
+    let view = first.session.pid().unwrap();
+    let _ = Command::new("kill")
+        .args(["-KILL", &view.to_string()])
+        .status();
+    assert!(
+        eventually(|| expr("get(g:, 'view_busy', 0)").as_deref() == Some("2")),
+        "the write never finished"
+    );
+    assert!(
+        eventually(|| expr("exists('g:view')").as_deref() == Some("0")),
+        "g:view outlived the last view"
+    );
+    assert_eq!(expr("maparg('\\ff', 'n')").as_deref(), Some(""));
+    assert_eq!(expr("exists('g:clipboard')").as_deref(), Some("0"));
+    assert!(running_process(pid), "the session's server ended");
+}

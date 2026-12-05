@@ -743,6 +743,61 @@ fn a_view_line_reaches_every_view_in_the_record() {
     );
 }
 
+/// A channel id nvim has not opened, standing for a view whose channel
+/// closed and was freed.
+const CLOSED: u64 = 999_999;
+
+/// A view that dies while nvim runs an autocommand that reaches the event
+/// loop leaves nvim's UIs with no `UILeave`, so `g:view_channels` keeps its
+/// closed channel and the view left is never told it is alone. A `:View`
+/// line then drops that channel from the record and tells the views left
+/// how many remain ahead of the invocation, which the view left alone owns
+/// with no key of its own before it. With no open view in the record the
+/// line raises an error.
+#[test]
+fn a_view_line_beside_a_closed_channel_reaches_the_view_left_alone() {
+    let (engine, channel, rx, _pump, _cutover) = spawn_attached();
+    engine.handle.register_mappings(&[], channel).unwrap();
+    let _ = next_claims(&rx);
+    // one request, so no `SafeState` between the two repairs the record
+    // before the line reads it
+    engine
+        .handle
+        .command(&format!(
+            "let g:view_channels = [{channel}, {CLOSED}] | View picker files"
+        ))
+        .unwrap();
+    let mut told = None;
+    loop {
+        match rx.recv_timeout(view_test_support::host_deadline(TICK)) {
+            Ok(Msg::ViewsAttached { count }) => told = Some(count),
+            Ok(Msg::FeatureInvoke { feature, verb, .. }) => {
+                assert_eq!((feature.as_str(), verb.as_str()), ("picker", "files"));
+                break;
+            }
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                panic!("no Msg::FeatureInvoke arrived within the deadline")
+            }
+        }
+    }
+    assert_eq!(told, Some(1), "the view left was not told it is alone");
+    assert_eq!(
+        engine.handle.eval_str("string(g:view_channels)").unwrap(),
+        format!("[{channel}]")
+    );
+
+    let refused = engine.handle.command(&format!(
+        "let g:view_channels = [{CLOSED}] | View picker files"
+    ));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|err| err.to_string().contains("no view is attached")),
+        "{refused:?}"
+    );
+}
+
 /// While another live view is in `g:view_channels`, a registration only
 /// adds or replaces view's keys and never reads one as the user's, and the
 /// registration of a view left alone puts back what the keys shadowed.

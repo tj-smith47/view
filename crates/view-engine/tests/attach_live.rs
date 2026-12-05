@@ -1405,3 +1405,203 @@ fn a_second_view_holding_a_held_option_is_told_what_it_displaced_once() {
         "the first view was told again"
     );
 }
+
+/// Runs, from `engine`'s notification, a `User` autocommand that waits in
+/// `vim.wait` until no more than `uis` UIs are attached, marking
+/// `g:view_busy` 1 on entry and 2 on return. nvim runs no `UILeave` for a
+/// UI whose channel closes while it waits.
+fn busy_until_uis(engine: &Engine, uis: usize) {
+    let chunk = format!(
+        "vim.api.nvim_create_autocmd('User', {{ pattern = 'ViewBusy',\n\
+           once = true,\n\
+           callback = function()\n\
+             vim.g.view_busy = 1\n\
+             vim.wait({}, function()\n\
+               local attached =\n\
+                 vim.api.nvim_call_function('nvim_list_uis', {{}})\n\
+               return #attached <= {uis}\n\
+             end, 10)\n\
+             vim.g.view_busy = 2\n\
+           end }})\n\
+         vim.api.nvim_exec_autocmds('User', {{ pattern = 'ViewBusy' }})",
+        wait().as_millis()
+    );
+    engine
+        .handle
+        .notify(
+            "nvim_exec_lua",
+            vec![Value::from(chunk), Value::Array(vec![])],
+        )
+        .unwrap();
+    until("the autocommand never started", || {
+        eval(engine, "get(g:, 'view_busy', 0)") == Value::from(1)
+    });
+}
+
+/// The next message on `rx` that `wanted` picks, within the wait.
+fn next_msg(rx: &mpsc::Receiver<Msg>, what: &str, mut wanted: impl FnMut(&Msg) -> bool) {
+    let deadline = Instant::now() + wait();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(msg) if wanted(&msg) => return,
+            Ok(_) => {}
+            Err(err) => panic!("{what}: {err}"),
+        }
+    }
+}
+
+/// A view that dies while an autocommand waits leaves the server with no
+/// `UILeave`. Once the autocommand returns, everything the dead view
+/// installed for itself is gone: its groups and its key watcher, so a
+/// `<C-w>=` that ends a zoom is reported to the view left, which is told it
+/// is alone.
+#[test]
+fn a_view_that_dies_inside_an_autocommand_leaves_nothing_of_its_own() {
+    let mut live = Engine::spawn(EngineConfig::isolated()).unwrap();
+    let (tx, rx) = mpsc::sync_channel(1024);
+    let (_pump, _cutover) = live.start_pump(tx);
+    live.handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    until("the startup to finish", || {
+        eval(&live, "v:vim_did_enter") == Value::from(1)
+    });
+    let (_, sock) = own_target(&live);
+    let dead = Engine::attach(&target(&sock, true), &EngineConfig::isolated()).unwrap();
+    dead.handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    let (kept, gone) = (live.api_info.channel_id, dead.api_info.channel_id);
+    // registered in this order, nvim runs the dead view's key watcher ahead
+    // of the live view's
+    live.handle.register_bridge(kept).unwrap();
+    dead.handle.register_bridge(gone).unwrap();
+    lua(
+        &live,
+        &format!("vim.g.view_channels = {{ {kept}, {gone} }}"),
+    );
+    let watchers = lua(&live, "return vim.on_key()").as_u64().unwrap();
+    busy_until_uis(&live, 1);
+    drop(dead);
+    until("the autocommand never returned", || {
+        eval(&live, "g:view_busy") == Value::from(2)
+    });
+    let groups = format!(
+        "exists('#view_bridge_{gone}') + exists('#view_window_status_{gone}') \
+         + exists('#view_buffers_{gone}') \
+         + exists('#view_channel_leave_{gone}')"
+    );
+    until("the dead view's groups outlived it", || {
+        eval(&live, &groups) == Value::from(0)
+    });
+    assert_eq!(
+        eval(&live, "g:view_channels"),
+        Value::Array(vec![Value::from(kept)])
+    );
+    assert_eq!(
+        lua(&live, "return vim.on_key()").as_u64(),
+        Some(watchers - 1),
+        "the dead view's key watcher outlived it"
+    );
+    next_msg(&rx, "the view left was not told it is alone", |msg| {
+        matches!(msg, Msg::ViewsAttached { count: 1 })
+    });
+    lua(
+        &live,
+        "vim.t.view_zoom = { win = vim.api.nvim_get_current_win() }\n\
+         vim.g.view_layout_generation = 77",
+    );
+    live.handle.input("<C-w>=").unwrap();
+    next_msg(
+        &rx,
+        "the zoom's end was not reported",
+        |msg| matches!(msg, Msg::LayoutReported(report) if report.generation == 77 && report.zoom == 0),
+    );
+}
+
+/// Arms view's keys, clipboard and record on `sock` for a view with a UI,
+/// over a key of the person's own, then runs a busy autocommand from
+/// `watch` and drops the view inside it. With `fuse`, the view arms the
+/// orphan fuse first.
+fn last_view_dies_busy(sock: &Path, watch: &Engine, fuse: bool) {
+    let view = ui_on(sock);
+    let channel = view.api_info.channel_id;
+    if fuse {
+        view.handle.arm_orphan_fuse().unwrap();
+    }
+    lua(watch, "vim.keymap.set('n', '<C-h>', 'mine')");
+    view.handle.register_bridge(channel).unwrap();
+    view.handle
+        .register_mappings(
+            &[view_core::native::mappings::MappingSpec {
+                feature: "window",
+                lhs: std::borrow::Cow::Borrowed("<C-h>"),
+                verb: "focus_left",
+                rhs: view_core::native::mappings::Rhs::Keys("<C-w>h"),
+            }],
+            channel,
+        )
+        .unwrap();
+    view.handle.register_clipboard(channel).unwrap();
+    lua(
+        watch,
+        &format!("vim.g.view = 1 vim.g.view_channels = {{ {channel} }}"),
+    );
+    until("view's key never replaced the person's", || {
+        eval(watch, "maparg('<C-h>', 'n')") != Value::from("mine")
+            && eval(watch, "get(g:, 'clipboard', {})->get('name', '')") == Value::from("view")
+    });
+    busy_until_uis(watch, 0);
+    drop(view);
+    until("the autocommand never returned", || {
+        eval(watch, "g:view_busy") == Value::from(2)
+    });
+}
+
+/// The last view dying inside an autocommand still puts the person's key
+/// back, removes view's clipboard and unsets `g:view`, and a server with no
+/// orphan fuse armed, a detachable session's, keeps running.
+#[test]
+fn the_last_view_dying_inside_an_autocommand_undoes_what_view_installed() {
+    let scratch = ScratchDir::for_sockets("attach-busy-last").unwrap();
+    let (mut server, sock, _swaps) = server_with_unsaved(scratch.path());
+    let watch = Engine::attach(&target(&sock, true), &EngineConfig::isolated()).unwrap();
+    last_view_dies_busy(&sock, &watch, false);
+    until("the person's key was not put back", || {
+        eval(&watch, "maparg('<C-h>', 'n')") == Value::from("mine")
+    });
+    assert_eq!(eval(&watch, "exists('g:clipboard')"), Value::from(0));
+    assert_eq!(eval(&watch, "exists('g:view')"), Value::from(0));
+    assert_eq!(eval(&watch, "exists('g:view_channels')"), Value::from(0));
+    std::thread::sleep(view_test_support::host_deadline(Duration::from_millis(
+        ORPHAN_FUSE_MS * 2,
+    )));
+    assert!(
+        server.child().try_wait().unwrap().is_none(),
+        "a server with no fuse armed was ended"
+    );
+}
+
+/// The orphan fuse ends a server whose last view died inside an
+/// autocommand, as it ends one whose last view left, and the swap file
+/// stays for a recovery.
+#[test]
+fn orphan_fuse_stops_a_server_whose_last_view_died_inside_an_autocommand() {
+    let scratch = ScratchDir::for_sockets("attach-busy-fuse").unwrap();
+    let (mut server, sock, swaps) = server_with_unsaved(scratch.path());
+    let watch = Engine::attach(&target(&sock, true), &EngineConfig::isolated()).unwrap();
+    lua(
+        &watch,
+        "vim.api.nvim_buf_set_lines(0, 0, -1, false, {'changed'})",
+    );
+    until("no swap file was written", || swap_files(&swaps) == 1);
+    last_view_dies_busy(&sock, &watch, true);
+    let status = server_exit(&mut server);
+    assert!(!status.success(), "the fuse killed the server: {status}");
+    assert_eq!(
+        swap_files(&swaps),
+        1,
+        "the swap file remains for a recovery"
+    );
+}

@@ -13,7 +13,8 @@ use rmpv::Value;
 /// it uses the registering channel, as the only view there is. With a
 /// record, a copy goes to every view in it whose channel is still open,
 /// and a paste asks the newest of them, so a provider registered by a view
-/// that has since left keeps working for the views that remain.
+/// that has since left keeps working for the views that remain. A copy or
+/// a paste with no open view in the record raises an error.
 ///
 /// `paste` issues a blocking `rpcrequest`: `g:clipboard.paste` must return
 /// the lines synchronously (nvim has no async paste-provider hook), so the
@@ -56,16 +57,15 @@ if clipboard ~= nil
   and not (type(clipboard) == 'table' and clipboard.name == 'view') then
   return
 end
-local function views()
-  local record = vim.g.view_channels
-  return record and view_channels(record, vim.api.nvim_list_chans())
-end
 local function copy(register)
   return function(lines, regtype)
-    local record = views()
+    local record = open_views()
     if record == nil then
       vim.rpcrequest(channel, 'view_clipboard_set', register, lines, regtype)
       return
+    end
+    if #record == 0 then
+      error('view: no view is attached to reach the clipboard', 0)
     end
     for _, chan in ipairs(record) do
       pcall(vim.rpcrequest, chan, 'view_clipboard_set', register, lines,
@@ -75,7 +75,10 @@ local function copy(register)
 end
 local function paste(register)
   return function()
-    local record = views()
+    local record = open_views()
+    if record ~= nil and #record == 0 then
+      error('view: no view is attached to reach the clipboard', 0)
+    end
     local chan = record and record[#record] or channel
     return vim.rpcrequest(chan, 'view_clipboard_get', register)
   end
@@ -135,8 +138,9 @@ mod tests {
                if chan == 3 then error('gone') end\n\
                return {{ {{}}, 'v' }}\n\
              end\n\
-             vim.api.nvim_list_chans = function()\n\
-               return {{ {{ id = 3 }}, {{ id = 5 }}, {{ id = 7 }} }}\n\
+             vim.api.nvim_get_chan_info = function(chan)\n\
+               local open = chan == 3 or chan == 5 or chan == 7\n\
+               return open and {{ id = chan }} or {{}}\n\
              end\n\
              {before}\n\
              assert(loadstring({REGISTER_CLIPBOARD_CHUNK:?}))(7)\n\
@@ -162,6 +166,28 @@ mod tests {
         assert_eq!(
             requests("vim.g.view_channels = { 3, 9, 5 }", YANK_AND_PUT),
             "3 view_clipboard_set +,5 view_clipboard_set +,5 view_clipboard_get +"
+        );
+    }
+
+    #[test]
+    fn a_copy_with_no_open_view_in_the_record_raises() {
+        let copy = "local ok, err = pcall(vim.g.clipboard.copy['+'], { 'a' }, 'v')\n\
+                    io.write(tostring(ok), ' ', err)";
+        assert_eq!(
+            requests("vim.g.view_channels = { 9 }", copy),
+            "false view: no view is attached to reach the clipboard"
+        );
+    }
+
+    /// A paste says what a copy says where no view in the record is open,
+    /// and asks no channel.
+    #[test]
+    fn a_paste_with_no_open_view_in_the_record_raises() {
+        let paste = "local ok, err = pcall(vim.g.clipboard.paste['+'])\n\
+                     io.write(tostring(ok), ' ', err)";
+        assert_eq!(
+            requests("vim.g.view_channels = { 9 }", paste),
+            "false view: no view is attached to reach the clipboard"
         );
     }
 

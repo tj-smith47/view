@@ -289,10 +289,12 @@ Verbatim `REVIEW_SHOW_CHUNK`:
 
 ```lua
 local buf, marks, cursor_row, focus, target, channel, keys = ...
+local function channel_open(chan)
+  return next(vim.api.nvim_get_chan_info(chan)) ~= nil
+end
 local shared = false
 for _, chan in ipairs(vim.g.view_channels or {}) do
-  shared = shared or (chan ~= channel
-    and next(vim.api.nvim_get_chan_info(chan)) ~= nil)
+  shared = shared or (chan ~= channel and channel_open(chan))
 end
 local ns = vim.api.nvim_create_namespace('view_review')
 if not vim.api.nvim_buf_is_valid(buf) then

@@ -158,22 +158,108 @@ verbatim `HOLD_NOTIFY_CHUNK`:
 
 ```lua
 local channel = ...
-local function send(...)
+local function channel_open(chan)
+  return next(vim.api.nvim_get_chan_info(chan)) ~= nil
+end
+local function view_channels(record, add)
+  local kept = {}
+  for _, chan in ipairs(record or {}) do
+    if chan ~= add and channel_open(chan) then
+      kept[#kept + 1] = chan
+    end
+  end
+  kept[#kept + 1] = add
+  return kept
+end
+local function tell_views(record)
+  for _, chan in ipairs(record) do
+    pcall(vim.rpcnotify, chan, 'view_bridge', 'views_attached', #record)
+  end
+end
+local function forget(chan)
+  for _, name in ipairs({ 'view_bridge_', 'view_window_status_',
+    'view_buffers_', 'view_colon_map_', 'view_notify_sink_', 'view_join_',
+    'view_fit_', 'view_channel_leave_' }) do
+    pcall(vim.api.nvim_del_augroup_by_name, name .. chan)
+  end
+  vim.on_key(nil, vim.api.nvim_create_namespace('view_bridge_' .. chan))
+  local searches = rawget(_G, 'view_far_grep')
+  if searches and searches[chan] then
+    pcall(searches[chan])
+    searches[chan] = nil
+  end
+  local previews = rawget(_G, 'view_far_preview')
+  if previews then
+    previews[chan] = nil
+  end
+end
+local function view_left(chan)
   local record = vim.g.view_channels
-  if record == nil then
-    pcall(vim.rpcnotify, channel, ...)
+  local left = {}
+  forget(chan)
+  for _, id in ipairs(record or {}) do
+    if id ~= chan then
+      if channel_open(id) then
+        left[#left + 1] = id
+      else
+        forget(id)
+      end
+    end
+  end
+  if #left > 0 then
+    if #left < #record then
+      vim.g.view_channels = left
+      tell_views(left)
+    end
     return
   end
+  for lhs, saved in pairs(vim.g.view_registered_keys or {}) do
+    if type(saved) == 'table' and next(saved) ~= nil then
+      pcall(vim.fn.mapset, 'n', false, saved)
+    else
+      pcall(vim.keymap.del, 'n', lhs)
+    end
+  end
+  vim.g.view_registered_keys = nil
+  local clipboard = vim.g.clipboard
+  if type(clipboard) == 'table' and clipboard.name == 'view' then
+    vim.g.clipboard = nil
+  end
+  vim.g.view = nil
+  vim.g.view_channels = nil
+  pcall(vim.api.nvim_del_augroup_by_name, 'view_channels_check')
+  local fuse = rawget(_G, 'view_orphan_fuse')
+  local arm = rawget(_G, 'view_orphan_arm')
+  if arm and not fuse:is_active() then
+    arm()
+  end
+end
+local function open_views()
+  local record = vim.g.view_channels
+  if record == nil then
+    return nil
+  end
   for _, chan in ipairs(record) do
-    pcall(vim.rpcnotify, chan, ...)
+    if not channel_open(chan) then
+      view_left(chan)
+      return vim.g.view_channels or {}
+    end
+  end
+  return record
+end
+local function send(...)
+  local reached = false
+  for _, chan in ipairs(open_views() or { channel }) do
+    reached = pcall(vim.rpcnotify, chan, ...) or reached
+  end
+  if not reached and ... == 'view_invoke' then
+    error('view: no view is attached to run this', 0)
   end
 end
 local function send_own(...)
-  if next(vim.api.nvim_get_chan_info(channel)) ~= nil then
-    pcall(vim.rpcnotify, channel, ...)
-    return
+  if not pcall(vim.rpcnotify, channel, ...) then
+    send(...)
   end
-  send(...)
 end
 local function is_engine_notify(fn)
   if type(fn) ~= 'function' or type(vim.notify_once) ~= 'function' then

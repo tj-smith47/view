@@ -308,13 +308,17 @@ pub(super) fn late_attach_cmd(width: u16, height: u16, wait: Option<Duration>) -
          callback = function()\n\
          local had_ui = #attached() > 0\n\
          local views = vim.g.view_channels or {{}}\n\
-         vim.rpcrequest(channel, 'view_vim_enter', vim.g.mapleader)\n\
-         -- a view whose reattach ran before this event skipped its own ask\n\
+         local asked, failed = pcall(vim.rpcrequest, channel,\n\
+         'view_vim_enter', vim.g.mapleader)\n\
+         -- a view whose reattach ran before this event skipped its own ask,\n\
+         -- and the views left carry on where the first died before it\n\
          for _, chan in ipairs(views) do\n\
          if chan ~= channel then\n\
-         pcall(vim.rpcrequest, chan, 'view_vim_enter', vim.g.mapleader)\n\
+         asked = pcall(vim.rpcrequest, chan, 'view_vim_enter',\n\
+         vim.g.mapleader) or asked\n\
          end\n\
          end\n\
+         if not asked then error(failed, 0) end\n\
          vim.wait(200, function() return #attached() > 0 end, 1)\n\
          if #attached() > 0 then\n\
          -- the config's tab line took a row while no UI drew it, and an\n\
@@ -377,4 +381,54 @@ pub(super) fn late_attach_cmd(width: u16, height: u16, wait: Option<Duration>) -
          {command_chunk}\n\
          ]==]))(channel, {command_entries}, '{command}')"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::late_attach_cmd;
+    use crate::nvim_api::native_window::tests::run_lua;
+
+    /// Runs the startup chunk with `g:view_channels` at `{ 1, 2 }` and fires
+    /// `VimEnter`, with every `rpcrequest` logged and a request to a channel
+    /// in `raising` raising `gone <channel>`. Answers the error the event
+    /// raised, empty where it raised none, then the requests made,
+    /// comma-joined after a `|`.
+    fn vim_enter(raising: &str) -> String {
+        let cmd = late_attach_cmd(80, 24, None);
+        let chunk = cmd.strip_prefix("lua ").unwrap_or(&cmd);
+        run_lua(&format!(
+            "local log, raising = {{}}, {{ {raising} }}\n\
+             vim.rpcrequest = function(chan, method)\n\
+               log[#log + 1] = chan .. ' ' .. method\n\
+               if vim.tbl_contains(raising, chan) then\n\
+                 error('gone ' .. chan, 0)\n\
+               end\n\
+             end\n\
+             vim.rpcnotify = function() end\n\
+             vim.g.view_channels = {{ 1, 2 }}\n\
+             assert(loadstring({chunk:?}))()\n\
+             vim.v.errmsg = ''\n\
+             vim.api.nvim_exec_autocmds('VimEnter', {{}})\n\
+             io.write(vim.v.errmsg, '|', table.concat(log, ','))"
+        ))
+    }
+
+    /// A restarted server whose first view died before its `VimEnter` asks
+    /// the views left, and raises nothing.
+    #[test]
+    fn vim_enter_asks_the_views_left_when_the_first_is_gone() {
+        assert_eq!(vim_enter("1"), "|1 view_vim_enter,2 view_vim_enter");
+    }
+
+    /// Where no view answers, `VimEnter` raises the first view's error.
+    #[test]
+    fn vim_enter_raises_the_first_error_when_no_view_answers() {
+        let out = vim_enter("1, 2");
+        let (raised, asked) = out.split_once('|').unwrap_or_default();
+        assert!(
+            raised.contains("gone 1") && !raised.contains("gone 2"),
+            "{out}"
+        );
+        assert_eq!(asked, "1 view_vim_enter,2 view_vim_enter");
+    }
 }
