@@ -56,7 +56,7 @@ Facts the units build on:
    1
    ```
 9. **The standalone engine row is a real handshake.** It spawns the engine `engine_config` builds for this invocation, reads `nvim_get_api_info`, and shuts it down without attaching a UI. `ApiInfo` gains `version_patch`. The pin is compiled in with `include_str!` of `.engine-pin`.
-10. **In-session form: `:View doctor`** (completion form `doctor open`). The core sets a `Model` flag and opens the history (F7, F8). The bin fills `Facts` from the session, renders, and writes the text with `record_history_only`. No new overlay, no new `Msg` or `Effect` (F14).
+10. **In-session form: `:View doctor`** (completion form `doctor open`). The core sets a `Model` flag (F8). The bin fills `Facts` from the session, renders, and opens the text in a read-only scratch buffer in a tab of its own through `Effect::Rpc` (`RpcCall::ShowReport`), where the person can yank, search and scroll it. No new overlay, no new `Msg` or `Effect` variant. Amended 2026-12-05: the history draws one row per entry, so the first build wrote about 60 entries per run, pushed real notifications out of the 200-entry ring, and copied one line per `y`.
     ```
     :View doctor
     ```
