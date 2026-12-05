@@ -524,12 +524,6 @@ fn capped(text: &str) -> String {
     format!("{kept:?}+{}B", text.len() - kept.len())
 }
 
-/// One `AiEvent` rendered for the log: ids, paths, statuses and stop
-/// reasons in full, free text capped. Shaped like the `Debug` it replaces
-/// -- same field names, and `MessageChunk` alone reordered so that a
-/// capped `text` never sits between the two fields a reader (or a grep)
-/// identifies a chunk by -- so a reader of an older log is not learning a
-/// second format.
 /// [`ai_payload`] for an event from `agent`, led by the number a person
 /// sees for that agent.
 fn agent_ai_payload(
@@ -539,6 +533,12 @@ fn agent_ai_payload(
     format!("agent={} {}", agent.shown(), ai_payload(event))
 }
 
+/// One `AiEvent` rendered for the log: ids, paths, statuses and stop
+/// reasons in full, free text capped. Shaped like the `Debug` it replaces
+/// -- same field names, and `MessageChunk` alone reordered so that a
+/// capped `text` never sits between the two fields a reader (or a grep)
+/// identifies a chunk by -- so a reader of an older log is not learning a
+/// second format.
 fn ai_payload(event: &view_core::native::ai_event::AiEvent) -> String {
     use view_core::native::ai_event::AiEvent;
     match event {
@@ -559,8 +559,12 @@ fn ai_payload(event: &view_core::native::ai_event::AiEvent) -> String {
         // its `error.message` said, and a session id and an agent name are
         // opaque to this process. None is bounded by anything on this side
         // of the wire.
-        AiEvent::SessionReady { session_id, agent } => format!(
-            "SessionReady {{ session_id: {}, agent: {} }}",
+        AiEvent::SessionReady {
+            session_id,
+            agent,
+            protocol_version,
+        } => format!(
+            "SessionReady {{ session_id: {}, agent: {}, protocol_version: {protocol_version} }}",
             capped(session_id),
             agent.as_deref().map_or_else(|| "None".to_owned(), capped)
         ),
@@ -1803,6 +1807,25 @@ mod tests {
         assert_eq!(line, format!("agent=2 {}", ai_payload(&event)));
     }
 
+    /// The line for the first agent's ready session names the protocol
+    /// version its agent agreed to.
+    #[test]
+    fn a_ready_session_logs_the_protocol_version_it_agreed() {
+        use view_core::native::ai_event::{AgentId, AiEvent};
+        let ready = agent_ai_payload(
+            AgentId::FIRST,
+            &AiEvent::SessionReady {
+                session_id: "sess_1".to_string(),
+                agent: Some("Stub".to_string()),
+                protocol_version: 1,
+            },
+        );
+        assert_eq!(
+            ready,
+            r#"agent=1 SessionReady { session_id: "sess_1", agent: "Stub", protocol_version: 1 }"#
+        );
+    }
+
     /// The payloads that have no bound of their own never reach the log at
     /// full size, and say how much they dropped. `log_msg` runs on the
     /// dispatch thread under a process-wide mutex, so a proposal carrying a
@@ -1857,6 +1880,7 @@ mod tests {
         let ready = ai_payload(&AiEvent::SessionReady {
             session_id: huge.clone(),
             agent: None,
+            protocol_version: 1,
         });
         assert!(
             ready.len() < PAYLOAD_CAP * 4 && ready.contains("+199880B"),

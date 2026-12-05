@@ -16,9 +16,13 @@ mod trust;
 mod watch;
 
 pub use acp::session::{AgentAdapter, AiSession, ClaudeCodeAdapter};
+pub use acp::PROTOCOL_VERSION;
 pub use config::{AgentSpec, AiConfig, AiConfigError};
 pub use context::assemble;
-pub use provision::{adapter_is_ready, ensure_adapter, pinned_version, AdapterPin, ProvisionError};
+pub use provision::{
+    adapter_is_ready, ensure_adapter, pinned_version, runtime_presence, AdapterPin, ProvisionError,
+    RuntimePresence,
+};
 pub use trust::{path_is_contained, TrustError, TrustStore};
 pub use watch::{spawn as spawn_watch, WatchError, WatchHandle, FILE_GONE_GRACE};
 

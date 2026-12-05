@@ -33,10 +33,12 @@ pub enum AiEvent {
     /// The handshake and session creation both completed; `session_id` is
     /// what every later exchange in this session is addressed to. `agent`
     /// is the name the agent gave itself in its `initialize` reply, when it
-    /// gave one.
+    /// gave one. `protocol_version` is the protocol version the agent's
+    /// `initialize` reply agreed to.
     SessionReady {
         session_id: String,
         agent: Option<String>,
+        protocol_version: i64,
     },
     /// One streamed chunk of a message.
     ///
@@ -417,6 +419,7 @@ pub(crate) fn one_of_each_event() -> Vec<AiEvent> {
         AiEvent::SessionReady {
             session_id: "sess_abc123def456".to_string(),
             agent: Some("Stub".to_string()),
+            protocol_version: 1,
         },
         AiEvent::MessageChunk {
             message_id: Some("m1".to_string()),

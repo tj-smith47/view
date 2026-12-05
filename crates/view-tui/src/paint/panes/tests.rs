@@ -5441,6 +5441,7 @@ fn the_agent_panel_paints_its_whole_frame_before_the_agent_answers() {
             Msg::Ai(view_core::native::ai_event::AiEvent::SessionReady {
                 session_id: "s".to_string(),
                 agent: Some("view-ai-stub-agent".to_string()),
+                protocol_version: 1,
             }),
         );
         let ready = painted(&tiles, gaps);

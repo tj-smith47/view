@@ -382,14 +382,60 @@ fn resolve_npm() -> Result<PathBuf, ProvisionError> {
     on_path(exe_name).ok_or(ProvisionError::NpmNotFound)
 }
 
-/// The first `exe_name` on `PATH`, if any.
+/// Where the Node.js runtime the pinned adapter runs under sits on `PATH`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimePresence {
+    /// The `node` provisioning would launch the adapter with, if any.
+    pub node: Option<PathBuf>,
+    /// The `npm` provisioning would install the adapter's dependencies
+    /// with, if any.
+    pub npm: Option<PathBuf>,
+}
+
+impl RuntimePresence {
+    /// A presence report naming `node` and `npm`.
+    #[must_use]
+    pub fn new(node: Option<PathBuf>, npm: Option<PathBuf>) -> Self {
+        Self { node, npm }
+    }
+}
+
+/// Where `node` and `npm` are on `PATH`, found by the same lookup
+/// provisioning uses. Reads `PATH` and stats candidates; it installs,
+/// downloads and runs nothing.
+pub fn runtime_presence() -> RuntimePresence {
+    RuntimePresence {
+        node: resolve_node().ok(),
+        npm: resolve_npm().ok(),
+    }
+}
+
+/// The first `exe_name` on `PATH` that can be run, if any.
 fn on_path(exe_name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
         .map(|dir| dir.join(exe_name))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| can_run(candidate))
+}
+
+/// Whether `candidate` is a file, and on unix one with an execute bit, the
+/// test the system's own command search applies.
+fn can_run(candidate: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(candidate) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 /// `ensure_adapter`'s production entry point into the mechanism: resolves
@@ -1762,17 +1808,77 @@ mod tests {
         let dir = scratch_cache_root("node-on-path");
         let exe_name = if cfg!(windows) { "node.exe" } else { "node" };
         let node_path = dir.join(exe_name);
-        std::fs::write(&node_path, b"#!/bin/sh\necho fake node\n").expect("write fake node");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&node_path, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod fake node");
-        }
+        stand_in(&node_path);
         let _restore = PathRestoreGuard::capture();
         std::env::set_var("PATH", &dir);
 
         let resolved = resolve_node().expect("node executable should resolve from PATH");
         assert_eq!(resolved, node_path);
+    }
+
+    /// An empty stand-in at `path`, runnable as far as a `PATH` lookup can
+    /// tell. Nothing runs it: the lookup reads its metadata alone.
+    fn stand_in(path: &Path) {
+        std::fs::write(path, b"").expect("write the stand-in");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                .expect("mark the stand-in runnable");
+        }
+    }
+
+    /// Two `PATH` lookups, one for `node` and one for `npm`, each told
+    /// apart from the other.
+    #[test]
+    fn runtime_presence_finds_node_and_npm_on_path() {
+        let _guard = PATH_MUTATION_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _restore = PathRestoreGuard::capture();
+
+        std::env::set_var("PATH", scratch_cache_root("no-runtime-on-path"));
+        assert_eq!(runtime_presence(), RuntimePresence::new(None, None));
+
+        let dir = scratch_cache_root("runtime-on-path");
+        let (node_name, npm_name) = if cfg!(windows) {
+            ("node.exe", "npm.cmd")
+        } else {
+            ("node", "npm")
+        };
+        let node = dir.join(node_name);
+        stand_in(&node);
+        std::env::set_var("PATH", &dir);
+        assert_eq!(
+            runtime_presence(),
+            RuntimePresence::new(Some(node.clone()), None),
+            "a node with no npm beside it is told apart"
+        );
+
+        let npm = dir.join(npm_name);
+        stand_in(&npm);
+        assert_eq!(
+            runtime_presence(),
+            RuntimePresence::new(Some(node), Some(npm))
+        );
+    }
+
+    /// A `node` or `npm` on `PATH` that nobody may run is passed over, the
+    /// way the system's own command search passes over it, so provisioning
+    /// never tries to launch it and the presence report never counts it.
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_without_an_exec_bit_is_not_found() {
+        let _guard = PATH_MUTATION_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _restore = PathRestoreGuard::capture();
+
+        let dir = scratch_cache_root("runtime-not-runnable");
+        std::fs::write(dir.join("node"), b"").expect("write node");
+        std::fs::write(dir.join("npm"), b"").expect("write npm");
+        std::env::set_var("PATH", &dir);
+        assert_eq!(runtime_presence(), RuntimePresence::new(None, None));
+        assert!(matches!(resolve_node(), Err(ProvisionError::NodeNotFound)));
     }
 }

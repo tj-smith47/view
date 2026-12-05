@@ -3523,7 +3523,7 @@ mod tests {
                     agent: view_core::native::ai_event::AgentId::FIRST,
                     event: view_core::native::ai_event::AiEvent::SessionCrashed { message },
                 }
-                    if message.contains("AI agent failed to start")
+                    if !message.is_empty() && !message.contains("AI agent failed to start")
             ),
             "expected a spawn-failure SessionCrashed forwarded through the effect, got {msg:?}"
         );
@@ -3600,7 +3600,7 @@ mod tests {
             matches!(
                 &msg,
                 Msg::AiFrom { agent: AgentId(2), event: AiEvent::SessionCrashed { message } }
-                    if message.contains("AI agent failed to start")
+                    if !message.is_empty() && !message.contains("AI agent failed to start")
             ),
             "expected agent 3's spawn failure, got {msg:?}"
         );
@@ -3699,7 +3699,7 @@ mod tests {
                     agent: view_core::native::ai_event::AgentId::FIRST,
                     event: view_core::native::ai_event::AiEvent::SessionCrashed { message },
                 }
-                    if message.contains("AI agent failed to start")
+                    if !message.is_empty() && !message.contains("AI agent failed to start")
             ),
             "the FIRST crash reported must be the prompt's own genuine spawn failure, \
              never the Cancel's spurious \"no active AI session\" -- got {first:?}"

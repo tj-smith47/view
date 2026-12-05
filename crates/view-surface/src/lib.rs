@@ -4664,6 +4664,7 @@ mod tests {
                 Msg::Ai(AiEvent::SessionReady {
                     session_id: "s".to_string(),
                     agent: Some("view-ai-stub-agent".to_string()),
+                    protocol_version: 1,
                 }),
             );
             let ready = placed(&model);

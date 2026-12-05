@@ -183,6 +183,7 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
             // The dead session's id goes with it, so the top row and the
             // doctor stop reporting an agent that is gone.
             panel.session_id = None;
+            panel.protocol_version = None;
             panel.local_error = Some(message.clone());
             model.dirty = true;
             let mut effects = abandon(model, agent);
@@ -200,9 +201,14 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
         // a session id only ever arrives once the handshake and
         // `session/new` both succeeded, which is a stronger signal that
         // the agent is working again than any timeout could be.
-        AiEvent::SessionReady { session_id, agent } => {
+        AiEvent::SessionReady {
+            session_id,
+            agent,
+            protocol_version,
+        } => {
             let panel = model.ai_panel_mut();
             panel.session_id = Some(session_id);
+            panel.protocol_version = Some(protocol_version);
             panel.ever_ready = true;
             let renamed = panel.agent_name != agent;
             panel.agent_name = agent;
@@ -973,6 +979,7 @@ mod tests {
             AiEvent::SessionReady {
                 session_id: "s1".to_string(),
                 agent: None,
+                protocol_version: 1,
             },
             AiEvent::FsReadRequested {
                 request_id: 1,
@@ -1254,6 +1261,7 @@ mod tests {
         Msg::Ai(AiEvent::SessionReady {
             session_id: session_id.to_string(),
             agent: Some("Stub".to_string()),
+            protocol_version: 1,
         })
     }
 

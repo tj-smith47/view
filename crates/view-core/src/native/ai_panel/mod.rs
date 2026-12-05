@@ -78,6 +78,9 @@ impl UsageStats {
 pub struct AiPanelState {
     /// The live session's id, cleared when that session ends.
     pub session_id: Option<String>,
+    /// The protocol version the live session's agent agreed to, cleared
+    /// with [`Self::session_id`].
+    pub protocol_version: Option<i64>,
     /// Whether the session being started or currently running has reached
     /// `SessionReady`, reset when a prompt starts a new one after the last
     /// went idle. A crash with none behind it is a failure to start, which
@@ -310,6 +313,7 @@ impl PartialEq for AiPanelState {
     fn eq(&self, other: &Self) -> bool {
         let Self {
             session_id,
+            protocol_version,
             ever_ready,
             transcript,
             input,
@@ -334,6 +338,7 @@ impl PartialEq for AiPanelState {
             row_width: _,
         } = self;
         *session_id == other.session_id
+            && *protocol_version == other.protocol_version
             && *ever_ready == other.ever_ready
             && *transcript == other.transcript
             && *input == other.input
@@ -374,6 +379,7 @@ impl AiPanelState {
     pub fn new() -> Self {
         Self {
             session_id: None,
+            protocol_version: None,
             ever_ready: false,
             transcript: Transcript::new(),
             input: String::new(),
@@ -405,6 +411,7 @@ impl AiPanelState {
     pub(crate) fn exchange_conversation(&mut self, other: &mut Self) {
         let Self {
             session_id,
+            protocol_version,
             ever_ready,
             transcript,
             input,
@@ -429,6 +436,7 @@ impl AiPanelState {
             home: _,
         } = self;
         std::mem::swap(session_id, &mut other.session_id);
+        std::mem::swap(protocol_version, &mut other.protocol_version);
         std::mem::swap(ever_ready, &mut other.ever_ready);
         std::mem::swap(transcript, &mut other.transcript);
         std::mem::swap(input, &mut other.input);

@@ -495,3 +495,23 @@ Once view knows a file changed on disk, an agent's shell command, a `git`
 operation in another terminal, and a second editor all take the identical
 path through nvim's own file-changed handling. What differs is whether view
 found out at the time; see the table above.
+
+## Protocol version
+
+view speaks version 1 of the Agent Client Protocol. On 2026-12-04 the
+protocol's site (agentclientprotocol.com/protocol/initialization) listed 1
+as its only version. When an agent answers with another version, or with
+none, view stops the agent before a session starts and says why:
+
+```
+AI agent failed to start: the agent speaks protocol version 2 and view speaks version 1
+```
+
+The panel's error row shows the same reason.
+
+With `VIEW_LOG` set (see [debugging](debugging.md)), the line for each
+session that starts names the version its agent agreed to:
+
+```text
+1840 ai agent=1 SessionReady { session_id: "sess_1", agent: "Claude Code", protocol_version: 1 }
+```

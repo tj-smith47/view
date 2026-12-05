@@ -74,6 +74,9 @@ ROWS=44
 # header row, and this is the narrowest terminal the header is asserted
 # readable end to end in.
 NARROW_COLS=120
+# The start of an `ai` log line, in ERE. A line for one agent's event or
+# command carries that agent's number after the topic (`ai agent=1 ...`).
+AI_LINE='ai (agent=[0-9]+ )?'
 # How often the screen is read. Charged in full to every measurement, so it
 # is small next to the tightest window asserted (2.5s).
 POLL=0.25
@@ -439,7 +442,7 @@ leg_session_lifecycle() {
     wait_for "$PROVISION_NOTICE" "$WAIT_SECS" "the first-run provisioning notice" >/dev/null
     # Provisioning (download, verify, install from the pinned lockfile)
     # happens on the way to the handshake, so this budget carries it.
-    took=$(wait_for_log 'ai SessionReady' "$PROVISION_SECS" \
+    took=$(wait_for_log "$AI_LINE"'SessionReady' "$PROVISION_SECS" \
         "the pinned adapter's session")
     if [ -z "$(find "$ADAPTER_CACHE" -maxdepth 8 -type d -name node_modules -print -quit)" ]; then
         fail 'the adapter was launched without the dependencies its entry script imports'
@@ -455,15 +458,15 @@ leg_session_lifecycle() {
     # model's words are its own, and a leg that pinned them would be a test
     # of the model. The exact rendering of each of these is leg 2's subject,
     # against an agent that can be told what to send.
-    wait_for_log 'ai TurnEnded' "$PROVISION_SECS" "the real agent's turn ending" >/dev/null
+    wait_for_log "$AI_LINE"'TurnEnded' "$PROVISION_SECS" "the real agent's turn ending" >/dev/null
     # A refused turn is one chunk and an ending, which every assertion
     # below reads as a short reply: "the reply arrived in 1 chunk(s)" sends
     # the next reader at the streaming loop when the host is what said no.
     # So the stop reason is read first, and the refusal names its own cause.
     local stop_reason said said_lower refused
-    stop_reason=$(grep -oE 'ai TurnEnded \{ stop_reason: [A-Za-z]+' "$ROOT/view.log" |
+    stop_reason=$(grep -oE "$AI_LINE"'TurnEnded \{ stop_reason: [A-Za-z]+' "$ROOT/view.log" |
         tail -1 | grep -oE '[A-Za-z]+$') || true
-    said=$(grep -E 'ai MessageChunk .*from_agent: true' "$ROOT/view.log" |
+    said=$(grep -E "$AI_LINE"'MessageChunk .*from_agent: true' "$ROOT/view.log" |
         tail -1 | sed -E 's/.*text: "(.*)".*/\1/') || true
     # The text match is a fallback for an adapter that refuses without
     # saying so in the stop reason, and it is gated on that reason for the
@@ -486,7 +489,7 @@ leg_session_lifecycle() {
     # was folded into the transcript, each one repainting -- a turn
     # delivered whole at its end logs exactly one. The line shape this reads
     # is checked against `vlog.rs`'s own template at startup.
-    chunks=$(grep -cE 'ai MessageChunk .*from_agent: true' "$ROOT/view.log" || true)
+    chunks=$(grep -cE "$AI_LINE"'MessageChunk .*from_agent: true' "$ROOT/view.log" || true)
     if [ "${chunks:-0}" -lt 2 ]; then
         fail "the real agent's reply arrived in $chunks chunk(s); a streamed turn is more than one"
         return 1
@@ -504,7 +507,7 @@ leg_session_lifecycle() {
     # entry, and the marker is one of them, for the short reply that still
     # fits whole.
     echoed=$(printf '%s' "$prompt" | grep -oE '[A-Za-z]{5,}' | sort -u)
-    tail_word=$(grep -E 'ai MessageChunk .* from_agent: true' "$ROOT/view.log" |
+    tail_word=$(grep -E "$AI_LINE"'MessageChunk .* from_agent: true' "$ROOT/view.log" |
         tail -2 | sed -E 's/.*text: "(.*)".*/\1/' | grep -oE '[A-Za-z]{5,}' |
         grep -vxF "$echoed" | tail -1) || true
     if [ -z "$tail_word" ]; then
@@ -533,7 +536,7 @@ leg_session_lifecycle() {
 # the agent's business, not this leg's.
 assert_tool_call_went_non_terminal_then_terminal() {
     local id statuses first_terminal first_non_terminal
-    id=$(grep -oE 'ai ToolCallUpdate \{ tool_call_id: "[^"]+"' "$ROOT/view.log" |
+    id=$(grep -oE "$AI_LINE"'ToolCallUpdate \{ tool_call_id: "[^"]+"' "$ROOT/view.log" |
         head -1 | sed -E 's/.*"(.*)"/\1/') || true
     if [ -z "$id" ]; then
         fail 'the real agent made no tool call at all'
@@ -541,7 +544,8 @@ assert_tool_call_went_non_terminal_then_terminal() {
     fi
     # the greedy `.*` takes the last `status: ` on a line, so a title that
     # happens to carry the word cannot stand in for the real field
-    statuses=$(grep -F "ai ToolCallUpdate { tool_call_id: \"$id\"" "$ROOT/view.log" |
+    statuses=$(grep -F "ToolCallUpdate { tool_call_id: \"$id\"" "$ROOT/view.log" |
+        grep -E "^[0-9]+ ${AI_LINE}ToolCallUpdate" |
         grep -oE '.*status: [A-Za-z]+' | grep -oE '[A-Za-z]+$' || true)
     first_non_terminal=$(printf '%s\n' "$statuses" | grep -nE "^($NON_TERMINAL_STATUSES)$" |
         head -1 | cut -d: -f1) || true
@@ -607,7 +611,7 @@ leg_streaming_and_tool_status() {
     # reasoning apart from the answer precisely so that no consumer renders
     # one as the other, and a fold that collapsed the two would leave the
     # agent apparently claiming what it was only considering.
-    wait_for_log "ai ThoughtChunk .* text: \"$STREAM_THOUGHT\"" "$WAIT_SECS" \
+    wait_for_log "${AI_LINE}ThoughtChunk .* text: \"$STREAM_THOUGHT\"" "$WAIT_SECS" \
         "the streamed reasoning" >/dev/null
     wait_for "${THOUGHT_PREFIX}${STREAM_THOUGHT}" "$WAIT_SECS" \
         "the streamed reasoning in its own voice" >/dev/null
@@ -616,7 +620,7 @@ leg_streaming_and_tool_status() {
     # and `size` are what any context-window readout is built from, and an
     # update that arrived with them swapped, defaulted or dropped would
     # satisfy every check that only looked for the event's name.
-    wait_for_log "ai UsageUpdated \{ used: $STREAM_USED, size: $STREAM_SIZE" "$WAIT_SECS" \
+    wait_for_log "${AI_LINE}UsageUpdated \{ used: $STREAM_USED, size: $STREAM_SIZE" "$WAIT_SECS" \
         "the streamed usage accounting" >/dev/null
     wait_for "$USAGE_ROW" "$WAIT_SECS" "the accounting on the panel itself" >/dev/null
     pass 'every streamed update kind reached the panel'
@@ -735,7 +739,7 @@ leg_cancel_mid_turn() {
         "the pending permission settled as cancelled" >/dev/null
     # Half two: the original prompt's own promise. Nothing on screen carries
     # a stop reason, so this is read where the loop recorded it.
-    wait_for_log 'ai TurnEnded \{ stop_reason: Cancelled \}' "$WAIT_SECS" \
+    wait_for_log "$AI_LINE"'TurnEnded \{ stop_reason: Cancelled \}' "$WAIT_SECS" \
         "the cancelled turn" >/dev/null
     # ... and the user-visible consequence of both: the question the agent
     # is no longer waiting on an answer to is off the screen. A regression
@@ -756,7 +760,7 @@ leg_agent_crash() {
     # In the panel and nowhere else: the notice is a row of the panel the
     # session belongs to, not a modal over the buffer and not a toast that
     # ages out of a long-running session unseen.
-    wait_for_log 'ai SessionCrashed' "$WAIT_SECS" "the agent's death" >/dev/null
+    wait_for_log "$AI_LINE"'SessionCrashed' "$WAIT_SECS" "the agent's death" >/dev/null
     wait_for "$CRASH_PREFIX" "$WAIT_SECS" "the panel-local crash notice" >/dev/null
 
     # Immediately after the crash, with no dismissal and no recovery in
@@ -815,9 +819,9 @@ leg_permission_overlap() {
     # Read from the log, not the screen: chunks sharing a message id fold
     # into one transcript entry, so this answer lands inside the row the
     # overlap report already opened rather than starting one of its own.
-    wait_for_log 'ai MessageChunk .* text: "chose allow-once"' "$WAIT_SECS" \
+    wait_for_log "$AI_LINE"'MessageChunk .* text: "chose allow-once"' "$WAIT_SECS" \
         "the first request's own answer" >/dev/null
-    wait_for_log 'ai TurnEnded' "$WAIT_SECS" "the turn ending after the overlap" >/dev/null
+    wait_for_log "$AI_LINE"'TurnEnded' "$WAIT_SECS" "the turn ending after the overlap" >/dev/null
     pass 'an overlapping permission request was answered without disturbing the first'
     tmux kill-session -t "$SESSION" 2>/dev/null || true
 }
@@ -855,7 +859,7 @@ leg_permission_keys_and_grant() {
     send_text '3'
     # The outbound breadcrumb, which is what the frozen-session forensics
     # had no way to read: which option id was actually sent back.
-    wait_for_log 'ai AnswerPermission .* option_id: "allow-always"' "$WAIT_SECS" \
+    wait_for_log "$AI_LINE"'AnswerPermission .* option_id: "allow-always"' "$WAIT_SECS" \
         "the answer view sent back" >/dev/null
     wait_for "${AGENT_PREFIX}first allow-always" "$WAIT_SECS" \
         "the agent's report of the first answer" >/dev/null
@@ -869,9 +873,9 @@ leg_permission_keys_and_grant() {
     # Read from the log: this chunk shares a message id with the one above,
     # so it folds into that same transcript row and the row is wider than
     # the panel.
-    wait_for_log 'ai MessageChunk .* text: "second allow-once"' "$WAIT_SECS" \
+    wait_for_log "$AI_LINE"'MessageChunk .* text: "second allow-once"' "$WAIT_SECS" \
         "the agent's report of the user's second answer" >/dev/null
-    wait_for_log 'ai TurnEnded' "$WAIT_SECS" "the turn ending after the second answer" >/dev/null
+    wait_for_log "$AI_LINE"'TurnEnded' "$WAIT_SECS" "the turn ending after the second answer" >/dev/null
     pass 'a request the agent sends after an always-allow is asked, and answered by the user'
 
     submit 'refuse-always'
@@ -880,18 +884,18 @@ leg_permission_keys_and_grant() {
         "the always-reject row '$PERMISSION_ROW_NEVER'" >/dev/null
 
     send_text '3'
-    wait_for_log 'ai AnswerPermission .* option_id: "reject-always"' "$WAIT_SECS" \
+    wait_for_log "$AI_LINE"'AnswerPermission .* option_id: "reject-always"' "$WAIT_SECS" \
         "the refusal view sent back" >/dev/null
     # From the log for the same reason the auto-answer below is: every
     # chunk this stub sends shares one message id, so they fold into a
     # single transcript row wider than the panel.
-    wait_for_log 'ai MessageChunk .* text: "first reject-always"' "$WAIT_SECS" \
+    wait_for_log "$AI_LINE"'MessageChunk .* text: "first reject-always"' "$WAIT_SECS" \
         "the agent's report of the first refusal" >/dev/null
 
     wait_for "$PERMISSION_PROMPT call_202" "$WAIT_SECS" \
         "the second request of the refused kind" >/dev/null
     send_text '2'
-    wait_for_log 'ai MessageChunk .* text: "second reject-once"' "$WAIT_SECS" \
+    wait_for_log "$AI_LINE"'MessageChunk .* text: "second reject-once"' "$WAIT_SECS" \
         "the agent's report of the user's second refusal" >/dev/null
     pass 'a request the agent sends after an always-reject is asked, and answered by the user'
     tmux kill-session -t "$SESSION" 2>/dev/null || true
@@ -913,7 +917,7 @@ leg_filesystem_round_trip() {
     # too narrow to hold them -- a screen assertion here could only ever
     # check a prefix of the answer it exists to pin.
     submit 'read'
-    wait_for_log "ai MessageChunk .* text: \"read first line\\\\nsecond line\\\\n\"" \
+    wait_for_log "${AI_LINE}MessageChunk .* text: \"read first line\\\\nsecond line\\\\n\"" \
         "$WAIT_SECS" "the file's exact content, back at the agent" >/dev/null
     pass 'a read crossed to nvim and came back byte for byte'
 
@@ -923,9 +927,9 @@ leg_filesystem_round_trip() {
     # answer identically, so that an agent cannot learn what exists out
     # there by watching the code change.
     submit 'read-outside'
-    wait_for_log "ai MessageChunk .* text: \"read refused $INVALID_PARAMS\"" \
+    wait_for_log "${AI_LINE}MessageChunk .* text: \"read refused $INVALID_PARAMS\"" \
         "$WAIT_SECS" "the refusal of a path outside the session directory" >/dev/null
-    if grep -qE "ai MessageChunk .* text: \"read refused $RESOURCE_NOT_FOUND\"" \
+    if grep -qE "${AI_LINE}MessageChunk .* text: \"read refused $RESOURCE_NOT_FOUND\"" \
         "$ROOT/view.log"; then
         fail 'a path outside the session directory was refused with a code that reports whether it exists'
         return 1
@@ -937,7 +941,7 @@ leg_filesystem_round_trip() {
     # lines is the only comparison that can fail when it should.
     printf '%s' "$STUB_FS_WRITE_CONTENT" >"$ROOT/expected-fs-write"
     submit 'write'
-    wait_for_log 'ai MessageChunk .* text: "wrote"' "$WAIT_SECS" \
+    wait_for_log "$AI_LINE"'MessageChunk .* text: "wrote"' "$WAIT_SECS" \
         "the write's acceptance, back at the agent" >/dev/null
     # The reply crosses back the moment nvim reports the save, and the
     # comparison below reads the file the save produced; re-read until it
@@ -995,7 +999,7 @@ leg_prompt_awaiting_its_answer() {
         "the agent's first word" >/dev/null
     wait_for "${USER_PREFIX}think" "$WAIT_SECS" \
         "the prompt's marker standing back down" >/dev/null
-    if grep -qE 'ai TurnEnded' "$ROOT/view.log" 2>/dev/null; then
+    if grep -qE "$AI_LINE"'TurnEnded' "$ROOT/view.log" 2>/dev/null; then
         fail "the turn ended before the stand-down could be told apart from end_turn's own"
         return 1
     fi
@@ -1004,7 +1008,7 @@ leg_prompt_awaiting_its_answer() {
     # Released, so the leg leaves a finished turn behind rather than a
     # session the stub is still holding.
     rm -f "$resume"
-    wait_for_log 'ai TurnEnded' "$WAIT_SECS" "the held turn ending" >/dev/null
+    wait_for_log "$AI_LINE"'TurnEnded' "$WAIT_SECS" "the held turn ending" >/dev/null
     tmux kill-session -t "$SESSION" 2>/dev/null || true
 }
 
@@ -1327,14 +1331,14 @@ leg_always_allow_real_adapter() {
     # they arrived.
     # `kind: X }` rather than `kind: X`, since the line's own `tool_kind:`
     # field would otherwise count as an option and put every digit one out.
-    digit=$(grep -m1 'ai PermissionRequested' "$ROOT/view.log" |
+    digit=$(grep -m1 -E "$AI_LINE"'PermissionRequested' "$ROOT/view.log" |
         grep -oE 'kind: [A-Za-z]+ \}' |
         awk '{ n++ } /AllowAlways/ { print n; exit }') || true
     [ -n "$digit" ] || {
-        fail "the real adapter offered no always-allow option at all: $(grep -m1 'ai PermissionRequested' "$ROOT/view.log")"
+        fail "the real adapter offered no always-allow option at all: $(grep -m1 -E "$AI_LINE"'PermissionRequested' "$ROOT/view.log")"
         return 1
     }
-    tool_kind=$(grep -m1 'ai PermissionRequested' "$ROOT/view.log" |
+    tool_kind=$(grep -m1 -E "$AI_LINE"'PermissionRequested' "$ROOT/view.log" |
         sed -nE 's/.*tool_kind: Some\("([^"]*)"\).*/\1/p') || true
     [ -n "$tool_kind" ] || {
         fail 'the real adapter scoped its request with no tool kind'
@@ -1343,9 +1347,9 @@ leg_always_allow_real_adapter() {
     pass "the real adapter asks with an always-allow at digit $digit, scoped '$tool_kind'"
 
     send_text "$digit"
-    wait_for_log 'ai AnswerPermission .* option_id: "[^"]+"' "$WAIT_SECS" \
+    wait_for_log "$AI_LINE"'AnswerPermission .* option_id: "[^"]+"' "$WAIT_SECS" \
         "the answer view sent back" >/dev/null
-    option_id=$(grep -m1 'ai AnswerPermission' "$ROOT/view.log" |
+    option_id=$(grep -m1 -E "$AI_LINE"'AnswerPermission' "$ROOT/view.log" |
         sed -nE 's/.*option_id: "([^"]*)".*/\1/p')
     pass "the user's always-allow went back as option id '$option_id'"
 
@@ -1354,8 +1358,8 @@ leg_always_allow_real_adapter() {
     # side did with the grant. A re-asked second command holds the turn
     # open behind a prompt nobody answers, so the count is named on the
     # failure.
-    if ! wait_for_log 'ai TurnEnded' "$PROVISION_SECS" "the real agent's turn ending" >/dev/null; then
-        asked=$(grep -c 'ai PermissionRequested' "$ROOT/view.log" || true)
+    if ! wait_for_log "$AI_LINE"'TurnEnded' "$PROVISION_SECS" "the real agent's turn ending" >/dev/null; then
+        asked=$(grep -cE "$AI_LINE"'PermissionRequested' "$ROOT/view.log" || true)
         fail "the turn never ended, with $asked permission request(s) reaching view"
         return 1
     fi
@@ -1364,8 +1368,8 @@ leg_always_allow_real_adapter() {
         return 1
     fi
 
-    asked=$(grep -c 'ai PermissionRequested' "$ROOT/view.log" || true)
-    answered=$(grep -c 'ai AnswerPermission' "$ROOT/view.log" || true)
+    asked=$(grep -cE "$AI_LINE"'PermissionRequested' "$ROOT/view.log" || true)
+    answered=$(grep -cE "$AI_LINE"'AnswerPermission' "$ROOT/view.log" || true)
     if [ "$asked" -ne 1 ] || [ "$answered" -ne 1 ]; then
         fail "$asked permission request(s) reached view and $answered were answered for two '$tool_kind' calls, so the pinned adapter did not keep the always-allow"
         return 1

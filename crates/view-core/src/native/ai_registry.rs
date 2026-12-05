@@ -57,6 +57,9 @@ pub struct AiStatus {
     pub session_state: SessionState,
     pub last_activity: Option<std::time::SystemTime>,
     pub pending_edit_count: usize,
+    /// The protocol version the live session's agent agreed to, `None`
+    /// until a session is ready and again once it ends.
+    pub protocol_version: Option<i64>,
 }
 
 impl AiStatus {
@@ -112,6 +115,7 @@ impl AiStatus {
             session_state,
             last_activity: None,
             pending_edit_count,
+            protocol_version: panel.protocol_version,
         }
     }
 }
@@ -184,6 +188,7 @@ mod tests {
             crate::native::ai_event::AiEvent::SessionReady {
                 session_id: "s1".to_string(),
                 agent: None,
+                protocol_version: 1,
             },
             crate::native::ai_event::AiEvent::SessionCrashed {
                 message: "agent process exited".to_string(),
@@ -219,6 +224,120 @@ mod tests {
         let panel = AiPanelState::new();
         let status = AiStatus::derive(&panel, true, "claude-code", true);
         assert_eq!(status.session_state, SessionState::Trusted);
+    }
+
+    /// A ready session that agreed `version`. The driver accepts only
+    /// version 1 today, so a 2 here stands for any other value the event
+    /// could carry once a second version is accepted.
+    fn ready(version: i64) -> crate::native::ai_event::AiEvent {
+        crate::native::ai_event::AiEvent::SessionReady {
+            session_id: format!("s{version}"),
+            agent: None,
+            protocol_version: version,
+        }
+    }
+
+    fn version_shown(model: &crate::model::Model) -> Option<i64> {
+        AiStatus::derive(model.ai_panel(), true, "claude-code", true).protocol_version
+    }
+
+    /// The status follows the version of the live session: set when it is
+    /// ready, replaced when a restarted session agrees another (2 standing
+    /// for any value other than 1), and cleared when it crashes.
+    #[test]
+    fn the_status_reports_the_agreed_protocol_version_once_a_session_is_ready() {
+        use crate::msg::Msg;
+        use crate::update::update;
+        let mut model = crate::model::Model::new();
+        model.ai_enabled = true;
+        assert_eq!(version_shown(&model), None, "no session has agreed one");
+
+        let _ = update(&mut model, Msg::Ai(ready(1)));
+        assert_eq!(version_shown(&model), Some(1));
+
+        let _ = update(&mut model, Msg::Ai(ready(2)));
+        assert_eq!(
+            version_shown(&model),
+            Some(2),
+            "a restarted session reports the version it agreed"
+        );
+
+        let crashed = crate::native::ai_event::AiEvent::SessionCrashed {
+            message: "agent process exited".to_string(),
+        };
+        let _ = update(&mut model, Msg::Ai(crashed));
+        assert_eq!(
+            version_shown(&model),
+            None,
+            "a session that died agreed nothing"
+        );
+    }
+
+    /// Each agent in the fleet reports its own session's version, 2 standing
+    /// for a value other than the front agent's 1, and an ended agent
+    /// leaves none behind.
+    #[test]
+    fn each_agent_reports_the_version_its_own_session_agreed() {
+        use crate::msg::Msg;
+        use crate::update::update;
+        let mut model = crate::model::Model::new();
+        model.ai_enabled = true;
+        let front = model.fleet().focused();
+        let parked = model.fleet_mut().add(AiPanelState::new()).unwrap();
+
+        let _ = update(&mut model, Msg::Ai(ready(1)));
+        assert_eq!(version_shown(&model), Some(1));
+        let parked_panel = model
+            .fleet()
+            .conversation(parked, model.ai_panel())
+            .unwrap();
+        assert_eq!(
+            AiStatus::derive(parked_panel, true, "claude-code", true).protocol_version,
+            None,
+            "the parked agent has no session yet"
+        );
+
+        let _ = update(
+            &mut model,
+            Msg::AiFrom {
+                agent: parked,
+                event: ready(2),
+            },
+        );
+        assert_eq!(version_shown(&model), Some(1), "the front agent's own");
+        let parked_panel = model
+            .fleet()
+            .conversation(parked, model.ai_panel())
+            .unwrap();
+        assert_eq!(
+            AiStatus::derive(parked_panel, true, "claude-code", true).protocol_version,
+            Some(2)
+        );
+
+        let end = || Msg::FeatureInvoke {
+            generation: None,
+            feature: "ai".to_string(),
+            verb: "end".to_string(),
+        };
+        let _ = update(&mut model, end());
+        assert_eq!(model.fleet().count(), 1);
+        assert_eq!(model.fleet().focused(), parked);
+        assert!(model
+            .fleet()
+            .conversation(front, model.ai_panel())
+            .is_none());
+        assert_eq!(
+            version_shown(&model),
+            Some(2),
+            "the agent left in front reports its own session's version"
+        );
+
+        let _ = update(&mut model, end());
+        assert_eq!(
+            version_shown(&model),
+            None,
+            "an ended session leaves no version behind"
+        );
     }
 
     #[test]

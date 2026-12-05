@@ -139,17 +139,25 @@ fn send_returns_while_the_agent_is_not_reading() {
     ));
 }
 
+/// The refused agent is stopped and reaped before the one crash is
+/// reported, and the closed session is what tells the worker that the next
+/// prompt starts a fresh agent.
 #[test]
 fn an_agent_speaking_another_protocol_version_is_refused_at_the_handshake() {
-    let (_session, rx) = session_with(&["", "2"]);
+    let (session, rx) = session_with(&["", "2"]);
     match next_event(&rx, "SessionCrashed") {
-        AiEvent::SessionCrashed { message } => {
-            assert!(
-                message.contains("protocol version 2") && message.contains("view speaks 1"),
-                "the refusal names both versions: {message}"
-            );
-        }
+        AiEvent::SessionCrashed { message } => assert_eq!(
+            message,
+            "the agent speaks protocol version 2 and view speaks version 1"
+        ),
         other => panic!("expected SessionCrashed, got {other:?}"),
+    }
+    assert!(session.is_closed(), "the refused session takes no prompt");
+    assert_eq!(session.pid(), None, "the refused agent has been reaped");
+    drop(session);
+    match rx.recv_timeout(view_test_support::host_deadline(WAIT)) {
+        Err(RecvTimeoutError::Disconnected) => {}
+        other => panic!("the refusal is reported once, then nothing: {other:?}"),
     }
 }
 

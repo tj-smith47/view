@@ -55,7 +55,7 @@ use crate::acp::wire::{
 };
 
 /// The wire protocol version this client speaks, a bare integer.
-const PROTOCOL_VERSION: i64 = 1;
+pub const PROTOCOL_VERSION: i64 = 1;
 
 /// What a request this client sent is waiting to hear back about.
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +79,9 @@ pub(crate) enum SessionEnd {
     /// stdin and hold its stdout open, and then nothing is ever delivered
     /// and nothing ever ends.
     WriterFailed(String),
+    /// The handshake reached a dead end, and the agent is stopped before
+    /// any session starts. Carries the reason in the person's words.
+    Refused(String),
 }
 
 /// Runs one session to completion, reporting why it ended.
@@ -145,6 +148,7 @@ pub(crate) async fn run_session(
         SessionEnd::WriterFailed(reason) => {
             format!("the agent stopped accepting input: {reason}")
         }
+        SessionEnd::Refused(reason) => reason,
     };
     shared.emit(AiEvent::SessionCrashed { message: detail });
 }
@@ -208,7 +212,13 @@ where
     loop {
         tokio::select! {
             frame = frames.recv() => match frame {
-                Some(Ok(frame)) => driver.on_frame(frame),
+                Some(Ok(frame)) => {
+                    driver.on_frame(frame);
+                    if let Some(reason) = driver.ended.take() {
+                        driver.cancel_open_permissions();
+                        return Some(SessionEnd::Refused(reason));
+                    }
+                }
                 Some(Err(end)) => {
                     driver.cancel_open_permissions();
                     return Some(end);
@@ -314,6 +324,9 @@ struct Driver {
     /// once it does. Dropping them instead would lose a prompt the user had
     /// already typed.
     deferred: Vec<AiCommand>,
+    /// Why the handshake reached a dead end, once it has. `drive` ends the
+    /// session on the frame that set it.
+    ended: Option<String>,
 }
 
 impl Driver {
@@ -340,6 +353,7 @@ impl Driver {
             open_permissions: HashMap::new(),
             tool_calls: HashMap::new(),
             deferred: Vec::new(),
+            ended: None,
         }
     }
 
@@ -423,9 +437,11 @@ impl Driver {
             // leaves no session to work in at all, which is the same dead
             // end as a dead agent
             Outstanding::Initialize | Outstanding::Authenticate | Outstanding::NewSession => {
-                self.shared.emit(AiEvent::SessionCrashed {
-                    message: format!("the agent refused {}: {}", method_of(kind), error.message),
-                });
+                self.ended = Some(format!(
+                    "the agent refused {}: {}",
+                    method_of(kind),
+                    error.message
+                ));
             }
             // a refused turn leaves the session usable, so it is reported
             // as what it is: the agent's own words about the turn, and
@@ -486,17 +502,8 @@ impl Driver {
                 // everything after this handshake is a different protocol.
                 // Speaking v1 at it anyway would turn one legible refusal
                 // into a stream of decode failures blamed on the agent.
-                let agreed = result.get("protocolVersion").and_then(Value::as_i64);
-                if agreed != Some(PROTOCOL_VERSION) {
-                    let spoken = match agreed {
-                        Some(version) => version.to_string(),
-                        None => "no version at all".to_string(),
-                    };
-                    self.shared.emit(AiEvent::SessionCrashed {
-                        message: format!(
-                            "the agent speaks protocol version {spoken}, view speaks {PROTOCOL_VERSION}"
-                        ),
-                    });
+                if let Some(refusal) = version_refusal(result.get("protocolVersion")) {
+                    self.ended = Some(refusal);
                     return;
                 }
                 self.auth_methods = result
@@ -516,15 +523,14 @@ impl Driver {
             Outstanding::Authenticate => self.begin_session_new(),
             Outstanding::NewSession => {
                 let Some(session_id) = result.get("sessionId").and_then(Value::as_str) else {
-                    self.shared.emit(AiEvent::SessionCrashed {
-                        message: "the agent created a session without an id".to_string(),
-                    });
+                    self.ended = Some("the agent created a session without an id".to_string());
                     return;
                 };
                 self.session_id = Some(session_id.to_string());
                 self.shared.emit(AiEvent::SessionReady {
                     session_id: session_id.to_string(),
                     agent: self.agent_name.clone(),
+                    protocol_version: PROTOCOL_VERSION,
                 });
                 for command in std::mem::take(&mut self.deferred) {
                     self.on_command(command);
@@ -1037,6 +1043,43 @@ fn fs_reason(error: &FsError) -> String {
         // still has to reach the agent as a refusal rather than as silence
         _ => "the request could not be answered".to_string(),
     }
+}
+
+/// Why an `initialize` reply's `protocolVersion` is refused, or `None`
+/// when it is the version this client speaks.
+fn version_refusal(answer: Option<&Value>) -> Option<String> {
+    /// The most characters of a malformed version quoted back.
+    const QUOTED_MAX: usize = 32;
+    let answer = answer.filter(|value| !value.is_null());
+    if answer.and_then(Value::as_i64) == Some(PROTOCOL_VERSION) {
+        return None;
+    }
+    let whole = answer.and_then(|value| {
+        value
+            .as_i64()
+            .map(|version| version.to_string())
+            .or_else(|| value.as_u64().map(|version| version.to_string()))
+    });
+    let start = match (answer, whole) {
+        (_, Some(version)) => format!("the agent speaks protocol version {version} and"),
+        (None, None) => "the agent did not say which protocol version it speaks, and".to_string(),
+        (Some(value), None) => {
+            // a string's own JSON quotes would double the ones around it
+            let written = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            let mut quoted: String = written.chars().take(QUOTED_MAX).collect();
+            if quoted.len() < written.len() {
+                quoted.push_str("...");
+            }
+            format!(
+                "the agent gave \"{quoted}\" as its protocol version, which is not a whole \
+                 number, and"
+            )
+        }
+    };
+    Some(format!("{start} view speaks version {PROTOCOL_VERSION}"))
 }
 
 fn method_of(kind: Outstanding) -> &'static str {
@@ -1852,11 +1895,10 @@ mod tests {
         assert_eq!(params["clientInfo"]["version"], env!("CARGO_PKG_VERSION"));
     }
 
-    /// Deleting the `return` after the version-mismatch `SessionCrashed`
-    /// emit would let a client still speak `session/new` to an agent it just
-    /// told the caller it refuses to talk to. Draining `out_rx` for a second
-    /// frame is what a first-event-only assertion (checking only the emitted
-    /// `AiEvent`) cannot catch.
+    /// Deleting the `return` after the version refusal would let a client
+    /// still speak `session/new` to an agent it has just refused. Draining
+    /// `out_rx` for a second frame is what an assertion on the recorded
+    /// reason alone cannot catch.
     #[test]
     fn a_version_mismatch_never_reaches_session_new() {
         let shared = Arc::new(SessionShared::detached(Box::new(|_| {})));
@@ -1872,6 +1914,267 @@ mod tests {
             out_rx.try_recv().is_err(),
             "no further request after a version refusal"
         );
+    }
+
+    /// A driver whose events land on the returned receiver, with
+    /// `initialize` already sent and answered with `reply`.
+    fn answered_initialize(
+        reply: Value,
+    ) -> (
+        Driver,
+        mpsc::UnboundedReceiver<JsonRpcMessage>,
+        std::sync::mpsc::Receiver<view_core::msg::Msg>,
+    ) {
+        let (events_tx, events_rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(SessionShared::detached(Box::new(move |msg| {
+            let _ = events_tx.send(msg);
+        })));
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let mut driver = Driver::new(shared, out_tx, std::env::temp_dir(), None, false);
+        driver.begin();
+        let initialize = out_rx.try_recv().expect("initialize was sent");
+        driver.on_response(initialize.id.expect("initialize carries an id"), Ok(reply));
+        (driver, out_rx, events_rx)
+    }
+
+    /// The reason a refused `initialize` reply ends the session with.
+    fn refusal_for(reply: Value) -> String {
+        let (mut driver, _out_rx, events_rx) = answered_initialize(reply);
+        assert!(
+            events_rx.try_recv().is_err(),
+            "the refusal is reported once, by the session's teardown"
+        );
+        driver.ended.take().expect("the reply was refused")
+    }
+
+    #[test]
+    fn session_ready_carries_the_agreed_protocol_version() {
+        let (mut driver, mut out_rx, events_rx) =
+            answered_initialize(json!({ "protocolVersion": PROTOCOL_VERSION }));
+        let session_new = out_rx.try_recv().expect("session/new was sent");
+        driver.on_response(
+            session_new.id.expect("session/new carries an id"),
+            Ok(json!({ "sessionId": "s1" })),
+        );
+
+        match next_emitted(&events_rx, "SessionReady was emitted") {
+            view_core::msg::Msg::Ai(AiEvent::SessionReady {
+                protocol_version, ..
+            }) => assert_eq!(protocol_version, PROTOCOL_VERSION),
+            other => panic!("expected SessionReady, got {other:?}"),
+        }
+    }
+
+    /// The refusal of an agent that answers another whole version names
+    /// both versions.
+    #[test]
+    fn the_version_refusal_names_both_versions() {
+        assert_eq!(
+            refusal_for(json!({ "protocolVersion": 2 })),
+            "the agent speaks protocol version 2 and view speaks version 1"
+        );
+        assert_eq!(
+            refusal_for(json!({ "protocolVersion": u64::MAX })),
+            format!(
+                "the agent speaks protocol version {} and view speaks version 1",
+                u64::MAX
+            ),
+            "a whole number past i64 is still a whole number"
+        );
+    }
+
+    /// The refusal of an answer that carries no version says so in words.
+    #[test]
+    fn an_answer_with_no_version_is_refused_in_words() {
+        let expected =
+            "the agent did not say which protocol version it speaks, and view speaks version 1";
+        assert_eq!(
+            refusal_for(json!({ "agentInfo": { "name": "Stub" } })),
+            expected
+        );
+        assert_eq!(refusal_for(json!({ "protocolVersion": null })), expected);
+    }
+
+    /// The refusal of a version that is not a JSON integer quotes the value
+    /// as the agent wrote it, cut short when it is long.
+    #[test]
+    fn a_version_that_is_not_a_whole_number_is_quoted_in_the_refusal() {
+        assert_eq!(
+            refusal_for(json!({ "protocolVersion": 1.0 })),
+            "the agent gave \"1.0\" as its protocol version, which is not a whole \
+             number, and view speaks version 1"
+        );
+        assert_eq!(
+            refusal_for(json!({ "protocolVersion": "1" })),
+            "the agent gave \"1\" as its protocol version, which is not a whole \
+             number, and view speaks version 1"
+        );
+        let long = refusal_for(json!({ "protocolVersion": "x".repeat(10_000) }));
+        assert!(long.len() < 200, "the quoted value is capped: {long}");
+        assert!(
+            long.ends_with("which is not a whole number, and view speaks version 1"),
+            "{long}"
+        );
+    }
+
+    /// How a session driven against a stand-in agent ended.
+    struct HandshakeEnd {
+        ending: Option<SessionEnd>,
+        events: Vec<view_core::msg::Msg>,
+        written_after: Option<JsonRpcMessage>,
+    }
+
+    /// Drives a session against a stand-in agent that answers each request
+    /// the client sends with the next of `answers`, then reports how the
+    /// session ended, what it emitted, and the first frame the client wrote
+    /// after the last answer.
+    async fn drive_against(
+        answers: Vec<Result<Value, JsonRpcError>>,
+        requires_auth: bool,
+    ) -> HandshakeEnd {
+        let (agent_out, client_in) = tokio::io::duplex(4096);
+        let (client_out, agent_in) = tokio::io::duplex(4096);
+        let (mut agent_reader, mut agent_writer) = JsonRpcCodec::new(agent_in, agent_out).split();
+        // held until the session ends: a dropped command handle ends `drive`
+        // for a reason of its own
+        let (commands_tx, commands) = mpsc::unbounded_channel();
+        let (events_tx, events_rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(SessionShared::detached(Box::new(move |msg| {
+            let _ = events_tx.send(msg);
+        })));
+        let session = tokio::spawn(drive(
+            JsonRpcCodec::new(client_in, client_out),
+            commands,
+            shared,
+            std::env::temp_dir(),
+            None,
+            requires_auth,
+        ));
+        for answer in answers {
+            let request = agent_reader
+                .next_message()
+                .await
+                .expect("read a request")
+                .expect("a request arrives");
+            let id = request.id.expect("the request carries an id");
+            let frame = match answer {
+                Ok(result) => JsonRpcMessage::response(id, result),
+                Err(error) => JsonRpcMessage::error_response(id, error.code, &error.message),
+            };
+            agent_writer
+                .write_message(&frame)
+                .await
+                .expect("answer the request");
+        }
+        let deadline = view_test_support::host_deadline(std::time::Duration::from_secs(10));
+        let ending = tokio::time::timeout(deadline, session)
+            .await
+            .expect("the session ends at the dead end instead of running on")
+            .expect("the drive task did not panic");
+        let written_after = tokio::time::timeout(deadline, agent_reader.next_message())
+            .await
+            .expect("the client's output closes once the session ends")
+            .expect("read the client's output");
+        drop(commands_tx);
+        HandshakeEnd {
+            ending,
+            events: events_rx.try_iter().collect(),
+            written_after,
+        }
+    }
+
+    /// A session that ends at a handshake dead end returns the reason,
+    /// writes nothing more to the agent, and emits no crash of its own.
+    async fn assert_refused(
+        answers: Vec<Result<Value, JsonRpcError>>,
+        requires_auth: bool,
+        reason: &str,
+    ) {
+        let end = drive_against(answers, requires_auth).await;
+        assert_eq!(end.ending, Some(SessionEnd::Refused(reason.to_string())));
+        assert!(
+            end.written_after.is_none(),
+            "nothing is written to a refused agent: {:?}",
+            end.written_after
+        );
+        assert!(
+            !end.events
+                .iter()
+                .any(|msg| matches!(msg, view_core::msg::Msg::Ai(AiEvent::SessionCrashed { .. }))),
+            "the crash is reported by the teardown alone: {:?}",
+            end.events
+        );
+    }
+
+    fn refusal(code: i64, message: &str) -> JsonRpcError {
+        JsonRpcError {
+            code,
+            message: message.to_string(),
+            data: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_answering_another_version_ends_the_session() {
+        assert_refused(
+            vec![Ok(json!({ "protocolVersion": 2 }))],
+            false,
+            "the agent speaks protocol version 2 and view speaks version 1",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_initialize_ends_the_session() {
+        assert_refused(
+            vec![Err(refusal(INTERNAL_ERROR, "not today"))],
+            false,
+            "the agent refused initialize: not today",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_session_new_ends_the_session() {
+        assert_refused(
+            vec![
+                Ok(json!({ "protocolVersion": PROTOCOL_VERSION })),
+                Err(refusal(INTERNAL_ERROR, "no sessions")),
+            ],
+            false,
+            "the agent refused session/new: no sessions",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_authenticate_ends_the_session() {
+        assert_refused(
+            vec![
+                Ok(json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "authMethods": [{ "id": "login", "name": "login" }],
+                })),
+                Err(auth_required_error()),
+                Err(refusal(INTERNAL_ERROR, "bad login")),
+            ],
+            true,
+            "the agent refused authenticate: bad login",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_session_created_without_an_id_ends_the_session() {
+        assert_refused(
+            vec![
+                Ok(json!({ "protocolVersion": PROTOCOL_VERSION })),
+                Ok(json!({})),
+            ],
+            false,
+            "the agent created a session without an id",
+        )
+        .await;
     }
 
     fn detached_driver(requires_auth: bool) -> (Driver, mpsc::UnboundedReceiver<JsonRpcMessage>) {

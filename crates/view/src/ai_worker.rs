@@ -669,7 +669,8 @@ impl AiWorker {
                 (Err(err), _) => {
                     state.watch.drop_hold(attempt);
                     drop(state);
-                    let _ = msg.send(crashed(agent, format!("AI agent failed to start: {err}")));
+                    // The core adds "AI agent failed to start" where it shows this.
+                    let _ = msg.send(crashed(agent, err.to_string()));
                 }
             }
         }));
@@ -680,7 +681,7 @@ impl AiWorker {
             drop(state);
             let _ = self.msg.send(crashed(
                 agent,
-                "AI agent failed to start: could not create a worker thread".to_string(),
+                "could not create a worker thread".to_string(),
             ));
         }
     }
@@ -829,8 +830,8 @@ mod tests {
                 event: AiEvent::SessionCrashed { message },
             } => {
                 assert!(
-                    message.contains("AI agent failed to start"),
-                    "message should name that startup failed, got {message:?}"
+                    !message.is_empty() && !message.contains("AI agent failed to start"),
+                    "the reason alone, since the notice adds its own lead-in: {message:?}"
                 );
             }
             other => panic!("expected SessionCrashed, got {other:?}"),
@@ -1680,7 +1681,7 @@ mod tests {
             matches!(
                 &msg,
                 Msg::AiFrom { agent: AgentId(1), event: AiEvent::SessionCrashed { message } }
-                    if message.contains("AI agent failed to start")
+                    if !message.is_empty() && !message.contains("AI agent failed to start")
             ),
             "expected agent 2's start failure, got {msg:?}"
         );

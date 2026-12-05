@@ -1111,10 +1111,12 @@ mod tests {
                 picker,
                 ai_context,
                 loans: mpsc::channel().0,
-                // a real child that stays alive, standing for an agent
-                // session whose process must outlive the reattach
+                // a real child that stays alive and never answers, standing
+                // for an agent session whose process must outlive the
+                // reattach; one that echoed the handshake would be refused
+                // and stopped
                 ai: crate::ai_worker::AiWorker::new(
-                    view_ai::AgentSpec::Command(vec!["cat".to_owned()]),
+                    view_ai::AgentSpec::Command(vec!["sleep".to_owned(), "600".to_owned()]),
                     PathBuf::from("."),
                     msg.clone(),
                 ),

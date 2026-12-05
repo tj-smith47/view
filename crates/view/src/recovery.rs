@@ -1019,19 +1019,13 @@ mod tests {
             picker,
             ai_context,
             loans: mpsc::channel().0,
-            // `cat`, not `inert_ai_worker`'s "claude-code" id: a real,
-            // provisioning-free child this test can spawn, whose process
-            // stays alive for as long as the test needs, which is what
-            // gives the restart below a live child to prove survives it.
-            // Its session, though, does not: echoing the driver's own
-            // `initialize` request back is a malformed reply, so the
-            // session reports `SessionCrashed` early and its watch is
-            // correctly torn down. The slot still reads `Ready` here
-            // because a closed slot is removed only by the next command
-            // while watch teardown is eager, so this fixture can attest
-            // the worker and the child, and never the watch.
+            // A real, provisioning-free child in place of
+            // `inert_ai_worker`'s "claude-code" id: it never answers the
+            // handshake, so its process stays alive for the restart below
+            // to prove it survives. One that echoed the handshake would be
+            // refused and stopped.
             ai: crate::ai_worker::AiWorker::new(
-                view_ai::AgentSpec::Command(vec!["cat".to_string()]),
+                view_ai::AgentSpec::Command(vec!["sleep".to_string(), "600".to_string()]),
                 std::path::PathBuf::from("."),
                 msg.clone(),
             ),
@@ -1060,7 +1054,7 @@ mod tests {
             },
         );
         wait_until(
-            "the cat-backed AI session becomes Ready with a live child",
+            "the stand-in AI session becomes Ready with a live child",
             || channels.ai.ready_pid_for_test().is_some(),
         );
         let ai_pid_before = channels
@@ -1191,7 +1185,7 @@ mod tests {
             fresh_ai.ready_pid_for_test(),
             Some(ai_pid_before),
             "the restart must not have killed or replaced the live agent child -- \
-             exactly the one `cat` spawned above must still be running"
+             exactly the one child spawned above must still be running"
         );
 
         // the same cutover the loop runs on the way back: a fresh engine

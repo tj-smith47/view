@@ -998,6 +998,7 @@ mod tests {
                 AiEvent::SessionReady {
                     session_id: "s-1".to_string(),
                     agent: None,
+                    protocol_version: 1,
                 },
                 AiEvent::SessionCrashed {
                     message: "gone".to_string(),

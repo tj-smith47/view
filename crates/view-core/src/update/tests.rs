@@ -19483,6 +19483,7 @@ fn a_row_that_appears_or_leaves_resizes_the_grid_once() {
             Msg::Ai(AiEvent::SessionReady {
                 session_id: "s-1".to_string(),
                 agent: None,
+                protocol_version: 1,
             }),
             1,
         ),
@@ -19540,6 +19541,7 @@ fn a_row_that_appears_or_leaves_resizes_the_grid_once() {
             Msg::Ai(AiEvent::SessionReady {
                 session_id: "s-2".to_string(),
                 agent: None,
+                protocol_version: 1,
             }),
             1,
         ),
@@ -20985,6 +20987,7 @@ fn the_agent_naming_itself_repaints_the_windowed_panel_title_row() {
         Msg::Ai(crate::native::ai_event::AiEvent::SessionReady {
             session_id: "s-1".to_string(),
             agent: Some(name.to_string()),
+            protocol_version: 1,
         })
     };
     let _ = m.take_paint_damage();
