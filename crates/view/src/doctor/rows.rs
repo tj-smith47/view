@@ -9,13 +9,14 @@ use view_core::native::registry;
 use view_tui::tiers::CapsSource;
 
 use super::facts::{
-    Asked, Chosen, ConfigFile, EngineFacts, Facts, KeyRow, StartFailure, Takeover, TerminalFacts,
-    ENGINE_PIN, MODIFIER_KEY,
+    Asked, Chosen, ConfigFile, EngineFacts, Facts, KeyRow, StartFailure, State, Takeover,
+    TerminalFacts, ENGINE_PIN, MODIFIER_KEY,
 };
 use super::{Part, Report, Row, Section, Seen, Verdict};
 
 mod agent;
 mod tiles;
+mod tmux;
 mod variables;
 
 /// What a notice's row says to do about it, after the notice itself.
@@ -34,6 +35,11 @@ pub(crate) const WHAT_A_SHELL_CHECKS: &str =
 /// runs no agent: the browser alone is left to check on this machine.
 pub(crate) const WHAT_A_SHELL_CHECKS_REMOTE: &str =
     "the browser, checked from a shell on this machine:";
+
+/// What the Try line under a session's report inside tmux names, the
+/// clipboard setting a session leaves to the report run from a shell.
+pub(crate) const WHAT_TMUX_LEAVES_TO_A_SHELL: &str =
+    "tmux's clipboard setting, checked from a shell:";
 
 /// The report `facts` read as, narrowed to `part` when one is named. The
 /// config section lists every key when it is the one named, and the keys a
@@ -523,6 +529,7 @@ fn terminal(terminal: &TerminalFacts) -> Section {
         |(width, height)| format!("{width}x{height} pixels"),
     );
     rows.push(row(Verdict::Ok, "cell size", cell).seen(seen));
+    rows.extend(terminal.tmux.as_ref().map(tmux::row_for));
     Section {
         title: Part::Terminal.title().to_owned(),
         rows,
@@ -633,6 +640,16 @@ fn try_section(facts: &Facts) -> Section {
         (Some(_), None) => rows.push(suggestion(WHAT_A_SHELL_CHECKS, "view doctor".to_owned())),
         (None, _) => {}
     }
+    let in_tmux = facts
+        .variables
+        .iter()
+        .any(|variable| variable.name == "TMUX" && variable.state != State::Unset);
+    if facts.session.is_some() && in_tmux {
+        rows.push(suggestion(
+            WHAT_TMUX_LEAVES_TO_A_SHELL,
+            "view doctor terminal".to_owned(),
+        ));
+    }
     Section {
         title: "Try".to_owned(),
         rows,
@@ -655,7 +672,7 @@ mod tests {
     use super::super::facts::{
         config_facts, Adapter, AgentFacts, Asked, Chosen, ConfigFacts, ConfigFile, EngineFacts,
         EngineVersion, KeyRow, Libmpv, MediaFacts, Named, Shows, StartFailure, State,
-        TerminalFacts, VariableFacts,
+        TerminalFacts, TmuxAnswer, TmuxClient, TmuxFacts, VariableFacts,
     };
     use super::super::render::text;
     use super::super::{Row, Seen, Verdict};
@@ -747,6 +764,7 @@ mod tests {
                 source: CapsSource::Probed,
                 source_label: "probed".to_owned(),
                 variables: vec![("truecolor".to_owned(), "COLORTERM".to_owned())],
+                tmux: None,
             },
             agent: Some(AgentFacts {
                 named: Named::Id("claude-code".to_owned()),
@@ -1012,6 +1030,7 @@ mod tests {
             source: CapsSource::Assumed,
             source_label: "assumed".to_owned(),
             variables: vec![("unicode_boxes".to_owned(), "LANG".to_owned())],
+            tmux: None,
         };
         facts.config.keyboard_known = false;
         facts
@@ -1362,6 +1381,11 @@ mod tests {
             source: CapsSource::Assumed,
             source_label: "assumed".to_owned(),
             variables: Vec::new(),
+            tmux: Some(TmuxFacts {
+                answer: TmuxAnswer::NoAnswer,
+                display_clipboard: None,
+                over_ssh: false,
+            }),
         };
         let mut unasked = no_terminal();
         unasked.config.file = ConfigFile::Unnamed;
@@ -1374,11 +1398,28 @@ mod tests {
                 error: "closed".to_owned(),
             }));
         }
+        let in_tmux = |clipboard: &str, terminal: &str, takes_copy| {
+            let mut facts = sample();
+            facts.terminal.tmux = Some(TmuxFacts {
+                answer: TmuxAnswer::Answered {
+                    clipboard: clipboard.to_owned(),
+                    clients: vec![TmuxClient {
+                        terminal: terminal.to_owned(),
+                        takes_copy: Some(takes_copy),
+                    }],
+                },
+                display_clipboard: Some(false),
+                over_ssh: false,
+            });
+            facts
+        };
         vec![
             config,
             unasked,
             failed,
             silent,
+            in_tmux("external", "xterm-256color", true),
+            in_tmux("on", "vt100", false),
             with_engine(Chosen::Path, None, None),
             with_engine(Chosen::Named(Source::Flag), None, None),
             with_engine(Chosen::Named(Source::Env), None, None),

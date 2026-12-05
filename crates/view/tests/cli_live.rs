@@ -488,6 +488,78 @@ fn view_doctor_media_and_browser_print_their_sections_with_no_problem() {
     }
 }
 
+/// This process's `PATH` with the committed folder `fixture` in front of
+/// it, so the `tmux` the doctor runs is the stand-in it holds.
+#[cfg(unix)]
+fn path_with_tmux(fixture: &str) -> std::ffi::OsString {
+    let stand_in = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/test-fixtures")
+        .join(fixture);
+    let host = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(stand_in).chain(std::env::split_paths(&host))).unwrap()
+}
+
+/// The `tmux` row of `report` and the lines under it, up to the next row.
+#[cfg(unix)]
+fn tmux_row(report: &str) -> Vec<&str> {
+    let mut lines = report
+        .lines()
+        .skip_while(|line| line.split_whitespace().nth(1) != Some("tmux"));
+    let mut row: Vec<&str> = lines.next().into_iter().collect();
+    row.extend(lines.take_while(|line| line.starts_with("         ")));
+    row
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_inside_tmux_that_keeps_a_copy_names_the_setting_and_the_line_that_fixes_it() {
+    let home = ScratchDir::for_sockets("doctor-tmux-external").unwrap();
+    let path = path_with_tmux("doctor-tmux-external");
+    let tmux = std::ffi::OsStr::new("/tmp/tmux-1000/default,4242,0");
+    let out = doctor_with(&home, &["terminal"], &[("PATH", &path), ("TMUX", tmux)]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let row = tmux_row(&said);
+    // warn or note turns on whether this host opens a display's clipboard,
+    // which the row tests decide
+    assert!(
+        row.first()
+            .is_some_and(|line| line.ends_with("set-clipboard is external")),
+        "{said}"
+    );
+    assert!(
+        row.iter()
+            .any(|line| line.trim() == "tmux set -s set-clipboard on"),
+        "{said}"
+    );
+    let outside = doctor_with(&home, &["terminal"], &[("PATH", &path)]);
+    let said = String::from_utf8_lossy(&outside.stdout);
+    assert!(tmux_row(&said).is_empty(), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_inside_a_tmux_that_never_answers_says_so_and_ends() {
+    let home = ScratchDir::for_sockets("doctor-tmux-silent").unwrap();
+    let path = path_with_tmux("doctor-tmux-silent");
+    let tmux = std::ffi::OsStr::new("/tmp/tmux-1000/default,4242,0");
+    let out = doctor_with(&home, &["terminal"], &[("PATH", &path), ("TMUX", tmux)]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let row = tmux_row(&said);
+    assert!(
+        row.first().is_some_and(
+            |line| line.starts_with("  note ") && line.ends_with("no answer in 2 seconds")
+        ),
+        "{said}"
+    );
+    assert!(
+        row.iter()
+            .any(|line| line.trim() == "tmux show -sv set-clipboard"),
+        "{said}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn view_doctor_variables_lists_every_config_variable() {

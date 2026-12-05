@@ -14,10 +14,15 @@
 //!
 //! [`writer`] lives here for the same reach, so any crate may hand its file
 //! writes to a thread of their own, and so does [`spawn_thread`], the door
-//! every thread those crates start goes through.
+//! every thread those crates start goes through, and [`output_within`], a
+//! short command run to completion within a deadline and ended whole when
+//! it outlives it.
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+mod bounded;
 pub mod writer;
+
+pub use bounded::output_within;
 
 use std::process::{Child, Command};
 

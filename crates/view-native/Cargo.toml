@@ -44,17 +44,14 @@ serde = { version = "1", features = ["derive"] }
 thiserror = "2.0.18"
 toml = "0.8"
 view-core = { version = "0.0.1", path = "../view-core" }
-# The thread spawner every crate starts its threads through, and on Windows
-# the job object a `git status` is ended in whole at its deadline.
+# The thread spawner every crate starts its threads through, and the bounded
+# run a `git status` goes through, ended whole at its deadline.
 view-proc = { version = "0.0.1", path = "../view-proc" }
 
 # The picker preview opens a candidate with O_NONBLOCK, so a path swapped
 # for a named pipe after it was listed cannot park the read in its open.
-# "process" ends a `git status` and every process it started at the
-# deadline, as one process group. Already locked through view, view-tui
-# and view-engine.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 
 [dev-dependencies]
 # The shared temp-dir fixture guard (see its own crate doc): a leaf crate

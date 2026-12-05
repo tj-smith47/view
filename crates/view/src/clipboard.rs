@@ -350,8 +350,18 @@ pub fn spawn<E: EngineOps + Send + 'static, S: MsgSink + Send + 'static>(
     msgs: S,
 ) -> std::io::Result<JoinHandle<()>> {
     view_proc::spawn_thread("view-clipboard", move || {
-        run(&route, &jobs, &msgs, || arboard::Clipboard::new().ok())
+        run(&route, &jobs, &msgs, open_system)
     })
+}
+
+/// Opens the clipboard of the display view reaches: the desktop's on macOS
+/// and Windows, the one `WAYLAND_DISPLAY` or `DISPLAY` names elsewhere.
+/// `None` where none opens.
+///
+/// The open can wait on the display server it connects to, so a caller
+/// with a deadline calls it on a thread of its own.
+pub(crate) fn open_system() -> Option<arboard::Clipboard> {
+    arboard::Clipboard::new().ok()
 }
 
 /// The worker's body: one register-keyed shadow map, one lazily-created

@@ -40,11 +40,8 @@ pub(crate) const PROFILE_MARKERS: [&str; 4] = [SSH_CONNECTION, SSH_TTY, WAYLAND_
 /// bare `tiles` with nothing beside it.
 #[must_use]
 pub fn detect_profile(env: &dyn Fn(&str) -> Option<String>) -> (KeyProfile, Option<&'static str>) {
-    if env(SSH_CONNECTION).is_some() {
-        return (KeyProfile::Desktop, Some(SSH_CONNECTION));
-    }
-    if env(SSH_TTY).is_some() {
-        return (KeyProfile::Desktop, Some(SSH_TTY));
+    if let Some(marker) = over_ssh(env) {
+        return (KeyProfile::Desktop, Some(marker));
     }
     if env(WAYLAND_DISPLAY).is_some() {
         return (KeyProfile::Editor, Some(WAYLAND_DISPLAY));
@@ -56,6 +53,16 @@ pub fn detect_profile(env: &dyn Fn(&str) -> Option<String>) -> (KeyProfile, Opti
         return (KeyProfile::Editor, None);
     }
     (KeyProfile::Desktop, None)
+}
+
+/// The variable that says this process runs in an ssh login, read through
+/// `env`, or `None` outside one.
+#[must_use]
+pub fn over_ssh(env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    if env(SSH_CONNECTION).is_some() {
+        return Some(SSH_CONNECTION);
+    }
+    env(SSH_TTY).is_some().then_some(SSH_TTY)
 }
 
 /// `[keys] desktop_modifier = "super"` written with no kitty keyboard

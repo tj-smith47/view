@@ -17,9 +17,8 @@
 //! `view_core::native::porcelain` reads the output and collapses each
 //! entry's `XY` code.
 
-use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use view_core::native::tree::GitEntry;
@@ -169,8 +168,7 @@ fn git_answer(
     timeout: Duration,
     args: &[&str],
 ) -> Option<std::process::Output> {
-    let (child, group) = spawn_in_own_group(git_in(root, program, args)).ok()?;
-    wait_with_timeout(child, timeout, |child| end_group(child, &group))
+    view_proc::output_within(git_in(root, program, args), timeout)
         .ok()
         .flatten()
 }
@@ -268,9 +266,8 @@ fn git_output(
     deadline: Instant,
     args: &[&str],
 ) -> std::io::Result<Answer> {
-    let (child, group) = spawn_in_own_group(git_in(root, program, args))?;
     let timeout = deadline.saturating_duration_since(Instant::now());
-    let Some(output) = wait_with_timeout(child, timeout, |child| end_group(child, &group))? else {
+    let Some(output) = view_proc::output_within(git_in(root, program, args), timeout)? else {
         return Ok(Answer::TimedOut);
     };
     match output.status.code() {
@@ -284,159 +281,6 @@ fn git_output(
             "git did not exit on its own: {}",
             output.status
         ))),
-    }
-}
-
-/// How long the read of a `git` that exited on its own may run past the
-/// deadline, so one that exits just before it keeps the output it wrote.
-const READ_AFTER_EXIT: Duration = Duration::from_millis(100);
-
-/// Every process a `git` child started, as one unit [`end_group`] ends:
-/// the child's own process group on unix, a job object on Windows.
-#[derive(Default)]
-struct Group(#[cfg(windows)] Option<view_proc::ChildJob>);
-
-/// Spawns `cmd` as the leader of a process group of its own, tied to this
-/// process so it ends when view does.
-///
-/// The tie reaches the `git` itself. A process `git` started loses the
-/// reader of the pipe it writes and the `git` that waits on it when the
-/// tie fires.
-#[cfg(not(windows))]
-fn spawn_in_own_group(mut cmd: Command) -> std::io::Result<(Child, Group)> {
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    Ok((
-        view_proc::spawn_tied_to_this_process(cmd)?,
-        Group::default(),
-    ))
-}
-
-/// Spawns `cmd` in a job object of its own, assigned before it runs and
-/// nested in the job that ends with this process, so every process it
-/// starts ends with view.
-#[cfg(windows)]
-fn spawn_in_own_group(cmd: Command) -> std::io::Result<(Child, Group)> {
-    let (child, job) = view_proc::spawn_tied_in_own_job(cmd)?;
-    Ok((child, Group(job)))
-}
-
-/// Kills every process in `child`'s group, `child` included.
-///
-/// `child` must not have been reaped: on unix the group id is its pid, and
-/// a reaped pid can lead some other process's group.
-fn end_group(child: &Child, group: &Group) {
-    #[cfg(unix)]
-    {
-        let _ = group;
-        let _ = rustix::process::kill_process_group(
-            rustix::process::Pid::from_child(child),
-            rustix::process::Signal::KILL,
-        );
-    }
-    #[cfg(windows)]
-    {
-        let _ = child;
-        if let Some(job) = &group.0 {
-            let _ = job.terminate();
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    let _ = (child, group);
-}
-
-/// Runs `child` to completion, polling rather than blocking, and ends it
-/// with `end`, which ends every process in its group, if `timeout` elapses
-/// first. Mirrors `view-oracle::compat::wait_with_timeout`'s own shape --
-/// see that function's doc for why `stdout` is drained on a background
-/// thread from the moment `child` is handed in, rather than read
-/// synchronously after it exits.
-///
-/// The deadline also bounds the read after a normal exit, extended by
-/// [`READ_AFTER_EXIT`]: a process `git` started can hold the pipe open after
-/// `git` itself has exited, and its output is then reported as `None`, like
-/// a kill at the deadline, with the group ended. Ending the group closes the
-/// pipe, so neither path leaves a process or a drain thread behind.
-///
-/// `child` is reaped only after `end` has run, on both paths.
-///
-/// # Errors
-///
-/// A wait on `child` that fails. A failed look for its exit means its pid
-/// may already be free for another process to take, so neither `end` nor a
-/// kill is sent to it.
-fn wait_with_timeout(
-    mut child: Child,
-    timeout: Duration,
-    end: impl Fn(&Child),
-) -> std::io::Result<Option<std::process::Output>> {
-    let stdout_reader = child.stdout.take().and_then(spawn_pipe_drain);
-
-    let deadline = Instant::now() + timeout;
-    while !view_proc::exited_unreaped(&mut child)? {
-        if Instant::now() >= deadline {
-            end(&child);
-            let _ = child.kill();
-            let _ = view_proc::wait(&mut child);
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-
-    let read_until = deadline.max(Instant::now() + READ_AFTER_EXIT);
-    let stdout = match stdout_reader {
-        Some(chunks) => drained(&chunks, read_until),
-        None => Some(Vec::new()),
-    };
-    let Some(stdout) = stdout else {
-        end(&child);
-        let _ = view_proc::wait(&mut child);
-        return Ok(None);
-    };
-    let status = view_proc::wait(&mut child)?;
-    Ok(Some(std::process::Output {
-        status,
-        stdout,
-        stderr: Vec::new(),
-    }))
-}
-
-/// Spawns a background thread that reads `pipe` and sends each chunk it
-/// reads, then an empty chunk at end of file. The thread ends at the end of
-/// file, or at the first send its receiver is no longer there for.
-fn spawn_pipe_drain(
-    mut pipe: impl Read + Send + 'static,
-) -> Option<std::sync::mpsc::Receiver<Vec<u8>>> {
-    let (chunks, receiver) = std::sync::mpsc::channel();
-    crate::spawn_thread("view-git-drain", move || {
-        let mut buf = vec![0; 64 * 1024];
-        loop {
-            let read = match pipe.read(&mut buf) {
-                Ok(read) => read,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => 0,
-            };
-            if chunks.send(buf[..read].to_vec()).is_err() || read == 0 {
-                break;
-            }
-        }
-    })
-    .ok()?;
-    Some(receiver)
-}
-
-/// Everything [`spawn_pipe_drain`] read, or `None` when the end of file
-/// does not arrive by `deadline` or the drain ended without reaching it.
-fn drained(chunks: &std::sync::mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let chunk = chunks
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .ok()?;
-        if chunk.is_empty() {
-            return Some(out);
-        }
-        out.extend_from_slice(&chunk);
     }
 }
 
@@ -775,179 +619,8 @@ mod tests {
         }
     }
 
-    /// A status whose exit is seen only once its deadline has passed keeps
-    /// the output it wrote: the call is handed a child that has already
-    /// exited and a deadline that ends as it is entered, so the drain has
-    /// read nothing when the exit is seen.
-    #[cfg(unix)]
-    #[test]
-    fn a_status_exiting_at_its_deadline_keeps_its_output() {
-        let _watchdog = view_test_support::watchdog();
-        let child = Command::new("sh")
-            .args(["-c", "printf kept"])
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("sh must run");
-        assert!(
-            ended_within_deadline(&child.id().to_string()),
-            "the child never exited"
-        );
-
-        let output = wait_with_timeout(child, Duration::ZERO, |_| ())
-            .expect("the wait must succeed")
-            .expect("an exit seen at the deadline keeps its output");
-
-        assert_eq!(output.stdout, b"kept");
-    }
-
-    /// The group is ended while the status that exited still holds its pid:
-    /// once reaped, the pid and the group id it named can belong to another
-    /// process. The leader exits at once and a member of its group holds
-    /// stdout, so the read gives up and the group is ended.
-    #[cfg(unix)]
-    #[test]
-    fn a_status_that_exited_is_reaped_only_after_its_group_is_ended() {
-        let _watchdog = view_test_support::watchdog();
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "sleep 30 &"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped());
-        let (child, group) = spawn_in_own_group(cmd).expect("sh must run");
-        let held = std::cell::Cell::new(None);
-
-        let output = wait_with_timeout(child, Duration::from_millis(200), |child| {
-            use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
-            let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
-            held.set(Some(
-                waitid(WaitId::Pid(Pid::from_child(child)), options).is_ok_and(|s| s.is_some()),
-            ));
-            end_group(child, &group);
-        })
-        .expect("the wait must succeed");
-
-        assert!(output.is_none(), "stdout held open reads as a timeout");
-        assert_eq!(
-            held.get(),
-            Some(true),
-            "the group was ended after the status was reaped (None: it was \
-             never ended), when its pid was free for another process to take"
-        );
-    }
-
-    /// A status whose exit cannot be looked for is reported as a failed
-    /// wait and sent nothing: something else has reaped it, so its pid can
-    /// name another process. Reaped here behind the `Child`'s back, which is
-    /// what an inherited `SIG_IGN` for `SIGCHLD` has the kernel do.
-    #[cfg(unix)]
-    #[test]
-    fn a_status_reaped_elsewhere_is_never_signalled() {
-        use rustix::process::{waitpid, Pid, WaitOptions};
-
-        let _watchdog = view_test_support::watchdog();
-        let child = Command::new("sh")
-            .args(["-c", "exit 0"])
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("sh must run");
-        waitpid(Some(Pid::from_child(&child)), WaitOptions::empty())
-            .expect("the reap must succeed");
-        let ended = std::cell::Cell::new(false);
-
-        let result = wait_with_timeout(child, Duration::from_millis(200), |_| ended.set(true));
-
-        assert!(
-            result.is_err(),
-            "a failed look reads as an error: {result:?}"
-        );
-        assert!(!ended.get(), "the group of a reaped pid was signalled");
-    }
-
-    /// Set on the re-executed copy of this binary that plays view being
-    /// killed. Absent in an ordinary run, where [`the_intermediate_view`] is
-    /// a no-op.
-    const INTERMEDIATE: &str = "VIEW_TREE_GIT_INTERMEDIATE";
-
-    /// The line the intermediate writes to stderr once its child runs.
-    const PID_MARKER: &str = "tree-git child pid ";
-
-    /// The view half of [`a_git_ends_when_view_is_killed`]: spawns a long
-    /// child the way a status is spawned, reports its pid, and parks on a
-    /// read of its own standard input that only its parent can end.
-    #[test]
-    fn the_intermediate_view() {
-        use std::io::Write;
-
-        if std::env::var_os(INTERMEDIATE).is_none() {
-            return;
-        }
-        let mut cmd = if cfg!(windows) {
-            let mut cmd = Command::new("ping");
-            cmd.args(["-n", "300", "127.0.0.1"]);
-            cmd
-        } else {
-            let mut cmd = Command::new("sleep");
-            cmd.arg("300");
-            cmd
-        };
-        cmd.stdout(std::process::Stdio::null());
-        let (child, _group) = spawn_in_own_group(cmd).unwrap();
-        let mut stderr = std::io::stderr();
-        writeln!(stderr, "{PID_MARKER}{}", child.id()).unwrap();
-        stderr.flush().unwrap();
-        let _ = std::io::stdin().read(&mut [0_u8; 1]);
-    }
-
-    /// A status in flight when view is killed outright ends with it: no
-    /// destructor runs and no deadline is left watching it.
-    #[test]
-    fn a_git_ends_when_view_is_killed() {
-        use std::io::BufRead;
-
-        let _watchdog = view_test_support::watchdog();
-        let mut view = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "tree::git::tests::the_intermediate_view",
-                "--exact",
-                "--nocapture",
-            ])
-            .env(INTERMEDIATE, "1")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let pid = std::io::BufReader::new(view.stderr.take().unwrap())
-            .lines()
-            .map_while(Result::ok)
-            .find_map(|line| line.strip_prefix(PID_MARKER)?.trim().parse::<u32>().ok());
-        let Some(pid) = pid else {
-            let _ = view.kill();
-            let _ = view.wait();
-            panic!("the intermediate never reported its child");
-        };
-        let ran = view_test_support::pid_running(pid);
-
-        view.kill().unwrap();
-        view.wait().unwrap();
-        let deadline = Instant::now() + view_test_support::host_deadline(Duration::from_secs(3));
-        let mut outlived = view_test_support::pid_running(pid);
-        while outlived && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-            outlived = view_test_support::pid_running(pid);
-        }
-        if outlived {
-            end_pid(pid);
-        }
-
-        assert!(ran, "the child was gone before view was killed");
-        assert!(
-            !outlived,
-            "the child outlived the view that spawned it: a status must be \
-             tied to view"
-        );
-    }
-
     /// Ends a process this test started through one it started, by pid.
+    #[cfg(windows)]
     fn end_pid(pid: u32) {
         let mut kill = if cfg!(windows) {
             let mut kill = Command::new("taskkill");

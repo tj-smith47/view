@@ -184,11 +184,11 @@ pub fn view_variables() -> Vec<String> {
         .collect()
 }
 
-/// `view args` in `home`, every XDG root under it and no `VIEW_*` variable
-/// set, in a session of its own with no terminal and stdin at the null
-/// device. `wrapper` runs in
-/// front of view when given. A run past the host's deadline for `budget`
-/// is killed and fails the test.
+/// `view args` in `home`, every XDG root under it, no `VIEW_*` variable
+/// set and no `TMUX` or `TMUX_PANE`, in a session of its own with no
+/// terminal and stdin at the null device. `wrapper` runs in front of view
+/// when given. A run past the host's deadline for `budget` is killed and
+/// fails the test.
 #[cfg(unix)]
 pub fn run_view(
     home: &ScratchDir,
@@ -247,7 +247,9 @@ fn run_isolated(
         .current_dir(home.path())
         .env("HOME", home.path())
         .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY");
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE");
     for name in view_variables() {
         cmd.env_remove(name);
     }

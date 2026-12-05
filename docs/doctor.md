@@ -116,11 +116,39 @@ error otherwise.
 | one row per capability | what the terminal answered | |
 | `pictures and video` | `pixels` in a terminal that speaks the kitty graphics protocol, `half blocks` elsewhere | |
 | `cell size` | the size of one cell in pixels, as the terminal reports it | |
+| `tmux` | inside tmux only: whether tmux passes a copy on to the terminals attached to it | a `warn` or a `note` names the line that fixes it, such as `tmux set -s set-clipboard on` |
 
 The terminal is asked whenever the run has one, also when the report itself goes
 to a pipe or a file. A run with no terminal at all, such as a CI job or an ssh
 command without one, reads every row from the environment and marks it
 `predicted`. A capability a variable decided names that variable.
+
+Inside tmux, a copy in view reaches the terminal tmux runs in only when tmux's
+`set-clipboard` is `on`. With `external` or `off` the row is a `warn`. It is a
+`note` when view opens the clipboard of a display outside an ssh login, where a
+copy goes to that clipboard. Over ssh with a display, a copy goes to the display
+`DISPLAY` names and the terminal you type in gets none. The row is then a `warn`
+that says both.
+
+With `on`, the row names each terminal attached to the session that tmux reports
+no `clipboard` feature for, as a `note` with the line that adds the feature.
+tmux also sends a copy to a terminal whose terminfo entry has `Ms`, and reports
+no feature for it. In a session with no terminal attached the row names the
+setting alone. Inside tmux running in tmux, the row describes the inner server.
+
+A row that says tmux could not be read, gave an empty answer or answered a value
+view does not know names the line that shows the setting. In tmux left at its
+default, on a machine with no display:
+
+```text
+  warn     tmux                set-clipboard is external
+           a copy in view stops at tmux and never reaches the clipboard of the
+           terminal tmux runs in. The line below lets it through, and the same
+           line without tmux in ~/.tmux.conf keeps it that way
+             tmux set -s set-clipboard on
+```
+
+Pictures and video inside tmux show as half blocks.
 
 ## Features
 
@@ -228,9 +256,10 @@ Three commands, always printed with the whole report:
 | `view --single-grid` | a window drawn in the wrong place (see [multigrid.md](multigrid.md)) |
 
 A session's report adds `view doctor`, for the checks a session leaves to a
-shell. In a remote session each command names the host with `--remote`, the
-editor's own path is left out, and `view doctor browser` names the one check
-left on this machine.
+shell, and `view doctor terminal` inside tmux. In a remote session each command
+names the host with `--remote`, the editor's own path is left out, and
+`view doctor browser` and `view doctor terminal` name the checks left on this
+machine.
 
 ## In a session
 
@@ -257,9 +286,10 @@ out unless a flag, a variable or `view.toml` named a profile. The agent is off
 in a remote session, and the AI section says so with the host.
 
 These checks are left to `view doctor` in a shell: the player, libmpv and the
-sound outputs, the browser, the agent's adapter, `node` and `npm`, and an
-`nvim` on `PATH` other than the one in use. `:View doctor config` and the other
-section words answer with the shell command for that section.
+sound outputs, the browser, the agent's adapter, `node` and `npm`, an `nvim` on
+`PATH` other than the one in use, and tmux's clipboard setting.
+`:View doctor config` and the other section words answer with the shell command
+for that section.
 
 On an 80x24 terminal with no config file:
 

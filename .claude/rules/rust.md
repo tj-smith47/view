@@ -54,14 +54,14 @@ paths: ["**/*.rs"] template-source: "rules/rust.md.tmpl"
 - **A bounded wait on a child reads its pipes against the same deadline.** A
   process the child started can hold the pipes open after the child is killed
   or has exited, so a read to the end of file waits on it.
-  `tree::git::wait_with_timeout` and the oracle's `compat::wait_with_timeout`
+  `view_proc::output_within` and the oracle's `compat::wait_with_timeout`
   read through a channel with the deadline's remainder and drop the reader
   at the deadline. The child leads a process group of its own (a job object
-  for `tree::git` on Windows), and a wait that gives up ends the whole
+  for `view_proc` on Windows), and a wait that gives up ends the whole
   group, so no grandchild keeps a pipe or a drain thread alive. A child that
   exited reads on for a short grace past the deadline, so an exit at the
   deadline's edge keeps its output. Each has a test in which a grandchild
-  holds the pipes the wait reads, stdout for `tree::git` and both for the
+  holds the pipes the wait reads, stdout for `view_proc` and both for the
   oracle, once with the child killed and once with it exited, and asserts
   the grandchild is gone when the wait returns. `tree::git` has the Windows
   twin, `fake-git-orphan.cmd`. The group is ended before the child is

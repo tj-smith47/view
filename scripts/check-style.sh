@@ -631,7 +631,7 @@ crates/view-engine/src/sessions.rs 1 the probe threads a session list runs insid
 crates/view-harness/src/bin/bench/replicates.rs 1 a git read, waited on to completion
 crates/view-harness/src/bin/oracle/compat.rs 3 a cargo build and a reference nvim, both waited on to completion, and a pty-hosted view ended by its master closing
 crates/view-harness/src/fixture.rs 1 an nvim --version probe, waited on to completion
-crates/view-native/src/tree/git.rs 2 a git status and the short queries beside it, tied to view and in its own process group or job, bounded by its own deadline and ended whole on it; and the starter of the git file-watching daemon on windows, untied so the daemon outlives view, polled with try_wait up to the status deadline and then left running
+crates/view-native/src/tree/git.rs 2 a git status and the short queries beside it, run through view_proc::output_within, tied to view and in its own process group or job, bounded by its own deadline and ended whole on it; and the starter of the git file-watching daemon on windows, untied so the daemon outlives view, polled with try_wait up to the status deadline and then left running
 crates/view-oracle/src/compat.rs 2 probe subprocesses and the plugin-cache bootstrap, each spawned through spawn_in_own_group, bounded by wait_with_timeout and ended with its process group on it
 crates/view-oracle/src/hang.rs 1 a taskkill, waited on to completion
 crates/view-oracle/src/pty.rs 2 the pty funnel: setsid and TIOCSCTTY make the child a session leader, so the master closing delivers SIGHUP
@@ -642,6 +642,7 @@ crates/view-test-support/src/reap.rs 3 the process-table reads and the kill a gu
 crates/view-tui/src/terminal.rs 1 the keyboard reader thread, not a process
 crates/view-tui/src/terminal/graphics.rs 1 the picture scaler thread, not a process
 crates/view/src/browser/run.rs 1 the browser, tied, ended and reaped when its tile closes
+crates/view/src/doctor/facts/tmux.rs 1 a tmux display-message and list-clients in one call, run through view_proc::output_within, tied and in its own process group or job, bounded by its own deadline and ended whole on it
 crates/view/src/media.rs 1 the media player, tied, in its own job on windows from before it runs, and waited on to its exit while it holds the terminal
 crates/view/src/reattach.rs 1 the remote quit sent to the server a restart started on windows, tied, bounded by the engine shutdown timeout and killed on it
 crates/view/src/remote_guard.rs 2 an ssh probe, bounded by its own deadline and killed on it

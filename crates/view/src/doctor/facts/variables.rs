@@ -32,7 +32,7 @@ type Other = (&'static str, Shows, bool);
 /// register's, and the register's names whose value is a plain word, in the
 /// order a person looks for them. Where a name is also a config key's or the
 /// register's, this list decides what a report prints of it.
-const OTHER_VARIABLES: [Other; 41] = [
+const OTHER_VARIABLES: [Other; 43] = [
     ("HOME", Shows::Value, true),
     ("PATH", Shows::Dirs, true),
     ("PATHEXT", Shows::SetOnly, false),
@@ -56,6 +56,8 @@ const OTHER_VARIABLES: [Other; 41] = [
     ("TERMINFO", Shows::Value, false),
     ("TERMINFO_DIRS", Shows::Dirs, false),
     ("COLORTERM", Shows::Value, false),
+    ("TMUX", Shows::SetOnly, false),
+    ("TMUX_PANE", Shows::Value, false),
     ("LANG", Shows::Value, true),
     ("LC_ALL", Shows::Value, false),
     ("LC_CTYPE", Shows::Value, false),

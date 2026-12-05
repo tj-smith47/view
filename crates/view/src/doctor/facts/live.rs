@@ -176,6 +176,9 @@ pub(crate) fn live(
             source: launch.caps_source,
             source_label: launch.caps_label.clone(),
             variables: launch.caps_variables.clone(),
+            // asking tmux starts a program, which a session leaves to
+            // `view doctor` in a shell
+            tmux: None,
         },
         agent: None,
         media: None,

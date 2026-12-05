@@ -58,6 +58,14 @@ struct DeclaredAbsolute {
 
 const DECLARED_ABSOLUTES: &[DeclaredAbsolute] = &[
     DeclaredAbsolute {
+        file: "view-proc/src/bounded.rs",
+        line: "let deadline = Instant::now() + Duration::from_secs(10);",
+        grounds: "it turns a child that never exits, or a tied child that outlives \
+                  its killed parent, into a failure where the test would otherwise \
+                  wait forever, and view-proc may not depend on the crate that scales \
+                  a budget",
+    },
+    DeclaredAbsolute {
         file: "view-proc/src/lib.rs",
         line: "let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);",
         grounds: "it turns a killed child its reaper never collects into a failure \

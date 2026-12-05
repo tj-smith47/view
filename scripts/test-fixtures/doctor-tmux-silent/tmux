@@ -1,0 +1,7 @@
+#!/bin/sh
+# A stand-in for a tmux server that never answers. For the bound on view
+# doctor's clipboard read: the report says tmux gave no answer and ends.
+#
+# `exec`, so the program the read ends at its bound is this one and no
+# child is left holding the output pipe.
+exec tail -f /dev/null

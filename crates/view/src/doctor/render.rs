@@ -348,17 +348,14 @@ mod tests {
     #[test]
     fn a_hint_is_printed_under_its_row() {
         let hinted = Row {
-            hint: Some("tmux set -g allow-passthrough on".to_owned()),
-            ..row(Some(Verdict::Warn), "tmux", "allow-passthrough is off")
+            hint: Some("tmux set -s set-clipboard on".to_owned()),
+            ..row(Some(Verdict::Warn), "tmux", "set-clipboard is external")
         };
         let out = lines(&one_section(vec![hinted, ok("cell size", "10x20")]));
         let at = out.iter().position(|l| l.contains("tmux  ")).unwrap();
         assert_eq!(
             out[at + 1],
-            format!(
-                "{}tmux set -g allow-passthrough on",
-                " ".repeat(LABEL_COLUMN)
-            ),
+            format!("{}tmux set -s set-clipboard on", " ".repeat(LABEL_COLUMN)),
             "{out:#?}"
         );
         assert!(out[at + 2].contains("cell size"), "{out:#?}");
@@ -657,8 +654,8 @@ mod tests {
                         r(Ok, "picture_files", "false"),
                         r(Note, "pictures and video", "half blocks"),
                         hinted(
-                            r(Warn, "tmux", "allow-passthrough is off"),
-                            "tmux set -g allow-passthrough on",
+                            r(Warn, "tmux", "set-clipboard is external"),
+                            "tmux set -s set-clipboard on",
                         ),
                     ],
                 ),
@@ -762,8 +759,8 @@ Terminal
   ok       kitty_graphics      false
   ok       picture_files       false
   note     pictures and video  half blocks
-  warn     tmux                allow-passthrough is off
-           tmux set -g allow-passthrough on
+  warn     tmux                set-clipboard is external
+           tmux set -s set-clipboard on
 
 Features
   ok       picker         on                      predicted

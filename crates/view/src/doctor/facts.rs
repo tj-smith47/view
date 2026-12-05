@@ -16,6 +16,7 @@ use super::Part;
 
 mod live;
 mod tiles;
+mod tmux;
 mod variables;
 
 #[cfg(test)]
@@ -26,6 +27,7 @@ pub(crate) use tiles::{
     printable_notice, printable_url, Adapter, AgentFacts, Libmpv, Machine, MediaFacts, Named,
     SourceFailure,
 };
+pub(crate) use tmux::{TmuxAnswer, TmuxClient, TmuxFacts, TMUX_BOUND};
 pub(crate) use variables::{Shows, State, VariableFacts};
 
 /// The engine version this release is built and tested against, as
@@ -206,6 +208,9 @@ pub(crate) struct TerminalFacts {
     /// Each capability a variable decides when the terminal is not asked,
     /// beside the one variable that was set for it.
     pub(crate) variables: Vec<(String, String)>,
+    /// tmux's clipboard setting, or `None` outside tmux and where the
+    /// report leaves it out.
+    pub(crate) tmux: Option<TmuxFacts>,
 }
 
 /// The facts for `view doctor` run with `cli`, before any session: the
@@ -219,7 +224,7 @@ pub(crate) fn standalone(
     part: Option<Part>,
 ) -> Facts {
     let wanted = |section: Part| part.is_none_or(|named| named == section);
-    let terminal = terminal(resolved);
+    let mut terminal = terminal(resolved);
     let file = config_file(cli.clean, config_path, config_error);
     let ai = view_ai::AiConfig::resolve(config_path, cli.clean).map_err(|err| ai_error_line(&err));
     let agent_config = ai.clone().unwrap_or_default();
@@ -241,6 +246,9 @@ pub(crate) fn standalone(
         root,
         pipewire: Path::new(crate::media::pane::SYSTEM_PIPEWIRE),
     };
+    if wanted(Part::Terminal) {
+        terminal.tmux = tmux::tmux(&var);
+    }
     Facts {
         version: crate::VERSION,
         home: machine.home.clone(),
@@ -499,6 +507,7 @@ fn terminal(resolved: &ResolvedConfig) -> TerminalFacts {
         variables: deciding_variables(|name| {
             std::env::var_os(name).is_some_and(|value| !value.is_empty())
         }),
+        tmux: None,
     }
 }
 
@@ -770,6 +779,7 @@ mod tests {
                 source: CapsSource::Assumed,
                 source_label: "assumed".to_owned(),
                 variables: Vec::new(),
+                tmux: None,
             },
             agent: Some(tiles::agent(&machine, &spec, unreadable)),
             media: Some(tiles::media(&machine, &resolved, Libmpv::Absent)),
