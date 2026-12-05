@@ -859,7 +859,17 @@ fn a_restart_of_a_guest_keeps_the_session() {
         "the guest was not restarted:\n{}",
         view.session.screen()
     );
-    assert_eq!(restarts.assert_held(), [restarted.unwrap()]);
+    // the old guest exits after the new one listens, so the two are briefly
+    // both in the process table
+    let restarted = [restarted.unwrap()];
+    let mut held = restarts.assert_held();
+    assert!(
+        eventually(|| {
+            held = restarts.held();
+            held == restarted
+        }),
+        "the socket is held by {held:?}, and the restarted guest is {restarted:?}"
+    );
     view.assert_shows("GUEST LINE");
     assert_a_quit_returns_to_the_session(&mut view, pid);
 }

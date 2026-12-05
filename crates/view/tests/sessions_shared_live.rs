@@ -566,16 +566,23 @@ fn the_message_area_hold_reports_to_the_views_attached() {
 }
 
 /// A `:restart` typed in one view puts both views on the restarted server,
-/// each with the keys and the screen view sets up there.
+/// each with the keys and the screen view sets up there. After the
+/// `:restart` the session's buffers come back, as in bare nvim of 0.12.6.
 #[test]
 fn a_restart_in_one_view_restarts_both() {
     let flag = ScratchDir::for_sockets("shared-restart-flag").unwrap();
     let flag = flag.join("restarting");
     // the restarted server's startup waits for both views, so each one's
-    // reattach runs before its `VimEnter`
+    // reattach runs before its `VimEnter`. An engine whose `:restart`
+    // restores the session loads before.txt again, on either side of that
+    // `VimEnter`, so the marker is set again once the session has loaded
     let config = format!(
         "if vim.uv.fs_stat({flag:?}) then\n\
          \x20 vim.wait({}, function() return #vim.api.nvim_list_uis() >= 2 end, 5)\n\
+         \x20 vim.api.nvim_create_autocmd('SessionLoadPost', {{ callback = function()\n\
+         \x20   vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ {MARKER:?} }})\n\
+         \x20   vim.bo.modified = false\n\
+         \x20 end }})\n\
          end\n{}",
         host_deadline(BUDGET).as_millis(),
         init_lua()

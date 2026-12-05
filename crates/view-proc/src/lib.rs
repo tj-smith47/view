@@ -1581,10 +1581,69 @@ mod watcher_tests {
         );
     }
 
+    /// Set on the re-executed copy of this binary that starts the watcher
+    /// itself. Absent in an ordinary run, where [`the_reporting_watcher`]
+    /// is a no-op.
+    const REPORTING: &str = "VIEW_PROC_REPORTING_WATCHER";
+
     /// A session that spawns and reaps short tied children, as a git read
     /// on every write does, leaves the watcher holding none of them.
+    ///
+    /// Every tied spawn in a process shares the one watcher its first
+    /// spawn started, and the tests in this binary that spawn tied children
+    /// run in any order, so the reporting watcher is started in a copy of
+    /// this binary that runs [`the_reporting_watcher`] alone.
     #[test]
     fn the_watcher_holds_only_the_tied_children_still_running() {
+        let mut copy = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "watcher_tests::the_reporting_watcher",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(REPORTING, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let read_all = |mut pipe: Box<dyn std::io::Read + Send>| {
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = pipe.read_to_string(&mut text);
+                text
+            })
+        };
+        let stdout = read_all(Box::new(copy.stdout.take().unwrap()));
+        let stderr = read_all(Box::new(copy.stderr.take().unwrap()));
+        let mut status = None;
+        let ended = crate::bounded::tests::within_the_deadline(|| {
+            status = copy.try_wait().unwrap();
+            status.is_some()
+        });
+        if !ended {
+            let _ = copy.kill();
+            let _ = copy.wait();
+        }
+        let stdout = stdout.join().unwrap();
+        let stderr = stderr.join().unwrap();
+        assert!(
+            ended,
+            "the copy running the reporting watcher did not end in time:\n{stdout}\n{stderr}"
+        );
+        assert!(
+            status.is_some_and(|s| s.success()) && stdout.contains("1 passed"),
+            "the copy running the reporting watcher failed or ran no test:\n{stdout}\n{stderr}"
+        );
+    }
+
+    /// The re-executed half of
+    /// [`the_watcher_holds_only_the_tied_children_still_running`].
+    #[test]
+    fn the_reporting_watcher() {
+        if std::env::var_os(REPORTING).is_none() {
+            return;
+        }
         assert!(
             WATCHER_IN.get().is_none(),
             "another test in this binary started the watcher first, so its \

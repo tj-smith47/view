@@ -253,6 +253,7 @@ pub(crate) fn standalone(
         home: std::env::home_dir(),
         root,
         pipewire: Path::new(crate::media::pane::SYSTEM_PIPEWIRE),
+        applications: Path::new(crate::browser::SYSTEM_APPLICATIONS),
     };
     if wanted(Part::Terminal) {
         terminal.tmux = tmux::tmux(&var);
@@ -780,6 +781,7 @@ mod tests {
             home: Some(PathBuf::from("/home/ada")),
             root: false,
             pipewire: &nowhere,
+            applications: &nowhere,
         };
         let facts = Facts {
             version: "0.1.0",

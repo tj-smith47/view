@@ -285,7 +285,7 @@ fn drained(chunks: &std::sync::mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Op
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
@@ -309,7 +309,7 @@ mod tests {
     }
 
     /// Whether `done` holds within ten seconds.
-    fn within_the_deadline(mut done: impl FnMut() -> bool) -> bool {
+    pub(crate) fn within_the_deadline(mut done: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done() {
             if Instant::now() >= deadline {

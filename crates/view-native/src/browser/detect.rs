@@ -619,9 +619,11 @@ mod tests {
             )),
             Some(Confinement::Flatpak)
         );
-        assert_eq!(confinement_of(Path::new("/usr/bin/chromium")), None);
-
         let dir = scratch("wrapper");
+        let regular = dir.join("regular-browser");
+        std::fs::write(&regular, b"\x7fELF plain binary\n").unwrap();
+        assert_eq!(confinement_of(&regular), None, "a regular file");
+
         let wrapper = dir.join("chromium-browser");
         std::fs::write(&wrapper, b"#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n").unwrap();
         assert_eq!(

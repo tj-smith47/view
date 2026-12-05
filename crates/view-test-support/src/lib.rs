@@ -803,10 +803,14 @@ pub fn process_state(pid: u32) -> Option<String> {
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .output()
         {
-            Ok(listing) => {
-                let state = String::from_utf8_lossy(&listing.stdout).trim().to_owned();
-                (!state.is_empty()).then_some(state)
-            }
+            // `stat` carries flags after the letter (`ZN` for a zombie run
+            // under `nice`, `S+` in the foreground group), which Linux's
+            // `/proc` state field never does
+            Ok(listing) => String::from_utf8_lossy(&listing.stdout)
+                .trim()
+                .chars()
+                .next()
+                .map(String::from),
             Err(_) => Some(String::from("?")),
         }
     }
@@ -924,6 +928,31 @@ mod tests {
             "these spawn bash by bare name instead of through view_test_support::bash(), \
              which on Windows reaches WSL's launcher rather than Git Bash: {offenders:?}"
         );
+    }
+
+    /// An exited child nobody has waited for reads as the bare letter `Z`
+    /// on every unix, run under `nice` or not.
+    ///
+    /// `nice` execs its command in place, so the pid the child reports is
+    /// the niced process itself.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreaped_niced_child_reads_as_the_letter_z() {
+        let mut child = std::process::Command::new("nice")
+            .args(["-n", "1", "/bin/sh", "-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + host_deadline(Duration::from_secs(10));
+        let mut state = process_state(pid);
+        while !state.as_deref().is_some_and(|s| s.starts_with('Z'))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            state = process_state(pid);
+        }
+        child.wait().unwrap();
+        assert_eq!(state.as_deref(), Some("Z"));
     }
 
     #[test]

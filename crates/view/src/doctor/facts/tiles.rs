@@ -21,6 +21,8 @@ pub(crate) struct Machine<'a> {
     pub(crate) root: bool,
     /// The folder a system-wide PipeWire server puts its socket in.
     pub(crate) pipewire: &'a Path,
+    /// The folder macOS installs applications in for every user.
+    pub(crate) applications: &'a Path,
 }
 
 impl Machine<'_> {
@@ -318,6 +320,7 @@ pub(crate) fn browser(machine: &Machine, resolved: &ResolvedConfig) -> Detection
     crate::browser::detection_in(
         resolved.browser.binary.as_deref().map(Path::new),
         path_var.as_deref(),
+        machine.applications,
         machine.home.as_deref(),
         machine.root,
     )
@@ -347,17 +350,19 @@ mod tests {
         resolve_with(&file, &Overrides::default(), &|_| None)
     }
 
-    /// A machine whose environment is `vars` and nothing else.
+    /// A machine whose environment is `vars` and nothing else, whose
+    /// system folders (PipeWire's, the applications) are all `nowhere`.
     fn machine<'a>(
         var: &'a dyn Fn(&str) -> Option<OsString>,
         root: bool,
-        pipewire: &'a Path,
+        nowhere: &'a Path,
     ) -> Machine<'a> {
         Machine {
             var,
             home: Some(PathBuf::from("/home/ada")),
             root,
-            pipewire,
+            pipewire: nowhere,
+            applications: nowhere,
         }
     }
 
@@ -528,6 +533,7 @@ mod tests {
             let tile = crate::browser::detection_in(
                 config.browser.binary.as_deref().map(Path::new),
                 Some(empty.path().as_os_str()),
+                machine.applications,
                 machine.home.as_deref(),
                 root,
             );

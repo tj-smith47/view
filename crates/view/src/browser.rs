@@ -180,24 +180,30 @@ pub(crate) fn detection(configured: Option<&Path>) -> Detection {
     detection_in(
         configured,
         path_var.as_deref(),
+        Path::new(SYSTEM_APPLICATIONS),
         home.as_deref(),
         euid_is_root,
     )
 }
 
+/// The folder macOS installs applications in for every user.
+pub(crate) const SYSTEM_APPLICATIONS: &str = "/Applications";
+
 /// The browser the tile would drive with `configured` as `[browser]
-/// binary`: searched for on `path_var` and, on macOS, in the application
-/// folders and the ones under `home`, and refused when `euid_is_root`.
+/// binary`: searched for on `path_var` and, on macOS, in `applications`
+/// and the application folder under `home`, and refused when
+/// `euid_is_root`.
 pub(crate) fn detection_in(
     configured: Option<&Path>,
     path_var: Option<&OsStr>,
+    applications: &Path,
     home: Option<&Path>,
     euid_is_root: bool,
 ) -> Detection {
     let user = home.map(|home| home.join("Applications"));
     let mut roots: Vec<&Path> = Vec::new();
     if cfg!(target_os = "macos") {
-        roots.push(Path::new("/Applications"));
+        roots.push(applications);
         roots.extend(user.as_deref());
     }
     view_native::browser::detect::detect(configured, path_var, &roots, euid_is_root)
