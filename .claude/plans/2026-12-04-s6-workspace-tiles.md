@@ -383,7 +383,7 @@ Until then, the notice raised on `:View browser open` carries the same words.
 
 - **No debugging port.** CDP runs over an inherited pipe pair. Nothing listens on any address, routable or loopback.
 - **Origins.** Only `http`, `https` and `about:blank` are admitted, from typed input or `[browser] home`. `file:`, `javascript:`, `data:`, `chrome:` and `devtools:` are refused by `admit_url`. A page can still navigate itself anywhere on the web, which is what a browser does.
-- **Profile.** `ephemeral` (default) is a fresh 0700 directory under view's state home, `browser/run-<pid>/`, removed when the tile closes and swept at the next start if view died. `persistent` uses `<state>/view/browser/profile` (0700), opt-in, and keeps cookies.
+- **Profile.** `ephemeral` (default) is a fresh 0700 directory under view's state home, `browser/run-<random>/`, holding a lock file the running view keeps locked. It is removed when the tile closes, and a start sweeps any `run-*` folder whose lock no view holds. `persistent` uses `<state>/view/browser/profile` (0700), opt-in, and keeps cookies.
 - **Sandbox.** It is never disabled. As root view refuses rather than pass `--no-sandbox`.
 - **Permissions and downloads.** Permission prompts are denied and downloads are denied.
 - **Page isolation.** Hint scripts run in an isolated world and read only. No agent or plugin can drive the browser: the feature has no RPC surface.
@@ -465,3 +465,11 @@ Servo stays a watch, with no task.
 
 1. Remote-tree scope: this plan builds "the tree in a remote session lists the far host". A tile browsing an arbitrary host from a local session needs a second engine, so this plan leaves it out until ruled.
 2. Windows: the browser pipes and libmpv-2.dll are assigned to S8, as reattach's Windows leg was (s5-reattach G7).
+
+## 10. As built (differences from the units above)
+
+- **E1/E2.** CDP and the input mapping live in the `view` crate (`crates/view/src/browser/`), because `scripts/audit-deps.sh` keeps view-native free of `serde_json`. Detection stays in view-native.
+- **E3.** `o` types the address on the tile's bottom edge (`BrowseMode::Address`); it never passes through the editor's command line. `BrowserCall::Start`/`Resize` carry `cells` beside `px`; `BrowserCall::Text` carries an insert-mode paste. Bare loopback hosts open over http.
+- **E4.** The fake browser is the `browser_pipe` test binary itself (`harness = false`), linked as `chromium`. The spawn goes through `spawn_tied_to_this_process` with a `pre_exec` that puts the pipe ends on fds 3 and 4. The browser leads its own process group. A close sends `Browser.close`, waits up to 1.5 s, then ends the group. A new tab or popup moves the tile to its address when admitted and is closed either way. Windows answers "the browser tile is not available on Windows yet".
+- **D3.** The two cells measure the full tier (kitty graphics, temp-file medium, 30 fps). They are committed withdrawn and have never run against a live view.
+- **E5/E6.** `BrowseMode::Hints` carries no data; hint state lives in `BrowserState`. `BrowserCall` gains `Hints { generation, request }`, `Click { generation, request, element }`, `HintsEnded`, `Scheme { generation, dark }`, and `Start` carries `dark`. A typed label looks its element up again in the isolated world at click time and clicks nothing when it is gone or covered. Hints search open shadow roots and never iframes. The capture against a real Chromium is still owed.
