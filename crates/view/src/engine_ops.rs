@@ -255,6 +255,9 @@ pub trait EngineOps {
     /// Switches nvim to a buffer, for a click on a pill buffer;
     /// fire-and-forget, no reply (see `RpcCall::SelectBuffer`).
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError>;
+    /// Shows the `:View doctor` report in a tab of its own; fire-and-forget,
+    /// no reply (see `RpcCall::ShowReport`).
+    fn show_report(&self, lines: &[String]) -> Result<(), EngineError>;
     /// Lists `root` on the host the engine runs on; the answer comes back
     /// as `Msg::FarTreeListing` tagged `generation` (see
     /// `RpcCall::ListFarTree`).
@@ -665,6 +668,9 @@ impl EngineOps for EngineHandle {
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError> {
         self.select_buffer(buf)
     }
+    fn show_report(&self, lines: &[String]) -> Result<(), EngineError> {
+        self.show_report(lines)
+    }
     fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError> {
         self.list_far_tree(generation, root)
     }
@@ -1018,6 +1024,9 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
 
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError> {
         (**self).select_buffer(buf)
+    }
+    fn show_report(&self, lines: &[String]) -> Result<(), EngineError> {
+        (**self).show_report(lines)
     }
     fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError> {
         (**self).list_far_tree(generation, root)
@@ -1443,6 +1452,9 @@ impl EngineOps for FakeOps {
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError> {
         self.record(format!("select_buffer({buf})"))
     }
+    fn show_report(&self, lines: &[String]) -> Result<(), EngineError> {
+        self.record(format!("show_report({})", lines.len()))
+    }
     fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError> {
         self.record(format!("list_far_tree({generation},{root})"))
     }
@@ -1865,6 +1877,9 @@ impl EngineOps for SlowOps {
         Ok(())
     }
     fn select_buffer(&self, _buf: u64) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn show_report(&self, _lines: &[String]) -> Result<(), EngineError> {
         Ok(())
     }
     fn list_far_tree(&self, _generation: u64, _root: &str) -> Result<(), EngineError> {

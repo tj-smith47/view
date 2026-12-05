@@ -148,13 +148,13 @@ for your own nvim or `NVIM_APPNAME`, everything else optional, and
 [`docs/config.md`](docs/config.md) lists every key with its default. Ctrl-Z
 suspends to the shell.
 
-**Check your setup.** `view doctor` lists what view finds on this machine:
-your config, the editor it runs and its version, what your terminal can show,
-which parts of the screen view draws for you, your agent, your media player,
-your browser and the environment variables view reads. Each problem comes with
-the line that fixes it. `view doctor config` lists every setting with where it
-came from, and `view doctor ai` checks your agent on its own. See
-[`docs/doctor.md`](docs/doctor.md).
+**Check your setup.** `view doctor` lists what view finds on this machine: your
+config, the editor it runs and its version, what your terminal can show, which
+parts of the screen view draws for you, your agent, your media player, your
+browser and the environment variables view reads. Each problem comes with the
+line that fixes it. `view doctor config` lists every setting with where it came
+from, and `view doctor ai` checks your agent on its own. `:View doctor` shows
+the report for the session you are in. See [`docs/doctor.md`](docs/doctor.md).
 
 ## Performance
 
@@ -207,8 +207,7 @@ view brings together ideas from across the open-source community:
 
 ### Next
 
-- **More in `view doctor`.** Whether tmux is in the way, and the same report
-  inside a session.
+- **More in `view doctor`.** Whether tmux is in the way.
 - **Windows.** A first-class Windows Terminal experience.
 
 Beyond the feature list there is one standing direction: syntax

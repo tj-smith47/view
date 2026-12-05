@@ -340,6 +340,39 @@ mod tests {
         );
     }
 
+    /// Every agent session reports its own status, the one in front first,
+    /// so a report lists the version each ready agent agreed.
+    #[test]
+    fn every_agent_session_reports_its_own_status_the_front_one_first() {
+        use crate::msg::Msg;
+        use crate::update::update;
+        let mut model = crate::model::Model::new();
+        model.ai_enabled = true;
+        model.ai_trusted = true;
+        let front = model.fleet().focused();
+        let parked = model.fleet_mut().add(AiPanelState::new()).unwrap();
+        let _ = update(
+            &mut model,
+            Msg::AiFrom {
+                agent: parked,
+                event: ready(2),
+            },
+        );
+        let statuses = model.agent_statuses("claude-code");
+        let shown: Vec<_> = statuses
+            .iter()
+            .map(|(id, status)| (*id, status.session_state, status.protocol_version))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (front, SessionState::Trusted, None),
+                (parked, SessionState::Active, Some(2)),
+            ]
+        );
+        assert!(statuses.iter().all(|(_, s)| s.agent_id == "claude-code"));
+    }
+
     #[test]
     fn a_bound_session_derives_active() {
         let mut panel = AiPanelState::new();

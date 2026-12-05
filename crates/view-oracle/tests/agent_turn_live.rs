@@ -230,6 +230,42 @@ fn the_agent_word_leaves_its_row_while_the_row_and_the_tiles_hold_still() {
 /// How long the screen is watched after the word first leaves it.
 const STAYS_GONE: Duration = Duration::from_secs(2);
 
+/// `:View doctor` in a session whose agent is ready shows that session's
+/// row with the protocol version the agent agreed.
+#[test]
+fn view_doctor_shows_the_version_a_ready_agent_agreed() {
+    let paths = common::ScratchPaths::new("agent-doctor");
+    let work = paths.isolated_home.join("work");
+    let resume = paths.isolated_home.join("resume");
+    let mut session = launch(&paths, &work, &resume, &[]);
+    open_and_trust(&mut session);
+    assert!(
+        session.wait_for(": Esc returns", BUDGET),
+        "the panel never took the keyboard; screen:\n{}",
+        session.screen()
+    );
+    // the agent starts with the first prompt, and the panel names it by the
+    // title its handshake gave once its session is ready
+    session.send(b"hello\r").unwrap();
+    assert!(
+        session.wait_for("Stub", BUDGET),
+        "the agent never answered the handshake; screen:\n{}",
+        session.screen()
+    );
+    session.send(b"\x1b:View doctor\r").unwrap();
+    assert!(
+        session.wait_for("view://doctor", BUDGET),
+        "the report never opened in a tab of its own; screen:\n{}",
+        session.screen()
+    );
+    session.send(b"/agreed ACP\r").unwrap();
+    assert!(
+        session.wait_for("session 1  running, agreed ACP version 1", BUDGET),
+        "the report holds no running session with the agreed version; screen:\n{}",
+        session.screen()
+    );
+}
+
 /// `view -c 'View ai open'` runs the command during nvim's startup, before
 /// `VimEnter`, and the panel it opens asks its trust question like any
 /// other way in.

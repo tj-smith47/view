@@ -61,6 +61,10 @@ pub struct Model {
     /// so it reads and clears this the same way it reads and applies a
     /// flip.
     pub key_profile_report_requested: bool,
+    /// `:View doctor`: `update()` sets this, and `view::native::NativeSession`
+    /// reads and clears it, sending the report built from what the session
+    /// holds to the engine to show in a tab of its own.
+    pub doctor_requested: bool,
     /// The toast stack's dismissal motion while one is playing, `None` at
     /// rest -- which is every frame outside the six a dismissal costs.
     ///
@@ -476,6 +480,7 @@ impl Model {
             caps: TermCaps::default(),
             key_profile_override: None,
             key_profile_report_requested: false,
+            doctor_requested: false,
             toast_motion: None,
             dirty: false,
             running: true,

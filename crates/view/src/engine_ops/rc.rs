@@ -235,6 +235,9 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     fn select_buffer(&self, buf: u64) -> Result<(), EngineError> {
         (**self).select_buffer(buf)
     }
+    fn show_report(&self, lines: &[String]) -> Result<(), EngineError> {
+        (**self).show_report(lines)
+    }
     fn list_far_tree(&self, generation: u64, root: &str) -> Result<(), EngineError> {
         (**self).list_far_tree(generation, root)
     }

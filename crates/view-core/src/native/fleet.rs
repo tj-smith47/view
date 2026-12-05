@@ -366,6 +366,11 @@ impl Fleet {
             .map(|entry| &entry.panel)
     }
 
+    /// Every parked session and its id, in the order they were parked.
+    pub(crate) fn parked(&self) -> impl Iterator<Item = (AgentId, &AiPanelState)> {
+        self.parked.iter().map(|entry| (entry.id, &entry.panel))
+    }
+
     /// Waits for a second press to end `agent`.
     pub(crate) fn arm(&mut self, agent: AgentId) {
         self.armed = Some(Armed {

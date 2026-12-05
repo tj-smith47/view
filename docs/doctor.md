@@ -228,6 +228,68 @@ Three commands, always printed with the whole report:
 | the editor's own path | your config without view |
 | `view --single-grid` | a window drawn in the wrong place (see [multigrid.md](multigrid.md)) |
 
+A session's report adds `view doctor`, for the checks a session leaves to a
+shell. In a remote session each command names the host with `--remote`, the
+editor's own path is left out, and `view doctor browser` names the one check
+left on this machine.
+
+## In a session
+
+`:View doctor` opens the report for the session you are in, in a tab of its
+own. It is laid out the way `view doctor` lays out its report in a shell, at 80
+columns. Yank, search and scroll it with your own keys. `:q` closes the tab, and
+the next `:View doctor` opens a fresh report. Asked again while the tab is open,
+it moves to that tab and shows the report as the session stands now.
+
+The session fills the report from what it has seen:
+
+| Row | In a session |
+|---|---|
+| Config: a key a `:View` command changed | its value now, with `this session` beside it |
+| Engine: editor and version | the editor attached to this session, and the version its handshake reported |
+| Engine: layout | the layout the editor was attached with |
+| Engine: host | the machine the editor runs on, in a remote session |
+| Terminal | the answers the terminal gave this session, a late answer included |
+| Features | each feature on or off, what view draws for it and the keys it took from your config |
+| AI | whether the agent is on, each agent session, the protocol version its agent agreed and the edits that wait for review |
+
+In a remote session the editor row names the host, and the profile row is left
+out unless a flag, a variable or `view.toml` named a profile. The agent is off
+in a remote session, and the AI section says so with the host.
+
+These checks are left to `view doctor` in a shell: the player, libmpv and the
+sound outputs, the browser, the agent's adapter, `node` and `npm`, and an
+`nvim` on `PATH` other than the one in use. `:View doctor config` and the other
+section words answer with the shell command for that section.
+
+On an 80x24 terminal with no config file:
+
+```text
+                         [No Name]   view://doctor 
+
+ ╭ doctor ────────────────────────────────────────────────────────────────────╮
+ │view 0.0.1 doctor                                                           │
+ │                                                                            │
+ │Config                                                                      │
+ │  ok       file                   ~/.config/view/view.toml (not there)      │
+ │  ok       keys.desktop_modifier  alt (no kitty keyboard protocol)  default │
+ │           117 other keys are at their defaults: view doctor config lists   │
+ │           them                                                             │
+ │                                                                            │
+ │Engine                                                                      │
+ │  ok       editor   /home/linuxbrew/.linuxbrew/bin/nvim  PATH               │
+ │  ok       version  v0.12.4, the version this release is tested with        │
+ │  ok       profile  nvim (NVIM_APPNAME is unset)                            │
+ │  ok       layout   multigrid                                               │
+ │                                                                            │
+ │Terminal                                                                    │
+ │  ok       level               standard  probed                             │
+ │  ok       sync                true                                         │
+ │  ok       truecolor           true                                         │
+ │  ok       kitty_kbd           false                                        │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+```
+
 ## Sample
 
 A run as a normal user in a terminal that answers none of the capability

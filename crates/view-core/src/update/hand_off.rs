@@ -59,7 +59,8 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         RpcCall::FocusPreviousWindow
         | RpcCall::MoveWindowToTabpage { .. }
         | RpcCall::SelectTab { .. }
-        | RpcCall::SelectBuffer { .. } => true,
+        | RpcCall::SelectBuffer { .. }
+        | RpcCall::ShowReport { .. } => true,
         // asked for by a path that cannot tell whether the keys it sends
         // leave: a user's own mapping passed on from the window
         RpcCall::ConfirmWindowLeave => true,

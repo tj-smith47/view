@@ -1436,6 +1436,7 @@ pub fn run(
                     // carries none of the registrations the dead one was
                     // given; its own `VimEnter` performs the takeover again
                     follow_ups.native.rebind(engine.api_info.channel_id);
+                    follow_ups.native.note_engine(&engine.api_info);
                     // both watches read the connection they were built for:
                     // the heartbeat comes fresh with the engine, and the
                     // write side is reset here for the same reason
@@ -2930,6 +2931,19 @@ mod tests {
         }));
         assert!(matches!(flow, Flow::Continue));
         assert_eq!(ops.calls.borrow()[0], "review_show(3,1,1,true,Split)");
+    }
+
+    /// The report reaches the engine whole, where `RpcCall`'s
+    /// `#[non_exhaustive]` catch-all would swallow it.
+    #[test]
+    fn show_report_effect_maps_to_engine_ops_show_report() {
+        let ops = FakeOps::default();
+        let executor = Executor::new(&ops);
+        let flow = executor.run(Effect::Rpc(RpcCall::ShowReport {
+            lines: vec!["view doctor".to_owned(), String::new(), "Config".to_owned()],
+        }));
+        assert!(matches!(flow, Flow::Continue));
+        assert_eq!(ops.calls.borrow()[0], "show_report(3)");
     }
 
     #[test]

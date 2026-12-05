@@ -389,6 +389,19 @@ pub fn default_maps() -> &'static [MappingSpec] {
 /// is off.
 pub const FLEET_VERBS: [&str; 2] = ["new", "agents"];
 
+/// The section words `view doctor` takes in a shell. `:View doctor` shows
+/// the whole report, and answers one of these with the shell command.
+pub const DOCTOR_SECTIONS: [&str; 8] = [
+    "config",
+    "engine",
+    "terminal",
+    "features",
+    "ai",
+    "media",
+    "browser",
+    "variables",
+];
+
 /// The switch that turns the fleet off, and with it the keys of
 /// [`FLEET_VERBS`].
 pub const FLEET_OFF_SWITCH: &str = "ai.fleet = false";
@@ -420,7 +433,7 @@ pub struct CommandForm {
 /// [`REGISTRY_EXEMPT_FEATURES`] entry: both exist to report a key claim and
 /// to carry the off switch that gives the key back, and a form that claims
 /// no key has neither to answer for.
-static COMMAND_ONLY_FORMS: [CommandForm; 23] = [
+static COMMAND_ONLY_FORMS: [CommandForm; 24] = [
     CommandForm {
         feature: "ai",
         verb: "open",
@@ -512,6 +525,10 @@ static COMMAND_ONLY_FORMS: [CommandForm; 23] = [
     CommandForm {
         feature: "session",
         verb: "detach",
+    },
+    CommandForm {
+        feature: "doctor",
+        verb: "open",
     },
 ];
 
@@ -1167,6 +1184,15 @@ mod tests {
         assert!(command_only_forms()
             .iter()
             .any(|form| form.feature == "session" && form.verb == "detach"));
+    }
+
+    #[test]
+    fn view_doctor_is_a_form_without_a_key() {
+        assert!(render_usage().contains("doctor open"), "{}", render_usage());
+        assert!(!render_table().contains("doctor"));
+        assert!(command_only_forms()
+            .iter()
+            .any(|form| form.feature == "doctor" && form.verb == "open"));
     }
 
     /// The completion offers these words and the dispatch matches on them,

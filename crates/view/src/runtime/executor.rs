@@ -611,6 +611,7 @@ impl<E: EngineOps> Executor<E> {
                     RpcCall::SetUiExt { surface, on } => self.ops.set_ui_ext(surface.as_str(), on),
                     RpcCall::SelectTab { tab } => self.ops.select_tab(tab),
                     RpcCall::SelectBuffer { buf } => self.ops.select_buffer(buf),
+                    RpcCall::ShowReport { lines } => self.ops.show_report(&lines),
                     RpcCall::ListFarTree { generation, root } => {
                         self.ops.list_far_tree(generation, &root)
                     }

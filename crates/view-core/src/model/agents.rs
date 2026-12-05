@@ -6,6 +6,7 @@ use std::path::Path;
 use super::{Model, OverlayKind};
 use crate::native::ai_event::AgentId;
 use crate::native::ai_panel::AiPanelState;
+use crate::native::ai_registry::AiStatus;
 use crate::native::fleet::{AgentRow, Fleet};
 
 impl Model {
@@ -85,6 +86,17 @@ impl Model {
         self.ai_panel.focused = false;
         self.fleet.list_close();
         true
+    }
+
+    /// Every agent session's status as the doctor reports it, under the
+    /// agent `agent_id` names: the one in front first, then the parked ones.
+    #[must_use]
+    pub fn agent_statuses(&self, agent_id: &str) -> Vec<(AgentId, AiStatus)> {
+        let status = |panel| AiStatus::derive(panel, self.ai_enabled, agent_id, self.ai_trusted);
+        std::iter::once((self.fleet.focused(), &self.ai_panel))
+            .chain(self.fleet.parked())
+            .map(|(id, panel)| (id, status(panel)))
+            .collect()
     }
 
     /// The agent sessions behind the one in front.

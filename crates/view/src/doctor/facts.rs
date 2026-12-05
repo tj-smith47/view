@@ -14,8 +14,13 @@ use view_tui::tiers::{CapsSource, Fallback};
 
 use super::Part;
 
+mod live;
 mod tiles;
 mod variables;
+
+#[cfg(test)]
+pub(crate) use live::sample_launch;
+pub(crate) use live::{live, AgentSession, Launch, SessionFacts, Takeover};
 
 pub(crate) use tiles::{
     printable_notice, printable_url, Adapter, AgentFacts, Libmpv, Machine, MediaFacts, Named,
@@ -51,6 +56,9 @@ pub(crate) struct Facts {
     pub(crate) browser: Option<Detection>,
     /// Every variable view reads, and whether it is set.
     pub(crate) variables: Vec<VariableFacts>,
+    /// What the running session observed, or `None` for a report taken
+    /// before any session.
+    pub(crate) session: Option<SessionFacts>,
 }
 
 /// The config file this run read, if any.
@@ -85,6 +93,8 @@ pub(crate) struct KeyRow {
     pub(crate) value: String,
     /// The layer that answered.
     pub(crate) source: Source,
+    /// Whether a `:View` command has set the value since the launch.
+    pub(crate) session: bool,
 }
 
 /// The config file and what every key resolved to.
@@ -209,17 +219,7 @@ pub(crate) fn standalone(
 ) -> Facts {
     let wanted = |section: Part| part.is_none_or(|named| named == section);
     let terminal = terminal(resolved);
-    let file = match (cli.clean, config_path, config_error) {
-        (true, _, _) => ConfigFile::Clean,
-        (false, None, _) => ConfigFile::Unnamed,
-        (false, Some(path), Some(err)) => ConfigFile::Unreadable {
-            path: path.to_path_buf(),
-            error: config_error_line(err),
-            syntax: matches!(err, NativeConfigError::ParseFile { .. }),
-        },
-        (false, Some(path), None) if path.exists() => ConfigFile::Read(path.to_path_buf()),
-        (false, Some(path), None) => ConfigFile::Absent(path.to_path_buf()),
-    };
+    let file = config_file(cli.clean, config_path, config_error);
     let ai = view_ai::AiConfig::resolve(config_path, cli.clean).map_err(|err| ai_error_line(&err));
     let agent_config = ai.clone().unwrap_or_default();
     let unreadable = ai.as_ref().err().cloned();
@@ -252,6 +252,77 @@ pub(crate) fn standalone(
             .then(|| tiles::media(&machine, resolved, Libmpv::on_this_host())),
         browser: wanted(Part::Browser).then(|| tiles::browser(&machine, resolved)),
         variables: variables::variables(&var),
+        session: None,
+    }
+}
+
+/// The config file a run with `clean`, looking at `config_path`, read, and
+/// `config_error` why it could not.
+fn config_file(
+    clean: bool,
+    config_path: Option<&Path>,
+    config_error: Option<&NativeConfigError>,
+) -> ConfigFile {
+    match (clean, config_path, config_error) {
+        (true, _, _) => ConfigFile::Clean,
+        (false, None, _) => ConfigFile::Unnamed,
+        (false, Some(path), Some(err)) => ConfigFile::Unreadable {
+            path: path.to_path_buf(),
+            error: config_error_line(err),
+            syntax: matches!(err, NativeConfigError::ParseFile { .. }),
+        },
+        (false, Some(path), None) if path.exists() => ConfigFile::Read(path.to_path_buf()),
+        (false, Some(path), None) => ConfigFile::Absent(path.to_path_buf()),
+    }
+}
+
+/// What a session launched with `cli` and `resolved` keeps for
+/// `:View doctor`, taken after the attach from what the launch already
+/// worked out: the config file it read and why it could not, `ai`, the
+/// terminal answer's `caps_source`, and the editor: the program the spawn
+/// ran, the file the launch found it at and the attached editor's handshake.
+/// The config file's presence and the environment are read here, once, so a
+/// report later reads neither.
+pub(crate) fn launch(
+    cli: &crate::Cli,
+    resolved: &ResolvedConfig,
+    config: (Option<&Path>, Option<&NativeConfigError>),
+    ai: Result<view_ai::AiConfig, String>,
+    caps_source: CapsSource,
+    engine: (PathBuf, Option<PathBuf>, &view_engine::ApiInfo),
+) -> Launch {
+    let (config_path, config_error) = config;
+    let (program, found, api) = engine;
+    // a remote spawn runs no editor here: a named one is the far machine's
+    let program = match (&cli.remote, &resolved.engine.nvim_bin.value) {
+        (Some(_), Some(far)) => far.clone(),
+        _ => program,
+    };
+    let var = |name: &str| std::env::var_os(name);
+    Launch {
+        file: config_file(cli.clean, config_path, config_error),
+        resolved: resolved.clone(),
+        ai,
+        caps_source,
+        caps_label: crate::caps_source_label(caps_source, resolved.ui.tier.source),
+        caps_variables: deciding_variables(|name| var(name).is_some_and(|v| !v.is_empty())),
+        chosen: chosen(resolved, &program),
+        program,
+        found,
+        version: engine_version(api),
+        inherited_appname: resolved.inherited_appname().map(str::to_owned),
+        home: std::env::home_dir(),
+        variables: variables::variables(&var),
+    }
+}
+
+/// The version `api`, an editor's handshake, reports.
+pub(crate) fn engine_version(api: &view_engine::ApiInfo) -> EngineVersion {
+    EngineVersion {
+        major: api.version_major,
+        minor: api.version_minor,
+        patch: api.version_patch,
+        prerelease: api.version_prerelease,
     }
 }
 
@@ -295,6 +366,7 @@ pub(crate) fn config_facts(
                     value
                 },
                 source,
+                session: false,
             }),
     );
     for row in keys
@@ -361,12 +433,14 @@ fn held_rows_apart(
             name: format!("{}.{}", key.table, key.key),
             value,
             source,
+            session: false,
         })
         .collect();
     rows.push(KeyRow {
         name: MODIFIER_KEY.to_owned(),
         value: modifier_row.to_owned(),
         source: resolved.desktop_modifier.source,
+        session: false,
     });
     (rows, notices, modifier_notice.map(str::to_owned))
 }
@@ -385,7 +459,7 @@ fn config_error_line(err: &NativeConfigError) -> String {
 /// `err`, why `[ai]` could not be read, on one line the way
 /// [`config_error_line`] writes a parse error, so no line of the file is
 /// quoted.
-fn ai_error_line(err: &view_ai::AiConfigError) -> String {
+pub(crate) fn ai_error_line(err: &view_ai::AiConfigError) -> String {
     match err {
         view_ai::AiConfigError::ParseFile { source, .. } | view_ai::AiConfigError::Toml(source) => {
             parse_error_line(&source.to_string(), source.message())
@@ -493,11 +567,7 @@ pub(crate) fn probe_terminal(tier: Option<Tier>) -> Result<(TermCaps, CapsSource
 fn engine(cli: &crate::Cli, resolved: &ResolvedConfig) -> EngineFacts {
     let cfg = crate::engine_config(cli, &resolved.engine);
     let program = cfg.nvim_bin.clone();
-    let chosen = match resolved.engine.nvim_bin.value {
-        Some(_) => Chosen::Named(resolved.engine.nvim_bin.source),
-        None if program != EngineConfig::default().nvim_bin => Chosen::Bundled,
-        None => Chosen::Path,
-    };
+    let chosen = chosen(resolved, &program);
     let path_var = std::env::var_os("PATH");
     let path_ext = std::env::var_os("PATHEXT");
     let locate =
@@ -514,6 +584,15 @@ fn engine(cli: &crate::Cli, resolved: &ResolvedConfig) -> EngineFacts {
     }
 }
 
+/// Which rule picked `program`, the editor `resolved` has the spawn run.
+fn chosen(resolved: &ResolvedConfig, program: &Path) -> Chosen {
+    match resolved.engine.nvim_bin.value {
+        Some(_) => Chosen::Named(resolved.engine.nvim_bin.source),
+        None if program != EngineConfig::default().nvim_bin => Chosen::Bundled,
+        None => Chosen::Path,
+    }
+}
+
 /// The version the engine `cfg` names reports when started and asked, or
 /// why it could not be asked.
 fn handshake(cfg: EngineConfig) -> Result<EngineVersion, StartFailure> {
@@ -525,13 +604,7 @@ fn handshake(cfg: EngineConfig) -> Result<EngineVersion, StartFailure> {
         ),
         error: err.to_string(),
     })?;
-    let info = &engine.api_info;
-    let version = EngineVersion {
-        major: info.version_major,
-        minor: info.version_minor,
-        patch: info.version_patch,
-        prerelease: info.version_prerelease,
-    };
+    let version = engine_version(&engine.api_info);
     // the version is in hand, and a slow exit is force-killed by shutdown
     // itself, so its outcome changes nothing in the report
     let _ = engine.shutdown();
@@ -637,10 +710,10 @@ mod tests {
     /// The text that stands in for a credential in every planted value.
     const MARKER: &str = "PLANTED-7f3a";
 
-    /// A full report and a `view doctor config` listing for the config file
-    /// `toml` and the environment `vars`, resolved the way a run resolves
-    /// them.
-    fn printed(toml: &str, vars: &[(&str, String)]) -> [String; 2] {
+    /// A full report, a `view doctor config` listing and the report a
+    /// session prints for the config file `toml` and the environment
+    /// `vars`, resolved the way a run resolves them.
+    fn printed(toml: &str, vars: &[(&str, String)]) -> [String; 3] {
         use view_native::config::{resolve_with, Overrides, ViewConfig};
         let dir = ScratchDir::new("doctor-planted").unwrap();
         let path = dir.join("view.toml");
@@ -678,7 +751,7 @@ mod tests {
         let facts = Facts {
             version: "0.1.0",
             home: machine.home.clone(),
-            config: config_facts(config_file, &resolved, Some(false), ai),
+            config: config_facts(config_file.clone(), &resolved, Some(false), ai.clone()),
             engine: None,
             terminal: TerminalFacts {
                 asked: Asked::NoTerminal,
@@ -691,9 +764,28 @@ mod tests {
             media: Some(tiles::media(&machine, &resolved, Libmpv::Absent)),
             browser: Some(tiles::browser(&machine, &resolved)),
             variables: variables::variables(&os_env),
+            session: None,
         };
-        [None, Some(Part::Config)]
-            .map(|part| super::super::render::text(&super::super::rows::report(&facts, part)))
+        let launch = Launch {
+            file: config_file,
+            resolved,
+            ai,
+            variables: variables::variables(&os_env),
+            ..sample_launch()
+        };
+        let mut model = view_core::model::Model::new();
+        model.ai_enabled = true;
+        let session = live(
+            &launch,
+            &model,
+            &[],
+            true,
+            view_core::native::chords::KeyProfile::Editor,
+        );
+        let [full, keys] = [None, Some(Part::Config)]
+            .map(|part| super::super::render::text(&super::super::rows::report(&facts, part)));
+        let live = super::super::render::text(&super::super::rows::report(&session, None));
+        [full, keys, live]
     }
 
     #[test]
@@ -723,7 +815,8 @@ mod tests {
                 assert!(!text.contains(MARKER), "{toml} {vars:?}:\n{text}");
             }
         }
-        let [full, keys] = printed(&file, &[]);
+        let [full, keys, live] = printed(&file, &[]);
+        assert!(live.contains("my-agent (and 2 arguments)"), "{live}");
         assert!(full.contains("my-agent (and 2 arguments)"), "{full}");
         assert!(
             keys.contains("https://example.com/p (credentials and query left out)"),

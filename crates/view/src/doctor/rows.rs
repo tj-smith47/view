@@ -9,8 +9,8 @@ use view_core::native::registry;
 use view_tui::tiers::CapsSource;
 
 use super::facts::{
-    Asked, Chosen, ConfigFile, EngineFacts, Facts, KeyRow, StartFailure, TerminalFacts, ENGINE_PIN,
-    MODIFIER_KEY,
+    Asked, Chosen, ConfigFile, EngineFacts, Facts, KeyRow, StartFailure, Takeover, TerminalFacts,
+    ENGINE_PIN, MODIFIER_KEY,
 };
 use super::{Part, Report, Row, Section, Seen, Verdict};
 
@@ -24,6 +24,16 @@ const NOTICE_HINT: &str = "Change or remove the setting it names";
 /// What the level row says to do when the level may be wrong.
 const TIER_HINT: &str =
     "If the level is wrong, name it with --tier full, --tier standard or --tier basic";
+
+/// What the Try line under a session's report names, the checks a session
+/// leaves to the report run from a shell.
+pub(crate) const WHAT_A_SHELL_CHECKS: &str =
+    "the player, the browser and the agent's adapter, checked from a shell:";
+
+/// [`WHAT_A_SHELL_CHECKS`] for a remote session, which plays nothing and
+/// runs no agent: the browser alone is left to check on this machine.
+pub(crate) const WHAT_A_SHELL_CHECKS_REMOTE: &str =
+    "the browser, checked from a shell on this machine:";
 
 /// The report `facts` read as, narrowed to `part` when one is named. The
 /// config section lists every key when it is the one named, and the keys a
@@ -43,8 +53,12 @@ pub(crate) fn report(facts: &Facts, part: Option<Part>) -> Report {
     if wanted(Part::Features) {
         sections.push(features(facts));
     }
-    if let Some(agent) = facts.agent.as_ref().filter(|_| wanted(Part::Ai)) {
-        sections.push(agent::section(facts, agent));
+    if wanted(Part::Ai) {
+        if let Some(agent) = &facts.agent {
+            sections.push(agent::section(facts, agent));
+        } else if let Some(session) = &facts.session {
+            sections.push(agent::live_section(facts, session));
+        }
     }
     if let Some(media) = facts.media.as_ref().filter(|_| wanted(Part::Media)) {
         sections.push(tiles::media(facts, media));
@@ -156,6 +170,16 @@ fn layer(name: &str, source: Source) -> String {
     }
 }
 
+/// The word a row prints for the layer that answered `key`, or `this
+/// session` where a `:View` command has set it since the launch.
+fn answered(key: &KeyRow) -> String {
+    if key.session {
+        "this session".to_owned()
+    } else {
+        layer(&key.name, key.source)
+    }
+}
+
 /// The row for key `name`, or `None` where the facts carry none.
 fn key<'a>(facts: &'a Facts, name: &str) -> Option<&'a KeyRow> {
     facts.config.keys.iter().find(|row| row.name == name)
@@ -173,11 +197,12 @@ fn config(facts: &Facts, every: bool) -> Section {
     let listed: Vec<&KeyRow> = config
         .keys
         .iter()
-        .filter(|key| every || key.source != Source::Derived || key.name == MODIFIER_KEY)
+        .filter(|key| {
+            every || key.source != Source::Derived || key.session || key.name == MODIFIER_KEY
+        })
         .collect();
     rows.extend(listed.iter().map(|key| {
-        let key_row = row(Verdict::Ok, key.name.clone(), key.value.clone())
-            .from(layer(&key.name, key.source));
+        let key_row = row(Verdict::Ok, key.name.clone(), key.value.clone()).from(answered(key));
         if key.name == MODIFIER_KEY && !config.keyboard_known {
             key_row.seen(Seen::Predicted)
         } else {
@@ -240,9 +265,18 @@ fn engine_section(facts: &Facts, engine: &EngineFacts) -> Section {
         Chosen::Path => "PATH".to_owned(),
     };
     let program = tilde(&engine.program, home);
-    let mut rows = vec![match &engine.found {
-        Some(path) => row(Verdict::Ok, "editor", tilde(path, home)).from(chosen_by),
-        None => missing_editor(facts, engine, &program).from(chosen_by),
+    let remote = facts.session.as_ref().and_then(|s| s.remote.as_deref());
+    let mut rows = vec![match (&engine.found, remote) {
+        // the far machine's paths are its own, so no `~` stands for this
+        // machine's home in them
+        (_, Some(host)) => row(
+            Verdict::Ok,
+            "editor",
+            format!("{} on {host}", engine.program.display()),
+        )
+        .from(chosen_by),
+        (Some(path), None) => row(Verdict::Ok, "editor", tilde(path, home)).from(chosen_by),
+        (None, None) => missing_editor(facts, engine, &program).from(chosen_by),
     }];
     rows.extend(
         engine
@@ -262,10 +296,24 @@ fn engine_section(facts: &Facts, engine: &EngineFacts) -> Section {
                 .run(format!("view --nvim-bin {path}")),
         );
     }
-    if let Some(profile) = key(facts, "engine.appname") {
+    // a remote editor runs under the far machine's own `NVIM_APPNAME`
+    // unless a layer named one, which is sent along
+    if let Some(profile) = key(facts, "engine.appname")
+        .filter(|profile| remote.is_none() || profile.source != Source::Derived)
+    {
         rows.push(profile_row(profile, engine.inherited_appname.as_deref()));
     }
-    if let Some(grid) = key(facts, "engine.single_grid") {
+    if let Some(session) = &facts.session {
+        if let Some(host) = &session.remote {
+            rows.push(row(Verdict::Ok, "host", host.clone()));
+        }
+        let layout = if session.multigrid {
+            "multigrid"
+        } else {
+            "single grid"
+        };
+        rows.push(row(Verdict::Ok, "layout", layout));
+    } else if let Some(grid) = key(facts, "engine.single_grid") {
         let layout = if grid.value == "true" {
             "single grid"
         } else {
@@ -273,7 +321,7 @@ fn engine_section(facts: &Facts, engine: &EngineFacts) -> Section {
         };
         rows.push(
             row(Verdict::Ok, "layout", layout)
-                .from(layer(&grid.name, grid.source))
+                .from(answered(grid))
                 .seen(Seen::Predicted),
         );
     }
@@ -485,6 +533,12 @@ fn terminal(terminal: &TerminalFacts) -> Section {
 /// Each native feature, on or off and which layer said so, and the line
 /// that gives a feature back to the user's plugins under them.
 fn features(facts: &Facts) -> Section {
+    let session = facts.session.as_ref().filter(|session| session.handed_over);
+    let seen = if session.is_some() {
+        Seen::Observed
+    } else {
+        Seen::Predicted
+    };
     let mut rows = Vec::new();
     for feature in registry::features() {
         let Some(key) = key(facts, &format!("native.{}", feature.id)) else {
@@ -495,10 +549,14 @@ fn features(facts: &Facts) -> Section {
         if feature.id == "tabline" && key.source == Source::Derived {
             value.push_str(" (follows ui.panes)");
         }
+        if let Some(taken) = session.and_then(|s| s.taken.iter().find(|t| t.feature == feature.id))
+        {
+            value.push_str(&took(taken));
+        }
         rows.push(
             row(Verdict::Ok, feature.id, value)
-                .from(layer(&key.name, key.source))
-                .seen(Seen::Predicted),
+                .from(answered(key))
+                .seen(seen),
         );
     }
     let note = registry::features()
@@ -518,6 +576,18 @@ fn features(facts: &Facts) -> Section {
     }
 }
 
+/// What `taken` took, as it follows a feature's `on`.
+fn took(taken: &Takeover) -> String {
+    let mut out = String::new();
+    if taken.drawing {
+        out.push_str(", view draws it");
+    }
+    if !taken.keys.is_empty() {
+        out.push_str(&format!(", took your {}", taken.keys.join(", ")));
+    }
+    out
+}
+
 /// The commands that tell view's part in a fault from the config's and the
 /// editor's, each under what it tells apart.
 fn try_section(facts: &Facts) -> Section {
@@ -526,11 +596,22 @@ fn try_section(facts: &Facts) -> Section {
         verdict: None,
         ..row(Verdict::Ok, what, "").run(command)
     };
+    let remote = facts.session.as_ref().and_then(|s| s.remote.as_deref());
+    // a remote session's faults are told apart on the same machine
+    let on_host = |command: &str| match remote {
+        Some(host) => format!("{command} --remote {host}"),
+        None => command.to_owned(),
+    };
     let mut rows = vec![suggestion(
         "view without your config:",
-        "view --clean".to_owned(),
+        on_host("view --clean"),
     )];
-    if let Some(found) = facts.engine.as_ref().and_then(|e| e.found.as_ref()) {
+    if let Some(found) = facts
+        .engine
+        .as_ref()
+        .and_then(|e| e.found.as_ref())
+        .filter(|_| remote.is_none())
+    {
         let editor = tilde(found, home);
         let command = match key(facts, "engine.appname") {
             Some(profile) if profile.value != "nvim" => {
@@ -542,8 +623,16 @@ fn try_section(facts: &Facts) -> Section {
     }
     rows.push(suggestion(
         "if a window is drawn in the wrong place (docs/multigrid.md):",
-        "view --single-grid".to_owned(),
+        on_host("view --single-grid"),
     ));
+    match (&facts.session, remote) {
+        (Some(_), Some(_)) => rows.push(suggestion(
+            WHAT_A_SHELL_CHECKS_REMOTE,
+            "view doctor browser".to_owned(),
+        )),
+        (Some(_), None) => rows.push(suggestion(WHAT_A_SHELL_CHECKS, "view doctor".to_owned())),
+        (None, _) => {}
+    }
     Section {
         title: "Try".to_owned(),
         rows,
@@ -577,6 +666,7 @@ mod tests {
             name: name.to_owned(),
             value: value.to_owned(),
             source,
+            session: false,
         }
     }
 
@@ -703,6 +793,7 @@ mod tests {
                     state: State::Value(format!("{HOME}/view.log")),
                 },
             ],
+            session: None,
         }
     }
 
@@ -1394,6 +1485,171 @@ mod tests {
         }
     }
 
+    /// [`sample`] as a session reports it: the editor it attached, two
+    /// features that took something and two agent sessions, one of them
+    /// ready.
+    pub(super) fn session_sample() -> Facts {
+        use super::super::facts::{AgentSession, SessionFacts, Takeover};
+        use view_core::native::ai_registry::SessionState;
+        let mut facts = sample();
+        facts.engine = facts.engine.map(|engine| EngineFacts {
+            path_nvim: None,
+            ..engine
+        });
+        facts.agent = None;
+        facts.media = None;
+        facts.browser = None;
+        facts.session = Some(SessionFacts {
+            remote: None,
+            ai_enabled: true,
+            multigrid: true,
+            handed_over: true,
+            taken: vec![
+                Takeover {
+                    feature: "picker",
+                    drawing: false,
+                    keys: vec!["<leader>ff".to_owned(), "<leader>fg".to_owned()],
+                },
+                Takeover {
+                    feature: "statusline",
+                    drawing: true,
+                    keys: Vec::new(),
+                },
+            ],
+            agents: vec![
+                AgentSession {
+                    number: 1,
+                    state: SessionState::Active,
+                    protocol: Some(1),
+                    pending_edits: 2,
+                },
+                AgentSession {
+                    number: 2,
+                    state: SessionState::Trusted,
+                    protocol: None,
+                    pending_edits: 0,
+                },
+            ],
+        });
+        facts
+    }
+
+    #[test]
+    fn the_live_report_marks_takeovers_and_the_session_as_observed() {
+        let report = report(&session_sample(), None);
+        let features = section(&report, "Features");
+        for row in features {
+            assert_eq!(row.seen, Seen::Observed, "{row:?}");
+        }
+        assert_eq!(
+            labelled(features, "picker").value,
+            "on, took your <leader>ff, <leader>fg"
+        );
+        assert_eq!(labelled(features, "statusline").value, "on, view draws it");
+        assert_eq!(labelled(features, "palette").value, "on");
+        let engine = section(&report, "Engine");
+        let layout = labelled(engine, "layout");
+        assert_eq!(
+            (layout.value.as_str(), layout.seen),
+            ("multigrid", Seen::Observed)
+        );
+        for row in section(&report, "Terminal") {
+            assert_eq!(row.seen, Seen::Observed, "{row:?}");
+        }
+        let ai = section(&report, "AI");
+        assert_eq!(
+            labelled(ai, "session 1").value,
+            "running, agreed ACP version 1, 2 edits wait for review"
+        );
+        assert_eq!(labelled(ai, "session 2").value, "not started");
+        assert!(ai.iter().all(|row| row.seen == Seen::Observed), "{ai:?}");
+        assert!(
+            report
+                .sections
+                .iter()
+                .all(|s| s.title != "Media" && s.title != "Browser"),
+            "{report:#?}"
+        );
+        let shell = labelled(section(&report, "Try"), WHAT_A_SHELL_CHECKS);
+        assert_eq!(shell.command.as_deref(), Some("view doctor"));
+
+        let mut early = session_sample();
+        if let Some(session) = early.session.as_mut() {
+            session.handed_over = false;
+        }
+        let report = super::report(&early, None);
+        for row in section(&report, "Features") {
+            assert_eq!(row.seen, Seen::Predicted, "{row:?}");
+        }
+    }
+
+    #[test]
+    fn a_remote_session_reports_its_host_and_that_the_agent_is_off() {
+        let mut facts = session_sample();
+        if let Some(session) = facts.session.as_mut() {
+            session.remote = Some("ada@mbp".to_owned());
+        }
+        facts.engine = facts.engine.map(|engine| EngineFacts {
+            chosen: Chosen::Path,
+            program: PathBuf::from("nvim"),
+            found: Some(PathBuf::from("nvim")),
+            inherited_appname: Some("work".to_owned()),
+            ..engine
+        });
+        let report = report(&facts, None);
+        let engine = section(&report, "Engine");
+        let editor = labelled(engine, "editor");
+        assert_eq!(
+            (editor.value.as_str(), editor.source.as_deref()),
+            ("nvim on ada@mbp", Some("PATH"))
+        );
+        assert!(
+            engine.iter().all(|row| row.label != "profile"),
+            "this machine's NVIM_APPNAME does not reach the far editor: {engine:?}"
+        );
+        let commands: Vec<&str> = section(&report, "Try")
+            .iter()
+            .filter_map(|row| row.command.as_deref())
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "view --clean --remote ada@mbp",
+                "view --single-grid --remote ada@mbp",
+                "view doctor browser"
+            ]
+        );
+        let host = labelled(section(&report, "Engine"), "host");
+        assert_eq!(
+            (host.value.as_str(), host.seen),
+            ("ada@mbp", Seen::Observed)
+        );
+        let ai = section(&report, "AI");
+        let agent = labelled(ai, "agent");
+        assert_eq!(
+            (agent.value.as_str(), agent.verdict),
+            (
+                "off in a remote session: the files are on ada@mbp",
+                Some(Verdict::Ok)
+            )
+        );
+        assert!(
+            ai.iter().all(|row| !row.label.starts_with("session")),
+            "{ai:?}"
+        );
+        assert!(
+            section(&report, "Try")
+                .iter()
+                .all(|row| row.label != "your config without view:"),
+            "the editor on this machine is not the one the session runs"
+        );
+    }
+
+    #[test]
+    fn a_live_report_for_fixed_facts_prints_as_pinned() {
+        assert_eq!(text(&report(&session_sample(), None)), SESSION_SAMPLE);
+    }
+
     #[test]
     fn a_report_for_fixed_facts_prints_as_pinned() {
         let printed = text(&report(&sample(), None));
@@ -1415,6 +1671,69 @@ mod tests {
             ("none", Some("--clean"))
         );
     }
+
+    /// [`session_sample`] as it prints.
+    const SESSION_SAMPLE: &str = r#"view 0.1.0 doctor
+
+Config
+  ok       file                   ~/.config/view/view.toml
+  ok       ui.panes               tiles                            config file
+  ok       native.tree            false                            VIEW_NATIVE_TREE
+  ok       keys.desktop_modifier  super (kitty keyboard protocol)  default
+           18 other keys are at their defaults: view doctor config lists them
+
+Engine
+  ok       editor   ~/.local/view/libexec/view/nvim  bundled
+  ok       version  v0.12.4, the version this release is tested with
+  ok       profile  nvim (NVIM_APPNAME is unset)
+  ok       layout   multigrid
+
+Terminal
+  ok       level               full  probed
+  ok       sync                true
+  ok       truecolor           true
+  ok       kitty_kbd           true
+  ok       unicode_boxes       true
+  ok       kitty_graphics      false
+  ok       picture_files       false
+  note     pictures and video  half blocks
+           a terminal that speaks the kitty graphics protocol shows pictures and
+           video as pixels
+  ok       cell size           10x20 pixels
+
+Features
+  ok       picker         on, took your <leader>ff, <leader>fg  default
+  ok       tree           off                                   VIEW_NATIVE_TREE
+  ok       statusline     on, view draws it                     default
+  ok       notifications  on                                    default
+  ok       palette        on                                    default
+  ok       tabline        on (follows ui.panes)                 default
+           to give a feature back to your plugins, write native.<name> = false
+           at the top of view.toml, above any [table] line. For example:
+           native.picker = false
+
+AI
+  ok       agent      claude-code  default
+  ok       session 1  running, agreed ACP version 1, 2 edits wait for review
+  ok       session 2  not started
+  ok       protocol   view speaks ACP version 1
+
+Variables
+  ok       VIEW_LOG  ~/view.log
+           view doctor variables lists every variable view reads
+
+Try
+  view without your config:
+    view --clean
+  your config without view:
+    ~/.local/view/libexec/view/nvim
+  if a window is drawn in the wrong place (docs/multigrid.md):
+    view --single-grid
+  the player, the browser and the agent's adapter, checked from a shell:
+    view doctor
+
+0 warnings, 0 problems
+"#;
 
     /// [`sample`] as it prints.
     const SAMPLE: &str = r#"view 0.1.0 doctor

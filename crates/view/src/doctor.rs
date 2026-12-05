@@ -5,7 +5,7 @@
 mod cli;
 pub(crate) mod facts;
 pub(crate) mod render;
-mod rows;
+pub(crate) mod rows;
 
 #[cfg(test)]
 pub(crate) use cli::{parse, part};

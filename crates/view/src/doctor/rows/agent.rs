@@ -3,9 +3,13 @@
 
 use std::path::Path;
 
-use super::super::facts::{Adapter, AgentFacts, Facts, Named};
+use view_core::native::ai_registry::SessionState;
+
+use super::super::facts::{
+    Adapter, AgentFacts, AgentSession, ConfigFile, Facts, Named, SessionFacts,
+};
 use super::super::{Part, Row, Section, Verdict};
-use super::{key, layer, row, tilde};
+use super::{answered, key, row, tilde};
 
 /// What the adapter row says while the adapter is not yet on the machine.
 const FETCHED_ON_FIRST_USE: &str = "view fetches it on first use: the first time the agent \
@@ -23,7 +27,7 @@ const OFF_SWITCH: &str = "[ai] enabled = false";
 /// agent that runs under them, and the protocol view speaks.
 pub(super) fn section(facts: &Facts, agent: &AgentFacts) -> Section {
     let home = facts.home.as_deref();
-    let source = key(facts, "ai.agent").map_or_else(String::new, |k| layer(&k.name, k.source));
+    let source = key(facts, "ai.agent").map_or_else(String::new, answered);
     let mut rows = Vec::new();
     if let Some(reason) = &agent.unreadable {
         rows.push(
@@ -35,7 +39,7 @@ pub(super) fn section(facts: &Facts, agent: &AgentFacts) -> Section {
     }
     match key(facts, "ai.enabled") {
         Some(enabled) if enabled.value == "false" => {
-            rows.push(row(Verdict::Ok, "agent", "off").from(layer(&enabled.name, enabled.source)));
+            rows.push(row(Verdict::Ok, "agent", "off").from(answered(enabled)));
         }
         _ => {
             rows.push(agent_row(agent, home).from(source));
@@ -59,6 +63,70 @@ pub(super) fn section(facts: &Facts, agent: &AgentFacts) -> Section {
         rows,
         note: None,
     }
+}
+
+/// The AI section of a session's report: whether the agent is on and what
+/// turned it off, each agent session and the version its agent agreed, and
+/// the protocol view speaks. In a remote session the agent is refused, since
+/// it would work on this machine's files.
+pub(super) fn live_section(facts: &Facts, session: &SessionFacts) -> Section {
+    let mut rows = Vec::new();
+    let unreadable = facts.config.ai_error.is_some()
+        || matches!(facts.config.file, ConfigFile::Unreadable { .. });
+    if !session.ai_enabled {
+        rows.push(match key(facts, "ai.enabled") {
+            _ if unreadable => row(Verdict::Warn, "agent", "off: [ai] could not be read")
+                .hinted("the Config section says why. The agent stays off until it is fixed"),
+            Some(enabled) => row(Verdict::Ok, "agent", "off").from(answered(enabled)),
+            None => row(Verdict::Ok, "agent", "off"),
+        });
+    } else if let Some(host) = &session.remote {
+        rows.push(row(
+            Verdict::Ok,
+            "agent",
+            format!("off in a remote session: the files are on {host}"),
+        ));
+    } else {
+        if let Some(agent) = key(facts, "ai.agent") {
+            rows.push(row(Verdict::Ok, "agent", agent.value.clone()).from(answered(agent)));
+        }
+        rows.extend(session.agents.iter().map(agent_session_row));
+    }
+    rows.push(row(
+        Verdict::Ok,
+        "protocol",
+        format!("view speaks ACP version {}", view_ai::PROTOCOL_VERSION),
+    ));
+    Section {
+        title: Part::Ai.title().to_owned(),
+        rows,
+        note: None,
+    }
+}
+
+/// The row for one agent session: where it stands, the version its agent
+/// agreed while it is ready, and the edits waiting on a decision.
+fn agent_session_row(agent: &AgentSession) -> Row {
+    let label = format!("session {}", agent.number);
+    let mut value = match (agent.state, agent.protocol) {
+        (SessionState::Active, Some(version)) => {
+            format!("running, agreed ACP version {version}")
+        }
+        (SessionState::Active, None) => "starting".to_owned(),
+        (SessionState::Crashed, _) => {
+            return row(Verdict::Warn, label, "stopped").hinted(
+                "the agent panel says why. :View ai dismiss takes the notice down, and the next \
+                 :View ai open starts the agent again",
+            );
+        }
+        _ => "not started".to_owned(),
+    };
+    match agent.pending_edits {
+        0 => {}
+        1 => value.push_str(", 1 edit waits for review"),
+        n => value.push_str(&format!(", {n} edits wait for review")),
+    }
+    row(Verdict::Ok, label, value)
 }
 
 /// The row naming the agent, a problem where it cannot start.

@@ -1097,6 +1097,9 @@ mod tests {
         fn select_buffer(&self, _buf: u64) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn show_report(&self, _lines: &[String]) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn list_far_tree(
             &self,
             _generation: u64,

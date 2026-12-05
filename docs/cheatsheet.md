@@ -438,6 +438,12 @@ browser, as listed above.
 
 Starting, listing and stopping sessions is in [`sessions.md`](sessions.md).
 
+## Setup report
+
+| Command | What it does |
+| --- | --- |
+| `:View doctor` | Opens what view found for this session in a tab of its own: your config, the editor, the terminal, the features and the agent. `:q` closes it. |
+
 ## Everything else
 
 view adds no other keys or `:View` commands. Keys view does not own go to Neovim

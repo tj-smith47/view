@@ -85,7 +85,10 @@ impl Frame {
 ///   `key_profile_report_requested`
 ///   (`update()` only records a `:View keys profile` flip or bare report
 ///   request here; `NativeSession` is what reissues the registration or
-///   reports, and no layer reads which profile is live), `cwd`,
+///   reports, and no layer reads which profile is live),
+///   `doctor_requested` (a `:View doctor` request the binary answers by
+///   sending the report to nvim, which reaches the screen through nvim's own
+///   redraw), `cwd`,
 ///   `remote_root` (read once when the tree opens, which keeps the root it
 ///   draws in its own state), `colorscheme`,
 ///   `detected_look` (what `panes = "auto"` answered and the variable that

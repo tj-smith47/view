@@ -508,7 +508,8 @@ AI agent failed to start: the agent speaks protocol version 2 and view speaks ve
 ```
 
 The panel's error row shows the same reason. `view doctor ai` prints the
-version view speaks.
+version view speaks. `:View doctor` shows the version each agent in the session
+agreed, and in a remote session that the agent is off.
 
 With `VIEW_LOG` set (see [debugging](debugging.md)), the line for each
 session that starts names the version its agent agreed to:

@@ -950,6 +950,19 @@ Try
         files
     }
 
+    /// A session's report is built on the event loop, so the facts it is
+    /// built from are read off the session and ask the machine nothing.
+    #[test]
+    fn the_live_facts_read_no_process_state() {
+        use view_test_support::rust_source::{blank_non_code, without_test_modules};
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/doctor/facts/live.rs");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let code = blank_non_code(&without_test_modules(&source));
+        assert!(code.contains("fn live("), "the walk read nothing");
+        assert_eq!(process_state_named(&code), None, "{}", path.display());
+    }
+
     #[test]
     fn the_report_and_the_renderer_read_no_process_state() {
         use view_test_support::rust_source::{blank_non_code, without_test_modules};

@@ -8,12 +8,12 @@ use view_native::browser::detect::{notice, Detection};
 
 use super::super::facts::{Facts, Libmpv, MediaFacts};
 use super::super::{Part, Row, Section, Seen, Verdict};
-use super::{key, layer, row, tilde};
+use super::{answered, key, row, tilde};
 
 /// `key`'s value in `facts` and the word for the layer that answered it,
 /// or `None` where the facts carry no such key.
 fn setting(facts: &Facts, name: &str) -> Option<(String, String, Source)> {
-    key(facts, name).map(|k| (k.value.clone(), layer(&k.name, k.source), k.source))
+    key(facts, name).map(|k| (k.value.clone(), answered(k), k.source))
 }
 
 /// A section titled for `part` holding `rows`.

@@ -24,6 +24,57 @@ fn trusted(model: Model) -> Model {
     model
 }
 
+fn doctor(model: &mut Model, verb: &str) -> Vec<crate::msg::Effect> {
+    update(
+        model,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "doctor".to_string(),
+            verb: verb.to_string(),
+        },
+    )
+}
+
+/// The report is built and shown by the binary from what the session
+/// holds, so the core only asks for it: no overlay opens, nothing is
+/// toasted and no effect leaves.
+#[test]
+fn view_doctor_asks_for_the_report_and_does_nothing_else() {
+    for verb in ["open", ""] {
+        let mut m = Model::new();
+        let before = m.engine.messages.entries.len();
+        let overlays = m.overlays().len();
+        let effects = doctor(&mut m, verb);
+        assert!(m.doctor_requested, "{verb:?}");
+        assert!(effects.is_empty(), "{verb:?}: {effects:?}");
+        assert_eq!(m.overlays().len(), overlays, "{verb:?}: no overlay opens");
+        assert_eq!(
+            m.engine.messages.entries.len(),
+            before,
+            "{verb:?}: no toast"
+        );
+    }
+}
+
+/// A section word belongs to the shell command, so the session names that
+/// command and asks for no report.
+#[test]
+fn view_doctor_with_a_section_names_the_shell_command() {
+    for section in crate::native::mappings::DOCTOR_SECTIONS {
+        let mut m = Model::new();
+        let before = m.engine.messages.entries.len();
+        let _ = doctor(&mut m, section);
+        assert!(!m.doctor_requested, "{section}");
+        assert_eq!(m.engine.messages.entries.len(), before + 1, "{section}");
+        let entry = m.engine.messages.entries.last().expect("a notice");
+        let text: String = entry.content().iter().map(|(_, t)| t.as_str()).collect();
+        assert!(
+            text.contains(&format!("view doctor {section}")),
+            "{section}: {text}"
+        );
+    }
+}
+
 /// The agent runs on this machine and works in this machine's folder, so a
 /// remote session refuses it with a notice saying why, and opens nothing.
 #[test]

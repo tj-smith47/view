@@ -2326,6 +2326,13 @@ pub enum RpcCall {
     SelectBuffer {
         buf: u64,
     },
+    /// Shows `lines`, the `:View doctor` report, in a read-only scratch
+    /// buffer named `view://doctor` in a tab of its own, reusing the buffer
+    /// and its window while either is open. Fire-and-forget on
+    /// [`SelectTab`](Self::SelectTab)'s terms.
+    ShowReport {
+        lines: Vec<String>,
+    },
     /// Forwards one mouse event via `nvim_input_mouse`.
     ///
     /// `row`/`col` are coordinates inside `grid`, which the mouse routing

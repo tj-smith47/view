@@ -24,6 +24,7 @@ pub(crate) mod native_window;
 mod open_at;
 mod open_handoff;
 mod picked;
+mod report;
 mod window_status;
 
 pub use lifecycle::{
@@ -5129,6 +5130,27 @@ mod tests {
                  press that reaches nvim"
             );
         }
+    }
+
+    #[test]
+    fn a_report_sends_its_lines_as_one_argument_beside_the_constant_chunk() {
+        let (h, cap_rx) = fake_peer_replying_with(Value::Nil);
+        h.show_report(&["view doctor".to_owned(), String::new()])
+            .unwrap();
+        let (method, params) = cap_rx
+            .recv_timeout(view_test_support::host_deadline(Duration::from_secs(2)))
+            .unwrap();
+        assert_eq!(method, "nvim_exec_lua");
+        assert_eq!(
+            params,
+            vec![
+                Value::from(report::SHOW_REPORT_CHUNK),
+                Value::Array(vec![Value::Array(vec![
+                    Value::from("view doctor"),
+                    Value::from("")
+                ])])
+            ]
+        );
     }
 
     #[test]

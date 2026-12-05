@@ -234,6 +234,23 @@ fn quitting_a_far_session_removes_its_socket_and_pid_file() {
     assert_forwards_ended(&far, &view);
 }
 
+/// `:View doctor` in a remote session shows the report for that session:
+/// the editor on the far host, and the agent off.
+#[test]
+fn view_doctor_in_a_far_session_names_the_host_and_the_agent_off() {
+    let far = Far::new("far-doctor");
+    let mut guard = far.guard("work");
+    let mut view = far.launch("far-doctor", &["--remote", "devbox", "--session", "work"]);
+    view.assert_shows(MARKER);
+    let _ = guard.pid().expect("the far session wrote its server's pid");
+    view.type_keys(":View doctor\r");
+    view.assert_shows("nvim on devbox");
+    view.type_keys("/remote session\r");
+    view.assert_shows("off in a remote session: the files are on devbox");
+    view.type_keys(":qa!\r");
+    assert_eq!(view.exit_code(), 0, "a quit is a clean exit");
+}
+
 #[test]
 fn the_far_list_shows_a_detached_session_and_its_unsaved_text() {
     let far = Far::new("far-list");

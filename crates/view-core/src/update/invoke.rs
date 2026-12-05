@@ -206,6 +206,24 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
     if feature == "browser" {
         return browser::invoke(model, &verb);
     }
+    // the report reads what the launch worked out and what the session
+    // has seen, which the binary keeps, so the core only asks for it
+    if feature == "doctor" {
+        if verb.is_empty() || verb == "open" {
+            model.doctor_requested = true;
+            return Vec::new();
+        }
+        if crate::native::mappings::DOCTOR_SECTIONS.contains(&verb.as_str()) {
+            model.dirty = true;
+            return model.engine.record_native_notice(
+                format!(
+                    "view: :View doctor shows the whole report. For one section, run \
+                     view doctor {verb} in a shell"
+                ),
+                false,
+            );
+        }
+    }
     // a bare `:View` asks for nothing, and nvim's completion for
     // `:View` lists every registered form, so the line reopened
     // with the command name puts that list one `<Tab>` away. Any

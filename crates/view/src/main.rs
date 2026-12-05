@@ -796,24 +796,29 @@ fn note_unread_config(
     ));
 }
 
+/// The agent `ai`, `[ai]` as [`seed_ai_enabled`] resolved it, names, or
+/// the default agent where it could not be read.
+pub(crate) fn ai_agent(ai: &Result<view_ai::AiConfig, String>) -> view_ai::AgentSpec {
+    ai.as_ref().map_or_else(
+        |_| view_ai::AiConfig::default().agent_spec().clone(),
+        |cfg| cfg.agent_spec().clone(),
+    )
+}
+
 /// Resolves `[ai]` from `view.toml` into `model.ai_enabled` and the width
-/// the panel opens at (`model.ai_panel_width_pct`), returning
-/// whatever notice a broken config owes the user alongside which agent
-/// `[ai]` names -- the same resolution `ai_worker::AiWorker` is later built
-/// from, read once here rather than a second time at that call site so the
-/// two can never disagree about what one `view.toml` said.
+/// the panel opens at (`model.ai_panel_width_pct`). Returns the notices a
+/// broken config owes the user, and `[ai]` as it resolved or why it could
+/// not be read, on one line. `ai_worker::AiWorker` and `:View doctor` are
+/// both built from this one resolution, so the two read the same
+/// `view.toml`.
 ///
-/// Hoisted out of `main` so the fail-closed leg -- the one that rots
-/// silently, since a broken `[ai]` table is rare in practice -- is
-/// assertable directly rather than only by reading the match arm. Diverges
-/// from `AiConfig::resolve`'s own "no file is the full experience" contract
-/// on one path: a file that exists but cannot be read or parsed fails
-/// toward disabled rather than the enabled default the successful case
-/// leaves it at, so a broken config can only ever narrow what a user's
-/// untouched `view.toml` already granted, never silently widen it. The
-/// agent spec returned on that path is `AiConfig::default`'s, which is
-/// never acted on: `model.ai_enabled` is false, so nothing ever asks the
-/// worker to spawn.
+/// A file that exists and cannot be read or parsed turns the agent off,
+/// where a missing file leaves it on (`AiConfig::resolve`'s default). A
+/// broken config can narrow what an untouched `view.toml` grants and can
+/// never widen it. The worker is then built with [`ai_agent`]'s fallback,
+/// which nothing acts on: `model.ai_enabled` is false, so nothing asks the
+/// worker to spawn. The function stands apart from `main` so that path is
+/// tested directly.
 ///
 /// `clean` carries `--clean` across the crate boundary the key registry
 /// cannot: `[ai]`'s two keys are resolved by the crate that parses that
@@ -825,7 +830,7 @@ fn seed_ai_enabled(
     clean: bool,
     env: &dyn Fn(&str) -> Option<String>,
     model: &mut Model,
-) -> (Vec<Effect>, view_ai::AgentSpec) {
+) -> (Vec<Effect>, Result<view_ai::AiConfig, String>) {
     match view_ai::AiConfig::resolve_with(config_path, clean, env) {
         Ok(cfg) => {
             model.ai_enabled = cfg.enabled();
@@ -848,7 +853,6 @@ fn seed_ai_enabled(
                 ),
             );
             model.ai_review_open_target = cfg.review_open_target();
-            let agent = cfg.agent_spec().clone();
             // a width or an open target that could not be read never fails
             // the table (see `resolve_panel_width`): failing it here would
             // answer a mistyped percentage by turning the agent off for
@@ -863,7 +867,7 @@ fn seed_ai_enabled(
                 .chain(cfg.notices().iter().cloned())
                 .flat_map(|notice| model.engine.record_native_notice(notice, false))
                 .collect();
-            (effects, agent)
+            (effects, Ok(cfg))
         }
         Err(err) => {
             model.ai_enabled = false;
@@ -873,7 +877,7 @@ fn seed_ai_enabled(
                 ),
                 false,
             );
-            (effects, view_ai::AiConfig::default().agent_spec().clone())
+            (effects, Err(doctor::facts::ai_error_line(&err)))
         }
     }
 }
@@ -1231,13 +1235,16 @@ fn start() -> Result<()> {
     let mut attach = startup::attach_in_background(cfg);
     // a key is named by the terminfo entry the editor itself would read, and
     // which directories it reads is fixed when that editor was built
-    if remote.is_none() {
-        let path_var = std::env::var_os("PATH");
-        let path_ext = std::env::var_os("PATHEXT");
-        if let Some(engine) = on_path::locate(&engine_bin, path_var.as_deref(), path_ext.as_deref())
-        {
-            view_tui::search_terminfo_as(&engine);
-        }
+    let engine_found = remote
+        .is_none()
+        .then(|| {
+            let path_var = std::env::var_os("PATH");
+            let path_ext = std::env::var_os("PATHEXT");
+            on_path::locate(&engine_bin, path_var.as_deref(), path_ext.as_deref())
+        })
+        .flatten();
+    if let Some(engine) = &engine_found {
+        view_tui::search_terminfo_as(engine);
     }
 
     let (raw_tx, msg_rx) = mpsc::sync_channel(startup::MSG_CHANNEL_CAPACITY);
@@ -1415,12 +1422,13 @@ fn start() -> Result<()> {
     // choice, so cold start can already paint last session's colors --
     // last session under *this* colorscheme's -- before nvim answers
     // `ui_attach` with its own `default_colors_set`
-    let (ai_seed_effects, ai_agent) = seed_ai_enabled(
+    let (ai_seed_effects, ai) = seed_ai_enabled(
         config_path.as_deref(),
         cli.clean,
         &|name| std::env::var(name).ok(),
         &mut model,
     );
+    let ai_agent = ai_agent(&ai);
     pre_executor_effects.extend(ai_seed_effects);
 
     // seeded before the cache read below, which is keyed on it, and read
@@ -1639,6 +1647,14 @@ fn start() -> Result<()> {
     for eff in load_effects {
         let _ = executor.run(eff);
     }
+    native.set_launch(doctor::facts::launch(
+        &cli,
+        &resolved,
+        (config_path.as_deref(), config_error.as_ref()),
+        ai,
+        term.caps_source(),
+        (engine_bin, engine_found, &engine.api_info),
+    ));
     // built alongside it, for the same reason: a config that sets a
     // colorscheme has already fired the bridge's own autocmd by now
     let mut theme_bridge =
@@ -4364,8 +4380,8 @@ mod tests {
         );
         assert!(effects.is_empty(), "{effects:?}");
         assert_eq!(
-            agent,
-            view_ai::AgentSpec::Id("claude-code".to_string()),
+            agent.unwrap().agent_spec(),
+            &view_ai::AgentSpec::Id("claude-code".to_string()),
             "the absent-config default must resolve the same agent AiConfig::default names"
         );
     }
@@ -4399,8 +4415,8 @@ mod tests {
         assert!(effects.is_empty(), "{effects:?}");
         assert!(model.ai_enabled);
         assert_eq!(
-            agent,
-            view_ai::AgentSpec::Command(vec!["my-agent".to_string(), "--flag".to_string()])
+            agent.unwrap().agent_spec(),
+            &view_ai::AgentSpec::Command(vec!["my-agent".to_string(), "--flag".to_string()])
         );
     }
 }

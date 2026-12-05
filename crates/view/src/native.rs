@@ -53,6 +53,9 @@ pub(crate) enum Stage {
     /// The bound on input held because it could begin a key not yet
     /// registered elapsed, for the hold armed with `generation`.
     HoldExpired { generation: u64 },
+    /// `Msg::FeatureInvoke { feature: "doctor", .. }` reached `update()`,
+    /// which may have set `model.doctor_requested`.
+    Doctor,
 }
 
 /// How long input that could begin a key the takeover left for the
@@ -80,6 +83,7 @@ pub(crate) fn stage(msg: &Msg) -> Stage {
         Msg::MappingsClaimed { .. } => Stage::Claims,
         Msg::CapsUpgraded(_) => Stage::CapsUpgraded,
         Msg::FeatureInvoke { feature, .. } if feature == "keys" => Stage::ProfileFlip,
+        Msg::FeatureInvoke { feature, .. } if feature == "doctor" => Stage::Doctor,
         Msg::ChordHoldExpired { generation } => Stage::HoldExpired {
             generation: *generation,
         },
@@ -255,6 +259,9 @@ pub(crate) struct NativeSession {
     /// The keys the newest registration holds, until the terminal reader
     /// takes them ([`Self::take_registered_keys`]).
     registered_keys: Option<Vec<String>>,
+    /// What the launch worked out that `:View doctor` reports, set once
+    /// after the attach ([`Self::set_launch`]).
+    launch: Option<crate::doctor::facts::Launch>,
 }
 
 /// One write to the first-run record.
@@ -512,6 +519,7 @@ impl NativeSession {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            launch: None,
         };
         (session, effects)
     }
@@ -537,6 +545,19 @@ impl NativeSession {
         self.held_input.clear();
         self.hold_lifted = false;
         self.takeover_sent = None;
+    }
+
+    /// Keeps what the launch worked out, for `:View doctor` to report.
+    pub(crate) fn set_launch(&mut self, launch: crate::doctor::facts::Launch) {
+        self.launch = Some(launch);
+    }
+
+    /// Records the version `api`, a replacement editor's handshake, reports,
+    /// so `:View doctor` names the editor attached now.
+    pub(crate) fn note_engine(&mut self, api: &view_engine::ApiInfo) {
+        if let Some(launch) = &mut self.launch {
+            launch.version = crate::doctor::facts::engine_version(api);
+        }
     }
 
     /// Whether the hold is in force: from the takeover that left the keys
@@ -759,6 +780,7 @@ impl NativeSession {
             }
             Stage::CapsUpgraded | Stage::ProfileFlip => self.reissue_mappings(model, stage),
             Stage::HoldExpired { .. } => Vec::new(),
+            Stage::Doctor => self.report_doctor(model),
         }
     }
 
@@ -857,6 +879,27 @@ impl NativeSession {
             view_native::config::profile_report_value(self.profile, marker)
         );
         model.engine.record_native_notice(text, false)
+    }
+
+    /// `:View doctor`: the report for this session, built from what the
+    /// launch kept and what the session holds now, the takeovers the editor
+    /// answered included, sent to the engine to show in a tab of its own.
+    /// The lines are the text `view doctor` prints in a shell. Asks the
+    /// machine and the terminal nothing, and the engine only to show it.
+    fn report_doctor(&self, model: &mut Model) -> Vec<Effect> {
+        if !std::mem::take(&mut model.doctor_requested) {
+            return Vec::new();
+        }
+        let Some(launch) = &self.launch else {
+            return Vec::new();
+        };
+        let handovers = report(&self.plan, model.claimed_keys(), registry::features());
+        let facts =
+            crate::doctor::facts::live(launch, model, &handovers, self.handed_over, self.profile);
+        let text = crate::doctor::render::text(&crate::doctor::rows::report(&facts, None));
+        vec![Effect::Rpc(RpcCall::ShowReport {
+            lines: text.lines().map(str::to_owned).collect(),
+        })]
     }
 
     /// Builds this session's default-map registration: the plan's own
@@ -1195,6 +1238,7 @@ impl NativeSession {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            launch: None,
         }
     }
 
@@ -1235,6 +1279,7 @@ impl NativeSession {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            launch: None,
         }
     }
 
@@ -1630,6 +1675,7 @@ mod tests {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            launch: None,
         };
         let mut m = model();
         let specs = startup_specs(&mut session, &mut m);
@@ -1754,6 +1800,7 @@ mod tests {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            launch: None,
         };
         let mut m = model();
         let effects = unbatched(session.follow_up(&mut m, Stage::VimEnter));
@@ -3201,6 +3248,55 @@ dvr_scrub = \"<F5>\"
             !m.key_profile_report_requested,
             "the flag must be cleared once the report is recorded"
         );
+    }
+
+    /// `:View doctor` reaches the binary as [`Stage::Doctor`] with
+    /// [`Model::doctor_requested`] set: the follow-up sends the engine one
+    /// report, the same 80-column text `view doctor` prints, and writes
+    /// nothing to the notification history. A second pass with the flag
+    /// cleared sends nothing.
+    #[test]
+    fn a_requested_report_is_sent_to_the_engine_once_as_the_shell_prints_it() {
+        let mut session = NativeSession {
+            handed_over: true,
+            ..NativeSession::all_enabled(7, None)
+        };
+        let launch = crate::doctor::facts::sample_launch();
+        session.set_launch(launch.clone());
+        let mut m = model();
+        let msg = Msg::FeatureInvoke {
+            generation: None,
+            feature: "doctor".to_string(),
+            verb: String::new(),
+        };
+        let stage = stage(&msg);
+        assert!(stage == Stage::Doctor);
+        let _ = view_core::update::update(&mut m, msg);
+        let toasts = m.engine.messages.entries.len();
+        let history = m.engine.toast_history.pushed();
+        let effects = session.follow_up(&mut m, stage);
+        assert!(!m.doctor_requested, "the request is answered once");
+        let handovers = report(&session.plan, m.claimed_keys(), registry::features());
+        let facts = crate::doctor::facts::live(&launch, &m, &handovers, true, session.profile);
+        let want: Vec<String> =
+            crate::doctor::render::text(&crate::doctor::rows::report(&facts, None))
+                .lines()
+                .map(str::to_owned)
+                .collect();
+        match effects.as_slice() {
+            [Effect::Rpc(RpcCall::ShowReport { lines })] => assert_eq!(lines, &want),
+            other => panic!("one report, got {other:?}"),
+        }
+        assert!(want[0].starts_with("view ") && want[0].ends_with(" doctor"));
+        assert_eq!(m.engine.messages.entries.len(), toasts, "never toasted");
+        assert_eq!(
+            m.engine.toast_history.pushed(),
+            history,
+            "nothing in the history"
+        );
+
+        let again = session.follow_up(&mut m, Stage::Doctor);
+        assert!(again.is_empty(), "{again:?}");
     }
 
     /// A record write stalled on a disk that never answers holds quitting
