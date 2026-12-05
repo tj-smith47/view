@@ -276,23 +276,23 @@ loads.
 
 ## Placing a surface
 
-The file tree, the agent panel, the palette and the notification stream
-each have their own `[ui.surfaces.<id>]` table, with a `placement`, an
-`anchor` and a `size`. `placement` `"overlay"` floats the surface over
-your buffer. `"windowed"` gives it a window of its own in nvim's layout,
-so your buffers make room for it and every window command reaches it.
-Under tiles, a surface at a side edge frames on the same rows and edge
-column as the tiles beside it in both placements. The palette is the one
-surface that takes its own band without a window number: it covers the
-rows at its anchored edge while `:` is open, and your buffers stay exactly
-where they were under it. A window command lands on the buffer you were
-already in, and `:` opens the band the same way it opens the centred
-palette. `anchor` is the edge, or for the notification stream's toast
-stack the corner, it opens at, and its own accepted words and default
-change with `placement`: a centred float has no centred window to become,
-and a corner toast stack has no corner tile. `size` is its share of the
-terminal; whether the same number reaches both placements or windowed alone
-depends on the surface, named below.
+The file tree, the agent panel, the palette, the notification stream, the
+picture viewer, the media player and the browser each have their own
+`[ui.surfaces.<id>]` table, with a `placement`, an `anchor` and a `size`.
+`placement` `"overlay"` floats the surface over your buffer. `"windowed"`
+gives it a window of its own in nvim's layout, so your buffers make room
+for it and every window command reaches it. Under tiles, a surface at a
+side edge frames on the same rows and edge column as the tiles beside it in
+both placements. The palette is the one surface that takes its own band
+without a window number: it covers the rows at its anchored edge while `:`
+is open, and your buffers stay exactly where they were under it. A window
+command lands on the buffer you were already in, and `:` opens the band the
+same way it opens the centred palette. `anchor` is the edge, or for the
+notification stream's toast stack the corner, it opens at, and its own
+accepted words and default change with `placement`: a centred float has no
+centred window to become, and a corner toast stack has no corner tile.
+`size` is its share of the terminal; whether the same number reaches both
+placements or windowed alone depends on the surface, named below.
 
 ```toml
 [ui.surfaces.tree]
@@ -327,6 +327,15 @@ anchor = "top-right"         # default: "top-right" overlay, "right" windowed.
 size = 30                    # percent of the terminal width (left/right) or
                               # height (top/bottom). Windowed only: the
                               # overlay history opens at a fixed size
+
+[ui.surfaces.browser]        # [ui.surfaces.image] and [ui.surfaces.media]
+                              # take the same keys and defaults
+placement = "overlay"
+anchor = "center"            # default: "center" overlay, "right" windowed.
+                              # overlay: center
+                              # windowed: left | right | top | bottom
+size = 70                    # percent of the terminal. Default: 70 overlay,
+                              # 50 windowed
 ```
 
 `[native] tree_width` is `[ui.surfaces.tree] size` under its older name,
@@ -378,6 +387,40 @@ have seen, newest at the top. Top or bottom opens a short, wide ticker
 instead, `winfixheight`-pinned so a split beside it cannot steal its rows.
 Either shape shortens each entry's timestamp to `HH:MM:SS` once its own
 tile is too narrow for the full date to fit beside the message.
+
+## Tile kinds
+
+Each tile view draws has its own `[ui.surfaces.<id>]` table. Every one
+floats by default, and `placement = "windowed"` gives it a window of its
+own. A windowed palette takes a band at its edge in place of a window,
+as [Placing a surface](#placing-a-surface) says.
+
+| tile | opens with | table | `:restart` | `:connect` | `:detach` |
+| --- | --- | --- | --- | --- | --- |
+| the file tree | `<Space>e` | `[ui.surfaces.tree]` | stays in its window | closes | closes |
+| the agent panel | `<Space>ai` | `[ui.surfaces.agent]` | stays in its window | closes | closes |
+| the message history | `<Space>fm` | `[ui.surfaces.notifications]` | stays in its window | closes | closes |
+| the palette | `:` or `<Space><Space>` | `[ui.surfaces.palette]` | opens with the next `:` | opens with the next `:` | opens with the next `:` |
+| the picture viewer | opening a picture | `[ui.surfaces.image]` | stays in its window | closes | closes |
+| the media player | opening audio or video | `[ui.surfaces.media]` | stays, playing | stays, playing | stays, playing |
+| the browser | `:View browser open` | `[ui.surfaces.browser]` | stays, on its page | stays, on its page | stays, on its page |
+
+A picture, a song or a video opens from the command line, the file tree or
+the picker. `:detach` in the table is the one in a session that is not
+detachable, where view stays attached, and a `:connect` that is refused or
+goes unanswered counts as one. `:connect` covers a guest going back to its
+session's editor as well.
+
+- A tile in a window of its own that stays opens its window again in the
+  editor view shows after.
+- Floating, the file tree, the message history and the picture viewer close
+  at all three.
+- The media player and the browser stay floating or windowed, in the order
+  they stood. The music plays on and the page stays loaded.
+
+The keys of the picture viewer, the media player and the browser are in
+[keymaps.md](keymaps.md#the-picture-viewer), and the browser has a page
+of its own, [browser.md](browser.md).
 
 ## Where notices appear
 

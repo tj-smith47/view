@@ -164,7 +164,7 @@ you pass with `--ssh-opt` is used in place of view's own.
 | `:View session detach` | view closes and the editor keeps running. The terminal shows the command that comes back. |
 | `:detach` | the same as `:View session detach` |
 | `:restart` | the editor restarts and view shows the restarted one, still under the session's name. `--list` and `--kill` reach it. The tree, the agent panel, the message history, the picture viewer, the player and the browser open again in it where each had a window of its own. |
-| `:connect PATH` | this view moves to the editor at `PATH`. A notice says the session keeps running, and `:detach` there brings you back to it. |
+| `:connect PATH` | this view moves to the editor at `PATH`. A notice says the session keeps running, and `:detach` there brings you back to it. The player and the browser come along, still playing and on the same page. |
 | `:q` or `:qa!` in the editor `:connect` reached | that editor quits and view goes back to the session. The same happens when that editor dies. |
 | `:cq 3` in the editor `:connect` reached | that editor quits and view exits with status 3. The session keeps running, and the terminal shows the command that comes back. |
 | `:connect! PATH` | the session's editor quits as nvim's `:connect!` makes it, and its unsaved text goes with it. A notice names the files. The session has ended, and a quit in the editor at `PATH` ends view. |
@@ -178,6 +178,8 @@ line below, and `:detach` leaves view attached and says the second:
 This session is not detachable. Start it with view --detachable.
 This session is not detachable; view stayed attached. Start it with view --detachable.
 ```
+
+The player and the browser stay open, still playing and on the same page.
 
 In a session on another machine, `:connect PATH` is refused, because the path
 names a socket on this machine:

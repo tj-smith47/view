@@ -264,6 +264,68 @@ While you review an agent's edit (these work only in the reviewed file):
 | `]c` (`:View review next`) | Jumps to the next hunk awaiting a decision. |
 | `[c` (`:View review prev`) | Jumps to the previous hunk awaiting a decision. |
 
+## Pictures, music and video
+
+A picture, a song or a video you open from the command line, the file tree or
+the picker opens in a tile beside your code.
+
+While the picture viewer has your keys:
+
+| Key | What it does |
+| --- | --- |
+| `n` | Shows the next picture. |
+| `p` | Shows the previous picture. |
+| `q` | Closes the viewer. |
+| `<Esc>` | Closes the viewer. In a window of its own, it takes you back to the window you came from. |
+
+While the media player has your keys:
+
+| Key | What it does |
+| --- | --- |
+| `<Space>` | Pauses, or plays. |
+| `<Left>` | Goes back 5 seconds. |
+| `<Right>` | Goes forward 5 seconds. |
+| `<Up>` | Goes forward a minute. |
+| `<Down>` | Goes back a minute. |
+| `9` | Turns the volume down. |
+| `0` | Turns the volume up. |
+| `m` | Mutes, or unmutes. |
+| `n` or `>` | Plays the next file. |
+| `p` or `<` | Plays the previous file. |
+| `q` | Stops and closes the player. |
+| `<Esc>` | Stops and closes the player. In a window of its own, it takes you back to the window you came from. |
+
+## The browser
+
+`[browser] enabled = false` turns the browser off. The whole page is
+[`browser.md`](browser.md).
+
+| Command | What it does |
+| --- | --- |
+| `:View browser open ADDRESS` | Opens the address in the browser tile. With no address it opens `[browser] home`. |
+| `:View browser` or `:View browser focus` | Puts your keys in the tile, opening it when it is closed. |
+| `:View browser close` | Stops the browser and closes the tile. |
+
+While the browser has your keys:
+
+| Key | What it does |
+| --- | --- |
+| `j` | Scrolls down. |
+| `k` | Scrolls up. |
+| `<C-d>` | Scrolls half a screen down. |
+| `<C-u>` | Scrolls half a screen up. |
+| `gg` | Scrolls to the top of the page. |
+| `G` | Scrolls to the bottom of the page. |
+| `f` | Shows a label over every link, button and field on screen. Type a label to click it. |
+| `i` | Types into the page. Every key goes to it until `<Esc>`. |
+| `o` | Opens an address you type on the tile's bottom edge. `<CR>` opens it and `<Esc>` drops it. |
+| `H` | Goes back a page. |
+| `L` | Goes forward a page. |
+| `r` | Loads the page again. |
+| `yy` | Copies the page's address to your clipboard. |
+| `q` | Closes the browser. |
+| `<Esc>` | Closes the browser. In a window of its own, it takes you back to the window you came from. |
+
 ## Messages
 
 | Key or command | What it does |
@@ -355,7 +417,8 @@ When view asks whether to branch:
 ## Clipboard
 
 view adds no clipboard keys of its own. `y` copies the selected row inside the
-message history and the key log, as listed above.
+message history and the key log, and `yy` copies the page's address in the
+browser, as listed above.
 
 ## Sessions
 

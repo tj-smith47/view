@@ -1322,12 +1322,16 @@ mod tests {
     #[test]
     fn browser_keys_table_matches_the_docs() {
         let table = render_browser_keys();
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keymaps.md");
-        let text = std::fs::read_to_string(&path).expect("docs/keymaps.md must be readable");
-        assert!(
-            text.contains(&table),
-            "docs/keymaps.md is stale, it must carry:\n{table}"
-        );
+        for page in ["keymaps.md", "browser.md"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs")
+                .join(page);
+            let text = std::fs::read_to_string(&path).expect("the page must be readable");
+            assert!(
+                text.contains(&table),
+                "docs/{page} is stale, it must carry:\n{table}"
+            );
+        }
     }
 
     /// The media tile's table, pinned the same way as the picker's.

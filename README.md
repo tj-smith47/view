@@ -137,7 +137,7 @@ the page, `H` and `L` go back and forward, and a click lands where you
 point. A page with a light and a dark look shows the one that matches your
 theme. It runs a Chromium-family browser you already have, with a fresh
 private profile each time unless you ask to keep one. See
-[`docs/keymaps.md`](docs/keymaps.md#the-browser).
+[`docs/browser.md`](docs/browser.md).
 
 **Fast where you feel it.** Launch, keypress and scroll are measured with
 your config loaded. See [Performance](#performance).
