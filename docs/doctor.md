@@ -2,14 +2,17 @@
 
 `view doctor` lists what view finds on this machine: the config it reads, the
 editor it runs, what the terminal can show, which of view's own features are
-on, the agent, the media player, the browser and the environment variables view
-reads. Each row that needs attention carries the line that fixes it.
+on, the agent, the media player, the browser, the ssh client and the
+environment variables view reads. Each row that needs attention carries the line
+that fixes it. `view doctor --remote host` checks another machine before you
+open a session on it.
 
 ```sh
 view doctor
 view doctor config
 view doctor engine --nvim-bin /opt/nvim/bin/nvim
 view doctor --clean
+view doctor --remote ada@mbp
 ```
 
 The word `doctor` comes first. view's own flags follow it, before or after the
@@ -18,10 +21,12 @@ names the file it reads, `--clean` reads no config at all, `--nvim-bin` names
 the editor, `--tier` names the terminal's level. The report starts no session,
 and the editor it asks for a version reads no config.
 
-The flags that reach another machine, another session or another report do not
-combine with `doctor`: `--remote`, `--connect`, `--list`, `--kill`,
-`--ssh-port`, `--ssh-opt`, `--print-caps` and `--print-clipboard`. Each is
-refused with status 2.
+The flags that reach another session or another report do not combine with
+`doctor`: `--connect`, `--list`, `--kill`, `--print-caps` and
+`--print-clipboard`. Each is refused with status 2. `--ssh-port` and `--ssh-opt`
+go with `--remote`, and are refused with status 2 without it. A `--remote` that
+is a section word is refused with status 2 as well: the section word comes
+first, as in `view doctor engine --remote HOST`.
 
 `doctor` is a command only as the first word. A file named `doctor` opens with
 `view ./doctor` or `view -- doctor`.
@@ -39,9 +44,10 @@ One word after `doctor` prints one section:
 | `ai` | the agent, what it needs to run and the protocol view speaks |
 | `media` | the player, libmpv, where video plays and the sound outputs |
 | `browser` | the browser the browser tile starts |
+| `remote` | the ssh client, and the machine `--remote` names |
 | `variables` | every environment variable view reads |
 
-With no word, the report prints all eight and then the Try lines. Any other word
+With no word, the report prints all nine and then the Try lines. Any other word
 is refused with the list above, and the run exits with status 2.
 
 ## Verdicts
@@ -212,6 +218,113 @@ AI
 | `page` | `pixels` or `half blocks`, how the tile draws the page in this terminal | |
 | `profile` | `ephemeral` or `persistent`, from `[browser] profile` | |
 
+## Remote
+
+| Row | What it means | What to do |
+|---|---|---|
+| `ssh` | the ssh client a remote session runs, found on `PATH` | a `note` without `--remote`, a `PROBLEM` with it: install the OpenSSH client, which on Windows is the optional feature OpenSSH Client |
+| `connection` | with `--remote`: whether the host answered | a `PROBLEM` names what went wrong, with the `ssh` line to run by hand. A `warn` means the host answered later than a session started with `view --remote` waits |
+
+`view doctor --remote host` connects to the host the way a session does, with
+the same `--ssh-port` and `--ssh-opt`, and asks the editor there for its
+version. The section words work with it: `view doctor --remote host engine`
+prints the editor on that host alone. Only the Engine and Remote sections
+connect to the host.
+
+With `--remote`, the Engine section describes the editor on the host. Its
+`editor` row reads `nvim on host`, with `--nvim-bin` naming that editor, and its
+`version` row compares the version with the one view is tested with, the way
+the row does for this machine. The Media and AI sections say media and the
+agent are off in a remote session. Config, Terminal, Features, Browser and
+Variables describe this machine. The Try lines name the host.
+
+A session logs in without a prompt, and so does the report, so ssh never waits
+on a password or a host key. When ssh cannot connect or log in, the
+`connection` row quotes the last line ssh wrote, lists the usual causes and
+gives the `ssh` line to run by hand.
+
+A session started with `view --remote` gives up after 5 seconds. One started
+with `--detachable` or `--session` gives up after 15 seconds. The report waits
+15 seconds, and a host that gives no answer by then is reported as silent. A
+host that answers after 5 seconds is a `warn`.
+
+When the connection fails, the `editor` row is a `note` that points at the
+Remote section, and the connection is the one problem. When the host answers
+and its editor fails to run, the connection is `ok` and the `editor` row is the
+problem. It names the exit status, or the signal that ended the editor, with
+the line that runs the editor there by hand.
+
+ssh runs the editor in a shell that does not read your shell profile, so an
+`nvim` that only your profile puts on `PATH` is not found. Homebrew's on a Mac
+is the common case, and `--nvim-bin /opt/homebrew/bin/nvim` names it.
+
+The report prints nothing the far machine writes. It reads the version from
+the editor's answer and says everything else in its own words. The one line it
+quotes from ssh has every control and text-direction character taken out.
+
+A host that answers. These are the Engine, AI, Media, Remote and Try sections of
+the full report:
+
+```text
+Engine
+  ok       editor   nvim on ada@mbp  PATH
+  ok       version  v0.12.4, the version this release is tested with
+  ok       layout   multigrid        default  predicted
+
+AI
+  ok       agent     off in a remote session: the files are on ada@mbp  predicted
+  ok       protocol  view speaks ACP version 1
+
+Media
+  ok       media  off in a remote session: the files are on ada@mbp  predicted
+
+Remote
+  ok       ssh         ~/bin/ssh
+  ok       connection  ada@mbp answered
+
+Try
+  view without your config:
+    view --clean --remote ada@mbp
+  if a window is drawn in the wrong place (docs/multigrid.md):
+    view --single-grid --remote ada@mbp
+```
+
+A host ssh cannot log in to:
+
+```text
+view 0.0.1 doctor
+
+Remote
+  ok       ssh         ~/bin/ssh
+  PROBLEM  connection  ssh could not connect to view-test-host
+           ssh said "view-test-host: Permission denied (publickey)." ssh exits
+           255 when it cannot connect, or cannot log in without asking a
+           question. The usual causes, in the order they bite: no key the host
+           accepts (no agent running, or no identity loaded into it), the host
+           missing from known_hosts or presenting a changed key, a destination
+           that does not resolve, or nothing listening on the port. Run it by
+           hand, and it prints its own reason:
+             ssh -T -o BatchMode=yes view-test-host true
+
+0 warnings, 1 problem (Remote: connection)
+```
+
+A host with no editor by the name given:
+
+```text
+view 0.0.1 doctor
+
+Engine
+  PROBLEM  editor  nvim-not-here not found on ada@mbp  flag
+           the editor you named is not there. ssh runs it in a shell that does
+           not read your shell profile, so a PATH set there is not seen. Name
+           the editor by its full path, as on a Mac with Homebrew:
+             view doctor --remote ada@mbp --nvim-bin /opt/homebrew/bin/nvim
+  ok       layout  multigrid                           default  predicted
+
+0 warnings, 1 problem (Engine: editor)
+```
+
 ## Variables
 
 `view doctor variables` lists every variable view reads, with `not set` beside
@@ -256,10 +369,11 @@ Three commands, always printed with the whole report:
 | `view --single-grid` | a window drawn in the wrong place (see [multigrid.md](multigrid.md)) |
 
 A session's report adds `view doctor`, for the checks a session leaves to a
-shell, and `view doctor terminal` inside tmux. In a remote session each command
-names the host with `--remote`, the editor's own path is left out, and
-`view doctor browser` and `view doctor terminal` name the checks left on this
-machine.
+shell, and `view doctor terminal` inside tmux. In a remote session, and in a
+report taken with `--remote`, each command names the host with `--remote` and
+the editor's own path is left out. A `--nvim-bin` given on the command line
+stays on each command. A remote session's report names `view doctor browser`
+and `view doctor terminal` for the checks left on this machine.
 
 ## In a session
 
@@ -391,6 +505,9 @@ Browser
            view.toml. To name the browser view starts:
              [browser] binary = "/usr/bin/chromium"
   ok       profile  ephemeral  default
+
+Remote
+  ok       ssh  /usr/bin/ssh
 
 Variables
   ok       XDG_CACHE_HOME   ~/.cache

@@ -19,12 +19,27 @@ use std::time::{Duration, Instant};
 ///
 /// A spawn that fails, or a wait on the child that fails.
 pub fn output_within(
+    cmd: Command,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::Output>> {
+    output_within_capped(cmd, timeout, usize::MAX)
+}
+
+/// [`output_within`], keeping no more than the first `cap` bytes the child
+/// writes. The rest is read and dropped, so a child that writes more still
+/// runs to its exit.
+///
+/// # Errors
+///
+/// A spawn that fails, or a wait on the child that fails.
+pub fn output_within_capped(
     mut cmd: Command,
     timeout: Duration,
+    cap: usize,
 ) -> std::io::Result<Option<std::process::Output>> {
     cmd.stdout(std::process::Stdio::piped());
     let (child, group) = spawn_in_own_group(cmd)?;
-    wait_with_timeout(child, timeout, |child| end_group(child, &group))
+    wait_with_timeout(child, timeout, cap, |child| end_group(child, &group))
 }
 
 /// How long the read of a child that exited on its own may run past the
@@ -105,9 +120,13 @@ fn end_group(child: &Child, group: &Group) {
 fn wait_with_timeout(
     mut child: Child,
     timeout: Duration,
+    cap: usize,
     end: impl Fn(&Child),
 ) -> std::io::Result<Option<std::process::Output>> {
-    let stdout_reader = child.stdout.take().and_then(spawn_pipe_drain);
+    let stdout_reader = child
+        .stdout
+        .take()
+        .and_then(|pipe| spawn_pipe_drain(pipe, cap));
 
     let deadline = Instant::now() + timeout;
     while !crate::exited_unreaped(&mut child)? {
@@ -139,21 +158,31 @@ fn wait_with_timeout(
 }
 
 /// Spawns a background thread that reads `pipe` and sends each chunk it
-/// reads, then an empty chunk at end of file. The thread ends at the end of
-/// file, or at the first send its receiver is no longer there for.
+/// reads, up to `cap` bytes in all, then an empty chunk at end of file. The
+/// thread ends at the end of file, or at the first send its receiver is no
+/// longer there for.
 fn spawn_pipe_drain(
     mut pipe: impl Read + Send + 'static,
+    cap: usize,
 ) -> Option<std::sync::mpsc::Receiver<Vec<u8>>> {
     let (chunks, receiver) = std::sync::mpsc::channel();
     crate::spawn_thread("view-output-drain", move || {
         let mut buf = vec![0; 64 * 1024];
+        let mut room = cap;
         loop {
             let read = match pipe.read(&mut buf) {
                 Ok(read) => read,
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => 0,
             };
-            if chunks.send(buf[..read].to_vec()).is_err() || read == 0 {
+            let kept = read.min(room);
+            room -= kept;
+            // past the cap a chunk is dropped and the read goes on, so the
+            // child is never stalled on a full pipe
+            if (kept > 0 || read == 0) && chunks.send(buf[..kept].to_vec()).is_err() {
+                break;
+            }
+            if read == 0 {
                 break;
             }
         }
@@ -232,11 +261,28 @@ mod tests {
             "the child never exited"
         );
 
-        let output = wait_with_timeout(child, Duration::ZERO, |_| ())
+        let output = wait_with_timeout(child, Duration::ZERO, usize::MAX, |_| ())
             .expect("the wait must succeed")
             .expect("an exit seen at the deadline keeps its output");
 
         assert_eq!(output.stdout, b"kept");
+    }
+
+    /// A capped read keeps the first bytes and goes on reading the rest,
+    /// so a child that writes more than a pipe holds still exits and is
+    /// reported with its status.
+    #[cfg(unix)]
+    #[test]
+    fn a_capped_read_keeps_the_first_bytes_of_a_child_that_writes_more() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf head && head -c 300000 /dev/zero"])
+            .stdin(std::process::Stdio::null());
+        let output = output_within_capped(cmd, Duration::from_secs(10), 1000)
+            .expect("the wait must succeed")
+            .expect("the child exits well inside its deadline");
+        assert!(output.status.success(), "{:?}", output.status);
+        assert_eq!(output.stdout.len(), 1000);
+        assert!(output.stdout.starts_with(b"head\0"));
     }
 
     /// The group is ended while the child that exited still holds its pid:
@@ -253,7 +299,7 @@ mod tests {
         let (child, group) = spawn_in_own_group(cmd).expect("sh must run");
         let held = std::cell::Cell::new(None);
 
-        let output = wait_with_timeout(child, Duration::from_millis(200), |child| {
+        let output = wait_with_timeout(child, Duration::from_millis(200), usize::MAX, |child| {
             use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
             let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
             held.set(Some(
@@ -290,7 +336,9 @@ mod tests {
             .expect("the reap must succeed");
         let ended = std::cell::Cell::new(false);
 
-        let result = wait_with_timeout(child, Duration::from_millis(200), |_| ended.set(true));
+        let result = wait_with_timeout(child, Duration::from_millis(200), usize::MAX, |_| {
+            ended.set(true)
+        });
 
         assert!(
             result.is_err(),

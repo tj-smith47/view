@@ -1,0 +1,12 @@
+#!/bin/sh
+# A stand-in for a far editor whose `--version` answer is hostile: escape
+# sequences, a bidirectional override, a forged report line and a value
+# shaped like a credential, and no line naming a version.
+#
+# A report quotes nothing a far machine writes, so none of it may reach
+# the printed report.
+set -eu
+
+printf 'NVIM \033]0;PLANTED-7f3a\007v0.12.4\n'
+printf '\342\200\256token=PLANTED-7f3a\033[2J\n'
+printf 'PROBLEM  forged PLANTED-7f3a\n'

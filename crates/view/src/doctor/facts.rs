@@ -15,6 +15,7 @@ use view_tui::tiers::{CapsSource, Fallback};
 use super::Part;
 
 mod live;
+mod remote;
 mod tiles;
 mod tmux;
 mod variables;
@@ -22,6 +23,7 @@ mod variables;
 #[cfg(test)]
 pub(crate) use live::sample_launch;
 pub(crate) use live::{live, AgentSession, Launch, SessionFacts, Takeover};
+pub(crate) use remote::{FarAnswer, FarFacts, RemoteFacts, FAR_BOUND, PLAIN_BOUND};
 
 pub(crate) use tiles::{
     printable_notice, printable_url, Adapter, AgentFacts, Libmpv, Machine, MediaFacts, Named,
@@ -59,6 +61,9 @@ pub(crate) struct Facts {
     pub(crate) browser: Option<Detection>,
     /// Every variable view reads, and whether it is set.
     pub(crate) variables: Vec<VariableFacts>,
+    /// The ssh client and the machine `--remote` names, or `None` where the
+    /// report leaves them out.
+    pub(crate) remote: Option<RemoteFacts>,
     /// What the running session observed, or `None` for a report taken
     /// before any session.
     pub(crate) session: Option<SessionFacts>,
@@ -215,7 +220,10 @@ pub(crate) struct TerminalFacts {
 
 /// The facts for `view doctor` run with `cli`, before any session: the
 /// editor is started and asked its version only when `part` includes it,
-/// and the terminal is asked the way `--print-caps` asks it.
+/// and the terminal is asked the way `--print-caps` asks it. With
+/// `--remote`, the far machine is asked about its editor in place of this
+/// one, and the media player, which a remote session does not run, is not
+/// looked for.
 pub(crate) fn standalone(
     cli: &crate::Cli,
     resolved: &ResolvedConfig,
@@ -249,18 +257,23 @@ pub(crate) fn standalone(
     if wanted(Part::Terminal) {
         terminal.tmux = tmux::tmux(&var);
     }
+    let far = cli.remote.is_some();
     Facts {
         version: crate::VERSION,
         home: machine.home.clone(),
         config,
-        engine: wanted(Part::Engine).then(|| engine(cli, resolved)),
+        engine: (wanted(Part::Engine) && !far).then(|| engine(cli, resolved)),
         terminal,
         agent: wanted(Part::Ai)
             .then(|| tiles::agent(&machine, agent_config.agent_spec(), unreadable)),
-        media: wanted(Part::Media)
+        media: (wanted(Part::Media) && !far)
             .then(|| tiles::media(&machine, resolved, Libmpv::on_this_host())),
         browser: wanted(Part::Browser).then(|| tiles::browser(&machine, resolved)),
         variables: variables::variables(&var),
+        // every section of a report for another machine names it, and only
+        // these two need its answer
+        remote: (wanted(Part::Remote) || far)
+            .then(|| remote::remote(cli, resolved, wanted(Part::Engine) || wanted(Part::Remote))),
         session: None,
     }
 }
@@ -785,6 +798,7 @@ mod tests {
             media: Some(tiles::media(&machine, &resolved, Libmpv::Absent)),
             browser: Some(tiles::browser(&machine, &resolved)),
             variables: variables::variables(&os_env),
+            remote: None,
             session: None,
         };
         let launch = Launch {

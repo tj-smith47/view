@@ -22,7 +22,7 @@
 mod bounded;
 pub mod writer;
 
-pub use bounded::output_within;
+pub use bounded::{output_within, output_within_capped};
 
 use std::process::{Child, Command};
 

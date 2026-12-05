@@ -11,13 +11,14 @@
 //! engine's side, exactly like an editor that died -- the connection it
 //! carried is invisible there.
 //!
-//! Deliberately standalone and small. The same two answers belong in a
-//! `doctor` report as rows alongside every other environment check, and
-//! this module is written to be absorbed by one rather than to become one:
-//! the classification ([`Reachability`]) is separate from the prose, and
+//! `view doctor --remote` runs the same connection ([`run_far`]) and quotes
+//! the same causes ([`CLIENT_FAILURE_CAUSES`]), and every command line
+//! either one prints comes from [`crate::remote_target::by_hand`]. The
+//! classification ([`Reachability`]) is separate from the prose, and
 //! nothing here touches the terminal or the model.
 
 use crate::on_path::{resolve_program, Presence};
+use crate::remote_target::by_hand;
 use crate::startup::AttachFailure;
 use anyhow::Result;
 use std::ffi::OsStr;
@@ -25,7 +26,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use view_engine::handle::{byte_count, EngineError};
 use view_engine::process::RemoteSpec;
 
@@ -39,7 +40,15 @@ const PROBE_COMMAND: &str = "true";
 /// authentication, host-key verification, name resolution, connection
 /// refused -- as opposed to the exit status of whatever ran on the far
 /// side.
-const SSH_CLIENT_FAILURE: i32 = 255;
+pub(crate) const SSH_CLIENT_FAILURE: i32 = 255;
+
+/// What makes an ssh client run under `BatchMode=yes` exit
+/// [`SSH_CLIENT_FAILURE`], in the order the causes bite. The session's own
+/// error and `view doctor --remote` both quote it.
+pub(crate) const CLIENT_FAILURE_CAUSES: &str = "no key the host accepts (no agent \
+     running, or no identity loaded into it), the host missing from known_hosts or \
+     presenting a changed key, a destination that does not resolve, or nothing \
+     listening on the port";
 
 /// How long a diagnostic connection is given to answer. The spawn's own
 /// handshake budget, for the same reason it has one: the caller is a user
@@ -52,10 +61,6 @@ const SSH_CLIENT_FAILURE: i32 = 255;
 /// case answers in the time that client took; a client that instead sits on
 /// a port silently dropping packets is the case this bound exists for.
 const PROBE_LIMIT: Duration = Duration::from_secs(5);
-
-/// How often the diagnostic connection is checked for having ended, matching
-/// the engine's own shutdown poll.
-const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// How much of the client's own last line is quoted back. Long enough for
 /// the diagnoses OpenSSH actually writes (`Permission denied (publickey).`,
@@ -228,15 +233,16 @@ pub(crate) fn spawn_failure_context(remote: &RemoteSpec, err: &EngineError) -> S
              connected nor failed by then is usually waiting on a port that \
              silently drops packets rather than refusing them (a firewall in \
              between), or on a far side that accepted the connection and is \
-             slow to start `{}`. `ssh -o BatchMode=yes -o ConnectTimeout=5 {} \
-             '{} --version'` separates the two: it fails the same way, and \
-             prints the client's own reason for it.",
+             slow to start `{}`. `{}` separates the two: it fails the same \
+             way, and prints the client's own reason for it.",
             remote.target,
             ssh.display(),
             byte_count(*relayed),
             remote.remote_nvim_bin,
-            remote.target,
-            remote.remote_nvim_bin
+            by_hand(
+                &remote.clone().with_ssh_opt("ConnectTimeout=5"),
+                &remote.editor_words(&["--version"])
+            ),
         ),
         _ => general_message(remote),
     }
@@ -342,13 +348,10 @@ fn reachability_message(remote: &RemoteSpec, found: Reachability) -> String {
                  render a password or host-key prompt and no keyboard to \
                  answer one with, so anything the client would normally ask \
                  about is refused immediately instead of waiting. The usual \
-                 causes, in the order they bite: no key the host accepts (no \
-                 agent running, or no identity loaded into it), the host \
-                 missing from known_hosts or presenting a changed key, a \
-                 destination that does not resolve, or nothing listening on \
-                 the port. Reproduce it directly with `ssh -o BatchMode=yes \
-                 {target}`, which prints the client's own diagnosis in \
-                 full.{quoted}"
+                 causes, in the order they bite: {CLIENT_FAILURE_CAUSES}. \
+                 Reproduce it directly with `{}`, which prints the client's \
+                 own diagnosis in full.{quoted}",
+                by_hand(remote, &[PROBE_COMMAND])
             )
         }
         Reachability::Reached => format!(
@@ -357,10 +360,10 @@ fn reachability_message(remote: &RemoteSpec, found: Reachability) -> String {
              not what failed. The remote editor is: `{}` either did not \
              start on that host, or started and did not speak the \
              msgpack-RPC an embedded editor speaks. Check it on the far side \
-             with `ssh {target} '{} --version'`, and name a different one \
-             with --nvim-bin, which points at the remote editor for a \
-             --remote session.",
-            remote.remote_nvim_bin, remote.remote_nvim_bin
+             with `{}`, and name a different one with --nvim-bin, which \
+             points at the remote editor for a --remote session.",
+            remote.remote_nvim_bin,
+            by_hand(remote, &remote.editor_words(&["--version"]))
         ),
         Reachability::ShellRefused { code } => format!(
             "view: the ssh client reached {target}, but `{PROBE_COMMAND}` \
@@ -368,8 +371,9 @@ fn reachability_message(remote: &RemoteSpec, found: Reachability) -> String {
              account's own shell or a forced command is refusing to run what \
              view sends it. view starts the remote editor by handing that \
              shell one command line (`env -- {} --embed ...`). Check what \
-             `ssh {target} {PROBE_COMMAND}` does from this host.",
-            remote.remote_nvim_bin
+             `{}` does from this host.",
+            remote.remote_nvim_bin,
+            by_hand(remote, &[PROBE_COMMAND])
         ),
         Reachability::Unknown => general_message(remote),
     }
@@ -413,8 +417,8 @@ fn probe_connection(remote: &RemoteSpec) -> Reachability {
 ///
 /// The client's stderr is captured into a file and read after it exits,
 /// never through a pipe: see [`Capture`] for the client that does not finish
-/// against one. Reading afterwards also keeps this free of a second thread,
-/// and a file has no buffer for a chatty client to fill and block on.
+/// against one. A file has no buffer for a chatty client to fill and block
+/// on.
 ///
 /// A host with no writable scratch directory still gets a classification:
 /// the connection runs with its stderr discarded, so the exit status is
@@ -428,42 +432,87 @@ fn probe_connection_within(remote: &RemoteSpec, limit: Duration) -> Reachability
 /// a host that can. `None` is that host: the client's output is discarded
 /// and the classification is the exit status alone.
 fn probe_capturing(remote: &RemoteSpec, limit: Duration, capture: Option<Capture>) -> Reachability {
+    match run_capturing(remote, OsStr::new(PROBE_COMMAND), limit, 0, capture) {
+        FarRun::Exited { code: 0, .. } => Reachability::Reached,
+        FarRun::Exited {
+            code: SSH_CLIENT_FAILURE,
+            detail,
+            ..
+        } => Reachability::Rejected { detail },
+        FarRun::Exited { code, .. } => Reachability::ShellRefused { code },
+        FarRun::Signalled | FarRun::Silent | FarRun::NotRun(_) => Reachability::Unknown,
+    }
+}
+
+/// What one command sent to another machine over ssh came back with.
+#[derive(Debug)]
+pub(crate) enum FarRun {
+    /// The client exited with `code`: [`SSH_CLIENT_FAILURE`] for a failure
+    /// of its own, and otherwise the far command's own status. `stdout`
+    /// holds the first bytes the far command wrote, and `detail` the
+    /// client's last stderr line, as [`last_line`] filters it.
+    Exited {
+        code: i32,
+        stdout: Vec<u8>,
+        detail: Option<String>,
+    },
+    /// The client ended on a signal, so nothing says whether the host
+    /// answered.
+    Signalled,
+    /// Nothing came back within the bound, and the client was ended.
+    Silent,
+    /// The client could not be started or waited on.
+    NotRun(std::io::Error),
+}
+
+/// Sends `far`, a line already quoted for the far shell, to the host
+/// `remote` names over a connection configured exactly as a session's
+/// ([`RemoteSpec::connection_args`]), with no input, and waits up to
+/// `limit` for it to end. The first `stdout_cap` bytes of its output are
+/// kept, and its stderr goes to a file ([`Capture`]) for the last line.
+pub(crate) fn run_far(
+    remote: &RemoteSpec,
+    far: &OsStr,
+    limit: Duration,
+    stdout_cap: usize,
+) -> FarRun {
+    run_capturing(remote, far, limit, stdout_cap, Capture::open())
+}
+
+/// [`run_far`] with the capture handed in, or `None` where the host has
+/// no scratch directory to offer one: the client's stderr is then
+/// discarded and the run reports no detail.
+fn run_capturing(
+    remote: &RemoteSpec,
+    far: &OsStr,
+    limit: Duration,
+    stdout_cap: usize,
+    capture: Option<Capture>,
+) -> FarRun {
     let sink = match capture.as_ref().map(Capture::sink) {
         Some(Ok(sink)) => Stdio::from(sink),
         Some(Err(_)) | None => Stdio::null(),
     };
-    let Ok(mut child) = Command::new(&remote.ssh_bin)
+    let mut command = Command::new(&remote.ssh_bin);
+    command
         .args(remote.connection_args())
-        .arg(PROBE_COMMAND)
+        .arg(far)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(sink)
-        .spawn()
-    else {
-        return Reachability::Unknown;
-    };
-    let deadline = Instant::now() + limit;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(_) => return Reachability::Unknown,
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Reachability::Unknown;
-        }
-        std::thread::sleep(PROBE_POLL_INTERVAL);
-    };
-    let stderr = capture.as_ref().map(Capture::read).unwrap_or_default();
-    match status.code() {
-        Some(0) => Reachability::Reached,
-        Some(SSH_CLIENT_FAILURE) => Reachability::Rejected {
-            detail: last_line(&stderr),
+        .stderr(sink);
+    match view_proc::output_within_capped(command, limit, stdout_cap) {
+        Ok(Some(out)) => match out.status.code() {
+            Some(code) => FarRun::Exited {
+                code,
+                stdout: out.stdout,
+                detail: capture
+                    .as_ref()
+                    .map(Capture::read)
+                    .and_then(|stderr| last_line(&stderr)),
+            },
+            None => FarRun::Signalled,
         },
-        Some(code) => Reachability::ShellRefused { code },
-        None => Reachability::Unknown,
+        Ok(None) => FarRun::Silent,
+        Err(err) => FarRun::NotRun(err),
     }
 }
 
@@ -556,7 +605,7 @@ impl Drop for Capture {
 /// `view_engine`'s `token_bytes`): this text is prose for a human to read,
 /// never a name anything is resolved by, and a message that cannot be
 /// rendered at all quotes nothing.
-fn last_line(stderr: &[u8]) -> Option<String> {
+pub(crate) fn last_line(stderr: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(stderr);
     let line: String = text
         .lines()
@@ -1205,6 +1254,52 @@ mod tests {
         assert!(
             message.contains("reached view-test-host and authenticated"),
             "{message}"
+        );
+    }
+
+    /// Every line the guidance offers to run is the line
+    /// [`by_hand`] renders for the session's own connection, so an editor
+    /// path holding shell syntax is quoted for both shells that read it.
+    #[test]
+    fn every_line_the_guidance_offers_to_run_is_quoted_for_both_shells() {
+        let spec = RemoteSpec::new("ada@mbp")
+            .with_port(2222)
+            .with_remote_nvim_bin("nvim;rm -rf ~");
+        let editor = by_hand(&spec, &spec.editor_words(&["--version"]));
+        let connect = by_hand(&spec, &[PROBE_COMMAND]);
+        let timeout = spawn_failure_context(
+            &spec,
+            &EngineError::RemoteHandshakeTimeout {
+                ssh: PathBuf::from("ssh"),
+                relayed: 0,
+                timeout: Duration::from_secs(5),
+            },
+        );
+        for (message, line) in [
+            (reachability_message(&spec, Reachability::Reached), &editor),
+            (
+                reachability_message(&spec, Reachability::ShellRefused { code: 1 }),
+                &connect,
+            ),
+            (
+                reachability_message(&spec, Reachability::Rejected { detail: None }),
+                &connect,
+            ),
+        ] {
+            assert!(message.contains(&format!("`{line}`")), "{message}");
+            assert!(!message.contains("'nvim;rm -rf ~ --version'"), "{message}");
+        }
+        assert!(
+            timeout.contains(&by_hand(
+                &spec.clone().with_ssh_opt("ConnectTimeout=5"),
+                &spec.editor_words(&["--version"])
+            )),
+            "{timeout}"
+        );
+        assert!(
+            reachability_message(&spec, Reachability::Rejected { detail: None })
+                .contains(CLIENT_FAILURE_CAUSES),
+            "the session's error and the doctor quote one list of causes"
         );
     }
 }

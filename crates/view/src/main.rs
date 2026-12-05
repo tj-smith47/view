@@ -48,7 +48,7 @@ use view_native::config::{
 use view_tui::terminal::Term;
 use view_tui::tiers::CapsSource;
 
-use remote_target::{pill_host, remote_root, remote_spec, split_remote_target};
+use remote_target::{pill_host, remote_root, remote_spec, shell_word, split_remote_target};
 
 /// What this build calls itself, in `--version` and in its own startup
 /// diagnostics.
@@ -155,11 +155,11 @@ impl From<&Cli> for Overrides {
                   must appear before the first argument meant for nvim: once a token does \
                   not match one of view's flags, every remaining token, a later \
                   view flag included, is forwarded to nvim verbatim.\n\n\
-                  view doctor [config|engine|terminal|features|ai|media|browser|variables] \
+                  view doctor [config|engine|terminal|features|ai|media|browser|remote|variables] \
                   reports what view finds on this machine: the config, the editor, the \
-                  terminal, the features in use, the agent, the media player, the browser \
-                  and the environment variables view reads, each problem with the line that \
-                  fixes it. It exits 1 when there is \
+                  terminal, the features in use, the agent, the media player, the browser, \
+                  ssh and the environment variables view reads, each problem with the line \
+                  that fixes it. With --remote HOST it checks the editor on HOST. It exits 1 when there is \
                   a problem, and `view doctor config` lists every key. The word doctor \
                   comes first, and view's flags follow it, before or after the section \
                   word. A file named doctor opens with view ./doctor or view -- doctor."
@@ -441,25 +441,7 @@ fn deny_incoherent_remote(cli: &Cli) -> Result<()> {
     let Some(remote) = &cli.remote else {
         return Ok(());
     };
-    // the same two destinations `Engine::spawn` refuses, refused here as
-    // well because here is the only place they can be refused before the
-    // terminal is taken over: a spawn-time refusal is correct but arrives
-    // after a full alternate-screen enter and exit
-    if remote.is_empty() {
-        anyhow::bail!(
-            "`--remote` was given an empty destination, so there is no \
-             host to start the editor on. Name one as `[user@]host[:path]`."
-        );
-    }
-    if remote.starts_with('-') {
-        anyhow::bail!(
-            "`--remote {remote}` names no host: a destination beginning \
-             with a dash is read by the ssh client as one of its own options, \
-             so it would configure the connection instead of naming its far \
-             end. Give the destination as `[user@]host[:path]`, and pass \
-             client options through --ssh-opt."
-        );
-    }
+    remote_target::deny_unusable_destination(remote)?;
     deny_inert_ssh_opts(cli)?;
     if !stdin_operands(&cli.passthrough).is_empty() {
         anyhow::bail!(
@@ -469,8 +451,12 @@ fn deny_incoherent_remote(cli: &Cli) -> Result<()> {
              remote editor over, so there is no descriptor left to carry the \
              piped content to the far side. Pipe into a local session \
              (`... | view -`), or send the content over first (`... | ssh \
-             {remote} 'cat > /tmp/piped'`) and open it with `view --remote \
-             {remote}:/tmp/piped`."
+             {} 'cat > /tmp/piped'`) and open it with `view --remote {}`.",
+            shell_word(split_remote_target(remote).destination),
+            shell_word(&format!(
+                "{}:/tmp/piped",
+                split_remote_target(remote).destination
+            ))
         );
     }
     if let Some(bin) = &cli.nvim_bin {
@@ -3129,7 +3115,7 @@ mod tests {
             assert!(
                 said.contains(
                     "Usage: view doctor [OPTIONS] \
-                     [config|engine|terminal|features|ai|media|browser|variables]"
+                     [config|engine|terminal|features|ai|media|browser|remote|variables]"
                 ),
                 "{line:?}: {said}"
             );
@@ -3139,14 +3125,11 @@ mod tests {
     #[test]
     fn view_doctor_refuses_the_flags_that_do_not_combine_with_it() {
         for (line, flag) in [
-            (&["--remote", "devbox"][..], "--remote"),
-            (&["--connect"], "--connect"),
+            (&["--connect"][..], "--connect"),
             (&["--connect", "devbox:work"], "--connect"),
             (&["--list"], "--list"),
             (&["--list", "devbox"], "--list"),
             (&["--kill", "work"], "--kill"),
-            (&["--ssh-port", "22"], "--ssh-port"),
-            (&["--ssh-opt", "ProxyJump=x"], "--ssh-opt"),
             (&["--print-caps"], "--print-caps"),
             (&["--print-clipboard", "+"], "--print-clipboard"),
             (&["engine", "--print-caps"], "--print-caps"),
@@ -3192,7 +3175,7 @@ mod tests {
             assert!(
                 said.contains(
                     "The sections are config, engine, terminal, features, ai, media, \
-                     browser and variables"
+                     browser, remote and variables"
                 ),
                 "{said}"
             );

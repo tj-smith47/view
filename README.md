@@ -154,7 +154,9 @@ parts of the screen view draws for you, your agent, your media player, your
 browser and the environment variables view reads. Each problem comes with the
 line that fixes it. `view doctor config` lists every setting with where it came
 from, and `view doctor ai` checks your agent on its own. `:View doctor` shows
-the report for the session you are in. See [`docs/doctor.md`](docs/doctor.md).
+the report for the session you are in. `view doctor --remote host` checks
+another machine before you open a session on it. See
+[`docs/doctor.md`](docs/doctor.md).
 
 ## Performance
 

@@ -859,10 +859,14 @@ impl DetachTarget {
     /// The line the shell is shown once view has left this server running.
     fn detached_note(&self) -> String {
         match self {
-            Self::Session(name) => {
-                format!("Detached from session '{name}'. Reattach: view --connect {name}")
-            }
-            Self::Socket(path) => format!("Detached from {path}. Reattach: view --connect {path}"),
+            Self::Session(name) => format!(
+                "Detached from session '{name}'. Reattach: view --connect {}",
+                crate::path::shell_word(name)
+            ),
+            Self::Socket(path) => format!(
+                "Detached from {path}. Reattach: view --connect {}",
+                crate::path::shell_word(path)
+            ),
         }
     }
 }
@@ -1862,6 +1866,26 @@ mod tests {
         assert_eq!(
             state.take_exit_note().as_deref(),
             Some("Detached from /run/g.sock. Reattach: view --connect /run/g.sock")
+        );
+    }
+
+    /// The reattach command is one a shell reads back as written, whatever
+    /// the socket path or the host of a far session holds.
+    #[test]
+    fn the_reattach_command_quotes_what_a_shell_would_read() {
+        let mut state = SupervisionState::default();
+        state.mark_connected_socket("/run/my g.sock".into());
+        let _ = state.note_engine_leave(stop(None, false), EngineLeave::Detached);
+        assert_eq!(
+            state.take_exit_note().as_deref(),
+            Some("Detached from /run/my g.sock. Reattach: view --connect '/run/my g.sock'")
+        );
+        let mut far = SupervisionState::default();
+        far.mark_detachable("[::1]:work".into());
+        let _ = far.note_engine_leave(stop(None, false), EngineLeave::Detached);
+        assert_eq!(
+            far.take_exit_note().as_deref(),
+            Some("Detached from session '[::1]:work'. Reattach: view --connect '[::1]:work'")
         );
     }
 

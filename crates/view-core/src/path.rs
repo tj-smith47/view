@@ -2,6 +2,19 @@
 
 use std::path::{Component, Path, PathBuf, Prefix};
 
+/// `value` as one word a POSIX shell reads back unchanged: as written when
+/// it holds only characters no shell treats specially, and single-quoted
+/// otherwise.
+#[must_use]
+pub fn shell_word(value: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "=._/@:,+-%".contains(c);
+    if !value.is_empty() && value.chars().all(plain) {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', r"'\''"))
+    }
+}
+
 /// Whether an agent may name `path` in a session rooted at `root`. `path`
 /// is absolute and, on Windows, starts with a drive letter (`C:\`,
 /// `\\?\C:\`) or with the share `root` is on, and is no device (see

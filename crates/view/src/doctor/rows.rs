@@ -9,12 +9,14 @@ use view_core::native::registry;
 use view_tui::tiers::CapsSource;
 
 use super::facts::{
-    Asked, Chosen, ConfigFile, EngineFacts, Facts, KeyRow, StartFailure, State, Takeover,
+    Asked, Chosen, ConfigFile, EngineFacts, Facts, FarFacts, KeyRow, StartFailure, State, Takeover,
     TerminalFacts, ENGINE_PIN, MODIFIER_KEY,
 };
 use super::{Part, Report, Row, Section, Seen, Verdict};
+use crate::remote_target::shell_word;
 
 mod agent;
+mod remote;
 mod tiles;
 mod tmux;
 mod variables;
@@ -50,8 +52,12 @@ pub(crate) fn report(facts: &Facts, part: Option<Part>) -> Report {
     if wanted(Part::Config) {
         sections.push(config(facts, part == Some(Part::Config)));
     }
-    if let Some(engine) = facts.engine.as_ref().filter(|_| wanted(Part::Engine)) {
-        sections.push(engine_section(facts, engine));
+    if wanted(Part::Engine) {
+        if let Some(engine) = &facts.engine {
+            sections.push(engine_section(facts, engine));
+        } else if let Some(far) = far(facts) {
+            sections.push(remote::engine(facts, far));
+        }
     }
     if wanted(Part::Terminal) {
         sections.push(terminal(&facts.terminal));
@@ -66,11 +72,18 @@ pub(crate) fn report(facts: &Facts, part: Option<Part>) -> Report {
             sections.push(agent::live_section(facts, session));
         }
     }
-    if let Some(media) = facts.media.as_ref().filter(|_| wanted(Part::Media)) {
-        sections.push(tiles::media(facts, media));
+    if wanted(Part::Media) {
+        if let Some(media) = &facts.media {
+            sections.push(tiles::media(facts, media));
+        } else if let Some(far) = far(facts) {
+            sections.push(remote::media(far));
+        }
     }
     if let Some(browser) = facts.browser.as_ref().filter(|_| wanted(Part::Browser)) {
         sections.push(tiles::browser(facts, browser));
+    }
+    if let Some(remote) = facts.remote.as_ref().filter(|_| wanted(Part::Remote)) {
+        sections.push(remote::section(facts, remote));
     }
     if wanted(Part::Variables) {
         let problems: Vec<&Row> = sections
@@ -88,6 +101,20 @@ pub(crate) fn report(facts: &Facts, part: Option<Part>) -> Report {
     Report {
         title: format!("view {} doctor", facts.version),
         sections,
+    }
+}
+
+/// The machine `--remote` names, in a report taken before a session.
+fn far(facts: &Facts) -> Option<&FarFacts> {
+    facts.remote.as_ref().and_then(|remote| remote.far.as_ref())
+}
+
+/// The host the session runs its editor on: the running session's, or the
+/// one `--remote` names.
+fn remote_host(facts: &Facts) -> Option<&str> {
+    match &facts.session {
+        Some(session) => session.remote.as_deref(),
+        None => far(facts).map(|far| far.host.as_str()),
     }
 }
 
@@ -157,6 +184,16 @@ fn tilde(path: &Path, home: Option<&Path>) -> String {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
+    }
+}
+
+/// `path`, as [`tilde`] writes it, as one word a POSIX shell reads back
+/// unchanged with its leading `~` still expanded.
+fn path_word(path: &str) -> String {
+    match path.strip_prefix("~/") {
+        Some(rest) => format!("~/{}", shell_word(rest)),
+        None if path == "~" => path.to_owned(),
+        None => shell_word(path),
     }
 }
 
@@ -288,7 +325,7 @@ fn engine_section(facts: &Facts, engine: &EngineFacts) -> Section {
         engine
             .version
             .as_ref()
-            .map(|version| version_row(engine, version, &program)),
+            .map(|version| version_row(engine.chosen, version, &program)),
     );
     if let Some(path) = engine
         .path_nvim
@@ -299,7 +336,7 @@ fn engine_section(facts: &Facts, engine: &EngineFacts) -> Section {
         rows.push(
             row(Verdict::Note, "nvim on PATH", format!("{path}, not used"))
                 .hinted("to run this one:")
-                .run(format!("view --nvim-bin {path}")),
+                .run(format!("view --nvim-bin {}", path_word(&path))),
         );
     }
     // a remote editor runs under the far machine's own `NVIM_APPNAME`
@@ -309,33 +346,39 @@ fn engine_section(facts: &Facts, engine: &EngineFacts) -> Section {
     {
         rows.push(profile_row(profile, engine.inherited_appname.as_deref()));
     }
-    if let Some(session) = &facts.session {
-        if let Some(host) = &session.remote {
-            rows.push(row(Verdict::Ok, "host", host.clone()));
-        }
-        let layout = if session.multigrid {
-            "multigrid"
-        } else {
-            "single grid"
-        };
-        rows.push(row(Verdict::Ok, "layout", layout));
-    } else if let Some(grid) = key(facts, "engine.single_grid") {
-        let layout = if grid.value == "true" {
-            "single grid"
-        } else {
-            "multigrid"
-        };
-        rows.push(
-            row(Verdict::Ok, "layout", layout)
-                .from(answered(grid))
-                .seen(Seen::Predicted),
-        );
+    if let Some(host) = facts.session.as_ref().and_then(|s| s.remote.as_ref()) {
+        rows.push(row(Verdict::Ok, "host", host.clone()));
     }
+    rows.extend(layout_row(facts));
     Section {
         title: Part::Engine.title().to_owned(),
         rows,
         note: None,
     }
+}
+
+/// The layout the running session attached with, or the one a session
+/// would attach with.
+fn layout_row(facts: &Facts) -> Option<Row> {
+    if let Some(session) = &facts.session {
+        let layout = if session.multigrid {
+            "multigrid"
+        } else {
+            "single grid"
+        };
+        return Some(row(Verdict::Ok, "layout", layout));
+    }
+    let grid = key(facts, "engine.single_grid")?;
+    let layout = if grid.value == "true" {
+        "single grid"
+    } else {
+        "multigrid"
+    };
+    Some(
+        row(Verdict::Ok, "layout", layout)
+            .from(answered(grid))
+            .seen(Seen::Predicted),
+    )
 }
 
 /// The problem row for an editor that is not there, saying what to do by
@@ -385,9 +428,10 @@ fn missing_editor(facts: &Facts, engine: &EngineFacts, program: &str) -> Row {
     }
 }
 
-/// The row for the version the editor reported, or why it reported none.
+/// The row for the version the editor `chosen` picked reported, or why it
+/// reported none.
 fn version_row(
-    engine: &EngineFacts,
+    chosen: Chosen,
     version: &Result<super::facts::EngineVersion, StartFailure>,
     program: &str,
 ) -> Row {
@@ -407,7 +451,7 @@ fn version_row(
             let other = |verdict: Verdict, advice: String| {
                 row(verdict, "version", version.to_string()).hinted(format!("{dev}{advice}"))
             };
-            match engine.chosen {
+            match chosen {
                 Chosen::Named(_) => other(
                     Verdict::Note,
                     format!("view is tested with {pin}, and this editor is the one you named"),
@@ -436,7 +480,7 @@ fn version_row(
                     "{}. See whether it starts on its own:",
                     failure.error
                 ))
-                .run(format!("{program} --version"))
+                .run(format!("{} --version", path_word(program)))
         }
     }
 }
@@ -603,11 +647,29 @@ fn try_section(facts: &Facts) -> Section {
         verdict: None,
         ..row(Verdict::Ok, what, "").run(command)
     };
-    let remote = facts.session.as_ref().and_then(|s| s.remote.as_deref());
+    let remote = remote_host(facts);
+    let named = |chosen: Chosen| chosen == Chosen::Named(Source::Flag);
+    // a far machine's paths are its own, so no `~` stands for this
+    // machine's home in them
+    let nvim_bin = match (far(facts), &facts.engine) {
+        (Some(far), _) => named(far.chosen).then(|| shell_word(&far.editor)),
+        (None, Some(engine)) if remote.is_some() => {
+            named(engine.chosen).then(|| shell_word(&engine.program.display().to_string()))
+        }
+        (None, Some(engine)) => {
+            named(engine.chosen).then(|| path_word(&tilde(&engine.program, home)))
+        }
+        (None, None) => None,
+    };
+    let flags = format!(
+        "{}{}",
+        far(facts).map_or("", |far| far.flags.as_str()),
+        nvim_bin.map_or_else(String::new, |bin| format!(" --nvim-bin {bin}"))
+    );
     // a remote session's faults are told apart on the same machine
     let on_host = |command: &str| match remote {
-        Some(host) => format!("{command} --remote {host}"),
-        None => command.to_owned(),
+        Some(host) => format!("{command} --remote {}{flags}", shell_word(host)),
+        None => format!("{command}{flags}"),
     };
     let mut rows = vec![suggestion(
         "view without your config:",
@@ -619,10 +681,10 @@ fn try_section(facts: &Facts) -> Section {
         .and_then(|e| e.found.as_ref())
         .filter(|_| remote.is_none())
     {
-        let editor = tilde(found, home);
+        let editor = path_word(&tilde(found, home));
         let command = match key(facts, "engine.appname") {
             Some(profile) if profile.value != "nvim" => {
-                format!("NVIM_APPNAME={} {editor}", profile.value)
+                format!("NVIM_APPNAME={} {editor}", shell_word(&profile.value))
             }
             _ => editor,
         };
@@ -671,7 +733,7 @@ mod tests {
 
     use super::super::facts::{
         config_facts, Adapter, AgentFacts, Asked, Chosen, ConfigFacts, ConfigFile, EngineFacts,
-        EngineVersion, KeyRow, Libmpv, MediaFacts, Named, Shows, StartFailure, State,
+        EngineVersion, KeyRow, Libmpv, MediaFacts, Named, RemoteFacts, Shows, StartFailure, State,
         TerminalFacts, TmuxAnswer, TmuxClient, TmuxFacts, VariableFacts,
     };
     use super::super::render::text;
@@ -812,6 +874,11 @@ mod tests {
                     state: State::Value(format!("{HOME}/view.log")),
                 },
             ],
+            remote: Some(RemoteFacts {
+                client: PathBuf::from("ssh"),
+                found: Some(PathBuf::from("/usr/bin/ssh")),
+                far: None,
+            }),
             session: None,
         }
     }
@@ -1541,6 +1608,7 @@ mod tests {
         facts.agent = None;
         facts.media = None;
         facts.browser = None;
+        facts.remote = None;
         facts.session = Some(SessionFacts {
             remote: None,
             ai_enabled: true,
@@ -1685,6 +1753,35 @@ mod tests {
                 .all(|row| row.label != "your config without view:"),
             "the editor on this machine is not the one the session runs"
         );
+    }
+
+    /// A local editor named with --nvim-bin stays on every Try line, and
+    /// every path a printed command carries is one shell word that keeps
+    /// its `~`.
+    #[test]
+    fn the_try_lines_keep_a_named_editor_and_quote_every_path() {
+        let mut facts = sample();
+        let editor = under_home("my bin/nvim");
+        facts.engine = facts.engine.map(|engine| EngineFacts {
+            chosen: Chosen::Named(Source::Flag),
+            program: editor.clone(),
+            found: Some(editor),
+            ..engine
+        });
+        let commands: Vec<String> = section(&report(&facts, None), "Try")
+            .iter()
+            .filter_map(|row| row.command.clone())
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "view --clean --nvim-bin ~/'my bin/nvim'",
+                "~/'my bin/nvim'",
+                "view --single-grid --nvim-bin ~/'my bin/nvim'"
+            ]
+        );
+        assert_eq!(path_word("~"), "~");
+        assert_eq!(path_word("/opt/a;b"), "'/opt/a;b'");
     }
 
     #[test]
@@ -1843,6 +1940,9 @@ Browser
   ok       browser  /usr/bin/chromium  default
   ok       page     half blocks        predicted
   ok       profile  ephemeral          default
+
+Remote
+  ok       ssh  /usr/bin/ssh
 
 Variables
   ok       VIEW_LOG  ~/view.log

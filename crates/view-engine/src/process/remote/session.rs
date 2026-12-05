@@ -16,6 +16,14 @@ use std::time::Duration;
 /// it started to bind its socket, holding the name's `<name>.start` guard.
 pub(crate) const FAR_START_WAIT_TENTHS: u32 = 100;
 
+/// How long a detachable launch on another host waits for its answer when
+/// a session's handshake is given `handshake`: that time, and the time the
+/// far launch waits for the server it started to bind its socket.
+#[must_use]
+pub const fn far_launch_within(handshake: Duration) -> Duration {
+    handshake.saturating_add(Duration::from_millis(100).saturating_mul(FAR_START_WAIT_TENTHS))
+}
+
 /// How many minutes old a `<name>.start` guard is before whoever finds it,
 /// the far launch or a view placing a session on that host, removes it.
 pub(crate) const FAR_START_STALE_MINUTES: u64 = 1;
@@ -194,7 +202,7 @@ pub fn launch_remote(cfg: &EngineConfig, base: &str, hint: &str) -> Result<FarSe
     };
     let host = &remote.target;
     let line = far_launch_line(remote, cfg, base, hint).map_err(|err| format!("{host}: {err}"))?;
-    let within = cfg.handshake_timeout + Duration::from_millis(100) * FAR_START_WAIT_TENTHS;
+    let within = far_launch_within(cfg.handshake_timeout);
     let out = super::far_sessions::run_far(remote, line, within)?;
     let out = String::from_utf8_lossy(&out);
     let mut lines = out.lines();
@@ -220,6 +228,14 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::Output;
+
+    #[test]
+    fn a_far_launch_waits_the_handshake_and_the_far_start_wait() {
+        assert_eq!(
+            far_launch_within(Duration::from_secs(5)),
+            Duration::from_secs(15)
+        );
+    }
 
     /// Runs the launch script as the far shell would, with `rt` its state
     /// and runtime root, starting `nvim` with `args`.

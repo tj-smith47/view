@@ -167,6 +167,34 @@ impl RemoteSpec {
         args.push(self.target.clone());
         args
     }
+
+    /// The one string `ssh` hands the far shell to run the far editor with
+    /// `args` and nothing else: `env --`, [`remote_nvim_bin`](Self::remote_nvim_bin)
+    /// and `args`, each word quoted as a session's own line quotes it.
+    ///
+    /// # Errors
+    ///
+    /// Off Unix, a line that is not valid Unicode, which no line built from
+    /// text is.
+    pub fn editor_line(&self, args: &[&str]) -> Result<OsString, EngineError> {
+        let tokens: Vec<Vec<u8>> = self
+            .editor_words(args)
+            .iter()
+            .map(|word| word.as_bytes().to_vec())
+            .collect();
+        joined_line(&tokens)
+    }
+
+    /// The words of [`editor_line`](Self::editor_line) before they are
+    /// quoted: `env`, `--`, [`remote_nvim_bin`](Self::remote_nvim_bin) and
+    /// `args`.
+    #[must_use]
+    pub fn editor_words<'a>(&'a self, args: &[&'a str]) -> Vec<&'a str> {
+        ["env", "--", self.remote_nvim_bin.as_str()]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect()
+    }
 }
 
 /// Builds the single string `ssh` hands to the remote shell for re-parsing.
@@ -544,6 +572,23 @@ mod tests {
             "{bare:?}"
         );
         assert_eq!(named, Path::new("./no/such/ssh"));
+    }
+
+    /// The far editor's line is `env --` and the editor, each word quoted
+    /// the way a session's own line quotes it, so a name with a space or a
+    /// quote reaches the far shell as one word.
+    #[test]
+    fn an_editor_line_quotes_every_word_the_way_a_session_line_does() {
+        let spec = super::RemoteSpec::new("host").with_remote_nvim_bin("/opt/my nvim/it's");
+        let line = spec.editor_line(&["--version"]).unwrap();
+        assert_eq!(
+            line.to_str().unwrap(),
+            r"'env' '--' '/opt/my nvim/it'\''s' '--version'"
+        );
+        assert_eq!(
+            spec.editor_words(&["--version"]),
+            ["env", "--", "/opt/my nvim/it's", "--version"]
+        );
     }
 
     /// A bare client name is named by the image Windows started, which the

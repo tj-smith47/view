@@ -677,14 +677,7 @@ impl Session {
 /// anything a shell would read quoted.
 #[cfg(unix)]
 fn reattach_options(remote: &view_engine::process::RemoteSpec) -> String {
-    let quoted = |value: &str| {
-        let plain = |c: char| c.is_ascii_alphanumeric() || "=._/@:,+-%".contains(c);
-        if !value.is_empty() && value.chars().all(plain) {
-            value.to_owned()
-        } else {
-            format!("'{}'", value.replace('\'', r"'\''"))
-        }
-    };
+    let quoted = crate::remote_target::shell_word;
     let mut out = String::new();
     if let Some(port) = remote.port {
         out.push_str(&format!(" --ssh-port {port}"));

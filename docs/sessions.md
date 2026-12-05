@@ -133,6 +133,16 @@ was started on.
 
 An IPv6 host is written in brackets: `view --connect [::1]:work`.
 
+Check a machine before you open a session on it:
+
+```console
+$ view doctor --remote devbox
+```
+
+The report connects the way a session does, with the same `--ssh-port` and
+`--ssh-opt`, and says whether devbox answered and which editor runs there, with
+the line that fixes what it finds. See [doctor.md](doctor.md#remote).
+
 `--ssh-port` and `--ssh-opt` work beside each of these commands. The note view
 prints when you detach repeats them, so the command it gives you reaches the
 session again:
@@ -270,6 +280,7 @@ Each refusal starts with one line naming the problem.
 | `view: devbox has no nvim to run` | install nvim on devbox, or name it with `--nvim-bin` |
 | `view: "devbox:" is no session: name one, a socket path, or HOST:NAME` | write both halves, as in `devbox:work` |
 | `view: "a b" is not a session name: use letters, digits, '.', '_' and '-'` | pick a name from those characters |
+| ``view: `--remote devbox;x` names a destination ssh refuses: OpenSSH takes no ';' in a host name given on its command line. ...`` | write the host as ssh knows it, or name it in `~/.ssh/config` and pass that name |
 | `error: --ssh-port and --ssh-opt need a host: --remote HOST, --connect HOST:NAME, --list HOST or --kill HOST:NAME` | add the host, as in `view --list devbox --ssh-port 2222` |
 | `view: Detachable sessions arrive with Windows support.` | run sessions on Linux or macOS. On Windows, start view without session flags. |
 

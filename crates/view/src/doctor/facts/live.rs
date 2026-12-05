@@ -184,6 +184,7 @@ pub(crate) fn live(
         media: None,
         browser: None,
         variables: launch.variables.clone(),
+        remote: None,
         session: Some(SessionFacts {
             remote: model.remote.clone(),
             ai_enabled: model.ai_enabled,

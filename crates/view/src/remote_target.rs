@@ -92,6 +92,82 @@ pub(crate) fn remote_root(remote: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+pub(crate) use view_core::path::shell_word;
+
+/// The line a person runs to send the far command whose words are `far` to
+/// the host `spec` names, over a connection made the way a session makes
+/// one: the client, the session's connection options and the destination,
+/// each a word the local shell reads back unchanged, then the far command
+/// as one more such word, holding each of `far` quoted for the far shell
+/// that reads it again.
+pub(crate) fn by_hand(spec: &RemoteSpec, far: &[&str]) -> String {
+    let far_line: Vec<String> = far.iter().map(|word| shell_word(word)).collect();
+    let mut words = vec![shell_word(&spec.ssh_bin.to_string_lossy())];
+    words.extend(spec.connection_args().iter().map(|arg| shell_word(arg)));
+    words.push(shell_word(&far_line.join(" ")));
+    words.join(" ")
+}
+
+/// The characters OpenSSH refuses in a host name given on its command line.
+const REFUSED_IN_HOST: &str = "'`\"$\\;&<>|(){}";
+
+/// The characters OpenSSH refuses in a user name given on its command line.
+const REFUSED_IN_USER: &str = "'`\";&<>|(){}";
+
+/// Refuses a `--remote` value whose destination ssh would not take as one:
+/// an empty one, one the client reads as its own option, and one holding a
+/// character OpenSSH refuses in a user or host name given on its command
+/// line (shell syntax, white space in the host, a control character). A
+/// user name is what comes before the destination's last `@`, as ssh splits
+/// it. Everything else (an alias, `user@host`, an address literal in
+/// brackets) is the client's own to resolve. The path after the
+/// destination is the far editor's and is never refused here.
+///
+/// # Errors
+///
+/// The refusal, naming the destination and what is wrong with it.
+pub(crate) fn deny_unusable_destination(remote: &str) -> anyhow::Result<()> {
+    // here is the only place these can be refused before the terminal is
+    // taken over: `Engine::spawn` refuses the first two as well, after a
+    // full alternate-screen enter and exit
+    if remote.is_empty() {
+        anyhow::bail!(
+            "`--remote` was given an empty destination, so there is no \
+             host to start the editor on. Name one as `[user@]host[:path]`."
+        );
+    }
+    if remote.starts_with('-') {
+        anyhow::bail!(
+            "`--remote {}` names no host: a destination beginning \
+             with a dash is read by the ssh client as one of its own options, \
+             so it would configure the connection instead of naming its far \
+             end. Give the destination as `[user@]host[:path]`, and pass \
+             client options through --ssh-opt.",
+            remote.escape_debug()
+        );
+    }
+    let destination = split_remote_target(remote).destination;
+    let (user, host) = destination.rsplit_once('@').unwrap_or(("", destination));
+    let in_host = host
+        .chars()
+        .find(|c| c.is_whitespace() || c.is_control() || REFUSED_IN_HOST.contains(*c));
+    let refused = in_host.map(|c| (c, "host")).or_else(|| {
+        user.chars()
+            .find(|c| c.is_control() || REFUSED_IN_USER.contains(*c))
+            .map(|c| (c, "user"))
+    });
+    if let Some((c, part)) = refused {
+        anyhow::bail!(
+            "`--remote {}` names a destination ssh refuses: OpenSSH takes no \
+             {c:?} in a {part} name given on its command line. Give the \
+             destination as `[user@]host[:path]`, or name the host in \
+             ~/.ssh/config and pass that name.",
+            remote.escape_debug()
+        );
+    }
+    Ok(())
+}
+
 /// The [`RemoteSpec`] `cli`'s remote flags describe, for a `target` already
 /// split out of `--remote`'s value.
 ///
@@ -123,4 +199,118 @@ pub(crate) fn remote_spec(
         spec = spec.with_ssh_opt(opt.clone());
     }
     spec
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-fixtures")
+            .join(name)
+            .canonicalize()
+            .expect("the test fixtures are committed alongside the crate")
+    }
+
+    /// The line printed for a far editor whose path holds shell syntax,
+    /// read by this machine's shell and then by the far shell the
+    /// committed client stands in for, runs that editor with its path as
+    /// one word and runs none of the syntax, on either side.
+    #[cfg(unix)]
+    #[test]
+    fn a_hand_line_reaches_the_far_editor_as_one_word_whatever_it_holds() {
+        for (at, name) in [
+            "my nvim",
+            "it's nvim",
+            "say \"nvim\"",
+            "nvim;touch marker",
+            "$(touch marker)",
+            "`touch marker`",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = view_test_support::ScratchDir::new(&format!("hand-line-{at}")).unwrap();
+            let editor = dir.join(name);
+            std::os::unix::fs::symlink(fixture("remote-probe"), &editor).unwrap();
+            let spec = RemoteSpec::new("view-test-host")
+                .with_ssh_bin(fixture("fake-ssh"))
+                .with_port(2222)
+                .with_ssh_opt("SetEnv=A=b c")
+                .with_remote_nvim_bin(editor.to_str().unwrap());
+            let line = by_hand(&spec, &spec.editor_words(&["--version"]));
+            let out = dir.join("argv");
+            let status = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&line)
+                .current_dir(dir.path())
+                .env("VIEW_PROBE_OUT", &out)
+                .env("VIEW_PROBE_VALUE", "reached")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{name}: {line}");
+            assert_eq!(
+                std::fs::read_to_string(&out).unwrap(),
+                "reached\n--version\n",
+                "{name}: {line}"
+            );
+            assert!(!dir.join("marker").exists(), "{name} ran: {line}");
+        }
+    }
+
+    #[test]
+    fn a_hand_line_carries_the_session_connection_words_each_quoted() {
+        let spec = RemoteSpec::new("ada@mbp")
+            .with_port(2222)
+            .with_ssh_opt("ProxyJump bastion");
+        assert_eq!(
+            by_hand(&spec, &["true"]),
+            "ssh -T -o BatchMode=yes -p 2222 -o 'ProxyJump bastion' ada@mbp true"
+        );
+        let spec = RemoteSpec::new("[::1]").with_remote_nvim_bin("/opt/it's/nvim");
+        assert_eq!(
+            by_hand(&spec, &spec.editor_words(&["--version"])),
+            r"ssh -T -o BatchMode=yes '[::1]' 'env -- '\''/opt/it'\''\'\'''\''s/nvim'\'' --version'"
+        );
+    }
+
+    #[test]
+    fn a_destination_ssh_takes_passes_and_the_path_after_it_is_never_read() {
+        for remote in [
+            "mbp",
+            "ada@mbp",
+            "ada@mbp:/srv/a b;$(x)",
+            "[2001:db8::1]",
+            "ada@[fe80::1%eth0]:notes",
+            "MACHINE$@mbp",
+            "ada@host@mbp",
+        ] {
+            assert!(
+                deny_unusable_destination(remote).is_ok(),
+                "{remote}: {:?}",
+                deny_unusable_destination(remote)
+            );
+        }
+    }
+
+    #[test]
+    fn a_destination_ssh_refuses_is_refused_naming_what_is_wrong() {
+        for (remote, said) in [
+            ("", "empty destination"),
+            ("-oProxyCommand=x", "names no host"),
+            ("$(id)", "'$' in a host name"),
+            ("mbp;id", "';' in a host name"),
+            ("m bp", "' ' in a host name"),
+            ("`id`@mbp", "'`' in a user name"),
+            ("ad'a@mbp", "'\\'' in a user name"),
+            ("mbp\u{1b}[2J", "'\\u{1b}' in a host name"),
+        ] {
+            let err = deny_unusable_destination(remote).unwrap_err().to_string();
+            assert!(err.contains(said), "{remote:?}: {err}");
+            assert!(!err.chars().any(char::is_control), "{remote:?}: {err:?}");
+        }
+    }
 }

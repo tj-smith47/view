@@ -645,7 +645,7 @@ crates/view/src/browser/run.rs 1 the browser, tied, ended and reaped when its ti
 crates/view/src/doctor/facts/tmux.rs 1 a tmux display-message and list-clients in one call, run through view_proc::output_within, tied and in its own process group or job, bounded by its own deadline and ended whole on it
 crates/view/src/media.rs 1 the media player, tied, in its own job on windows from before it runs, and waited on to its exit while it holds the terminal
 crates/view/src/reattach.rs 1 the remote quit sent to the server a restart started on windows, tied, bounded by the engine shutdown timeout and killed on it
-crates/view/src/remote_guard.rs 2 an ssh probe, bounded by its own deadline and killed on it
+crates/view/src/remote_guard.rs 1 the one ssh command a diagnosis or view doctor --remote sends another machine, run through view_proc::output_within_capped, tied and in its own process group or job, bounded by its own deadline and ended whole on it
 '
 # The god-file scanner's own answer to "which lines are production code",
 # read once: the walk costs a second and a half over a tree this size and
@@ -728,7 +728,6 @@ crates/view-oracle/src/compat.rs 2 probe subprocesses and the plugin-cache boots
 crates/view-oracle/src/pty.rs 4 the pty funnel, a session leader and never tied
 crates/view-proc/src/lib.rs 3 the two reaps that tell the tie, and the windows exit check, which reaps nothing a watcher holds
 crates/view-test-support/src/reap.rs 1 a child of the test, killed and reaped by the guard holding it, never tied
-crates/view/src/remote_guard.rs 2 an ssh probe, never tied
 '
 check_reap_sites() {
   local expected actual

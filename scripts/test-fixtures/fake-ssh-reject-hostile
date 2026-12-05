@@ -1,0 +1,9 @@
+#!/bin/sh
+# A stand-in for an OpenSSH client that cannot connect and says why on a
+# line a far banner could have shaped: an escape sequence, a bidirectional
+# override and a URL holding a credential, then the exit 255 OpenSSH keeps
+# for its own failures.
+set -eu
+
+printf '\033[2J\342\200\256ssh: connect to https://ada:PLANTED-9c1e@devbox port 22: Connection refused\n' >&2
+exit 255

@@ -28,13 +28,15 @@ pub(crate) enum Part {
     Media,
     /// The browser the browser tile drives.
     Browser,
+    /// The ssh client, and the machine `--remote` names.
+    Remote,
     /// The environment variables view reads.
     Variables,
 }
 
 impl Part {
     /// Every section, in the order the report prints them.
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Config,
         Self::Engine,
         Self::Terminal,
@@ -42,6 +44,7 @@ impl Part {
         Self::Ai,
         Self::Media,
         Self::Browser,
+        Self::Remote,
         Self::Variables,
     ];
 
@@ -55,6 +58,7 @@ impl Part {
             Self::Ai => "ai",
             Self::Media => "media",
             Self::Browser => "browser",
+            Self::Remote => "remote",
             Self::Variables => "variables",
         }
     }
@@ -69,6 +73,7 @@ impl Part {
             Self::Ai => "AI",
             Self::Media => "Media",
             Self::Browser => "Browser",
+            Self::Remote => "Remote",
             Self::Variables => "Variables",
         }
     }

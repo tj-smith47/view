@@ -57,14 +57,11 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<crate::Cli, clap::Error> {
 type Refused = (&'static str, fn(&crate::Cli) -> bool);
 
 /// The flags that do not combine with `view doctor`: each reaches another
-/// machine, another session or another report.
-const REFUSED: [Refused; 8] = [
-    ("--remote", |cli| cli.remote.is_some()),
+/// session or another report.
+const REFUSED: [Refused; 5] = [
     ("--connect", |cli| cli.sessions.connect.is_some()),
     ("--list", |cli| cli.sessions.list.is_some()),
     ("--kill", |cli| cli.sessions.kill.is_some()),
-    ("--ssh-port", |cli| cli.ssh_port.is_some()),
-    ("--ssh-opt", |cli| !cli.ssh_opt.is_empty()),
     ("--print-caps", |cli| cli.print_caps),
     ("--print-clipboard", |cli| cli.print_clipboard.is_some()),
 ];
@@ -72,8 +69,9 @@ const REFUSED: [Refused; 8] = [
 /// The section `view doctor` reports on: `section`, the word
 /// [`take_word`] took, or one word left in `cli`'s passthrough, which is
 /// taken out so no editor is handed it. Or the usage error a flag that does
-/// not combine with the report, a word that names no section or a second
-/// section word is refused with.
+/// not combine with the report, a word that names no section, a second
+/// section word, an ssh flag with no host, a `--remote` a session would
+/// refuse, or a `--remote` that names a section word is refused with.
 pub(crate) fn part(
     cli: &mut crate::Cli,
     section: Option<Part>,
@@ -84,7 +82,25 @@ pub(crate) fn part(
             "view doctor reports on this machine and starts no session, so it takes no {flag}"
         )));
     }
+    if cli.remote.is_none() && (cli.ssh_port.is_some() || !cli.ssh_opt.is_empty()) {
+        return Err(usage(
+            "--ssh-port and --ssh-opt need a host: view doctor --remote HOST".to_owned(),
+        ));
+    }
     let words = std::mem::take(&mut cli.passthrough);
+    // the host is held to what a session holds it to, so a value ssh would
+    // read as one of its own options never reaches it
+    crate::deny_incoherent_remote(cli).map_err(|err| usage(err.to_string()))?;
+    if let Some(word) = cli
+        .remote
+        .as_deref()
+        .filter(|host| Part::ALL.iter().any(|part| part.word() == *host))
+    {
+        return Err(usage(format!(
+            "`--remote {word}` names a section of view doctor where a host goes. The \
+             section comes first and the host after --remote: view doctor {word} --remote HOST"
+        )));
+    }
     let named = |word: &OsString| Part::ALL.into_iter().find(|part| word == part.word());
     match (section, words.as_slice()) {
         (_, []) => Ok(section),
@@ -142,4 +158,84 @@ fn run(
     let report = rows::report(&facts, part);
     print!("{}", render::text(&report));
     exit_code(&report)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// `view doctor` followed by `args`, parsed the way a run parses it.
+    fn line(args: &[&str]) -> Result<(crate::Cli, Option<Part>), clap::Error> {
+        let mut line: Vec<OsString> = ["view", "doctor"]
+            .iter()
+            .chain(args)
+            .map(OsString::from)
+            .collect();
+        let section = take_word(&mut line).unwrap();
+        let mut cli = parse(line)?;
+        let part = part(&mut cli, section)?;
+        Ok((cli, part))
+    }
+
+    #[test]
+    fn remote_and_its_ssh_flags_combine_with_a_section_word() {
+        let (cli, part) = line(&[
+            "--remote",
+            "ada@mbp",
+            "--ssh-port",
+            "2222",
+            "--ssh-opt",
+            "ProxyJump=bastion",
+            "engine",
+        ])
+        .unwrap();
+        assert_eq!(cli.remote.as_deref(), Some("ada@mbp"));
+        assert_eq!(cli.ssh_port, Some(2222));
+        assert_eq!(part, Some(Part::Engine));
+        let (cli, part) = line(&["remote", "--remote", "mbp"]).unwrap();
+        assert_eq!(cli.remote.as_deref(), Some("mbp"));
+        assert_eq!(part, Some(Part::Remote));
+    }
+
+    #[test]
+    fn a_remote_a_session_refuses_is_a_usage_error() {
+        for (args, said) in [
+            (&["--remote"][..], "a value is required"),
+            (&["--remote", ""], "empty destination"),
+            (&["--remote=-oProxyCommand=x"], "names no host"),
+            (
+                &["--remote", "mbp", "--ssh-opt", "BatchMode=no"],
+                "cannot take effect",
+            ),
+            (&["--ssh-port", "22"], "need a host"),
+            (&["--ssh-opt", "ProxyJump=x", "engine"], "need a host"),
+            (&["--remote", "$(id)"], "names a destination ssh refuses"),
+            (
+                &["--remote", "mbp;id", "engine"],
+                "names a destination ssh refuses",
+            ),
+        ] {
+            let err = line(args).map(|_| ()).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{args:?}");
+            assert!(err.to_string().contains(said), "{args:?}: {err}");
+        }
+    }
+
+    /// A section word where the host goes is the order mistaken, and no
+    /// host of that name is asked.
+    #[test]
+    fn a_section_word_given_as_the_host_is_a_usage_error_naming_the_order() {
+        for part in Part::ALL {
+            let err = line(&["--remote", part.word()]).map(|_| ()).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{part:?}");
+            assert!(
+                err.to_string()
+                    .contains(&format!("view doctor {} --remote HOST", part.word())),
+                "{part:?}: {err}"
+            );
+        }
+        assert!(line(&["engine", "--remote", "engine.lan"]).is_ok());
+    }
 }

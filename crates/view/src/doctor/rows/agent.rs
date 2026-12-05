@@ -9,8 +9,8 @@ use view_core::native::ai_registry::SessionState;
 use super::super::facts::{
     Adapter, AgentFacts, AgentSession, ConfigFile, Facts, Named, SessionFacts, SourceFailure,
 };
-use super::super::{Part, Row, Section, Verdict};
-use super::{answered, key, row, tilde};
+use super::super::{Part, Row, Section, Seen, Verdict};
+use super::{answered, key, remote_host, row, tilde};
 
 /// What the adapter row says while the adapter is not yet on the machine.
 const FETCHED_ON_FIRST_USE: &str = "the first time the agent panel opens (<leader>ai or :View \
@@ -47,10 +47,18 @@ pub(super) fn section(facts: &Facts, agent: &AgentFacts) -> Section {
             )),
         );
     }
-    match key(facts, "ai.enabled") {
-        Some(enabled) if enabled.value == "false" => {
+    match (key(facts, "ai.enabled"), remote_host(facts)) {
+        (Some(enabled), _) if enabled.value == "false" => {
             rows.push(row(Verdict::Ok, "agent", "off").from(answered(enabled)));
         }
+        (_, Some(host)) => rows.push(
+            row(
+                Verdict::Ok,
+                "agent",
+                format!("off in a remote session: the files are on {host}"),
+            )
+            .seen(Seen::Predicted),
+        ),
         _ => {
             rows.push(agent_row(agent, home).from(source));
             if let Some(Adapter::Pinned {

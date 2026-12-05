@@ -715,7 +715,7 @@ expect_reaps 1 'crates/view-ai/src/watch.rs=4 reap-sites' \
   'two reaps written as path calls on Child, inside a file the pin already lists'
 
 new_reap_case
-rm -f "$CASE/crates/view/src/remote_guard.rs"
+rm -f "$CASE/crates/view-ai/src/provision.rs"
 expect_reaps 1 'reap-sites' \
   'a pinned site that no longer exists, which the pin would otherwise vouch for'
 

@@ -13,7 +13,7 @@ use crate::handle::EngineError;
 use crate::process::attach::{request_once, serves, write_once, AttachTarget, EngineAddr};
 pub use crate::process::remote::far_sessions::{list_remote, stop_remote};
 use crate::process::remote::session::FAR_START_STALE_MINUTES;
-pub use crate::process::remote::session::{launch_remote, FarSession};
+pub use crate::process::remote::session::{far_launch_within, launch_remote, FarSession};
 use crate::process::socket::{connect, SOCKET_PATH_MAX};
 use crate::process::{Engine, EngineConfig};
 use rmpv::Value;

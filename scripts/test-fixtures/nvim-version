@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for a far editor that answers `--version` the way nvim does:
+# a first line naming its version, then build details.
+#
+# The version is `FAKE_NVIM_VERSION`, or v0.10.4 when it is unset, so a test
+# can stand for an editor older than the pin, newer than it, or the pin
+# itself without a fixture per version.
+set -eu
+
+printf 'NVIM %s\n' "${FAKE_NVIM_VERSION:-v0.10.4}"
+printf 'Build type: Release\n'

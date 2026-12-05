@@ -1,0 +1,4 @@
+#!/bin/sh
+# A stand-in for a far editor that is there and cannot be run: it is
+# committed without the executable bit, so `env` finds it and exits 126.
+exit 0
