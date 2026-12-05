@@ -1543,9 +1543,6 @@ fn spelled_keys(file: &ViewFile) -> Vec<(&'static str, &'static str)> {
         ),
         ("dvr", "enabled", file.dvr.enabled.is_some()),
         ("dvr", "max_mb", file.dvr.max_mb.is_some()),
-        ("media", "enabled", file.media.enabled.is_some()),
-        ("media", "player", file.media.player.is_some()),
-        ("media", "mode", file.media.mode.is_some()),
         ("image", "enabled", file.image.enabled.is_some()),
         ("browser", "enabled", file.browser.enabled.is_some()),
         ("browser", "binary", file.browser.binary.is_some()),
@@ -1561,6 +1558,7 @@ fn spelled_keys(file: &ViewFile) -> Vec<(&'static str, &'static str)> {
     ];
     spelled.extend(
         set.into_iter()
+            .chain(file.media.spelled())
             .filter(|&(.., set)| set)
             .map(|(table, key, _)| (table, key)),
     );
@@ -2122,6 +2120,7 @@ mod tests {
             ("media", "enabled") => "false",
             ("media", "player") => "\"/opt/mpv\"",
             ("media", "mode") => "\"handoff\"",
+            ("media", "audio_output") => "\"pulse,alsa\"",
             ("image", "enabled") => "false",
             ("browser", "enabled") => "false",
             ("browser", "binary") => "\"/opt/chromium\"",

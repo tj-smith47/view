@@ -115,10 +115,34 @@ fn missing_tools() -> Option<String> {
 
 /// A `seconds`-long sine tone titled `title`, written as FLAC to `dir`.
 fn tone(dir: &Path, name: &str, title: &str, seconds: u32) -> PathBuf {
+    flac(
+        dir,
+        name,
+        title,
+        &format!("sine=frequency=440:duration={seconds}"),
+    )
+}
+
+/// A `seconds`-long silent track titled `title`, written as FLAC to `dir`.
+#[cfg(target_os = "linux")]
+fn silence(dir: &Path, name: &str, title: &str, seconds: u32) -> PathBuf {
+    flac(dir, name, title, &format!("anullsrc=duration={seconds}"))
+}
+
+/// The audio ffmpeg's lavfi `source` makes, titled `title`, written as FLAC
+/// to `dir`.
+fn flac(dir: &Path, name: &str, title: &str, source: &str) -> PathBuf {
     let path = dir.join(name);
     let status = Command::new("ffmpeg")
-        .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])
-        .arg(format!("sine=frequency=440:duration={seconds}"))
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            source,
+        ])
         .args(["-metadata", &format!("title={title}"), "-c:a", "flac"])
         .arg(&path)
         .stdin(Stdio::null())
@@ -453,7 +477,7 @@ fn threads(pid: u32) -> Vec<String> {
 /// either.
 #[cfg(target_os = "linux")]
 fn without_sound(cmd: &mut portable_pty::CommandBuilder) {
-    cmd.env(pane::AUDIO_OUTPUT_VAR, "view-test-no-device");
+    cmd.env("VIEW_MEDIA_AUDIO_OUTPUT", "view-test-no-device");
 }
 
 /// The view binary opens an audio file in the media tile, whose bottom edge
@@ -541,6 +565,83 @@ fn an_audio_file_opens_in_the_tile_and_q_leaves_no_player() {
         "view did not exit:\n{}",
         session.screen()
     );
+}
+
+/// `[media] audio_output` in the config file reaches the tile's player, on a
+/// host with a sound device and on one without: told to use the null output
+/// it never says it found no sound device, and told to use an output no mpv
+/// has it says so. The track is silent, so a player that ignored the file
+/// and opened a real device plays nothing a person hears.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sound_output_the_config_file_names_reaches_the_tiles_player() {
+    if skipped() {
+        return;
+    }
+    assert!(
+        !played_saying_no_device("null"),
+        "the player chose its own output over the null one the file names"
+    );
+    assert!(
+        played_saying_no_device("view-test-no-device"),
+        "the player found a sound device the file never named"
+    );
+}
+
+/// Whether the tile's player, with `[media] audio_output = output` in the
+/// config file, said it found no sound device by the time a second of a
+/// silent track had played.
+#[cfg(target_os = "linux")]
+fn played_saying_no_device(output: &str) -> bool {
+    use common::{view_command_with, wait_until};
+    use view_oracle::PtySession;
+    use view_test_support::reap::Stray;
+
+    let home = ScratchDir::new("media-pane-ao").unwrap();
+    let runtime = ScratchDir::for_sockets("media-pane-ao-run").unwrap();
+    silence(home.path(), "song.flac", "Song", 30);
+    let config = home.join("view.toml");
+    std::fs::write(&config, format!("[media]\naudio_output = {output:?}\n")).unwrap();
+    let init = home.join("init.lua");
+    std::fs::write(
+        &init,
+        "vim.api.nvim_create_autocmd('VimEnter', { once = true, callback = function()\n  \
+         vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'AO MARKER' })\n  \
+         vim.bo.modified = false\nend })\n",
+    )
+    .unwrap();
+    let mut cmd = view_command_with(&home, &init, &["--config", config.to_str().unwrap()]);
+    cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    let servers = Stray::holding_dir(runtime.path());
+    let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
+    assert!(
+        wait_until(&mut session, BUDGET, |s| s.screen().contains("AO MARKER")),
+        "{}",
+        session.screen()
+    );
+    let _ = servers.held();
+
+    session.send(b":e song.flac\r").unwrap();
+    let mut told_silent = false;
+    let played_a_second = wait_until(&mut session, BUDGET, |s| {
+        let screen = s.screen();
+        told_silent |= screen.contains("No sound device was found");
+        played(&screen).is_some_and(|seconds| seconds >= 1)
+    });
+    assert!(
+        played_a_second,
+        "the song never played under {output}:\n{}",
+        session.screen()
+    );
+    told_silent |= session.screen().contains("No sound device was found");
+
+    session.send(b":qa!\r").unwrap();
+    assert!(
+        session.wait_for_exit(host_deadline(BUDGET)).is_some(),
+        "view did not exit:\n{}",
+        session.screen()
+    );
+    told_silent
 }
 
 /// The seconds the media tile's status reads as played, from its

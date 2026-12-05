@@ -15,6 +15,13 @@ const PLAYER_EXPECTED: &str = "a program name or path";
 /// What a `[media] mode` value has to be.
 const MODE_EXPECTED: &str = "auto, pane or handoff";
 
+/// What a `[media] audio_output` value has to be.
+const AUDIO_OUTPUT_EXPECTED: &str = "auto, or a list of mpv sound outputs such as pulse,alsa";
+
+/// The `[media] audio_output` word for the player's own order, with PipeWire
+/// left out on Linux where no PipeWire server answers.
+const AUDIO_OUTPUT_AUTO: &str = "auto";
+
 /// The `[media]` table's wire shape. Unknown keys are refused, and each key
 /// is optional so a document that spelled the default stays
 /// distinguishable from one that left the key out.
@@ -31,6 +38,9 @@ pub struct MediaTable {
     /// Where media plays, as the word the document wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// The sound outputs the player tries, as the document wrote them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_output: Option<String>,
 }
 
 /// The media player's resolved settings.
@@ -43,6 +53,9 @@ pub struct MediaConfig {
     pub player: String,
     /// Where media plays.
     pub mode: MediaMode,
+    /// The sound outputs the player tries, in mpv's `--ao` list syntax, or
+    /// `auto`.
+    pub audio_output: String,
 }
 
 impl Default for MediaConfig {
@@ -52,7 +65,29 @@ impl Default for MediaConfig {
             enabled: true,
             player: "mpv".to_string(),
             mode: MediaMode::Auto,
+            audio_output: AUDIO_OUTPUT_AUTO.to_string(),
         }
+    }
+}
+
+impl MediaTable {
+    /// Each `[media]` key with whether the document spelled it.
+    pub(super) fn spelled(&self) -> [(&'static str, &'static str, bool); 4] {
+        [
+            ("media", "enabled", self.enabled.is_some()),
+            ("media", "player", self.player.is_some()),
+            ("media", "mode", self.mode.is_some()),
+            ("media", "audio_output", self.audio_output.is_some()),
+        ]
+    }
+}
+
+impl MediaConfig {
+    /// The sound outputs `[media] audio_output` names, or `None` under
+    /// `auto`.
+    #[must_use]
+    pub fn named_audio_output(&self) -> Option<&str> {
+        (self.audio_output != AUDIO_OUTPUT_AUTO).then_some(self.audio_output.as_str())
     }
 }
 
@@ -61,15 +96,31 @@ fn parse_player(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_string())
 }
 
+/// An `audio_output` list with each entry trimmed and the empty ones
+/// dropped, `auto` in any case, or `None` when no entry is left.
+fn parse_audio_output(value: &str) -> Option<String> {
+    if value.trim().eq_ignore_ascii_case(AUDIO_OUTPUT_AUTO) {
+        return Some(AUDIO_OUTPUT_AUTO.to_owned());
+    }
+    let list = value
+        .split(',')
+        .map(str::trim)
+        .filter(|output| !output.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    (!list.is_empty()).then_some(list)
+}
+
 /// The `[media]` table with the environment layered over `file`, and where
-/// `enabled`, `player` and `mode` came from, in that order. An empty
-/// `player` or a `mode` outside the three words in either layer is set
-/// aside with a notice and the layer below answers.
+/// `enabled`, `player`, `mode` and `audio_output` came from, in that order.
+/// An empty `player`, a `mode` outside the three words or an `audio_output`
+/// list naming no output in either layer is set aside with a notice and the
+/// layer below answers.
 pub(super) fn resolve(
     file: &MediaTable,
     env: &dyn Fn(&str) -> Option<String>,
     notices: &mut Vec<String>,
-) -> (MediaConfig, [Source; 3]) {
+) -> (MediaConfig, [Source; 4]) {
     let enabled = layer(
         None,
         env_read(env, "media", "enabled", BOOL_EXPECTED, parse_bool, notices),
@@ -126,26 +177,59 @@ pub(super) fn resolve(
         file_mode,
         MediaConfig::default().mode,
     );
+    let file_audio_output = file.audio_output.as_deref().and_then(|list| {
+        let parsed = parse_audio_output(list);
+        if parsed.is_none() {
+            notices.push(discarded_file(
+                &format!("{list:?}"),
+                AUDIO_OUTPUT_EXPECTED,
+                "media",
+                "audio_output",
+            ));
+        }
+        parsed
+    });
+    let audio_output = layer(
+        None,
+        env_read(
+            env,
+            "media",
+            "audio_output",
+            AUDIO_OUTPUT_EXPECTED,
+            parse_audio_output,
+            notices,
+        ),
+        file_audio_output,
+        MediaConfig::default().audio_output,
+    );
     let config = MediaConfig {
         enabled: enabled.value,
         player: player.value,
         mode: mode.value,
+        audio_output: audio_output.value,
     };
-    (config, [enabled.source, player.source, mode.source])
+    let sources = [
+        enabled.source,
+        player.source,
+        mode.source,
+        audio_output.source,
+    ];
+    (config, sources)
 }
 
 /// One `[media]` key's rendered value and the layer it came from, with
-/// `sources` in `enabled`, `player`, `mode` order.
+/// `sources` in `enabled`, `player`, `mode`, `audio_output` order.
 pub(super) fn report(
     key: &str,
     cfg: &MediaConfig,
-    sources: [Source; 3],
+    sources: [Source; 4],
 ) -> Option<(String, Source)> {
-    let [enabled, player, mode] = sources;
+    let [enabled, player, mode, audio_output] = sources;
     match key {
         "enabled" => Some((cfg.enabled.to_string(), enabled)),
         "player" => Some((cfg.player.clone(), player)),
         "mode" => Some((cfg.mode.label().to_string(), mode)),
+        "audio_output" => Some((cfg.audio_output.clone(), audio_output)),
         _ => None,
     }
 }
@@ -210,6 +294,7 @@ mod tests {
                 row("enabled", "true", Source::Derived),
                 row("player", "mpv", Source::Derived),
                 row("mode", "auto", Source::Derived),
+                row("audio_output", "auto", Source::Derived),
             ]
         );
         assert!(absent.open().media);
@@ -237,6 +322,7 @@ mod tests {
                 row("enabled", "true", Source::Env),
                 row("player", "vlc", Source::Env),
                 row("mode", "auto", Source::Derived),
+                row("audio_output", "auto", Source::Derived),
             ]
         );
         let file = resolved("[media]\nplayer = \"/opt/mpv\"\n", &[]);
@@ -310,5 +396,67 @@ mod tests {
             "{:?}",
             empty.notices()
         );
+    }
+
+    #[test]
+    fn audio_output_reads_flagless_through_env_then_file() {
+        let absent = resolved("", &[]);
+        assert_eq!(
+            rows(&absent)[3],
+            row("audio_output", "auto", Source::Derived)
+        );
+        assert_eq!(absent.media.named_audio_output(), None);
+
+        let file = resolved("[media]\naudio_output = \" pulse, alsa ,\"\n", &[]);
+        assert_eq!(
+            rows(&file)[3],
+            row("audio_output", "pulse,alsa", Source::File)
+        );
+        assert_eq!(file.media.named_audio_output(), Some("pulse,alsa"));
+
+        let env = resolved(
+            "[media]\naudio_output = \"pulse\"\n",
+            &[("VIEW_MEDIA_AUDIO_OUTPUT", "null")],
+        );
+        assert_eq!(rows(&env)[3], row("audio_output", "null", Source::Env));
+        assert_eq!(env.media.named_audio_output(), Some("null"));
+
+        // an empty variable is unset, so the file answers
+        let unset = resolved(
+            "[media]\naudio_output = \"pulse\"\n",
+            &[("VIEW_MEDIA_AUDIO_OUTPUT", "  ")],
+        );
+        assert_eq!(rows(&unset)[3], row("audio_output", "pulse", Source::File));
+        assert!(unset.notices().is_empty(), "{:?}", unset.notices());
+
+        // auto written out is the derived rule, from the layer that wrote it
+        let auto = resolved("[media]\naudio_output = \"auto\"\n", &[]);
+        assert_eq!(rows(&auto)[3], row("audio_output", "auto", Source::File));
+        assert_eq!(auto.media.named_audio_output(), None);
+        // in any case, as `[ui] tier` reads it
+        for spelled in ["Auto", " AUTO "] {
+            let file = resolved(&format!("[media]\naudio_output = {spelled:?}\n"), &[]);
+            assert_eq!(rows(&file)[3], row("audio_output", "auto", Source::File));
+            assert_eq!(file.media.named_audio_output(), None, "{spelled:?}");
+            let env = resolved("", &[("VIEW_MEDIA_AUDIO_OUTPUT", spelled)]);
+            assert_eq!(rows(&env)[3], row("audio_output", "auto", Source::Env));
+            assert_eq!(env.media.named_audio_output(), None, "{spelled:?}");
+        }
+
+        // a list that names no output is set aside with a notice
+        let listless = resolved(
+            "[media]\naudio_output = \" , \"\n",
+            &[("VIEW_MEDIA_AUDIO_OUTPUT", ",")],
+        );
+        assert_eq!(
+            rows(&listless)[3],
+            row("audio_output", "auto", Source::Derived)
+        );
+        let notices = listless.notices();
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices.iter().any(|n| n.contains("[media] audio_output")));
+        assert!(notices
+            .iter()
+            .any(|n| n.contains("VIEW_MEDIA_AUDIO_OUTPUT")));
     }
 }

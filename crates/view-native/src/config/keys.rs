@@ -324,6 +324,12 @@ pub fn keys() -> &'static [ConfigKey] {
                 derived: Some("auto"),
             },
             ConfigKey {
+                table: "media",
+                key: "audio_output",
+                flag: None,
+                derived: Some("auto"),
+            },
+            ConfigKey {
                 table: "image",
                 key: "enabled",
                 flag: None,

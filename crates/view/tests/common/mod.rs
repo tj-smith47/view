@@ -173,6 +173,17 @@ fn view_binary_on(home: &ScratchDir, tier: &str, flags: &[&str]) -> CommandBuild
     cmd
 }
 
+/// Every environment variable the config registry generates. A run of view
+/// outside a pty starts without them, so a `VIEW_*` the developer exported
+/// never sits above the config a test writes; a pty session drops them
+/// already, with every other variable the hermetic sweep does not pass.
+pub fn view_variables() -> Vec<String> {
+    view_native::config::keys()
+        .iter()
+        .map(view_native::config::env_name)
+        .collect()
+}
+
 /// Blocks on `session`'s output until `ready` holds, re-checking at each
 /// chunk view writes and at least every 50 ms.
 pub fn wait_until(

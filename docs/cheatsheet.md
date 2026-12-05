@@ -28,7 +28,7 @@ then exits.
 | `--panes tiles`, `nvim` or `auto` | Picks the window look for this session. |
 | `--single-grid` | Lets the editor draw the whole window layout itself. Use it to compare a layout view draws differently. |
 | `--print-caps` | Prints your terminal's features and every setting view resolved, then exits. |
-| `--clean` | Starts with no `view.toml` and no `init.lua`. Every feature uses its default. |
+| `--clean` | Starts with no `view.toml`, no `VIEW_*` variable and no `init.lua`. Every feature uses its default. |
 | `--appname NAME` | Reads your editor config from `~/.config/NAME`. |
 | `--config PATH` | Reads this `view.toml`. |
 | `--version` | Prints the version. |

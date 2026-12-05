@@ -102,8 +102,7 @@ fn a_command_maps_to_mpv_command_args() {
 }
 
 /// Where no PipeWire server answers, the player tries mpv's own sound
-/// outputs with PipeWire left out; where one answers, mpv picks. The outputs
-/// a person names come first, and a run's own `ao` decides alone.
+/// outputs with PipeWire left out; where one answers, mpv picks.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_host_where_no_pipewire_server_answers_skips_its_sound_output() {
@@ -124,7 +123,7 @@ fn a_host_where_no_pipewire_server_answers_skips_its_sound_output() {
     std::fs::create_dir(&user).unwrap();
     std::fs::create_dir(&system).unwrap();
     let runtime = || ("XDG_RUNTIME_DIR", user.as_os_str().to_owned());
-    let outputs = |pairs| audio_outputs(&[], &env(pairs), &system);
+    let outputs = |pairs| audio_outputs(&[], None, &env(pairs), &system);
     let without = Some(WITHOUT_PIPEWIRE.to_owned());
     assert!(!WITHOUT_PIPEWIRE.split(',').any(|ao| ao == "pipewire"));
 
@@ -141,6 +140,11 @@ fn a_host_where_no_pipewire_server_answers_skips_its_sound_output() {
     assert_eq!(outputs(vec![runtime()]), without);
     let _server = UnixListener::bind(user.join("pipewire-0")).unwrap();
     assert_eq!(outputs(vec![runtime()]), None);
+    // an empty list names nothing here too, and mpv picks
+    assert_eq!(
+        audio_outputs(&[], Some(""), &env(vec![runtime()]), &system),
+        None
+    );
 
     let remote = |value: &str| ("PIPEWIRE_REMOTE", OsString::from(value));
     assert_eq!(
@@ -154,19 +158,44 @@ fn a_host_where_no_pipewire_server_answers_skips_its_sound_output() {
     assert_eq!(outputs(vec![runtime(), listed]), None);
     let listed = remote("[pipewire-0-manager, pipewire-elsewhere]");
     assert_eq!(outputs(vec![runtime(), listed]), without);
+}
 
-    let named = |value: &str| (AUDIO_OUTPUT_VAR, OsString::from(value));
+/// With no `[media] audio_output` named, the player's own order decides,
+/// with PipeWire left out where no PipeWire server answers.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn an_absent_audio_output_leaves_the_pipewire_rule_in_charge() {
+    let dir = view_test_support::ScratchDir::for_sockets("media-ao-absent").unwrap();
+    let runtime = dir.path().as_os_str().to_owned();
+    let var = |key: &str| (key == "XDG_RUNTIME_DIR").then(|| runtime.clone());
+    let without = Some(WITHOUT_PIPEWIRE.to_owned());
+    assert_eq!(audio_outputs(&[], None, &var, dir.path()), without);
+    // an empty list names nothing
+    assert_eq!(audio_outputs(&[], Some(""), &var, dir.path()), without);
+    // the variable is read through the config layer and nowhere here
+    let named_var = |key: &str| match key {
+        "XDG_RUNTIME_DIR" => Some(runtime.clone()),
+        "VIEW_MEDIA_AUDIO_OUTPUT" => Some("alsa".into()),
+        _ => None,
+    };
+    assert_eq!(audio_outputs(&[], None, &named_var, dir.path()), without);
+}
+
+/// The outputs `[media] audio_output` names are tried as the config wrote
+/// them, on every platform and whatever PipeWire answers, and a run's own
+/// `ao` decides alone.
+#[test]
+fn a_named_audio_output_is_tried_as_written() {
+    let dir = view_test_support::ScratchDir::for_sockets("media-ao-named").unwrap();
+    let var = |_: &str| None;
     assert_eq!(
-        outputs(vec![runtime(), named(" alsa, null ,")]).as_deref(),
+        audio_outputs(&[], Some("alsa,null"), &var, dir.path()).as_deref(),
         Some("alsa,null")
     );
     assert_eq!(
-        audio_outputs(&[("ao", "null")], &env(vec![named("alsa")]), &system),
+        audio_outputs(&[("ao", "null")], Some("alsa"), &var, dir.path()),
         None
     );
-    // an empty list names nothing, and the derivation decides
-    assert_eq!(outputs(vec![named(" , ")]), without);
-    assert_eq!(outputs(vec![runtime(), named("")]), None);
 }
 
 /// A position that moves alone is reported at most once per

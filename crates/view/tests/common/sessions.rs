@@ -320,7 +320,11 @@ pub fn run_view_in(
     args: &[&str],
     env: &[(&str, &std::ffi::OsStr)],
 ) -> Ran {
-    let child = Command::new(env!("CARGO_BIN_EXE_view"))
+    let mut view = Command::new(env!("CARGO_BIN_EXE_view"));
+    for name in super::view_variables() {
+        view.env_remove(name);
+    }
+    let child = view
         .args(args)
         .env("XDG_RUNTIME_DIR", runtime)
         .env("XDG_STATE_HOME", state_home(runtime))

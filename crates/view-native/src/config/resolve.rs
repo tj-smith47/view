@@ -231,9 +231,9 @@ pub struct ResolvedConfig {
     dvr: [Source; 2],
     /// The `[media]` table's answers.
     pub media: super::MediaConfig,
-    /// Where `[media] enabled`, `[media] player` and `[media] mode` came
+    /// Where `[media] enabled`, `player`, `mode` and `audio_output` came
     /// from, in that order.
-    media_sources: [Source; 3],
+    media_sources: [Source; 4],
     /// Whether pictures open in the viewer.
     pub image_enabled: bool,
     /// Where `[image] enabled` came from.

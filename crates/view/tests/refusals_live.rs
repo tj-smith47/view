@@ -36,6 +36,9 @@ fn refused_with(home: &ScratchDir, wrapper: Option<&str>, args: &[&OsStr]) -> Ou
         .env("HOME", home.path())
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY");
+    for name in common::view_variables() {
+        cmd.env_remove(name);
+    }
     for (name, dir) in [
         ("XDG_CONFIG_HOME", "config"),
         ("XDG_STATE_HOME", "state"),

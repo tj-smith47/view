@@ -465,6 +465,12 @@ const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[
     ),
     (
         "view/tests/media_pane.rs",
+        "played_saying_no_device",
+        "the engine's socket is in the runtime directory, a socket scratch of \
+         its own, and the home scratch holds config, state and the audio file",
+    ),
+    (
+        "view/tests/media_pane.rs",
         "the_tile_reads_none_of_the_users_mpv_config",
         "the engine's socket and the config's IPC path are in the runtime \
          directory, a socket scratch of its own, and the home scratch holds \

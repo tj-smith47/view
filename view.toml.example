@@ -183,13 +183,18 @@ max_mb = 64       # memory the recording may hold; oldest whole frames are dropp
 # notice.
 
 [media]
-enabled = true    # false: audio and video open as text in the editor
-player = "mpv"    # the player program, by name on your PATH or by path
-mode = "auto"     # auto | pane | handoff: where audio and video play.
-                  # auto: in the media player when libmpv is installed and
-                  # player is "mpv". pane: in the media player when libmpv
-                  # is installed. handoff: player takes the whole terminal,
-                  # for full-screen video or a player of your own
+enabled = true         # false: audio and video open as text in the editor
+player = "mpv"         # the player program, by name on your PATH or by path
+mode = "auto"          # auto | pane | handoff: where audio and video play.
+                       # auto: in the media player when libmpv is installed and
+                       # player is "mpv". pane: in the media player when libmpv
+                       # is installed. handoff: player takes the whole
+                       # terminal, for full-screen video or a player of your
+                       # own
+audio_output = "auto"  # auto, or a list in mpv's --ao syntax: the sound
+                       # outputs to try, such as "pulse,alsa", or "null" for
+                       # silence. auto: mpv's own order, with PipeWire left out
+                       # on Linux when no PipeWire server runs
 
 # [image] shows a picture you open from the command line, the file tree or
 # the picker in view's picture viewer. Where the viewer sits is

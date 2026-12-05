@@ -63,50 +63,50 @@ pub(crate) const CONTAINED: &[(&str, &str)] = &[
     ("demuxer-lavf-o", "protocol_whitelist=[file,crypto,data]"),
 ];
 
-/// Names the sound outputs the media player tries, in the tile and full
-/// screen alike, in mpv's `ao` list syntax, in place of the ones it picks
-/// itself.
-pub(crate) const AUDIO_OUTPUT_VAR: &str = "VIEW_MEDIA_AUDIO_OUTPUT";
+/// `[media] audio_output` as the config resolved it, recorded once at
+/// startup for the tile and full screen alike: the outputs it names, or
+/// `None` under `auto`.
+static CONFIGURED_AUDIO_OUTPUT: OnceLock<Option<String>> = OnceLock::new();
+
+/// Records the sound outputs `[media] audio_output` names, `None` under
+/// `auto`, for every player started after it.
+pub(crate) fn configure_audio_output(named: Option<String>) {
+    let _ = CONFIGURED_AUDIO_OUTPUT.set(named);
+}
 
 /// mpv's own order of sound outputs on Linux and the BSDs, as in mpv 0.41's
 /// `audio/out/ao.c`, with PipeWire left out. A name the host's mpv was built
 /// without is passed over.
 const WITHOUT_PIPEWIRE: &str = "pulse,alsa,oss,jack,sndio,sdl,openal";
 
-/// [`audio_outputs`] for this process's environment and the system's
-/// PipeWire folder.
+/// [`audio_outputs`] for the configured `[media] audio_output`, this
+/// process's environment and the system's PipeWire folder.
 pub(crate) fn host_audio_outputs(extra: &[(&str, &str)]) -> Option<String> {
     audio_outputs(
         extra,
+        CONFIGURED_AUDIO_OUTPUT.get().and_then(Option::as_deref),
         &|key| std::env::var_os(key),
         Path::new("/run/pipewire"),
     )
 }
 
-/// The `ao` a run sets ahead of `extra`, or `None` for mpv's own choice: what
-/// [`AUDIO_OUTPUT_VAR`] names, read through `var`, and otherwise mpv's order
-/// without PipeWire where no PipeWire server answers, `system` being where a
+/// The `ao` a run sets ahead of `extra`, or `None` for mpv's own choice: the
+/// outputs `named` lists, and otherwise mpv's order without PipeWire where
+/// no PipeWire server answers, read through `var`, `system` being where a
 /// system-wide server has its socket. libpipewire can hang for good tearing
 /// down a connection that found no server, about one open in fifty, and the
 /// player stays at 00:00 with it. An `extra` that sets `ao` decides alone.
 fn audio_outputs(
     extra: &[(&str, &str)],
+    named: Option<&str>,
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     system: &Path,
 ) -> Option<String> {
     if extra.iter().any(|&(name, _)| name == "ao") {
         return None;
     }
-    let named = var(AUDIO_OUTPUT_VAR).map(|list| {
-        list.to_string_lossy()
-            .split(',')
-            .map(str::trim)
-            .filter(|output| !output.is_empty())
-            .collect::<Vec<_>>()
-            .join(",")
-    });
     if let Some(named) = named.filter(|list| !list.is_empty()) {
-        return Some(named);
+        return Some(named.to_owned());
     }
     if cfg!(any(target_os = "macos", not(unix))) || pipewire_answers(var, system) {
         return None;

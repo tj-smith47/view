@@ -247,9 +247,9 @@ struct Cli {
     /// notice inside the session it changed.
     #[arg(long)]
     print_caps: bool,
-    /// Spawns the bundled engine with no user config at all: `view.toml`
-    /// and `init.lua` are both skipped, and every native feature resolves
-    /// to its own shipped default.
+    /// Spawns the bundled engine with no user config at all: `view.toml`,
+    /// every `VIEW_*` variable and `init.lua` are skipped, and every native
+    /// feature resolves to its own shipped default.
     /// This is view's own triage tool, and asks for something different from
     /// `nvim --clean`.
     #[arg(long)]
@@ -1303,6 +1303,7 @@ fn start() -> Result<()> {
             .map(std::path::PathBuf::from),
         resolved.browser.profile,
     );
+    media::pane::configure_audio_output(resolved.media.named_audio_output().map(str::to_owned));
     // a file look, and no load: libmpv is opened by the first run, off the
     // loop. A remote session plays nothing here, since its files are on
     // the far machine
