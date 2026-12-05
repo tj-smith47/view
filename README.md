@@ -131,10 +131,12 @@ blocks elsewhere. `[media] mode = "handoff"` gives the player the whole
 terminal. Install `mpv` yourself; view tells you when it is missing.
 
 **A web page beside your code.** `:View browser open docs.rs` opens a page
-in a tile you drive with vim keys: `j` and `k` scroll, `i` types into the
-page, `H` and `L` go back and forward, and a click lands where you point. It
-runs a Chromium-family browser you already have, with a fresh private
-profile each time unless you ask to keep one. See
+in a tile you drive with vim keys: `j` and `k` scroll, `f` puts a short
+label on every link and button so you click one by typing it, `i` types into
+the page, `H` and `L` go back and forward, and a click lands where you
+point. A page with a light and a dark look shows the one that matches your
+theme. It runs a Chromium-family browser you already have, with a fresh
+private profile each time unless you ask to keep one. See
 [`docs/keymaps.md`](docs/keymaps.md#the-browser).
 
 **Fast where you feel it.** Launch, keypress and scroll are measured with

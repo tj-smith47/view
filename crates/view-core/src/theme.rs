@@ -313,6 +313,26 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The default/"Normal" background [`Theme::from_hl`] derives from
+    /// `hl`, without deriving the rest.
+    #[must_use]
+    pub fn background(hl: &HlTable) -> Option<u32> {
+        match hl.confirmed() {
+            Some(p) if p.generation == hl.probe_generation() => p.bg,
+            _ if hl.default_bg() == Some(0) => hl.confirmed().and_then(|p| p.bg),
+            _ => hl.default_bg(),
+        }
+    }
+
+    /// Whether the background [`Theme::background`] derives from `hl` is
+    /// dark, `None` while it is not known: no background is stated, or
+    /// the terminal's own shows through. Dark is a relative luminance at
+    /// or under 0.18, the line the engine's own legibility check draws.
+    #[must_use]
+    pub fn dark_background(hl: &HlTable) -> Option<bool> {
+        Self::background(hl).map(|bg| relative_luminance(bg) <= 0.18)
+    }
+
     /// Derives a `Theme` from the engine's live highlight table. Pure and
     /// deterministic: the same `HlTable` state always derives the same
     /// `Theme`, so callers may re-derive on every frame with no history to
@@ -346,11 +366,7 @@ impl Theme {
         // "unset" when no confirmed value has ever existed at all (a true
         // cold start with no seeded state). A non-zero wire value carries no
         // such ambiguity and keeps applying immediately, exactly like `fg`.
-        let bg = match hl.confirmed() {
-            Some(p) if p.generation == hl.probe_generation() => p.bg,
-            _ if hl.default_bg() == Some(0) => hl.confirmed().and_then(|p| p.bg),
-            _ => hl.default_bg(),
-        };
+        let bg = Self::background(hl);
         let mut theme = Self {
             fg,
             bg,
@@ -567,6 +583,22 @@ impl Theme {
     }
 }
 
+/// The WCAG relative luminance of `0xRRGGBB`, from 0 for black to 1 for
+/// white.
+fn relative_luminance(rgb: u32) -> f64 {
+    [(16, 0.2126), (8, 0.7152), (0, 0.0722)]
+        .iter()
+        .map(|&(shift, weight)| {
+            let c = f64::from((rgb >> shift) & 0xff) / 255.0;
+            let linear = if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            };
+            weight * linear
+        })
+        .sum()
+}
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

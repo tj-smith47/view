@@ -15,6 +15,7 @@ use view_core::theme::{ChromeGroup, ResolvedStyle, Theme};
 use view_surface::{overlay::BorderSet, Layer, LayerKind, Rect, Surface};
 
 mod emit;
+mod hints;
 pub(crate) mod image;
 mod kitty_diacritics;
 mod layers;

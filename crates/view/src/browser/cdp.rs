@@ -14,6 +14,11 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 
+#[path = "cdp/hints.rs"]
+mod hints;
+
+pub use hints::{hint_targets, locate, located_rect, HINT_SCRIPT};
+
 /// The largest message [`decode`] accepts and the default cap a [`Framer`]
 /// holds a partial message to: room for one frame at
 /// [`MAX_FRAME_BASE64_BYTES`] and its envelope.
@@ -837,6 +842,61 @@ pub fn navigate_to_history_entry(entry_id: i64) -> Command {
 #[must_use]
 pub fn insert_text(text: &str) -> Command {
     command("Input.insertText", json!({ "text": text }))
+}
+
+/// `Emulation.setEmulatedMedia` asking pages for `prefers-color-scheme`
+/// dark or light.
+#[must_use]
+pub fn emulate_color_scheme(dark: bool) -> Command {
+    let value = if dark { "dark" } else { "light" };
+    command(
+        "Emulation.setEmulatedMedia",
+        json!({ "features": [{ "name": "prefers-color-scheme", "value": value }] }),
+    )
+}
+
+/// `Page.createIsolatedWorld` in `frame_id`, named `world_name`. A script
+/// run there sees the page's DOM through globals of its own, and none of
+/// the page's JavaScript.
+#[must_use]
+pub fn create_isolated_world(frame_id: &str, world_name: &str) -> Command {
+    command(
+        "Page.createIsolatedWorld",
+        json!({ "frameId": frame_id, "worldName": world_name }),
+    )
+}
+
+/// `Runtime.evaluate` of `expression` in the execution context
+/// `context_id`, its result returned by value, with no user gesture, no
+/// promise waited on, and an error after [`EVALUATE_MS`] milliseconds.
+#[must_use]
+pub fn evaluate_in(context_id: i64, expression: &str) -> Command {
+    command(
+        "Runtime.evaluate",
+        json!({
+            "expression": expression,
+            "contextId": context_id,
+            "returnByValue": true,
+            "userGesture": false,
+            "timeout": EVALUATE_MS,
+        }),
+    )
+}
+
+/// How long a page has to run a script view evaluates in it.
+pub const EVALUATE_MS: u64 = 1000;
+
+/// The `executionContextId` of a `Page.createIsolatedWorld` reply.
+#[must_use]
+pub fn execution_context_id(result: &RawValue) -> Option<i64> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Wire {
+        execution_context_id: i64,
+    }
+    parse_str::<Wire>(result)
+        .ok()
+        .map(|wire| wire.execution_context_id)
 }
 
 /// The `targetId` of a `Target.createTarget` reply.

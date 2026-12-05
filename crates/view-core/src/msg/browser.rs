@@ -21,6 +21,10 @@ pub enum BrowserCall {
         /// The cells the page stands in, columns then rows, which a
         /// [`BrowserCall::Mouse`] cell is counted in.
         cells: (u16, u16),
+        /// Whether view's theme is dark, which pages that offer a dark and
+        /// a light look are asked to follow, or `None` while the theme's
+        /// background is not known, when pages are asked nothing.
+        dark: Option<bool>,
     },
     /// Goes to `url`, already admitted.
     Navigate {
@@ -74,6 +78,42 @@ pub enum BrowserCall {
         generation: u64,
         /// Pages to move.
         delta: i8,
+    },
+    /// Asks the page for the links, buttons and fields on screen. It
+    /// answers with one [`crate::msg::Msg::BrowserHints`] carrying
+    /// `generation` and `request`.
+    Hints {
+        /// The browser it is for.
+        generation: u64,
+        /// The number the answer carries back, so an answer to a request a
+        /// later one replaced is told apart.
+        request: u64,
+    },
+    /// Clicks the left button on an element hint request `request`
+    /// labelled: a hint chosen by its label. The element is looked up again
+    /// first, and clicked at the centre of where it stands now. One that is
+    /// gone, has left the screen or is covered gets no click, and the
+    /// browser answers with [`crate::msg::Msg::BrowserHintGone`].
+    Click {
+        /// The browser it is for.
+        generation: u64,
+        /// The hint request that labelled the element.
+        request: u64,
+        /// The element's place in that request's answer.
+        element: usize,
+    },
+    /// Tells the browser hint mode has ended, so it lets go of what it kept
+    /// for the hint request.
+    HintsEnded {
+        /// The browser it is for.
+        generation: u64,
+    },
+    /// Tells pages view's theme changed to dark or light.
+    Scheme {
+        /// The browser it is for.
+        generation: u64,
+        /// Whether the theme is dark.
+        dark: bool,
     },
     /// Loads the page again.
     Reload {

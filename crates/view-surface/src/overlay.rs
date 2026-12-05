@@ -826,6 +826,7 @@ fn body(kind: &LayerKind, text_width: u16, height: u16) -> Option<Body> {
         | LayerKind::Speculated(_)
         | LayerKind::Image(_)
         | LayerKind::Live(_)
+        | LayerKind::Hints(_)
         | LayerKind::Pill(_)
         | LayerKind::Gutter
         | LayerKind::Shell => None,

@@ -238,6 +238,8 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
     image::close_unheld_hover(model);
     effects.extend(media::resize(model));
     effects.extend(browser::resize(model));
+    effects.extend(browser::follow_scheme(model));
+    effects.extend(browser::settle_hints(model));
     effects
 }
 
@@ -837,6 +839,12 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             url,
             title,
         } => browser::page(model, generation, url, title),
+        Msg::BrowserHints {
+            generation,
+            request,
+            hints,
+        } => browser::hints(model, generation, request, hints),
+        Msg::BrowserHintGone { generation } => browser::hint_gone(model, generation),
         Msg::BrowserEnded { generation, reason } => browser::ended(model, generation, reason),
         // `update` releases the hold, and notes the report's answer, around
         // this dispatch

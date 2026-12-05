@@ -1052,6 +1052,19 @@ pub enum Msg {
         url: String,
         title: String,
     },
+    /// The answer to the browser `generation`'s hint request `request`:
+    /// the links, buttons and fields on screen, each with its rectangle in
+    /// page pixels, or `None` when the page could not be looked at.
+    BrowserHints {
+        generation: u64,
+        request: u64,
+        hints: Option<Vec<crate::native::browser_view::HintTarget>>,
+    },
+    /// The browser `generation` clicked nothing for a chosen hint: its
+    /// element is gone, has left the screen or is covered.
+    BrowserHintGone {
+        generation: u64,
+    },
     /// The browser `generation` stopped or never started, with the line a
     /// person is shown saying why.
     BrowserEnded {

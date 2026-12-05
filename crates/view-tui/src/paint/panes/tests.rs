@@ -7406,3 +7406,110 @@ fn a_windowed_media_tile_draws_its_frame_in_half_blocks() {
         .any(|at| frame[at].symbol() == "▀");
     assert!(!left, "the last frame stayed on a file with no picture");
 }
+
+/// Labels over the page of a browser tile in a window of its own stand at
+/// their cells from the pane's top left, and their coming repaints the
+/// pane's rows while the picture under them is unchanged.
+#[test]
+fn hint_labels_stand_over_a_windowed_page_and_repaint_its_rows() {
+    use std::sync::Arc;
+    use view_core::model::{DecodedImage, LiveFrame, OverlayKind};
+    use view_core::native::browser_view::PageRect;
+    use view_core::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+
+    let tiles = tiled_at(true, (TILED_WIDTH, TILED_HEIGHT), 0);
+    let (row, col, slot_width, height) = tiles.slots[0];
+    let mut model = tiles.model;
+    model.surfaces.set_layout(
+        NativeSurface::Browser,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 50),
+    );
+    let effects = update(
+        &mut model,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "browser".to_owned(),
+            verb: "open docs.rs".to_owned(),
+        },
+    );
+    let window = effects
+        .iter()
+        .find_map(|effect| match effect {
+            view_core::msg::Effect::Rpc(view_core::msg::RpcCall::OpenNativeWindow {
+                generation,
+                ..
+            }) => Some(*generation),
+            _ => None,
+        })
+        .expect("a windowed tile asks for its window");
+    let _ = update(
+        &mut model,
+        Msg::NativeWindowOpened {
+            generation: window,
+            surface: NativeSurface::Browser,
+            win: WinHandle(1000),
+        },
+    );
+    drive(
+        &mut model,
+        vec![
+            UiEvent::WinPos {
+                grid: LEFT,
+                win: WinHandle(1000),
+                startrow: u64::from(row),
+                startcol: u64::from(col),
+                width: u64::from(slot_width),
+                height: u64::from(height),
+            },
+            UiEvent::Flush,
+        ],
+    );
+    fn state(model: &mut Model) -> &mut view_core::native::browser_view::BrowserState {
+        model
+            .overlays_mut()
+            .iter_mut()
+            .find_map(|overlay| match &mut overlay.kind {
+                OverlayKind::Browser(state) => Some(state),
+                _ => None,
+            })
+            .expect("the tile is open")
+    }
+    let generation = state(&mut model).generation();
+    let image = DecodedImage {
+        id: 5,
+        width: 8,
+        height: 8,
+        rgba: Arc::new(vec![90; 8 * 8 * 4]),
+    };
+    let frame = LiveFrame::new(5, 1, Arc::new(image));
+    let _ = update(&mut model, Msg::BrowserFrame { generation, frame });
+
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let pane = shadow.native_panes.first().expect("the tile has a pane").0;
+
+    let request = state(&mut model).begin_hints();
+    assert!(state(&mut model).awaits_hints(generation, request));
+    let target = view_core::native::browser_view::HintTarget::new(0, PageRect::new(0, 0, 2, 2));
+    assert_eq!(state(&mut model).take_hints(vec![target]), 1);
+    let surface = view_surface::render(&model);
+    let mut rows = Vec::new();
+    shadow.native_pane_damage(&model, &surface, area, &mut rows);
+    assert!(rows.contains(&pane.y), "{rows:?}");
+    let buf = tiled_frame(&model);
+    assert_eq!(buf[(pane.x, pane.y)].symbol(), "a");
+
+    state(&mut model).leave_hints();
+    let surface = view_surface::render(&model);
+    let mut rows = Vec::new();
+    shadow.native_pane_damage(&model, &surface, area, &mut rows);
+    assert!(
+        rows.contains(&pane.y),
+        "the labels' going repaints: {rows:?}"
+    );
+    assert_ne!(tiled_frame(&model)[(pane.x, pane.y)].symbol(), "a");
+}

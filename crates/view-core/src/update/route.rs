@@ -754,11 +754,13 @@ fn forward_invocation(
 /// A key for the browser tile: in insert mode the page's and while an
 /// address is typed the address's, whatever it is, and in normal mode the
 /// tile's own, with a key sequence nvim maps tried as from any surface
-/// that types no text.
+/// that types no text. While labels stand they are the tile's own too, but
+/// `:` and a window command leave them and read as in normal mode.
 fn browser_tile_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<Effect> {
     if super::browser::takes_text(model) {
         return super::browser::browser_key(model, &notation).unwrap_or_default();
     }
+    super::browser::pass_hints(model, &notation);
     sequence_key(model, notation, modal_was_open, super::browser::browser_key)
 }
 

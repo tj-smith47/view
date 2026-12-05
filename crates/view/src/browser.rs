@@ -95,9 +95,18 @@ pub(crate) fn answer(call: BrowserCall, loop_tx: Option<LoopSender>) -> Option<M
             url,
             px,
             cells,
+            dark,
         } => {
             runs.retire();
-            match run::start(generation, url, (px, cells), Box::new(find), sink(loop_tx)) {
+            let geometry = (px, cells);
+            match run::start(
+                generation,
+                url,
+                geometry,
+                dark,
+                Box::new(find),
+                sink(loop_tx),
+            ) {
                 Ok(run) => runs.current = Some(run),
                 Err(err) => {
                     return Some(Msg::BrowserEnded {
@@ -245,6 +254,7 @@ mod tests {
             generation,
             "about:blank".to_owned(),
             ((8, 8), (1, 1)),
+            None,
             Box::new(move || {
                 let _ = released.recv();
                 Err("released".to_owned())

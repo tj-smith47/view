@@ -7,7 +7,7 @@ use view_surface::{overlay::BorderSet, LayerKind, Surface};
 
 use super::scratch::PaintScratch;
 use super::{
-    clip_to_frame, image, paint_blank, paint_cmdline, paint_native_overlay, paint_popupmenu,
+    clip_to_frame, hints, image, paint_blank, paint_cmdline, paint_native_overlay, paint_popupmenu,
     paint_shell, paint_speculated, panes, pill, reset_damaged_rows, toast, Damage, OverlayShadow,
 };
 
@@ -148,6 +148,7 @@ pub(super) fn composite_layers(
                     buf,
                 );
             }
+            LayerKind::Hints(marks) => hints::paint(marks, &theme, area, damage, buf),
             LayerKind::Palette(_) if model.palette_windowed_active() => {
                 panes::frames::paint_windowed_palette(
                     layer,

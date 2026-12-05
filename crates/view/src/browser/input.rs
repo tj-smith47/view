@@ -438,7 +438,26 @@ pub fn mouse_at(
     buttons: u8,
     clicks: u8,
 ) -> Command {
-    let (x, y) = css_point(cell, cell_px, scale);
+    mouse_at_point(
+        css_point(cell, cell_px, scale),
+        button,
+        kind,
+        buttons,
+        clicks,
+    )
+}
+
+/// `Input.dispatchMouseEvent` for `kind` with `button` at the CSS pixel
+/// `point`, `buttons` and `clicks` as [`mouse_at`] reads them.
+#[must_use]
+pub fn mouse_at_point(
+    point: (f64, f64),
+    button: MouseButton,
+    kind: MouseKind,
+    buttons: u8,
+    clicks: u8,
+) -> Command {
+    let (x, y) = point;
     let name = match button {
         MouseButton::None => "none",
         MouseButton::Left => "left",

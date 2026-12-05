@@ -221,22 +221,50 @@ pub(super) fn native_panes(
     if !registry.has_panes() {
         return Vec::new();
     }
-    panes
+    let mut out = Vec::new();
+    for pane in panes {
+        let Some(surface) = pane.kind.native_surface() else {
+            continue;
+        };
+        let Some(grid) = registry.grid(pane.id) else {
+            continue;
+        };
+        let (top, left, width, height) = pane.text(grid.size());
+        let rect = clip_to_frame(Rect::new(top, left, width, height), area);
+        if rect.width == 0 || rect.height == 0 {
+            continue;
+        }
+        let Some(content) = native_pane_content(model, surface, rect.height, rect.width) else {
+            continue;
+        };
+        out.push((rect, content, surface));
+        // the labels are compared as a pane of their own, so their coming
+        // and going repaints the page's rows when its picture stands still
+        let marks = browser_hints(model, surface);
+        if !marks.is_empty() {
+            out.push((rect, LayerKind::Hints(marks), surface));
+        }
+    }
+    out
+}
+
+/// The link hints standing over the browser tile's page when `surface` is
+/// the browser's, empty otherwise.
+fn browser_hints(
+    model: &Model,
+    surface: NativeSurface,
+) -> Vec<view_core::native::browser_view::HintMark> {
+    if surface != NativeSurface::Browser {
+        return Vec::new();
+    }
+    model
+        .overlays()
         .iter()
-        .filter_map(|pane| {
-            let surface = pane.kind.native_surface()?;
-            let (top, left, width, height) = pane.text(registry.grid(pane.id)?.size());
-            let rect = clip_to_frame(Rect::new(top, left, width, height), area);
-            if rect.width == 0 || rect.height == 0 {
-                return None;
-            }
-            Some((
-                rect,
-                native_pane_content(model, surface, rect.height, rect.width)?,
-                surface,
-            ))
+        .find_map(|overlay| match &overlay.kind {
+            OverlayKind::Browser(state) => Some(state.shown_hints()),
+            _ => None,
         })
-        .collect()
+        .unwrap_or_default()
 }
 
 /// Paints one of view's own surfaces into the pane nvim laid out for it.
@@ -273,7 +301,10 @@ fn paint_native_pane(
         let live_cell = seq.map(|_| model.caps.picture_cell_px());
         let area = super::image::windowed_area(image, pane_area, live_cell);
         let backdrop = theme.normal().bg;
-        return super::image::paint(id, image, model.caps, backdrop, area, damage, buf);
+        super::image::paint(id, image, model.caps, backdrop, area, damage, buf);
+        let marks = browser_hints(model, surface);
+        super::hints::paint(&marks, theme, pane_area, damage, buf);
+        return;
     }
     let layer = Layer::new(
         Rect::new(pane_area.y, pane_area.x, pane_area.width, pane_area.height),

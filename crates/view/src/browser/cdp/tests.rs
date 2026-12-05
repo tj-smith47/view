@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
+use view_core::native::browser_view::{HintTarget, PageRect};
 
 fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -54,7 +55,7 @@ fn a_command_serialises_with_id_and_session() {
 
 #[test]
 fn every_builder_names_its_method_and_fields() {
-    let cases: [(Command, &str, Value); 17] = [
+    let cases: [(Command, &str, Value); 21] = [
         (page_enable(), "Page.enable", json!({})),
         (
             discover_targets(),
@@ -123,6 +124,32 @@ fn every_builder_names_its_method_and_fields() {
             insert_text("漢"),
             "Input.insertText",
             json!({ "text": "漢" }),
+        ),
+        (
+            emulate_color_scheme(false),
+            "Emulation.setEmulatedMedia",
+            json!({ "features": [{ "name": "prefers-color-scheme", "value": "light" }] }),
+        ),
+        (
+            emulate_color_scheme(true),
+            "Emulation.setEmulatedMedia",
+            json!({ "features": [{ "name": "prefers-color-scheme", "value": "dark" }] }),
+        ),
+        (
+            create_isolated_world("F1", "view-hints"),
+            "Page.createIsolatedWorld",
+            json!({ "frameId": "F1", "worldName": "view-hints" }),
+        ),
+        (
+            evaluate_in(5, "1+1"),
+            "Runtime.evaluate",
+            json!({
+                "expression": "1+1",
+                "contextId": 5,
+                "returnByValue": true,
+                "userGesture": false,
+                "timeout": 1000,
+            }),
         ),
     ];
     for (cmd, method, params) in cases {
@@ -712,4 +739,206 @@ fn the_framer_never_holds_more_than_its_cap() {
         "a message at the cap passes"
     );
     assert_eq!(Framer::default().cap, MAX_MESSAGE_BYTES);
+}
+
+#[test]
+fn an_isolated_worlds_reply_names_its_context() {
+    assert_eq!(
+        execution_context_id(&reply(r#"{"executionContextId":12}"#)),
+        Some(12)
+    );
+    assert_eq!(
+        execution_context_id(&reply(r#"{"executionContextId":"x"}"#)),
+        None
+    );
+    assert_eq!(execution_context_id(&reply("{}")), None);
+}
+
+fn reply(text: &str) -> Box<RawValue> {
+    RawValue::from_string(text.to_string()).unwrap()
+}
+
+/// The reply `Runtime.evaluate` sends for `value`, returned by value.
+fn evaluated(value: &str) -> Box<RawValue> {
+    reply(&format!(
+        r#"{{"result":{{"type":"object","value":{value}}}}}"#
+    ))
+}
+
+/// The rectangles of `targets`, in order.
+fn rects(targets: Vec<HintTarget>) -> Vec<PageRect> {
+    targets.into_iter().map(|target| target.rect).collect()
+}
+
+#[test]
+fn hint_targets_are_held_to_the_page_and_capped() {
+    let page = (800, 600);
+    assert_eq!(
+        hint_targets(&evaluated("[[10.5,20.25,30,40],[700,550,200,200]]"), page),
+        Some(vec![
+            HintTarget::new(0, PageRect::new(10, 20, 31, 41)),
+            HintTarget::new(1, PageRect::new(700, 550, 100, 50)),
+        ])
+    );
+    let hostile = r#"[[-50,-50,60,60],[1e308,1e308,1e308,1e308],[0,0,-5,5],[0,0,0,9],
+        [900,10,5,5],[1,2,3],[1,2,3,4,5],"x",{"a":[1,2,3,4]},null,[null,1,1,1],
+        [[1],2,3,4],["1",2,3,4],true,[1,1,1e308,1e308]]"#;
+    let kept = hint_targets(&evaluated(hostile), page).unwrap();
+    assert_eq!(
+        kept.iter().map(|target| target.element).collect::<Vec<_>>(),
+        [0, 6, 14],
+        "each keeps its place in the answer"
+    );
+    assert_eq!(
+        rects(kept),
+        [
+            PageRect::new(0, 0, 10, 10),
+            PageRect::new(1, 2, 3, 4),
+            PageRect::new(1, 1, 799, 599),
+        ]
+    );
+    let many = format!("[{}]", vec!["[1,1,2,2]"; 5000].join(","));
+    assert_eq!(
+        hint_targets(&evaluated(&many), page).unwrap().len(),
+        view_core::native::browser_view::MAX_HINTS
+    );
+    assert_eq!(
+        hint_targets(&evaluated("[[1,1,1,1]]"), (0, 0)),
+        Some(Vec::new()),
+        "a list with nothing on the page answers none"
+    );
+}
+
+#[test]
+fn a_reply_that_is_no_list_or_carries_an_exception_could_not_look() {
+    let page = (800, 600);
+    for no_list in [
+        r#""a string""#,
+        r#"{"0":[1,1,1,1]}"#,
+        "12",
+        "null",
+        "[1e999]",
+    ] {
+        assert_eq!(hint_targets(&evaluated(no_list), page), None, "{no_list}");
+    }
+    assert_eq!(
+        hint_targets(&reply(r#"{"result":{"type":"undefined"}}"#), page),
+        None
+    );
+    // an exception thrown after a value was built still answers nothing
+    let thrown = r#"{"result":{"type":"object","value":[[1,1,2,2]]},
+        "exceptionDetails":{"text":"x"}}"#;
+    assert_eq!(hint_targets(&reply(thrown), page), None);
+    assert_eq!(located_rect(&reply(thrown), page), None);
+}
+
+#[test]
+fn a_located_element_is_held_to_the_page_and_null_is_gone() {
+    let page = (800, 600);
+    assert_eq!(
+        located_rect(&evaluated("[30,40,10,20]"), page),
+        Some(PageRect::new(30, 40, 10, 20))
+    );
+    assert_eq!(
+        located_rect(&evaluated("[790,590,100,100]"), page),
+        Some(PageRect::new(790, 590, 10, 10))
+    );
+    for gone in ["null", "[900,10,5,5]", "[1,2,3]", r#""x""#, "[[1,2,3,4]]"] {
+        assert_eq!(located_rect(&evaluated(gone), page), None, "{gone}");
+    }
+}
+
+/// The words a script that only reads never carries.
+const WRITES: [&str; 15] = [
+    "innerHTML",
+    "appendChild",
+    "insertBefore",
+    "setAttribute",
+    "addEventListener",
+    "removeChild",
+    ".click(",
+    ".focus(",
+    "dispatchEvent",
+    ".style",
+    "dataset",
+    "await",
+    "Promise",
+    "then(",
+    "document.write",
+];
+
+#[test]
+fn the_hint_script_only_reads_and_caps_its_count() {
+    for script in [HINT_SCRIPT, super::hints::CLICK_SCRIPT] {
+        for writes in WRITES {
+            assert!(!script.contains(writes), "{writes} in {script}");
+        }
+        // the one global either names is the isolated world's own
+        let assigned: Vec<&str> = script
+            .lines()
+            .filter(|line| {
+                let line = line.trim();
+                !line.starts_with("const ")
+                    && line.contains(" = ")
+                    && !line.contains("===")
+                    && !line.contains("!==")
+            })
+            .collect();
+        let allowed: &[&str] = if script == HINT_SCRIPT {
+            &["globalThis.viewHints = kept;"]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            assigned.iter().map(|line| line.trim()).collect::<Vec<_>>(),
+            allowed,
+            "the only assignment outside a const"
+        );
+    }
+    assert!(HINT_SCRIPT.contains(&format!(
+        ">= {}",
+        view_core::native::browser_view::MAX_HINTS
+    )));
+    assert_eq!(
+        HINT_SCRIPT.matches(">= 300").count(),
+        2,
+        "one cap for every root"
+    );
+    assert!(
+        HINT_SCRIPT.contains("depth >= 8"),
+        "a depth cap on shadow roots"
+    );
+}
+
+#[test]
+fn the_hint_script_keeps_only_what_is_on_top_and_reads_the_rect_first() {
+    let at = |needle: &str| {
+        HINT_SCRIPT
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle}"))
+    };
+    assert!(at("getBoundingClientRect") < at("elementFromPoint"));
+    assert!(at("elementFromPoint") < at("getComputedStyle"));
+    assert!(HINT_SCRIPT.contains("root.elementFromPoint((left + right) / 2, (top + bottom) / 2)"));
+    assert!(HINT_SCRIPT.contains("at !== element && !element.contains(at)"));
+    assert!(HINT_SCRIPT.contains("look(host.shadowRoot, depth + 1)"));
+    assert!(
+        !HINT_SCRIPT.contains("contentDocument"),
+        "frames are not searched"
+    );
+    assert!(!HINT_SCRIPT.contains("iframe"), "frames are not searched");
+}
+
+#[test]
+fn the_click_script_answers_only_an_element_still_on_top() {
+    for needle in [
+        "globalThis.viewHints",
+        "isConnected",
+        "getRootNode().elementFromPoint",
+        "at !== element && !element.contains(at)",
+        "return null;",
+    ] {
+        assert!(super::hints::CLICK_SCRIPT.contains(needle), "{needle}");
+    }
+    assert_eq!(locate(7), format!("{}(7)", super::hints::CLICK_SCRIPT));
 }

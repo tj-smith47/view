@@ -9,7 +9,7 @@ use std::sync::Arc;
 use view_core::native::browser_view::admit_url;
 
 use super::cdp::{self, Event, Framer, Incoming};
-use super::{deliver, lock, size_commands, Ended, Pending, Shared, Wake};
+use super::{click, deliver, lock, size_commands, Ended, Pending, Shared, Wake};
 
 /// The bytes one read of the pipe takes.
 const READ_BYTES: usize = 64 * 1024;
@@ -93,13 +93,15 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
                     page.session = Some(session);
                     let geometry = *lock(&shared.geometry);
                     let [metrics, screencast] = size_commands(geometry);
-                    for command in [
-                        metrics,
+                    // the look is asked for before the first page loads, so
+                    // it is drawn in it from the start
+                    let scheme = (*lock(&shared.dark)).map(cdp::emulate_color_scheme);
+                    for command in [metrics].into_iter().chain(scheme).chain([
                         cdp::page_enable(),
                         cdp::inspector_enable(),
                         screencast,
                         cdp::navigate(url),
-                    ] {
+                    ]) {
                         shared.queue(&command, true);
                     }
                 }
@@ -108,15 +110,53 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
                         shared.queue(&cdp::navigate_to_history_entry(entry), true);
                     }
                 }
+                Some(Pending::World(request)) => {
+                    let context = cdp::execution_context_id(result);
+                    if let Some(context) = context {
+                        *lock(&shared.hint_world) = Some((request, context));
+                    }
+                    let asked = context.is_some_and(|context| {
+                        shared.queue_pending(
+                            &cdp::evaluate_in(context, cdp::HINT_SCRIPT),
+                            true,
+                            Pending::Hints(request),
+                        )
+                    });
+                    if !asked {
+                        deliver::post_hints(shared, request, None);
+                    }
+                }
+                Some(Pending::Hints(request)) => {
+                    let page = lock(&shared.geometry).size();
+                    deliver::post_hints(shared, request, cdp::hint_targets(result, page));
+                }
+                Some(Pending::Locate) => {
+                    let page = lock(&shared.geometry).size();
+                    match cdp::located_rect(result, page) {
+                        Some(rect) => {
+                            for command in click(rect) {
+                                shared.queue(&command, true);
+                            }
+                        }
+                        None => deliver::post_gone(shared),
+                    }
+                }
                 None => {}
             }
         }
         Incoming::Error { id, code, message } => {
             let pending = lock(&shared.pending).remove(id);
-            if matches!(pending, Some(Pending::CreateTarget | Pending::Attach)) {
-                return Err(format!(
-                    "view: the browser would not open a page: {message} (error {code})"
-                ));
+            match pending {
+                Some(Pending::CreateTarget | Pending::Attach) => {
+                    return Err(format!(
+                        "view: the browser would not open a page: {message} (error {code})"
+                    ));
+                }
+                Some(Pending::World(request) | Pending::Hints(request)) => {
+                    deliver::post_hints(shared, request, None);
+                }
+                Some(Pending::Locate) => deliver::post_gone(shared),
+                _ => {}
             }
         }
         Incoming::Event { .. } => {
@@ -143,6 +183,9 @@ fn on_event(shared: &Shared, page: &mut Page, event: Event) -> Result<(), String
             main: true,
             url,
         } if ours(&session) => {
+            lock(&shared.main_frame).replace(frame_id.clone());
+            // the elements a hint request labelled went with the document
+            *lock(&shared.hint_world) = None;
             page.main_frame = Some(frame_id);
             set_page(shared, page, Some(url), None);
         }

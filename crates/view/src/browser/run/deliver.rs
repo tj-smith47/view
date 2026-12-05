@@ -1,11 +1,13 @@
-//! The run's deliverer: offers the page and each frame to the loop, newest
-//! first, and acks every frame the browser sent exactly once, when the loop
-//! took it or as soon as it was dropped.
+//! The run's deliverer: offers the page, each frame, each hint answer and
+//! each click that found its element gone to the loop, newest first, and
+//! acks every frame the browser sent exactly once, when the loop took it or
+//! as soon as it was dropped.
 
 use std::sync::{Arc, PoisonError};
 
 use view_core::model::LiveFrame;
 use view_core::msg::Msg;
+use view_core::native::browser_view::HintTarget;
 
 use super::cdp;
 use super::{lock, Shared, RETRY};
@@ -16,6 +18,9 @@ use super::{lock, Shared, RETRY};
 pub(super) struct Outbox {
     frame: Option<(i64, Vec<u8>)>,
     page: Option<(String, String)>,
+    hints: Option<(u64, Option<Vec<HintTarget>>)>,
+    /// A chosen hint's element was gone and nothing was clicked.
+    gone: bool,
     closed: bool,
 }
 
@@ -49,6 +54,21 @@ pub(super) fn post_page(shared: &Shared, url: String, title: String) {
     shared.offered.notify_all();
 }
 
+/// Hands the answer to hint request `request` to the deliverer, `None`
+/// when the page could not be looked at, replacing one not yet taken,
+/// which answered a request this one replaced.
+pub(super) fn post_hints(shared: &Shared, request: u64, targets: Option<Vec<HintTarget>>) {
+    lock(&shared.outbox).hints = Some((request, targets));
+    shared.offered.notify_all();
+}
+
+/// Tells the deliverer a chosen hint's element was gone and nothing was
+/// clicked.
+pub(super) fn post_gone(shared: &Shared) {
+    lock(&shared.outbox).gone = true;
+    shared.offered.notify_all();
+}
+
 /// Tells the deliverer the run is over.
 pub(super) fn close(shared: &Shared) {
     lock(&shared.outbox).closed = true;
@@ -68,9 +88,11 @@ fn deliver(shared: &Shared) {
     let stream = view_native::image::fresh_id();
     let mut seq = 0_u64;
     loop {
-        let (page, frame) = {
+        let (page, hints, gone, frame) = {
             let mut outbox = lock(&shared.outbox);
             while outbox.page.is_none()
+                && outbox.hints.is_none()
+                && !outbox.gone
                 && outbox.frame.is_none()
                 && !outbox.closed
                 && !shared.stopped()
@@ -88,7 +110,12 @@ fn deliver(shared: &Shared) {
                 }
                 return;
             }
-            (outbox.page.take(), outbox.frame.take())
+            (
+                outbox.page.take(),
+                outbox.hints.take(),
+                std::mem::take(&mut outbox.gone),
+                outbox.frame.take(),
+            )
         };
         if let Some((url, title)) = page {
             offer(
@@ -99,6 +126,30 @@ fn deliver(shared: &Shared) {
                         generation: shared.generation,
                         url: url.clone(),
                         title: title.clone(),
+                    })
+                },
+            );
+        }
+        if let Some((request, targets)) = hints {
+            offer(
+                shared,
+                |outbox| outbox.hints.is_some(),
+                |shared| {
+                    shared.send(Msg::BrowserHints {
+                        generation: shared.generation,
+                        request,
+                        hints: targets.clone(),
+                    })
+                },
+            );
+        }
+        if gone {
+            offer(
+                shared,
+                |outbox| outbox.gone,
+                |shared| {
+                    shared.send(Msg::BrowserHintGone {
+                        generation: shared.generation,
                     })
                 },
             );

@@ -226,6 +226,7 @@ as the start of a comment, so an address holding either is cut there.
 | `<C-u>` | scroll half a screen up |
 | `gg` | scroll to the top of the page |
 | `G` | scroll to the bottom of the page |
+| `f` | show a label over every link, button and field on screen; type a label to click it |
 | `i` | type into the page: every key goes to it until `<Esc>` |
 | `o` | open an address, typed on the tile's bottom edge and opened with `<CR>` |
 | `H` | go back a page |
@@ -240,6 +241,23 @@ on the page puts your keys in the tile. While keys go to the page the bottom
 edge says `insert`, and a paste goes to the page as well. After `o` the
 bottom edge says `open` and shows the address as you type it: `<CR>` opens
 it, `<Esc>` drops it, `<BS>` deletes a character and `<C-u>` all of them.
+
+After `f` the bottom edge says `hints`, and each link, button and field on
+screen that you can see and that nothing covers carries a short label of
+home-row letters in your theme's accent. Links, buttons and fields inside a
+frame embedded in the page get no label; click those with the mouse.
+Typing a label clicks the middle of its element where it stands at that
+moment. When the element has gone, left the screen or been covered,
+nothing is clicked and view says so. The labels left are the ones that
+start with what you typed. `<BS>` takes back the last letter. `<Esc>`, or
+a letter no label goes on with, puts the labels away without a click. `:`
+and the window keys work as they do without labels. The labels go away
+when the page scrolls under the mouse wheel, when the page changes, when
+the tile is resized, and when your keys move out of the tile. A page view
+could not look into says so, apart from a page with nothing to label.
+
+A page that offers a light and a dark look shows the one that matches your
+theme, and changes when your colorscheme does.
 
 The browser is a float by default. Under `[ui.surfaces.browser]`,
 `placement = "windowed"` opens it in a window of its own, and the resize

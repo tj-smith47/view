@@ -467,6 +467,7 @@ fn kind_name(kind: &crate::LayerKind) -> &'static str {
         crate::LayerKind::Gutter => "Gutter",
         crate::LayerKind::Image(_) => "Image",
         crate::LayerKind::Live(_) => "Live",
+        crate::LayerKind::Hints(_) => "Hints",
     }
 }
 

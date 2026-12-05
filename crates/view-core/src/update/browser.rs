@@ -3,7 +3,7 @@
 
 use crate::model::{LiveFrame, Model, OverlayKind};
 use crate::msg::{BrowserCall, BrowserScroll, Effect, MouseInput, RpcCall};
-use crate::native::browser_view::{admit_url, BrowseMode, BrowserState};
+use crate::native::browser_view::{admit_url, BrowseMode, BrowserState, HintStep, HintTarget};
 use crate::native::geometry::{NativeSurface, OverlayBox, OverlayRect};
 use crate::native::keys::canonical;
 
@@ -14,6 +14,9 @@ pub(crate) enum BrowserAction {
     Scroll(BrowserScroll),
     /// Sends every key after it to the page until `<Esc>`.
     Insert,
+    /// Labels every link, button and field on screen; typing a label
+    /// clicks it.
+    Hints,
     /// Types an address on the tile's bottom edge, opened with `<CR>`.
     Open,
     /// Moves through the page history, back when negative.
@@ -62,6 +65,11 @@ pub(crate) const BROWSER_KEYS: &[(&str, BrowserAction, &str)] = &[
         "G",
         BrowserAction::Scroll(BrowserScroll::Bottom),
         "scroll to the bottom of the page",
+    ),
+    (
+        "f",
+        BrowserAction::Hints,
+        "show a label over every link, button and field on screen; type a label to click it",
     ),
     (
         "i",
@@ -169,8 +177,10 @@ fn enter(model: &mut Model) -> Vec<Effect> {
 /// Puts a tile on the stack for `url` and starts its browser. In a window
 /// of its own the window opens.
 fn start(model: &mut Model, url: String) -> Vec<Effect> {
-    let state = BrowserState::open(url.clone());
+    let mut state = BrowserState::open(url.clone());
     let generation = state.generation();
+    let dark = crate::theme::Theme::dark_background(model.engine.hl());
+    let _ = state.note_scheme(dark);
     if let Some(tree) = model.tree_mut() {
         tree.close_hover();
     }
@@ -185,6 +195,7 @@ fn start(model: &mut Model, url: String) -> Vec<Effect> {
         url,
         px,
         cells,
+        dark,
     })];
     model.dirty = true;
     if model.surfaces.windowed(NativeSurface::Browser) {
@@ -250,13 +261,30 @@ pub(super) fn resize(model: &mut Model) -> Option<Effect> {
     })
 }
 
+/// Tells the browser view's theme turned dark or light, when the tile is
+/// open and the theme's background is known and differs from the one it
+/// was last told. A background no longer known tells it nothing.
+pub(super) fn follow_scheme(model: &mut Model) -> Option<Effect> {
+    browser(model)?;
+    let dark = crate::theme::Theme::dark_background(model.engine.hl())?;
+    let state = browser_mut(model)?;
+    state.note_scheme(Some(dark)).then(|| {
+        Effect::Browser(BrowserCall::Scheme {
+            generation: state.generation(),
+            dark,
+        })
+    })
+}
+
 /// Takes a floating tile off the stack with its browser still running, for
 /// [`restore_floating`] to put back.
 pub(super) fn take_floating(model: &mut Model) -> Option<BrowserState> {
     if model.surfaces.windowed(NativeSurface::Browser) {
         return None;
     }
-    model.close_browser_tile()
+    let mut state = model.close_browser_tile()?;
+    state.leave_hints();
+    Some(state)
 }
 
 /// Puts back on top of the stack, under a prompt standing there, a tile
@@ -270,7 +298,44 @@ pub(super) fn restore_floating(model: &mut Model, state: Option<BrowserState>) {
 /// Whether the tile holds the keyboard and takes every key as text: the
 /// page's in insert mode, and the address's while one is typed.
 pub(super) fn takes_text(model: &Model) -> bool {
-    holds_keyboard(model) && browser(model).is_some_and(|state| state.mode() != BrowseMode::Normal)
+    holds_keyboard(model)
+        && browser(model)
+            .is_some_and(|state| matches!(state.mode(), BrowseMode::Insert | BrowseMode::Address))
+}
+
+/// Leaves hint mode before a key it lets through as normal mode reads it:
+/// `:` and a window command.
+pub(super) fn pass_hints(model: &mut Model, notation: &str) {
+    if notation != ":" && notation != "<C-w>" {
+        return;
+    }
+    if let Some(state) = browser_mut(model).filter(|state| state.mode() == BrowseMode::Hints) {
+        state.leave_hints();
+        model.dirty = true;
+    }
+}
+
+/// Ends hint mode once the tile no longer holds the keyboard, whatever
+/// took it: the cursor moving to another window, another float raised
+/// over the tile, or the tile going. Then tells the browser hint mode has
+/// ended, once for each request, so it lets go of what it kept for it.
+/// Run after every update.
+pub(super) fn settle_hints(model: &mut Model) -> Option<Effect> {
+    browser(model)?;
+    let holds = holds_keyboard(model);
+    let state = browser_mut(model)?;
+    let mut dirty = false;
+    if !holds && state.mode() == BrowseMode::Hints {
+        state.leave_hints();
+        dirty = true;
+    }
+    let ended = state.take_ended_hints().then(|| {
+        Effect::Browser(BrowserCall::HintsEnded {
+            generation: state.generation(),
+        })
+    });
+    model.dirty |= dirty;
+    ended
 }
 
 /// Whether the tile holds the keyboard: its window has the cursor, or it
@@ -302,15 +367,16 @@ pub(super) fn paste(model: &mut Model, text: &str) -> Option<Vec<Effect>> {
             model.dirty = true;
             Some(Vec::new())
         }
-        BrowseMode::Normal => None,
+        BrowseMode::Normal | BrowseMode::Hints => None,
     }
 }
 
 /// Answers `notation` for the tile holding the keyboard, in either
 /// placement, or `None` for a key it does not answer.
 ///
-/// In insert mode every key but `<Esc>` goes to the page, and while an
-/// address is typed every key edits it. In normal mode, in a window of its
+/// In insert mode every key but `<Esc>` goes to the page, while an address
+/// is typed every key edits it, and while labels stand every key is read
+/// by [`hint_key`]. In normal mode, in a window of its
 /// own, window commands are the picture viewer's (see
 /// [`super::image::pane_chord`]), and the first key of a doubled one waits
 /// for the second, an `<Esc>` after it dropping it alone.
@@ -319,6 +385,9 @@ pub(super) fn browser_key(model: &mut Model, notation: &str) -> Option<Vec<Effec
     let generation = state.generation();
     if state.mode() == BrowseMode::Address {
         return Some(address_key(model, notation));
+    }
+    if state.mode() == BrowseMode::Hints {
+        return Some(hint_key(model, notation));
     }
     if state.mode() == BrowseMode::Insert {
         if notation == "<Esc>" {
@@ -382,6 +451,17 @@ fn act(model: &mut Model, action: BrowserAction, windowed: bool, generation: u64
             model.dirty = true;
             return Vec::new();
         }
+        BrowserAction::Hints => {
+            let Some(state) = browser_mut(model) else {
+                return Vec::new();
+            };
+            let request = state.begin_hints();
+            model.dirty = true;
+            BrowserCall::Hints {
+                generation,
+                request,
+            }
+        }
         BrowserAction::Open => {
             if let Some(state) = browser_mut(model) {
                 let _ = state.set_mode(BrowseMode::Address);
@@ -397,6 +477,40 @@ fn act(model: &mut Model, action: BrowserAction, windowed: bool, generation: u64
         BrowserAction::Close | BrowserAction::Leave => return close_browser(model),
     };
     vec![Effect::Browser(call)]
+}
+
+/// One key while labels stand: `<Esc>` leaves hint mode, `<BS>` takes back
+/// the last key typed, and a home-row key types toward a label. A label
+/// typed in full clicks its element where it stands now and leaves hint
+/// mode; any key no label goes on with, a scroll key among them, leaves it
+/// without a click.
+fn hint_key(model: &mut Model, notation: &str) -> Vec<Effect> {
+    model.dirty = true;
+    let Some(state) = browser_mut(model) else {
+        return Vec::new();
+    };
+    if notation == "<BS>" {
+        let _ = state.erase_hint();
+        return Vec::new();
+    }
+    let key = crate::native::keys::notation_char(notation)
+        .filter(|c| crate::native::browser_view::HINT_KEYS.contains(&c.to_ascii_lowercase()));
+    let step = key.map_or(HintStep::Missed, |key| state.type_hint(key));
+    match step {
+        HintStep::Narrowed => Vec::new(),
+        HintStep::Chosen(element) => {
+            state.leave_hints();
+            vec![Effect::Browser(BrowserCall::Click {
+                generation: state.generation(),
+                request: state.hint_request(),
+                element,
+            })]
+        }
+        _ => {
+            state.leave_hints();
+            Vec::new()
+        }
+    }
 }
 
 /// One key while an address is typed: `<CR>` opens what was typed through
@@ -449,6 +563,11 @@ pub(super) fn mouse(model: &mut Model, input: &MouseInput) -> Option<Vec<Effect>
     let pressed = state.pressed();
     let call = match (input.button.as_str(), input.action.as_str()) {
         ("wheel", direction) if inside => {
+            // the labels stand where the page was before it moved
+            if state.mode() == BrowseMode::Hints {
+                state.leave_hints();
+                model.dirty = true;
+            }
             let by = match direction {
                 "up" => BrowserScroll::Lines(-WHEEL_LINES),
                 "down" => BrowserScroll::Lines(WHEEL_LINES),
@@ -463,6 +582,11 @@ pub(super) fn mouse(model: &mut Model, input: &MouseInput) -> Option<Vec<Effect>
             }
         }
         (_, "press") if inside => {
+            if state.mode() == BrowseMode::Hints {
+                state.leave_hints();
+                model.dirty = true;
+            }
+            let state = browser_mut(model)?;
             state.set_pressed(true);
             let call = Effect::Browser(mouse_call(generation, cell, input));
             let mut effects = vec![call];
@@ -602,6 +726,48 @@ pub(super) fn frame(model: &mut Model, generation: u64, frame: LiveFrame) -> Vec
         model.dirty = true;
     }
     Vec::new()
+}
+
+/// Takes the browser's answer to a hint request, when it is for the tile's
+/// browser and the request it still waits on, and says so when the page
+/// could not be looked at or has nothing on screen to label.
+pub(super) fn hints(
+    model: &mut Model,
+    generation: u64,
+    request: u64,
+    targets: Option<Vec<HintTarget>>,
+) -> Vec<Effect> {
+    let Some(state) = browser_mut(model).filter(|state| state.awaits_hints(generation, request))
+    else {
+        return Vec::new();
+    };
+    let Some(targets) = targets else {
+        state.leave_hints();
+        return notice(
+            model,
+            "view: the page could not be looked at for links to label".to_owned(),
+        );
+    };
+    if state.take_hints(targets) == 0 {
+        return notice(
+            model,
+            "view: no link, button or field is on screen to label".to_owned(),
+        );
+    }
+    model.dirty = true;
+    Vec::new()
+}
+
+/// Says the browser clicked nothing for a chosen label, when it is the
+/// tile's: the element is gone, has left the screen or is covered.
+pub(super) fn hint_gone(model: &mut Model, generation: u64) -> Vec<Effect> {
+    if browser(model).map(BrowserState::generation) != Some(generation) {
+        return Vec::new();
+    }
+    notice(
+        model,
+        "view: that label's element is gone or covered; nothing was clicked".to_owned(),
+    )
 }
 
 /// Closes the tile once its browser has stopped, and says why. The browser

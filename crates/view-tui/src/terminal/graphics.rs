@@ -819,6 +819,52 @@ mod tests {
         );
     }
 
+    /// Labels over a live page show on the placeholder path and in half
+    /// blocks, stay through a new frame, and give the cells back to the
+    /// picture once they go.
+    #[test]
+    fn hint_labels_stand_over_a_live_page_and_survive_its_next_frame() {
+        let tile = view_surface::Rect::new(4, 5, 6, 3);
+        for kitty in [false, true] {
+            let mut term = Term::frame_probe(TermCaps::default().with_kitty_graphics(kitty));
+            let quiet = GridDamage::default();
+            let labelled = |seq: u64, fill: u8, labels: bool| {
+                let (model, surface) = live(kitty, seq, fill, tile);
+                let mut layers = surface.layers;
+                if labels {
+                    let mut mark = view_core::native::browser_view::HintMark::default();
+                    mark.col = 1;
+                    mark.row = 2;
+                    mark.label = "as".to_owned();
+                    layers.push(view_surface::Layer::new(
+                        tile,
+                        view_surface::LayerKind::Hints(vec![mark]),
+                        model.caps,
+                    ));
+                }
+                (model, view_surface::Surface::from_layers(layers))
+            };
+            let mut screen = vt100::Parser::new(12, 30, 0);
+            let at = |screen: &vt100::Parser, col: u16| {
+                screen.screen().cell(6, col).unwrap().contents().to_owned()
+            };
+            for (seq, fill, labels) in [(1, 40, true), (2, 200, true), (3, 90, false)] {
+                let (cells, _) = live_frame(&mut term, &labelled(seq, fill, labels), &quiet);
+                screen.process(cells.as_bytes());
+                let shown = (at(&screen, 6), at(&screen, 7));
+                if labels {
+                    assert_eq!(
+                        shown,
+                        ("a".to_owned(), "s".to_owned()),
+                        "kitty {kitty}, frame {seq}: {cells:?}"
+                    );
+                } else {
+                    assert_ne!(shown.0, "a", "kitty {kitty}: the label stayed");
+                }
+            }
+        }
+    }
+
     #[test]
     fn base64_matches_the_rfc_vectors() {
         for (plain, encoded) in [

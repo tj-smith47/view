@@ -8,6 +8,10 @@ use crate::model::LiveFrame;
 use crate::native::text::{cluster_width, clusters, cut_before_mark, text_width, TRUNCATION_MARK};
 use crate::native::views::{Span, StyleRole};
 
+mod hints;
+
+pub use hints::{hint_labels, HintMark, HintTarget, PageRect, HINT_KEYS, MAX_HINTS};
+
 /// Process-wide, so an answer for a browser a closed tile started never
 /// matches the generation of the tile opened after it.
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -350,6 +354,22 @@ pub enum BrowseMode {
     /// Keys type an address on the tile's bottom edge, until `<CR>` opens
     /// it or `<Esc>` drops it.
     Address,
+    /// A label stands over every link, button and field on screen, and
+    /// keys type a label until it names one, which is clicked.
+    Hints,
+}
+
+/// What one key typed in [`BrowseMode::Hints`] did.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintStep {
+    /// The key began more than one label; fewer stand now.
+    Narrowed,
+    /// The keys typed spell in full the label of the element at this place
+    /// of the page's answer.
+    Chosen(usize),
+    /// No label begins with the keys typed.
+    Missed,
 }
 
 /// The browser tile's state on the overlay stack, in both placements.
@@ -365,6 +385,10 @@ pub struct BrowserState {
     pending: Option<char>,
     pressed: bool,
     typed: String,
+    hints: Vec<hints::Hint>,
+    hint_request: u64,
+    hint_open: bool,
+    scheme: Option<bool>,
 }
 
 impl BrowserState {
@@ -381,6 +405,10 @@ impl BrowserState {
             pending: None,
             pressed: false,
             typed: String::new(),
+            hints: Vec::new(),
+            hint_request: 0,
+            hint_open: false,
+            scheme: None,
         }
     }
 
@@ -409,12 +437,122 @@ impl BrowserState {
         self.mode
     }
 
-    /// Sets how the tile reads its keys, and drops a key half typed and
-    /// an address half typed. `false` when the mode was already `mode`.
+    /// Sets how the tile reads its keys, and drops a key half typed, an
+    /// address or a label half typed, and the hints shown. `false` when the
+    /// mode was already `mode`.
     pub fn set_mode(&mut self, mode: BrowseMode) -> bool {
         self.pending = None;
         self.typed.clear();
+        self.hints.clear();
         std::mem::replace(&mut self.mode, mode) != mode
+    }
+
+    /// Enters [`BrowseMode::Hints`] with no hints yet, answering the number
+    /// the request for them carries. A reply carrying any other number is
+    /// for a request this one replaced.
+    pub fn begin_hints(&mut self) -> u64 {
+        let _ = self.set_mode(BrowseMode::Hints);
+        self.hint_request = self.hint_request.wrapping_add(1);
+        self.hint_open = true;
+        self.hint_request
+    }
+
+    /// The number the latest hint request carried.
+    #[must_use]
+    pub fn hint_request(&self) -> u64 {
+        self.hint_request
+    }
+
+    /// Whether an answer for browser `generation` to hint request `request`
+    /// is still awaited: the tile is in hint mode for that request and no
+    /// answer has been taken.
+    #[must_use]
+    pub fn awaits_hints(&self, generation: u64, request: u64) -> bool {
+        generation == self.generation
+            && request == self.hint_request
+            && self.mode == BrowseMode::Hints
+            && self.hints.is_empty()
+    }
+
+    /// Takes the browser's answer to the hint request awaited (see
+    /// [`BrowserState::awaits_hints`]): the links, buttons and fields on
+    /// screen. Answers how many hints stand. A page with none the tile can
+    /// draw a label for leaves hint mode.
+    pub fn take_hints(&mut self, targets: Vec<HintTarget>) -> usize {
+        let (px, cells) = self.size;
+        self.hints = hints::hints(targets, px, cells);
+        if self.hints.is_empty() {
+            let _ = self.set_mode(BrowseMode::Normal);
+        }
+        self.hints.len()
+    }
+
+    /// Whether hint mode has ended since the browser was last asked for
+    /// hints, noting that the browser has been told. `true` once for each
+    /// [`BrowserState::begin_hints`], after the mode left.
+    pub fn take_ended_hints(&mut self) -> bool {
+        let ended = self.hint_open && self.mode != BrowseMode::Hints;
+        if ended {
+            self.hint_open = false;
+        }
+        ended
+    }
+
+    /// Types `key` toward a label in [`BrowseMode::Hints`]. Upper case reads
+    /// as lower case. The mode is left as it stands: the caller leaves it
+    /// on [`HintStep::Chosen`] and [`HintStep::Missed`].
+    pub fn type_hint(&mut self, key: char) -> HintStep {
+        self.typed.push(key.to_ascii_lowercase());
+        let typed = self.typed.as_str();
+        let mut left = self
+            .hints
+            .iter()
+            .filter(|hint| hint.label.starts_with(typed));
+        match (left.next(), left.next()) {
+            (None, _) => HintStep::Missed,
+            (Some(hint), None) if hint.label == typed => HintStep::Chosen(hint.element),
+            _ => HintStep::Narrowed,
+        }
+    }
+
+    /// Takes back the last key typed toward a label. `false` when none was
+    /// typed.
+    pub fn erase_hint(&mut self) -> bool {
+        self.typed.pop().is_some()
+    }
+
+    /// The labels to draw: each one the keys typed so far begin, placed,
+    /// with what is left of it to type.
+    #[must_use]
+    pub fn shown_hints(&self) -> Vec<HintMark> {
+        if self.mode != BrowseMode::Hints {
+            return Vec::new();
+        }
+        self.hints
+            .iter()
+            .filter_map(|hint| {
+                let (col, row) = hint.at;
+                let rest = hint.label.strip_prefix(self.typed.as_str())?;
+                Some(HintMark {
+                    col,
+                    row,
+                    label: rest.to_owned(),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether pages were last told view's theme is dark, light, or not
+    /// told at all.
+    #[must_use]
+    pub fn scheme(&self) -> Option<bool> {
+        self.scheme
+    }
+
+    /// Notes the theme pages were told of. `false` when that is what they
+    /// were last told.
+    pub fn note_scheme(&mut self, dark: Option<bool>) -> bool {
+        std::mem::replace(&mut self.scheme, dark) != dark
     }
 
     /// The address typed so far in [`BrowseMode::Address`].
@@ -458,16 +596,22 @@ impl BrowserState {
         self.frame.as_ref()
     }
 
-    /// Notes the address the tile asked the browser to go to.
+    /// Notes the address the tile asked the browser to go to, leaving hint
+    /// mode.
     pub fn navigate(&mut self, url: String) {
+        self.leave_hints();
         self.url = url;
     }
 
     /// Takes the browser's report of the page it shows when it is for this
-    /// tile. `false` for a stale one, which changes nothing.
+    /// tile. `false` for a stale one, which changes nothing. A new address
+    /// leaves hint mode, since the labels stand over the page before it.
     pub fn take_page(&mut self, generation: u64, url: String, title: String) -> bool {
         if generation != self.generation {
             return false;
+        }
+        if url != self.url {
+            self.leave_hints();
         }
         self.url = url;
         self.title = title;
@@ -486,9 +630,21 @@ impl BrowserState {
 
     /// Notes that the browser was told the tile is `px` pixels wide and
     /// high over `cells` cells. `false` when that is the size it was last
-    /// told.
+    /// told. A new size leaves hint mode, since the labels stand where the
+    /// old one put them.
     pub fn note_size(&mut self, px: (u32, u32), cells: (u16, u16)) -> bool {
-        std::mem::replace(&mut self.size, (px, cells)) != (px, cells)
+        let changed = std::mem::replace(&mut self.size, (px, cells)) != (px, cells);
+        if changed {
+            self.leave_hints();
+        }
+        changed
+    }
+
+    /// Leaves hint mode, when the tile is in it.
+    pub fn leave_hints(&mut self) {
+        if self.mode == BrowseMode::Hints {
+            let _ = self.set_mode(BrowseMode::Normal);
+        }
     }
 
     /// The first key of a two-key command typed so far, taken: `g` of `gg`.
@@ -524,7 +680,8 @@ impl BrowserState {
     }
 
     /// The tile's bottom edge as groups of spans with `budget` cells to
-    /// spare: `insert` while keys go to the page, then the address, cut
+    /// spare: `insert` while keys go to the page or `hints` while labels
+    /// stand, then the address, cut
     /// with a mark to fit, or `open` and the end of the address being
     /// typed. Format characters are left out. Nothing comes back wider
     /// than `budget`.
@@ -534,6 +691,7 @@ impl BrowserState {
             BrowseMode::Normal => None,
             BrowseMode::Insert => Some("insert"),
             BrowseMode::Address => Some("open"),
+            BrowseMode::Hints => Some("hints"),
         };
         let mut groups = Vec::new();
         let mut rest = budget;

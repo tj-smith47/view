@@ -6,7 +6,7 @@ use super::{browser, BrowserAction, BROWSER_KEYS};
 use crate::events::{UiEvent, WinHandle};
 use crate::model::{DecodedImage, Focus, LiveFrame, Model};
 use crate::msg::{BrowserCall, BrowserScroll, Effect, Key, MouseInput, Msg, RpcCall};
-use crate::native::browser_view::{BrowseMode, BrowserConfig};
+use crate::native::browser_view::{BrowseMode, BrowserConfig, HintTarget, PageRect};
 use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
 use crate::update::update;
 
@@ -411,6 +411,17 @@ fn every_documented_browser_key_answers_a_real_keystroke() {
                         .any(|effect| matches!(effect, Effect::Osc52Copy { .. })),
                     "{place} {key}: {effects:?}"
                 ),
+                BrowserAction::Hints => {
+                    assert_eq!(
+                        only_calls(&effects),
+                        vec![BrowserCall::Hints {
+                            generation,
+                            request: 1
+                        }],
+                        "{place} {key}"
+                    );
+                    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Hints, "{place}");
+                }
                 BrowserAction::Leave if windowed_tile => {
                     assert!(
                         effects
@@ -1061,4 +1072,529 @@ fn focus_keeps_the_tile_under_a_topmost_prompt() {
         Some(crate::model::OverlayKind::Prompt(_))
     ));
     assert!(browser(&m).is_some());
+}
+
+/// Targets for `rects`, each named by its place in the list.
+fn targets(rects: Vec<PageRect>) -> Vec<HintTarget> {
+    rects
+        .into_iter()
+        .enumerate()
+        .map(|(element, rect)| HintTarget::new(element, rect))
+        .collect()
+}
+
+/// Presses `f` and answers it with `rects`, returning the generation.
+fn hinted(m: &mut Model, rects: Vec<PageRect>) -> u64 {
+    let effects = press(m, "f");
+    let [BrowserCall::Hints {
+        generation,
+        request,
+    }] = only_calls(&effects)[..]
+    else {
+        panic!("f asked for no hints: {effects:?}");
+    };
+    let _ = update(
+        m,
+        Msg::BrowserHints {
+            generation,
+            request,
+            hints: Some(targets(rects)),
+        },
+    );
+    generation
+}
+
+/// The labels the tile draws, in the order they stand.
+fn labels(m: &Model) -> Vec<String> {
+    browser(m)
+        .unwrap()
+        .shown_hints()
+        .into_iter()
+        .map(|mark| mark.label)
+        .collect()
+}
+
+/// The elements `effects` click, by their place in the page's answer.
+fn clicks(effects: &[Effect]) -> Vec<usize> {
+    calls(effects)
+        .into_iter()
+        .filter_map(|call| match call {
+            BrowserCall::Click { element, .. } => Some(element),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `effects` tell the browser hint mode ended.
+fn hints_ended(effects: &[Effect]) -> bool {
+    calls(effects)
+        .iter()
+        .any(|call| matches!(call, BrowserCall::HintsEnded { .. }))
+}
+
+#[test]
+fn f_labels_the_page_in_reading_order_and_a_typed_label_clicks_its_centre() {
+    for windowed_tile in [false, true] {
+        let mut m = if windowed_tile {
+            windowed()
+        } else {
+            floating()
+        };
+        // half blocks: a pixel a column and two a row
+        let rects = vec![
+            PageRect::new(20, 10, 4, 4),
+            PageRect::new(2, 10, 2, 2),
+            PageRect::new(10, 0, 4, 2),
+        ];
+        let generation = hinted(&mut m, rects);
+        assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Hints);
+        assert_eq!(labels(&m), ["a", "s", "d"], "windowed {windowed_tile}");
+        let marks = browser(&m).unwrap().shown_hints();
+        assert!(marks[0].row < marks[1].row, "{marks:?}");
+        assert!(marks[1].col < marks[2].col, "{marks:?}");
+        let request = browser(&m).unwrap().hint_request();
+        let effects = press(&mut m, "s");
+        assert_eq!(
+            only_calls(&effects),
+            vec![
+                BrowserCall::Click {
+                    generation,
+                    request,
+                    element: 1,
+                },
+                BrowserCall::HintsEnded { generation },
+            ],
+            "the second in reading order, and then the end of hint mode"
+        );
+        assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+        assert!(labels(&m).is_empty());
+        assert!(!reaches_nvim(&effects));
+    }
+}
+
+#[test]
+fn typing_narrows_the_labels_and_bs_takes_a_key_back() {
+    let mut m = floating();
+    let rects: Vec<PageRect> = (0..10).map(|i| PageRect::new(i * 3, 0, 2, 2)).collect();
+    let _ = hinted(&mut m, rects);
+    assert_eq!(labels(&m).len(), 10);
+    assert!(press(&mut m, "a").is_empty());
+    assert_eq!(labels(&m).len(), 9, "every label but sa");
+    assert!(labels(&m).iter().all(|label| label.len() == 1));
+    assert!(press(&mut m, "<BS>").is_empty());
+    assert_eq!(labels(&m).len(), 10);
+    assert!(press(&mut m, "S").is_empty(), "upper case reads as lower");
+    assert_eq!(labels(&m), ["a"]);
+    assert_eq!(clicks(&press(&mut m, "a")), [9]);
+}
+
+#[test]
+fn a_key_no_label_goes_on_with_and_esc_leave_hint_mode_without_a_click() {
+    // a scroll key is among the keys no label goes on with
+    for key in ["x", "<CR>", "<Esc>", "<C-a>", "q", "<C-d>", "<C-u>", "G"] {
+        let mut m = floating();
+        let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+        m.dirty = false;
+        let effects = press(&mut m, key);
+        assert!(clicks(&effects).is_empty(), "{key}: {effects:?}");
+        assert!(hints_ended(&effects), "{key}: {effects:?}");
+        assert!(m.dirty, "{key}: the labels are painted away");
+        assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal, "{key}");
+        assert!(labels(&m).is_empty(), "{key}");
+    }
+}
+
+#[test]
+fn a_stale_or_late_hint_answer_is_dropped() {
+    let mut m = floating();
+    let effects = press(&mut m, "f");
+    let [BrowserCall::Hints {
+        generation,
+        request: first,
+    }] = only_calls(&effects)[..]
+    else {
+        panic!("{effects:?}");
+    };
+    let answer = |generation, request| Msg::BrowserHints {
+        generation,
+        request,
+        hints: Some(targets(vec![PageRect::new(0, 0, 9, 9)])),
+    };
+    let _ = update(&mut m, answer(generation + 1, first));
+    assert!(labels(&m).is_empty(), "another browser's answer");
+    let _ = press(&mut m, "<Esc>");
+    let _ = update(&mut m, answer(generation, first));
+    assert!(labels(&m).is_empty(), "an answer after hint mode was left");
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    let _ = press(&mut m, "f");
+    let _ = update(&mut m, answer(generation, first));
+    assert!(labels(&m).is_empty(), "the answer to a replaced request");
+    let _ = update(&mut m, answer(generation, first + 1));
+    assert_eq!(labels(&m), ["a"]);
+}
+
+#[test]
+fn a_page_with_nothing_to_label_leaves_hint_mode_and_says_so() {
+    let mut m = floating();
+    let _ = hinted(&mut m, Vec::new());
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    assert!(
+        notices(&m).iter().any(|n| n.contains("no link")),
+        "{:?}",
+        notices(&m)
+    );
+}
+
+#[test]
+fn a_navigation_or_a_resize_clears_the_hints() {
+    let mut m = floating();
+    let generation = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let _ = update(
+        &mut m,
+        Msg::BrowserPage {
+            generation,
+            url: "https://docs.rs/std".to_owned(),
+            title: "std".to_owned(),
+        },
+    );
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    assert!(labels(&m).is_empty());
+
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let _ = update(
+        &mut m,
+        Msg::BrowserPage {
+            generation,
+            url: "https://docs.rs/std".to_owned(),
+            title: "std, retitled".to_owned(),
+        },
+    );
+    assert_eq!(labels(&m), ["a"], "a new title on the same page keeps them");
+    let _ = update(
+        &mut m,
+        Msg::BrowserFrame {
+            generation,
+            frame: frame(7),
+        },
+    );
+    assert_eq!(labels(&m), ["a"], "a new frame of the same page keeps them");
+    let _ = invoke(&mut m, "open rust-lang.org");
+    assert!(labels(&m).is_empty(), "an open clears them");
+
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 100,
+            height: 30,
+        },
+    );
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    assert!(labels(&m).is_empty());
+}
+
+#[test]
+fn colon_and_window_commands_read_as_in_normal_mode_while_labels_stand() {
+    // in nvim's normal mode a `:` opens its command line from the tile
+    let mut m = floating();
+    m.engine.mode.current = "normal".to_owned();
+    assert!(reaches_nvim(&press(&mut m, ":")), "the premise");
+    let mut m = floating();
+    m.engine.mode.current = "normal".to_owned();
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let effects = press(&mut m, ":");
+    assert!(reaches_nvim(&effects), "{effects:?}");
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+
+    let mut m = windowed();
+    let width = m.surfaces.layout(NativeSurface::Browser).size;
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let _ = press(&mut m, "<C-w>");
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    let effects = press(&mut m, ">");
+    assert_ne!(
+        m.surfaces.layout(NativeSurface::Browser).size,
+        width,
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_press_on_the_page_leaves_hint_mode() {
+    let mut m = floating();
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let area = super::page_area(&m).unwrap();
+    m.dirty = false;
+    let _ = update(&mut m, mouse("left", "press", area.row + 1, area.col + 1));
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    assert!(m.dirty, "the labels are painted away");
+}
+
+#[test]
+fn a_wheel_turn_over_the_page_leaves_hint_mode() {
+    for direction in ["up", "down", "left", "right"] {
+        let mut m = floating();
+        let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+        let area = super::page_area(&m).unwrap();
+        m.dirty = false;
+        let effects = update(
+            &mut m,
+            mouse("wheel", direction, area.row + 1, area.col + 1),
+        );
+        assert!(
+            calls(&effects)
+                .iter()
+                .any(|call| matches!(call, BrowserCall::Scroll { .. })),
+            "{direction}: the page still scrolls: {effects:?}"
+        );
+        assert!(hints_ended(&effects), "{direction}: {effects:?}");
+        assert_eq!(
+            browser(&m).unwrap().mode(),
+            BrowseMode::Normal,
+            "{direction}"
+        );
+        assert!(labels(&m).is_empty(), "{direction}");
+        assert!(m.dirty, "{direction}: the labels are painted away");
+    }
+}
+
+#[test]
+fn a_page_that_could_not_be_looked_at_says_so_apart_from_an_empty_one() {
+    let mut m = floating();
+    let effects = press(&mut m, "f");
+    let [BrowserCall::Hints {
+        generation,
+        request,
+    }] = only_calls(&effects)[..]
+    else {
+        panic!("{effects:?}");
+    };
+    let _ = update(
+        &mut m,
+        Msg::BrowserHints {
+            generation,
+            request,
+            hints: None,
+        },
+    );
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    let said = notices(&m);
+    assert!(
+        said.iter().any(|n| n.contains("could not be looked at")),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|n| n.contains("no link")), "{said:?}");
+}
+
+#[test]
+fn only_labels_the_tile_can_draw_click_and_none_drawn_says_so() {
+    // a crowded row: two labels fit on the first row of the page
+    let mut m = floating();
+    let width = super::page_area(&m).unwrap().width;
+    let row: Vec<PageRect> = (0..u32::from(width) * 2)
+        .map(|i| PageRect::new(i, 0, 1, 1))
+        .collect();
+    let _ = hinted(&mut m, row);
+    let shown = labels(&m);
+    assert!(
+        !shown.is_empty() && shown.len() < usize::from(width) * 2,
+        "{shown:?}"
+    );
+    let marks = browser(&m).unwrap().shown_hints();
+    assert!(marks.iter().all(|mark| mark.row == 0), "{marks:?}");
+    // every label that clicks is drawn: the next label after the last
+    // one shown names nothing
+    let count = shown.len();
+    let next = crate::native::browser_view::hint_labels(count + 1)
+        .pop()
+        .unwrap();
+    if next.len() == shown[0].len() {
+        let mut typed = Vec::new();
+        for c in next.chars() {
+            typed.extend(clicks(&press(&mut m, &c.to_string())));
+        }
+        assert!(typed.is_empty(), "{next} clicked {typed:?}");
+    }
+
+    // a tile too narrow for one label
+    let mut m = floating();
+    let generation = browser(&m).unwrap().generation();
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 3,
+            height: 24,
+        },
+    );
+    let effects = press(&mut m, "f");
+    let [BrowserCall::Hints { request, .. }] = calls(&effects)[..] else {
+        panic!("{effects:?}");
+    };
+    let many: Vec<PageRect> = (0..10).map(|i| PageRect::new(0, i, 1, 1)).collect();
+    let _ = update(
+        &mut m,
+        Msg::BrowserHints {
+            generation,
+            request,
+            hints: Some(targets(many)),
+        },
+    );
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    assert!(
+        notices(&m).iter().any(|n| n.contains("no link")),
+        "{:?}",
+        notices(&m)
+    );
+}
+
+#[test]
+fn hint_mode_ends_when_the_tile_gives_up_the_keyboard() {
+    // the cursor moves to another window
+    let mut m = windowed();
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    m.dirty = false;
+    cursor_leaves(&mut m);
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    assert!(m.dirty);
+
+    // a press outside a windowed tile, on the window beside it
+    let mut m = windowed();
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let effects = update(&mut m, mouse("left", "press", 2, 2));
+    assert!(
+        !calls(&effects)
+            .iter()
+            .any(|call| matches!(call, BrowserCall::Mouse { .. })),
+        "{effects:?}"
+    );
+    cursor_leaves(&mut m);
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+
+    // another float raised over a floating tile
+    let mut m = floating();
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    cover(&mut m);
+    let effects = update(&mut m, Msg::AnimTick);
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    assert!(hints_ended(&effects), "{effects:?}");
+    assert!(labels(&m).is_empty());
+}
+
+#[test]
+fn hint_mode_ends_across_a_reattach_a_restart_and_a_rewind() {
+    let mut m = floating();
+    let generation = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let _ = crate::update::prepare_reattach(&mut m);
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
+    assert!(labels(&m).is_empty());
+    let effects = update(&mut m, Msg::AnimTick);
+    assert!(
+        calls(&effects).contains(&BrowserCall::HintsEnded { generation }),
+        "the browser is told once: {effects:?}"
+    );
+    assert!(!hints_ended(&update(&mut m, Msg::AnimTick)));
+
+    let mut m = windowed();
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let _ = crate::update::forget_native_windows(&mut m);
+    m.engine.forget_overlays();
+    m.forget_engine_windows();
+    let _ = update(
+        &mut m,
+        Msg::EngineRequest(crate::msg::EngineRequest::VimEnter {
+            token: crate::msg::ReplyToken { msgid: 99 },
+            leader: crate::msg::DEFAULT_MAPLEADER.to_string(),
+        }),
+    );
+    assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal, "a restart");
+
+    let mut m = floating();
+    let generation = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    let effects = crate::update::prepare_branch(&mut m);
+    assert!(stops(&effects, generation), "a rewind closes the tile");
+    assert!(browser(&m).is_none());
+}
+
+#[test]
+fn windowed_hints_asked_before_the_first_frame_label_the_page() {
+    let mut m = windowed();
+    assert!(browser(&m).unwrap().frame().is_none(), "the premise");
+    let _ = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
+    assert_eq!(labels(&m), ["a"]);
+    assert_eq!(clicks(&press(&mut m, "a")), [0]);
+}
+
+#[test]
+fn a_gone_element_says_so() {
+    let mut m = floating();
+    let generation = browser(&m).unwrap().generation();
+    let _ = update(
+        &mut m,
+        Msg::BrowserHintGone {
+            generation: generation + 1,
+        },
+    );
+    assert!(!notices(&m)
+        .iter()
+        .any(|n| n.contains("nothing was clicked")));
+    let _ = update(&mut m, Msg::BrowserHintGone { generation });
+    assert!(
+        notices(&m)
+            .iter()
+            .any(|n| n.contains("nothing was clicked")),
+        "{:?}",
+        notices(&m)
+    );
+}
+
+fn colors(bg: u32) -> Msg {
+    Msg::Redraw(vec![UiEvent::DefaultColorsSet {
+        fg: Some(0x808080),
+        bg: Some(bg),
+        sp: None,
+    }])
+}
+
+fn schemes(effects: &[Effect]) -> Vec<bool> {
+    calls(effects)
+        .into_iter()
+        .filter_map(|call| match call {
+            BrowserCall::Scheme { dark, .. } => Some(dark),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_start_carries_the_theme_and_a_change_reaches_the_open_tile_once() {
+    for (bg, dark) in [(0x1e1e2e, true), (0xfafafa, false)] {
+        let mut m = model();
+        let _ = update(&mut m, colors(bg));
+        let effects = invoke(&mut m, "open docs.rs");
+        assert!(
+            calls(&effects).iter().any(|call| matches!(
+                call,
+                BrowserCall::Start { dark: d, .. } if *d == Some(dark)
+            )),
+            "{bg:06x}: {effects:?}"
+        );
+        assert!(schemes(&effects).is_empty(), "{effects:?}");
+        let flipped = if dark { 0xfafafa } else { 0x1e1e2e };
+        assert_eq!(schemes(&update(&mut m, colors(flipped))), [!dark]);
+        assert!(schemes(&update(&mut m, colors(flipped))).is_empty());
+    }
+}
+
+#[test]
+fn an_unknown_background_tells_the_page_nothing() {
+    let mut m = model();
+    let effects = invoke(&mut m, "open docs.rs");
+    assert!(
+        calls(&effects)
+            .iter()
+            .any(|call| matches!(call, BrowserCall::Start { dark: None, .. })),
+        "{effects:?}"
+    );
+    assert!(schemes(&press(&mut m, "j")).is_empty());
+    assert_eq!(schemes(&update(&mut m, colors(0x101010))), [true]);
 }

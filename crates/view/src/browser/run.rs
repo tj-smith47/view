@@ -22,7 +22,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use view_core::msg::{BrowserCall, BrowserScroll, Msg};
-use view_core::native::browser_view::admit_url;
+use view_core::native::browser_view::{admit_url, PageRect};
 use view_native::browser::detect::Confinement;
 
 use super::cdp::{self, Command as CdpCommand};
@@ -114,12 +114,21 @@ impl Geometry {
     }
 }
 
+/// The name of the isolated world the hint script runs in.
+const HINT_WORLD: &str = "view-hints";
+
 /// A reply the reader waits for.
 #[derive(Debug, Clone, Copy)]
 enum Pending {
     CreateTarget,
     Attach,
     History(i8),
+    /// The isolated world made for hint request `request`.
+    World(u64),
+    /// The hint script's answer for hint request `request`.
+    Hints(u64),
+    /// Where a chosen hint's element stands now.
+    Locate,
 }
 
 /// What wakes the run's thread while its browser runs.
@@ -150,6 +159,14 @@ struct Shared {
     session: Mutex<Option<String>>,
     pending: Mutex<HashMap<u64, Pending>>,
     geometry: Mutex<Geometry>,
+    /// The page's main frame, which the hint script's world is made in.
+    main_frame: Mutex<Option<String>>,
+    /// The hint request whose labelled elements the page holds, and the
+    /// isolated world they are held in, until hint mode ends or the frame
+    /// navigates.
+    hint_world: Mutex<Option<(u64, i64)>>,
+    /// Whether pages are asked for a dark look, a light one, or nothing.
+    dark: Mutex<Option<bool>>,
     outbox: Mutex<deliver::Outbox>,
     offered: Condvar,
 }
@@ -202,11 +219,62 @@ impl Shared {
         self.writes.push(bytes, replaceable).then_some(id)
     }
 
-    /// Queues `command` and remembers that its reply is `pending`.
-    fn queue_pending(&self, command: &CdpCommand, page: bool, pending: Pending) {
+    /// Queues `command` and remembers that its reply is `pending`,
+    /// answering whether it was queued.
+    fn queue_pending(&self, command: &CdpCommand, page: bool, pending: Pending) -> bool {
         let mut waiting = lock(&self.pending);
-        if let Some(id) = self.queue(command, page) {
-            waiting.insert(id, pending);
+        let Some(id) = self.queue(command, page) else {
+            return false;
+        };
+        waiting.insert(id, pending);
+        true
+    }
+
+    /// Asks the page for the elements hint request `request` labels: an
+    /// isolated world in its main frame first, which the script runs in.
+    /// What an earlier request still waits on is let go first, so presses
+    /// the page never answers leave one request waiting at most. A page
+    /// with no main frame yet, or not attached, could not be looked at.
+    fn ask_hints(&self, request: u64) {
+        self.end_hints();
+        let frame = lock(&self.main_frame).clone();
+        let asked = frame.is_some_and(|frame| {
+            self.queue_pending(
+                &cdp::create_isolated_world(&frame, HINT_WORLD),
+                true,
+                Pending::World(request),
+            )
+        });
+        if !asked {
+            deliver::post_hints(self, request, None);
+        }
+    }
+
+    /// Lets go of every hint request: the replies still awaited for one are
+    /// read past, and the isolated world its elements are held in is
+    /// forgotten. A click already asked for is still answered.
+    fn end_hints(&self) {
+        lock(&self.pending)
+            .retain(|_, pending| !matches!(pending, Pending::World(_) | Pending::Hints(_)));
+        *lock(&self.hint_world) = None;
+    }
+
+    /// Clicks the element at place `element` of hint request `request`'s
+    /// answer where it stands now, which the page is asked first, in the
+    /// world that holds it. With no such world, the element is gone.
+    fn click_hint(&self, request: u64, element: usize) {
+        let world = lock(&self.hint_world).take();
+        let asked = world
+            .filter(|&(held, _)| held == request)
+            .is_some_and(|(_, context)| {
+                self.queue_pending(
+                    &cdp::evaluate_in(context, &cdp::locate(element)),
+                    true,
+                    Pending::Locate,
+                )
+            });
+        if !asked {
+            deliver::post_gone(self);
         }
     }
 }
@@ -218,8 +286,9 @@ pub(crate) struct Run {
     done: mpsc::Receiver<()>,
 }
 
-/// Starts run `generation` on `url` at `px` pixels over `cells` cells: a
-/// thread of its own runs `find`, starts the browser it names and reads it.
+/// Starts run `generation` on `url` at `px` pixels over `cells` cells,
+/// asking pages for a dark or light look when `dark` says which: a thread
+/// of its own runs `find`, starts the browser it names and reads it.
 /// The run sends [`Msg::BrowserPage`] as the page changes,
 /// [`Msg::BrowserFrame`] for each frame, and one [`Msg::BrowserEnded`] when
 /// it ends by itself. Once [`Run::stop`] returns it sends nothing more.
@@ -231,6 +300,7 @@ pub(crate) fn start(
     generation: u64,
     url: String,
     geometry: ((u32, u32), (u16, u16)),
+    dark: Option<bool>,
     find: Find,
     sink: Sink,
 ) -> std::io::Result<Run> {
@@ -249,6 +319,9 @@ pub(crate) fn start(
             px: geometry.0,
             cells: geometry.1,
         }),
+        main_frame: Mutex::new(None),
+        hint_world: Mutex::new(None),
+        dark: Mutex::new(dark),
         outbox: Mutex::new(deliver::Outbox::default()),
         offered: Condvar::new(),
     });
@@ -331,6 +404,23 @@ impl Run {
             BrowserCall::Reload { generation } if generation == self.generation => {
                 page(cdp::reload());
             }
+            BrowserCall::Hints {
+                generation,
+                request,
+            } if generation == self.generation => shared.ask_hints(request),
+            BrowserCall::Click {
+                generation,
+                request,
+                element,
+            } if generation == self.generation => shared.click_hint(request, element),
+            BrowserCall::HintsEnded { generation } if generation == self.generation => {
+                shared.end_hints();
+            }
+            BrowserCall::Scheme { generation, dark } if generation == self.generation => {
+                // kept for an attach still to come, which asks with it
+                *lock(&shared.dark) = Some(dark);
+                page(cdp::emulate_color_scheme(dark));
+            }
             BrowserCall::Resize {
                 generation,
                 px,
@@ -360,6 +450,18 @@ impl Run {
             shared.offered.notify_all();
         }
         let _ = shared.wake.send(Wake::Stop);
+    }
+
+    /// How many replies the run waits for that a hint request asked for.
+    // read by `tests/browser_pipe.rs`, which compiles this file against a
+    // fake browser; the binary's own tests start no browser to ask
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn hint_waits(&self) -> usize {
+        lock(&self.shared.pending)
+            .values()
+            .filter(|pending| matches!(pending, Pending::World(_) | Pending::Hints(_)))
+            .count()
     }
 
     /// The generation this run draws for.
@@ -418,6 +520,19 @@ fn mouse(
     let (cell, cell_px) = geometry.pointer(cell)?;
     let command = input::mouse_at(cell, cell_px, 1.0, button, kind, held, 1);
     Some((command, kind == MouseKind::Moved))
+}
+
+/// A left click at the centre of `rect`: the pointer moved there, then the
+/// button pressed and released. The page is drawn at one device pixel to a
+/// CSS pixel, so a page pixel is a CSS one.
+fn click(rect: PageRect) -> [CdpCommand; 3] {
+    let point = rect.centre();
+    let left = MouseButton::Left;
+    [
+        input::mouse_at_point(point, MouseButton::None, MouseKind::Moved, 0, 0),
+        input::mouse_at_point(point, left, MouseKind::Pressed, left.bit(), 1),
+        input::mouse_at_point(point, left, MouseKind::Released, 0, 1),
+    ]
 }
 
 /// The wheel turn `by` asks for, over `cell` or the page's middle. `None`

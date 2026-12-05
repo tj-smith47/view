@@ -92,6 +92,35 @@ mod fake {
             }
         }
 
+        /// Sends `text` as it is: a reply `serde_json` would not write.
+        fn send_raw(&mut self, text: &str) {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.push(0);
+            if self.out.write_all(&bytes).is_err() {
+                std::process::exit(0);
+            }
+        }
+
+        /// The value the hint script's evaluation returns under the fake's
+        /// mode, as JSON text.
+        fn hint_value(&self) -> String {
+            match self.mode.as_str() {
+                "hostile-many" => {
+                    let mut rects = vec!["[-5,-5,-1,-1]", "[1e308,1e308,1e308,1e308]"];
+                    rects.extend(std::iter::repeat_n("[1,1,2,2]", 5000));
+                    format!("[{}]", rects.join(","))
+                }
+                "hostile-shapes" => r#"[[-50,-50,60,60],[1e308,1,1e308,1],[0,0,-5,5],
+                    [900,10,5,5],[1,2,3],"x",{"a":1},null,[null,1,1,1],[[1],2,3,4],
+                    ["1",2,3,4],true,[1,1,1e308,1e308],[-1e308,-1e308,1e308,1e308]]"#
+                    .to_owned(),
+                "hostile-nonarray" => r#"{"0":[1,1,2,2]}"#.to_owned(),
+                "hostile-string" => format!("\"{}\"", "A".repeat(8 * 1024 * 1024)),
+                "hostile-range" => "[[1e999,1,1,1],[1,1,2,2]]".to_owned(),
+                _ => "[[2,3,4,4],[20,3,6,2],[2,16,4,2]]".to_owned(),
+            }
+        }
+
         fn event(&mut self, method: &str, params: Value) {
             self.send(&json!({ "method": method, "sessionId": "S1", "params": params }));
         }
@@ -109,6 +138,9 @@ mod fake {
         }
 
         fn navigated(&mut self, url: &str) {
+            if self.mode == "no-nav" {
+                return;
+            }
             if url.contains('#') {
                 self.event(
                     "Page.navigatedWithinDocument",
@@ -169,8 +201,44 @@ mod fake {
         fn answer(&mut self, message: &Value) {
             let id = message["id"].clone();
             let params = &message["params"];
+            match (message["method"].as_str(), self.mode.as_str()) {
+                (Some("Runtime.evaluate"), "eval-error") => {
+                    self.send(&json!({
+                        "id": id, "sessionId": "S1",
+                        "error": { "code": -32000, "message": "Cannot find context" }
+                    }));
+                    return;
+                }
+                (Some("Runtime.evaluate"), "silent-eval") => return,
+                (Some("Runtime.evaluate"), mode)
+                    if params["expression"] != crate::cdp::HINT_SCRIPT =>
+                {
+                    // the element moved since it was labelled, or is gone
+                    let value = if mode == "gone" { "null" } else { "[8,10,4,2]" };
+                    self.send_raw(&format!(
+                        r#"{{"id":{id},"sessionId":"S1","result":{{"result":{{"type":"object","value":{value}}}}}}}"#
+                    ));
+                    return;
+                }
+                (Some("Runtime.evaluate"), "exception") => {
+                    self.send_raw(&format!(
+                        r#"{{"id":{id},"sessionId":"S1","result":{{"result":{{"type":"object","value":[[1,1,2,2]]}},"exceptionDetails":{{"text":"x"}}}}}}"#
+                    ));
+                    return;
+                }
+                (Some("Runtime.evaluate"), _) => {
+                    let value = self.hint_value();
+                    self.send_raw(&format!(
+                        r#"{{"id":{id},"sessionId":"S1","result":{{"result":{{"type":"object","value":{value}}}}}}}"#
+                    ));
+                    return;
+                }
+                _ => {}
+            }
             let result = match message["method"].as_str().unwrap_or_default() {
                 "Target.createTarget" => json!({ "targetId": "T1" }),
+                "Page.createIsolatedWorld" if self.mode == "no-world" => json!({}),
+                "Page.createIsolatedWorld" => json!({ "executionContextId": 77 }),
                 "Target.attachToTarget" => json!({ "sessionId": "S1" }),
                 "Page.getNavigationHistory" => json!({
                     "currentIndex": 1,
@@ -305,6 +373,7 @@ mod cases {
 
     use serde_json::Value;
     use view_core::msg::{BrowserCall, BrowserScroll, Msg};
+    use view_core::native::browser_view::{HintTarget, PageRect, MAX_HINTS};
     use view_test_support::{host_deadline, ScratchDir};
 
     use crate::run::{self, Launch, Run};
@@ -317,8 +386,28 @@ mod cases {
     const PX: (u32, u32) = (800, 600);
     const CELLS: (u16, u16) = (80, 30);
 
+    /// What a run is started as: its generation, its pixels and cells, and
+    /// the look pages are asked for.
+    #[derive(Clone, Copy)]
+    struct RunAs {
+        generation: u64,
+        geometry: ((u32, u32), (u16, u16)),
+        dark: Option<bool>,
+    }
+
+    impl Default for RunAs {
+        fn default() -> Self {
+            Self {
+                generation: GENERATION,
+                geometry: (PX, CELLS),
+                dark: None,
+            }
+        }
+    }
+
     /// A run against the fake, in a scratch folder of its own.
     struct Harness {
+        generation: u64,
         dir: ScratchDir,
         /// The browser folder the run makes its profile in, where the fake
         /// writes its log.
@@ -339,11 +428,24 @@ mod cases {
 
     fn start_in(dir: ScratchDir, mode: &str, persistent: bool) -> Harness {
         let root = dir.path().to_path_buf();
-        start_at(dir, root, mode, persistent)
+        start_at(dir, root, mode, persistent, RunAs::default())
+    }
+
+    /// A run started as `run`, in a scratch folder of its own.
+    fn start_as(label: &str, mode: &str, run: RunAs) -> Harness {
+        let dir = ScratchDir::new(&format!("browser-pipe-{label}")).unwrap();
+        let root = dir.path().to_path_buf();
+        start_at(dir, root, mode, false, run)
     }
 
     /// A run whose browser folder is `root`, made if it is missing.
-    fn start_at(dir: ScratchDir, root: PathBuf, mode: &str, persistent: bool) -> Harness {
+    fn start_at(
+        dir: ScratchDir,
+        root: PathBuf,
+        mode: &str,
+        persistent: bool,
+        run_as: RunAs,
+    ) -> Harness {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("fake-cdp.mode"), mode).unwrap();
         let binary = dir.join("chromium");
@@ -370,14 +472,16 @@ mod cases {
             true
         });
         let run = run::start(
-            GENERATION,
+            run_as.generation,
             START.to_owned(),
-            (PX, CELLS),
+            run_as.geometry,
+            run_as.dark,
             Box::new(move || Ok(launch)),
             sink,
         )
         .unwrap();
         Harness {
+            generation: run_as.generation,
             dir,
             root,
             run,
@@ -416,7 +520,7 @@ mod cases {
                         generation,
                         url: u,
                         title: t,
-                    } if *generation == GENERATION && u == url && t == title => Some(()),
+                    } if *generation == self.generation && u == url && t == title => Some(()),
                     _ => None,
                 },
             );
@@ -429,7 +533,7 @@ mod cases {
                     generation,
                     url: u,
                     title,
-                } if *generation == GENERATION && u == url => Some(title.clone()),
+                } if *generation == self.generation && u == url => Some(title.clone()),
                 _ => None,
             })
         }
@@ -437,7 +541,7 @@ mod cases {
         /// Waits for the run's end.
         fn ended(&self) -> String {
             self.next("the run's end", |msg| match msg {
-                Msg::BrowserEnded { generation, reason } if *generation == GENERATION => {
+                Msg::BrowserEnded { generation, reason } if *generation == self.generation => {
                     Some(reason.clone())
                 }
                 _ => None,
@@ -449,11 +553,34 @@ mod cases {
         fn barrier(&self, n: u32) -> Vec<Value> {
             let url = format!("https://barrier.example/{n}");
             self.call(BrowserCall::Navigate {
-                generation: GENERATION,
+                generation: self.generation,
                 url: url.clone(),
             });
             self.page(&url);
             self.log()
+        }
+
+        /// Waits for the answer to hint request `request`.
+        fn hints(&self, request: u64) -> Option<Vec<HintTarget>> {
+            self.next(
+                &format!("the answer to hint request {request}"),
+                |msg| match msg {
+                    Msg::BrowserHints {
+                        generation,
+                        request: r,
+                        hints,
+                    } if *generation == self.generation && *r == request => Some(hints.clone()),
+                    _ => None,
+                },
+            )
+        }
+
+        /// Waits for the run to say a chosen hint's element was gone.
+        fn gone(&self) {
+            self.next("the element gone", |msg| match msg {
+                Msg::BrowserHintGone { generation } if *generation == self.generation => Some(()),
+                _ => None,
+            });
         }
 
         fn call(&self, call: BrowserCall) {
@@ -720,6 +847,7 @@ mod cases {
             1,
             START.to_owned(),
             (PX, CELLS),
+            None,
             Box::new(move || Ok(launch)),
             Box::new(move |msg| tx.try_send(msg).is_ok()),
         )
@@ -779,7 +907,7 @@ mod cases {
         use std::os::unix::ffi::OsStrExt as _;
         let dir = ScratchDir::new("browser-pipe-bytes").unwrap();
         let root = dir.join(std::ffi::OsStr::from_bytes(b"view-\xff-state"));
-        let h = start_at(dir, root, "", false);
+        let h = start_at(dir, root, "", false, RunAs::default());
         h.page(START);
         assert_eq!(
             h.log()[0]["profile_is_dir"],
@@ -1117,6 +1245,400 @@ mod cases {
         assert!(!h.profile().exists());
     }
 
+    fn the_hint_script_runs_in_an_isolated_world() {
+        let h = start("hints", "", false);
+        h.page(START);
+        h.call(BrowserCall::Hints {
+            generation: GENERATION,
+            request: 3,
+        });
+        assert_eq!(
+            h.hints(3),
+            Some(vec![
+                HintTarget::new(0, PageRect::new(2, 3, 4, 4)),
+                HintTarget::new(1, PageRect::new(20, 3, 6, 2)),
+                HintTarget::new(2, PageRect::new(2, 16, 4, 2)),
+            ])
+        );
+        let log = h.log();
+        let worlds = sent(&log, "Page.createIsolatedWorld");
+        assert_eq!(worlds.len(), 1, "{log:?}");
+        assert_eq!(worlds[0]["sessionId"], "S1");
+        assert_eq!(
+            worlds[0]["params"]["frameId"], "F1",
+            "the page's main frame"
+        );
+        assert_eq!(worlds[0]["params"]["worldName"], "view-hints");
+        let evaluations = sent(&log, "Runtime.evaluate");
+        assert_eq!(evaluations.len(), 1, "{log:?}");
+        let params = &evaluations[0]["params"];
+        assert_eq!(evaluations[0]["sessionId"], "S1");
+        assert_eq!(params["contextId"], 77, "never the page's own world");
+        assert_eq!(params["returnByValue"], true);
+        assert_eq!(params["userGesture"], false);
+        assert_eq!(
+            params["timeout"], 1000,
+            "a page that hangs answers an error"
+        );
+        assert!(params.get("awaitPromise").is_none(), "{params}");
+        assert_eq!(params["expression"], crate::cdp::HINT_SCRIPT);
+        let at = |method: &str| log.iter().position(|line| line["method"] == method);
+        assert!(at("Page.createIsolatedWorld") < at("Runtime.evaluate"));
+        h.close();
+    }
+
+    fn typing_a_label_clicks_its_centre() {
+        use view_core::model::Model;
+        use view_core::msg::{Effect, Key};
+        use view_core::update::update;
+
+        let mut m = Model::new();
+        let _ = update(
+            &mut m,
+            Msg::Resized {
+                width: 80,
+                height: 24,
+            },
+        );
+        let browser_calls = |effects: Vec<Effect>| -> Vec<BrowserCall> {
+            effects
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Browser(call) => Some(call),
+                    _ => None,
+                })
+                .collect()
+        };
+        let press = |m: &mut Model, notation: &str| {
+            browser_calls(update(
+                m,
+                Msg::Key(Key {
+                    notation: notation.to_owned(),
+                }),
+            ))
+        };
+        let opened = browser_calls(update(
+            &mut m,
+            Msg::FeatureInvoke {
+                generation: None,
+                feature: "browser".to_owned(),
+                verb: format!("open {START}"),
+            },
+        ));
+        let Some(&BrowserCall::Start {
+            generation,
+            px,
+            cells,
+            dark,
+            ..
+        }) = opened.first()
+        else {
+            panic!("{opened:?}");
+        };
+        let h = start_as(
+            "click",
+            "",
+            RunAs {
+                generation,
+                geometry: (px, cells),
+                dark,
+            },
+        );
+        h.page(START);
+        let asked = press(&mut m, "f");
+        let [BrowserCall::Hints { request, .. }] = asked[..] else {
+            panic!("{asked:?}");
+        };
+        h.call(asked[0].clone());
+        let hints = h.hints(request);
+        let _ = update(
+            &mut m,
+            Msg::BrowserHints {
+                generation,
+                request,
+                hints,
+            },
+        );
+        // reading order: the one at (20, 3) is the second, `s`
+        let clicked = press(&mut m, "s");
+        assert_eq!(
+            clicked[0],
+            BrowserCall::Click {
+                generation,
+                request,
+                element: 1,
+            }
+        );
+        for call in clicked {
+            h.call(call);
+        }
+        // the click is sent once the look-up is answered, behind the first
+        // barrier and ahead of the second
+        let _ = h.barrier(1);
+        let log = h.barrier(2);
+        let located = sent(&log, "Runtime.evaluate");
+        assert_eq!(located.len(), 2, "{log:?}");
+        assert_eq!(
+            located[1]["params"]["contextId"], 77,
+            "the world that holds it"
+        );
+        assert_eq!(located[1]["params"]["timeout"], 1000);
+        assert_eq!(located[1]["params"]["expression"], crate::cdp::locate(1));
+        assert_eq!(
+            mouse_events(&log),
+            [
+                (
+                    "mouseMoved".to_owned(),
+                    10.0,
+                    11.0,
+                    "none".to_owned(),
+                    0,
+                    None
+                ),
+                (
+                    "mousePressed".to_owned(),
+                    10.0,
+                    11.0,
+                    "left".to_owned(),
+                    1,
+                    Some(1)
+                ),
+                (
+                    "mouseReleased".to_owned(),
+                    10.0,
+                    11.0,
+                    "left".to_owned(),
+                    0,
+                    Some(1)
+                ),
+            ],
+            "moved, pressed and released at the centre of where it stands now"
+        );
+        let at = |method: &str| log.iter().rposition(|line| line["method"] == method);
+        assert!(at("Runtime.evaluate") < at("Input.dispatchMouseEvent"));
+        assert!(sent(&log, "Input.dispatchMouseEvent")
+            .iter()
+            .all(|line| line["sessionId"] == "S1"));
+        h.close();
+    }
+
+    /// Each mouse event the fake received: its type, point, button,
+    /// buttons held and click count.
+    fn mouse_events(log: &[Value]) -> Vec<(String, f64, f64, String, u64, Option<u64>)> {
+        sent(log, "Input.dispatchMouseEvent")
+            .iter()
+            .map(|line| {
+                let p = &line["params"];
+                (
+                    p["type"].as_str().unwrap().to_owned(),
+                    p["x"].as_f64().unwrap(),
+                    p["y"].as_f64().unwrap(),
+                    p["button"].as_str().unwrap().to_owned(),
+                    p["buttons"].as_u64().unwrap(),
+                    p["clickCount"].as_u64(),
+                )
+            })
+            .collect()
+    }
+
+    /// A run in `mode` with hint request 1 answered.
+    fn hinted(label: &str, mode: &str) -> Harness {
+        let h = start(label, mode, false);
+        h.page(START);
+        h.call(BrowserCall::Hints {
+            generation: GENERATION,
+            request: 1,
+        });
+        assert!(h.hints(1).is_some());
+        h
+    }
+
+    fn a_label_whose_element_is_gone_clicks_nothing_and_says_so() {
+        let h = hinted("gone", "gone");
+        h.call(BrowserCall::Click {
+            generation: GENERATION,
+            request: 1,
+            element: 0,
+        });
+        h.gone();
+        let log = h.barrier(1);
+        assert_eq!(sent(&log, "Runtime.evaluate").len(), 2, "{log:?}");
+        assert!(mouse_events(&log).is_empty(), "{log:?}");
+        h.close();
+    }
+
+    fn a_click_after_hint_mode_ended_or_the_page_moved_on_clicks_nothing() {
+        // hint mode ended
+        let h = hinted("ended", "");
+        h.call(BrowserCall::HintsEnded {
+            generation: GENERATION,
+        });
+        h.call(BrowserCall::Click {
+            generation: GENERATION,
+            request: 1,
+            element: 0,
+        });
+        h.gone();
+        // a click for a request that is not the one held
+        h.call(BrowserCall::Hints {
+            generation: GENERATION,
+            request: 2,
+        });
+        assert!(h.hints(2).is_some());
+        h.call(BrowserCall::Click {
+            generation: GENERATION,
+            request: 1,
+            element: 0,
+        });
+        h.gone();
+        // the frame navigated
+        h.call(BrowserCall::Hints {
+            generation: GENERATION,
+            request: 3,
+        });
+        assert!(h.hints(3).is_some());
+        let _ = h.barrier(1);
+        h.call(BrowserCall::Click {
+            generation: GENERATION,
+            request: 3,
+            element: 0,
+        });
+        h.gone();
+        let log = h.barrier(2);
+        assert_eq!(
+            sent(&log, "Runtime.evaluate").len(),
+            3,
+            "no look-up: {log:?}"
+        );
+        assert!(mouse_events(&log).is_empty(), "{log:?}");
+        h.close();
+    }
+
+    fn presses_the_page_never_answers_leave_one_request_waiting() {
+        let h = start("silent", "silent-eval", false);
+        h.page(START);
+        for request in 1..=40 {
+            h.call(BrowserCall::Hints {
+                generation: GENERATION,
+                request,
+            });
+        }
+        // every world reply has been read once the barrier page shows
+        let log = h.barrier(1);
+        assert_eq!(sent(&log, "Page.createIsolatedWorld").len(), 40);
+        assert!(h.run.hint_waits() <= 1, "{}", h.run.hint_waits());
+        h.call(BrowserCall::HintsEnded {
+            generation: GENERATION,
+        });
+        let _ = h.barrier(2);
+        assert_eq!(h.run.hint_waits(), 0);
+        h.close();
+    }
+
+    fn hints_asked_before_the_page_has_a_frame_could_not_look() {
+        // a page that never navigates has no main frame
+        let h = start("early", "no-nav", false);
+        h.call(BrowserCall::Hints {
+            generation: GENERATION,
+            request: 1,
+        });
+        assert_eq!(h.hints(1), None);
+        h.close();
+    }
+
+    fn a_hostile_hint_answer_is_bounded_and_ends_nothing() {
+        for (mode, want) in [
+            ("hostile-many", Some(MAX_HINTS)),
+            ("hostile-shapes", Some(2)),
+            ("hostile-nonarray", None),
+            ("hostile-string", None),
+            ("hostile-range", None),
+            ("eval-error", None),
+            ("no-world", None),
+            ("exception", None),
+        ] {
+            let h = start(mode, mode, false);
+            h.page(START);
+            h.call(BrowserCall::Hints {
+                generation: GENERATION,
+                request: 1,
+            });
+            let hints = h.hints(1);
+            assert_eq!(hints.as_ref().map(Vec::len), want, "{mode}: {hints:?}");
+            for HintTarget { rect, .. } in hints.iter().flatten() {
+                assert!(
+                    rect.width >= 1
+                        && rect.height >= 1
+                        && rect.x + rect.width <= PX.0
+                        && rect.y + rect.height <= PX.1,
+                    "{mode}: {rect:?} is off the page"
+                );
+            }
+            // the run reads on: the page still answers
+            let _ = h.barrier(1);
+            h.close();
+        }
+    }
+
+    /// The `prefers-color-scheme` values the fake was asked for, in order.
+    fn schemes(log: &[Value]) -> Vec<String> {
+        sent(log, "Emulation.setEmulatedMedia")
+            .iter()
+            .map(|line| {
+                assert_eq!(line["sessionId"], "S1");
+                let feature = &line["params"]["features"][0];
+                assert_eq!(feature["name"], "prefers-color-scheme");
+                feature["value"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    fn a_theme_asks_for_its_own_color_scheme_before_the_first_page(dark: bool, word: &str) {
+        let run = RunAs {
+            dark: Some(dark),
+            ..RunAs::default()
+        };
+        let h = start_as(word, "", run);
+        h.page(START);
+        let log = h.log();
+        assert_eq!(schemes(&log), [word], "{log:?}");
+        let at = |method: &str| log.iter().position(|line| line["method"] == method);
+        assert!(at("Target.attachToTarget") < at("Emulation.setEmulatedMedia"));
+        assert!(at("Emulation.setEmulatedMedia") < at("Page.navigate"));
+        h.close();
+    }
+
+    fn a_light_theme_asks_for_prefers_color_scheme_light() {
+        a_theme_asks_for_its_own_color_scheme_before_the_first_page(false, "light");
+    }
+
+    fn a_dark_theme_asks_for_prefers_color_scheme_dark() {
+        a_theme_asks_for_its_own_color_scheme_before_the_first_page(true, "dark");
+    }
+
+    fn a_theme_change_reaches_the_open_page_without_a_restart() {
+        let h = start("scheme", "", false);
+        h.page(START);
+        assert!(
+            schemes(&h.log()).is_empty(),
+            "an unknown theme asks nothing"
+        );
+        h.call(BrowserCall::Scheme {
+            generation: GENERATION,
+            dark: true,
+        });
+        assert_eq!(schemes(&h.barrier(1)), ["dark"]);
+        h.call(BrowserCall::Scheme {
+            generation: GENERATION,
+            dark: false,
+        });
+        let log = h.barrier(2);
+        assert_eq!(schemes(&log), ["dark", "light"]);
+        let started = log.iter().filter(|line| line.get("argv").is_some()).count();
+        assert_eq!(started, 1, "the browser was started again");
+        h.close();
+    }
+
     /// Runs every case named on the command line, or every case, one at a
     /// time, the way libtest prints them.
     pub(crate) fn run_all() {
@@ -1194,6 +1716,46 @@ mod cases {
             (
                 "a_message_over_the_cap_ends_the_run",
                 a_message_over_the_cap_ends_the_run,
+            ),
+            (
+                "the_hint_script_runs_in_an_isolated_world",
+                the_hint_script_runs_in_an_isolated_world,
+            ),
+            (
+                "typing_a_label_clicks_its_centre",
+                typing_a_label_clicks_its_centre,
+            ),
+            (
+                "a_label_whose_element_is_gone_clicks_nothing_and_says_so",
+                a_label_whose_element_is_gone_clicks_nothing_and_says_so,
+            ),
+            (
+                "a_click_after_hint_mode_ended_or_the_page_moved_on_clicks_nothing",
+                a_click_after_hint_mode_ended_or_the_page_moved_on_clicks_nothing,
+            ),
+            (
+                "presses_the_page_never_answers_leave_one_request_waiting",
+                presses_the_page_never_answers_leave_one_request_waiting,
+            ),
+            (
+                "hints_asked_before_the_page_has_a_frame_could_not_look",
+                hints_asked_before_the_page_has_a_frame_could_not_look,
+            ),
+            (
+                "a_hostile_hint_answer_is_bounded_and_ends_nothing",
+                a_hostile_hint_answer_is_bounded_and_ends_nothing,
+            ),
+            (
+                "a_light_theme_asks_for_prefers_color_scheme_light",
+                a_light_theme_asks_for_prefers_color_scheme_light,
+            ),
+            (
+                "a_dark_theme_asks_for_prefers_color_scheme_dark",
+                a_dark_theme_asks_for_prefers_color_scheme_dark,
+            ),
+            (
+                "a_theme_change_reaches_the_open_page_without_a_restart",
+                a_theme_change_reaches_the_open_page_without_a_restart,
             ),
         ];
         let args: Vec<String> = std::env::args().skip(1).collect();

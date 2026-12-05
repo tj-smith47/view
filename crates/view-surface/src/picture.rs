@@ -42,6 +42,22 @@ pub(crate) fn picture_layer(model: &Model, kind: &OverlayKind, frame: &Layer) ->
     (fitted.width > 0).then(|| Layer::new(fitted, LayerKind::Image(image), model.caps))
 }
 
+/// The browser tile's link hints over its page, inside `frame`'s border,
+/// or `None` when no label stands.
+pub(crate) fn hints_layer(model: &Model, kind: &OverlayKind, frame: &Layer) -> Option<Layer> {
+    let OverlayKind::Browser(state) = kind else {
+        return None;
+    };
+    let marks = state.shown_hints();
+    (!marks.is_empty()).then(|| {
+        Layer::new(
+            inside_border(frame.rect),
+            LayerKind::Hints(marks),
+            model.caps,
+        )
+    })
+}
+
 /// `frame` fitted and centred in `area`, or `None` when `area` has no room
 /// for a cell of it.
 #[must_use]
@@ -190,7 +206,7 @@ pub fn picture_frame(view: &view_core::native::image_view::ImageView) -> Palette
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use view_core::model::{DecodedImage, TermCaps};
 
@@ -204,6 +220,74 @@ mod tests {
             rgba: Arc::new(vec![0; (width * height * 4) as usize]),
         };
         LiveFrame::new(9, 1, Arc::new(image))
+    }
+
+    /// While labels stand over the floating browser's page they are a layer
+    /// of their own above its picture, inside the border the picture sits
+    /// in, and they go with hint mode.
+    #[test]
+    fn hint_labels_stand_above_the_browser_page_inside_its_border() {
+        use view_core::msg::{BrowserCall, Effect, Key, Msg};
+        use view_core::native::browser_view::PageRect;
+        use view_core::update::update;
+
+        let mut model = Model::with_term_size(80, 24);
+        let call = |effects: Vec<Effect>| {
+            effects.into_iter().find_map(|effect| match effect {
+                Effect::Browser(call) => Some(call),
+                _ => None,
+            })
+        };
+        let key = |notation: &str| {
+            Msg::Key(Key {
+                notation: notation.to_owned(),
+            })
+        };
+        let opened = update(
+            &mut model,
+            Msg::FeatureInvoke {
+                generation: None,
+                feature: "browser".to_owned(),
+                verb: "open docs.rs".to_owned(),
+            },
+        );
+        let Some(BrowserCall::Start { generation, .. }) = call(opened) else {
+            panic!("no browser started");
+        };
+        let _ = update(
+            &mut model,
+            Msg::BrowserFrame {
+                generation,
+                frame: frame(8, 8),
+            },
+        );
+        let Some(BrowserCall::Hints { request, .. }) = call(update(&mut model, key("f"))) else {
+            panic!("f asked for no hints");
+        };
+        let _ = update(
+            &mut model,
+            Msg::BrowserHints {
+                generation,
+                request,
+                hints: Some(vec![view_core::native::browser_view::HintTarget::new(
+                    0,
+                    PageRect::new(0, 0, 2, 2),
+                )]),
+            },
+        );
+        let surface = crate::render(&model);
+        let at = |pick: fn(&LayerKind) -> bool| surface.layers.iter().position(|l| pick(&l.kind));
+        let live = at(|kind| matches!(kind, LayerKind::Live(_))).unwrap();
+        let hints = at(|kind| matches!(kind, LayerKind::Hints(_))).unwrap();
+        assert!(hints > live, "the labels are under the page");
+        let framed = surface.layers[live - 1].rect;
+        assert_eq!(surface.layers[hints].rect, inside_border(framed));
+        let _ = update(&mut model, key("<Esc>"));
+        let surface = crate::render(&model);
+        assert!(!surface
+            .layers
+            .iter()
+            .any(|l| matches!(l.kind, LayerKind::Hints(_))));
     }
 
     /// A live frame drawn at its area's pixels takes the whole area, on a

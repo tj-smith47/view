@@ -13,7 +13,7 @@ mod picture;
 pub use cache::SurfaceCache;
 pub use media::{browser_frame, media_frame};
 pub use picture::{fit_live, fit_picture, live_layer, picture_frame};
-use picture::{picture_layer, tree_hover_layer};
+use picture::{hints_layer, picture_layer, tree_hover_layer};
 
 use std::borrow::Cow;
 
@@ -234,6 +234,10 @@ pub enum LayerKind {
     /// [`LayerKind::Image`]. Equal across frames of one stream at one seq,
     /// so a new seq repaints its rows and an unchanged one repaints nothing.
     Live(view_core::model::LiveFrame),
+    /// The browser tile's link hints: each label at its cell, counted from
+    /// the rect's top left, drawn over the page. Unframed: the page's
+    /// picture is the layer under it.
+    Hints(Vec<view_core::native::browser_view::HintMark>),
     /// The agent panel's composer line and transcript rows.
     Ai(AiPanelView),
     /// Blank cells between an edge-anchored overlay's frame and the tiles
@@ -292,6 +296,7 @@ impl LayerKind {
             | Self::Speculated(_)
             | Self::Image(_)
             | Self::Live(_)
+            | Self::Hints(_)
             | Self::Gutter
             | Self::Shell => false,
         }
@@ -1142,7 +1147,10 @@ fn native_layers(model: &Model, open: &Overlay) -> impl Iterator<Item = Layer> {
                 model.caps,
             )
         });
-    gutter.into_iter().chain(framed).chain(picture)
+    let hints = framed
+        .as_ref()
+        .and_then(|frame| hints_layer(model, &open.kind, frame));
+    gutter.into_iter().chain(framed).chain(picture).chain(hints)
 }
 
 /// What the agent panel says about reaching the attention list while a
