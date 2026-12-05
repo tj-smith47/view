@@ -86,7 +86,7 @@ Facts the units build on:
 | | one row per `REGISTER` entry, with the fallback variable when the terminal gave no answer | `tiers::register()` `tiers.rs:328` | ok |
 | | pictures and video: pixels or half blocks | `kitty_graphics`, `picture_files` through the register's `read` | half blocks: note |
 | | cell size | `caps.cell_px` | ok |
-| | tmux, only when `$TMUX` is set | new: `tmux show -gv allow-passthrough` | `off`: warn, hint `tmux set -g allow-passthrough on` |
+| | tmux, only when `$TMUX` is set | new: one bounded `tmux display-message` and `list-clients` read of `set-clipboard` and each client's features | `external` or `off`: warn, hint `tmux set -s set-clipboard on`. Amended 2026-12-05: the `allow-passthrough` row was untrue, since view wraps nothing for tmux passthrough; pictures inside tmux draw as half blocks until graphics are wrapped for it, which is its own feature on the task list. |
 | Features | each registry feature: on or off, source, off switch | `registry::features()`, `resolved.tables.native` | ok |
 | | what each took over | live: `report::report` handovers. Standalone: `supersede::plan` | predicted standalone |
 | AI | enabled, agent | `AiConfig` | off: note |
@@ -137,8 +137,8 @@ Terminal
   ok    kitty_graphics        false
   ok    picture_files         false
   note  pictures and video    half blocks
-  warn  tmux                  allow-passthrough is off
-        tmux set -g allow-passthrough on
+  warn  tmux                  set-clipboard is external
+        tmux set -s set-clipboard on
 
 Features
   ok    picker                on                              predicted
