@@ -1065,6 +1065,12 @@ pub enum Msg {
     BrowserHintGone {
         generation: u64,
     },
+    /// The browser `generation` said whether it draws the page: `false`
+    /// while it holds the page hidden and sends no frame.
+    BrowserVisible {
+        generation: u64,
+        visible: bool,
+    },
     /// The browser `generation` stopped or never started, with the line a
     /// person is shown saying why.
     BrowserEnded {

@@ -3,7 +3,9 @@
 
 use crate::model::{LiveFrame, Model, OverlayKind};
 use crate::msg::{BrowserCall, BrowserScroll, Effect, MouseInput, RpcCall};
-use crate::native::browser_view::{admit_url, BrowseMode, BrowserState, HintStep, HintTarget};
+use crate::native::browser_view::{
+    admit_url, page_size, BrowseMode, BrowserState, HintStep, HintTarget,
+};
 use crate::native::geometry::{NativeSurface, OverlayRect};
 use crate::native::keys::canonical;
 
@@ -186,15 +188,15 @@ fn start(model: &mut Model, url: String) -> Vec<Effect> {
         tree.close_hover();
     }
     super::surfaces::place_tile(model, NativeSurface::Browser, OverlayKind::Browser(state));
-    let px = tile_px(model);
-    let cells = page_cells(model);
+    let (page, frame, cells) = sizes(model);
     if let Some(state) = browser_mut(model) {
-        let _ = state.note_size(px, cells);
+        let _ = state.note_size(page, frame, cells);
     }
     let mut effects = vec![Effect::Browser(BrowserCall::Start {
         generation,
         url,
-        px,
+        page,
+        frame,
         cells,
         dark,
     })];
@@ -218,23 +220,33 @@ fn page_cells(model: &Model) -> (u16, u16) {
     page_area(model).map_or((0, 0), |area| (area.width, area.height))
 }
 
-/// The pixels the browser draws its page at.
-fn tile_px(model: &Model) -> (u32, u32) {
-    let cells = page_area(model).map(|area| (u32::from(area.width), u32::from(area.height)));
-    super::media::cells_px(model, cells)
+/// The pixels the page is laid out at, the largest frame the tile shows,
+/// and the cells it stands in. The frame is what the tile can draw: half
+/// blocks on a terminal without pictures, the capped picture size on one
+/// with them. The page is as wide as the cells are at the terminal's own
+/// cell width and takes the frame's shape, so it reads as it would in a
+/// window of about the same size and fills the tile when drawn.
+fn sizes(model: &Model) -> ((u32, u32), (u32, u32), (u16, u16)) {
+    let cells = page_cells(model);
+    let frame = super::media::cells_px(model, Some((u32::from(cells.0), u32::from(cells.1))));
+    (
+        page_size(cells, model.caps.cell_px, model.caps.picture_cell_px()),
+        frame,
+        cells,
+    )
 }
 
 /// Tells the browser the tile's size when it differs from the size it was
 /// last told.
 pub(super) fn resize(model: &mut Model) -> Option<Effect> {
     browser(model)?;
-    let px = tile_px(model);
-    let cells = page_cells(model);
+    let (page, frame, cells) = sizes(model);
     let state = browser_mut(model)?;
-    state.note_size(px, cells).then(|| {
+    state.note_size(page, frame, cells).then(|| {
         Effect::Browser(BrowserCall::Resize {
             generation: state.generation(),
-            px,
+            page,
+            frame,
             cells,
         })
     })
@@ -728,6 +740,15 @@ pub(super) fn hint_gone(model: &mut Model, generation: u64) -> Vec<Effect> {
         model,
         "view: that label's element is gone or covered; nothing was clicked".to_owned(),
     )
+}
+
+/// Takes the browser's word on whether it draws the page, when it is the
+/// tile's.
+pub(super) fn visible(model: &mut Model, generation: u64, visible: bool) -> Vec<Effect> {
+    if browser_mut(model).is_some_and(|state| state.take_visible(generation, visible)) {
+        model.dirty = true;
+    }
+    Vec::new()
 }
 
 /// Closes the tile once its browser has stopped, and says why. The browser

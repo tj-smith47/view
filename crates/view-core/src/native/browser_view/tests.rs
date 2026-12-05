@@ -251,3 +251,71 @@ fn the_edge_carries_the_address_cut_to_fit_and_the_insert_mark() {
     state.write_title(&mut title);
     assert_eq!(title, "Docs.rs");
 }
+
+#[test]
+fn a_page_is_laid_out_at_a_real_cell_size_with_a_floor_and_a_cap() {
+    const HALF: (u32, u32) = (1, 2);
+    assert_eq!(
+        page_size((80, 24), None, (10, 20)),
+        (800, 480),
+        "ten by twenty a cell"
+    );
+    assert_eq!(page_size((80, 24), Some((9, 18)), (9, 18)), (720, 432));
+    assert_eq!(
+        page_size((80, 24), Some((0, 18)), (10, 20)),
+        (800, 480),
+        "no cell"
+    );
+    assert_eq!(page_size((0, 24), None, (10, 20)), (0, 0));
+    // half blocks: a cell's width in pixels, and twice that a row
+    assert_eq!(page_size((80, 24), Some((8, 17)), HALF), (640, 384));
+    assert_eq!(page_size((80, 24), None, HALF), (800, 480));
+    // a tile too small to see is scaled up with its shape kept
+    let small = page_size((8, 3), None, (10, 20));
+    assert_eq!(small, (266, 200));
+    assert!(small.0.min(small.1) >= PAGE_MIN_SIDE);
+    // a huge tile is scaled down to the cap with its shape kept
+    let huge = page_size((400, 100), Some((20, 40)), (20, 40));
+    assert!(u64::from(huge.0) * u64::from(huge.1) <= PAGE_MAX_PIXELS);
+    let ratio = |(w, h): (u32, u32)| f64::from(w) / f64::from(h);
+    assert!((ratio(huge) - 2.0).abs() < 0.01, "{huge:?}");
+}
+
+#[test]
+fn the_floor_holds_past_the_cap_and_the_long_side_gives_way() {
+    for long in [(200_u16, 1_u16), (1, 200)] {
+        let cell = (u32::from(long.0), u32::from(long.1));
+        let pages = [
+            page_size(long, None, (10, 20)),
+            page_size((80, 24), Some(cell), cell),
+            page_size((80, 24), Some(cell), (1, 2)),
+        ];
+        for page in pages {
+            assert!(page.0.min(page.1) >= PAGE_MIN_SIDE, "{long:?}: {page:?}");
+            assert!(
+                u64::from(page.0) * u64::from(page.1) <= PAGE_MAX_PIXELS,
+                "{long:?}: {page:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hint_labels_stand_where_their_page_pixels_fall_whatever_the_frame_size() {
+    let mut state = BrowserState::open("https://example.com/".to_owned());
+    // the page is laid out at 800 by 480 over 80 by 24 cells and drawn in
+    // half blocks at 80 by 48: labels follow the page, never the frame
+    let _ = state.note_size((800, 480), (80, 48), (80, 24));
+    let _ = state.begin_hints();
+    let placed = state.take_hints(vec![
+        HintTarget::new(0, PageRect::new(400, 240, 50, 20)),
+        HintTarget::new(1, PageRect::new(10, 460, 50, 20)),
+    ]);
+    assert_eq!(placed, 2);
+    let at: Vec<(u16, u16)> = state
+        .shown_hints()
+        .iter()
+        .map(|mark| (mark.col, mark.row))
+        .collect();
+    assert_eq!(at, [(40, 12), (1, 23)]);
+}

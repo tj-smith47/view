@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::model::LiveFrame;
+use crate::model::{fit_pixels, LiveFrame, ASSUMED_CELL_PX};
 use crate::native::text::{cluster_width, clusters, cut_before_mark, text_width, TRUNCATION_MARK};
 use crate::native::views::{Span, StyleRole};
 
@@ -22,6 +22,54 @@ pub const BLANK: &str = "about:blank";
 
 /// The most characters of a refused address a notice repeats.
 const QUOTED_CHARS: usize = 80;
+
+/// The shortest side a page is laid out at, in CSS pixels. A smaller tile's
+/// page is scaled up to it with its shape kept: a browser draws nothing for
+/// a page too small to see.
+pub const PAGE_MIN_SIDE: u32 = 200;
+
+/// The most CSS pixels a page is laid out over, a 1920 by 1200 window's
+/// worth. A larger tile's page is scaled down to it with its shape kept,
+/// which bounds the work of drawing it; the frames sent stay capped by what
+/// the tile can show.
+pub const PAGE_MAX_PIXELS: u64 = 1920 * 1200;
+
+/// The pixels a page standing in `cells` is laid out at: as wide as the
+/// cells, each covering the width of `cell_px`, the terminal's own cell
+/// where it reports one and [`ASSUMED_CELL_PX`] where it does not, and as
+/// high as the shape of the pixels the tile draws, `drawn` a cell, gives
+/// it. The page is then scaled up to [`PAGE_MIN_SIDE`] and down to
+/// [`PAGE_MAX_PIXELS`] with that shape kept, and a shape too long for both
+/// keeps the shorter side at [`PAGE_MIN_SIDE`] and gives up length on the
+/// longer one. Nothing for a tile with no cells.
+#[must_use]
+pub fn page_size(cells: (u16, u16), cell_px: Option<(u32, u32)>, drawn: (u32, u32)) -> (u32, u32) {
+    if cells.0 == 0 || cells.1 == 0 || drawn.0 == 0 {
+        return (0, 0);
+    }
+    let cell = cell_px
+        .filter(|&(width, height)| width > 0 && height > 0)
+        .unwrap_or(ASSUMED_CELL_PX);
+    let width = u64::from(cells.0) * u64::from(cell.0);
+    let height = (u64::from(cells.1) * u64::from(cell.0)).saturating_mul(u64::from(drawn.1))
+        / u64::from(drawn.0);
+    let short = width.min(height).max(1);
+    let up = |side: u64| {
+        let side = if short < u64::from(PAGE_MIN_SIDE) {
+            side.saturating_mul(u64::from(PAGE_MIN_SIDE)) / short
+        } else {
+            side
+        };
+        u32::try_from(side).unwrap_or(u32::MAX)
+    };
+    let (width, height) = fit_pixels(up(width), up(height), PAGE_MAX_PIXELS);
+    let long_max = u32::try_from(PAGE_MAX_PIXELS / u64::from(PAGE_MIN_SIDE)).unwrap_or(u32::MAX);
+    if width < height {
+        (width.max(PAGE_MIN_SIDE), height.min(long_max))
+    } else {
+        (width.min(long_max), height.max(PAGE_MIN_SIDE))
+    }
+}
 
 /// The `[browser]` settings the tile reads: whether it opens at all, and the
 /// page it opens on when no address is given.
@@ -381,7 +429,11 @@ pub struct BrowserState {
     title: String,
     mode: BrowseMode,
     frame: Option<LiveFrame>,
-    size: ((u32, u32), (u16, u16)),
+    /// The sizes the browser was last told: the CSS pixels the page is
+    /// laid out at, the largest frame the tile shows, and the cells it
+    /// stands in.
+    size: ((u32, u32), (u32, u32), (u16, u16)),
+    visible: bool,
     pending: Option<char>,
     pressed: bool,
     typed: String,
@@ -401,7 +453,8 @@ impl BrowserState {
             title: String::new(),
             mode: BrowseMode::Normal,
             frame: None,
-            size: ((0, 0), (0, 0)),
+            size: ((0, 0), (0, 0), (0, 0)),
+            visible: true,
             pending: None,
             pressed: false,
             typed: String::new(),
@@ -479,8 +532,7 @@ impl BrowserState {
     /// screen. Answers how many hints stand. A page with none the tile can
     /// draw a label for leaves hint mode.
     pub fn take_hints(&mut self, targets: Vec<HintTarget>) -> usize {
-        let (px, cells) = self.size;
-        self.hints = hints::hints(targets, px, cells);
+        self.hints = hints::hints(targets, self.size.0, self.size.2);
         if self.hints.is_empty() {
             let _ = self.set_mode(BrowseMode::Normal);
         }
@@ -628,16 +680,36 @@ impl BrowserState {
         true
     }
 
-    /// Notes that the browser was told the tile is `px` pixels wide and
-    /// high over `cells` cells. `false` when that is the size it was last
-    /// told. A new size leaves hint mode, since the labels stand where the
-    /// old one put them.
-    pub fn note_size(&mut self, px: (u32, u32), cells: (u16, u16)) -> bool {
-        let changed = std::mem::replace(&mut self.size, (px, cells)) != (px, cells);
+    /// Notes that the browser was told to lay the page out at `page`
+    /// pixels and send frames no larger than `frame`, over `cells` cells.
+    /// `false` when that is the size it was last told. A new size leaves
+    /// hint mode, since the labels stand where the old one put them.
+    pub fn note_size(&mut self, page: (u32, u32), frame: (u32, u32), cells: (u16, u16)) -> bool {
+        let size = (page, frame, cells);
+        let changed = std::mem::replace(&mut self.size, size) != size;
         if changed {
             self.leave_hints();
         }
         changed
+    }
+
+    /// Takes the browser's word on whether it draws the page, when it is
+    /// for this tile. `false` for a stale one or no change.
+    pub fn take_visible(&mut self, generation: u64, visible: bool) -> bool {
+        generation == self.generation && std::mem::replace(&mut self.visible, visible) != visible
+    }
+
+    /// The line the tile shows in place of a page the browser holds hidden
+    /// and has drawn no frame of, `None` while it draws one.
+    #[must_use]
+    pub fn hidden_line(&self) -> Option<String> {
+        let (width, height) = self.size.0;
+        (!self.visible && self.frame.is_none()).then(|| {
+            format!(
+                "The browser is not drawing this page: it reports the page hidden at {width} by \
+                 {height} pixels"
+            )
+        })
     }
 
     /// Leaves hint mode, when the tile is in it.

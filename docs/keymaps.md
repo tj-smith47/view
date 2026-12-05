@@ -207,7 +207,9 @@ The player reads none of mpv's own config files. Your `mpv.conf`,
 `input.conf` and mpv scripts apply full screen, under
 `[media] mode = "handoff"`. On a machine with no sound device the player
 shows the picture and the status line, plays without sound, and says so
-once. The player stops at the end of the list. A file you open cannot make
+once. `VIEW_MEDIA_AUDIO_OUTPUT` names the sound outputs the player tries, as
+a list in mpv's `--ao` syntax: `pulse,alsa`, or `null` for silence. The
+player stops at the end of the list. A file you open cannot make
 the player fetch a URL or open another file, as a playlist would, in the
 player or full screen. A URL you name yourself still plays. `<C-z>` pauses
 the music until `fg`. In a remote session audio and video open as text,
@@ -253,63 +255,11 @@ on the page puts your keys in the tile. While keys go to the page the bottom
 edge says `insert`, and a paste goes to the page as well. After `o` the
 bottom edge says `open` and shows the address as you type it: `<CR>` opens
 it, `<Esc>` drops it, `<BS>` deletes a character and `<C-u>` all of them.
+After `f` the bottom edge says `hints`.
 
-After `f` the bottom edge says `hints`, and each link, button and field on
-screen that you can see and that nothing covers carries a short label of
-home-row letters in your theme's accent. Links, buttons and fields inside a
-frame embedded in the page get no label; click those with the mouse.
-Typing a label clicks the middle of its element where it stands at that
-moment. When the element has gone, left the screen or been covered,
-nothing is clicked and view says so. The labels left are the ones that
-start with what you typed. `<BS>` takes back the last letter. `<Esc>`, or
-a letter no label goes on with, puts the labels away without a click. `:`
-and the window keys work as they do without labels. The labels go away
-when the page scrolls under the mouse wheel, when the page changes, when
-the tile is resized, and when your keys move out of the tile. A page view
-could not look into says so, apart from a page with nothing to label.
-
-A page that offers a light and a dark look shows the one that matches your
-theme, and changes when your colorscheme does.
-
-The browser is a float by default. Under `[ui.surfaces.browser]`,
-`placement = "windowed"` opens it in a window of its own, and the resize
-keys under [Resizing the sidebars](#resizing-the-sidebars) work there too.
-The page stays through `:restart`, through `:connect`, and through a
-`:detach` in a session that is not detachable. In a window of its own, its
-window opens again in the editor view shows after.
-
-The tile runs a Chromium-family browser installed on your machine:
-`chromium`, Google Chrome, Brave or Microsoft Edge, or the program
-`[browser] binary` names. view never downloads one, and it does not start
-one while it runs as root. `[browser] home` is the page `:View browser`
-opens on, `about:blank` unless you set one. `[browser] profile` is
-`"ephemeral"` by default, a fresh profile removed when the tile closes, or
-`"persistent"` to keep logins between sessions. With
-`[browser] enabled = false`, `:View browser` answers with a notice.
-
-The browser tile does not open on Windows yet.
-
-### What the browser keeps
-
-- Each tile starts the browser with a profile of its own under
-  `~/.local/state/view/browser/` (or `$XDG_STATE_HOME/view/browser/`),
-  readable by you alone, and removes it when the tile closes. A profile a
-  view left behind when it ended without closing its tile is removed the
-  next time a tile opens.
-- `[browser] profile = "persistent"` keeps one profile in
-  `~/.local/state/view/browser/profile` between sessions, with its logins
-  and cookies.
-- Downloads are refused. A page's request for a permission, such as the
-  camera, the microphone or your location, is refused.
-- The browser is the one installed on your machine, and it runs with its
-  sandbox on. view does not start it while view runs as root.
-- view drives the browser over a pipe of its own. The browser opens no
-  debugging port.
-- The addresses you open are http, https or `about:blank`. A page you open
-  can go on to any address. A new tab or a popup the page opens at an http
-  or https address is shown in the tile, and any other is closed.
-
-The keys are under `[browser]` in [`view.toml.example`](../view.toml.example).
+[browser.md](browser.md) covers the rest: the addresses the tile opens,
+link hints, how the page is drawn, which browser runs, the profile, what
+the tile refuses, and the `[browser]` and `[ui.surfaces.browser]` keys.
 
 ## Ctrl-Z
 

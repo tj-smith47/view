@@ -93,12 +93,13 @@ pub(crate) fn answer(call: BrowserCall, loop_tx: Option<LoopSender>) -> Option<M
         BrowserCall::Start {
             generation,
             url,
-            px,
+            page,
+            frame,
             cells,
             dark,
         } => {
             runs.retire();
-            let geometry = (px, cells);
+            let geometry = run::Geometry { page, frame, cells };
             match run::start(
                 generation,
                 url,
@@ -253,7 +254,11 @@ mod tests {
         let run = run::start(
             generation,
             "about:blank".to_owned(),
-            ((8, 8), (1, 1)),
+            run::Geometry {
+                page: (8, 8),
+                frame: (8, 8),
+                cells: (1, 1),
+            },
             None,
             Box::new(move || {
                 let _ = released.recv();

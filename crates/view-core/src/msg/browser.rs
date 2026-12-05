@@ -6,8 +6,9 @@
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserCall {
-    /// Starts a browser on `url`, drawing at `px` pixels wide and high. It
-    /// answers with [`crate::msg::Msg::BrowserPage`] as the page changes,
+    /// Starts a browser on `url`, laying its page out at `page` pixels and
+    /// sending frames no larger than `frame`. It answers with
+    /// [`crate::msg::Msg::BrowserPage`] as the page changes,
     /// [`crate::msg::Msg::BrowserFrame`] for each frame it draws, and one
     /// [`crate::msg::Msg::BrowserEnded`] when it stops on its own, each
     /// carrying `generation`.
@@ -16,8 +17,13 @@ pub enum BrowserCall {
         generation: u64,
         /// The address it opens, already admitted.
         url: String,
-        /// The tile's size in pixels, width then height.
-        px: (u32, u32),
+        /// The CSS pixels the page is laid out at, width then height, which
+        /// a [`BrowserCall::Mouse`] cell and a hint's rectangle are mapped
+        /// into.
+        page: (u32, u32),
+        /// The largest frame the tile can show, width then height in the
+        /// pixels it draws: the browser scales each frame down to fit.
+        frame: (u32, u32),
         /// The cells the page stands in, columns then rows, which a
         /// [`BrowserCall::Mouse`] cell is counted in.
         cells: (u16, u16),
@@ -120,13 +126,15 @@ pub enum BrowserCall {
         /// The browser it is for.
         generation: u64,
     },
-    /// Tells the browser the tile is now `px` pixels wide and high, over
-    /// `cells` cells.
+    /// Tells the browser the tile now lays its page out at `page` pixels,
+    /// shows frames no larger than `frame`, over `cells` cells.
     Resize {
         /// The browser it is for.
         generation: u64,
-        /// The tile's size in pixels, width then height.
-        px: (u32, u32),
+        /// The CSS pixels the page is laid out at, width then height.
+        page: (u32, u32),
+        /// The largest frame the tile can show, width then height.
+        frame: (u32, u32),
         /// The cells the page stands in, columns then rows.
         cells: (u16, u16),
     },

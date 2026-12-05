@@ -5,7 +5,7 @@ use std::path::Path;
 use view_test_support::ScratchDir;
 
 use super::writes::Writes;
-use super::{mouse, profile, scroll, Geometry};
+use super::{mouse, profile, scroll, size_commands, Geometry};
 use view_core::msg::BrowserScroll;
 
 /// The `x` and `y` a mouse command puts the pointer at.
@@ -24,7 +24,8 @@ fn close(got: (f64, f64), want: (f64, f64)) -> bool {
 #[test]
 fn a_cell_lands_at_its_centre_when_the_pixels_do_not_divide_evenly() {
     let geometry = Geometry {
-        px: (1357, 678),
+        page: (1357, 678),
+        frame: (136, 68),
         cells: (160, 40),
     };
     let centre = |col: u16, row: u16| {
@@ -54,7 +55,11 @@ fn a_tile_with_no_size_sends_no_pointer_command() {
         ((800, 600), (0, 30)),
         ((0, 600), (80, 30)),
     ] {
-        let geometry = Geometry { px, cells };
+        let geometry = Geometry {
+            page: px,
+            frame: px,
+            cells,
+        };
         assert!(mouse(geometry, (0, 0), "left", "press").is_none());
         assert!(scroll(geometry, BrowserScroll::Lines(1), None).is_none());
         assert!(scroll(geometry, BrowserScroll::Lines(1), Some((3, 3))).is_none());
@@ -64,7 +69,8 @@ fn a_tile_with_no_size_sends_no_pointer_command() {
 #[test]
 fn only_a_move_is_marked_replaceable() {
     let geometry = Geometry {
-        px: (800, 600),
+        page: (800, 600),
+        frame: (80, 60),
         cells: (80, 30),
     };
     for (button, action, moved) in [
@@ -197,4 +203,37 @@ fn the_sweep_removes_only_run_folders_no_view_holds() {
     assert!(target.join("Default").is_dir(), "the sweep followed a link");
     assert!(link.symlink_metadata().is_ok(), "the link was removed");
     drop(lock);
+}
+
+#[test]
+fn the_page_is_laid_out_at_its_own_size_and_frames_are_limited_to_the_tiles() {
+    // a terminal without pictures: an 80 by 24 cell tile draws 80 by 48
+    // half-block pixels over a page laid out at 800 by 480
+    let geometry = Geometry {
+        page: (800, 480),
+        frame: (80, 48),
+        cells: (80, 24),
+    };
+    let [metrics, screencast] = size_commands(geometry);
+    assert_eq!(metrics.method, "Emulation.setDeviceMetricsOverride");
+    assert_eq!(
+        (&metrics.params["width"], &metrics.params["height"]),
+        (&800.into(), &480.into())
+    );
+    assert_eq!(screencast.method, "Page.startScreencast");
+    assert_eq!(
+        (
+            &screencast.params["maxWidth"],
+            &screencast.params["maxHeight"]
+        ),
+        (&80.into(), &48.into())
+    );
+    // a cell maps into the page's pixels, never the frame's
+    assert!(close(point(geometry, (40, 12)), (405.0, 250.0)));
+    let wheel = scroll(geometry, BrowserScroll::HalfPages(1), None).unwrap();
+    assert_eq!(wheel.params["deltaY"].as_f64(), Some(240.0));
+    assert_eq!(
+        (wheel.params["x"].as_f64(), wheel.params["y"].as_f64()),
+        (Some(405.0), Some(250.0))
+    );
 }

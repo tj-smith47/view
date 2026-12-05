@@ -880,9 +880,9 @@ fn a_terminal_resize_tells_the_browser_the_new_size() {
                 height: 40,
             },
         );
-        let px = super::tile_px(&m);
-        let cells = super::page_cells(&m);
-        assert_ne!(px, (0, 0));
+        let (page, frame, cells) = super::sizes(&m);
+        assert_ne!(page, (0, 0));
+        assert_ne!(frame, (0, 0));
         assert_ne!(cells, (0, 0));
         let resized: Vec<_> = calls(&effects)
             .into_iter()
@@ -896,7 +896,8 @@ fn a_terminal_resize_tells_the_browser_the_new_size() {
                 resized,
                 vec![BrowserCall::Resize {
                     generation,
-                    px,
+                    page,
+                    frame,
                     cells
                 }]
             );
@@ -921,15 +922,14 @@ fn a_terminal_resize_tells_the_browser_the_new_size() {
 fn a_resize_is_sent_when_only_the_cells_change() {
     let mut m = floating();
     let generation = browser(&m).unwrap().generation();
-    let px = super::tile_px(&m);
-    let cells = super::page_cells(&m);
+    let (page, frame, cells) = super::sizes(&m);
     assert!(super::resize(&mut m).is_none(), "the size it was last told");
     // the browser was last told these pixels over one column more, the
     // way a picture held to the medium's cap keeps its pixels while the
     // tile's cells change
     let _ = super::browser_mut(&mut m)
         .unwrap()
-        .note_size(px, (cells.0 + 1, cells.1));
+        .note_size(page, frame, (cells.0 + 1, cells.1));
     let Some(Effect::Browser(call)) = super::resize(&mut m) else {
         panic!("no resize when the cells changed");
     };
@@ -937,11 +937,131 @@ fn a_resize_is_sent_when_only_the_cells_change() {
         call,
         BrowserCall::Resize {
             generation,
-            px,
+            page,
+            frame,
             cells
         }
     );
     assert!(super::resize(&mut m).is_none());
+}
+
+/// The sizes the tile's `Start` carries under `caps` in a 120 by 40
+/// terminal, where the floating tile's page stands in 82 by 26 cells.
+fn start_sizes(caps: crate::model::TermCaps) -> ((u32, u32), (u32, u32), (u16, u16)) {
+    let mut m = Model::new();
+    m.caps = caps;
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 120,
+            height: 40,
+        },
+    );
+    let effects = invoke(&mut m, "open https://example.com/");
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Browser(BrowserCall::Start {
+                page, frame, cells, ..
+            }) => Some((*page, *frame, *cells)),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_terminal_without_pictures_lays_the_page_out_at_a_real_size() {
+    let (page, frame, cells) = start_sizes(crate::model::TermCaps::default());
+    assert_eq!(cells, (82, 26));
+    assert_eq!(
+        frame,
+        (82, 52),
+        "half blocks: one pixel a column, two a row"
+    );
+    assert_eq!(page, (820, 520), "ten by twenty pixels a cell");
+    let reported = crate::model::TermCaps::default().with_cell_px(Some((9, 18)));
+    let (page, frame, _) = start_sizes(reported);
+    assert_eq!(frame, (82, 52));
+    assert_eq!(page, (738, 468), "the cell the terminal reports");
+}
+
+#[test]
+fn a_half_block_page_takes_the_frames_shape_whatever_cell_the_terminal_reports() {
+    for cell in [(8, 17), (10, 22)] {
+        let caps = crate::model::TermCaps::default().with_cell_px(Some(cell));
+        let (page, frame, cells) = start_sizes(caps);
+        let (cols, rows) = (u32::from(cells.0), u32::from(cells.1));
+        assert_eq!(frame, (cols, rows * 2), "{cell:?}");
+        assert_eq!(page.0, cols * cell.0, "{cell:?}");
+        let ratio = |(w, h): (u32, u32)| f64::from(w) / f64::from(h);
+        assert!(
+            (ratio(page) - ratio(frame)).abs() < 0.01,
+            "{cell:?} {page:?} {frame:?}"
+        );
+        // the frame the browser sends is the page fitted into `frame`, and
+        // the tile draws it centred: the columns it leaves on each side
+        let drawn =
+            (u64::from(page.0) * u64::from(frame.1) / u64::from(page.1)).min(u64::from(frame.0));
+        let margin = (f64::from(cols) - drawn as f64) / 2.0;
+        assert!(margin.abs() < 1.0, "{cell:?}: {margin} columns of margin");
+        // a hint at the page's left edge stands in the first column
+        let mut state =
+            crate::native::browser_view::BrowserState::open("https://example.com/".to_owned());
+        let _ = state.note_size(page, frame, cells);
+        let _ = state.begin_hints();
+        assert_eq!(
+            state.take_hints(vec![HintTarget::new(0, PageRect::new(0, 100, 20, 20))]),
+            1
+        );
+        assert_eq!(state.shown_hints()[0].col, 0, "{cell:?}");
+        // a click in the last column goes to the middle of that column's
+        // share of the page, and the page drawn there is within one cell
+        // of the page's right edge
+        let per = f64::from(page.0) / f64::from(cols);
+        let clicked = (f64::from(cols) - 0.5) * per;
+        let shown = (f64::from(cols) - 0.5 - margin) * f64::from(page.0) / drawn as f64;
+        assert!(
+            (clicked - shown).abs() <= per,
+            "{cell:?}: {clicked} against {shown}"
+        );
+        assert!(f64::from(page.0) - clicked <= per, "{cell:?}");
+    }
+}
+
+#[test]
+fn a_terminal_with_pictures_draws_frames_at_its_capped_size_over_the_full_page() {
+    let caps = crate::model::TermCaps::default()
+        .with_kitty_graphics(true)
+        .with_cell_px(Some((20, 40)));
+    let (page, frame, cells) = start_sizes(caps);
+    assert_eq!(cells, (82, 26));
+    assert_eq!(
+        page,
+        (82 * 20, 26 * 40),
+        "under the page cap: the full page"
+    );
+    assert!(
+        u64::from(frame.0) * u64::from(frame.1) <= crate::model::MAX_LIVE_PIXELS,
+        "{frame:?}"
+    );
+    assert!(frame.0 < page.0 && frame.1 < page.1, "{frame:?} {page:?}");
+    let ratio = |(w, h): (u32, u32)| f64::from(w) / f64::from(h);
+    assert!((ratio(frame) - ratio(page)).abs() < 0.01, "one shape");
+    // the shape holds past both caps: a cell large enough that the page is
+    // capped too, and the larger cap of pictures sent as files
+    for cell in [None, Some((8, 17)), Some((40, 80))] {
+        for files in [false, true] {
+            let caps = crate::model::TermCaps::default()
+                .with_kitty_graphics(true)
+                .with_picture_files(files)
+                .with_cell_px(cell);
+            let (page, frame, _) = start_sizes(caps);
+            assert!(
+                (ratio(frame) - ratio(page)).abs() < 0.01,
+                "{cell:?} {files}: {page:?} {frame:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1136,11 +1256,11 @@ fn f_labels_the_page_in_reading_order_and_a_typed_label_clicks_its_centre() {
         } else {
             floating()
         };
-        // half blocks: a pixel a column and two a row
+        // page pixels: ten a column and twenty a row
         let rects = vec![
-            PageRect::new(20, 10, 4, 4),
-            PageRect::new(2, 10, 2, 2),
-            PageRect::new(10, 0, 4, 2),
+            PageRect::new(200, 200, 40, 40),
+            PageRect::new(20, 200, 20, 20),
+            PageRect::new(100, 0, 40, 20),
         ];
         let generation = hinted(&mut m, rects);
         assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Hints);

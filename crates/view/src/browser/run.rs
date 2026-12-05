@@ -79,20 +79,26 @@ const RETRY: Duration = Duration::from_millis(10);
 /// `Browser.close` before its process group is ended.
 const CLOSE_BOUND: Duration = Duration::from_millis(1500);
 
-/// The tile's size: pixels the page is drawn at, and the cells it stands
-/// in.
+/// The tile's size: the CSS pixels the page is laid out at, the largest
+/// frame the tile shows, and the cells the page stands in.
 #[derive(Debug, Clone, Copy)]
-struct Geometry {
-    px: (u32, u32),
-    cells: (u16, u16),
+pub(crate) struct Geometry {
+    /// The page's width and height in CSS pixels, which input and hint
+    /// rectangles are counted in.
+    pub(crate) page: (u32, u32),
+    /// The largest frame the tile shows, width and height in the pixels it
+    /// draws: the screencast's limits.
+    pub(crate) frame: (u32, u32),
+    /// The cells the page stands in, columns then rows.
+    pub(crate) cells: (u16, u16),
 }
 
 impl Geometry {
     /// Where `cell` lands on the page: the cell itself, held inside the
-    /// page, and the device pixels one cell covers. `None` for a tile with
+    /// page, and the page pixels one cell covers. `None` for a tile with
     /// no pixels or no cells.
     fn pointer(self, cell: (u16, u16)) -> Option<((u16, u16), (f64, f64))> {
-        let (px, cells) = (self.px, self.cells);
+        let (px, cells) = (self.page, self.cells);
         if px.0 == 0 || px.1 == 0 || cells.0 == 0 || cells.1 == 0 {
             return None;
         }
@@ -108,9 +114,15 @@ impl Geometry {
         (self.cells.0 / 2, self.cells.1 / 2)
     }
 
-    /// The pixels as the browser is told them, at least one each way.
-    fn size(self) -> (u32, u32) {
-        (self.px.0.max(1), self.px.1.max(1))
+    /// The page's pixels as the browser is told them, at least one each
+    /// way.
+    fn page_size(self) -> (u32, u32) {
+        (self.page.0.max(1), self.page.1.max(1))
+    }
+
+    /// The frame limits as the browser is told them, at least one each way.
+    fn frame_size(self) -> (u32, u32) {
+        (self.frame.0.max(1), self.frame.1.max(1))
     }
 }
 
@@ -120,9 +132,12 @@ const HINT_WORLD: &str = "view-hints";
 /// A reply the reader waits for.
 #[derive(Debug, Clone, Copy)]
 enum Pending {
+    Discover,
     CreateTarget,
     Attach,
     History(i8),
+    /// The title of the entry the page shows.
+    Title,
     /// The isolated world made for hint request `request`.
     World(u64),
     /// The hint script's answer for hint request `request`.
@@ -286,10 +301,10 @@ pub(crate) struct Run {
     done: mpsc::Receiver<()>,
 }
 
-/// Starts run `generation` on `url` at `px` pixels over `cells` cells,
-/// asking pages for a dark or light look when `dark` says which: a thread
-/// of its own runs `find`, starts the browser it names and reads it.
-/// The run sends [`Msg::BrowserPage`] as the page changes,
+/// Starts run `generation` on `url` at `geometry`, asking pages for a dark
+/// or light look when `dark` says which: a thread of its own runs `find`,
+/// starts the browser it names and reads it. The run sends
+/// [`Msg::BrowserPage`] as the page changes,
 /// [`Msg::BrowserFrame`] for each frame, and one [`Msg::BrowserEnded`] when
 /// it ends by itself. Once [`Run::stop`] returns it sends nothing more.
 ///
@@ -299,7 +314,7 @@ pub(crate) struct Run {
 pub(crate) fn start(
     generation: u64,
     url: String,
-    geometry: ((u32, u32), (u16, u16)),
+    geometry: Geometry,
     dark: Option<bool>,
     find: Find,
     sink: Sink,
@@ -315,10 +330,7 @@ pub(crate) fn start(
         next_id: AtomicU64::new(1),
         session: Mutex::new(None),
         pending: Mutex::new(HashMap::new()),
-        geometry: Mutex::new(Geometry {
-            px: geometry.0,
-            cells: geometry.1,
-        }),
+        geometry: Mutex::new(geometry),
         main_frame: Mutex::new(None),
         hint_world: Mutex::new(None),
         dark: Mutex::new(dark),
@@ -423,10 +435,15 @@ impl Run {
             }
             BrowserCall::Resize {
                 generation,
-                px,
+                page: page_px,
+                frame,
                 cells,
             } if generation == self.generation => {
-                let geometry = Geometry { px, cells };
+                let geometry = Geometry {
+                    page: page_px,
+                    frame,
+                    cells,
+                };
                 *lock(&shared.geometry) = geometry;
                 for command in size_commands(geometry) {
                     page(command);
@@ -485,12 +502,15 @@ impl Drop for Run {
     }
 }
 
-/// The commands that size the page and its frames to `geometry`.
+/// The commands that lay the page out at `geometry`'s page size and limit
+/// its frames to the frame size, which the browser scales each frame down
+/// to fit.
 fn size_commands(geometry: Geometry) -> [CdpCommand; 2] {
-    let (width, height) = geometry.size();
+    let (width, height) = geometry.page_size();
+    let (max_width, max_height) = geometry.frame_size();
     [
         cdp::set_device_metrics(width, height, 1.0),
-        cdp::start_screencast(width, height, QUALITY),
+        cdp::start_screencast(max_width, max_height, QUALITY),
     ]
 }
 
@@ -538,7 +558,7 @@ fn click(rect: PageRect) -> [CdpCommand; 3] {
 /// The wheel turn `by` asks for, over `cell` or the page's middle. `None`
 /// for a tile with no size.
 fn scroll(geometry: Geometry, by: BrowserScroll, cell: Option<(u16, u16)>) -> Option<CdpCommand> {
-    let half_page = f64::from(geometry.size().1) / 2.0;
+    let half_page = f64::from(geometry.page_size().1) / 2.0;
     let delta = match by {
         BrowserScroll::Lines(n) => (0.0, f64::from(n) * LINE_PX),
         BrowserScroll::HalfPages(n) => (0.0, f64::from(n) * half_page),
@@ -619,8 +639,7 @@ fn run_child(
     url: String,
     woken: &mpsc::Receiver<Wake>,
 ) -> Option<String> {
-    let geometry = *lock(&shared.geometry);
-    let (width, height) = geometry.size();
+    let (width, height) = lock(&shared.geometry).page_size();
     let (to_child, ours_write, ours_read, from_child) = match pipes() {
         Ok(ends) => ends,
         Err(err) => {

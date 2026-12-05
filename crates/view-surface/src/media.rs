@@ -24,14 +24,22 @@ pub fn media_frame(state: &MediaViewState, width: u16) -> PaletteView {
 
 /// The browser tile's box `width` cells wide: the page's title on its top
 /// edge and the page's address on its bottom one, the way its frame edges
-/// read under tiles, with every row inside the border left to the page.
+/// read under tiles, with every row inside the border left to the page, or
+/// to the line saying the browser holds the page hidden.
 #[must_use]
 pub fn browser_frame(state: &BrowserState, width: u16) -> PaletteView {
     let mut title = String::new();
     state.write_title(&mut title);
     let (first, last) = crate::overlay::title_cells(width);
     let room = last.saturating_add(1).saturating_sub(first);
-    PaletteView::new(title).with_edge(state.edge_groups(room))
+    let rows = state
+        .hidden_line()
+        .map(PaletteRow::new)
+        .into_iter()
+        .collect();
+    PaletteView::new(title)
+        .with_rows(rows)
+        .with_edge(state.edge_groups(room))
 }
 
 #[cfg(test)]
@@ -99,5 +107,34 @@ mod tests {
             }
         }
         assert_eq!(read(&state, 12)[5], "╰ https:/… ╯");
+    }
+
+    #[test]
+    fn a_page_the_browser_holds_hidden_says_so_until_it_draws() {
+        use view_core::model::{DecodedImage, LiveFrame};
+        let mut state = BrowserState::open("https://example.com/".to_owned());
+        let _ = state.note_size((800, 480), (80, 48), (80, 24));
+        assert!(browser_frame(&state, 40).rows.is_empty());
+        assert!(state.take_visible(state.generation(), false));
+        let rows = browser_frame(&state, 40).rows;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].label.contains("not drawing"), "{rows:?}");
+        assert!(rows[0].label.contains("800 by 480"), "{rows:?}");
+        assert!(!state.take_visible(state.generation() + 1, true), "stale");
+        assert!(state.take_visible(state.generation(), true));
+        assert!(browser_frame(&state, 40).rows.is_empty());
+        assert!(state.take_visible(state.generation(), false));
+        let image = DecodedImage {
+            id: 1,
+            width: 2,
+            height: 2,
+            rgba: std::sync::Arc::new(vec![0; 16]),
+        };
+        let frame = LiveFrame::new(1, 1, std::sync::Arc::new(image));
+        assert!(state.take_frame(state.generation(), frame));
+        assert!(
+            browser_frame(&state, 40).rows.is_empty(),
+            "a page drawn once shows its last frame"
+        );
     }
 }

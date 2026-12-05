@@ -875,6 +875,10 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             hints,
         } => browser::hints(model, generation, request, hints),
         Msg::BrowserHintGone { generation } => browser::hint_gone(model, generation),
+        Msg::BrowserVisible {
+            generation,
+            visible,
+        } => browser::visible(model, generation, visible),
         Msg::BrowserEnded { generation, reason } => browser::ended(model, generation, reason),
         // `update` releases the hold, and notes the report's answer, around
         // this dispatch

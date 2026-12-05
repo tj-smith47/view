@@ -26,6 +26,13 @@ struct Page {
     main_frame: Option<String>,
     url: String,
     title: String,
+    /// Whether the page to show is chosen: the first page no page opened
+    /// that the browser reports at `about:blank`, which is the one it
+    /// opened at start, or one asked for when it reported none.
+    chosen: bool,
+    /// Whether `title` is the document's own, which a placeholder the
+    /// browser shows while loading never replaces.
+    titled: bool,
     /// Pages the tile's page opened, waiting for their first address.
     opened: Vec<String>,
 }
@@ -46,13 +53,10 @@ fn read(shared: &Shared, mut pipe: File, url: &str) -> Ended {
     let mut buf = vec![0_u8; READ_BYTES];
     let mut page = Page::default();
     let mut answered = false;
-    shared.queue(&cdp::discover_targets(), false);
+    // the browser reports the page it opened for its `about:blank`
+    // argument before it answers this, and that page is the one shown
+    shared.queue_pending(&cdp::discover_targets(), false, Pending::Discover);
     shared.queue(&cdp::deny_downloads(), false);
-    shared.queue_pending(
-        &cdp::create_target("about:blank"),
-        false,
-        Pending::CreateTarget,
-    );
     loop {
         let n = match pipe.read(&mut buf) {
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -80,6 +84,14 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
         Incoming::Response { id, result, .. } => {
             let pending = lock(&shared.pending).remove(id);
             match pending {
+                Some(Pending::Discover) if !page.chosen => {
+                    page.chosen = true;
+                    shared.queue_pending(
+                        &cdp::create_target("about:blank"),
+                        false,
+                        Pending::CreateTarget,
+                    );
+                }
                 Some(Pending::CreateTarget) => {
                     let target = cdp::target_id(result)
                         .ok_or("view: the browser opened a page view cannot name")?;
@@ -105,6 +117,15 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
                         shared.queue(&command, true);
                     }
                 }
+                Some(Pending::Title) => {
+                    if let Some((url, title)) = cdp::current_entry(result) {
+                        // a reply for a document since replaced names
+                        // another address
+                        if url == page.url {
+                            take_title(shared, page, title, &url);
+                        }
+                    }
+                }
                 Some(Pending::History(step)) => {
                     if let Some(entry) = cdp::history_entry(result, step) {
                         shared.queue(&cdp::navigate_to_history_entry(entry), true);
@@ -127,11 +148,11 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
                     }
                 }
                 Some(Pending::Hints(request)) => {
-                    let page = lock(&shared.geometry).size();
+                    let page = lock(&shared.geometry).page_size();
                     deliver::post_hints(shared, request, cdp::hint_targets(result, page));
                 }
                 Some(Pending::Locate) => {
-                    let page = lock(&shared.geometry).size();
+                    let page = lock(&shared.geometry).page_size();
                     match cdp::located_rect(result, page) {
                         Some(rect) => {
                             for command in click(rect) {
@@ -141,13 +162,13 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
                         None => deliver::post_gone(shared),
                     }
                 }
-                None => {}
+                Some(Pending::Discover) | None => {}
             }
         }
         Incoming::Error { id, code, message } => {
             let pending = lock(&shared.pending).remove(id);
             match pending {
-                Some(Pending::CreateTarget | Pending::Attach) => {
+                Some(Pending::Discover | Pending::CreateTarget | Pending::Attach) => {
                     return Err(format!(
                         "view: the browser would not open a page: {message} (error {code})"
                     ));
@@ -187,6 +208,7 @@ fn on_event(shared: &Shared, page: &mut Page, event: Event) -> Result<(), String
             // the elements a hint request labelled went with the document
             *lock(&shared.hint_world) = None;
             page.main_frame = Some(frame_id);
+            page.titled = false;
             set_page(shared, page, Some(url), None);
         }
         Event::NavigatedWithinDocument {
@@ -195,14 +217,37 @@ fn on_event(shared: &Shared, page: &mut Page, event: Event) -> Result<(), String
             url,
         } if ours(&session) && page.main_frame.as_ref() == Some(&frame_id) => {
             set_page(shared, page, Some(url), None);
+            ask_title(shared);
+        }
+        Event::Loaded { session } if ours(&session) => ask_title(shared),
+        Event::ScreencastVisibility { session, visible } if ours(&session) => {
+            deliver::post_visible(shared, visible);
         }
         Event::TargetInfoChanged {
-            target_id, title, ..
+            target_id,
+            title,
+            url,
         } if page.target.as_ref() == Some(&target_id) => {
-            set_page(shared, page, None, Some(title));
+            let url = cdp::display_url(&url);
+            // a title said of an address the page has left is another
+            // document's
+            if page.url.is_empty() || url == page.url {
+                take_title(shared, page, title, &url);
+            }
         }
         Event::TargetCreated {
             target_id,
+            page: true,
+            opener: None,
+            url,
+        } if !page.chosen && url == "about:blank" => {
+            page.chosen = true;
+            shared.queue_pending(&cdp::attach_to_target(&target_id), false, Pending::Attach);
+            page.target = Some(target_id);
+        }
+        Event::TargetCreated {
+            target_id,
+            page: true,
             opener: Some(opener),
             url,
         } if page.target.as_ref() == Some(&opener) => {
@@ -252,6 +297,23 @@ fn follow(shared: &Shared, target_id: &str, url: &str) {
         shared.queue(&cdp::navigate(&url), true);
     }
     shared.queue(&cdp::close_target(target_id), false);
+}
+
+/// Asks the browser for the title of the entry the page shows, which it
+/// answers from its history without running the page's script.
+fn ask_title(shared: &Shared) {
+    shared.queue_pending(&cdp::get_navigation_history(), true, Pending::Title);
+}
+
+/// Takes `title`, said of the page at `url`, unless it is a placeholder
+/// for a document whose own title is already shown.
+fn take_title(shared: &Shared, page: &mut Page, title: String, url: &str) {
+    let placeholder = cdp::placeholder_title(&title, url);
+    if placeholder && page.titled {
+        return;
+    }
+    page.titled = !placeholder;
+    set_page(shared, page, None, Some(title));
 }
 
 /// Records the page's new address or title and offers the page to the loop

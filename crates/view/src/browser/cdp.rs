@@ -16,8 +16,11 @@ use serde_json::{json, Value};
 
 #[path = "cdp/hints.rs"]
 mod hints;
+#[path = "cdp/page.rs"]
+mod page;
 
 pub use hints::{hint_targets, locate, located_rect, HINT_SCRIPT};
+pub use page::{current_entry, placeholder_title};
 
 /// The largest message [`decode`] accepts and the default cap a [`Framer`]
 /// holds a partial message to: room for one frame at
@@ -394,7 +397,8 @@ pub enum Event {
         frame_id: String,
         /// Whether it is the page's main frame.
         main: bool,
-        /// Its URL as the page set it, cut at [`URL_MAX_BYTES`];
+        /// Its URL as the page set it, fragment included, cut at
+        /// [`URL_MAX_BYTES`];
         /// [`display_url`] gives the text to show.
         url: String,
     },
@@ -439,11 +443,15 @@ pub enum Event {
         /// The session that ended.
         session: String,
     },
-    /// A new target, sent once [`discover_targets`] runs: a page opened
-    /// in a new tab or a popup among them.
+    /// A new target, sent once [`discover_targets`] runs: the page the
+    /// browser opened at start, a page opened in a new tab or a popup among
+    /// them, and the browser's own workers and views.
     TargetCreated {
         /// The new target.
         target_id: String,
+        /// Whether it is a page: a tab or a popup, never a worker, an
+        /// extension's background or the browser's own view.
+        page: bool,
         /// The target whose page opened it, when one did.
         opener: Option<String>,
         /// Its URL as it stands at creation, often empty or `about:blank`
@@ -454,6 +462,21 @@ pub enum Event {
     TargetDestroyed {
         /// The target.
         target_id: String,
+    },
+    /// The page's document finished parsing or loading
+    /// (`Page.domContentEventFired` or `Page.loadEventFired`), sent once
+    /// [`page_enable`] runs: its title is set by then.
+    Loaded {
+        /// The page session.
+        session: Option<String>,
+    },
+    /// The browser started or stopped drawing the page, sent once
+    /// [`start_screencast`] runs. No frame is sent while it is hidden.
+    ScreencastVisibility {
+        /// The page session.
+        session: Option<String>,
+        /// Whether it is drawn.
+        visible: bool,
     },
 }
 
@@ -484,7 +507,10 @@ impl Incoming {
                     session,
                     frame_id: bounded_name("frameId", wire.frame.id)?,
                     main: wire.frame.parent_id.is_none(),
-                    url: cut_bytes(wire.frame.url, URL_MAX_BYTES),
+                    url: cut_bytes(
+                        wire.frame.url + wire.frame.url_fragment.as_deref().unwrap_or(""),
+                        URL_MAX_BYTES,
+                    ),
                 }
             }
             "Page.navigatedWithinDocument" => {
@@ -509,6 +535,7 @@ impl Incoming {
                 let info = wire.target_info;
                 Event::TargetCreated {
                     target_id: bounded_name("targetId", info.target_id)?,
+                    page: info.kind == "page",
                     opener: info
                         .opener_id
                         .map(|opener| bounded_name("openerId", opener))
@@ -523,6 +550,11 @@ impl Incoming {
                     session,
                 }
             }
+            "Page.domContentEventFired" | "Page.loadEventFired" => Event::Loaded { session },
+            "Page.screencastVisibilityChanged" => Event::ScreencastVisibility {
+                visible: page::screencast_visible(params)?,
+                session,
+            },
             "Inspector.targetCrashed" => Event::TargetCrashed {
                 target_id: None,
                 session,
@@ -575,7 +607,10 @@ struct FrameNavigatedWire {
 struct FrameWire {
     id: String,
     parent_id: Option<String>,
+    /// The document's address without its fragment.
     url: String,
+    /// The fragment, `#` included, when the address has one.
+    url_fragment: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -612,6 +647,8 @@ struct TargetCreatedWire {
 #[serde(rename_all = "camelCase")]
 struct CreatedInfoWire {
     target_id: String,
+    #[serde(rename = "type", default)]
+    kind: String,
     opener_id: Option<String>,
     url: String,
 }

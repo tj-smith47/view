@@ -1,7 +1,7 @@
-//! The run's deliverer: offers the page, each frame, each hint answer and
-//! each click that found its element gone to the loop, newest first, and
-//! acks every frame the browser sent exactly once, when the loop took it or
-//! as soon as it was dropped.
+//! The run's deliverer: offers the page, whether the browser draws it,
+//! each frame, each hint answer and each click that found its element gone
+//! to the loop, newest first, and acks every frame the browser sent exactly
+//! once, when the loop took it or as soon as it was dropped.
 
 use std::sync::{Arc, PoisonError};
 
@@ -18,6 +18,9 @@ use super::{lock, Shared, RETRY};
 pub(super) struct Outbox {
     frame: Option<(i64, Vec<u8>)>,
     page: Option<(String, String)>,
+    /// Whether the browser draws the page, when it last said so and the
+    /// loop has not taken it.
+    visible: Option<bool>,
     hints: Option<(u64, Option<Vec<HintTarget>>)>,
     /// A chosen hint's element was gone and nothing was clicked.
     gone: bool,
@@ -51,6 +54,13 @@ pub(super) fn post_frame(shared: &Shared, id: i64, jpeg: Vec<u8>) {
 /// not yet taken.
 pub(super) fn post_page(shared: &Shared, url: String, title: String) {
     lock(&shared.outbox).page = Some((url, title));
+    shared.offered.notify_all();
+}
+
+/// Hands the browser's word on whether it draws the page to the deliverer,
+/// replacing one not yet taken.
+pub(super) fn post_visible(shared: &Shared, visible: bool) {
+    lock(&shared.outbox).visible = Some(visible);
     shared.offered.notify_all();
 }
 
@@ -88,9 +98,10 @@ fn deliver(shared: &Shared) {
     let stream = view_native::image::fresh_id();
     let mut seq = 0_u64;
     loop {
-        let (page, hints, gone, frame) = {
+        let (page, visible, hints, gone, frame) = {
             let mut outbox = lock(&shared.outbox);
             while outbox.page.is_none()
+                && outbox.visible.is_none()
                 && outbox.hints.is_none()
                 && !outbox.gone
                 && outbox.frame.is_none()
@@ -110,12 +121,17 @@ fn deliver(shared: &Shared) {
                 }
                 return;
             }
-            (
-                outbox.page.take(),
-                outbox.hints.take(),
-                std::mem::take(&mut outbox.gone),
-                outbox.frame.take(),
-            )
+            let page = outbox.page.take();
+            let visible = outbox.visible.take();
+            let hints = outbox.hints.take();
+            let gone = std::mem::take(&mut outbox.gone);
+            // a frame stays in the outbox while anything else is offered,
+            // where a newer one replaces it and has it acked: one held
+            // here behind a message the loop keeps refusing would stall
+            // the browser's frames
+            let others = page.is_some() || visible.is_some() || hints.is_some() || gone;
+            let frame = if others { None } else { outbox.frame.take() };
+            (page, visible, hints, gone, frame)
         };
         if let Some((url, title)) = page {
             offer(
@@ -126,6 +142,18 @@ fn deliver(shared: &Shared) {
                         generation: shared.generation,
                         url: url.clone(),
                         title: title.clone(),
+                    })
+                },
+            );
+        }
+        if let Some(visible) = visible {
+            offer(
+                shared,
+                |outbox| outbox.visible.is_some(),
+                |shared| {
+                    shared.send(Msg::BrowserVisible {
+                        generation: shared.generation,
+                        visible,
                     })
                 },
             );
@@ -197,10 +225,12 @@ fn offer(shared: &Shared, superseded: fn(&Outbox) -> bool, send: impl Fn(&Shared
 }
 
 /// The frame `jpeg` as picture `stream`, or `None` for one that does not
-/// decode or covers more pixels than the tile asked for.
+/// decode or covers more pixels than the frame limits the tile asked for.
+/// A frame of any shape inside them is kept, and drawn fitted to the tile.
 fn decode(shared: &Shared, stream: u32, jpeg: &[u8]) -> Option<view_core::model::DecodedImage> {
     let image = view_native::image::decode_jpeg_bytes(stream, jpeg, || shared.stopped()).ok()?;
-    let (width, height) = lock(&shared.geometry).size();
+    let (width, height) = lock(&shared.geometry).frame_size();
+    // a pixel each way for the rounding of the browser's scale-down
     let area = |w: u32, h: u32| u64::from(w) * u64::from(h);
-    (area(image.width, image.height) <= area(width, height)).then_some(image)
+    (area(image.width, image.height) <= area(width + 1, height + 1)).then_some(image)
 }

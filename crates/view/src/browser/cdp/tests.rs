@@ -328,6 +328,14 @@ fn navigation_and_title_events_are_bounded() {
         child.event().unwrap(),
         Some(Event::FrameNavigated { main: false, .. })
     ));
+    let fragment = decode(
+        br##"{"method":"Page.frameNavigated","sessionId":"S","params":{"frame":{"id":"F1","loaderId":"L","url":"https://docs.rs/std/","urlFragment":"#impl"}}}"##,
+    )
+    .unwrap();
+    assert!(matches!(
+        fragment.event().unwrap(),
+        Some(Event::FrameNavigated { url, .. }) if url == "https://docs.rs/std/#impl"
+    ));
 
     let huge_title = "é".repeat(TITLE_MAX_CHARS * 50);
     let huge_url = format!("https://x/{}", "ü".repeat(URL_MAX_BYTES));
@@ -459,6 +467,7 @@ fn a_new_target_names_the_page_that_opened_it() {
         opened.event().unwrap(),
         Some(Event::TargetCreated {
             target_id: "T2".into(),
+            page: true,
             opener: Some("T1".into()),
             url: "https://x/".into(),
         })

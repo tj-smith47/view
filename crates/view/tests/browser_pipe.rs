@@ -55,6 +55,17 @@ fn main() {
 }
 
 /// The fake browser: one page, two frames, and the replies a run waits for.
+///
+/// It models what a real Chrome was seen to do on the points the tile
+/// depends on. It reports the page it opened at start, and its own views
+/// and workers, before it answers `Target.setDiscoverTargets`. It holds a
+/// page hidden, says so in `Page.screencastVisibilityChanged` and sends no
+/// frame while either side of its device metrics is under
+/// [`VISIBLE_SIDE`]; a real Chrome held an 80 by 48 page hidden and drew
+/// an 800 by 600 one, and the floor between them is a model. It sends no
+/// frame larger than `maxWidth` by `maxHeight`. While a page loads its
+/// title is its host, and its own title comes back only from
+/// `Page.getNavigationHistory`.
 #[cfg(unix)]
 mod fake {
     use std::fs::{File, OpenOptions};
@@ -66,16 +77,34 @@ mod fake {
     use base64::Engine as _;
     use serde_json::{json, Value};
 
-    /// The frames the fake draws: two small JPEGs from the image fixtures.
-    const FRAMES: [&[u8]; 2] = [
-        include_bytes!("../../view-native/tests/fixtures/image/photo.jpg"),
-        include_bytes!("../../view-native/tests/fixtures/image/gray.jpg"),
+    /// The frames the fake draws: two small JPEGs from the image fixtures,
+    /// with their width and height.
+    const FRAMES: [(&[u8], u32, u32); 2] = [
+        (
+            include_bytes!("../../view-native/tests/fixtures/image/photo.jpg"),
+            4,
+            3,
+        ),
+        (
+            include_bytes!("../../view-native/tests/fixtures/image/gray.jpg"),
+            16,
+            8,
+        ),
     ];
+
+    /// The shortest side of a page the fake draws.
+    pub(crate) const VISIBLE_SIDE: u64 = 100;
 
     struct Fake {
         out: File,
         log: File,
         mode: String,
+        /// The device metrics the page is laid out at.
+        metrics: (u64, u64),
+        /// The screencast's `maxWidth` and `maxHeight`.
+        max: (u64, u64),
+        /// The page's address now.
+        url: String,
     }
 
     impl Fake {
@@ -125,11 +154,27 @@ mod fake {
             self.send(&json!({ "method": method, "sessionId": "S1", "params": params }));
         }
 
+        fn visible(&self) -> bool {
+            self.metrics.0 >= VISIBLE_SIDE && self.metrics.1 >= VISIBLE_SIDE
+        }
+
+        /// Sends frame `n`: its fixture, or the other one where it is larger
+        /// than the screencast's limits, and none while the page is hidden
+        /// or neither fits.
         fn frame(&mut self, n: usize) {
-            let data = base64::engine::general_purpose::STANDARD.encode(FRAMES[(n - 1) % 2]);
+            let fits = |&&(_, w, h): &&(&[u8], u32, u32)| {
+                u64::from(w) <= self.max.0 && u64::from(h) <= self.max.1
+            };
+            let picked = [&FRAMES[(n - 1) % 2], &FRAMES[n % 2]]
+                .into_iter()
+                .find(fits);
+            let (Some(&(jpeg, _, _)), true) = (picked, self.visible()) else {
+                return;
+            };
+            let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
             let metadata = json!({
-                "offsetTop": 0, "pageScaleFactor": 1, "deviceWidth": 800,
-                "deviceHeight": 600, "scrollOffsetX": 0, "scrollOffsetY": 0
+                "offsetTop": 0, "pageScaleFactor": 1, "deviceWidth": self.metrics.0,
+                "deviceHeight": self.metrics.1, "scrollOffsetX": 0, "scrollOffsetY": 0
             });
             self.event(
                 "Page.screencastFrame",
@@ -141,26 +186,60 @@ mod fake {
             if self.mode == "no-nav" {
                 return;
             }
-            if url.contains('#') {
+            let document = |url: &str| url.split('#').next().unwrap_or(url).to_owned();
+            let same_document = url.contains('#') && document(url) == document(&self.url);
+            self.url = url.to_owned();
+            if same_document {
                 self.event(
                     "Page.navigatedWithinDocument",
                     json!({ "frameId": "F1", "url": url }),
                 );
                 return;
             }
-            self.event(
-                "Page.frameNavigated",
-                json!({ "frame": { "id": "F1", "loaderId": "L1", "url": url } }),
-            );
-            let title = if url.contains("bell") {
-                format!("ring\u{7}{url}")
-            } else {
-                format!("title of {url}")
-            };
-            self.info_changed("T1", &title, url);
+            // a frame's `url` carries no fragment, which a real Chrome sends
+            // beside it
+            let mut frame = json!({ "id": "F1", "loaderId": "L1", "url": document(url) });
+            if let Some((_, fragment)) = url.split_once('#') {
+                frame["urlFragment"] = format!("#{fragment}").into();
+            }
+            self.event("Page.frameNavigated", json!({ "frame": frame }));
+            // the host while it loads, the way a real Chrome titles a page
+            let host = url
+                .split_once("://")
+                .map_or(url, |(_, rest)| rest)
+                .trim_end_matches('/');
+            self.info_changed("T1", host, url);
+            self.event("Page.domContentEventFired", json!({ "timestamp": 1.0 }));
+            self.event("Page.loadEventFired", json!({ "timestamp": 1.0 }));
             if self.mode == "popup" && url == crate::cases::START {
                 self.popups();
             }
+        }
+
+        /// The document's own title at `url`, which a fragment leaves as
+        /// it was.
+        fn title_of(url: &str) -> String {
+            let document = url.split('#').next().unwrap_or(url);
+            if document.contains("bell") {
+                format!("ring\u{7}{document}")
+            } else {
+                format!("title of {document}")
+            }
+        }
+
+        /// The targets a real Chrome reports when discovery is turned on:
+        /// a tab it restored where the mode says so, the page it opened at
+        /// start unless the mode says it opened none, then its own view and
+        /// a worker.
+        fn discovered(&mut self) {
+            if self.mode == "restored" {
+                self.created("T8", "https://restored.example/", None);
+            }
+            if self.mode != "no-start-page" {
+                self.created("T1", "about:blank", None);
+            }
+            self.created_kind("B1", "browser_ui", "chrome://omnibox-popup.top-chrome/");
+            self.created_kind("W1", "service_worker", "chrome-extension://x/thunk.js");
         }
 
         fn info_changed(&mut self, target: &str, title: &str, url: &str) {
@@ -173,9 +252,17 @@ mod fake {
             }));
         }
 
+        fn created_kind(&mut self, target: &str, kind: &str, url: &str) {
+            self.created_by(target, kind, url, None);
+        }
+
         fn created(&mut self, target: &str, url: &str, opener: Option<&str>) {
+            self.created_by(target, "page", url, opener);
+        }
+
+        fn created_by(&mut self, target: &str, kind: &str, url: &str, opener: Option<&str>) {
             let mut info = json!({
-                "targetId": target, "type": "page", "title": "", "url": url,
+                "targetId": target, "type": kind, "title": "", "url": url,
                 "attached": false, "canAccessOpener": opener.is_some()
             });
             if let Some(opener) = opener {
@@ -189,13 +276,15 @@ mod fake {
 
         /// Pages the tile's page opens: one at an address the tile admits,
         /// one at an address it refuses, one with no address until it
-        /// navigates, and one no page of the tile's opened.
+        /// navigates, and one no page of the tile's opened. Then a worker
+        /// the tile's page started, which is no page.
         fn popups(&mut self) {
             self.created("T2", "https://opened.example/", Some("T1"));
             self.created("T3", "file:///etc/passwd", Some("T1"));
             self.created("T4", "https://elsewhere.example/", None);
             self.created("T5", "", Some("T1"));
             self.info_changed("T5", "", "https://later.example/");
+            self.created_by("W3", "worker", "https://worker.example/", Some("T1"));
         }
 
         fn answer(&mut self, message: &Value) {
@@ -235,14 +324,49 @@ mod fake {
                 }
                 _ => {}
             }
+            match message["method"].as_str().unwrap_or_default() {
+                "Target.setDiscoverTargets" => self.discovered(),
+                "Target.createTarget" if self.mode == "no-start-page" => {
+                    self.created("T1", "about:blank", None);
+                }
+                "Target.attachToTarget" if params["targetId"] != "T1" => {
+                    self.send(&json!({
+                        "id": id,
+                        "error": { "code": -32602, "message": "No target with given id found" }
+                    }));
+                    return;
+                }
+                "Emulation.setDeviceMetricsOverride" => {
+                    self.metrics = (
+                        params["width"].as_u64().unwrap_or_default(),
+                        params["height"].as_u64().unwrap_or_default(),
+                    );
+                }
+                "Page.startScreencast" => {
+                    self.max = (
+                        params["maxWidth"].as_u64().unwrap_or(u64::MAX),
+                        params["maxHeight"].as_u64().unwrap_or(u64::MAX),
+                    );
+                }
+                _ => {}
+            }
             let result = match message["method"].as_str().unwrap_or_default() {
-                "Target.createTarget" => json!({ "targetId": "T1" }),
+                // a second page, so a run that took any page but its own
+                // would show the wrong one
+                "Target.createTarget" if self.mode == "no-start-page" => {
+                    json!({ "targetId": "T1" })
+                }
+                "Target.createTarget" => json!({ "targetId": "T7" }),
                 "Page.createIsolatedWorld" if self.mode == "no-world" => json!({}),
                 "Page.createIsolatedWorld" => json!({ "executionContextId": 77 }),
                 "Target.attachToTarget" => json!({ "sessionId": "S1" }),
                 "Page.getNavigationHistory" => json!({
                     "currentIndex": 1,
-                    "entries": [{ "id": 10 }, { "id": 11 }, { "id": 12 }]
+                    "entries": [
+                        { "id": 10, "url": "https://history.example/10", "title": "ten" },
+                        { "id": 11, "url": self.url, "title": Self::title_of(&self.url) },
+                        { "id": 12, "url": "https://history.example/12", "title": "twelve" }
+                    ]
                 }),
                 "Page.navigate" => json!({ "frameId": "F1" }),
                 "Browser.close" if self.mode != "ignore-close" => {
@@ -261,17 +385,41 @@ mod fake {
                     let filler = "A".repeat(crate::cdp::MAX_MESSAGE_BYTES + 1);
                     self.send(&json!({ "method": "Page.filler", "params": { "x": filler } }));
                 }
+                "Target.attachToTarget" => {
+                    // pages and workers no page of the tile's opened
+                    self.created("T6", "about:blank", None);
+                    self.created_kind("W2", "service_worker", "chrome-extension://y/sw.js");
+                }
+                "Page.getNavigationHistory" if self.mode == "late-host" => {
+                    let url = self.url.clone();
+                    let host = url
+                        .split_once("://")
+                        .map_or(url.as_str(), |(_, rest)| rest)
+                        .trim_end_matches('/')
+                        .to_owned();
+                    self.info_changed("T1", &host, &url);
+                }
                 "Page.navigate" => self.navigated(params["url"].as_str().unwrap_or_default()),
                 "Page.navigateToHistoryEntry" => {
                     let entry = params["entryId"].as_i64().unwrap_or_default();
                     self.navigated(&format!("https://history.example/{entry}"));
                 }
                 "Page.reload" => self.navigated("https://reloaded.example/"),
-                "Page.startScreencast" if self.mode == "burst" => {
-                    self.frame(1);
-                    self.frame(2);
+                "Page.startScreencast" => {
+                    let visible = self.visible();
+                    self.event(
+                        "Page.screencastVisibilityChanged",
+                        json!({ "visible": visible }),
+                    );
+                    match self.mode.as_str() {
+                        "burst" => {
+                            self.frame(1);
+                            self.frame(2);
+                        }
+                        "noframes" => {}
+                        _ => self.frame(1),
+                    }
                 }
-                "Page.startScreencast" if self.mode != "noframes" => self.frame(1),
                 "Page.screencastFrameAck" => {
                     match (self.mode.as_str(), params["sessionId"].as_i64()) {
                         ("burst", Some(2)) => self.frame(3),
@@ -279,7 +427,10 @@ mod fake {
                         ("burst", _) => {}
                         (_, Some(1)) => self.frame(2),
                         ("exit-after-frames", Some(2)) => std::process::exit(0),
-                        (_, Some(2)) => self.navigated("https://start.example/#acked"),
+                        // the page moves by itself only where the case
+                        // waits for it, since a move racing a case's own
+                        // navigation replaces the page it waits for
+                        ("acked", Some(2)) => self.navigated("https://start.example/#acked"),
                         _ => {}
                     }
                 }
@@ -325,6 +476,9 @@ mod fake {
             out,
             log,
             mode: mode.trim().to_owned(),
+            metrics: (0, 0),
+            max: (u64::MAX, u64::MAX),
+            url: String::new(),
         };
         fake.note(&json!({
             "argv": args,
@@ -376,7 +530,7 @@ mod cases {
     use view_core::native::browser_view::{HintTarget, PageRect, MAX_HINTS};
     use view_test_support::{host_deadline, ScratchDir};
 
-    use crate::run::{self, Launch, Run};
+    use crate::run::{self, Geometry, Launch, Run};
 
     /// How long one change the test asks for may take to arrive.
     pub(crate) const BUDGET: Duration = Duration::from_secs(10);
@@ -384,14 +538,20 @@ mod cases {
     const GENERATION: u64 = 4;
     pub(crate) const START: &str = "https://start.example/";
     const PX: (u32, u32) = (800, 600);
+    const FRAME: (u32, u32) = (80, 60);
     const CELLS: (u16, u16) = (80, 30);
+    const GEOMETRY: Geometry = Geometry {
+        page: PX,
+        frame: FRAME,
+        cells: CELLS,
+    };
 
-    /// What a run is started as: its generation, its pixels and cells, and
-    /// the look pages are asked for.
+    /// What a run is started as: its generation, its page, frame and cells,
+    /// and the look pages are asked for.
     #[derive(Clone, Copy)]
     struct RunAs {
         generation: u64,
-        geometry: ((u32, u32), (u16, u16)),
+        geometry: Geometry,
         dark: Option<bool>,
     }
 
@@ -399,7 +559,7 @@ mod cases {
         fn default() -> Self {
             Self {
                 generation: GENERATION,
-                geometry: (PX, CELLS),
+                geometry: GEOMETRY,
                 dark: None,
             }
         }
@@ -678,7 +838,7 @@ mod cases {
     }
 
     fn frames_are_acked_only_after_delivery() {
-        let h = start("acks", "", false);
+        let h = start("acks", "acked", false);
         h.accept.store(false, Ordering::SeqCst);
         // the first frame is offered and refused, and offered again
         for _ in 0..3 {
@@ -846,7 +1006,7 @@ mod cases {
         let run = run::start(
             1,
             START.to_owned(),
-            (PX, CELLS),
+            GEOMETRY,
             None,
             Box::new(move || Ok(launch)),
             Box::new(move |msg| tx.try_send(msg).is_ok()),
@@ -1074,7 +1234,8 @@ mod cases {
         h.page("https://history.example/10");
         h.call(BrowserCall::Resize {
             generation: g,
-            px: (400, 300),
+            page: (400, 300),
+            frame: (40, 30),
             cells: (40, 15),
         });
         // a call for another generation names a browser this run is not
@@ -1143,7 +1304,9 @@ mod cases {
         let screencasts = sent(&log, "Page.startScreencast");
         assert_eq!(screencasts[0]["params"]["format"], "jpeg");
         assert_eq!(screencasts[0]["params"]["quality"], 70);
-        assert_eq!(screencasts[1]["params"]["maxWidth"], 400);
+        assert_eq!(screencasts[0]["params"]["maxWidth"], 80);
+        assert_eq!(screencasts[1]["params"]["maxWidth"], 40);
+        assert_eq!(screencasts[1]["params"]["maxHeight"], 30);
         assert!(
             !log.iter()
                 .any(|line| line["params"]["key"] == "x" || line["params"]["text"] == "x"),
@@ -1161,7 +1324,7 @@ mod cases {
             .filter_map(|line| line["method"].as_str())
             .collect();
         let at = |method: &str| methods.iter().position(|m| *m == method).unwrap();
-        assert!(at("Target.createTarget") < at("Target.attachToTarget"));
+        assert!(at("Target.setDiscoverTargets") < at("Target.attachToTarget"));
         assert_eq!(
             sent(&log, "Target.attachToTarget")[0]["params"]["flatten"],
             true
@@ -1233,6 +1396,13 @@ mod cases {
         });
         // the bell is dropped from the title
         h.page_titled("https://bell.example/", "ringhttps://bell.example/");
+        // a fragment on a page loaded anew stays in the address, and the
+        // title is that page's own
+        h.call(BrowserCall::Navigate {
+            generation: GENERATION,
+            url: "https://start.example/#x".to_owned(),
+        });
+        h.page_titled("https://start.example/#x", &format!("title of {START}"));
         h.close();
     }
 
@@ -1327,7 +1497,8 @@ mod cases {
         ));
         let Some(&BrowserCall::Start {
             generation,
-            px,
+            page,
+            frame,
             cells,
             dark,
             ..
@@ -1340,7 +1511,7 @@ mod cases {
             "",
             RunAs {
                 generation,
-                geometry: (px, cells),
+                geometry: Geometry { page, frame, cells },
                 dark,
             },
         );
@@ -1639,6 +1810,238 @@ mod cases {
         h.close();
     }
 
+    /// The `Start` the tile sends for a page opened in a `width` by
+    /// `height` terminal with no picture protocol and no reported cell.
+    fn opened_on_a_plain_terminal(width: u16, height: u16) -> BrowserCall {
+        use view_core::model::Model;
+        use view_core::msg::Effect;
+        use view_core::update::update;
+
+        let mut m = Model::new();
+        let _ = update(&mut m, Msg::Resized { width, height });
+        update(
+            &mut m,
+            Msg::FeatureInvoke {
+                generation: None,
+                feature: "browser".to_owned(),
+                verb: format!("open {START}"),
+            },
+        )
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Browser(call @ BrowserCall::Start { .. }) => Some(call),
+            _ => None,
+        })
+        .unwrap()
+    }
+
+    /// Waits for the run to say the browser draws the page and for a frame
+    /// of it, answering the frame's width and height.
+    fn drawn(h: &Harness) -> (u32, u32) {
+        let mut visible = false;
+        let mut size = None;
+        h.next("the page drawn", |msg| {
+            match msg {
+                Msg::BrowserVisible {
+                    generation,
+                    visible: v,
+                } if *generation == h.generation => visible = *v,
+                Msg::BrowserFrame { generation, frame } if *generation == h.generation => {
+                    size = Some((frame.image.width, frame.image.height));
+                }
+                _ => {}
+            }
+            size.filter(|_| visible)
+        })
+    }
+
+    /// Navigates to a barrier page and answers how many frames arrived
+    /// before it showed.
+    fn frames_before_barrier(h: &Harness, n: u32) -> usize {
+        let barrier = format!("https://barrier.example/{n}");
+        h.call(BrowserCall::Navigate {
+            generation: h.generation,
+            url: barrier.clone(),
+        });
+        let mut frames = 0;
+        h.next("the barrier page", |msg| match msg {
+            Msg::BrowserFrame { .. } => {
+                frames += 1;
+                None
+            }
+            Msg::BrowserPage { url, .. } if *url == barrier => Some(()),
+            _ => None,
+        });
+        frames
+    }
+
+    fn a_terminal_without_pictures_shows_a_page_laid_out_at_a_real_size() {
+        // the tile a 120 by 40 terminal opens draws two half-block pixels
+        // a cell
+        let BrowserCall::Start {
+            generation,
+            page,
+            frame,
+            cells,
+            dark,
+            ..
+        } = opened_on_a_plain_terminal(120, 40)
+        else {
+            unreachable!()
+        };
+        let (columns, rows) = (u32::from(cells.0), u32::from(cells.1));
+        assert_eq!(frame, (columns, rows * 2), "half blocks");
+        assert_eq!(page, (columns * 10, rows * 20), "ten by twenty a cell");
+        let h = start_as(
+            "plain",
+            "",
+            RunAs {
+                generation,
+                geometry: Geometry { page, frame, cells },
+                dark,
+            },
+        );
+        let (width, height) = drawn(&h);
+        assert!(width <= frame.0 && height <= frame.1, "{width} by {height}");
+        let log = h.barrier(1);
+        let window = format!("--window-size={},{}", page.0, page.1);
+        assert!(h.argv().contains(&window), "{:?}", h.argv());
+        let metrics = sent(&log, "Emulation.setDeviceMetricsOverride");
+        assert_eq!(
+            (
+                &metrics[0]["params"]["width"],
+                &metrics[0]["params"]["height"]
+            ),
+            (&page.0.into(), &page.1.into())
+        );
+        let screencast = sent(&log, "Page.startScreencast");
+        assert_eq!(
+            (
+                &screencast[0]["params"]["maxWidth"],
+                &screencast[0]["params"]["maxHeight"]
+            ),
+            (&frame.0.into(), &frame.1.into())
+        );
+        h.close();
+    }
+
+    fn a_page_the_browser_holds_hidden_is_reported_and_drawn_once_large_enough() {
+        // a page laid out at the tile's half-block drawing pixels, which
+        // is under the fake's visible side
+        let small = Geometry {
+            page: (80, 48),
+            frame: (80, 48),
+            cells: (80, 24),
+        };
+        let h = start_as(
+            "hidden",
+            "",
+            RunAs {
+                geometry: small,
+                ..RunAs::default()
+            },
+        );
+        h.next("the page reported hidden", |msg| match msg {
+            Msg::BrowserVisible {
+                visible: false,
+                generation,
+            } if *generation == GENERATION => Some(()),
+            Msg::BrowserVisible { visible: true, .. } => panic!("a page under the floor was drawn"),
+            _ => None,
+        });
+        assert_eq!(
+            frames_before_barrier(&h, 1),
+            0,
+            "a hidden page sent a frame"
+        );
+        h.call(BrowserCall::Resize {
+            generation: GENERATION,
+            page: (800, 480),
+            frame: (80, 48),
+            cells: (80, 24),
+        });
+        let _ = drawn(&h);
+        h.close();
+    }
+
+    fn the_title_becomes_the_pages_own_once_it_has_loaded() {
+        let h = start("title", "late-host", false);
+        let own = format!("title of {START}");
+        h.page_titled(START, &own);
+        let log = h.log();
+        let at = |method: &str| log.iter().position(|line| line["method"] == method);
+        assert!(
+            at("Page.navigate") < at("Page.getNavigationHistory"),
+            "{log:?}"
+        );
+        assert!(
+            sent(&log, "Runtime.evaluate").is_empty(),
+            "the title was read by running the page's script"
+        );
+        // the browser says the host again after the title arrived: the
+        // tile keeps the page's own title
+        let barrier = "https://barrier.example/1";
+        h.call(BrowserCall::Navigate {
+            generation: GENERATION,
+            url: barrier.to_owned(),
+        });
+        let barrier_title = format!("title of {barrier}");
+        let mut titles = Vec::new();
+        h.next("the barrier page under its own title", |msg| match msg {
+            Msg::BrowserPage { url, title, .. } if url == START => {
+                titles.push(title.clone());
+                None
+            }
+            Msg::BrowserPage { url, title, .. } if url == barrier && *title == barrier_title => {
+                Some(())
+            }
+            _ => None,
+        });
+        assert!(
+            titles.iter().all(|title| *title == own),
+            "the host replaced the page's own title: {titles:?}"
+        );
+        h.close();
+    }
+
+    fn only_the_page_the_browser_opened_at_start_is_shown() {
+        let h = start("targets", "", false);
+        h.page(START);
+        let log = h.barrier(1);
+        assert!(
+            sent(&log, "Target.createTarget").is_empty(),
+            "a second page was opened: {log:?}"
+        );
+        let attached: Vec<&Value> = sent(&log, "Target.attachToTarget")
+            .iter()
+            .map(|line| &line["params"]["targetId"])
+            .collect();
+        assert_eq!(attached, ["T1"], "{log:?}");
+        assert!(
+            sent(&log, "Target.closeTarget").is_empty(),
+            "a page no page of the tile's opened was closed: {log:?}"
+        );
+        h.close();
+        // a tab the browser restored is reported first, and is not the
+        // page it opened for the tile
+        let h = start("restored", "restored", false);
+        h.page(START);
+        let log = h.barrier(1);
+        let attached: Vec<&Value> = sent(&log, "Target.attachToTarget")
+            .iter()
+            .map(|line| &line["params"]["targetId"])
+            .collect();
+        assert_eq!(attached, ["T1"], "{log:?}");
+        h.close();
+        // a browser that opened no page at start is asked for one
+        let h = start("no-start-page", "no-start-page", false);
+        h.page(START);
+        let log = h.log();
+        assert_eq!(sent(&log, "Target.createTarget").len(), 1, "{log:?}");
+        assert_eq!(sent(&log, "Target.attachToTarget").len(), 1, "{log:?}");
+        h.close();
+    }
+
     /// Runs every case named on the command line, or every case, one at a
     /// time, the way libtest prints them.
     pub(crate) fn run_all() {
@@ -1756,6 +2159,22 @@ mod cases {
             (
                 "a_theme_change_reaches_the_open_page_without_a_restart",
                 a_theme_change_reaches_the_open_page_without_a_restart,
+            ),
+            (
+                "a_terminal_without_pictures_shows_a_page_laid_out_at_a_real_size",
+                a_terminal_without_pictures_shows_a_page_laid_out_at_a_real_size,
+            ),
+            (
+                "a_page_the_browser_holds_hidden_is_reported_and_drawn_once_large_enough",
+                a_page_the_browser_holds_hidden_is_reported_and_drawn_once_large_enough,
+            ),
+            (
+                "the_title_becomes_the_pages_own_once_it_has_loaded",
+                the_title_becomes_the_pages_own_once_it_has_loaded,
+            ),
+            (
+                "only_the_page_the_browser_opened_at_start_is_shown",
+                only_the_page_the_browser_opened_at_start_is_shown,
             ),
         ];
         let args: Vec<String> = std::env::args().skip(1).collect();
