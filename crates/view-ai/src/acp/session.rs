@@ -1,7 +1,7 @@
 //! The agent session: one child process, one tokio runtime, and the two
 //! calls the rest of the editor makes against it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -452,8 +452,8 @@ pub trait AgentAdapter: Send + Sync {
 ///
 /// [`ClaudeCodeAdapter::new`] takes `pinned_version`/`binary_path` as given,
 /// for a caller that already has both (a test, or a hand-configured
-/// command). [`ClaudeCodeAdapter::provisioned`] is the real path: it
-/// resolves both from `provision::ensure_adapter`'s own verified,
+/// command). [`ClaudeCodeAdapter::provisioned_from`] is the real path: it
+/// resolves both from `provision::ensure_adapter_from`'s own verified,
 /// extracted output instead of a hand-typed value that could drift from
 /// what was actually provisioned.
 pub struct ClaudeCodeAdapter {
@@ -477,21 +477,21 @@ impl ClaudeCodeAdapter {
     /// The real `claude-code` adapter, provisioned end to end: resolves
     /// `node` from `PATH` (the pinned release is an npm package, run under
     /// Node.js, not a standalone executable), ensures the pinned tarball is
-    /// downloaded, verified, and extracted via
-    /// [`crate::ensure_adapter`], and returns an adapter whose
-    /// [`AgentAdapter::command`] is `node <extracted entry script>` --
-    /// something [`AiSession::spawn`] can actually launch, not a path to
-    /// the tarball itself. The node check runs before the download: an
-    /// adapter this build cannot run has no reason to fetch anything first.
+    /// verified and extracted via [`crate::ensure_adapter_from`] (taken from
+    /// `bundled_root` when a release ships it there, else from the cache or
+    /// a download), and returns an adapter whose [`AgentAdapter::command`]
+    /// is `node <extracted entry script>`, which [`AiSession::spawn`]
+    /// launches. The node check runs first: an adapter this build cannot run
+    /// has no reason to fetch or unpack anything.
     ///
     /// # Errors
     ///
     /// Returns [`crate::ProvisionError::NodeNotFound`] if no `node` is on
     /// `PATH`, and any other [`crate::ProvisionError`] variant
-    /// [`crate::ensure_adapter`] can return.
-    pub fn provisioned() -> Result<Self, crate::ProvisionError> {
+    /// [`crate::ensure_adapter_from`] can return.
+    pub fn provisioned_from(bundled_root: Option<&Path>) -> Result<Self, crate::ProvisionError> {
         let node = crate::provision::resolve_node()?;
-        let entry_path = crate::ensure_adapter("claude-code")?;
+        let (entry_path, _) = crate::ensure_adapter_from("claude-code", bundled_root)?;
         let pinned_version = crate::pinned_version("claude-code").unwrap_or("unknown");
         Ok(Self {
             pinned_version: pinned_version.to_string(),

@@ -394,7 +394,7 @@ fn view_doctor_ai_downloads_and_installs_nothing() {
     );
     assert!(
         said.lines()
-            .any(|line| line.contains(" adapter ") && line.ends_with("not on this machine yet")),
+            .any(|line| line.contains(" adapter ") && line.ends_with("fetched on first use")),
         "{said}"
     );
     // the run's cache home is where the adapter would be downloaded to

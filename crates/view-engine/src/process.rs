@@ -112,6 +112,7 @@ impl BundledEngine {
     /// <prefix>/bin/view              the running executable
     /// <prefix>/libexec/view/nvim     the pinned engine
     /// <prefix>/libexec/view/share/nvim/runtime
+    /// <prefix>/libexec/view/adapters/  the pinned agent adapter's tarball
     /// ```
     ///
     /// Both halves must be present. A binary with no runtime beside it
@@ -120,10 +121,31 @@ impl BundledEngine {
     /// rather than replacing it with a crippled bundled one.
     #[must_use]
     pub fn resolve_from(exe: &Path) -> Option<Self> {
-        let engine = exe.parent()?.parent()?.join("libexec").join("view");
+        let engine = Self::libexec_from(exe)?;
         let bin = engine.join(bundled_engine_file_name());
         let runtime = engine.join("share").join("nvim").join("runtime");
         (bin.is_file() && runtime.is_dir()).then_some(Self { bin, runtime })
+    }
+
+    /// `<prefix>/libexec/view` for the executable at `exe`, the folder of
+    /// the layout above that a release ships everything beside the binary
+    /// in, whether or not it exists. An `exe` that is a symbolic link is
+    /// resolved first, so a `bin/view` linked in from another prefix finds
+    /// the layout beside the file the link names. A link that resolves to
+    /// nothing is read as given.
+    #[must_use]
+    pub fn libexec_from(exe: &Path) -> Option<PathBuf> {
+        // Unix only: `canonicalize` on Windows answers a verbatim `\\?\`
+        // path, a spelling no other path handed to the engine uses.
+        #[cfg(unix)]
+        let target = exe
+            .is_symlink()
+            .then(|| std::fs::canonicalize(exe).ok())
+            .flatten();
+        #[cfg(not(unix))]
+        let target: Option<PathBuf> = None;
+        let exe = target.as_deref().unwrap_or(exe);
+        Some(exe.parent()?.parent()?.join("libexec").join("view"))
     }
 }
 
@@ -3966,6 +3988,27 @@ mod config_tests {
             PathBuf::from("nvim"),
             "the fallback a build with no layout lands on is not the PATH \
              lookup"
+        );
+    }
+
+    /// A `bin/view` linked in from another prefix (Homebrew's shape) finds
+    /// the layout beside the file the link names, the engine and the
+    /// adapters folder alike. Paths are resolved and nothing is run.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_executable_resolves_the_layout_beside_its_target() {
+        let real = view_test_support::ScratchDir::new("bundled-link-target").unwrap();
+        let exe = plant_layout(&real, true);
+        let linked = view_test_support::ScratchDir::new("bundled-link").unwrap();
+        std::fs::create_dir_all(linked.join("bin")).unwrap();
+        let link = linked.join("bin").join("view");
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        let engine = std::fs::canonicalize(real.join("libexec").join("view")).unwrap();
+
+        assert_eq!(BundledEngine::libexec_from(&link), Some(engine.clone()));
+        assert_eq!(
+            BundledEngine::resolve_from(&link).map(|layout| layout.bin),
+            Some(engine.join(bundled_engine_file_name()))
         );
     }
 

@@ -24,6 +24,7 @@ pub(crate) use live::{live, AgentSession, Launch, SessionFacts, Takeover};
 
 pub(crate) use tiles::{
     printable_notice, printable_url, Adapter, AgentFacts, Libmpv, Machine, MediaFacts, Named,
+    SourceFailure,
 };
 pub(crate) use variables::{Shows, State, VariableFacts};
 
@@ -674,10 +675,13 @@ mod tests {
     fn the_facts_no_test_can_drive_call_what_the_session_calls() {
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let tiles = production(&crates.join("view/src/doctor/facts/tiles.rs"));
+        let joined = |code: &str| code.split_whitespace().collect::<String>();
+        let tiles = joined(&tiles);
         for call in [
             "crate::media::pane::installed()",
             "crate::media::pane::library_api_version()",
             "view_ai::adapter_is_ready(id)",
+            "view_ai::adapter_source(id,crate::ai_worker::bundled_adapters().as_deref()",
         ] {
             assert!(tiles.contains(call), "the doctor does not call {call}");
         }
@@ -687,6 +691,13 @@ mod tests {
         assert!(pane.contains("library().map(Lib::api_version)"), "pane.rs");
         let worker = production(&crates.join("view/src/ai_worker.rs"));
         assert!(worker.contains("adapter_is_ready("), "ai_worker.rs");
+        let worker = joined(&worker);
+        for call in [
+            "provisioned_from(bundled_adapters().as_deref())",
+            "adapter_source(id,bundled_adapters().as_deref())",
+        ] {
+            assert!(worker.contains(call), "ai_worker.rs does not call {call}");
+        }
         let mut deciding = Vec::new();
         for dir in ["view/src", "view-native/src"] {
             let mut stack = vec![crates.join(dir)];

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# The release archive's layout is spelled here and nowhere else on the
-# producing side: these three paths are what BundledEngine::resolve_from
-# reads beside an installed executable, so a move here that is not mirrored
-# there ships an editor that silently spawns whatever nvim the machine
-# happens to carry.
+# Stages and archives a release: the view binary, the pinned engine and its
+# runtime, and the pinned agent adapter tarball. The layout is spelled here
+# and nowhere else on the producing side: these paths are what
+# BundledEngine::resolve_from and view-ai's bundled adapter lookup read beside
+# an installed executable, so a move here that is not mirrored there ships an
+# editor that silently spawns whatever nvim the machine happens to carry, or
+# fetches an adapter it was shipped with.
 set -euo pipefail
 
 cd -- "$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -11,6 +13,9 @@ cd -- "$(cd -- "$(dirname -- "$0")/.." && pwd)"
 BIN_DIR="bin"
 ENGINE_DIR="libexec/view"
 RUNTIME_DIR="libexec/view/share/nvim/runtime"
+# view-ai's BUNDLED_ADAPTERS under the engine folder: where the binary looks
+# for the pinned agent adapter tarball before it fetches one.
+ADAPTER_DIR="libexec/view/adapters"
 
 # The engine's own tarball keeps its binary under `bin/` and its treesitter
 # parsers under `lib/nvim/parser`, and nvim derives the second from its own
@@ -91,6 +96,29 @@ stage() {
     echo "PACKAGE FAIL: the bundle ships no treesitter parsers" >&2
     return 1
   fi
+  stage_adapter "$root"
+}
+
+# The tarball is fetched and checked by view-fetch-adapter, which carries
+# the pin and writes it under the name the binary reads, so this script names
+# no URL, no checksum and no file name: it keeps the name it is handed. The
+# release workflow asks the staged binary whether it finds the tarball, which
+# is what proves the two names agree. A named tarball that is not on disk
+# fails the way a named engine prefix does. Unset, there is nothing to fall
+# back to, so the bundle ships without one and the binary fetches it on first
+# use; the release workflow refuses to stage with it unset.
+stage_adapter() {
+  local root="$1"
+  if [ -z "${VIEW_ADAPTER_TARBALL:-}" ]; then
+    echo "PACKAGE NOTE: VIEW_ADAPTER_TARBALL is unset, so this bundle carries no agent adapter; view fetches it on first use" >&2
+    return 0
+  fi
+  [ -f "$VIEW_ADAPTER_TARBALL" ] || {
+    echo "PACKAGE FAIL: no adapter tarball at '$VIEW_ADAPTER_TARBALL'" >&2
+    return 1
+  }
+  mkdir -p "$root/$ADAPTER_DIR"
+  cp "$VIEW_ADAPTER_TARBALL" "$root/$ADAPTER_DIR/"
 }
 
 archive() {
@@ -116,7 +144,7 @@ case "${1:-}" in
   (archive) archive "${2:?root}" "${3:?output path}" ;;
   (*)
     echo "usage: $0 asset <target>" >&2
-    echo "       $0 stage <target> <view-binary> <root>" >&2
+    echo "       [VIEW_ADAPTER_TARBALL=<tarball>] $0 stage <target> <view-binary> <root>" >&2
     echo "       $0 archive <root> <output-path>" >&2
     exit 2
     ;;

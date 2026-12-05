@@ -210,7 +210,7 @@ pub fn run_view_with(
     vars: &[(&str, &std::ffi::OsStr)],
 ) -> std::process::Output {
     let view = env!("CARGO_BIN_EXE_view");
-    let mut cmd = match wrapper {
+    let cmd = match wrapper {
         Some(wrapper) => {
             let mut cmd = Command::new(wrapper);
             cmd.arg(view);
@@ -218,6 +218,31 @@ pub fn run_view_with(
         }
         None => Command::new(view),
     };
+    run_isolated(cmd, home, args, budget, vars)
+}
+
+/// [`run_view_with`] for the view binary at `program`, such as a copy a
+/// release layout carries.
+#[cfg(unix)]
+pub fn run_program_with(
+    program: &Path,
+    home: &ScratchDir,
+    args: &[&std::ffi::OsStr],
+    budget: Duration,
+    vars: &[(&str, &std::ffi::OsStr)],
+) -> std::process::Output {
+    run_isolated(Command::new(program), home, args, budget, vars)
+}
+
+/// `cmd` with `args`, run the way [`run_view_with`] describes.
+#[cfg(unix)]
+fn run_isolated(
+    mut cmd: Command,
+    home: &ScratchDir,
+    args: &[&std::ffi::OsStr],
+    budget: Duration,
+    vars: &[(&str, &std::ffi::OsStr)],
+) -> std::process::Output {
     cmd.args(args)
         .current_dir(home.path())
         .env("HOME", home.path())

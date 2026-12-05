@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use view_ai::{AgentSpec, RuntimePresence};
+use view_ai::{AdapterSource, AgentSpec, ProvisionError, RuntimePresence};
 use view_native::browser::detect::Detection;
 use view_native::config::ResolvedConfig;
 
@@ -156,7 +156,37 @@ pub(crate) enum Adapter {
         version: &'static str,
         /// Whether it is already downloaded and installed on this machine.
         ready: bool,
+        /// Where a session would take its tarball from, or why that could
+        /// not be told.
+        source: Result<AdapterSource, SourceFailure>,
     },
+}
+
+/// Why the doctor could not tell where a pinned adapter comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SourceFailure {
+    /// The tarball bundled with this install is refused.
+    Refused {
+        /// The bundled tarball.
+        path: PathBuf,
+        /// What is wrong with it, without its contents.
+        reason: String,
+    },
+    /// No cache folder can be found to unpack the adapter into.
+    NoCacheFolder,
+    /// Anything else, in provisioning's own words.
+    Other(String),
+}
+
+impl SourceFailure {
+    /// The failure `err` is.
+    fn of(err: ProvisionError) -> Self {
+        match err {
+            ProvisionError::BundledRefused { path, reason } => Self::Refused { path, reason },
+            ProvisionError::NoCacheDir => Self::NoCacheFolder,
+            other => Self::Other(other.to_string()),
+        }
+    }
 }
 
 /// The agent the `[ai]` table names and what it needs to run.
@@ -187,6 +217,11 @@ pub(crate) fn agent(machine: &Machine, spec: &AgentSpec, unreadable: Option<Stri
                     package,
                     version,
                     ready: view_ai::adapter_is_ready(id),
+                    source: view_ai::adapter_source(
+                        id,
+                        crate::ai_worker::bundled_adapters().as_deref(),
+                    )
+                    .map_err(SourceFailure::of),
                 },
                 _ => Adapter::Unknown,
             };
@@ -332,6 +367,30 @@ mod tests {
             .map(|(name, value)| ((*name).to_owned(), value.as_os_str().to_owned()))
             .collect();
         move |name| vars.get(name).cloned()
+    }
+
+    #[test]
+    fn a_source_failure_keeps_which_failure_it_was() {
+        let path = PathBuf::from("/opt/view/libexec/view/adapters/a.tgz");
+        assert_eq!(
+            SourceFailure::of(ProvisionError::BundledRefused {
+                path: path.clone(),
+                reason: "could not be read".to_owned(),
+            }),
+            SourceFailure::Refused {
+                path,
+                reason: "could not be read".to_owned(),
+            }
+        );
+        assert_eq!(
+            SourceFailure::of(ProvisionError::NoCacheDir),
+            SourceFailure::NoCacheFolder
+        );
+        let unknown = ProvisionError::UnknownAdapter {
+            id: "gemini".to_owned(),
+        };
+        let words = unknown.to_string();
+        assert_eq!(SourceFailure::of(unknown), SourceFailure::Other(words));
     }
 
     #[test]

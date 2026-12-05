@@ -25,15 +25,15 @@
 //! `claude-code` ACP agent ships as TypeScript run under `node`, not a
 //! compiled per-target binary), which is why the one row below carries a
 //! literal URL rather than one built from `{os}`/`{arch}` substitution --
-//! [`ensure_adapter`] still performs that substitution unconditionally, so
+//! [`ensure_adapter_from`] still performs that substitution unconditionally, so
 //! a future row for a real cross-compiled release needs no change to the
 //! resolution path, only a template that actually contains the tokens.
 //! Because the artifact is an npm tarball rather than a standalone
 //! executable, provisioning does not stop at a verified download:
-//! [`ensure_adapter`] also extracts it into a versioned cache directory and
+//! [`ensure_adapter_from`] also extracts it into a versioned cache directory and
 //! returns the path to the package's own declared entry script (the
 //! registry's `bin` field, `dist/index.js`, prefixed with the npm tarball's
-//! own `package/` root), which [`crate::ClaudeCodeAdapter::provisioned`]
+//! own `package/` root), which [`crate::ClaudeCodeAdapter::provisioned_from`]
 //! then runs under a `node` resolved from `PATH`.
 //!
 //! An npm tarball carries a package's own files and none of the packages it
@@ -73,7 +73,7 @@ use crate::trust::env_dir;
 // threshold is a lint failure here too, not a review note.
 const _: () = assert!(std::mem::size_of::<ProvisionError>() <= 128);
 
-/// Everything that can stop [`ensure_adapter`] from returning a verified,
+/// Everything that can stop [`ensure_adapter_from`] from returning a verified,
 /// runnable path.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -98,14 +98,14 @@ pub enum ProvisionError {
     /// The downloaded (or previously cached) tarball bytes do not hash to
     /// the pinned checksum -- a corrupted transfer, a tampered cache file,
     /// or a release that moved out from under its pin. Never launched:
-    /// this is the one variant [`ensure_adapter`]'s own doc calls a hard
+    /// this is the one variant [`ensure_adapter_from`]'s own doc calls a hard
     /// error, not a warning.
     #[error(
-        "adapter `{id}` failed checksum verification: expected {expected}, got {actual} \
-         (cache path: {}). Delete that file to force a clean re-download; if the mismatch \
-         recurs against a fresh download, the release has moved out from under its pin and must \
-         be re-pinned against a freshly captured checksum, not worked around",
-        cache_path.display()
+        "adapter `{id}` failed checksum verification: expected {expected}, got {actual}. \
+         Nothing was written{}. If the mismatch recurs against a fresh download, the release \
+         has moved out from under its pin and must be re-pinned against a freshly captured \
+         checksum",
+        cached_advice(cache_path.as_deref())
     )]
     ChecksumMismatch {
         /// The adapter id being provisioned.
@@ -114,8 +114,24 @@ pub enum ProvisionError {
         expected: String,
         /// The checksum the bytes actually hashed to.
         actual: String,
-        /// Where the tarball is (or would be) cached.
-        cache_path: PathBuf,
+        /// The cached tarball that also failed the check before the
+        /// download, where there was one.
+        cache_path: Option<PathBuf>,
+    },
+    /// The tarball bundled with this install could not be read, or does not
+    /// hash to the pinned checksum. Never launched and never replaced by a
+    /// download: a bundle that fails the check is a damaged or altered
+    /// install, and only reinstalling it repairs that.
+    #[error(
+        "the adapter bundled with this install, {}, {reason}. Reinstall view from its \
+         release archive",
+        path.display()
+    )]
+    BundledRefused {
+        /// The bundled tarball.
+        path: PathBuf,
+        /// What was wrong with it, without its contents.
+        reason: String,
     },
     /// The tarball unpacked without error, but the pin's own declared
     /// [`AdapterPin::entry`] was not among the extracted files -- the
@@ -199,7 +215,7 @@ pub enum ProvisionError {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub struct AdapterPin {
-    /// The stable id [`ensure_adapter`] is called with, and the same id
+    /// The stable id [`ensure_adapter_from`] is called with, and the same id
     /// [`AgentAdapter::id`](crate::AgentAdapter::id) reports once a session
     /// is running -- the two must never drift, since a caller that
     /// provisioned one id and then launched a different one would silently
@@ -222,7 +238,7 @@ pub struct AdapterPin {
     /// The registry-declared entry point inside the extracted tarball --
     /// for an npm package, its own `package/` root plus the `bin` field's
     /// relative path (`package/dist/index.js` for `claude-code`).
-    /// [`ensure_adapter`] resolves this against the extraction directory
+    /// [`ensure_adapter_from`] resolves this against the extraction directory
     /// and returns that path.
     pub entry: &'static str,
     /// The `package-lock.json` captured against this exact release, embedded
@@ -270,7 +286,7 @@ const fn url_is_https(url: &str) -> bool {
 
 // Enforced at the table, not inside `resolved_url`/`download`: the tests
 // legitimately serve `http://` from a loopback stub server through the
-// same `resolve_in` production code uses, so a runtime check on every
+// same `resolve_from` production code uses, so a runtime check on every
 // `AdapterPin` would have to special-case test pins. A compile-time table
 // assertion applies only to what this build actually ships -- a maintainer
 // who pins an `http://` URL by mistake gets a build failure, not a
@@ -304,7 +320,18 @@ pub const NODE_REMEDY: &str = "node was not found on PATH; the claude-code adapt
 pub const NPM_REMEDY: &str = "npm was not found on PATH; the claude-code adapter's own \
      dependencies are installed with it. Ensure the `npm` that ships with Node.js is on PATH";
 
-/// The npm package `ensure_adapter(id)` would download, as its pinned
+/// What a checksum mismatch says about the cached tarball at `cached`, where
+/// one was read before the download.
+fn cached_advice(cached: Option<&Path>) -> String {
+    cached.map_or_else(String::new, |path| {
+        format!(
+            " (cache path: {}). Delete that file to force a clean re-download",
+            path.display()
+        )
+    })
+}
+
+/// The npm package `ensure_adapter_from(id, ..)` would download, as its pinned
 /// tarball's file name spells it, without touching the network or the
 /// filesystem.
 #[must_use]
@@ -316,49 +343,114 @@ pub fn pinned_package(id: &str) -> Option<&'static str> {
         .strip_suffix('-')
 }
 
-/// The pinned version `ensure_adapter(id)` would provision, without
+/// The pinned version `ensure_adapter_from(id, ..)` would provision, without
 /// touching the network or the filesystem -- the metadata half of the seam
-/// [`ClaudeCodeAdapter::provisioned`](crate::ClaudeCodeAdapter::provisioned)
+/// [`ClaudeCodeAdapter::provisioned_from`](crate::ClaudeCodeAdapter::provisioned_from)
 /// needs, so its `pinned_version` field is read from the same row
-/// `ensure_adapter` resolves against rather than a second, hand-typed
+/// `ensure_adapter_from` resolves against rather than a second, hand-typed
 /// literal that could drift from it.
 #[must_use]
 pub fn pinned_version(id: &str) -> Option<&'static str> {
     lookup(id).map(|pin| pin.version)
 }
 
-/// Resolves `id` to a local, verified, extracted entry script path: returns
-/// the cached path if already downloaded, checksum-verified, and extracted,
-/// otherwise downloads, verifies, extracts, and caches under the platform
-/// cache dir before returning. Never returns a path backed by a tarball
-/// whose checksum doesn't match, or by an extraction that no longer matches
-/// what was extracted -- a corrupted or tampered download, or a corrupted
-/// extracted tree, is a hard error or a silent re-extraction, never a
-/// blindly trusted stale path.
+/// Where a provisioned adapter's tarball came from.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterSource {
+    /// Shipped with this install, beside the binary.
+    Bundled,
+    /// Already fetched into the platform cache on an earlier run.
+    Cache,
+    /// Fetched from the pinned URL, or fetched on first use when the answer
+    /// comes from [`adapter_source`].
+    Downloaded,
+}
+
+/// The folder under a release's `libexec/view` that carries the adapter
+/// tarballs the release ships.
+pub const BUNDLED_ADAPTERS: &str = "adapters";
+
+/// The path `id`'s tarball has inside `bundled_root`, a release's
+/// [`BUNDLED_ADAPTERS`] folder, or `None` for an id this build has no pin
+/// for. Touches nothing on disk.
+#[must_use]
+pub fn bundled_tarball(id: &str, bundled_root: &Path) -> Option<PathBuf> {
+    lookup(id).map(|pin| bundled_tarball_in(pin, bundled_root))
+}
+
+/// Resolves `id` to a local, verified, extracted entry script path, and says
+/// where its tarball came from.
+///
+/// A tarball in `bundled_root` (a release's [`BUNDLED_ADAPTERS`] folder) is
+/// checked against the pin and used with no download. A bundled tarball that
+/// fails the check is refused, and no download stands in for it. With no
+/// bundled tarball, the platform cache answers, then a download from the
+/// pinned URL. Every tarball is checked against the same pin before it is
+/// unpacked, and an extraction that no longer matches its stamp is unpacked
+/// again.
 ///
 /// # Errors
 ///
 /// Returns [`ProvisionError::UnknownAdapter`] if `id` names no compile-time
-/// row, [`ProvisionError::NoCacheDir`] if no platform cache directory can
-/// be resolved, [`ProvisionError::Download`] if the network request fails,
-/// [`ProvisionError::ChecksumMismatch`] if the downloaded (or a corrupted
-/// cached) tarball's hash does not match the pin,
+/// row, [`ProvisionError::BundledRefused`] if the bundled tarball cannot be
+/// read or fails the check, [`ProvisionError::NoCacheDir`] if no platform
+/// cache directory can be resolved, [`ProvisionError::Download`] if the
+/// network request fails, [`ProvisionError::ChecksumMismatch`] if the
+/// downloaded tarball's hash does not match the pin,
 /// [`ProvisionError::Extract`] if the tarball cannot be unpacked,
 /// [`ProvisionError::EntryMissing`] if the pin's declared entry is absent
 /// from the extracted tree, and [`ProvisionError::Write`] if the verified
 /// bytes cannot be cached to disk.
-pub fn ensure_adapter(id: &str) -> Result<PathBuf, ProvisionError> {
-    let pin = lookup(id).ok_or_else(|| ProvisionError::UnknownAdapter { id: id.to_string() })?;
-    resolve(pin)
+pub fn ensure_adapter_from(
+    id: &str,
+    bundled_root: Option<&Path>,
+) -> Result<(PathBuf, AdapterSource), ProvisionError> {
+    resolve_from(known(id)?, bundled_root, &cache_root()?)
+}
+
+/// Where [`ensure_adapter_from`] would take `id`'s tarball from, by the same
+/// checks: [`AdapterSource::Downloaded`] means it is fetched on first use.
+/// Reads and hashes files; it writes, downloads and installs nothing.
+///
+/// # Errors
+///
+/// [`ProvisionError::UnknownAdapter`], [`ProvisionError::BundledRefused`] and
+/// [`ProvisionError::NoCacheDir`], as [`ensure_adapter_from`] returns them.
+pub fn adapter_source(
+    id: &str,
+    bundled_root: Option<&Path>,
+) -> Result<AdapterSource, ProvisionError> {
+    adapter_source_in(known(id)?, bundled_root, cache_root)
+}
+
+/// Downloads `id`'s pinned tarball, checks it against the pin, and writes it
+/// into `folder` under the name a release's [`BUNDLED_ADAPTERS`] folder
+/// carries it by, returning that path. This is how a release obtains the
+/// tarball it ships.
+///
+/// # Errors
+///
+/// [`ProvisionError::UnknownAdapter`], [`ProvisionError::Download`],
+/// [`ProvisionError::ChecksumMismatch`] (nothing is written), and
+/// [`ProvisionError::Write`].
+pub fn fetch_pinned_tarball(id: &str, folder: &Path) -> Result<PathBuf, ProvisionError> {
+    fetch_in(known(id)?, folder)
+}
+
+/// The compile-time row for `id`, or [`ProvisionError::UnknownAdapter`].
+fn known(id: &str) -> Result<&'static AdapterPin, ProvisionError> {
+    lookup(id).ok_or_else(|| ProvisionError::UnknownAdapter { id: id.to_string() })
 }
 
 /// Whether `id` is already provisioned on this machine: a complete,
 /// self-consistent extraction with its dependencies beside it, so
-/// [`ensure_adapter`] would return without downloading or installing
-/// anything.
+/// [`ensure_adapter_from`] unpacks and installs nothing. Every path that
+/// extracts leaves the verified tarball in the cache first, so nothing is
+/// downloaded either unless that file was removed by hand.
 ///
 /// For a caller that owes the user a word before a wait, not a
-/// precondition for calling [`ensure_adapter`] -- which re-checks
+/// precondition for calling [`ensure_adapter_from`] -- which re-checks
 /// everything this reads and does the work when the answer is `false`.
 /// Answering `false` for an unknown id or an unresolvable cache directory
 /// is deliberate: both are cases where a session is about to fail or stall,
@@ -375,7 +467,7 @@ pub fn adapter_is_ready(id: &str) -> bool {
 }
 
 /// [`adapter_is_ready`]'s mechanism, parameterized on `cache_root` for the
-/// same reason [`resolve_in`] is: one implementation, exercised by the
+/// same reason [`resolve_from`] is: one implementation, exercised by the
 /// tests against a scratch directory rather than process-global state.
 fn ready_in(pin: &AdapterPin, cache_root: &Path) -> bool {
     let extract_dir = extract_dir(&pin_dir(pin, cache_root));
@@ -385,7 +477,7 @@ fn ready_in(pin: &AdapterPin, cache_root: &Path) -> bool {
 /// `node`/`node.exe` resolved from `PATH`, or
 /// [`ProvisionError::NodeNotFound`] with a remedy. `pub(crate)`, not
 /// public: this is specific to launching a JavaScript entry script the way
-/// [`crate::ClaudeCodeAdapter::provisioned`] needs to, not a general "find
+/// [`crate::ClaudeCodeAdapter::provisioned_from`] needs to, not a general "find
 /// an interpreter" utility this module means to expose.
 pub(crate) fn resolve_node() -> Result<PathBuf, ProvisionError> {
     let exe_name = if cfg!(windows) { "node.exe" } else { "node" };
@@ -456,93 +548,183 @@ fn can_run(candidate: &Path) -> bool {
     }
 }
 
-/// `ensure_adapter`'s production entry point into the mechanism: resolves
-/// the real platform cache directory and defers everything else to
-/// [`resolve_in`], the one implementation the tests exercise directly
-/// (with an explicit cache root) instead of a parallel copy of it -- there
-/// is exactly one download/verify/extract/cache code path in this module,
-/// and both production and tests run it.
-fn resolve(pin: &AdapterPin) -> Result<PathBuf, ProvisionError> {
-    resolve_in(pin, &cache_root()?)
-}
-
-/// The full mechanism, parameterized on `cache_root` so tests can point it
-/// at a scratch directory instead of mutating process-global environment
-/// state: builds the pin's own cache directory, ensures a checksum-verified
-/// tarball is present there, ensures it is extracted (re-extracting from
-/// the verified tarball if the extracted tree is missing or has been
-/// tampered with since), and returns the extracted entry path.
-fn resolve_in(pin: &AdapterPin, cache_root: &Path) -> Result<PathBuf, ProvisionError> {
+/// The whole mechanism, parameterized on `cache_root` so the tests drive it
+/// against a scratch directory: the one bundle, cache, download, verify and
+/// extract path production and tests both run. A bundled tarball is checked
+/// before anything is created in the cache, and its bytes are unpacked from
+/// memory, so the file is read once and what was checked is what is
+/// unpacked. Every branch leaves the verified tarball in the cache before
+/// anything is extracted beside it, so an adapter installed from a bundle
+/// needs neither the bundle nor a download on a later run.
+fn resolve_from(
+    pin: &AdapterPin,
+    bundled_root: Option<&Path>,
+    cache_root: &Path,
+) -> Result<(PathBuf, AdapterSource), ProvisionError> {
+    let bundled = bundled_bytes(pin, bundled_root)?;
     let dir = pin_dir(pin, cache_root);
     std::fs::create_dir_all(&dir).map_err(|source| ProvisionError::Write {
         path: dir.clone(),
         source,
     })?;
-
-    let tarball = tarball_path(pin, &dir);
-    ensure_tarball(pin, &tarball)?;
-
-    let extract_dir = extract_dir(&dir);
-    ensure_extracted(pin, &tarball, &extract_dir)
+    let (bytes, source) = ensure_tarball(pin, &tarball_path(pin, &dir), bundled)?;
+    let entry = ensure_extracted(pin, &bytes, &extract_dir(&dir))?;
+    Ok((entry, source))
 }
 
-/// Ensures a checksum-verified copy of `pin`'s tarball exists at
-/// `tarball_path`, downloading it if absent or if the file on disk no
-/// longer verifies.
-fn ensure_tarball(pin: &AdapterPin, tarball_path: &Path) -> Result<(), ProvisionError> {
+/// [`adapter_source`]'s mechanism, deciding by the same checks
+/// [`resolve_from`] makes. `cache_root` is called only once no bundle
+/// answers, so a machine with no cache folder still hears about its bundle.
+fn adapter_source_in(
+    pin: &AdapterPin,
+    bundled_root: Option<&Path>,
+    cache_root: impl FnOnce() -> Result<PathBuf, ProvisionError>,
+) -> Result<AdapterSource, ProvisionError> {
+    if bundled_bytes(pin, bundled_root)?.is_some() {
+        return Ok(AdapterSource::Bundled);
+    }
+    let cache_root = cache_root()?;
+    let cached = std::fs::read(tarball_path(pin, &pin_dir(pin, &cache_root)));
+    Ok(match cached {
+        Ok(bytes) if mismatch(pin, &bytes).is_none() => AdapterSource::Cache,
+        _ => AdapterSource::Downloaded,
+    })
+}
+
+/// [`fetch_pinned_tarball`]'s mechanism, parameterized on the pin so the
+/// tests serve it from a loopback stub.
+fn fetch_in(pin: &AdapterPin, folder: &Path) -> Result<PathBuf, ProvisionError> {
+    let path = bundled_tarball_in(pin, folder);
+    let bytes = downloaded(pin, None)?;
+    std::fs::create_dir_all(folder).map_err(|source| ProvisionError::Write {
+        path: folder.to_path_buf(),
+        source,
+    })?;
+    write_atomically(&path, &bytes)?;
+    Ok(path)
+}
+
+/// Where `pin`'s tarball sits inside a release's bundled adapters folder:
+/// the same file name the cache keeps it under.
+fn bundled_tarball_in(pin: &AdapterPin, bundled_root: &Path) -> PathBuf {
+    bundled_root.join(cache_file_name(pin))
+}
+
+/// The bundled tarball's bytes once they pass the pin's check, or `None`
+/// where no bundle folder was given or nothing at all sits at `pin`'s name in
+/// it. Anything else there that cannot be read as a file, or fails the
+/// check, is refused by name, with nothing of its contents in the words.
+fn bundled_bytes(
+    pin: &AdapterPin,
+    bundled_root: Option<&Path>,
+) -> Result<Option<Vec<u8>>, ProvisionError> {
+    let Some(root) = bundled_root else {
+        return Ok(None);
+    };
+    let path = bundled_tarball_in(pin, root);
+    // Only an absent entry means there is no bundle: a folder or a link to
+    // nothing at the bundled name is a damaged install, refused by name.
+    let read = match std::fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => Err(err),
+        Ok(_) => std::fs::read(&path),
+    };
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return Err(ProvisionError::BundledRefused {
+                path,
+                reason: format!("could not be read: {err}"),
+            })
+        }
+    };
+    match mismatch(pin, &bytes) {
+        None => Ok(Some(bytes)),
+        Some(actual) => Err(ProvisionError::BundledRefused {
+            path,
+            reason: format!(
+                "does not match the pinned checksum (expected {}, got {actual})",
+                pin.sha256
+            ),
+        }),
+    }
+}
+
+/// The hash `bytes` carry where it is not the one `pin` expects, or `None`
+/// where they pass. The one check every tarball goes through, whether it
+/// was bundled, cached or downloaded.
+fn mismatch(pin: &AdapterPin, bytes: &[u8]) -> Option<String> {
+    let actual = sha256_hex(bytes);
+    (actual != pin.sha256).then_some(actual)
+}
+
+/// A checksum-verified copy of `pin`'s tarball at `tarball_path`, and where
+/// its bytes came from: `bundled` (already checked) where given, else the
+/// file on disk where it verifies, else a download. The cache file is
+/// written whenever it does not already hold verified bytes, so it holds the
+/// tarball whatever the source was.
+fn ensure_tarball(
+    pin: &AdapterPin,
+    tarball_path: &Path,
+    bundled: Option<Vec<u8>>,
+) -> Result<(Vec<u8>, AdapterSource), ProvisionError> {
     // A cache hit is only ever a hit after re-verifying the bytes on disk:
     // between two calls, the file on disk could have been partially
     // written by a crash or tampered with externally, and trusting its
     // mere presence would extract exactly the corrupted-or-tampered
     // tarball this whole module exists to refuse.
-    if let Ok(existing) = std::fs::read(tarball_path) {
-        if sha256_hex(&existing) == pin.sha256 {
-            return Ok(());
+    let on_disk = std::fs::read(tarball_path).ok();
+    let verified = on_disk
+        .as_ref()
+        .is_some_and(|existing| mismatch(pin, existing).is_none());
+    let (bytes, source) = match (bundled, on_disk) {
+        (Some(bytes), _) => (bytes, AdapterSource::Bundled),
+        (None, Some(existing)) if verified => return Ok((existing, AdapterSource::Cache)),
+        (None, on_disk) => {
+            let unverified = on_disk.is_some().then_some(tarball_path);
+            (downloaded(pin, unverified)?, AdapterSource::Downloaded)
         }
+    };
+    if !verified {
+        // 0o644: the cached tarball is data and never executed. Only `node`
+        // is exec'd, and it reads the extracted entry script.
+        write_atomically(tarball_path, &bytes)?;
     }
+    Ok((bytes, source))
+}
 
+/// `pin`'s tarball downloaded and checked. `cached` is the cached tarball
+/// that failed the check before the download, where there was one.
+fn downloaded(pin: &AdapterPin, cached: Option<&Path>) -> Result<Vec<u8>, ProvisionError> {
     let bytes = download(pin)?;
-    let actual = sha256_hex(&bytes);
-    if actual != pin.sha256 {
-        // Nothing is written to the cache dir on a mismatch: verification
-        // happens against the in-memory buffer, before any file at
-        // `tarball_path` is ever touched, so a tampered payload can never
-        // leave a partial-write-then-trust artifact behind for the next
-        // call to find.
-        return Err(ProvisionError::ChecksumMismatch {
+    match mismatch(pin, &bytes) {
+        None => Ok(bytes),
+        // Nothing is written on a mismatch: verification happens against
+        // the in-memory buffer, before any file is touched, so a tampered
+        // payload can never leave a partial-write-then-trust artifact
+        // behind for the next call to find.
+        Some(actual) => Err(ProvisionError::ChecksumMismatch {
             id: pin.id.to_string(),
             expected: pin.sha256.to_string(),
             actual,
-            cache_path: tarball_path.to_path_buf(),
-        });
+            cache_path: cached.map(Path::to_path_buf),
+        }),
     }
-
-    // 0o644: the cached tarball is data, never executed directly -- the
-    // extraction step below is what produces anything that runs, and even
-    // then only `node` itself is exec'd; the entry script is read by
-    // `node`, not exec'd on its own.
-    write_atomically(tarball_path, &bytes)
 }
 
-/// Ensures `pin`'s tarball at `tarball_path` is extracted under
-/// `extract_dir`, with its declared [`AdapterPin::entry`] present and
-/// self-consistent, re-extracting from the (already checksum-verified)
-/// tarball if the extracted tree is missing, was never fully written, or
-/// was modified since. Returns the entry's own path.
+/// Ensures `pin`'s already checksum-verified `tarball_bytes` are extracted
+/// under `extract_dir`, with its declared [`AdapterPin::entry`] present and
+/// self-consistent, re-extracting if the extracted tree is missing, was
+/// never fully written, or was modified since. Returns the entry's own path.
 fn ensure_extracted(
     pin: &AdapterPin,
-    tarball_path: &Path,
+    tarball_bytes: &[u8],
     extract_dir: &Path,
 ) -> Result<PathBuf, ProvisionError> {
     let entry_path = extract_dir.join(pin.entry);
     if extraction_is_valid(pin, &entry_path, extract_dir) {
         return Ok(entry_path);
     }
-
-    let tarball_bytes = std::fs::read(tarball_path).map_err(|source| ProvisionError::Write {
-        path: tarball_path.to_path_buf(),
-        source,
-    })?;
 
     let parent = extract_dir.parent().unwrap_or_else(|| Path::new("."));
     static TMP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -557,7 +739,7 @@ fn ensure_extracted(
         source,
     })?;
 
-    if let Err(err) = extract_tarball(&tarball_bytes, &tmp_dir) {
+    if let Err(err) = extract_tarball(tarball_bytes, &tmp_dir) {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err(err);
     }
@@ -979,15 +1161,21 @@ fn extract_dir(dir: &Path) -> PathBuf {
     dir.join("extracted")
 }
 
+/// The variables the platform cache directory is found from, in the order
+/// they are read: `XDG_CACHE_HOME` itself, `HOME` with `.cache` under it,
+/// and `LOCALAPPDATA`.
+pub const CACHE_VARIABLES: [&str; 3] = ["XDG_CACHE_HOME", "HOME", "LOCALAPPDATA"];
+
 /// The platform cache directory: `$XDG_CACHE_HOME`, falling back to the
 /// unix convention (`~/.cache`) or the Windows convention
 /// (`%LOCALAPPDATA%`, which doubles as both the cache and state root
 /// there -- the same fallback `crate::trust::store_path` resolves its own
 /// state directory through, reused via `env_dir` rather than duplicated).
 fn cache_root() -> Result<PathBuf, ProvisionError> {
-    env_dir("XDG_CACHE_HOME")
-        .or_else(|| env_dir("HOME").map(|h| h.join(".cache")))
-        .or_else(|| env_dir("LOCALAPPDATA"))
+    let [xdg, home, local] = CACHE_VARIABLES;
+    env_dir(xdg)
+        .or_else(|| env_dir(home).map(|h| h.join(".cache")))
+        .or_else(|| env_dir(local))
         .ok_or(ProvisionError::NoCacheDir)
 }
 
@@ -1123,11 +1311,16 @@ mod tests {
         }
     }
 
+    /// [`resolve_from`] with no bundle, answering the entry path alone.
+    fn resolve_in(pin: &AdapterPin, cache_root: &Path) -> Result<PathBuf, ProvisionError> {
+        resolve_from(pin, None, cache_root).map(|(entry, _)| entry)
+    }
+
     /// A scratch cache root under the workspace's own `target/tmp`,
     /// nonce-tagged so parallel test binaries never collide, on the same
     /// terms `view_test_support::ScratchDir` provides -- used directly
     /// here (rather than pointing `XDG_CACHE_HOME` at one) because
-    /// `resolve_in` is exercised with an explicit cache root, not through
+    /// `resolve_from` is exercised with an explicit cache root, not through
     /// the real `XDG_CACHE_HOME` fallback chain that `trust.rs`'s own
     /// tests cover for `env_dir` already.
     fn scratch_cache_root(nonce: &str) -> PathBuf {
@@ -1777,7 +1970,8 @@ mod tests {
 
     #[test]
     fn an_unknown_id_is_reported_rather_than_panicking() {
-        let err = ensure_adapter("no-such-adapter").expect_err("unknown id must be an error");
+        let err =
+            ensure_adapter_from("no-such-adapter", None).expect_err("unknown id must be an error");
         assert!(matches!(err, ProvisionError::UnknownAdapter { id } if id == "no-such-adapter"));
     }
 
@@ -1917,5 +2111,318 @@ mod tests {
         std::env::set_var("PATH", &dir);
         assert_eq!(runtime_presence(), RuntimePresence::new(None, None));
         assert!(matches!(resolve_node(), Err(ProvisionError::NodeNotFound)));
+    }
+
+    /// A bundle folder holding `bytes` at the name the pin looks for.
+    fn plant_bundle(pin: &AdapterPin, root: &Path, bytes: &[u8]) -> PathBuf {
+        std::fs::create_dir_all(root).unwrap();
+        let path = bundled_tarball_in(pin, root);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_bundled_tarball_is_used_without_a_download() {
+        let content = b"module.exports = 'the bundled entry script';";
+        let tarball = build_test_tarball(content);
+        let sha256 = sha256_hex(&tarball);
+        let server = StubServer::start(tarball.clone());
+        let pin = test_pin(server.url(), Box::leak(sha256.into_boxed_str()));
+        let scratch = scratch_cache_root("bundled");
+        let bundle = scratch.join("libexec/view/adapters");
+        plant_bundle(&pin, &bundle, &tarball);
+
+        let (entry, source) =
+            resolve_from(&pin, Some(&bundle), &scratch.join("cache")).expect("bundle resolves");
+
+        assert_eq!(source, AdapterSource::Bundled);
+        assert_eq!(std::fs::read(&entry).unwrap(), content);
+        assert_eq!(server.request_count(), 0, "a bundle needs no download");
+    }
+
+    #[test]
+    fn a_corrupt_bundled_tarball_is_refused_and_named() {
+        let tarball = build_test_tarball(b"the genuine entry script");
+        let sha256 = sha256_hex(&tarball);
+        let server = StubServer::start(tarball);
+        let pin = test_pin(server.url(), Box::leak(sha256.into_boxed_str()));
+        let scratch = scratch_cache_root("bundled-corrupt");
+        let bundle = scratch.join("adapters");
+        let cache = scratch.join("cache");
+        for bytes in [
+            b"PLANTED-CONTENTS-NEVER-PRINTED".to_vec(),
+            build_test_tarball(b"a substituted entry script"),
+        ] {
+            let planted = plant_bundle(&pin, &bundle, &bytes);
+
+            let err = resolve_from(&pin, Some(&bundle), &cache).expect_err("a corrupt bundle");
+
+            assert!(
+                matches!(&err, ProvisionError::BundledRefused { path, .. } if *path == planted),
+                "{err:?}"
+            );
+            let text = err.to_string();
+            assert!(text.contains(&planted.display().to_string()), "{text}");
+            assert!(!text.contains("PLANTED-CONTENTS"), "{text}");
+            assert_eq!(
+                adapter_source_in(&pin, Some(&bundle), || Ok(cache.clone()))
+                    .map_err(|e| e.to_string()),
+                Err(text),
+                "the read-only lookup refuses the same bundle in the same words"
+            );
+            assert_eq!(server.request_count(), 0, "no fall-through to a download");
+            assert!(!extract_dir(&pin_dir(&pin, &cache)).exists());
+        }
+    }
+
+    #[test]
+    fn with_no_bundle_the_cache_then_the_download_answer_as_before() {
+        let content = b"the downloaded entry script";
+        let tarball = build_test_tarball(content);
+        let sha256 = sha256_hex(&tarball);
+        let server = StubServer::start(tarball);
+        let pin = test_pin(server.url(), Box::leak(sha256.into_boxed_str()));
+        let scratch = scratch_cache_root("no-bundle");
+        let empty_bundle = scratch.join("adapters");
+        std::fs::create_dir_all(&empty_bundle).unwrap();
+        let cache = scratch.join("cache");
+
+        let (first, source) = resolve_from(&pin, Some(&empty_bundle), &cache).unwrap();
+        assert_eq!(
+            (source, server.request_count()),
+            (AdapterSource::Downloaded, 1)
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), content);
+
+        for bundle in [Some(empty_bundle.as_path()), None] {
+            let (again, source) = resolve_from(&pin, bundle, &cache).unwrap();
+            assert_eq!(
+                (again.as_path(), source),
+                (first.as_path(), AdapterSource::Cache)
+            );
+        }
+        assert_eq!(server.request_count(), 1, "a cache hit downloads nothing");
+    }
+
+    #[test]
+    fn the_source_says_where_the_adapter_came_from() {
+        let tarball = build_test_tarball(b"the entry script");
+        let sha256 = sha256_hex(&tarball);
+        let server = StubServer::start(tarball.clone());
+        let pin = test_pin(server.url(), Box::leak(sha256.into_boxed_str()));
+        let scratch = scratch_cache_root("source");
+        let bundle = scratch.join("adapters");
+        let cache = scratch.join("cache");
+
+        let lookup =
+            |bundle: Option<&Path>| adapter_source_in(&pin, bundle, || Ok(cache.clone())).unwrap();
+        assert_eq!(lookup(None), AdapterSource::Downloaded);
+        assert!(!cache.exists(), "the lookup writes nothing");
+        assert_eq!(server.request_count(), 0, "the lookup downloads nothing");
+
+        assert_eq!(
+            resolve_from(&pin, None, &cache).unwrap().1,
+            AdapterSource::Downloaded
+        );
+        assert_eq!(lookup(None), AdapterSource::Cache);
+        assert_eq!(
+            resolve_from(&pin, None, &cache).unwrap().1,
+            AdapterSource::Cache
+        );
+
+        plant_bundle(&pin, &bundle, &tarball);
+        assert_eq!(lookup(Some(&bundle)), AdapterSource::Bundled);
+        assert_eq!(
+            resolve_from(&pin, Some(&bundle), &cache).unwrap().1,
+            AdapterSource::Bundled
+        );
+        assert_eq!(server.request_count(), 1);
+    }
+
+    /// A first run from a bundle leaves an installed adapter in the cache, so
+    /// a later run with no bundle beside the binary (a source build, a copied
+    /// `bin/view`) launches it with no download.
+    #[test]
+    fn an_adapter_installed_from_a_bundle_needs_no_bundle_and_no_download_later() {
+        let content = b"the bundled entry script";
+        let tarball = build_test_tarball(content);
+        let sha256 = sha256_hex(&tarball);
+        let server = StubServer::start(tarball.clone());
+        let pin = test_pin(server.url(), Box::leak(sha256.into_boxed_str()));
+        let scratch = scratch_cache_root("bundled-then-none");
+        let bundle = scratch.join("adapters");
+        plant_bundle(&pin, &bundle, &tarball);
+        let cache = scratch.join("cache");
+
+        let (first, _) = resolve_from(&pin, Some(&bundle), &cache).unwrap();
+        assert_eq!(
+            std::fs::read(tarball_path(&pin, &pin_dir(&pin, &cache))).ok(),
+            Some(tarball.clone()),
+            "the cache holds the verified tarball beside what it extracted"
+        );
+        let (again, source) =
+            resolve_from(&pin, None, &cache).expect("the installed adapter resolves offline");
+
+        assert_eq!(
+            (again.as_path(), source),
+            (first.as_path(), AdapterSource::Cache)
+        );
+        assert_eq!(std::fs::read(&again).unwrap(), content);
+        assert_eq!(
+            adapter_source_in(&pin, None, || Ok(cache.clone())).unwrap(),
+            AdapterSource::Cache
+        );
+        assert_eq!(
+            server.request_count(),
+            0,
+            "an installed adapter downloads nothing"
+        );
+    }
+
+    /// Only a truly absent entry at the bundled name means there is no
+    /// bundle. A folder, a link to nothing and a file that cannot be read
+    /// are each refused by name, with no download. The unreadable arm is
+    /// skipped where the process reads through file modes (root does), which
+    /// the test finds by trying the read.
+    #[test]
+    fn a_bundled_name_that_is_no_readable_file_is_refused_by_name() {
+        let tarball = build_test_tarball(b"the genuine entry script");
+        let sha256 = sha256_hex(&tarball);
+        let server = StubServer::start(tarball);
+        let pin = test_pin(server.url(), Box::leak(sha256.into_boxed_str()));
+        let scratch = scratch_cache_root("bundled-not-a-file");
+        let cache = scratch.join("cache");
+        let refused = |bundle: &Path| {
+            let named = bundled_tarball_in(&pin, bundle);
+            let err = resolve_from(&pin, Some(bundle), &cache).expect_err("refused");
+            assert!(
+                matches!(&err, ProvisionError::BundledRefused { path, .. } if *path == named),
+                "{err:?}"
+            );
+            assert!(
+                matches!(
+                    adapter_source_in(&pin, Some(bundle), || Ok(cache.clone())),
+                    Err(ProvisionError::BundledRefused { .. })
+                ),
+                "the read-only lookup refuses it too"
+            );
+        };
+
+        let folder = scratch.join("folder");
+        std::fs::create_dir_all(bundled_tarball_in(&pin, &folder)).unwrap();
+        refused(&folder);
+
+        #[cfg(unix)]
+        {
+            let dangling = scratch.join("dangling");
+            std::fs::create_dir_all(&dangling).unwrap();
+            std::os::unix::fs::symlink(
+                scratch.join("nothing-here.tgz"),
+                bundled_tarball_in(&pin, &dangling),
+            )
+            .unwrap();
+            refused(&dangling);
+
+            use std::os::unix::fs::PermissionsExt;
+            let unreadable = scratch.join("unreadable");
+            let file = plant_bundle(&pin, &unreadable, b"bytes");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&file).is_err() {
+                refused(&unreadable);
+            }
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert_eq!(
+            server.request_count(),
+            0,
+            "no refusal falls through to a download"
+        );
+    }
+
+    /// A link at the bundled name to a file that passes the check is used,
+    /// since the bytes it names are checked like any other.
+    #[cfg(unix)]
+    #[test]
+    fn a_bundled_name_linked_to_a_good_tarball_is_used() {
+        let tarball = build_test_tarball(b"the linked entry script");
+        let sha256 = sha256_hex(&tarball);
+        let server = StubServer::start(tarball.clone());
+        let pin = test_pin(server.url(), Box::leak(sha256.into_boxed_str()));
+        let scratch = scratch_cache_root("bundled-link");
+        let real = plant_bundle(&pin, &scratch.join("real"), &tarball);
+        let bundle = scratch.join("adapters");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::os::unix::fs::symlink(&real, bundled_tarball_in(&pin, &bundle)).unwrap();
+
+        let (_, source) = resolve_from(&pin, Some(&bundle), &scratch.join("cache")).unwrap();
+
+        assert_eq!(source, AdapterSource::Bundled);
+        assert_eq!(server.request_count(), 0);
+    }
+
+    /// The bundle is looked at before the cache folder is resolved, so a
+    /// machine with no cache folder still hears that its bundle is there.
+    #[test]
+    fn the_bundle_answers_before_the_cache_folder_is_needed() {
+        let tarball = build_test_tarball(b"the entry script");
+        let sha256 = sha256_hex(&tarball);
+        let pin = test_pin(
+            "http://127.0.0.1:9/never".to_string(),
+            Box::leak(sha256.into_boxed_str()),
+        );
+        let scratch = scratch_cache_root("bundle-before-cache");
+        let bundle = scratch.join("adapters");
+        plant_bundle(&pin, &bundle, &tarball);
+        let no_cache = || Err(ProvisionError::NoCacheDir);
+
+        assert_eq!(
+            adapter_source_in(&pin, Some(&bundle), no_cache).unwrap(),
+            AdapterSource::Bundled
+        );
+        assert!(matches!(
+            adapter_source_in(&pin, None, no_cache),
+            Err(ProvisionError::NoCacheDir)
+        ));
+    }
+
+    /// The release fetch writes nothing on a mismatch and has no cached file
+    /// to point at, so its words name none.
+    #[test]
+    fn a_fetch_that_fails_the_check_says_nothing_was_written_and_names_no_file() {
+        let tarball = build_test_tarball(b"the entry script");
+        let sha256 = sha256_hex(&tarball);
+        let tampered = StubServer::start(build_test_tarball(b"substituted"));
+        let pin = test_pin(tampered.url(), Box::leak(sha256.into_boxed_str()));
+        let folder = scratch_cache_root("fetch-mismatch").join("adapter");
+
+        let text = fetch_in(&pin, &folder).expect_err("a mismatch").to_string();
+
+        assert!(text.contains("Nothing was written"), "{text}");
+        assert!(!text.contains("Delete that file"), "{text}");
+        assert!(!text.contains(&folder.display().to_string()), "{text}");
+    }
+
+    #[test]
+    fn the_release_fetch_writes_the_verified_tarball_under_its_bundled_name() {
+        let tarball = build_test_tarball(b"the entry script");
+        let sha256 = sha256_hex(&tarball);
+        let server = StubServer::start(tarball.clone());
+        let pin = test_pin(server.url(), Box::leak(sha256.into_boxed_str()));
+        let scratch = scratch_cache_root("release-fetch");
+        let folder = scratch.join("adapter");
+
+        let written = fetch_in(&pin, &folder).expect("the fetch verifies and writes");
+
+        assert_eq!(written, bundled_tarball_in(&pin, &folder));
+        assert_eq!(std::fs::read(&written).unwrap(), tarball);
+
+        let tampered = StubServer::start(build_test_tarball(b"substituted"));
+        let bad = test_pin(tampered.url(), pin.sha256);
+        let elsewhere = scratch.join("tampered");
+        assert!(matches!(
+            fetch_in(&bad, &elsewhere),
+            Err(ProvisionError::ChecksumMismatch { .. })
+        ));
+        assert!(!bundled_tarball_in(&bad, &elsewhere).exists());
     }
 }

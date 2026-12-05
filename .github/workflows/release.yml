@@ -38,8 +38,38 @@ jobs:
           version: ${{ env.ANODIZER_VERSION }}
           install-only: true
 
+  # The pinned agent adapter tarball, fetched once through the pin and the
+  # checksum check view-ai carries, and handed to every packaging leg. The
+  # tarball is platform-independent, so one fetch serves every target.
+  adapter:
+    runs-on: ubuntu-latest
+    outputs:
+      tarball: ${{ steps.fetch.outputs.tarball }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch and check the pinned adapter tarball
+        id: fetch
+        run: |
+          tarball=$(cargo run --release --locked -p view-ai --bin view-fetch-adapter -- claude-code adapter)
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the adapter tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: adapter
+          path: adapter/*
+          if-no-files-found: error
+
   bundle:
-    needs: plan
+    needs: [plan, adapter]
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
@@ -69,6 +99,12 @@ jobs:
       - name: Build the release binary
         run: cargo build --release --locked -p view --target ${{ matrix.target }}
 
+      - name: Download the adapter tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: adapter
+          path: adapter
+
       # The bundled engine is the version .engine-pin names, resolved by
       # scripts/package-bundle.sh at build time. A literal here would be a
       # second version to keep in step, which scripts/check-engine-pin.sh
@@ -77,6 +113,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          VIEW_ADAPTER_TARBALL: ${{ needs.adapter.outputs.tarball }}
         run: |
           root="bundles/view-${GITHUB_REF_NAME}-${TARGET}"
           suffix=""
@@ -84,19 +121,30 @@ jobs:
           case "$TARGET" in
             *-windows-*) suffix=".exe"; out="${root}.zip" ;;
           esac
+          # A release always carries the adapter. The path is relative to
+          # the workspace: the adapter job prints it relative to its own
+          # checkout (adapter/<name>), and this job downloads that artifact
+          # into adapter/ in its own checkout, the working directory of this
+          # step on every runner.
+          : "${VIEW_ADAPTER_TARBALL:?the adapter job handed this leg no tarball}"
           bash scripts/package-bundle.sh stage "$TARGET" \
             "target/${TARGET}/release/view${suffix}" "$root"
 
           # The archive has to carry the pinned engine, not merely have been
           # built by a script that reads the pin. Asked of the staged binary
           # wherever it can answer, which is every leg whose triple is the
-          # runner's own architecture.
+          # runner's own architecture. The same binary is asked whether it
+          # finds the adapter tarball it ships with, which proves the name
+          # view-fetch-adapter wrote is the name the binary reads. A
+          # cross-built leg checks neither.
           ENGINE_PIN=$(cat .engine-pin)
           case "${TARGET}:$(uname -m)" in
             x86_64-*:x86_64 | aarch64-*:arm64 | aarch64-*:aarch64)
-              "$root/libexec/view/nvim${suffix}" --version | head -1 | grep -F "${ENGINE_PIN#v}" ;;
+              "$root/libexec/view/nvim${suffix}" --version | head -1 | grep -F "${ENGINE_PIN#v}"
+              adapter_report=$("$root/bin/view${suffix}" doctor ai)
+              grep -F 'bundled with this install' <<< "$adapter_report" ;;
             *)
-              echo "cross-built for ${TARGET}; its engine cannot run on $(uname -m)" ;;
+              echo "cross-built for ${TARGET}; its engine and adapter check cannot run on $(uname -m)" ;;
           esac
 
           bash scripts/package-bundle.sh archive "$root" "$PWD/$out"

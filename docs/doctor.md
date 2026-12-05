@@ -142,7 +142,7 @@ panes = "tiles"
 |---|---|---|
 | `[ai]` | the `[ai]` table could not be read, with the parser's reason | a `PROBLEM`: until the table is fixed, view uses the default agent |
 | `agent` | the agent `[ai] agent` names, or `off` | a `PROBLEM` means this build has no agent by that name, or the program of the command `[ai] agent` gives is not on `PATH` |
-| `adapter` | the adapter package the agent runs through, its pinned version, and whether it is already on this machine | a `note` says it is not yet: view fetches it the first time the agent panel opens, and installs its packages with npm |
+| `adapter` | the adapter package the agent runs through, its pinned version, where view takes it from (`bundled with this install`, `already fetched` or `fetched on first use`) and whether its packages are `installed` | a `note` says view fetches it or installs its packages with npm the first time the agent panel opens. A `PROBLEM` names the tarball bundled with this install that fails its check (reinstall view from its release archive), or the variables none of which names a cache folder. See [ai.md](ai.md#where-the-adapter-comes-from) |
 | `node` | where Node.js is, which the claude-code agent runs under | a `PROBLEM` means it is missing: install Node.js and put `node` on `PATH`, or turn the agent off with `[ai] enabled = false` |
 | `npm` | where npm is, which installs the adapter's packages | a `PROBLEM` while the adapter is not installed yet. Once it is installed, view needs no npm |
 | `protocol` | the version of the Agent Client Protocol view speaks | |
@@ -156,10 +156,9 @@ key or a token.
 ```text
 AI
   ok       agent     claude-code  default
-  note     adapter   claude-agent-acp 0.81.2, not on this machine yet
-           view fetches it on first use: the first time the agent panel opens
-           (<leader>ai or :View ai toggle), view downloads the adapter and
-           installs its packages with npm
+  note     adapter   claude-agent-acp 0.81.2, fetched on first use
+           the first time the agent panel opens (<leader>ai or :View ai toggle),
+           view downloads the adapter and installs its packages with npm
   ok       node      /home/linuxbrew/.linuxbrew/bin/node
   ok       npm       /home/linuxbrew/.linuxbrew/bin/npm
   ok       protocol  view speaks ACP version 1
@@ -336,10 +335,9 @@ Features
 
 AI
   ok       agent     claude-code  default
-  note     adapter   claude-agent-acp 0.81.2, not on this machine yet
-           view fetches it on first use: the first time the agent panel opens
-           (<leader>ai or :View ai toggle), view downloads the adapter and
-           installs its packages with npm
+  note     adapter   claude-agent-acp 0.81.2, fetched on first use
+           the first time the agent panel opens (<leader>ai or :View ai toggle),
+           view downloads the adapter and installs its packages with npm
   ok       node      /home/linuxbrew/.linuxbrew/bin/node
   ok       npm       /home/linuxbrew/.linuxbrew/bin/npm
   ok       protocol  view speaks ACP version 1

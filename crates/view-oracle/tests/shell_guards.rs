@@ -692,6 +692,38 @@ fn every_evidence_upload_reads_the_dump_directory() {
     assert!(uploads > 0, "the walk found no upload in ci.yml");
 }
 
+/// The release stages no bundle without the adapter tarball, and every leg
+/// that asks the staged binary for its engine pin asks it for the adapter it
+/// ships with in the same arm, so the name the tarball is staged under and
+/// the name the binary reads are proven to agree wherever the binary runs.
+#[test]
+fn every_release_leg_that_checks_its_engine_checks_its_adapter() {
+    let release =
+        std::fs::read_to_string(repo_root().join(".github/workflows/release.yml")).unwrap();
+    let stage = release
+        .find("package-bundle.sh stage")
+        .expect("release.yml stages no bundle");
+    let required = release
+        .find(": \"${VIEW_ADAPTER_TARBALL:?")
+        .expect("the bundle step does not require VIEW_ADAPTER_TARBALL");
+    assert!(
+        required < stage,
+        "VIEW_ADAPTER_TARBALL is required only after the stage ran"
+    );
+    let mut arms = 0;
+    for (at, _) in release.match_indices("--version | head -1 | grep -F \"${ENGINE_PIN#v}\"") {
+        let arm = &release[at..];
+        let arm = &arm[..arm.find(";;").expect("the engine check's arm closes")];
+        assert!(
+            arm.contains("/bin/view${suffix}\" doctor ai)")
+                && arm.contains("grep -F 'bundled with this install' <<<"),
+            "an arm checks the engine and not the adapter: {arm}"
+        );
+        arms += 1;
+    }
+    assert!(arms > 0, "release.yml checks no staged engine");
+}
+
 /// Each job under `jobs:` in `ci`, by its key, with its text up to the next
 /// job's key.
 fn ci_jobs(ci: &str) -> Vec<(&str, &str)> {

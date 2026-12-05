@@ -476,7 +476,7 @@ mod tests {
 
     /// The names view reads by walking a list of names, each beside the
     /// file under `crates/` whose production code spells the list.
-    const READ_THROUGH_A_LIST: [(&str, &str); 7] = [
+    const READ_THROUGH_A_LIST: [(&str, &str); 8] = [
         (
             "HYPRLAND_INSTANCE_SIGNATURE",
             "view-native/src/config/resolve.rs",
@@ -487,6 +487,7 @@ mod tests {
         ("LC_CTYPE", "view-tui/src/tiers.rs"),
         ("LANG", "view-tui/src/tiers.rs"),
         ("PIPEWIRE_RUNTIME_DIR", "view/src/media/pane.rs"),
+        ("XDG_CACHE_HOME", "view-ai/src/provision.rs"),
     ];
 
     #[test]

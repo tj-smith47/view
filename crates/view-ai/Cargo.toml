@@ -40,7 +40,7 @@ view-proc = { version = "0.0.1", path = "../view-proc" }
 # first use of it. Confined the same way `serde` above is.
 toml = "0.8"
 # `provision.rs`'s checksummed adapter download. Blocking, rustls-backed,
-# default-features off: `ensure_adapter`'s signature is synchronous (no
+# default-features off: `ensure_adapter_from`'s signature is synchronous (no
 # caller of it should have to spin up a runtime just to fetch a binary),
 # and the alternative candidate, `reqwest`, pulls hyper/tower/tokio and a
 # second async runtime surface into a crate that already has its own for
@@ -114,6 +114,16 @@ tokio = { version = "1", features = ["time"] }
 # No normal (non-test) build depends on view-ai as its own dev-dependency,
 # so test-support never leaks in.
 view-ai = { path = ".", features = ["test-support"] }
+
+# The release workflow's one fetch of the pinned adapter tarball, through the
+# pin and the check `provision.rs` carries, so no URL or checksum is written
+# a second time in YAML.
+[[bin]]
+name = "view-fetch-adapter"
+path = "src/bin/fetch_adapter.rs"
+test = false
+bench = false
+doc = false
 
 [[bin]]
 name = "view-ai-stub-agent"

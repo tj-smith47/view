@@ -233,7 +233,8 @@ view-v0.1.0-aarch64-apple-darwin/
 ├── bin/view
 └── libexec/view/
     ├── nvim
-    └── share/nvim/runtime/
+    ├── share/nvim/runtime/
+    └── adapters/
 ```
 
 On Windows the archive is a `.zip` with the same shape (`bin\view.exe`,

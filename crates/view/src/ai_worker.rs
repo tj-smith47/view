@@ -20,10 +20,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use view_ai::{
-    AgentLaunch, AgentSpec, AiError, AiSession, ClaudeCodeAdapter, ProvisionError, WatchHandle,
+    AdapterSource, AgentLaunch, AgentSpec, AiError, AiSession, ClaudeCodeAdapter, ProvisionError,
+    WatchHandle,
 };
 use view_core::msg::Msg;
 use view_core::native::ai_event::{AgentId, AiCommand, AiEvent};
+use view_engine::process::BundledEngine;
 
 use crate::runtime::spawn_or_log;
 use crate::wake::LoopSender;
@@ -121,15 +123,22 @@ fn default_spawner() -> Spawner {
     Arc::new(|f| spawn_or_log("ai-spawn", f))
 }
 
+/// The folder a release ships its pinned adapter tarballs in, beside the
+/// running binary in the layout the bundled engine is found in.
+pub(crate) fn bundled_adapters() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(BundledEngine::libexec_from(&exe)?.join(view_ai::BUNDLED_ADAPTERS))
+}
+
 /// Resolves `spec` to something [`AiSession::spawn`] can run, doing whatever
-/// I/O that requires -- `ClaudeCodeAdapter::provisioned` may download a
-/// pinned tarball. The default [`Resolver`]; called only from the
-/// background thread [`AiWorker::spawn_in_background`] spawns, never from
-/// the loop thread.
+/// I/O that requires: `ClaudeCodeAdapter::provisioned_from` may unpack the
+/// release's bundled tarball or download one. The default [`Resolver`];
+/// called only from the background thread [`AiWorker::spawn_in_background`]
+/// spawns, never from the loop thread.
 fn resolve_launch(spec: &AgentSpec, cwd: &Path) -> Result<AgentLaunch, SpawnFailure> {
     match spec {
         AgentSpec::Id(id) if id == "claude-code" => {
-            let adapter = ClaudeCodeAdapter::provisioned()?;
+            let adapter = ClaudeCodeAdapter::provisioned_from(bundled_adapters().as_deref())?;
             Ok(AgentLaunch::from_adapter(&adapter, cwd))
         }
         AgentSpec::Id(id) => Err(SpawnFailure::UnknownAdapter(id.clone())),
@@ -166,9 +175,31 @@ fn provisioning_notice(spec: &AgentSpec) -> Option<String> {
     if view_ai::adapter_is_ready(id) {
         return None;
     }
+    first_run_notice(
+        id,
+        version,
+        &view_ai::adapter_source(id, bundled_adapters().as_deref()),
+    )
+}
+
+/// The first-run notice for the pinned adapter `id` at `version`, which is
+/// yet to be installed, its tarball coming from `source`. A tarball already on the
+/// machine (bundled, or cached on an earlier run) only has its packages
+/// installed. `None` for an error: a refused bundle or a missing cache folder
+/// stops the start, and that refusal is what the person sees.
+fn first_run_notice(
+    id: &str,
+    version: &str,
+    source: &Result<AdapterSource, ProvisionError>,
+) -> Option<String> {
+    let first_run = match source {
+        Ok(AdapterSource::Bundled | AdapterSource::Cache) => "installs the packages it needs",
+        Ok(_) => "downloads and installs it",
+        Err(_) => return None,
+    };
     Some(format!(
-        "{PROVISION_NOTICE_PREFIX} {id} {version}. The first run downloads and installs \
-         it, which can take a few minutes"
+        "{PROVISION_NOTICE_PREFIX} {id} {version}. The first run {first_run}, which can take \
+         a few minutes"
     ))
 }
 
@@ -744,6 +775,33 @@ mod tests {
             provisioning_notice(&AgentSpec::Id("no-such-adapter".to_string())),
             None
         );
+    }
+
+    /// What the notice says follows from where the tarball comes from: only
+    /// a download is announced as one, and a refusal announces nothing.
+    #[test]
+    fn the_first_run_notice_says_what_the_source_leaves_to_do() {
+        let notice = |source| first_run_notice("claude-code", "0.81.2", &source);
+        let installs = "provisioning the AI agent claude-code 0.81.2. The first run installs the \
+             packages it needs, which can take a few minutes";
+        assert_eq!(
+            notice(Ok(AdapterSource::Bundled)).as_deref(),
+            Some(installs)
+        );
+        assert_eq!(notice(Ok(AdapterSource::Cache)).as_deref(), Some(installs));
+        assert_eq!(
+            notice(Ok(AdapterSource::Downloaded)).as_deref(),
+            Some(
+                "provisioning the AI agent claude-code 0.81.2. The first run downloads and \
+                 installs it, which can take a few minutes"
+            )
+        );
+        let refused = ProvisionError::BundledRefused {
+            path: PathBuf::from("/opt/view/libexec/view/adapters/a.tgz"),
+            reason: "does not match the pinned checksum".to_owned(),
+        };
+        assert_eq!(notice(Err(refused)), None);
+        assert_eq!(notice(Err(ProvisionError::NoCacheDir)), None);
     }
 
     fn worker_with(spec: AgentSpec) -> (AiWorker, mpsc::Receiver<Msg>) {

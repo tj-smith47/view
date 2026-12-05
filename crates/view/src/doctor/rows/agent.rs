@@ -3,18 +3,28 @@
 
 use std::path::Path;
 
+use view_ai::AdapterSource;
 use view_core::native::ai_registry::SessionState;
 
 use super::super::facts::{
-    Adapter, AgentFacts, AgentSession, ConfigFile, Facts, Named, SessionFacts,
+    Adapter, AgentFacts, AgentSession, ConfigFile, Facts, Named, SessionFacts, SourceFailure,
 };
 use super::super::{Part, Row, Section, Verdict};
 use super::{answered, key, row, tilde};
 
 /// What the adapter row says while the adapter is not yet on the machine.
-const FETCHED_ON_FIRST_USE: &str = "view fetches it on first use: the first time the agent \
-     panel opens (<leader>ai or :View ai toggle), view downloads the adapter and installs its \
-     packages with npm";
+const FETCHED_ON_FIRST_USE: &str = "the first time the agent panel opens (<leader>ai or :View \
+     ai toggle), view downloads the adapter and installs its packages with npm";
+
+/// What the adapter row says while the tarball is on the machine and its
+/// packages are not yet installed.
+const PACKAGES_ON_FIRST_USE: &str = "view installs its packages with npm the first time the \
+     agent panel opens (<leader>ai or :View ai toggle), which needs the npm registry";
+
+/// What the adapter row says while the adapter is installed and its tarball
+/// is no longer in the cache.
+const TARBALL_GONE: &str = "its tarball is no longer in the cache, so view downloads it again \
+     the next time the agent panel opens (<leader>ai or :View ai toggle)";
 
 /// What a row says to a person who does not use the agent, before the line
 /// that turns it off.
@@ -47,9 +57,11 @@ pub(super) fn section(facts: &Facts, agent: &AgentFacts) -> Section {
                 package,
                 version,
                 ready,
-            }) = agent.adapter
+                source,
+            }) = &agent.adapter
             {
-                rows.extend(adapter_rows(agent, package, version, ready, home));
+                rows.push(adapter_row(package, version, *ready, source));
+                rows.extend(runtime_rows(agent, *ready, home));
             }
         }
     }
@@ -169,29 +181,77 @@ fn advice(remedy: &str) -> String {
     remedy.replace('`', "")
 }
 
-/// The adapter, `node` and `npm` rows for the pinned adapter `package` at
-/// `version`, `ready` or still to be fetched.
-fn adapter_rows(
-    agent: &AgentFacts,
+/// The adapter row for the pinned adapter `package` at `version`: where a
+/// session takes its tarball from, and whether it is installed.
+fn adapter_row(
     package: &str,
     version: &str,
     ready: bool,
-    home: Option<&Path>,
-) -> Vec<Row> {
-    let adapter = if ready {
+    source: &Result<AdapterSource, SourceFailure>,
+) -> Row {
+    let named = format!("{package} {version}");
+    let from = match source {
+        Ok(AdapterSource::Bundled) => "bundled with this install",
+        Ok(AdapterSource::Cache) => "already fetched",
+        Ok(_) if ready => {
+            return row(Verdict::Note, "adapter", format!("{named}, installed"))
+                .hinted(TARBALL_GONE)
+        }
+        Ok(_) => {
+            return row(
+                Verdict::Note,
+                "adapter",
+                format!("{named}, fetched on first use"),
+            )
+            .hinted(FETCHED_ON_FIRST_USE)
+        }
+        Err(failure) => return failure_row(&named, failure),
+    };
+    if ready {
         row(
             Verdict::Ok,
             "adapter",
-            format!("{package} {version}, installed"),
+            format!("{named}, {from}, installed"),
         )
     } else {
-        row(
-            Verdict::Note,
+        row(Verdict::Note, "adapter", format!("{named}, {from}")).hinted(PACKAGES_ON_FIRST_USE)
+    }
+}
+
+/// The adapter row for `named` where its source could not be told.
+fn failure_row(named: &str, failure: &SourceFailure) -> Row {
+    match failure {
+        SourceFailure::Refused { path, reason } => row(
+            Verdict::Problem,
             "adapter",
-            format!("{package} {version}, not on this machine yet"),
+            format!("{named}, the bundled tarball is refused"),
         )
-        .hinted(FETCHED_ON_FIRST_USE)
-    };
+        .hinted(format!(
+            "{} {reason}. Reinstall view from its release archive",
+            path.display()
+        )),
+        SourceFailure::NoCacheFolder => row(
+            Verdict::Problem,
+            "adapter",
+            format!("{named}, no cache folder"),
+        )
+        .hinted(format!(
+            "view unpacks the adapter into a cache folder found from {}, and none of them is \
+             set. Set one of them",
+            view_ai::CACHE_VARIABLES.join(", ")
+        )),
+        SourceFailure::Other(reason) => row(
+            Verdict::Problem,
+            "adapter",
+            format!("{named}, could not be checked"),
+        )
+        .hinted(reason.clone()),
+    }
+}
+
+/// The `node` and `npm` rows the pinned adapter needs, `ready` when it is
+/// already installed.
+fn runtime_rows(agent: &AgentFacts, ready: bool, home: Option<&Path>) -> Vec<Row> {
     let node = match &agent.runtime.node {
         Some(path) => row(Verdict::Ok, "node", tilde(path, home)),
         None => row(Verdict::Problem, "node", "not found")
@@ -212,7 +272,7 @@ fn adapter_rows(
             ))
             .run(OFF_SWITCH),
     };
-    vec![adapter, node, npm]
+    vec![node, npm]
 }
 
 #[cfg(test)]
@@ -221,10 +281,10 @@ mod tests {
 
     use std::path::PathBuf;
 
-    use view_ai::RuntimePresence;
+    use view_ai::{AdapterSource, RuntimePresence};
     use view_core::config::Source;
 
-    use super::super::super::facts::{Adapter, AgentFacts, Named};
+    use super::super::super::facts::{Adapter, AgentFacts, Named, SourceFailure};
     use super::super::super::render::text;
     use super::super::super::{Seen, Verdict};
     use super::super::tests::{labelled, sample, section};
@@ -237,6 +297,11 @@ mod tests {
                 package: "claude-agent-acp",
                 version: "0.81.2",
                 ready,
+                source: Ok(if ready {
+                    AdapterSource::Cache
+                } else {
+                    AdapterSource::Downloaded
+                }),
             }),
             program: None,
             runtime: RuntimePresence::new(
@@ -276,23 +341,155 @@ mod tests {
         assert_eq!(adapter.verdict, Some(Verdict::Note));
         assert_eq!(
             adapter.value,
-            "claude-agent-acp 0.81.2, not on this machine yet"
+            "claude-agent-acp 0.81.2, fetched on first use"
         );
         assert!(
             adapter
                 .hint
                 .as_deref()
                 .unwrap()
-                .starts_with("view fetches it on first use"),
+                .starts_with("the first time the agent panel opens"),
             "{adapter:?}"
         );
         let installed = agent_rows(pinned(true, true, false));
         let adapter = labelled(&installed, "adapter");
         assert_eq!(
             (adapter.verdict, adapter.value.as_str()),
-            (Some(Verdict::Ok), "claude-agent-acp 0.81.2, installed")
+            (
+                Some(Verdict::Ok),
+                "claude-agent-acp 0.81.2, already fetched, installed"
+            )
         );
         assert_eq!(labelled(&installed, "npm").verdict, Some(Verdict::Ok));
+    }
+
+    fn adapter_with(ready: bool, source: Result<AdapterSource, SourceFailure>) -> super::Row {
+        let mut agent = pinned(ready, true, true);
+        if let Some(Adapter::Pinned { source: at, .. }) = &mut agent.adapter {
+            *at = source;
+        }
+        labelled(&agent_rows(agent), "adapter").clone()
+    }
+
+    #[test]
+    fn the_adapter_row_says_where_the_adapter_comes_from() {
+        let with = adapter_with;
+        let bundled = with(false, Ok(AdapterSource::Bundled));
+        assert_eq!(
+            (bundled.verdict, bundled.value.as_str()),
+            (
+                Some(Verdict::Note),
+                "claude-agent-acp 0.81.2, bundled with this install"
+            )
+        );
+        let hint = bundled.hint.as_deref().unwrap();
+        assert!(hint.contains("installs its packages with npm"), "{hint}");
+        assert!(hint.contains("npm registry"), "{hint}");
+        let fetched = with(false, Ok(AdapterSource::Cache));
+        assert_eq!(
+            (fetched.verdict, fetched.value.as_str()),
+            (
+                Some(Verdict::Note),
+                "claude-agent-acp 0.81.2, already fetched"
+            )
+        );
+    }
+
+    /// An installed adapter reads installed whatever its source, and never
+    /// as an adapter view has yet to download.
+    #[test]
+    fn an_installed_adapter_reads_installed_on_every_source() {
+        for (source, value, verdict) in [
+            (
+                AdapterSource::Bundled,
+                "claude-agent-acp 0.81.2, bundled with this install, installed",
+                Verdict::Ok,
+            ),
+            (
+                AdapterSource::Cache,
+                "claude-agent-acp 0.81.2, already fetched, installed",
+                Verdict::Ok,
+            ),
+            (
+                AdapterSource::Downloaded,
+                "claude-agent-acp 0.81.2, installed",
+                Verdict::Note,
+            ),
+        ] {
+            let row = with_source(source);
+            assert_eq!((row.verdict, row.value.as_str()), (Some(verdict), value));
+            let hint = row.hint.unwrap_or_default();
+            assert!(
+                !hint.contains("view downloads the adapter") && !row.value.contains("first use"),
+                "{hint}"
+            );
+        }
+        let gone = with_source(AdapterSource::Downloaded);
+        assert!(
+            gone.hint
+                .as_deref()
+                .unwrap()
+                .starts_with("its tarball is no longer in the cache"),
+            "{gone:?}"
+        );
+    }
+
+    fn with_source(source: AdapterSource) -> super::Row {
+        adapter_with(true, Ok(source))
+    }
+
+    /// Each way the source can fail is told as what it is, with a hint a
+    /// person can act on.
+    #[test]
+    fn each_failure_to_tell_the_source_is_told_as_itself() {
+        let refused = adapter_with(
+            false,
+            Err(SourceFailure::Refused {
+                path: PathBuf::from("/opt/view/libexec/view/adapters/a.tgz"),
+                reason: "does not match the pinned checksum".to_owned(),
+            }),
+        );
+        assert_eq!(
+            (refused.verdict, refused.value.as_str()),
+            (
+                Some(Verdict::Problem),
+                "claude-agent-acp 0.81.2, the bundled tarball is refused"
+            )
+        );
+        assert_eq!(
+            refused.hint.as_deref(),
+            Some(
+                "/opt/view/libexec/view/adapters/a.tgz does not match the pinned checksum. \
+                 Reinstall view from its release archive"
+            )
+        );
+
+        let no_cache = adapter_with(false, Err(SourceFailure::NoCacheFolder));
+        assert_eq!(
+            (no_cache.verdict, no_cache.value.as_str()),
+            (
+                Some(Verdict::Problem),
+                "claude-agent-acp 0.81.2, no cache folder"
+            )
+        );
+        let hint = no_cache.hint.as_deref().unwrap();
+        for variable in ["XDG_CACHE_HOME", "HOME", "LOCALAPPDATA"] {
+            assert!(hint.contains(variable), "{hint}");
+        }
+        assert!(
+            !hint.contains("bundled") && !hint.contains("Reinstall"),
+            "{hint}"
+        );
+
+        let other = adapter_with(false, Err(SourceFailure::Other("the reason".to_owned())));
+        assert_eq!(
+            (other.verdict, other.value.as_str(), other.hint.as_deref()),
+            (
+                Some(Verdict::Problem),
+                "claude-agent-acp 0.81.2, could not be checked",
+                Some("the reason")
+            )
+        );
     }
 
     #[test]

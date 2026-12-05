@@ -754,6 +754,7 @@ mod tests {
                     package: "claude-agent-acp",
                     version: "0.81.2",
                     ready: false,
+                    source: Ok(view_ai::AdapterSource::Downloaded),
                 }),
                 program: None,
                 runtime: view_ai::RuntimePresence::new(
@@ -1780,10 +1781,9 @@ Features
 
 AI
   ok       agent     claude-code  default
-  note     adapter   claude-agent-acp 0.81.2, not on this machine yet
-           view fetches it on first use: the first time the agent panel opens
-           (<leader>ai or :View ai toggle), view downloads the adapter and
-           installs its packages with npm
+  note     adapter   claude-agent-acp 0.81.2, fetched on first use
+           the first time the agent panel opens (<leader>ai or :View ai toggle),
+           view downloads the adapter and installs its packages with npm
   ok       node      /usr/bin/node
   ok       npm       /usr/bin/npm
   ok       protocol  view speaks ACP version 1

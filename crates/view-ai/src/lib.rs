@@ -20,8 +20,9 @@ pub use acp::PROTOCOL_VERSION;
 pub use config::{AgentSpec, AiConfig, AiConfigError};
 pub use context::assemble;
 pub use provision::{
-    adapter_is_ready, ensure_adapter, pinned_package, pinned_version, runtime_presence, AdapterPin,
-    ProvisionError, RuntimePresence, NODE_REMEDY, NPM_REMEDY,
+    adapter_is_ready, adapter_source, bundled_tarball, ensure_adapter_from, fetch_pinned_tarball,
+    pinned_package, pinned_version, runtime_presence, AdapterPin, AdapterSource, ProvisionError,
+    RuntimePresence, BUNDLED_ADAPTERS, CACHE_VARIABLES, NODE_REMEDY, NPM_REMEDY,
 };
 pub use trust::{path_is_contained, TrustError, TrustStore};
 pub use watch::{spawn as spawn_watch, WatchError, WatchHandle, FILE_GONE_GRACE};

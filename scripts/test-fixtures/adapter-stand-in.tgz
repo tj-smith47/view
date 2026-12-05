@@ -1,0 +1,2 @@
+A stand-in for the pinned agent adapter tarball. The layout test copies it
+under the name the release ships the real one by, and nothing unpacks it.

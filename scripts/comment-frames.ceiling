@@ -3,7 +3,7 @@
 # this file holds at HEAD is refused, and a crate under its row fails until
 # the row is lowered in the same change.
 view 612
-view-ai 302
+view-ai 298
 view-bench 289
 view-core 1050
 view-engine 880

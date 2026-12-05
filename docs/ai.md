@@ -496,6 +496,37 @@ operation in another terminal, and a second editor all take the identical
 path through nvim's own file-changed handling. What differs is whether view
 found out at the time; see the table above.
 
+## Where the adapter comes from
+
+The claude-code agent runs through an adapter, an npm package pinned to one
+version. A release archive carries the tarball of that package in
+`libexec/view/adapters/`, beside the engine. The first time the agent panel
+opens, view checks the tarball against the pinned checksum, unpacks it and
+installs the packages it needs with npm. That install reads the npm registry,
+so the first use needs a network connection. view keeps the tarball and the
+installed copy in your cache folder, and later sessions start from there,
+including a view run from outside the archive.
+
+A view built from source carries no tarball. It downloads the pinned tarball
+on first use, checks it the same way and keeps it in your cache folder.
+
+A bundled tarball that fails the check stops the agent with a message that
+names the file. Reinstall view from its release archive to repair it.
+
+`view doctor ai` shows where the adapter comes from:
+
+| The adapter row says | What it means |
+|---|---|
+| `bundled with this install` | the tarball the release carries is used |
+| `already fetched` | an earlier run downloaded it, or copied it from a release, into your cache folder |
+| `fetched on first use` | view downloads it when the panel first opens |
+| `installed` alone | its packages are in place and its tarball is gone from your cache folder, so view downloads the tarball again when the panel next opens |
+| `the bundled tarball is refused` | the tarball the release carries fails the check or cannot be read |
+| `no cache folder` | none of `XDG_CACHE_HOME`, `HOME` and `LOCALAPPDATA` is set, so view has nowhere to unpack the adapter |
+| `could not be checked` | anything else; the line under the row says what |
+
+A row that ends in `installed` has its packages in place and needs no npm.
+
 ## Protocol version
 
 view speaks version 1 of the Agent Client Protocol. On 2026-12-04 the
