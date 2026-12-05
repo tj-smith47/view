@@ -8,6 +8,11 @@ mod ai_worker;
 mod bridge;
 mod browser;
 mod clipboard;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no command prints the report yet")
+)]
+mod doctor;
 mod dvr;
 mod engine_ops;
 mod localtime;
