@@ -767,7 +767,7 @@ pub struct TreeView {
     /// The glyphs each row opens with.
     pub icons: crate::native::devicons::TreeIcons,
     /// A line kept under the rows however far they scroll.
-    pub footer: Option<&'static str>,
+    pub footer: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl TreeView {
@@ -803,9 +803,9 @@ impl TreeView {
 
     /// The same view keeping `footer` under its rows.
     #[must_use]
-    pub fn with_footer(self, footer: &'static str) -> Self {
+    pub fn with_footer(self, footer: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         Self {
-            footer: Some(footer),
+            footer: Some(footer.into()),
             ..self
         }
     }

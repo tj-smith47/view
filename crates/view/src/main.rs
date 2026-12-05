@@ -180,6 +180,11 @@ struct Cli {
     /// `path` is passed to the remote editor exactly as typed, with no local
     /// resolution: a relative path is relative to the remote login
     /// directory, which is the only host where the question has an answer.
+    /// The file tree and the file picker list the folder `path` names, or
+    /// the folder holding the file it names, and the remote login directory
+    /// when no path is given. They stay there whatever `:cd` runs later,
+    /// and a later `--connect` to a session started this way lists the same
+    /// folder.
     /// Every other file argument is opened there too -- a remote session
     /// runs one editor, on the far side, and it can reach no file of this
     /// host's. `--remote host:first.md second.md` opens both on `host`, with
@@ -500,7 +505,11 @@ fn engine_config(cli: &Cli, engine: &ResolvedEngine) -> EngineConfig {
         // the resolved `nvim_bin` names the remote editor here and the
         // local one is left at its default: a remote spawn runs no local
         // binary, so a path applied there would be a setting nothing reads
-        Some(target) => cfg = cfg.with_remote(remote_spec(cli, engine, target)),
+        Some(target) => {
+            cfg = cfg
+                .with_remote(remote_spec(cli, engine, target))
+                .with_remote_root(target.path);
+        }
         // a release layout answers with its own binary and runtime, so the
         // child runs the pinned pair rather than whatever PATH resolves; a
         // development build has none beside its executable and the PATH
@@ -3311,14 +3320,14 @@ mod tests {
         }
         assert!(
             startup_body().contains(".with_remote_root(remote_root(cli.remote.as_deref()))"),
-            "fn start builds its model without the far root, so a remote tree \
-             would list the far editor's working folder"
+            "fn start builds its model without the far root --remote named"
         );
     }
 
     /// A reattach to a far session is a remote session: the model names
     /// the far host, so the picker and the tree ask the far editor, and
-    /// carries no far root, so both start at that editor's working folder.
+    /// carries no far root, so both ask for an empty one, which the
+    /// session's server answers with the folder the session was started on.
     #[test]
     fn a_reattach_to_a_far_session_is_a_remote_session_rooted_at_its_editor() {
         let mut cli = Cli::try_parse_from(["view", "--connect", "devbox:work"]).unwrap();
@@ -3632,6 +3641,31 @@ mod tests {
             Some("prod-box")
         );
         assert!(cfg.extra_args.is_empty(), "{:?}", cfg.extra_args);
+    }
+
+    /// The far editor is handed the path `--remote` named as its remote
+    /// root, so a session's server keeps it for every later `--connect`,
+    /// and a value naming no path removes any root the far login
+    /// environment set.
+    #[test]
+    fn the_remote_path_is_the_far_editors_remote_root() {
+        let root = view_engine::process::REMOTE_ROOT_VAR;
+        let named = engine_config(&Cli::parse_from(["view", "--remote", "prod-box:~/src"]));
+        assert!(
+            named
+                .env_plan()
+                .contains(&(root.into(), Some("~/src".into()))),
+            "{:?}",
+            named.env_plan()
+        );
+        for value in ["prod-box", "prod-box:"] {
+            let unnamed = engine_config(&Cli::parse_from(["view", "--remote", value]));
+            assert!(
+                unnamed.env_plan().contains(&(root.into(), None)),
+                "{value}: {:?}",
+                unnamed.env_plan()
+            );
+        }
     }
 
     // nvim reads its options wherever they sit relative to the file

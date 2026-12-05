@@ -255,8 +255,11 @@ pub struct Model {
     /// pill's left edge: three windows open on three machines look alike
     /// until one of them says which machine it is.
     pub remote: Option<String>,
-    /// The folder the `--remote` value named on the far host, as typed, or
-    /// `None` where it named none. The tree in a remote session lists it.
+    /// The folder a remote session's tree and picker list on the far host:
+    /// what the `--remote` value named, as typed, or `None` where it named
+    /// none, until the first far listing answers with the absolute folder
+    /// the far host resolved it to, which replaces it. Every later listing
+    /// asks for that folder, whatever `:cd` the far editor has run since.
     pub remote_root: Option<String>,
     /// Which classes an opened path may sort into besides text.
     pub open: crate::native::open::OpenConfig,

@@ -68,6 +68,7 @@ fn files(model: &mut Model, root: &str, names: &[&str], truncated: bool) -> Vec<
             root: root.to_string(),
             items: names.iter().map(|n| PickerItem::new(*n)).collect(),
             truncated,
+            missing: false,
         },
     )
 }
@@ -156,6 +157,7 @@ fn a_listing_for_an_earlier_session_is_dropped() {
             root: "/srv".to_string(),
             items: vec![PickerItem::new("old")],
             truncated: false,
+            missing: false,
         },
     );
     assert!(effects.is_empty(), "{effects:?}");
@@ -192,6 +194,7 @@ fn a_far_grep_batch_feeds_its_own_query_and_a_stale_one_is_dropped() {
         root: "/home/u".to_string(),
         items: vec![PickerItem::grep_match("x.rs", 7, "ab")],
         failure: None,
+        done: false,
     };
     assert!(update(&mut m, batch(stale)).is_empty());
     let effects = update(&mut m, batch(current));
@@ -236,6 +239,7 @@ fn fail_twice(m: &mut Model, failure: &FarGrepFailure) {
                 root: "/srv".to_string(),
                 items: Vec::new(),
                 failure: Some(Box::new(failure.clone())),
+                done: true,
             },
         );
     }
@@ -398,6 +402,116 @@ fn a_local_session_keeps_its_local_sources_and_preview() {
             effects.as_slice(),
             [Effect::Rpc(RpcCall::ListBuffers { .. })]
         ),
+        "{effects:?}"
+    );
+}
+
+/// The rows the picker shows, as plain text.
+fn row_text(model: &mut Model) -> Vec<String> {
+    picker(model)
+        .view()
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|span| span.text.as_str()).collect())
+        .collect()
+}
+
+/// The Files listing's absolute root is the root the session asks for
+/// from then on, the tree's included.
+#[test]
+fn the_files_listing_root_is_what_the_next_session_asks_for() {
+    let mut m = remote_model(Some("app/README.md"));
+    let _ = invoke(&mut m, "files");
+    let _ = files(&mut m, "/home/u/app", &["README.md"], false);
+    assert_eq!(m.remote_root.as_deref(), Some("/home/u/app"));
+    let _ = key(&mut m, "<Esc>");
+    let effects = invoke(&mut m, "files");
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Rpc(RpcCall::ListFarFiles { root, .. }) if root == "/home/u/app"
+        )),
+        "{effects:?}"
+    );
+}
+
+/// A Files listing of a root the far host does not have shows one row
+/// naming the host and the path, with nothing to open, and an empty folder
+/// shows no such row.
+#[test]
+fn a_missing_files_root_says_so_where_the_results_would_stand() {
+    let mut m = remote_model(Some("gone"));
+    let _ = invoke(&mut m, "files");
+    let generation = picker(&mut m).opened_generation();
+    let _ = update(
+        &mut m,
+        Msg::FarPickerFiles {
+            generation,
+            root: "/home/u/gone".to_string(),
+            items: Vec::new(),
+            truncated: false,
+            missing: true,
+        },
+    );
+    assert_eq!(row_text(&mut m), ["prod:/home/u/gone does not exist"]);
+    assert_eq!(picker(&mut m).selected_target(), None);
+    assert_eq!(picker(&mut m).view().selected, None);
+
+    let mut empty = remote_model(Some("/srv/empty"));
+    let _ = invoke(&mut empty, "files");
+    let _ = files(&mut empty, "/srv/empty", &[], false);
+    assert!(
+        row_text(&mut empty).is_empty(),
+        "{:?}",
+        row_text(&mut empty)
+    );
+}
+
+/// A far search of a root the far host does not have shows the same row,
+/// and no notice.
+#[test]
+fn a_missing_grep_root_says_so_where_the_results_would_stand() {
+    let mut m = remote_model(Some("/srv/gone"));
+    let _ = invoke(&mut m, "grep");
+    let _ = key(&mut m, "x");
+    let generation = picker(&mut m).generation();
+    let effects = update(
+        &mut m,
+        Msg::FarGrepLines {
+            generation,
+            root: "/srv/gone".to_string(),
+            items: Vec::new(),
+            failure: Some(Box::new(FarGrepFailure::Missing)),
+            done: true,
+        },
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(row_text(&mut m), ["prod:/srv/gone does not exist"]);
+}
+
+/// A reattach to a far session names no root, so the first Files session
+/// asks for an empty one, and the folder the server answers with becomes
+/// the root the next session asks for.
+#[test]
+fn a_files_session_with_no_named_root_takes_the_first_answer_as_its_root() {
+    let mut m = remote_model(None);
+    let effects = invoke(&mut m, "files");
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Rpc(RpcCall::ListFarFiles { root, .. }) if root.is_empty()
+        )),
+        "{effects:?}"
+    );
+    let _ = files(&mut m, "/home/u/src", &["a.rs"], false);
+    assert_eq!(m.remote_root.as_deref(), Some("/home/u/src"));
+    let _ = key(&mut m, "<Esc>");
+    let effects = invoke(&mut m, "files");
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Rpc(RpcCall::ListFarFiles { root, .. }) if root == "/home/u/src"
+        )),
         "{effects:?}"
     );
 }

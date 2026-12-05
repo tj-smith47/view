@@ -110,6 +110,13 @@ pub const FAR_LISTING_CAP: usize = 20_000;
 /// The line under a far listing [`FAR_LISTING_CAP`] cut short.
 pub const FAR_LISTING_CUT: &str = "… listing stopped at 20000 entries";
 
+/// The line a far tree or picker shows for a root that does not exist on
+/// `host`, naming the host and the path.
+#[must_use]
+pub fn far_missing_line(host: &str, root: &str) -> String {
+    format!("{host}:{root} does not exist")
+}
+
 /// The tree's entries for a flat list of `(path, is_dir)` pairs relative to
 /// its root, in the order [`tree_order`] gives, and whether `cap` cut the
 /// listing short. A folder holding a listed path is listed whether or not
@@ -270,13 +277,14 @@ pub struct TreeState {
     far: Option<FarRoot>,
 }
 
-/// Where a far tree's paths live, and whether its listing stopped at
-/// [`FAR_LISTING_CAP`].
+/// Where a far tree's paths live, whether its listing stopped at
+/// [`FAR_LISTING_CAP`], and whether its root was found missing.
 #[derive(Debug, Clone, PartialEq)]
 struct FarRoot {
     host: String,
     root: String,
     truncated: bool,
+    missing: bool,
 }
 
 impl TreeState {
@@ -304,7 +312,8 @@ impl TreeState {
     }
 
     /// A tree listing `root` on `host`, the far end of a remote session.
-    /// An empty `root` names the engine's working folder there, and the
+    /// An empty `root` names the path the far editor's session was started
+    /// on, else the folder the far editor started in, and the
     /// first listing's answer names the folder it resolved to.
     #[must_use]
     pub fn open_far(host: impl Into<String>, root: impl Into<String>) -> Self {
@@ -314,6 +323,7 @@ impl TreeState {
                 host: host.into(),
                 root: root.clone(),
                 truncated: false,
+                missing: false,
             }),
             ..Self::open(PathBuf::from(root))
         }
@@ -396,8 +406,8 @@ impl TreeState {
     }
 
     /// Writes a far tree's `host:root` into `out`, the host alone while
-    /// the root is the engine's working folder not yet resolved, and
-    /// nothing for a tree of this machine's files.
+    /// the root is empty and the far editor has not yet answered with the
+    /// folder it names, and nothing for a tree of this machine's files.
     pub fn write_far_title(&self, out: &mut String) {
         if let Some(far) = &self.far {
             out.push_str(&far.host);
@@ -433,9 +443,27 @@ impl TreeState {
             return;
         };
         far.truncated = truncated;
+        far.missing = false;
         self.root = PathBuf::from(&root);
         far.root = root;
         self.apply_scan(generation, entries);
+    }
+
+    /// Accepts a far host's answer for `generation` that `root` does not
+    /// exist there: the tree lists nothing and says so under its rows. A
+    /// stale answer, or a tree of this machine's files, is left as it is.
+    pub fn apply_far_missing(&mut self, generation: u64, root: String) {
+        if generation != self.generation {
+            return;
+        }
+        let Some(far) = &mut self.far else {
+            return;
+        };
+        far.truncated = false;
+        far.missing = true;
+        self.root = PathBuf::from(&root);
+        far.root = root;
+        self.apply_scan(generation, Vec::new());
     }
 
     /// Decorations only; an empty status (no git) is a valid state, not
@@ -636,8 +664,12 @@ impl TreeState {
             None => title(&self.root),
         };
         let mut view = TreeView::new(title).with_rows(rows);
-        if self.far.as_ref().is_some_and(|far| far.truncated) {
-            view = view.with_footer(FAR_LISTING_CUT);
+        match &self.far {
+            Some(far) if far.missing => {
+                view = view.with_footer(far_missing_line(&far.host, &far.root));
+            }
+            Some(far) if far.truncated => view = view.with_footer(FAR_LISTING_CUT),
+            _ => {}
         }
         if !visible.is_empty() {
             view = view.with_selected(self.selected.min(visible.len() - 1));

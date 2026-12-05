@@ -226,6 +226,9 @@ pub struct PickerState {
     opened: u64,
     /// Whether the far listing the corpus came from stopped at its cap.
     corpus_cut: bool,
+    /// The line saying a far source's root does not exist, shown where
+    /// its results would stand while there are none.
+    far_missing: Option<String>,
     /// Whether the session has already said a far search could not
     /// search, so each query does not say it again.
     far_failure_told: bool,
@@ -343,6 +346,7 @@ impl PickerState {
             top: 0,
             opened: generation,
             corpus_cut: false,
+            far_missing: None,
             far_failure_told: false,
             preview_generation: 0,
             preview_path: None,
@@ -394,6 +398,12 @@ impl PickerState {
     /// its cap, which the title then says.
     pub fn set_corpus_cut(&mut self, cut: bool) {
         self.corpus_cut = cut;
+    }
+
+    /// Records the line saying a far source's root does not exist, which
+    /// the list then shows in place of results.
+    pub fn set_far_missing(&mut self, line: String) {
+        self.far_missing = Some(line);
     }
 
     /// Whether this is the first time the session hears a far search
@@ -705,10 +715,10 @@ impl PickerState {
             Source::Buffers => "Buffers",
             Source::LiveGrep { .. } | Source::FarGrep { .. } => "Live Grep",
         };
-        let rows = if self.failed {
-            vec![vec![Span::plain(MATCHER_FAILED)]]
-        } else {
-            self.items.iter().map(item_spans).collect()
+        let rows = match &self.far_missing {
+            _ if self.failed => vec![vec![Span::plain(MATCHER_FAILED)]],
+            Some(line) if self.items.is_empty() => vec![vec![Span::plain(line.clone())]],
+            _ => self.items.iter().map(item_spans).collect(),
         };
         let marked = self.marked_line();
         let selected_line = self.items.get(self.selected).and_then(|item| item.line);

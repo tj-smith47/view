@@ -7,8 +7,8 @@ use crate::msg::{Effect, RpcCall};
 use crate::native::tree::{TreeEntry, TreeState};
 
 /// The tree a session opens: one of the far host's files in a remote
-/// session, rooted where `--remote` named, else at the engine's working
-/// folder there; one of `model.cwd` otherwise.
+/// session, rooted at [`Model::remote_root`], which is absolute once any
+/// far listing has answered; one of `model.cwd` otherwise.
 pub(super) fn open(model: &Model) -> TreeState {
     match &model.remote {
         Some(host) => TreeState::open_far(host, model.remote_root.clone().unwrap_or_default()),
@@ -46,23 +46,36 @@ pub(super) fn git(tree: &TreeState, generation: u64) -> Effect {
 
 /// Hands the far host's listing of `root` to a worker that orders it,
 /// since ordering a listing at the cap takes tens of milliseconds the
-/// loop cannot spend. A listing for a scan since superseded is dropped.
+/// loop cannot spend, or shows a root that does not exist as such. A
+/// listing for a scan since superseded is dropped. `root` is the absolute
+/// path the far host resolved, and becomes [`Model::remote_root`].
 pub(super) fn on_listing(
     model: &mut Model,
     generation: u64,
     root: String,
     paths: Vec<(String, bool)>,
     truncated: bool,
+    missing: bool,
 ) -> Vec<Effect> {
-    match model.tree_mut() {
-        Some(tree) if generation == tree.generation() => vec![Effect::FarTreeEntries {
-            generation,
-            root,
-            paths,
-            truncated,
-        }],
-        _ => Vec::new(),
+    let Some(tree) = model
+        .tree_mut()
+        .filter(|tree| generation == tree.generation())
+    else {
+        return Vec::new();
+    };
+    if missing {
+        tree.apply_far_missing(generation, root.clone());
+        model.dirty = true;
+        model.remote_root = Some(root);
+        return Vec::new();
     }
+    model.remote_root = Some(root.clone());
+    vec![Effect::FarTreeEntries {
+        generation,
+        root,
+        paths,
+        truncated,
+    }]
 }
 
 /// Fills the open tree with the far listing's entries, as ordered.

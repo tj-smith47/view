@@ -1163,18 +1163,21 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             root,
             paths,
             truncated,
-        } => tree_far::on_listing(model, generation, root, paths, truncated),
+            missing,
+        } => tree_far::on_listing(model, generation, root, paths, truncated, missing),
         Msg::FarPickerFiles {
             generation,
             root,
             items,
             truncated,
-        } => picker_far::on_files(model, generation, root, items, truncated),
+            missing,
+        } => picker_far::on_files(model, generation, root, items, truncated, missing),
         Msg::FarGrepLines {
             generation,
             root,
             items,
             failure,
+            done: _,
         } => picker_far::on_grep(model, generation, root, items, failure),
         Msg::FarTreeScanResult {
             generation,

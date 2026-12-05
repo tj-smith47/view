@@ -81,8 +81,11 @@ pub(crate) fn pill_host(remote: Option<&str>) -> Option<String> {
     remote.map(|value| split_remote_target(value).destination.to_string())
 }
 
-/// The folder a remote session's tree lists, as `--remote` named it, or
-/// `None` where it named none and the far editor's working folder stands.
+/// The root a remote session's tree and picker list, as `--remote` named
+/// it, or `None` where it named none. The far editor resolves it, a file
+/// to the folder holding it and `None` to the path its session was started
+/// on or else its login folder, and its first answer replaces this value
+/// with the absolute folder.
 pub(crate) fn remote_root(remote: Option<&str>) -> Option<String> {
     remote
         .and_then(|value| split_remote_target(value).path)

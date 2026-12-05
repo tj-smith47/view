@@ -8,8 +8,8 @@ use crate::msg::{Effect, FarGrepFailure, RpcCall};
 use crate::native::picker::{PickerItem, PickerState, Source};
 
 /// The source a picker verb names: one of the far host's in a remote
-/// session, rooted where `--remote` named, else at the engine's working
-/// folder there; one of `model.cwd` otherwise. `None` for a verb that is
+/// session, rooted at [`Model::remote_root`]; one of `model.cwd`
+/// otherwise. `None` for a verb that is
 /// none of the picker's own.
 pub(super) fn source_for_verb(model: &Model, verb: &str) -> Option<Source> {
     let Some(_) = &model.remote else {
@@ -78,14 +78,18 @@ pub(super) fn close(source: &Source) -> Vec<Effect> {
 }
 
 /// Seeds the open Files session with the far listing it asked for when it
-/// opened, matched against whatever has been typed since.
+/// opened, matched against whatever has been typed since, or says its root
+/// does not exist. The absolute root the far host resolved becomes
+/// [`Model::remote_root`].
 pub(super) fn on_files(
     model: &mut Model,
     generation: u64,
     root: String,
     items: Vec<PickerItem>,
     truncated: bool,
+    missing: bool,
 ) -> Vec<Effect> {
+    let host = model.remote.clone().unwrap_or_default();
     let Some(p) = model
         .picker_mut()
         .filter(|p| matches!(p.source(), Source::FarFiles { .. }))
@@ -93,7 +97,10 @@ pub(super) fn on_files(
     else {
         return Vec::new();
     };
-    p.resolve_far_root(root);
+    if missing {
+        p.set_far_missing(crate::native::tree::far_missing_line(&host, &root));
+    }
+    p.resolve_far_root(root.clone());
     p.set_corpus_cut(truncated);
     let effect = Effect::PickerQuery {
         generation: p.generation(),
@@ -101,6 +108,7 @@ pub(super) fn on_files(
         source: p.source().clone(),
         resolved: Some(items),
     };
+    model.remote_root = Some(root);
     model.dirty = true;
     vec![effect]
 }
@@ -115,6 +123,7 @@ pub(super) fn on_grep(
     items: Vec<PickerItem>,
     failure: Option<Box<FarGrepFailure>>,
 ) -> Vec<Effect> {
+    let host = model.remote.clone().unwrap_or_default();
     let Some(p) = model
         .picker_mut()
         .filter(|p| matches!(p.source(), Source::FarGrep { .. }))
@@ -122,6 +131,11 @@ pub(super) fn on_grep(
     else {
         return Vec::new();
     };
+    if matches!(failure.as_deref(), Some(FarGrepFailure::Missing)) {
+        p.set_far_missing(crate::native::tree::far_missing_line(&host, &root));
+        model.dirty = true;
+        return Vec::new();
+    }
     p.resolve_far_root(root);
     let tell = failure.filter(|_| p.first_far_failure());
     let mut effects = Vec::new();
@@ -133,30 +147,33 @@ pub(super) fn on_grep(
             resolved: Some(items),
         });
     }
-    if let Some(failure) = tell {
+    if let Some(notice) = tell.and_then(|failure| failure_notice(&host, &failure)) {
         model.dirty = true;
-        let host = model.remote.as_deref().unwrap_or_default();
-        let notice = failure_notice(host, &failure);
         effects.extend(model.engine.record_native_notice(notice, false));
     }
     effects
 }
 
-/// The notice for a far search on `host` that could not search.
-fn failure_notice(host: &str, failure: &FarGrepFailure) -> String {
+/// The notice for a far search on `host` that could not search, or `None`
+/// for a root that does not exist, which the list itself says in place of
+/// results.
+fn failure_notice(host: &str, failure: &FarGrepFailure) -> Option<String> {
     match failure {
-        FarGrepFailure::NoProgram(tried) => format!(
+        FarGrepFailure::NoProgram(tried) => Some(format!(
             "view: live grep on {host} could not start a search (tried {})",
             tried.join(", ")
-        ),
+        )),
         FarGrepFailure::Failed {
             program,
             code,
             stderr,
-        } => match stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
-            Some(line) => format!("view: live grep on {host} failed: {line}"),
-            None => format!("view: live grep on {host} failed: {program} exited {code}"),
-        },
+        } => Some(
+            match stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
+                Some(line) => format!("view: live grep on {host} failed: {line}"),
+                None => format!("view: live grep on {host} failed: {program} exited {code}"),
+            },
+        ),
+        FarGrepFailure::Missing => None,
     }
 }
 

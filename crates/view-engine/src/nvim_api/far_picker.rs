@@ -16,7 +16,7 @@ use view_core::native::picker::{
     grep_line, PickerItem, GREP_MATCH_LIMIT, PREVIEW_LINE_BYTES, PREVIEW_WINDOW_LINES,
 };
 
-use super::far_tree::{decode_far_tree, millis, reaper, text};
+use super::far_tree::{decode_far_tree, millis, reaper, resolve, text};
 use crate::handle::{EngineError, EngineHandle};
 
 /// How long a far search runs before nvim ends its program and keeps what
@@ -49,17 +49,21 @@ const FAR_GREP_STDERR_BYTES: usize = 512;
 /// and the program leads a process group of its own, ended with everything
 /// it started once the search is superseded, reaches its cap, passes its
 /// bound, or the editor exits. An empty text ends the running search and
-/// starts none. The root resolves as the tree's listing resolves it.
+/// starts none. The root resolves as the tree's listing resolves it, and
+/// one that does not exist, in a folder that does not exist either,
+/// answers with `missing` where the failure stands.
 ///
 /// Takes view's channel id, the generation, the root, the text, the bound
 /// in milliseconds, the cap, the bytes a line keeps, the lines a batch
 /// holds and the milliseconds a batch waits to fill. Answers with
 /// `far_grep`, the generation, the root as the absolute path nvim
 /// resolved, a batch of raw output lines, the programs tried where none
-/// could start a search (else empty), and nil, or the program, exit code
-/// and first error output of one that failed having matched nothing. A
-/// batch goes once full or once its wait passes, and a last one, possibly
-/// empty, when the search ends.
+/// could start a search (else empty), and nil, the program, exit code and
+/// first error output of one that failed having matched nothing, or
+/// `missing` for a root that does not exist, and whether the batch is the
+/// search's last. A batch goes once full or once its wait passes, and a
+/// last one, possibly empty, when the search ends. A search a later one
+/// supersedes sends no last batch.
 pub const FAR_GREP_CHUNK: &str = concat!(
     "local channel, generation, root, needle, timeout, cap, line_bytes, \
 batch_lines, batch_ms = ...\n",
@@ -74,23 +78,21 @@ if running then
 end
 if needle == '' then
   return
-end
-if root == '' then
-  root = vim.fn.getcwd()
-end
-root = vim.fs.normalize(vim.fn.fnamemodify(root, ':p'), { expand_env = false })
+end\n",
+    resolve!(),
+    "\
 local over, proc, count, batch, tried = false, nil, 0, {}, {}
 local tail, long, broken = '', false, false
 local timer, flusher = vim.uv.new_timer(), vim.uv.new_timer()
-local function send(lines, missing, failed)
+local function send(lines, tried, failed, done)
   vim.schedule(function()
     pcall(vim.rpcnotify, channel, 'view_bridge', 'far_grep', generation,
-      root, lines, missing, failed)
+      root, lines, tried, failed, done)
   end)
 end
 local function flush()
   if #batch > 0 then
-    send(batch, {}, vim.NIL)
+    send(batch, {}, vim.NIL, false)
     batch = {}
   end
 end
@@ -106,7 +108,7 @@ local function stop()
     pcall(proc.kill, proc, 'sigkill')
   end
 end
-local function finish(missing, failed)
+local function finish(tried, failed)
   if over then
     return
   end
@@ -115,7 +117,7 @@ local function finish(missing, failed)
     searches[channel] = nil
   end
   -- the last batch goes even when empty, so the search reads as answered
-  send(batch, missing or {}, failed or vim.NIL)
+  send(batch, tried or {}, failed or vim.NIL, true)
   batch = {}
 end
 -- a name holding a newline splits its record: the part with no NUL and
@@ -254,12 +256,23 @@ local function git()
       end)
     end)
 end
-local function start(stat)
+local start
+function start(stat)
   if over then
     return
   end
   if not stat then
-    return finish()
+    -- a file not yet written, in a folder that exists
+    local parent = vim.fs.dirname(root)
+    return vim.uv.fs_stat(parent, function(_, held)
+      vim.schedule(function()
+        if held and held.type == 'directory' then
+          root = parent
+          return start(held)
+        end
+        finish(nil, 'missing')
+      end)
+    end)
   end
   if stat.type ~= 'directory' then
     root = vim.fs.dirname(root)
@@ -476,6 +489,7 @@ pub(crate) fn decode_far_files(generation: &Value, rest: &[Value]) -> Option<Msg
         root,
         paths,
         truncated,
+        missing,
     } = decode_far_tree(generation, rest)?
     else {
         return None;
@@ -490,6 +504,7 @@ pub(crate) fn decode_far_files(generation: &Value, rest: &[Value]) -> Option<Msg
         root,
         items,
         truncated,
+        missing,
     })
 }
 
@@ -535,11 +550,14 @@ fn grep_record(record: &[u8]) -> Option<PickerItem> {
 }
 
 /// Decodes a `far_grep` event's `(generation, root, lines, tried,
-/// failed)`, keeping no more lines than the picker keeps matches.
+/// failed, done)`, keeping no more lines than the picker keeps matches.
+/// `failed` is nil, the failed program's `{program, code, stderr}`, or
+/// `missing`, and `done` whether the batch is the search's last.
 pub(crate) fn decode_far_grep(generation: &Value, rest: &[Value]) -> Option<Msg> {
-    let [root, lines, tried, failed, ..] = rest else {
+    let [root, lines, tried, failed, done, ..] = rest else {
         return None;
     };
+    let done = done.as_bool()?;
     let items = match lines {
         Value::Array(lines) => lines
             .iter()
@@ -553,6 +571,9 @@ pub(crate) fn decode_far_grep(generation: &Value, rest: &[Value]) -> Option<Msg>
         (Value::Array(tried), _) if !tried.is_empty() => Some(Box::new(FarGrepFailure::NoProgram(
             tried.iter().filter_map(text).collect(),
         ))),
+        (_, Value::String(failed)) if failed.as_str() == Some("missing") => {
+            Some(Box::new(FarGrepFailure::Missing))
+        }
         (_, Value::Array(failed)) => {
             let [program, code, stderr, ..] = failed.as_slice() else {
                 return None;
@@ -570,6 +591,7 @@ pub(crate) fn decode_far_grep(generation: &Value, rest: &[Value]) -> Option<Msg>
         root: text(root)?,
         items,
         failure,
+        done,
     })
 }
 
@@ -622,7 +644,13 @@ mod tests {
             Value::from("src/c:d.rs\u{0}3\u{0}c: d"),
             Value::from("no separator"),
         ];
-        let rest = [Value::from("/r"), Value::Array(lines), none(), Value::Nil];
+        let rest = [
+            Value::from("/r"),
+            Value::Array(lines),
+            none(),
+            Value::Nil,
+            Value::from(false),
+        ];
         let got = items(decode_far_grep(&Value::from(4), &rest));
         assert_eq!(
             got,
@@ -641,6 +669,7 @@ mod tests {
             Value::Array(vec![Value::from(long)]),
             none(),
             Value::Nil,
+            Value::from(false),
         ];
         let got = items(decode_far_grep(&Value::from(1), &rest));
         assert_eq!(got[0].path.as_deref(), Some("f"));
@@ -664,7 +693,7 @@ mod tests {
                 pair("a/.env", false),
                 pair("README", false),
             ]),
-            Value::from(true),
+            Value::from("cut"),
         ];
         let msg = decode_far_files(&Value::from(2), &rest);
         let Some(Msg::FarPickerFiles { truncated, .. }) = &msg else {
@@ -676,6 +705,57 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_root_reaches_the_picker_and_the_search_as_such() {
+        let rest = [
+            Value::from("/gone"),
+            Value::Map(Vec::new()),
+            Value::from("missing"),
+        ];
+        let Some(Msg::FarPickerFiles {
+            missing, truncated, ..
+        }) = decode_far_files(&Value::from(2), &rest)
+        else {
+            panic!("not a listing");
+        };
+        assert!(missing && !truncated);
+
+        let rest = [
+            Value::from("/gone"),
+            Value::Array(Vec::new()),
+            none(),
+            Value::from("missing"),
+            Value::from(true),
+        ];
+        let Some(Msg::FarGrepLines { failure, done, .. }) = decode_far_grep(&Value::from(1), &rest)
+        else {
+            panic!("not a batch");
+        };
+        assert_eq!(failure.as_deref(), Some(&FarGrepFailure::Missing));
+        assert!(done);
+    }
+
+    #[test]
+    fn a_search_batch_says_whether_it_is_the_last_and_one_that_does_not_is_refused() {
+        let batch = |done: Option<bool>| {
+            let mut rest = vec![
+                Value::from("/r"),
+                Value::Array(Vec::new()),
+                none(),
+                Value::Nil,
+            ];
+            rest.extend(done.map(Value::from));
+            decode_far_grep(&Value::from(1), &rest)
+        };
+        for done in [false, true] {
+            let Some(Msg::FarGrepLines { done: got, .. }) = batch(Some(done)) else {
+                panic!("not a batch");
+            };
+            assert_eq!(got, done);
+        }
+        assert!(batch(None).is_none());
+    }
+
+    #[test]
     fn the_decoders_keep_no_more_than_a_row_or_a_window_holds() {
         let line = Value::from(format!("f\u{0}1:{}", "y".repeat(100)));
         let rest = [
@@ -683,6 +763,7 @@ mod tests {
             Value::Array(vec![line; GREP_MATCH_LIMIT + 5]),
             none(),
             Value::Nil,
+            Value::from(true),
         ];
         assert_eq!(
             items(decode_far_grep(&Value::from(1), &rest)).len(),

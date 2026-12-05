@@ -80,9 +80,19 @@ impl Live {
         );
     }
 
-    /// The batches of search `generation`, read until `quiet` passes with
-    /// none arriving after the first, or a failure lands.
-    fn search(&self, generation: u64, quiet: Duration) -> Search {
+    /// The batches of search `generation`, read through the one the far
+    /// editor marks as the search's last.
+    fn search(&self, generation: u64) -> Search {
+        self.batches(generation, true)
+    }
+
+    /// The first batch of search `generation`, for a search that never
+    /// ends on its own.
+    fn first_batch(&self, generation: u64) -> Search {
+        self.batches(generation, false)
+    }
+
+    fn batches(&self, generation: u64, to_the_last: bool) -> Search {
         let deadline = Instant::now() + view_test_support::host_deadline(WAIT);
         let mut found = Search {
             root: String::new(),
@@ -93,35 +103,26 @@ impl Live {
         };
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let wait = if found.batches == 0 {
-                left
-            } else {
-                quiet.min(left)
-            };
-            match self.rx.recv_timeout(wait) {
+            match self.rx.recv_timeout(left) {
                 Ok(Msg::FarGrepLines {
                     generation: g,
                     root,
                     items,
                     failure,
+                    done,
                 }) if g == generation => {
                     found.root = root;
                     found.batches += 1;
                     found.largest = found.largest.max(items.len());
                     found.items.extend(items);
-                    if let Some(failure) = failure {
-                        found.failure = Some(*failure);
+                    found.failure = failure.map(|failure| *failure);
+                    if done || !to_the_last {
                         return found;
                     }
                 }
                 Ok(_) => {}
-                Err(_) if found.batches > 0 => return found,
-                Err(e) => panic!("no search answer for {generation}: {e}"),
+                Err(e) => panic!("no last batch for search {generation}: {e}"),
             }
-            assert!(
-                Instant::now() < deadline,
-                "search {generation} never quieted"
-            );
         }
     }
 
@@ -261,7 +262,7 @@ fn rg_finds_the_literal_text_and_leaves_hidden_and_ignored_files_out() {
         .handle
         .far_grep(1, root_str(&root), "needle")
         .unwrap();
-    let found = live.search(1, Duration::from_millis(500));
+    let found = live.search(1);
     assert_eq!(found.failure, None);
     assert_eq!(found.root, root_str(&root));
     assert_eq!(
@@ -284,7 +285,7 @@ fn without_rg_git_searches_a_work_tree_tracked_and_untracked_leaving_hidden_file
         .handle
         .far_grep(1, root_str(&root), "needle")
         .unwrap();
-    let found = live.search(1, Duration::from_millis(500));
+    let found = live.search(1);
     assert_eq!(found.failure, None);
     assert_eq!(
         sites(&found.items),
@@ -312,7 +313,7 @@ fn without_rg_or_a_work_tree_grep_searches_everything_but_hidden_files() {
         .handle
         .far_grep(1, root_str(&plain), "needle")
         .unwrap();
-    let found = live.search(1, Duration::from_millis(500));
+    let found = live.search(1);
     assert_eq!(found.failure, None);
     assert_eq!(sites(&found.items), [("a.txt".to_owned(), 2)]);
 
@@ -324,7 +325,7 @@ fn without_rg_or_a_work_tree_grep_searches_everything_but_hidden_files() {
         .handle
         .far_grep(2, root_str(&root), "needle")
         .unwrap();
-    let found = live.search(2, Duration::from_millis(500));
+    let found = live.search(2);
     let expected =
         [("ignored.txt", 1), ("notes.txt", 3), ("src/main.rs", 2)].map(|(p, l)| (p.to_owned(), l));
     assert_eq!(sites(&found.items), expected);
@@ -350,7 +351,7 @@ fn a_root_inside_a_folder_git_ignores_is_searched_with_grep() {
         .handle
         .far_grep(1, root_str(&inside), "needle")
         .unwrap();
-    let found = live.search(1, Duration::from_millis(500));
+    let found = live.search(1);
     assert_eq!(sites(&found.items), [("log.txt".to_owned(), 2)]);
 
     // a search git answers with no match stays answered by git
@@ -358,7 +359,7 @@ fn a_root_inside_a_folder_git_ignores_is_searched_with_grep() {
         .handle
         .far_grep(2, root_str(&root), "absent text")
         .unwrap();
-    assert!(live.search(2, Duration::from_millis(500)).items.is_empty());
+    assert!(live.search(2).items.is_empty());
 }
 
 #[test]
@@ -373,7 +374,7 @@ fn a_host_with_none_of_the_three_programs_says_so() {
         .handle
         .far_grep(1, root_str(&root), "x")
         .unwrap();
-    let found = live.search(1, Duration::from_millis(500));
+    let found = live.search(1);
     let tried = ["rg", "git", "grep"].map(str::to_owned).to_vec();
     assert_eq!(found.failure, Some(FarGrepFailure::NoProgram(tried)));
     assert!(found.items.is_empty());
@@ -388,7 +389,7 @@ fn a_host_with_none_of_the_three_programs_says_so() {
         .handle
         .far_grep(2, root_str(&root), "x")
         .unwrap();
-    let found = live.search(2, Duration::from_millis(500));
+    let found = live.search(2);
     let tried = ["rg", "git", "grep"].map(str::to_owned).to_vec();
     assert_eq!(found.failure, Some(FarGrepFailure::NoProgram(tried)));
 }
@@ -413,7 +414,7 @@ fn a_git_that_fails_is_answered_by_grep() {
         .handle
         .far_grep(1, root_str(&root), "needle")
         .unwrap();
-    let found = live.search(1, Duration::from_millis(500));
+    let found = live.search(1);
     assert_eq!(found.failure, None);
     assert!(
         sites(&found.items).contains(&("notes.txt".to_owned(), 3)),
@@ -436,7 +437,7 @@ fn an_rg_that_fails_with_no_match_reports_its_error() {
         .handle
         .far_grep(1, root_str(&root), "needle")
         .unwrap();
-    let found = live.search(1, Duration::from_millis(500));
+    let found = live.search(1);
     assert_eq!(
         found.failure,
         Some(FarGrepFailure::Failed {
@@ -466,7 +467,7 @@ fn a_name_holding_a_newline_gives_no_match_in_a_wrong_file() {
             .handle
             .far_grep(generation, root_str(&root), "needle")
             .unwrap();
-        let found = live.search(generation, Duration::from_millis(500));
+        let found = live.search(generation);
         let got = sites(&found.items);
         assert!(
             got.iter()
@@ -499,7 +500,7 @@ fn the_text_is_searched_for_as_written() {
             .handle
             .far_grep(generation, root_str(&root), needle)
             .unwrap();
-        let found = live.search(generation, Duration::from_millis(500));
+        let found = live.search(generation);
         assert_eq!(sites(&found.items), [("a.txt".to_owned(), 2)], "{program}");
     }
     assert!(!root.join("pwned").exists());
@@ -527,7 +528,7 @@ fn a_burst_of_matches_comes_in_small_batches_and_none_is_held() {
         .handle
         .far_grep(1, root_str(&root), "needle")
         .unwrap();
-    let found = live.search(1, Duration::from_millis(1000));
+    let found = live.search(1);
     let pid = read_pid(&dir.join("rg.pid"));
     live.engine.handle.far_grep(2, root_str(&root), "").unwrap();
     let left = reap(pid);
@@ -600,7 +601,7 @@ fn a_second_client_leaves_the_first_ones_search_running() {
             Duration::from_secs(60),
         )
         .unwrap();
-    assert!(!live.search(1, Duration::ZERO).items.is_empty());
+    assert!(!live.first_batch(1).items.is_empty());
     let pid = read_pid(&dir.join("rg.pid"));
     second.handle.far_grep(1, root_str(&root), "").unwrap();
     second
@@ -636,7 +637,7 @@ fn a_search_ends_at_its_cap_and_when_a_new_query_supersedes_it() {
         .handle
         .far_grep_with(1, root_str(&root), "needle", 50, Duration::from_secs(10))
         .unwrap();
-    let found = live.search(1, Duration::from_millis(500));
+    let found = live.search(1);
     let capped = reap(read_pid(&dir.join("rg.pid")));
     assert_eq!(found.items.len(), 50);
     assert!(capped.is_none(), "the endless search outlived its cap");
@@ -652,7 +653,7 @@ fn a_search_ends_at_its_cap_and_when_a_new_query_supersedes_it() {
             Duration::from_secs(10),
         )
         .unwrap();
-    let started = live.search(2, Duration::ZERO);
+    let started = live.first_batch(2);
     assert!(!started.items.is_empty());
     let pid = read_pid(&dir.join("rg.pid"));
     live.engine.handle.far_grep(3, root_str(&root), "").unwrap();
@@ -705,6 +706,53 @@ fn the_far_preview_reads_its_window_and_nothing_of_a_folder() {
     assert_eq!(live.preview(3), None);
 }
 
+/// A search of a root that does not exist, in a folder that does not exist
+/// either, says so. A relative root, one naming a file and one naming a
+/// file not yet written are taken from the folder the far editor started
+/// in, whatever `:cd` has run since, and search the folder holding it.
+#[test]
+fn a_search_root_resolves_as_the_listing_does_and_a_missing_one_says_so() {
+    let scratch = ScratchDir::new("far-grep-roots").unwrap();
+    let login = scratch.path().join("login");
+    let root = login.join("repo");
+    tree(&root);
+    let elsewhere = scratch.path().join("elsewhere");
+    write(&elsewhere.join("repo"), "wrong.txt", "needle\n");
+    let path = bin(scratch.path(), &[("rg", host_program("rg"))]);
+    let live = live();
+    live.path_only(&path);
+    live.lua(
+        "vim.g.view_login_dir = ...",
+        vec![Value::from(root_str(&login))],
+    );
+    live.lua("vim.fn.chdir(...)", vec![Value::from(root_str(&elsewhere))]);
+    for (generation, named) in [(1, "repo"), (2, "repo/notes.txt"), (4, "repo/new.txt")] {
+        live.engine
+            .handle
+            .far_grep(generation, named, "needle")
+            .unwrap();
+        let found = live.search(generation);
+        assert_eq!(found.failure, None, "{named}");
+        assert_eq!(found.root, root_str(&root), "{named}");
+        assert_eq!(
+            sites(&found.items),
+            [("notes.txt".to_owned(), 3), ("src/main.rs".to_owned(), 2)],
+            "{named}"
+        );
+    }
+
+    // the real-host shape: a file under a folder the start folder lacks
+    let gone = login.join("gone").join("Cargo.toml");
+    live.engine
+        .handle
+        .far_grep(3, "gone/Cargo.toml", "needle")
+        .unwrap();
+    let found = live.search(3);
+    assert_eq!(found.failure, Some(FarGrepFailure::Missing));
+    assert_eq!(found.root, root_str(&gone));
+    assert!(found.items.is_empty(), "{:?}", found.items);
+}
+
 #[test]
 fn the_far_listing_gives_the_picker_its_files() {
     let scratch = ScratchDir::new("far-picker-files").unwrap();
@@ -724,6 +772,7 @@ fn the_far_listing_gives_the_picker_its_files() {
                 root,
                 items,
                 truncated,
+                missing: false,
             }) => {
                 break (
                     root,
@@ -775,7 +824,7 @@ fn the_far_editor_stall_for_a_search_at_its_cap() {
         .handle
         .far_grep(1, root_str(&root), "needle")
         .unwrap();
-    let found = live.search(1, Duration::from_millis(500));
+    let found = live.search(1);
     let gap = live.lua(
         "_G.view_beat:stop()
         _G.view_beat:close()

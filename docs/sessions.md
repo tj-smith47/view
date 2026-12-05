@@ -127,6 +127,10 @@ Without `--session`, the name comes from the path after the host: the
 directory it names, the directory holding it when it names a file, or your
 home there when no path is given.
 
+The file tree and the file picker list that same directory, and stay on it
+after a `:cd`. `view --connect devbox:work` lists the directory the session
+was started on.
+
 An IPv6 host is written in brackets: `view --connect [::1]:work`.
 
 `--ssh-port` and `--ssh-opt` work beside each of these commands. The note view

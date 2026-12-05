@@ -41,7 +41,11 @@ struct Live {
 }
 
 fn live() -> Live {
-    let mut engine = Engine::spawn(EngineConfig::isolated()).unwrap();
+    live_with(EngineConfig::isolated())
+}
+
+fn live_with(cfg: EngineConfig) -> Live {
+    let mut engine = Engine::spawn(cfg).unwrap();
     let (tx, rx) = mpsc::sync_channel(4096);
     let pump = engine.start_pump(tx);
     engine
@@ -93,11 +97,75 @@ impl Live {
                     root,
                     paths,
                     truncated,
-                }) if g == generation => return (root, paths, truncated),
+                    missing,
+                }) if g == generation => {
+                    assert!(!missing, "{root} answered as missing");
+                    return (root, paths, truncated);
+                }
                 Ok(_) => {}
                 Err(e) => panic!("no listing for generation {generation}: {e}"),
             }
         }
+    }
+
+    /// The root listing `generation` answered with, which has to be the
+    /// answer that the root does not exist, with no paths.
+    fn missing_listing(&self, generation: u64) -> String {
+        let deadline = Instant::now() + view_test_support::host_deadline(WAIT);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(Msg::FarTreeListing {
+                    generation: g,
+                    root,
+                    paths,
+                    truncated,
+                    missing,
+                }) if g == generation => {
+                    assert!(missing, "{root} answered as present: {paths:?}");
+                    assert!(paths.is_empty() && !truncated, "{paths:?}");
+                    return root;
+                }
+                Ok(_) => {}
+                Err(e) => panic!("no listing for generation {generation}: {e}"),
+            }
+        }
+    }
+
+    /// The picker's answer for listing `generation`: the root, the file
+    /// labels sorted, and whether the root was missing.
+    fn files(&self, generation: u64) -> (String, Vec<String>, bool) {
+        let deadline = Instant::now() + view_test_support::host_deadline(WAIT);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(Msg::FarPickerFiles {
+                    generation: g,
+                    root,
+                    items,
+                    missing,
+                    ..
+                }) if g == generation => {
+                    let mut labels: Vec<String> = items.into_iter().map(|i| i.label).collect();
+                    labels.sort();
+                    return (root, labels, missing);
+                }
+                Ok(_) => {}
+                Err(e) => panic!("no files for generation {generation}: {e}"),
+            }
+        }
+    }
+
+    /// Stands `dir` in as the folder the far editor started in.
+    fn started_in(&self, dir: &Path) {
+        self.lua(
+            "vim.g.view_login_dir = ...",
+            vec![Value::from(root_str(dir))],
+        );
+    }
+
+    fn chdir(&self, dir: &Path) {
+        self.lua("vim.fn.chdir(...)", vec![Value::from(root_str(dir))]);
     }
 
     fn status(&self, generation: u64) -> (Vec<GitEntry>, bool) {
@@ -377,26 +445,111 @@ fn far_listing_round_trips_spaces_and_non_ascii_names() {
     );
 }
 
+/// A root that does not exist, in a folder that does not exist either,
+/// answers that it is missing, absolute, which the tree and the picker tell
+/// apart from an empty folder.
 #[test]
-fn a_missing_far_root_lists_nothing() {
+fn a_missing_far_root_answers_that_it_is_missing() {
     let scratch = ScratchDir::new("far-tree-missing").unwrap();
     let gone = scratch.path().join("gone");
+    let deeper = gone.join("deeper");
+    let empty = scratch.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
 
     let live = live();
+    live.started_in(scratch.path());
     live.engine
         .handle
-        .list_far_tree(4, root_str(&gone))
+        .list_far_tree(4, root_str(&deeper))
         .unwrap();
-    let (echoed, paths, truncated) = live.listing(4);
-    assert_eq!(echoed, root_str(&gone));
-    assert!(paths.is_empty() && !truncated, "{paths:?}");
+    assert_eq!(live.missing_listing(4), root_str(&deeper));
+    // the real-host shape: a file under a folder the start folder lacks
+    live.engine
+        .handle
+        .list_far_tree(6, "gone/file.txt")
+        .unwrap();
+    assert_eq!(
+        live.missing_listing(6),
+        format!("{}/file.txt", root_str(&gone))
+    );
+    live.engine
+        .handle
+        .list_far_files(7, root_str(&deeper))
+        .unwrap();
+    assert_eq!(
+        live.files(7),
+        (root_str(&deeper).to_owned(), Vec::new(), true)
+    );
 
     live.engine
         .handle
-        .far_git_status(5, root_str(&gone))
+        .list_far_tree(8, root_str(&empty))
+        .unwrap();
+    let (echoed, paths, truncated) = live.listing(8);
+    assert_eq!(echoed, root_str(&empty));
+    assert!(paths.is_empty() && !truncated, "{paths:?}");
+    live.engine
+        .handle
+        .list_far_files(9, root_str(&empty))
+        .unwrap();
+    assert_eq!(
+        live.files(9),
+        (root_str(&empty).to_owned(), Vec::new(), false)
+    );
+
+    live.engine
+        .handle
+        .far_git_status(5, root_str(&deeper))
         .unwrap();
     let (status, timed_out) = live.status(5);
     assert!(status.is_empty() && !timed_out, "{status:?}");
+}
+
+/// A root naming a file not yet written, in a folder that exists, lists
+/// that folder in the tree, the picker and the git status, the way
+/// `nvim newfile` opens a buffer for it there.
+#[test]
+fn a_new_file_in_a_folder_that_exists_lists_that_folder() {
+    let scratch = ScratchDir::new("far-tree-new-file").unwrap();
+    let rel = scratch.path().join("rel");
+    std::fs::create_dir_all(&rel).unwrap();
+    repo(&rel);
+    write(&rel, "here.txt");
+    git(&rel, &["add", "here.txt"]);
+    git(&rel, &["commit", "-q", "-m", "init"]);
+    std::fs::write(rel.join("here.txt"), "two\n").unwrap();
+    let new = rel.join("new.txt");
+
+    let live = live();
+    live.started_in(scratch.path());
+    for (generation, named) in [(1, root_str(&new)), (2, "rel/new.txt")] {
+        live.engine.handle.list_far_tree(generation, named).unwrap();
+        let (echoed, paths, _) = live.listing(generation);
+        assert_eq!(echoed, root_str(&rel), "{named}");
+        assert_eq!(
+            sorted(outside_git_dir(paths)),
+            pairs(&[("here.txt", false)]),
+            "{named}"
+        );
+    }
+    live.engine.handle.list_far_files(3, "rel/new.txt").unwrap();
+    assert_eq!(
+        live.files(3),
+        (
+            root_str(&rel).to_owned(),
+            vec!["here.txt".to_owned()],
+            false
+        )
+    );
+    live.engine.handle.far_git_status(4, "rel/new.txt").unwrap();
+    let (status, timed_out) = live.status(4);
+    assert!(!timed_out);
+    assert!(
+        status
+            .iter()
+            .any(|entry| entry.path == Path::new("here.txt") && entry.mark == GitMark::Modified),
+        "{status:?}"
+    );
 }
 
 #[test]
@@ -990,17 +1143,14 @@ fn the_far_editor_stall_for_a_listing_at_the_cap() {
 }
 
 /// The root is the folder of that exact name: a `$` in it is part of the
-/// name. A relative root is taken from the far editor's working folder,
-/// and the listing names it as the absolute path it resolved to.
+/// name.
 #[test]
-fn a_far_root_is_never_expanded_and_a_relative_one_resolves_from_the_editor() {
+fn a_far_root_is_never_expanded() {
     let scratch = ScratchDir::new("far-tree-literal").unwrap();
     let dollar = scratch.path().join("$VIEW_FAR_ROOT_PROBE");
     write(&dollar, "inside.txt");
     let elsewhere = scratch.path().join("elsewhere");
     write(&elsewhere, "wrong.txt");
-    let relative = scratch.path().join("rel");
-    write(&relative, "here.txt");
 
     let live = live();
     live.lua(
@@ -1014,13 +1164,163 @@ fn a_far_root_is_never_expanded_and_a_relative_one_resolves_from_the_editor() {
     let (echoed, paths, _) = live.listing(1);
     assert_eq!(echoed, root_str(&dollar));
     assert_eq!(sorted(paths), pairs(&[("inside.txt", false)]));
+}
 
-    live.lua(
-        "vim.fn.chdir(...)",
-        vec![Value::from(root_str(scratch.path()))],
+/// Every spawn records the folder the editor started in, before any config
+/// can move it, which a relative or empty root is taken from.
+#[test]
+fn the_editor_records_the_folder_it_started_in() {
+    let live = live();
+    let recorded = live.lua("return vim.g.view_login_dir", vec![]);
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(recorded.as_str(), Some(root_str(&here)), "{recorded:?}");
+}
+
+/// A relative root, an empty one and one naming a file are taken from the
+/// folder the far editor started in, whatever `:cd` has run since, and the
+/// tree, the picker and the git status all answer for the same absolute
+/// folder.
+#[test]
+fn a_relative_root_resolves_from_the_folder_the_editor_started_in() {
+    let scratch = ScratchDir::new("far-tree-relative").unwrap();
+    let login = scratch.path().join("login");
+    let rel = login.join("rel");
+    std::fs::create_dir_all(&rel).unwrap();
+    repo(&rel);
+    write(&rel, "here.txt");
+    git(&rel, &["add", "here.txt"]);
+    git(&rel, &["commit", "-q", "-m", "init"]);
+    std::fs::write(rel.join("here.txt"), "two\n").unwrap();
+    let elsewhere = scratch.path().join("elsewhere");
+    write(&elsewhere.join("rel"), "wrong.txt");
+
+    let live = live();
+    live.started_in(&login);
+    live.chdir(&elsewhere);
+    for (generation, named) in [(1, "rel"), (2, "rel/here.txt"), (3, "./rel/")] {
+        live.engine.handle.list_far_tree(generation, named).unwrap();
+        let (echoed, paths, _) = live.listing(generation);
+        assert_eq!(echoed, root_str(&rel), "{named}");
+        assert_eq!(
+            sorted(outside_git_dir(paths)),
+            pairs(&[("here.txt", false)]),
+            "{named}"
+        );
+    }
+    live.engine.handle.list_far_tree(4, "").unwrap();
+    let (echoed, _, _) = live.listing(4);
+    assert_eq!(echoed, root_str(&login));
+    live.lua("vim.env.HOME = ...", vec![Value::from(root_str(&login))]);
+    for (generation, named, folder) in [(7, "~/rel", &rel), (8, "~", &login)] {
+        live.engine.handle.list_far_tree(generation, named).unwrap();
+        let (echoed, _, _) = live.listing(generation);
+        assert_eq!(echoed, root_str(folder), "{named}");
+    }
+
+    live.engine
+        .handle
+        .list_far_files(5, "rel/here.txt")
+        .unwrap();
+    assert_eq!(
+        live.files(5),
+        (
+            root_str(&rel).to_owned(),
+            vec!["here.txt".to_owned()],
+            false
+        )
     );
-    live.engine.handle.list_far_tree(2, "rel").unwrap();
-    let (echoed, paths, _) = live.listing(2);
-    assert_eq!(echoed, root_str(&relative));
-    assert_eq!(sorted(paths), pairs(&[("here.txt", false)]));
+
+    live.engine
+        .handle
+        .far_git_status(6, "rel/here.txt")
+        .unwrap();
+    let (status, timed_out) = live.status(6);
+    assert!(!timed_out);
+    assert!(
+        status
+            .iter()
+            .any(|entry| entry.path == Path::new("here.txt") && entry.mark == GitMark::Modified),
+        "{status:?}"
+    );
+}
+
+/// An empty root names the path the spawn was handed as the remote root,
+/// which is how a session's server answers every view that reattaches to it
+/// later: a folder, a file naming the folder holding it, and a path
+/// relative to the start folder. The path carries a single quote, a double
+/// quote, a space and a backslash, and reaches the editor intact.
+#[test]
+fn an_empty_root_names_the_path_the_spawn_was_handed() {
+    let scratch = ScratchDir::new("far-tree-named").unwrap();
+    let named = scratch.path().join("it's \"a\" sp\\ace");
+    write(&named, "inside.txt");
+    let file = named.join("inside.txt");
+    let decoy = scratch.path().join("decoy");
+    write(&decoy, "wrong.txt");
+
+    for (root, relative) in [
+        (root_str(&named).to_owned(), false),
+        (root_str(&file).to_owned(), false),
+        ("decoy/../it's \"a\" sp\\ace".to_owned(), true),
+    ] {
+        let live = live_with(EngineConfig::isolated().with_remote_root(Some(root.as_str())));
+        if relative {
+            live.started_in(scratch.path());
+        }
+        live.chdir(&decoy);
+        live.engine.handle.list_far_tree(1, "").unwrap();
+        let (echoed, paths, _) = live.listing(1);
+        assert_eq!(echoed, root_str(&named), "{root}");
+        assert_eq!(sorted(paths), pairs(&[("inside.txt", false)]), "{root}");
+        live.engine.handle.list_far_files(2, "").unwrap();
+        assert_eq!(
+            live.files(2),
+            (
+                root_str(&named).to_owned(),
+                vec!["inside.txt".to_owned()],
+                false
+            ),
+            "{root}"
+        );
+    }
+
+    let unnamed = live_with(EngineConfig::isolated().with_remote_root(None::<&str>));
+    unnamed.started_in(scratch.path());
+    unnamed.engine.handle.list_far_tree(3, "").unwrap();
+    let (echoed, _, _) = unnamed.listing(3);
+    assert_eq!(echoed, root_str(scratch.path()));
+}
+
+/// The start folder is recorded before a config runs, so a config that
+/// moves the editor's working folder at startup moves nothing a relative
+/// root is taken from.
+#[test]
+fn the_start_folder_survives_a_config_that_changes_folder() {
+    let scratch = ScratchDir::new("far-tree-config-cd").unwrap();
+    let init = scratch.path().join("init.vim");
+    std::fs::write(&init, "cd /\n").unwrap();
+    let live = live_with(
+        EngineConfig::isolated()
+            .with_arg("-u")
+            .with_arg(init.as_os_str()),
+    );
+    assert_eq!(
+        live.lua("return vim.fn.getcwd()", vec![]).as_str(),
+        Some("/")
+    );
+    let here = std::env::current_dir().unwrap();
+    let recorded = live.lua("return vim.g.view_login_dir", vec![]);
+    assert_eq!(recorded.as_str(), Some(root_str(&here)), "{recorded:?}");
+}
+
+/// A start folder of `/` joins a relative root with one separator.
+#[test]
+fn a_relative_root_under_a_start_folder_of_slash_has_single_separators() {
+    let live = live();
+    live.lua("vim.g.view_login_dir = '/'", vec![]);
+    live.engine
+        .handle
+        .list_far_tree(1, "view-no-such-folder/f.txt")
+        .unwrap();
+    assert_eq!(live.missing_listing(1), "/view-no-such-folder/f.txt");
 }

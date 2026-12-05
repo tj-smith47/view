@@ -225,6 +225,27 @@ fn adversarial_values_survive_the_remote_shells_reparse_byte_for_byte() {
     }
 }
 
+/// The root `--remote` named reaches the far editor's `g:view_remote_root`
+/// byte for byte through the remote shell's re-parse, carrying a single
+/// quote, a double quote, a space, a backslash and Lua and Vimscript syntax
+/// that runs nothing.
+#[test]
+fn the_remote_root_reaches_the_far_editor_as_data() {
+    const ROOT: &str = "it's \"a\" sp\\ace ]] .. os.exit(3) .. [[ | qa!";
+    let engine = Engine::spawn(remote_clean().with_remote_root(Some(ROOT)))
+        .expect("a remote spawn must handshake");
+    // an embedded editor runs its `--cmd` chunks once a UI attaches
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    assert_eq!(
+        engine.handle.eval_str("g:view_remote_root").unwrap(),
+        ROOT,
+        "the root did not survive the remote shell's re-parse"
+    );
+}
+
 /// A removal must reach the far side, because the far side has something to
 /// remove: a remote editor started over ssh inherits the remote user's login
 /// environment (sshd and PAM, then the login shell's own startup files), and

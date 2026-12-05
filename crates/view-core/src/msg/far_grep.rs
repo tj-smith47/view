@@ -1,7 +1,8 @@
 //! What a search on the far host reports when it could not search.
 
 /// Why a search on the far host has no matches to show: no program there
-/// could start, or the one that ran ended in error.
+/// could start, the one that ran ended in error, or the root names nothing
+/// on that host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FarGrepFailure {
     /// None of the programs tried could start a search of the root, named
@@ -16,4 +17,7 @@ pub enum FarGrepFailure {
         /// The first bytes it wrote to its error output.
         stderr: String,
     },
+    /// The root the search was asked to search does not exist on the far
+    /// host.
+    Missing,
 }

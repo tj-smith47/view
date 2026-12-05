@@ -46,25 +46,63 @@ end
 }
 pub(super) use reaper;
 
+/// The Lua that makes `root` absolute on the host nvim runs on. An empty
+/// root names the path `--remote` named, which the editor keeps as
+/// `g:view_remote_root`, or where it named none the folder the editor
+/// started in, which every spawn records as `g:view_login_dir` before any
+/// config can `:cd` (see `process::SWAP_RECOVERY_CMD`). A relative root is
+/// taken from that folder; an editor with no record falls back to its
+/// working folder. `~` and a root starting `~/` name the home folder, a
+/// root starting `~user` names that user's home, and no other part of the
+/// root is expanded. The root is not checked for existence here.
+macro_rules! resolve {
+    () => {
+        "\
+local base = vim.g.view_login_dir
+if type(base) ~= 'string' or base == '' then
+  base = vim.fn.getcwd()
+end
+local named = vim.g.view_remote_root
+if root == '' and type(named) == 'string' then
+  root = named
+end
+if root == '' then
+  root = base
+elseif root:sub(1, 1) ~= '/' and root:sub(1, 1) ~= '~' then
+  -- a start folder of `/` would otherwise join to `//rel`
+  root = base:gsub('/+$', '') .. '/' .. root
+end
+root = vim.fs.normalize(vim.fn.fnamemodify(root, ':p'), { expand_env = false })
+"
+    };
+}
+pub(super) use resolve;
+
 /// The Lua both chunks open with. It reads the arguments, resolves the
-/// root, and defines `answer`, which sends the reply once and stops the
-/// bound's timer, `stop`, which ends the running program's process group,
-/// `bound`, which answers through its argument once the bound passes, and
-/// `run`, which starts a program in the root and hands its NUL-ended
-/// records, or its whole output, to the caller.
+/// root, a file naming the folder holding it, as does a file not yet
+/// written in a folder that exists, keeps the root's `stat`, nil for a root
+/// that does not exist, and defines `answer`, which sends the
+/// reply once and stops the bound's timer, `stop`, which ends the running
+/// program's process group, `bound`, which answers through its argument
+/// once the bound passes, and `run`, which starts a program in the root
+/// and hands its NUL-ended records, or its whole output, to the caller.
 macro_rules! prelude {
     () => {
         concat!(
             "local channel, generation, root, timeout, cap, event = ...\n",
             reaper!(),
+            resolve!(),
             "\
-if root == '' then
-  root = vim.fn.getcwd()
-end
-root = vim.fs.normalize(vim.fn.fnamemodify(root, ':p'), { expand_env = false })
 local stat = vim.uv.fs_stat(root)
 if stat and stat.type ~= 'directory' then
   root = vim.fs.dirname(root)
+elseif not stat then
+  -- a file not yet written, in a folder that exists
+  local parent = vim.fs.dirname(root)
+  local held = vim.uv.fs_stat(parent)
+  if held and held.type == 'directory' then
+    root, stat = parent, held
+  end
 end
 local replied, proc, timer = false, nil, nil
 local function answer(event, ...)
@@ -150,30 +188,30 @@ end
 /// refuses, `find` lists every path beneath the root, printing a folder
 /// twice in a row so the reader can tell it from a file, a link to a
 /// folder as a folder it does not enter, and nothing deeper than what sits
-/// directly in a `.git` folder. An empty root names nvim's working folder,
-/// a relative one is taken from it, a file names the folder holding it, a
-/// root that does not exist lists nothing, and no part of the root is
-/// expanded.
+/// directly in a `.git` folder. The root resolves as `resolve!` makes it
+/// absolute, and a file, written or not yet written, names the folder
+/// holding it.
 ///
 /// Takes view's channel id, the generation, the root, the bound in
 /// milliseconds, the cap and the event to answer with: `far_tree` for the
 /// tree, `far_files` for the picker. Answers with that event, the
-/// generation, the
-/// root as the absolute path nvim resolved, `{path, is_dir}` pairs
-/// relative to it, and whether the listing stopped short at its cap or
-/// its bound.
+/// generation, the root as the absolute path nvim resolved, `{path,
+/// is_dir}` pairs relative to it, and the listing's state: `whole`, `cut`
+/// where it stopped short at its cap or its bound, or `missing`, with no
+/// pairs, where neither the root nor the folder holding it exists.
 pub const FAR_TREE_CHUNK: &str = concat!(
     prelude!(),
     "\
 local paths, truncated, last = {}, false, nil
-local function reply()
+local function reply(state)
+  state = state or (truncated and 'cut' or 'whole')
   if event == 'far_files' then
-    return answer('far_files', generation, root, paths, truncated)
+    return answer('far_files', generation, root, paths, state)
   end
-  answer('far_tree', generation, root, paths, truncated)
+  answer('far_tree', generation, root, paths, state)
 end
-if not vim.uv.fs_stat(root) then
-  return reply()
+if not stat then
+  return reply('missing')
 end
 bound(function()
   truncated = true
@@ -205,7 +243,9 @@ local function find()
       else
         add(path, false)
       end
-    end, reply)
+    end, function()
+      reply()
+    end)
   if not started then
     reply()
   end
@@ -274,7 +314,8 @@ end"
 /// Reads `git status --porcelain=v2 -z --untracked-files=all` for a root
 /// on the host nvim runs on, scoped to that root and resolving it as
 /// [`FAR_TREE_CHUNK`] does. A root that does not exist, or one outside a
-/// work tree, or a host with no git, answers with an empty status.
+/// work tree, or a host with no git, answers with an empty status; the
+/// listing is what says a root is missing.
 ///
 /// Takes view's channel id, the generation, the root and the bound in
 /// milliseconds. Answers with `far_git`, the generation, the raw output,
@@ -286,7 +327,7 @@ pub const FAR_GIT_CHUNK: &str = concat!(
 local function reply(text, timed_out, prefix)
   answer('far_git', generation, text, timed_out, prefix)
 end
-if not vim.uv.fs_stat(root) then
+if not stat then
   return reply('', false, '')
 end
 bound(function()
@@ -451,9 +492,11 @@ pub(crate) fn text(value: &Value) -> Option<String> {
     }
 }
 
-/// Decodes a `far_tree` event's `(generation, root, pairs, truncated)`.
-/// nvim sends an empty Lua table as either an array or a map, so an empty
-/// map reads as no paths.
+/// Decodes a `far_tree` event's `(generation, root, pairs, state)`, the
+/// state one of `whole`, `cut` or `missing`. nvim sends an empty Lua table
+/// as either an array or a map, so an empty map reads as no paths. An
+/// answer in the earlier shape, a boolean where the state stands, is
+/// refused, since it cannot say whether its root exists.
 ///
 /// A far name is whatever bytes that host allowed, and one that is not
 /// UTF-8 has no text naming the same file, so it is left out and the
@@ -461,10 +504,15 @@ pub(crate) fn text(value: &Value) -> Option<String> {
 /// on the same terms. Pairs past [`FAR_LISTING_CAP`] are left out the same
 /// way.
 pub(crate) fn decode_far_tree(generation: &Value, rest: &[Value]) -> Option<Msg> {
-    let [root, pairs, truncated, ..] = rest else {
+    let [root, pairs, state, ..] = rest else {
         return None;
     };
-    let mut truncated = truncated.as_bool()?;
+    let (mut truncated, missing) = match state.as_str()? {
+        "whole" => (false, false),
+        "cut" => (true, false),
+        "missing" => (false, true),
+        _ => return None,
+    };
     let pairs: &[Value] = match pairs {
         Value::Array(pairs) => pairs,
         Value::Map(map) if map.is_empty() => &[],
@@ -496,6 +544,7 @@ pub(crate) fn decode_far_tree(generation: &Value, rest: &[Value]) -> Option<Msg>
         root: text(root)?,
         paths,
         truncated,
+        missing,
     })
 }
 
@@ -546,7 +595,7 @@ mod tests {
         let rest = [
             Value::from("/r"),
             Value::Array(vec![pair(bad, false), pair(Value::from("good"), false)]),
-            Value::from(false),
+            Value::from("whole"),
         ];
         let (paths, truncated) = listing(decode_far_tree(&Value::from(1), &rest));
         assert_eq!(paths, [("good".to_owned(), false)]);
@@ -558,11 +607,42 @@ mod tests {
         let pairs = (0..FAR_LISTING_CAP + 5)
             .map(|i| pair(Value::from(format!("f{i}")), false))
             .collect();
-        let rest = [Value::from("/r"), Value::Array(pairs), Value::from(false)];
+        let rest = [Value::from("/r"), Value::Array(pairs), Value::from("whole")];
         let (paths, truncated) = listing(decode_far_tree(&Value::from(1), &rest));
         assert_eq!(paths.len(), FAR_LISTING_CAP);
         assert!(paths.capacity() <= FAR_LISTING_CAP, "{}", paths.capacity());
         assert!(truncated);
+    }
+
+    #[test]
+    fn each_state_decodes_and_a_missing_root_is_told_from_an_empty_one() {
+        let decode = |state: &str| {
+            let rest = [
+                Value::from("/r"),
+                Value::Map(Vec::new()),
+                Value::from(state),
+            ];
+            match decode_far_tree(&Value::from(1), &rest) {
+                Some(Msg::FarTreeListing {
+                    truncated, missing, ..
+                }) => (truncated, missing),
+                other => panic!("{state}: {other:?}"),
+            }
+        };
+        assert_eq!(decode("whole"), (false, false));
+        assert_eq!(decode("cut"), (true, false));
+        assert_eq!(decode("missing"), (false, true));
+    }
+
+    #[test]
+    fn an_answer_in_the_earlier_shape_or_an_unknown_state_is_refused() {
+        for state in [Value::from(false), Value::from(true), Value::from("gone")] {
+            let rest = [Value::from("/r"), Value::Array(Vec::new()), state.clone()];
+            assert!(
+                decode_far_tree(&Value::from(1), &rest).is_none(),
+                "{state:?}"
+            );
+        }
     }
 
     #[test]

@@ -43,7 +43,33 @@ fn listing(generation: u64, root: &str, paths: &[(&str, bool)], truncated: bool)
             .map(|(path, is_dir)| ((*path).to_string(), *is_dir))
             .collect(),
         truncated,
+        missing: false,
     }
+}
+
+/// The far host's answer that `root` does not exist.
+fn missing(generation: u64, root: &str) -> Msg {
+    Msg::FarTreeListing {
+        generation,
+        root: root.to_string(),
+        paths: Vec::new(),
+        truncated: false,
+        missing: true,
+    }
+}
+
+/// The root the next tree open asks the far host to list.
+fn root_asked_on_reopen(model: &mut Model) -> String {
+    let _ = toggle_tree(model);
+    assert!(model.tree_mut().is_none(), "the toggle closed the tree");
+    let effects = toggle_tree(model);
+    calls(&effects)
+        .into_iter()
+        .find_map(|call| match call {
+            RpcCall::ListFarTree { root, .. } => Some(root),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the reopened tree listed nothing: {effects:?}"))
 }
 
 /// Folds `msg`, a far listing, and answers the ordering it hands off the
@@ -224,7 +250,7 @@ fn a_far_listing_cut_at_the_cap_keeps_a_line_saying_so_under_its_rows() {
     );
     assert_eq!(labels(&mut m), ["a.rs", "b.rs"]);
     let view = m.tree_mut().expect("the tree is open").view();
-    assert_eq!(view.footer, Some(FAR_LISTING_CUT));
+    assert_eq!(view.footer.as_deref(), Some(FAR_LISTING_CUT));
 
     let current = generation(&mut m);
     let mut whole = remote_model(None);
@@ -238,7 +264,7 @@ fn a_far_listing_cut_at_the_cap_keeps_a_line_saying_so_under_its_rows() {
     assert_eq!(labels(&mut whole), ["a.rs"]);
     assert_eq!(
         whole.tree_mut().expect("the tree is open").view().footer,
-        None
+        None::<std::borrow::Cow<'static, str>>
     );
 }
 
@@ -637,4 +663,115 @@ fn a_replaced_engine_is_asked_again_for_an_open_far_tree() {
         scan,
         "a local tree asks nothing again"
     );
+}
+
+/// The root `--remote` named is resolved once: the folder the first
+/// listing answers with, absolute and holding the file the value named, is
+/// what every later open asks for, so a `:cd` in the far editor since then
+/// moves nothing.
+#[test]
+fn the_root_the_first_listing_resolved_is_what_the_next_open_asks_for() {
+    let mut m = remote_model(Some("repos/view/Cargo.toml"));
+    let _ = toggle_tree(&mut m);
+    let current = generation(&mut m);
+    let _ = answer(
+        &mut m,
+        listing(
+            current,
+            "/home/u/repos/view",
+            &[("Cargo.toml", false)],
+            false,
+        ),
+    );
+    assert_eq!(m.remote_root.as_deref(), Some("/home/u/repos/view"));
+    assert_eq!(root_asked_on_reopen(&mut m), "/home/u/repos/view");
+
+    let mut unnamed = remote_model(None);
+    let _ = toggle_tree(&mut unnamed);
+    let current = generation(&mut unnamed);
+    let _ = answer(&mut unnamed, listing(current, "/home/u", &[], false));
+    assert_eq!(root_asked_on_reopen(&mut unnamed), "/home/u");
+}
+
+/// An answer for a scan since superseded neither fills the tree, nor says
+/// a root is missing, nor replaces the root the session asks for.
+#[test]
+fn a_stale_listing_changes_nothing() {
+    let mut m = remote_model(Some("rel"));
+    let _ = toggle_tree(&mut m);
+    let current = generation(&mut m);
+    for stale in [
+        listing(current + 1, "/elsewhere/rel", &[("x.rs", false)], false),
+        missing(current + 1, "/elsewhere/rel"),
+    ] {
+        let effects = answer(&mut m, stale);
+        assert!(effects.is_empty(), "{effects:?}");
+        assert_eq!(m.remote_root.as_deref(), Some("rel"));
+        let view = m.tree_mut().expect("the tree is open").view();
+        assert!(view.rows.is_empty(), "{:?}", view.rows);
+        assert_eq!(view.footer, None, "{:?}", view.footer);
+        assert_eq!(view.title, "prod:rel");
+    }
+}
+
+/// A root the far host does not have lists nothing and says so in one
+/// line naming the host and the path it resolved, and that path is the
+/// root asked for from then on.
+#[test]
+fn a_missing_root_shows_a_line_naming_the_host_and_path() {
+    let mut m = remote_model(Some("gone"));
+    let _ = toggle_tree(&mut m);
+    let current = generation(&mut m);
+    let effects = answer(&mut m, missing(current, "/home/u/gone"));
+    assert!(effects.is_empty(), "{effects:?}");
+    let view = m.tree_mut().expect("the tree is open").view();
+    assert!(view.rows.is_empty(), "{:?}", view.rows);
+    assert_eq!(
+        view.footer.as_deref(),
+        Some("prod:/home/u/gone does not exist")
+    );
+    assert_eq!(view.title, "prod:/home/u/gone");
+    assert_eq!(m.remote_root.as_deref(), Some("/home/u/gone"));
+
+    // a later listing of the same root, once it exists, drops the line
+    let current = generation(&mut m);
+    let _ = answer(&mut m, listing(current, "/home/u/gone", &[], false));
+    let view = m.tree_mut().expect("the tree is open").view();
+    assert_eq!(view.footer, None, "{:?}", view.footer);
+}
+
+/// A folder that exists and holds nothing reads as empty, with no line
+/// saying it is missing.
+#[test]
+fn an_empty_folder_shows_no_missing_line() {
+    let mut m = remote_model(Some("/srv/empty"));
+    let _ = toggle_tree(&mut m);
+    let current = generation(&mut m);
+    let _ = answer(&mut m, listing(current, "/srv/empty", &[], false));
+    let view = m.tree_mut().expect("the tree is open").view();
+    assert!(view.rows.is_empty(), "{:?}", view.rows);
+    assert_eq!(view.footer, None, "{:?}", view.footer);
+}
+
+/// A reattach to a far session (`--connect host:name`) names no root, so
+/// the first open asks for an empty one, which the session's server answers
+/// with the folder the session was started on, and that answer becomes the
+/// root every later open asks for.
+#[test]
+fn a_session_with_no_named_root_takes_the_first_answer_as_its_root() {
+    let mut m = remote_model(None);
+    let effects = toggle_tree(&mut m);
+    let asked: Vec<String> = calls(&effects)
+        .into_iter()
+        .filter_map(|call| match call {
+            RpcCall::ListFarTree { root, .. } => Some(root),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [""]);
+    assert_eq!(m.remote_root, None);
+    let current = generation(&mut m);
+    let _ = answer(&mut m, listing(current, "/home/u/src", &[], false));
+    assert_eq!(m.remote_root.as_deref(), Some("/home/u/src"));
+    assert_eq!(root_asked_on_reopen(&mut m), "/home/u/src");
 }

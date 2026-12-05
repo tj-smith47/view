@@ -455,6 +455,21 @@ impl EngineConfig {
         self
     }
 
+    /// Hands the editor the root a remote session's tree and picker list,
+    /// the path `--remote` named, as typed, or `None` where it named none.
+    /// The editor keeps it as `g:view_remote_root`, so an empty root asked
+    /// of it later, by this view or one reattaching to its session, names
+    /// that path.
+    #[must_use]
+    pub fn with_remote_root(self, root: Option<impl Into<OsString>>) -> Self {
+        match root {
+            Some(root) => self.with_env(REMOTE_ROOT_VAR, root),
+            // a variable the far login environment set would name a root
+            // nobody asked for
+            None => self.with_env_remove(REMOTE_ROOT_VAR),
+        }
+    }
+
     /// Arms a remote spawn: [`Engine::spawn`] routes through the system
     /// `ssh` client instead of the local [`nvim_bin`](Self::nvim_bin), and
     /// [`env_plan`](Self::env_plan) rides the single command string that
@@ -1803,6 +1818,10 @@ impl Drop for Engine {
     }
 }
 
+/// The environment variable [`EngineConfig::with_remote_root`] sets, which
+/// the `--cmd` every spawn carries reads by this name.
+pub const REMOTE_ROOT_VAR: &str = "VIEW_REMOTE_ROOT";
+
 /// Answers an otherwise unanswered swap-file prompt with "recover", on every
 /// spawn, before any file is opened.
 ///
@@ -1972,7 +1991,24 @@ impl Drop for Engine {
 /// reads, and `:hide` keeps a recovered buffer loaded under a config that
 /// turns `'hidden'` off. It rides this `--cmd` because nvim allows ten `-c`
 /// arguments and a caller's own launch may already spend all of them.
+///
+/// # The folder the editor started in
+///
+/// The chunk also records the editor's working folder as
+/// `g:view_login_dir`, before any config is sourced. In a remote session
+/// that is the far login folder a relative `--remote` path names, and the
+/// far tree, picker and search resolve a relative root from it, whatever
+/// `:cd` a config or a person runs later. It rides this `--cmd` so it
+/// spends none of the nine a config may still use.
+///
+/// It records [`REMOTE_ROOT_VAR`] as `g:view_remote_root` too, empty where
+/// the variable is unset: the path `--remote` named, as typed, which a
+/// session's server keeps for every view that reattaches to it later. The
+/// path arrives as an environment variable so no byte of it is ever read
+/// as Lua or Vimscript.
 const SWAP_RECOVERY_CMD: &str = "lua \
+     vim.g.view_login_dir = vim.fn.getcwd() \
+     vim.g.view_remote_root = os.getenv('VIEW_REMOTE_ROOT') or '' \
      local group = vim.api.nvim_create_augroup('view_swap_recovery', { clear = true }) \
      local window = false \
      local before = '' \
@@ -4464,6 +4500,23 @@ mod tests {
             "an unconditional answer overrules nvim's own verdict on a swap \
              a live process still owns: {SWAP_RECOVERY_CMD}"
         );
+    }
+
+    /// The chunk reads the remote root from the variable the builder sets,
+    /// and a config with no root removes that variable from the editor's
+    /// environment.
+    #[test]
+    fn the_remote_root_crosses_by_the_variable_the_chunk_reads() {
+        assert!(
+            SWAP_RECOVERY_CMD.contains(&format!("os.getenv('{REMOTE_ROOT_VAR}')")),
+            "{SWAP_RECOVERY_CMD}"
+        );
+        let named = EngineConfig::default().with_remote_root(Some("~/src"));
+        assert!(named
+            .env_plan()
+            .contains(&(REMOTE_ROOT_VAR.into(), Some("~/src".into()))));
+        let unnamed = EngineConfig::default().with_remote_root(None::<&str>);
+        assert!(unnamed.env_plan().contains(&(REMOTE_ROOT_VAR.into(), None)));
     }
 
     /// Both terms the recovery's own redraw is conditioned on, pinned as text

@@ -914,23 +914,26 @@ pub enum Msg {
     /// picker, tagged with the generation the session opened under: each
     /// file relative to `root`, the folder nvim resolved, with what a local
     /// Files walk leaves out (folders, hidden names) left out here too, and
-    /// `truncated` set where the listing stopped at its cap or its bound.
+    /// `truncated` set where the listing stopped at its cap or its bound,
+    /// and `missing` where `root` does not exist on the far host.
     FarPickerFiles {
         generation: u64,
         root: String,
         items: Vec<PickerItem>,
         truncated: bool,
+        missing: bool,
     },
     /// One batch of a far live-grep search's matched lines, tagged with
     /// the query generation it was asked under, relative to `root`, the
     /// folder nvim resolved. `failure` says why the search could not
     /// search, on the batch that ends it, boxed to keep every message
-    /// small.
+    /// small, and `done` is set on the search's last batch.
     FarGrepLines {
         generation: u64,
         root: String,
         items: Vec<PickerItem>,
         failure: Option<Box<FarGrepFailure>>,
+        done: bool,
     },
     /// The window nvim opened for one of view's own surfaces, answering
     /// one `RpcCall::OpenNativeWindow`. Binding the handle to the surface
@@ -1090,13 +1093,15 @@ pub enum Msg {
     /// A far host's listing of `root`, tagged `generation`: each path
     /// relative to `root` with whether it is a folder, every path git
     /// ignores left out inside a work tree, and `truncated` set where the
-    /// listing stopped at its cap or its bound. A root that does not exist
-    /// lists nothing.
+    /// listing stopped at its cap or its bound. `root` is absolute on the
+    /// far host. A root that does not exist lists nothing and sets
+    /// `missing`, which tells it apart from an empty folder.
     FarTreeListing {
         generation: u64,
         root: String,
         paths: Vec<(String, bool)>,
         truncated: bool,
+        missing: bool,
     },
     /// [`Msg::FarTreeListing`]'s answer as the tree's entries, already in
     /// the order the tree lists them, built off the loop by the worker
@@ -2782,7 +2787,10 @@ pub enum RpcCall {
         generation: u64,
     },
     /// Lists `root` on the host the engine runs on, for the tree in a
-    /// remote session. An empty `root` names the engine's working folder.
+    /// remote session. An empty `root` names the path the engine's session
+    /// was started on, else the folder the engine started in, a relative one
+    /// is taken from that folder, and one naming a file, written or not yet
+    /// written, lists the folder holding it.
     ///
     /// Async: the answer comes back as [`Msg::FarTreeListing`] carrying
     /// `generation`.

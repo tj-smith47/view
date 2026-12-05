@@ -876,6 +876,7 @@ fn tree_body(view: &TreeView) -> Body {
         rule: false,
         footer: view
             .footer
+            .as_deref()
             .map(|line| Line::Text(plain_spans(line.to_owned())))
             .into_iter()
             .collect(),
