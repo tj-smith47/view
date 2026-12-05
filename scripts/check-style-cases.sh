@@ -4584,12 +4584,13 @@ fi
 
 # ---------------------------------------------------------------------------
 # the notice joiner ban: notice text a person reads joins its clauses with a
-# full stop, and the three lines the checker exempts are planted in every
+# full stop, and the four lines the checker exempts are planted in every
 # case so an exemption that stops matching is itself a finding
 # ---------------------------------------------------------------------------
 NOTICE='crates/view-core/src/update/notice.rs'
 REVIEW='crates/view-core/src/native/ai_panel/review.rs'
 GUARD='crates/view/src/remote_guard.rs'
+HELP='crates/view/src/main.rs'
 
 new_joiner_case() {
   n=$((n + 1))
@@ -4604,6 +4605,8 @@ new_joiner_case() {
     >> "$CASE/$REVIEW"
   printf 'fn c() -> String {\n    format!("runs `env -- {} --embed`")\n}\n' \
     > "$CASE/$GUARD"
+  printf 'const H: &str = "view ./doctor or view -- doctor.";\n' \
+    > "$CASE/$HELP"
 }
 
 expect_joiners() {
@@ -4636,21 +4639,21 @@ expect_joiners() {
 
 new_joiner_case
 printf 'const N: &str = "view: buffer open. Close it first";\n' > "$CASE/$NOTICE"
-expect_joiners 0 'exempt1 exempt2 exempt3' 'a notice whose two thoughts are one sentence each'
+expect_joiners 0 'exempt1 exempt2 exempt3 exempt4' 'a notice whose two thoughts are one sentence each'
 
 new_joiner_case
 printf 'const N: &str = "view: buffer open -- close it first";\n' > "$CASE/$NOTICE"
-expect_joiners 1 "$NOTICE:1 exempt1 exempt2 exempt3 joiner" 'a notice joining its clauses with the dash'
+expect_joiners 1 "$NOTICE:1 exempt1 exempt2 exempt3 exempt4 joiner" 'a notice joining its clauses with the dash'
 
 new_joiner_case
 printf 'fn a() {}\n' > "$CASE/$GUARD"
 printf 'const N: &str = "view: buffer open. Close it first";\n' > "$CASE/$NOTICE"
-expect_joiners 1 "dead:$GUARD exempt1 exempt2" 'an exemption whose line is gone'
+expect_joiners 1 "dead:$GUARD exempt1 exempt2 exempt3" 'an exemption whose line is gone'
 
 new_joiner_case
 printf '/// A comment about a -- b, which is prose nobody reads on screen.\n' \
   > "$CASE/$NOTICE"
-expect_joiners 0 'exempt1 exempt2 exempt3' 'a doc comment carrying the dash'
+expect_joiners 0 'exempt1 exempt2 exempt3 exempt4' 'a doc comment carrying the dash'
 
 new_joiner_case
 {
@@ -4658,7 +4661,7 @@ new_joiner_case
   printf '#[cfg(test)]\nmod tests {\n'
   printf '    const W: &str = "a fixture -- with the dash in it";\n}\n'
 } > "$CASE/$NOTICE"
-expect_joiners 0 'exempt1 exempt2 exempt3' 'a fixture below the test boundary carrying the dash'
+expect_joiners 0 'exempt1 exempt2 exempt3 exempt4' 'a fixture below the test boundary carrying the dash'
 
 # check_content's review-finding-tag ban, graded through --file mode: the
 # post-edit-rs.sh hook's own single-file entry point, which the bare-tag

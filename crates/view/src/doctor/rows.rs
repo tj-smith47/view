@@ -1,0 +1,1363 @@
+//! The report a set of facts reads as: one section per thing view depends
+//! on, each row with its verdict and, where something is wrong, the line
+//! that fixes it.
+
+use std::path::Path;
+
+use view_core::config::Source;
+use view_core::native::registry;
+use view_tui::tiers::CapsSource;
+
+use super::facts::{
+    Asked, Chosen, ConfigFile, EngineFacts, Facts, KeyRow, StartFailure, TerminalFacts, ENGINE_PIN,
+    MODIFIER_KEY,
+};
+use super::{Part, Report, Row, Section, Seen, Verdict};
+
+/// What a notice's row says to do about it, after the notice itself.
+const NOTICE_HINT: &str = "Change or remove the setting it names";
+
+/// What the level row says to do when the level may be wrong.
+const TIER_HINT: &str =
+    "If the level is wrong, name it with --tier full, --tier standard or --tier basic";
+
+/// The report `facts` read as, narrowed to `part` when one is named. The
+/// config section lists every key when it is the one named, and the keys a
+/// layer set otherwise.
+pub(crate) fn report(facts: &Facts, part: Option<Part>) -> Report {
+    let wanted = |section: Part| part.is_none_or(|named| named == section);
+    let mut sections = Vec::new();
+    if wanted(Part::Config) {
+        sections.push(config(facts, part == Some(Part::Config)));
+    }
+    if let Some(engine) = facts.engine.as_ref().filter(|_| wanted(Part::Engine)) {
+        sections.push(engine_section(facts, engine));
+    }
+    if wanted(Part::Terminal) {
+        sections.push(terminal(&facts.terminal));
+    }
+    if wanted(Part::Features) {
+        sections.push(features(facts));
+    }
+    if part.is_none() {
+        sections.push(try_section(facts));
+    }
+    Report {
+        title: format!("view {} doctor", facts.version),
+        sections,
+    }
+}
+
+/// A row observed with `verdict`, carrying no source and no hint.
+fn row(verdict: Verdict, label: impl Into<String>, value: impl Into<String>) -> Row {
+    Row {
+        label: label.into(),
+        value: value.into(),
+        source: None,
+        hint: None,
+        command: None,
+        verdict: Some(verdict),
+        seen: Seen::Observed,
+    }
+}
+
+impl Row {
+    /// The row with `source` after its value.
+    fn from(self, source: impl Into<String>) -> Self {
+        Self {
+            source: Some(source.into()),
+            ..self
+        }
+    }
+
+    /// The row with `hint` under it.
+    fn hinted(self, hint: impl Into<String>) -> Self {
+        Self {
+            hint: Some(hint.into()),
+            ..self
+        }
+    }
+
+    /// The row with `command` under its hint.
+    fn run(self, command: impl Into<String>) -> Self {
+        Self {
+            command: Some(command.into()),
+            ..self
+        }
+    }
+
+    /// The row seen as `seen`.
+    fn seen(self, seen: Seen) -> Self {
+        Self { seen, ..self }
+    }
+}
+
+/// `path` with the home directory written `~`.
+fn tilde(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The word a row prints for the layer that answered `name`: the variable
+/// itself when the environment did, and `default` when no layer did.
+fn layer(name: &str, source: Source) -> String {
+    let variable = || {
+        view_native::config::keys()
+            .iter()
+            .find(|key| format!("{}.{}", key.table, key.key) == name)
+            .map(view_native::config::env_name)
+    };
+    match source {
+        Source::Env => variable().unwrap_or_else(|| source.label().to_owned()),
+        Source::Derived => "default".to_owned(),
+        source => source.label().to_owned(),
+    }
+}
+
+/// The row for key `name`, or `None` where the facts carry none.
+fn key<'a>(facts: &'a Facts, name: &str) -> Option<&'a KeyRow> {
+    facts.config.keys.iter().find(|row| row.name == name)
+}
+
+/// The config file, the keys a layer set (every key when `every`), and the
+/// notices the resolution owes.
+fn config(facts: &Facts, every: bool) -> Section {
+    let home = facts.home.as_deref();
+    let config = &facts.config;
+    let mut rows = vec![file_row(&config.file, home)];
+    if let Some(error) = &config.ai_error {
+        rows.push(row(Verdict::Problem, "[ai]", "could not be read").hinted(error.clone()));
+    }
+    let listed: Vec<&KeyRow> = config
+        .keys
+        .iter()
+        .filter(|key| every || key.source != Source::Derived || key.name == MODIFIER_KEY)
+        .collect();
+    rows.extend(listed.iter().map(|key| {
+        let key_row = row(Verdict::Ok, key.name.clone(), key.value.clone())
+            .from(layer(&key.name, key.source));
+        if key.name == MODIFIER_KEY && !config.keyboard_known {
+            key_row.seen(Seen::Predicted)
+        } else {
+            key_row
+        }
+    }));
+    rows.extend(config.notices.iter().map(|notice| {
+        let sentence = notice.strip_prefix("view: ").unwrap_or(notice);
+        row(Verdict::Warn, "notice", "")
+            .hinted(format!("{}. {NOTICE_HINT}", sentence.trim_end_matches('.')))
+    }));
+    let folded = config.keys.len() - listed.len();
+    let note = (folded > 0).then(|| {
+        let (keys, are, defaults) = if folded == 1 {
+            ("key", "is", "its default")
+        } else {
+            ("keys", "are", "their defaults")
+        };
+        format!("{folded} other {keys} {are} at {defaults}: view doctor config lists them")
+    });
+    Section {
+        title: Part::Config.title().to_owned(),
+        rows,
+        note,
+    }
+}
+
+/// The row saying which config file was read.
+fn file_row(file: &ConfigFile, home: Option<&Path>) -> Row {
+    match file {
+        ConfigFile::Clean => row(Verdict::Ok, "file", "none").from("--clean"),
+        ConfigFile::Unnamed => row(Verdict::Note, "file", "none")
+            .hinted("this system has no place view looks for one: name one with --config"),
+        ConfigFile::Absent(path) => row(
+            Verdict::Ok,
+            "file",
+            format!("{} (not there)", tilde(path, home)),
+        ),
+        ConfigFile::Read(path) => row(Verdict::Ok, "file", tilde(path, home)),
+        ConfigFile::Unreadable {
+            path,
+            error,
+            syntax,
+        } => {
+            let until = if *syntax { "that line is" } else { "it is" };
+            row(Verdict::Problem, "file", tilde(path, home)).hinted(format!(
+                "{error}. view ignores the whole file until {until} fixed"
+            ))
+        }
+    }
+}
+
+/// The editor, its version against the pin, the `nvim` on `PATH` it is
+/// not, its profile and the layout a session would attach with.
+fn engine_section(facts: &Facts, engine: &EngineFacts) -> Section {
+    let home = facts.home.as_deref();
+    let chosen_by = match engine.chosen {
+        Chosen::Bundled => "bundled".to_owned(),
+        Chosen::Named(source) => layer("engine.nvim_bin", source),
+        Chosen::Path => "PATH".to_owned(),
+    };
+    let program = tilde(&engine.program, home);
+    let mut rows = vec![match &engine.found {
+        Some(path) => row(Verdict::Ok, "editor", tilde(path, home)).from(chosen_by),
+        None => missing_editor(facts, engine, &program).from(chosen_by),
+    }];
+    rows.extend(
+        engine
+            .version
+            .as_ref()
+            .map(|version| version_row(engine, version, &program)),
+    );
+    if let Some(path) = engine
+        .path_nvim
+        .as_ref()
+        .filter(|path| engine.chosen != Chosen::Path && engine.found.as_ref() != Some(*path))
+    {
+        let path = tilde(path, home);
+        rows.push(
+            row(Verdict::Note, "nvim on PATH", format!("{path}, not used"))
+                .hinted("to run this one:")
+                .run(format!("view --nvim-bin {path}")),
+        );
+    }
+    if let Some(profile) = key(facts, "engine.appname") {
+        rows.push(profile_row(profile, engine.inherited_appname.as_deref()));
+    }
+    if let Some(grid) = key(facts, "engine.single_grid") {
+        let layout = if grid.value == "true" {
+            "single grid"
+        } else {
+            "multigrid"
+        };
+        rows.push(
+            row(Verdict::Ok, "layout", layout)
+                .from(layer(&grid.name, grid.source))
+                .seen(Seen::Predicted),
+        );
+    }
+    Section {
+        title: Part::Engine.title().to_owned(),
+        rows,
+        note: None,
+    }
+}
+
+/// The problem row for an editor that is not there, saying what to do by
+/// what chose it.
+fn missing_editor(facts: &Facts, engine: &EngineFacts, program: &str) -> Row {
+    let pin = ENGINE_PIN.trim();
+    let missing = row(Verdict::Problem, "editor", format!("{program} not found"));
+    let (names, what) = if view_core::native::open::names_a_path(&engine.program) {
+        ("names a file that is not there", "the path")
+    } else {
+        ("names no program on PATH", "the name")
+    };
+    match engine.chosen {
+        Chosen::Named(Source::Flag) => missing
+            .hinted(format!(
+                "--nvim-bin {names}. Correct {what}, or leave it out to run nvim from PATH:"
+            ))
+            .run("view doctor"),
+        Chosen::Named(Source::Env) => {
+            let variable = layer("engine.nvim_bin", Source::Env);
+            missing
+                .hinted(format!(
+                    "{variable} {names}. Correct {what}, or unset it to run nvim from PATH:"
+                ))
+                .run(format!("unset {variable}"))
+        }
+        Chosen::Named(Source::File) => {
+            let file = match &facts.config.file {
+                ConfigFile::Read(path) => format!(" in {}", tilde(path, facts.home.as_deref())),
+                _ => String::new(),
+            };
+            missing.hinted(format!(
+                "[engine] nvim_bin{file} {names}. Correct {what}, or remove the line to run \
+                 nvim from PATH"
+            ))
+        }
+        Chosen::Bundled => missing
+            .hinted(
+                "the editor view ships beside itself is missing. Reinstall view, or run nvim \
+                 from PATH:",
+            )
+            .run("view --nvim-bin nvim"),
+        Chosen::Path | Chosen::Named(_) => missing.hinted(format!(
+            "no editor ships beside view and there is no nvim on PATH. Install Neovim {pin} \
+             and put it on PATH, or name an editor with --nvim-bin"
+        )),
+    }
+}
+
+/// The row for the version the editor reported, or why it reported none.
+fn version_row(
+    engine: &EngineFacts,
+    version: &Result<super::facts::EngineVersion, StartFailure>,
+    program: &str,
+) -> Row {
+    let pin = ENGINE_PIN.trim();
+    match version {
+        Ok(version) if version.to_string() == pin => row(
+            Verdict::Ok,
+            "version",
+            format!("{version}, the version this release is tested with"),
+        ),
+        Ok(version) => {
+            let dev = if version.prerelease {
+                "a development build is a version of its own. "
+            } else {
+                ""
+            };
+            let other = |verdict: Verdict, advice: String| {
+                row(verdict, "version", version.to_string()).hinted(format!("{dev}{advice}"))
+            };
+            match engine.chosen {
+                Chosen::Named(_) => other(
+                    Verdict::Note,
+                    format!("view is tested with {pin}, and this editor is the one you named"),
+                ),
+                Chosen::Path => other(
+                    Verdict::Warn,
+                    format!(
+                        "view is tested with {pin}: install that version, or name an editor \
+                         of it with --nvim-bin"
+                    ),
+                ),
+                Chosen::Bundled => other(
+                    Verdict::Warn,
+                    format!("view ships {pin} beside itself: reinstall view to put it back"),
+                ),
+            }
+        }
+        Err(failure) => {
+            let value = if failure.timed_out {
+                "the editor did not answer"
+            } else {
+                "could not be started"
+            };
+            row(Verdict::Problem, "version", value)
+                .hinted(format!(
+                    "{}. See whether it starts on its own:",
+                    failure.error
+                ))
+                .run(format!("{program} --version"))
+        }
+    }
+}
+
+/// The profile row: the `NVIM_APPNAME` the editor runs under and the layer
+/// that set it, or the variable it is inherited from.
+fn profile_row(profile: &KeyRow, inherited: Option<&str>) -> Row {
+    match (profile.source, inherited) {
+        (Source::Derived, Some(_)) => {
+            row(Verdict::Ok, "profile", profile.value.clone()).from("NVIM_APPNAME")
+        }
+        (Source::Derived, None) => row(
+            Verdict::Ok,
+            "profile",
+            format!("{} (NVIM_APPNAME is unset)", profile.value),
+        ),
+        (source, _) => {
+            row(Verdict::Ok, "profile", profile.value.clone()).from(layer(&profile.name, source))
+        }
+    }
+}
+
+/// The level and where it came from, one row per capability the register
+/// lists, how pictures show and the cell size.
+fn terminal(terminal: &TerminalFacts) -> Section {
+    let caps = &terminal.caps;
+    let overridden = terminal.source == CapsSource::Override;
+    let predicted = !overridden && terminal.asked != Asked::Answered;
+    let seen = if predicted {
+        Seen::Predicted
+    } else {
+        Seen::Observed
+    };
+    let level = row(
+        Verdict::Ok,
+        "level",
+        format!("{:?}", caps.tier).to_lowercase(),
+    );
+    let level = match &terminal.asked {
+        _ if overridden => level.from(terminal.source_label.clone()),
+        Asked::NoTerminal => Row {
+            verdict: Some(Verdict::Note),
+            ..level
+                .hinted("this run has no terminal to ask. Run view doctor in the terminal you use")
+        },
+        Asked::Failed(error) => Row {
+            verdict: Some(Verdict::Warn),
+            ..level.hinted(format!("asking the terminal failed: {error}. {TIER_HINT}"))
+        },
+        Asked::Answered if terminal.source == CapsSource::Assumed => Row {
+            verdict: Some(Verdict::Warn),
+            ..level
+                .from(terminal.source_label.clone())
+                .hinted(format!("this terminal cannot be asked here. {TIER_HINT}"))
+        },
+        Asked::Answered => level.from(terminal.source_label.clone()),
+    };
+    let mut rows = vec![level.seen(seen)];
+    let decided_by = |capability: &str| {
+        terminal
+            .variables
+            .iter()
+            .find(|(name, _)| name == capability)
+            .map(|(_, variable)| variable.clone())
+    };
+    rows.extend(view_tui::tiers::register().iter().map(|entry| {
+        let capability = row(
+            Verdict::Ok,
+            entry.capability,
+            (entry.read)(caps).to_string(),
+        )
+        .seen(seen);
+        match decided_by(entry.capability).filter(|_| terminal.source == CapsSource::Assumed) {
+            Some(variable) => capability.from(variable),
+            None => capability,
+        }
+    }));
+    rows.push(if caps.kitty_graphics || caps.picture_files {
+        row(Verdict::Ok, "pictures and video", "pixels").seen(seen)
+    } else {
+        row(Verdict::Note, "pictures and video", "half blocks")
+            .hinted(
+                "a terminal that speaks the kitty graphics protocol shows pictures and video \
+                 as pixels",
+            )
+            .seen(seen)
+    });
+    let cell = caps.cell_px.map_or_else(
+        || "not reported".to_owned(),
+        |(width, height)| format!("{width}x{height} pixels"),
+    );
+    rows.push(row(Verdict::Ok, "cell size", cell).seen(seen));
+    Section {
+        title: Part::Terminal.title().to_owned(),
+        rows,
+        note: None,
+    }
+}
+
+/// Each native feature, on or off and which layer said so, and the line
+/// that gives a feature back to the user's plugins under them.
+fn features(facts: &Facts) -> Section {
+    let mut rows = Vec::new();
+    for feature in registry::features() {
+        let Some(key) = key(facts, &format!("native.{}", feature.id)) else {
+            continue;
+        };
+        let mut value = if key.value == "true" { "on" } else { "off" }.to_owned();
+        // the one feature whose derived answer is another key's
+        if feature.id == "tabline" && key.source == Source::Derived {
+            value.push_str(" (follows ui.panes)");
+        }
+        rows.push(
+            row(Verdict::Ok, feature.id, value)
+                .from(layer(&key.name, key.source))
+                .seen(Seen::Predicted),
+        );
+    }
+    let note = registry::features()
+        .first()
+        .filter(|_| !rows.is_empty())
+        .map(|feature| {
+            format!(
+                "to give a feature back to your plugins, write native.<name> = false at the \
+                 top of view.toml, above any [table] line. For example: {}",
+                feature.off_switch
+            )
+        });
+    Section {
+        title: Part::Features.title().to_owned(),
+        rows,
+        note,
+    }
+}
+
+/// The commands that tell view's part in a fault from the config's and the
+/// editor's, each under what it tells apart.
+fn try_section(facts: &Facts) -> Section {
+    let home = facts.home.as_deref();
+    let suggestion = |what: &str, command: String| Row {
+        verdict: None,
+        ..row(Verdict::Ok, what, "").run(command)
+    };
+    let mut rows = vec![suggestion(
+        "view without your config:",
+        "view --clean".to_owned(),
+    )];
+    if let Some(found) = facts.engine.as_ref().and_then(|e| e.found.as_ref()) {
+        let editor = tilde(found, home);
+        let command = match key(facts, "engine.appname") {
+            Some(profile) if profile.value != "nvim" => {
+                format!("NVIM_APPNAME={} {editor}", profile.value)
+            }
+            _ => editor,
+        };
+        rows.push(suggestion("your config without view:", command));
+    }
+    rows.push(suggestion(
+        "if a window is drawn in the wrong place (docs/multigrid.md):",
+        "view --single-grid".to_owned(),
+    ));
+    Section {
+        title: "Try".to_owned(),
+        rows,
+        note: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::path::PathBuf;
+
+    use clap::Parser;
+    use view_core::config::Source;
+    use view_core::model::TermCaps;
+    use view_core::native::registry;
+    use view_tui::tiers::CapsSource;
+
+    use super::super::facts::{
+        config_facts, Asked, Chosen, ConfigFacts, ConfigFile, EngineFacts, EngineVersion, KeyRow,
+        StartFailure, TerminalFacts,
+    };
+    use super::super::render::text;
+    use super::super::{Row, Seen, Verdict};
+    use super::*;
+
+    fn key(name: &str, value: &str, source: Source) -> KeyRow {
+        KeyRow {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            source,
+        }
+    }
+
+    const HOME: &str = "/home/ada";
+
+    fn under_home(rest: &str) -> PathBuf {
+        PathBuf::from(HOME).join(rest)
+    }
+
+    fn version(major: u64, minor: u64, patch: u64) -> EngineVersion {
+        EngineVersion {
+            major,
+            minor,
+            patch: Some(patch),
+            prerelease: false,
+        }
+    }
+
+    fn caps() -> TermCaps {
+        TermCaps::from_probe(true, true, true)
+            .with_unicode_boxes(true)
+            .with_cell_px(Some((10, 20)))
+    }
+
+    /// A machine with a release bundle under the home directory, a config
+    /// file setting one key and a variable setting another, in a terminal
+    /// that answered and shows no pixels.
+    fn sample() -> Facts {
+        use Source::{Derived, Env, File};
+        let bundled = under_home(".local/view/libexec/view/nvim");
+        Facts {
+            version: "0.1.0",
+            home: Some(PathBuf::from(HOME)),
+            config: ConfigFacts {
+                file: ConfigFile::Read(under_home(".config/view/view.toml")),
+                keys: vec![
+                    key("ui.panes", "tiles", File),
+                    key("ui.theme", "auto", Derived),
+                    key("engine.nvim_bin", "bundled", Derived),
+                    key("engine.appname", "nvim", Derived),
+                    key("engine.single_grid", "false", Derived),
+                    key("native.picker", "true", Derived),
+                    key("native.tree", "false", Env),
+                    key("native.statusline", "true", Derived),
+                    key("native.notifications", "true", Derived),
+                    key("native.palette", "true", Derived),
+                    key("native.tabline", "true", Derived),
+                    key(
+                        "keys.desktop_modifier",
+                        "super (kitty keyboard protocol)",
+                        Derived,
+                    ),
+                ],
+                notices: Vec::new(),
+                ai_error: None,
+                keyboard_known: true,
+            },
+            engine: Some(EngineFacts {
+                chosen: Chosen::Bundled,
+                program: bundled.clone(),
+                found: Some(bundled),
+                version: Some(Ok(version(0, 12, 4))),
+                path_nvim: Some(PathBuf::from("/usr/bin/nvim")),
+                inherited_appname: None,
+            }),
+            terminal: TerminalFacts {
+                asked: Asked::Answered,
+                caps: caps(),
+                source: CapsSource::Probed,
+                source_label: "probed".to_owned(),
+                variables: vec![("truecolor".to_owned(), "COLORTERM".to_owned())],
+            },
+        }
+    }
+
+    fn with_engine(chosen: Chosen, found: Option<&str>, at: Option<EngineVersion>) -> Facts {
+        let mut facts = sample();
+        let program = PathBuf::from(found.unwrap_or("nvim"));
+        facts.engine = Some(EngineFacts {
+            chosen,
+            program: program.clone(),
+            found: found.map(PathBuf::from),
+            version: at.map(Ok),
+            path_nvim: Some(PathBuf::from("/usr/bin/nvim")),
+            inherited_appname: None,
+        });
+        facts
+    }
+
+    fn section<'a>(report: &'a Report, title: &str) -> &'a [Row] {
+        &report
+            .sections
+            .iter()
+            .find(|section| section.title == title)
+            .unwrap_or_else(|| panic!("no {title} section in {report:#?}"))
+            .rows
+    }
+
+    fn labelled<'a>(rows: &'a [Row], label: &str) -> &'a Row {
+        rows.iter()
+            .find(|row| row.label == label)
+            .unwrap_or_else(|| panic!("no {label} row in {rows:#?}"))
+    }
+
+    /// The config facts a clean run resolves, with every key at its
+    /// default.
+    fn clean_config() -> ConfigFacts {
+        let cli = crate::Cli::parse_from(["view", "--clean"]);
+        let resolved =
+            crate::resolve_session_config(&cli, &view_native::config::ViewConfig::defaults());
+        config_facts(
+            ConfigFile::Clean,
+            &resolved,
+            Some(false),
+            Ok(view_ai::AiConfig::default()),
+        )
+    }
+
+    fn registry_names() -> Vec<String> {
+        view_native::config::keys()
+            .iter()
+            .map(|key| format!("{}.{}", key.table, key.key))
+            .collect()
+    }
+
+    #[test]
+    fn the_config_section_lists_every_registry_key() {
+        let mut facts = sample();
+        facts.config = clean_config();
+        let report = report(&facts, Some(Part::Config));
+        let rows = section(&report, "Config");
+        for name in registry_names() {
+            labelled(rows, &name);
+        }
+        assert_eq!(report.sections.len(), 1, "{report:#?}");
+        assert_eq!(report.sections[0].note, None, "{report:#?}");
+    }
+
+    #[test]
+    fn a_key_at_its_default_is_counted_and_not_listed() {
+        let mut facts = sample();
+        facts.config = clean_config();
+        let total = facts.config.keys.len();
+        assert_eq!(total, registry_names().len());
+        let report = report(&facts, None);
+        let rows = section(&report, "Config");
+        let keys: Vec<&Row> = rows
+            .iter()
+            .filter(|row| registry_names().contains(&row.label))
+            .collect();
+        // the modifier is listed whatever layer answered it, since its
+        // derived answer is what the terminal said
+        assert_eq!(
+            keys.iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            ["keys.desktop_modifier"]
+        );
+        let note = report.sections[0].note.clone().unwrap();
+        assert!(
+            note.starts_with(&format!("{} other keys are at their defaults", total - 1)),
+            "{note}"
+        );
+        assert!(note.contains("view doctor config"), "{note}");
+    }
+
+    #[test]
+    fn a_key_any_layer_set_is_never_folded_into_the_count() {
+        for source in [Source::Flag, Source::Env, Source::File] {
+            let mut facts = sample();
+            facts.config = clean_config();
+            let total = facts.config.keys.len();
+            let at = facts
+                .config
+                .keys
+                .iter()
+                .position(|row| row.name == "ui.theme")
+                .unwrap();
+            facts.config.keys[at].source = source;
+            let report = report(&facts, None);
+            let row = labelled(section(&report, "Config"), "ui.theme");
+            assert!(row.source.is_some(), "{row:?}");
+            let note = report.sections[0].note.clone().unwrap();
+            assert!(
+                note.starts_with(&format!("{} other keys", total - 2)),
+                "{source:?}: {note}"
+            );
+        }
+        let facts = sample();
+        let report = report(&facts, None);
+        let rows = section(&report, "Config");
+        assert_eq!(
+            labelled(rows, "native.tree").source.as_deref(),
+            Some("VIEW_NATIVE_TREE")
+        );
+        assert_eq!(
+            labelled(rows, "ui.panes").source.as_deref(),
+            Some("config file")
+        );
+    }
+
+    #[test]
+    fn the_terminal_section_has_a_row_for_every_register_entry() {
+        let report = report(&sample(), None);
+        let rows = section(&report, "Terminal");
+        for entry in view_tui::tiers::register() {
+            let row = labelled(rows, entry.capability);
+            assert_eq!(
+                row.value,
+                (entry.read)(&caps()).to_string(),
+                "{}",
+                entry.capability
+            );
+        }
+    }
+
+    #[test]
+    fn the_features_section_names_every_feature_and_its_off_switch() {
+        let report = report(&sample(), None);
+        let features = report
+            .sections
+            .iter()
+            .find(|section| section.title == "Features")
+            .unwrap();
+        assert_eq!(
+            features.note.as_deref(),
+            Some(
+                "to give a feature back to your plugins, write native.<name> = false at the \
+                 top of view.toml, above any [table] line. For example: native.picker = false"
+            )
+        );
+        for feature in registry::features() {
+            let row = labelled(&features.rows, feature.id);
+            assert_eq!(row.hint, None, "{row:?}");
+            assert!(
+                row.value.starts_with("on") || row.value.starts_with("off"),
+                "{row:?}"
+            );
+        }
+        assert_eq!(
+            labelled(&features.rows, "tree").source.as_deref(),
+            Some("VIEW_NATIVE_TREE")
+        );
+        assert_eq!(
+            labelled(&features.rows, "tabline").value,
+            "on (follows ui.panes)"
+        );
+    }
+
+    #[test]
+    fn a_standalone_report_marks_what_a_session_would_decide_as_predicted() {
+        let report = report(&sample(), None);
+        let engine = section(&report, "Engine");
+        assert_eq!(labelled(engine, "layout").seen, Seen::Predicted);
+        assert_eq!(labelled(engine, "editor").seen, Seen::Observed);
+        assert_eq!(labelled(engine, "version").seen, Seen::Observed);
+        for row in section(&report, "Features") {
+            assert_eq!(row.seen, Seen::Predicted, "{row:?}");
+        }
+        for row in section(&report, "Terminal") {
+            assert_eq!(row.seen, Seen::Observed, "{row:?}");
+        }
+    }
+
+    /// [`sample`] run with no terminal on any descriptor, `COLORTERM`
+    /// unset and `LANG` the one locale variable set.
+    fn no_terminal() -> Facts {
+        let mut facts = sample();
+        facts.terminal = TerminalFacts {
+            asked: Asked::NoTerminal,
+            caps: TermCaps::from_probe(false, false, false).with_unicode_boxes(true),
+            source: CapsSource::Assumed,
+            source_label: "assumed".to_owned(),
+            variables: vec![("unicode_boxes".to_owned(), "LANG".to_owned())],
+        };
+        facts.config.keyboard_known = false;
+        facts
+    }
+
+    #[test]
+    fn with_no_terminal_the_section_is_predicted_and_names_only_a_variable_that_was_set() {
+        let report = report(&no_terminal(), None);
+        let terminal = section(&report, "Terminal");
+        for row in terminal {
+            assert_eq!(row.seen, Seen::Predicted, "{row:?}");
+            let source = row.source.as_deref();
+            assert!(
+                source.is_none() || (row.label == "unicode_boxes" && source == Some("LANG")),
+                "{row:?}"
+            );
+        }
+        let level = labelled(terminal, "level");
+        assert_eq!(level.verdict, Some(Verdict::Note));
+        assert_eq!(
+            level.hint.as_deref(),
+            Some("this run has no terminal to ask. Run view doctor in the terminal you use")
+        );
+        let printed = text(&report);
+        for never in ["no answer", "assumed", "LC_ALL", "COLORTERM"] {
+            assert!(!printed.contains(never), "{never}: {printed}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_could_not_be_asked_says_why() {
+        let mut facts = no_terminal();
+        facts.terminal.asked = Asked::Failed("Bad file descriptor (os error 9)".to_owned());
+        let report = report(&facts, None);
+        let level = labelled(section(&report, "Terminal"), "level");
+        assert_eq!(level.verdict, Some(Verdict::Warn));
+        let hint = level.hint.as_deref().unwrap();
+        assert!(
+            hint.starts_with("asking the terminal failed: Bad file descriptor (os error 9)."),
+            "{hint}"
+        );
+        assert!(!hint.contains("no terminal"), "{hint}");
+    }
+
+    #[test]
+    fn an_unasked_terminal_leaves_the_modifier_predicted_and_owes_no_notice() {
+        let file = view_native::config::ViewConfig::from_toml_str(
+            "[keys]\ndesktop_modifier = \"super\"\n",
+        )
+        .unwrap();
+        let resolved = view_native::config::resolve_with(
+            &file,
+            &view_native::config::Overrides::default(),
+            &|_| None,
+        );
+        let unasked = config_facts(
+            ConfigFile::Clean,
+            &resolved,
+            None,
+            Ok(view_ai::AiConfig::default()),
+        );
+        assert!(!unasked.keyboard_known);
+        assert_eq!(unasked.notices, Vec::<String>::new());
+        let mut facts = no_terminal();
+        facts.config = unasked;
+        let report = report(&facts, None);
+        let modifier = labelled(section(&report, "Config"), MODIFIER_KEY);
+        assert_eq!(modifier.seen, Seen::Predicted, "{modifier:?}");
+        assert!(
+            report.rows().all(|row| row.label != "notice"),
+            "{report:#?}"
+        );
+        let asked = config_facts(
+            ConfigFile::Clean,
+            &resolved,
+            Some(false),
+            Ok(view_ai::AiConfig::default()),
+        );
+        assert!(asked.keyboard_known);
+        assert_eq!(asked.notices.len(), 1, "{:?}", asked.notices);
+    }
+
+    #[test]
+    fn a_path_engine_of_another_version_is_a_warning() {
+        let facts = with_engine(Chosen::Path, Some("/usr/bin/nvim"), Some(version(0, 11, 5)));
+        let report = report(&facts, None);
+        let row = labelled(section(&report, "Engine"), "version");
+        assert_eq!(row.verdict, Some(Verdict::Warn));
+        assert_eq!(row.value, "v0.11.5");
+        assert!(row.hint.as_deref().unwrap().contains("v0.12.4"), "{row:?}");
+        assert_eq!(super::super::exit_code(&report), 0);
+    }
+
+    #[test]
+    fn a_named_engine_of_another_version_is_a_note() {
+        let facts = with_engine(
+            Chosen::Named(Source::Flag),
+            Some("/opt/nvim/bin/nvim"),
+            Some(version(0, 13, 0)),
+        );
+        let report = report(&facts, None);
+        let rows = section(&report, "Engine");
+        let row = labelled(rows, "version");
+        assert_eq!(row.verdict, Some(Verdict::Note));
+        assert!(row.hint.as_deref().unwrap().contains("v0.12.4"), "{row:?}");
+        assert_eq!(labelled(rows, "editor").source.as_deref(), Some("flag"));
+        assert_eq!(
+            labelled(rows, "nvim on PATH").value,
+            "/usr/bin/nvim, not used"
+        );
+    }
+
+    #[test]
+    fn the_pinned_version_is_ok_and_says_so() {
+        let report = report(&sample(), None);
+        let row = labelled(section(&report, "Engine"), "version");
+        assert_eq!(row.verdict, Some(Verdict::Ok));
+        assert_eq!(
+            row.value,
+            "v0.12.4, the version this release is tested with"
+        );
+    }
+
+    /// The editor row for a missing `program` that `chosen` picked.
+    fn missing(chosen: Chosen, program: &str) -> Row {
+        let mut facts = with_engine(chosen, None, None);
+        facts.engine = facts.engine.map(|engine| EngineFacts {
+            program: PathBuf::from(program),
+            ..engine
+        });
+        let report = report(&facts, None);
+        let rows = section(&report, "Engine");
+        assert!(rows.iter().all(|row| row.label != "version"), "{rows:#?}");
+        assert_eq!(super::super::exit_code(&report), 1);
+        labelled(rows, "editor").clone()
+    }
+
+    #[test]
+    fn a_missing_editor_says_what_to_do_by_what_chose_it() {
+        let flag = missing(Chosen::Named(Source::Flag), "/nonexistent");
+        assert_eq!(flag.verdict, Some(Verdict::Problem));
+        assert_eq!(flag.value, "/nonexistent not found");
+        assert_eq!(flag.source.as_deref(), Some("flag"));
+        assert_eq!(
+            flag.hint.as_deref(),
+            Some(
+                "--nvim-bin names a file that is not there. Correct the path, or leave it out \
+                 to run nvim from PATH:"
+            )
+        );
+        assert_eq!(flag.command.as_deref(), Some("view doctor"));
+        let bare = missing(Chosen::Named(Source::Flag), "nvim-nightly");
+        assert!(
+            bare.hint
+                .as_deref()
+                .unwrap()
+                .starts_with("--nvim-bin names no program on PATH."),
+            "{bare:?}"
+        );
+        let env = missing(Chosen::Named(Source::Env), "/opt/nvim");
+        assert!(
+            env.hint
+                .as_deref()
+                .unwrap()
+                .starts_with("VIEW_ENGINE_NVIM_BIN names a file that is not there."),
+            "{env:?}"
+        );
+        assert_eq!(env.command.as_deref(), Some("unset VIEW_ENGINE_NVIM_BIN"));
+        let file = missing(Chosen::Named(Source::File), "/opt/nvim");
+        assert!(
+            file.hint.as_deref().unwrap().starts_with(
+                "[engine] nvim_bin in ~/.config/view/view.toml names a file that is not there."
+            ),
+            "{file:?}"
+        );
+        assert_eq!(file.command, None);
+        let bundled = missing(Chosen::Bundled, "/b/libexec/view/nvim");
+        assert_eq!(bundled.command.as_deref(), Some("view --nvim-bin nvim"));
+        let path = missing(Chosen::Path, "nvim");
+        assert!(
+            path.hint
+                .as_deref()
+                .unwrap()
+                .contains("Install Neovim v0.12.4"),
+            "{path:?}"
+        );
+        for row in [flag, bare, env, file, bundled, path] {
+            let hint = row.hint.unwrap();
+            assert!(!hint.contains("failed to spawn"), "{hint}");
+        }
+    }
+
+    /// The version row of [`sample`] when its editor failed as `failure`.
+    fn failed_start(timed_out: bool, error: &str) -> Row {
+        let mut facts = sample();
+        if let Some(engine) = facts.engine.as_mut() {
+            engine.version = Some(Err(StartFailure {
+                timed_out,
+                error: error.to_owned(),
+            }));
+        }
+        let report = report(&facts, None);
+        labelled(section(&report, "Engine"), "version").clone()
+    }
+
+    #[test]
+    fn an_editor_that_gave_no_version_says_whether_it_timed_out_or_never_started() {
+        let silent = failed_start(true, "no response to nvim_get_api_info within 5s");
+        assert_eq!(silent.verdict, Some(Verdict::Problem));
+        assert_eq!(silent.value, "the editor did not answer");
+        let closed = failed_start(false, "engine connection closed");
+        assert_eq!(closed.value, "could not be started");
+        assert_eq!(
+            closed.hint.as_deref(),
+            Some("engine connection closed. See whether it starts on its own:")
+        );
+        assert_eq!(
+            closed.command.as_deref(),
+            Some("~/.local/view/libexec/view/nvim --version")
+        );
+    }
+
+    #[test]
+    fn a_development_build_is_another_version_and_says_so() {
+        let dev = EngineVersion {
+            prerelease: true,
+            ..version(0, 12, 4)
+        };
+        let facts = with_engine(Chosen::Path, Some("/usr/bin/nvim"), Some(dev));
+        let report = report(&facts, None);
+        let row = labelled(section(&report, "Engine"), "version");
+        assert_eq!(row.verdict, Some(Verdict::Warn));
+        assert_eq!(row.value, "v0.12.4-dev");
+        assert!(
+            row.hint
+                .as_deref()
+                .unwrap()
+                .starts_with("a development build"),
+            "{row:?}"
+        );
+    }
+
+    #[test]
+    fn the_profile_row_names_nvim_appname() {
+        let profile = |facts: &Facts| {
+            let report = report(facts, None);
+            let row = labelled(section(&report, "Engine"), "profile").clone();
+            (row.value, row.source)
+        };
+        assert_eq!(
+            profile(&sample()),
+            ("nvim (NVIM_APPNAME is unset)".to_owned(), None)
+        );
+        let mut inherited = sample();
+        if let Some(engine) = inherited.engine.as_mut() {
+            engine.inherited_appname = Some("work".to_owned());
+        }
+        let at = inherited
+            .config
+            .keys
+            .iter()
+            .position(|row| row.name == "engine.appname")
+            .unwrap();
+        inherited.config.keys[at].value = "work".to_owned();
+        assert_eq!(
+            profile(&inherited),
+            ("work".to_owned(), Some("NVIM_APPNAME".to_owned()))
+        );
+        inherited.config.keys[at].source = Source::Flag;
+        assert_eq!(
+            profile(&inherited),
+            ("work".to_owned(), Some("flag".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_nvim_on_path_note_prints_the_command_that_runs_it() {
+        let report = report(&sample(), None);
+        let row = labelled(section(&report, "Engine"), "nvim on PATH");
+        assert_eq!(row.hint.as_deref(), Some("to run this one:"));
+        assert_eq!(
+            row.command.as_deref(),
+            Some("view --nvim-bin /usr/bin/nvim")
+        );
+    }
+
+    #[test]
+    fn an_unreadable_config_file_is_a_problem_with_its_reason() {
+        let mut facts = sample();
+        facts.config.file = ConfigFile::Unreadable {
+            path: under_home(".config/view/view.toml"),
+            error: "TOML parse error at line 3, column 7: invalid string".to_owned(),
+            syntax: true,
+        };
+        let report = report(&facts, None);
+        let row = labelled(section(&report, "Config"), "file");
+        assert_eq!(row.verdict, Some(Verdict::Problem));
+        assert_eq!(row.value, "~/.config/view/view.toml");
+        assert!(
+            row.hint.as_deref().unwrap().contains("line 3, column 7"),
+            "{row:?}"
+        );
+    }
+
+    #[test]
+    fn a_notice_is_a_warning_with_its_sentence() {
+        let mut facts = sample();
+        facts.config.notices = vec![
+            "view: [media] mode = loud is not auto, pane or window. It answers from the \
+             layer below it this run"
+                .to_owned(),
+        ];
+        let report = report(&facts, None);
+        let row = labelled(section(&report, "Config"), "notice");
+        assert_eq!(row.verdict, Some(Verdict::Warn));
+        assert_eq!(
+            row.hint.as_deref(),
+            Some(
+                "[media] mode = loud is not auto, pane or window. It answers from the layer \
+                 below it this run. Change or remove the setting it names"
+            )
+        );
+        let printed = text(&report);
+        let hint_lines: Vec<&str> = printed
+            .lines()
+            .skip_while(|line| !line.starts_with("  warn     notice"))
+            .skip(1)
+            .take_while(|line| line.starts_with("         "))
+            .collect();
+        for line in hint_lines {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
+    }
+
+    /// Every way a row can come out other than ok, at once.
+    fn everything_wrong() -> Vec<Facts> {
+        let mut config = sample();
+        config.config.file = ConfigFile::Unreadable {
+            path: PathBuf::from("/etc/view.toml"),
+            error: "bad".to_owned(),
+            syntax: false,
+        };
+        config.config.ai_error = Some("bad [ai]".to_owned());
+        config.config.notices = vec!["view: a notice".to_owned()];
+        config.terminal = TerminalFacts {
+            asked: Asked::Answered,
+            caps: TermCaps::from_probe(false, false, false),
+            source: CapsSource::Assumed,
+            source_label: "assumed".to_owned(),
+            variables: Vec::new(),
+        };
+        let mut unasked = no_terminal();
+        unasked.config.file = ConfigFile::Unnamed;
+        let mut failed = no_terminal();
+        failed.terminal.asked = Asked::Failed("closed".to_owned());
+        let mut silent = sample();
+        if let Some(engine) = silent.engine.as_mut() {
+            engine.version = Some(Err(StartFailure {
+                timed_out: false,
+                error: "closed".to_owned(),
+            }));
+        }
+        vec![
+            config,
+            unasked,
+            failed,
+            silent,
+            with_engine(Chosen::Path, None, None),
+            with_engine(Chosen::Named(Source::Flag), None, None),
+            with_engine(Chosen::Named(Source::Env), None, None),
+            with_engine(Chosen::Named(Source::File), None, None),
+            with_engine(Chosen::Bundled, None, None),
+            with_engine(Chosen::Bundled, Some("/b/nvim"), Some(version(0, 1, 0))),
+            with_engine(Chosen::Path, Some("/b/nvim"), Some(version(0, 1, 0))),
+            with_engine(
+                Chosen::Named(Source::Env),
+                Some("/b/nvim"),
+                Some(version(0, 1, 0)),
+            ),
+        ]
+    }
+
+    #[test]
+    fn each_row_that_is_not_ok_carries_a_hint() {
+        let mut verdicts = Vec::new();
+        for facts in everything_wrong() {
+            let report = report(&facts, None);
+            for row in report.rows() {
+                if row.verdict.is_some_and(|verdict| verdict != Verdict::Ok) {
+                    verdicts.extend(row.verdict);
+                    let hint = row.hint.as_deref().unwrap_or_default();
+                    assert!(!hint.is_empty(), "{row:?}");
+                }
+                if row.hint.as_deref().is_some_and(|hint| hint.ends_with(':')) {
+                    assert!(row.command.is_some(), "{row:?}");
+                }
+            }
+        }
+        for verdict in [Verdict::Note, Verdict::Warn, Verdict::Problem] {
+            assert!(verdicts.contains(&verdict), "no {verdict:?} row was graded");
+        }
+    }
+
+    #[test]
+    fn no_ok_row_of_a_healthy_report_carries_a_hint() {
+        let report = report(&sample(), None);
+        for section in &report.sections {
+            for row in &section.rows {
+                if row.hint.is_some() {
+                    assert!(
+                        row.verdict.is_none_or(|verdict| verdict > Verdict::Ok),
+                        "{}: {row:?}",
+                        section.title
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_config_file_that_is_not_there_says_so_beside_its_path() {
+        let mut facts = sample();
+        facts.config.file = ConfigFile::Absent(under_home(".config/view/view.toml"));
+        let report = report(&facts, None);
+        let row = labelled(section(&report, "Config"), "file");
+        assert_eq!(row.value, "~/.config/view/view.toml (not there)");
+        assert_eq!(row.source, None, "{row:?}");
+        assert_eq!(row.hint, None, "{row:?}");
+    }
+
+    #[test]
+    fn an_unparseable_config_file_says_the_whole_file_is_ignored() {
+        let mut facts = sample();
+        facts.config.file = ConfigFile::Unreadable {
+            path: under_home(".config/view/view.toml"),
+            error: "TOML parse error at line 2, column 9: invalid string".to_owned(),
+            syntax: true,
+        };
+        let report = report(&facts, None);
+        let row = labelled(section(&report, "Config"), "file");
+        assert_eq!(
+            row.hint.as_deref(),
+            Some(
+                "TOML parse error at line 2, column 9: invalid string. view ignores the \
+                 whole file until that line is fixed"
+            )
+        );
+        assert_eq!(row.source, None, "{row:?}");
+    }
+
+    #[test]
+    fn a_key_at_its_derived_value_reads_default() {
+        let report = report(&sample(), None);
+        let rows = section(&report, "Config");
+        assert_eq!(
+            labelled(rows, "keys.desktop_modifier").source.as_deref(),
+            Some("default")
+        );
+        let features = section(&report, "Features");
+        assert_eq!(
+            labelled(features, "picker").source.as_deref(),
+            Some("default")
+        );
+    }
+
+    #[test]
+    fn a_section_word_prints_that_section_alone() {
+        for part in Part::ALL {
+            let report = report(&sample(), Some(part));
+            let titles: Vec<&str> = report.sections.iter().map(|s| s.title.as_str()).collect();
+            assert_eq!(titles, [part.title()], "{part:?}");
+        }
+    }
+
+    #[test]
+    fn a_report_for_fixed_facts_prints_as_pinned() {
+        let printed = text(&report(&sample(), None));
+        assert_eq!(printed, SAMPLE);
+        // the example in the features note is a line a person writes, so it
+        // stands whole on a line of its own
+        assert!(
+            printed
+                .lines()
+                .any(|line| line.trim() == "native.picker = false"),
+            "{printed}"
+        );
+        let mut clean = sample();
+        clean.config.file = ConfigFile::Clean;
+        let report = report(&clean, Some(Part::Config));
+        let file = labelled(section(&report, "Config"), "file");
+        assert_eq!(
+            (file.value.as_str(), file.source.as_deref()),
+            ("none", Some("--clean"))
+        );
+    }
+
+    /// [`sample`] as it prints.
+    const SAMPLE: &str = r#"view 0.1.0 doctor
+
+Config
+  ok       file                   ~/.config/view/view.toml
+  ok       ui.panes               tiles                            config file
+  ok       native.tree            false                            VIEW_NATIVE_TREE
+  ok       keys.desktop_modifier  super (kitty keyboard protocol)  default
+           9 other keys are at their defaults: view doctor config lists them
+
+Engine
+  ok       editor        ~/.local/view/libexec/view/nvim  bundled
+  ok       version       v0.12.4, the version this release is tested with
+  note     nvim on PATH  /usr/bin/nvim, not used
+           to run this one:
+             view --nvim-bin /usr/bin/nvim
+  ok       profile       nvim (NVIM_APPNAME is unset)
+  ok       layout        multigrid                        default  predicted
+
+Terminal
+  ok       level               full  probed
+  ok       sync                true
+  ok       truecolor           true
+  ok       kitty_kbd           true
+  ok       unicode_boxes       true
+  ok       kitty_graphics      false
+  ok       picture_files       false
+  note     pictures and video  half blocks
+           a terminal that speaks the kitty graphics protocol shows pictures and
+           video as pixels
+  ok       cell size           10x20 pixels
+
+Features
+  ok       picker         on                     default           predicted
+  ok       tree           off                    VIEW_NATIVE_TREE  predicted
+  ok       statusline     on                     default           predicted
+  ok       notifications  on                     default           predicted
+  ok       palette        on                     default           predicted
+  ok       tabline        on (follows ui.panes)  default           predicted
+           to give a feature back to your plugins, write native.<name> = false
+           at the top of view.toml, above any [table] line. For example:
+           native.picker = false
+
+Try
+  view without your config:
+    view --clean
+  your config without view:
+    ~/.local/view/libexec/view/nvim
+  if a window is drawn in the wrong place (docs/multigrid.md):
+    view --single-grid
+
+0 warnings, 0 problems
+"#;
+}

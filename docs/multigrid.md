@@ -46,9 +46,8 @@ one-line way out for a session hitting such a plugin.
 ## What a multigrid-shaped failure looks like
 
 The symptoms below are what a plugin fighting the multigrid coordinate
-space produces. Recognizing them and offering the knob is `view doctor`'s
-job; the shipped doctor does not read this list, so a report is checked
-against it by hand:
+space produces. When a session shows one, start it again with
+`view --single-grid`, the line `view doctor` prints under Try for this case:
 
 - A floating window's content renders in the wrong pane, or at a screen
   position that does not track the window it belongs to when panes are

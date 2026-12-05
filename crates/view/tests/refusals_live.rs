@@ -10,7 +10,7 @@
 mod common;
 
 use std::ffi::{OsStr, OsString};
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 use std::time::Duration;
 
 use view_oracle::PtySession;
@@ -19,55 +19,10 @@ use view_test_support::{host_deadline, ScratchDir};
 /// How long a refusal or a failed launch may take.
 const BUDGET: Duration = Duration::from_secs(20);
 
-/// `view args` in `home`, every XDG root under it, with no terminal and
-/// stdin at the null device. `wrapper` runs in front of view when given.
+/// `view args` in `home`, with no terminal. `wrapper` runs in front of
+/// view when given.
 fn refused_with(home: &ScratchDir, wrapper: Option<&str>, args: &[&OsStr]) -> Output {
-    let view = env!("CARGO_BIN_EXE_view");
-    let mut cmd = match wrapper {
-        Some(wrapper) => {
-            let mut cmd = Command::new(wrapper);
-            cmd.arg(view);
-            cmd
-        }
-        None => Command::new(view),
-    };
-    cmd.args(args)
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY");
-    for name in common::view_variables() {
-        cmd.env_remove(name);
-    }
-    for (name, dir) in [
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_CACHE_HOME", "cache"),
-        ("XDG_RUNTIME_DIR", "runtime"),
-    ] {
-        let path = home.join(dir);
-        std::fs::create_dir_all(&path).unwrap();
-        cmd.env(name, path);
-    }
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    let Ok(output) = rx.recv_timeout(host_deadline(BUDGET)) else {
-        let _ = Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status();
-        panic!("view {args:?} did not exit");
-    };
-    output.unwrap()
+    common::run_view(home, wrapper, args, BUDGET)
 }
 
 /// Asserts `out` is status `code` with exactly `lines` on stderr, each
@@ -179,14 +134,15 @@ fn a_remote_with_a_non_utf8_editor_name_is_one_view_line() {
 }
 
 /// A session with no terminal anywhere is told so, and the terminal it
-/// could not open ends it with the cause on the same line.
+/// could not open ends it with the cause on the same line. `run_view`
+/// starts view in a session of its own, so it has no `/dev/tty` either.
 #[cfg(target_os = "linux")]
 #[test]
 fn no_terminal_at_all_is_view_lines_with_the_cause_joined_on() {
     let home = ScratchDir::for_sockets("refusals-noterm").unwrap();
     let args = [OsStr::new("--clean")];
     assert_lines(
-        &refused_with(&home, Some("setsid"), &args),
+        &refused_with(&home, None, &args),
         1,
         &[
             "no terminal on stdin, stdout, stderr or /dev/tty: this session takes no input; \

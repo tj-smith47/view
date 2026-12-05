@@ -987,7 +987,9 @@ impl Term {
         // still owes the terminal the push `push_keyboard_protocol`
         // skipped, or `keys::encode_key` spends the session unable to tell
         // `<S-CR>` from `<CR>` on a terminal that can
-        let pushed = cfg!(unix) && caps.kitty_kbd;
+        // a terminal taken without the alternate screen (`Term::init_bare`)
+        // is never pushed the protocol, since its teardown writes no pop
+        let pushed = cfg!(unix) && caps.kitty_kbd && self.guard.0;
         push_kitty_keyboard(&mut std::io::stdout(), self.caps.kitty_kbd, pushed)?;
         // set true and never false, mirroring the push this guards: a
         // capability only ever upgrades here, so a false would claim a pop

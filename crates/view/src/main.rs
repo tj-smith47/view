@@ -8,10 +8,6 @@ mod ai_worker;
 mod bridge;
 mod browser;
 mod clipboard;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no command prints the report yet")
-)]
 mod doctor;
 mod dvr;
 mod engine_ops;
@@ -158,7 +154,13 @@ impl From<&Cli> for Overrides {
                   --config, --nvim-bin, --remote, ...) \
                   must appear before the first argument meant for nvim: once a token does \
                   not match one of view's flags, every remaining token, a later \
-                  view flag included, is forwarded to nvim verbatim."
+                  view flag included, is forwarded to nvim verbatim.\n\n\
+                  view doctor [config|engine|terminal|features] reports what view finds on \
+                  this machine: the config, the editor, the terminal and the features in \
+                  use, each problem with the line that fixes it. It exits 1 when there is \
+                  a problem, and `view doctor config` lists every key. The word doctor \
+                  comes first, and view's flags follow it, before or after the section \
+                  word. A file named doctor opens with view ./doctor or view -- doctor."
 )]
 struct Cli {
     /// Path to the nvim binary (defaults to PATH lookup)
@@ -918,28 +920,11 @@ fn caps_notice(
         if !cli.print_caps {
             return capability_line;
         }
-        let (modifier, modifier_row, _) = view_native::config::profile::modifier_for(
-            resolved.desktop_modifier.value,
-            caps.kitty_kbd,
-        );
-        // `mapleader` is the nvim config's, which runs only in the engine,
-        // so a key written with `<leader>` is compared as written
-        let (held, notices) = resolved.held_rows(modifier, ai, fleet, None);
-        let mut rows: Vec<(String, String, &'static str)> = held
+        let (held, notices) = doctor::facts::held_rows(resolved, caps.kitty_kbd, ai, fleet);
+        let rows: Vec<(String, String, &'static str)> = held
             .into_iter()
-            .map(|(key, value, row_source)| {
-                (
-                    format!("{}.{}", key.table, key.key),
-                    value,
-                    row_source.label(),
-                )
-            })
+            .map(|row| (row.name, row.value, row.source.label()))
             .collect();
-        rows.push((
-            "keys.desktop_modifier".to_string(),
-            modifier_row.to_string(),
-            resolved.desktop_modifier.source.label(),
-        ));
         let key_width = rows.iter().map(|(key, _, _)| key.len()).max().unwrap_or(0);
         let value_width = rows
             .iter()
@@ -972,18 +957,13 @@ fn print_caps_and_exit(
     // the session would
     let (ai, fleet) = view_ai::AiConfig::resolve(config_path.as_deref(), cli.clean)
         .map_or((false, false), |cfg| (cfg.enabled(), cfg.fleet()));
-    let mut term = Term::init_bare(resolved.ui.tier.value.map(Tier::from))
-        .context("failed to initialize terminal backend")?;
-    let _probe = term
-        .settle_probe()
-        .context("failed to take the terminal capability probe off the terminal")?;
+    let (caps, source) = doctor::facts::probe_terminal(resolved.ui.tier.value.map(Tier::from))?;
     // `caps_notice` answers `None` only when neither `cli.print_caps` nor a
     // tier override is set, and `cli.print_caps` is this function's own
     // reason for running -- the fallback line covers the branch the type
     // still requires without asserting the one this call site never sees.
-    let report = caps_notice(cli, resolved, term.caps(), term.caps_source(), ai, fleet)
+    let report = caps_notice(cli, resolved, caps, source, ai, fleet)
         .unwrap_or_else(|| String::from("view: terminal capabilities: unavailable"));
-    term.restore_now();
     println!("{report}");
     std::process::exit(0);
 }
@@ -1084,7 +1064,11 @@ fn start() -> Result<()> {
     // the body allows: off Linux the tie is a watcher process, and this is
     // what keeps forking it out of the spawn the startup budget measures
     view_proc::prepare_to_tie_children();
-    let mut cli = Cli::parse();
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(section) = doctor::take_word(&mut args) {
+        std::process::exit(doctor::report_on(args, section));
+    }
+    let mut cli = Cli::parse_from(args);
     cli.sessions.return_dashed_values(&mut cli.passthrough);
     name_far_host(&mut cli).unwrap_or_else(|err| err.exit());
     if let Some(register) = cli.print_clipboard {
@@ -2359,6 +2343,11 @@ mod tests {
     /// Both have to precede the first tied spawn, and the first tied spawn
     /// is the engine's.
     ///
+    /// `doctor::take_word` stands beside the parse and reads the arguments
+    /// it reads: one compare of the first argument on a launch.
+    /// `doctor::report_on` runs the whole report and the process exits
+    /// with its status, so a launch passes it by.
+    ///
     /// `print_caps_and_exit` is the eighth, and it is the one entry here
     /// that is never followed by a spawn at all: `--print-caps` answers
     /// from the terminal alone and exits the process before `engine_config`
@@ -2396,7 +2385,17 @@ mod tests {
                 "view_engine::redraw_log::init",
                 "view_proc::record_refusals_with",
                 "view_proc::prepare_to_tie_children",
-                "Cli::parse",
+                // the word `doctor` is looked for ahead of the parse, which
+                // reads the same arguments: one compare on a launch
+                "std::env::args_os",
+                "collect",
+                "Some",
+                "doctor::take_word",
+                // `view doctor` prints its report and exits here, before any
+                // session, and a launch skips the branch
+                "std::process::exit",
+                "doctor::report_on",
+                "Cli::parse_from",
                 "return_dashed_values",
                 // a host `--connect`, `--list` or `--kill` names is the
                 // `--remote` the spec below is built from
@@ -3021,6 +3020,170 @@ mod tests {
             probed.contains("(probed)"),
             "capabilities that were probed are still probed, got {probed:?}"
         );
+    }
+
+    fn os_args(args: &[&str]) -> Vec<std::ffi::OsString> {
+        args.iter().map(std::ffi::OsString::from).collect()
+    }
+
+    /// `doctor` is the command only as the first word: anywhere else, and
+    /// written as `./doctor` or after `--`, it is a file the editor opens.
+    #[test]
+    fn doctor_is_a_command_only_as_the_first_word() {
+        let mut args = os_args(&["view", "doctor"]);
+        assert_eq!(doctor::take_word(&mut args), Some(None));
+        assert_eq!(args, os_args(&["view"]));
+        for line in [
+            &["view", "a.txt", "doctor"][..],
+            &["view", "./doctor"],
+            &["view", "--", "doctor"],
+            &["view", "--nvim-bin", "/opt/nvim", "doctor"],
+        ] {
+            let mut args = os_args(line);
+            assert_eq!(doctor::take_word(&mut args), None, "{line:?}");
+            assert_eq!(args, os_args(line));
+            let cli = Cli::parse_from(args);
+            assert!(
+                engine_config(&cli)
+                    .extra_args
+                    .iter()
+                    .any(|arg| arg == "doctor" || arg == "./doctor"),
+                "{line:?} hands the editor no file named doctor: {:?}",
+                cli.passthrough
+            );
+        }
+    }
+
+    /// `args` after `view doctor` as `view doctor` parses them, with the
+    /// section it reports on.
+    fn doctor_line(args: &[&str]) -> Result<(Cli, Option<doctor::Part>), clap::Error> {
+        let mut line = os_args(&["view", "doctor"]);
+        line.extend(os_args(args));
+        let section = doctor::take_word(&mut line).unwrap();
+        let mut cli = doctor::parse(line)?;
+        let part = doctor::part(&mut cli, section)?;
+        Ok((cli, part))
+    }
+
+    /// The usage error `view doctor` refuses `args` with.
+    fn doctor_refused(args: &[&str]) -> clap::Error {
+        let refused = doctor_line(args).map(|_| ()).err();
+        assert!(refused.is_some(), "view doctor {args:?} was accepted");
+        refused.unwrap()
+    }
+
+    #[test]
+    fn flags_after_the_word_doctor_are_views_own() {
+        let (cli, part) = doctor_line(&[
+            "--nvim-bin",
+            "/nope",
+            "--clean",
+            "--config",
+            "/c/view.toml",
+            "engine",
+        ])
+        .unwrap();
+        assert_eq!(cli.nvim_bin, Some(std::path::PathBuf::from("/nope")));
+        assert!(cli.clean);
+        assert_eq!(cli.config, Some(std::path::PathBuf::from("/c/view.toml")));
+        assert_eq!(part, Some(doctor::Part::Engine));
+        assert!(cli.passthrough.is_empty(), "{:?}", cli.passthrough);
+        assert_eq!(doctor_line(&[]).unwrap().1, None);
+    }
+
+    #[test]
+    fn flags_after_the_section_word_are_views_own_too() {
+        let (cli, part) = doctor_line(&["engine", "--nvim-bin", "/x"]).unwrap();
+        assert_eq!(cli.nvim_bin, Some(std::path::PathBuf::from("/x")));
+        assert_eq!(part, Some(doctor::Part::Engine));
+        let (cli, part) = doctor_line(&["--clean", "config"]).unwrap();
+        assert!(cli.clean);
+        assert_eq!(part, Some(doctor::Part::Config));
+        let (cli, part) = doctor_line(&["terminal", "--tier", "basic", "--clean"]).unwrap();
+        assert!(cli.clean && cli.tier.is_some());
+        assert_eq!(part, Some(doctor::Part::Terminal));
+    }
+
+    #[test]
+    fn a_doctor_usage_error_names_the_doctor_usage() {
+        for line in [&["media"][..], &["config", "engine"], &["--print-caps"]] {
+            let said = doctor_refused(line).to_string();
+            assert!(
+                said.contains("Usage: view doctor [OPTIONS] [config|engine|terminal|features]"),
+                "{line:?}: {said}"
+            );
+        }
+    }
+
+    #[test]
+    fn view_doctor_refuses_the_flags_that_do_not_combine_with_it() {
+        for (line, flag) in [
+            (&["--remote", "devbox"][..], "--remote"),
+            (&["--connect"], "--connect"),
+            (&["--connect", "devbox:work"], "--connect"),
+            (&["--list"], "--list"),
+            (&["--list", "devbox"], "--list"),
+            (&["--kill", "work"], "--kill"),
+            (&["--ssh-port", "22"], "--ssh-port"),
+            (&["--ssh-opt", "ProxyJump=x"], "--ssh-opt"),
+            (&["--print-caps"], "--print-caps"),
+            (&["--print-clipboard", "+"], "--print-clipboard"),
+            (&["engine", "--print-caps"], "--print-caps"),
+        ] {
+            let err = doctor_refused(line);
+            assert_eq!(err.exit_code(), 2, "{line:?}");
+            let said = err.to_string();
+            assert!(
+                said.contains(&format!(
+                    "view doctor reports on this machine and starts no session, so it \
+                     takes no {flag}\n"
+                )),
+                "{line:?}: {said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_word_after_doctor_that_names_no_section_is_refused_with_the_list() {
+        for (line, said_first) in [
+            (&["media"][..], "`media` names no section of view doctor."),
+            (
+                &["config", "engine"],
+                "view doctor takes one section word at most.",
+            ),
+            (
+                &["--clean", "config", "engine"],
+                "view doctor takes one section word at most.",
+            ),
+            (
+                &["engine", "notes.md"],
+                "`notes.md` names no section of view doctor.",
+            ),
+        ] {
+            let err = doctor_refused(line);
+            assert_eq!(err.exit_code(), 2, "{line:?}");
+            let said = err.to_string();
+            assert!(said.contains(said_first), "{line:?}: {said}");
+            assert!(
+                said.contains("The sections are config, engine, terminal and features"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_help_names_the_doctor_command_and_how_to_open_a_file_called_doctor() {
+        let help = <Cli as clap::CommandFactory>::command()
+            .render_long_help()
+            .to_string();
+        let words = doctor::Part::ALL.map(doctor::Part::word).join("|");
+        assert!(help.contains(&format!("view doctor [{words}]")), "{help}");
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help.contains("The word doctor comes first, and view's flags follow it, before or after the section word."),
+            "{help}"
+        );
+        assert!(help.contains("view ./doctor or view -- doctor."), "{help}");
     }
 
     #[test]

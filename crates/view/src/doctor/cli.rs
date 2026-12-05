@@ -1,0 +1,145 @@
+//! The command line of `view doctor`: the word that asks for the report,
+//! the flags it takes and refuses, and the run that prints it.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use view_native::config::{NativeConfigError, ResolvedConfig};
+
+use super::{exit_code, facts, render, rows, Part};
+
+/// The first word that makes `view` print the report.
+const WORD: &str = "doctor";
+
+/// Whether `args`, a whole command line, asks for the report: `Some` when
+/// the word after the program name is `doctor`, carrying the section a word
+/// right after it names. Both words are removed, so the rest parses as an
+/// ordinary command line and a flag reads the same before or after the
+/// section word. Anywhere else `doctor` is a file name, and `view ./doctor`
+/// or `view -- doctor` opens a file of that name.
+pub(crate) fn take_word(args: &mut Vec<OsString>) -> Option<Option<Part>> {
+    if args.get(1).is_none_or(|arg| arg != WORD) {
+        return None;
+    }
+    args.remove(1);
+    let section = args
+        .get(1)
+        .and_then(|arg| Part::ALL.into_iter().find(|part| arg == part.word()));
+    if section.is_some() {
+        args.remove(1);
+    }
+    Some(section)
+}
+
+/// The usage line a doctor usage error prints.
+fn usage() -> String {
+    format!(
+        "view doctor [OPTIONS] [{}]",
+        Part::ALL.map(Part::word).join("|")
+    )
+}
+
+/// The command line `view doctor` parses with: view's own, under the
+/// doctor's usage line.
+fn command() -> clap::Command {
+    <crate::Cli as clap::CommandFactory>::command().override_usage(usage())
+}
+
+/// `args`, with `doctor` and its section word already taken out, parsed as
+/// view's command line, or the usage error it is refused with.
+pub(crate) fn parse(args: Vec<OsString>) -> Result<crate::Cli, clap::Error> {
+    let matches = command().try_get_matches_from(args)?;
+    <crate::Cli as clap::FromArgMatches>::from_arg_matches(&matches)
+}
+
+/// A flag `view doctor` refuses, beside the test that finds it on a
+/// command line.
+type Refused = (&'static str, fn(&crate::Cli) -> bool);
+
+/// The flags that do not combine with `view doctor`: each reaches another
+/// machine, another session or another report.
+const REFUSED: [Refused; 8] = [
+    ("--remote", |cli| cli.remote.is_some()),
+    ("--connect", |cli| cli.sessions.connect.is_some()),
+    ("--list", |cli| cli.sessions.list.is_some()),
+    ("--kill", |cli| cli.sessions.kill.is_some()),
+    ("--ssh-port", |cli| cli.ssh_port.is_some()),
+    ("--ssh-opt", |cli| !cli.ssh_opt.is_empty()),
+    ("--print-caps", |cli| cli.print_caps),
+    ("--print-clipboard", |cli| cli.print_clipboard.is_some()),
+];
+
+/// The section `view doctor` reports on: `section`, the word
+/// [`take_word`] took, or one word left in `cli`'s passthrough, which is
+/// taken out so no editor is handed it. Or the usage error a flag that does
+/// not combine with the report, a word that names no section or a second
+/// section word is refused with.
+pub(crate) fn part(
+    cli: &mut crate::Cli,
+    section: Option<Part>,
+) -> Result<Option<Part>, clap::Error> {
+    let usage = |message: String| command().error(clap::error::ErrorKind::InvalidValue, message);
+    if let Some((flag, _)) = REFUSED.iter().find(|(_, given)| given(cli)) {
+        return Err(usage(format!(
+            "view doctor reports on this machine and starts no session, so it takes no {flag}"
+        )));
+    }
+    let words = std::mem::take(&mut cli.passthrough);
+    let named = |word: &OsString| Part::ALL.into_iter().find(|part| word == part.word());
+    match (section, words.as_slice()) {
+        (_, []) => Ok(section),
+        (None, [word]) if named(word).is_some() => Ok(named(word)),
+        (_, [word, ..]) if named(word).is_some() => Err(usage(format!(
+            "view doctor takes one section word at most. The sections are {}",
+            section_list()
+        ))),
+        (_, [word, ..]) => Err(usage(format!(
+            "`{}` names no section of view doctor. The sections are {}",
+            word.to_string_lossy(),
+            section_list()
+        ))),
+    }
+}
+
+/// The section words, written as a list.
+fn section_list() -> String {
+    let words = Part::ALL.map(Part::word);
+    match words.split_last() {
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// `view doctor`: parses `args`, the command line with `doctor` and its
+/// section word taken out, resolves the config the way a session does,
+/// prints the report and answers the status the process exits with. A usage
+/// error exits here with status 2.
+pub(crate) fn report_on(args: Vec<OsString>, section: Option<Part>) -> i32 {
+    let mut cli = parse(args).unwrap_or_else(|err| err.exit());
+    let part = part(&mut cli, section).unwrap_or_else(|err| err.exit());
+    let config_path = crate::resolve_config_path(&cli);
+    let (file, config_error) = crate::load_view_config(config_path.as_deref());
+    let resolved = crate::resolve_session_config(&cli, &file);
+    run(
+        &cli,
+        &resolved,
+        config_path.as_deref(),
+        config_error.as_ref(),
+        part,
+    )
+}
+
+/// Prints the report for `cli`, narrowed to `part` when one is named, and
+/// answers the status the process exits with.
+fn run(
+    cli: &crate::Cli,
+    resolved: &ResolvedConfig,
+    config_path: Option<&Path>,
+    config_error: Option<&NativeConfigError>,
+    part: Option<Part>,
+) -> i32 {
+    let facts = facts::standalone(cli, resolved, config_path, config_error, part);
+    let report = rows::report(&facts, part);
+    print!("{}", render::text(&report));
+    exit_code(&report)
+}

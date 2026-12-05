@@ -37,8 +37,9 @@ pub(crate) struct InFlight {
 enum Stage {
     /// The editor was stopped, or outlived the stop's bound.
     Stopped { kept: KeptSwaps, copies: SwapCopies },
-    /// The replacement was spawned, or could not be.
-    Started(Result<Engine, AttachFailure>),
+    /// The replacement was spawned, or could not be. Boxed, since an
+    /// engine is several times the size of the stop's answer.
+    Started(Box<Result<Engine, AttachFailure>>),
 }
 
 /// Starts carrying out `plan` against `engine`: on a thread, keeps the
@@ -124,8 +125,10 @@ pub(crate) fn end_unused(flight: InFlight) {
     if flight.kept.is_none() {
         return;
     }
-    if let Ok(Stage::Started(Ok(replacement))) = flight.stage.recv() {
-        drop(replacement);
+    if let Ok(Stage::Started(started)) = flight.stage.recv() {
+        if let Ok(replacement) = *started {
+            drop(replacement);
+        }
     }
 }
 
@@ -206,7 +209,7 @@ pub(crate) fn advance(
             spawn(flight, model, respawn);
             return None;
         }
-        Ok(Stage::Started(started)) => started,
+        Ok(Stage::Started(started)) => *started,
         // the thread ended without answering, which only a panic does
         Err(TryRecvError::Disconnected) => Err(AttachFailure::Spawn(EngineError::Closed)),
     };
@@ -278,7 +281,10 @@ fn spawn(flight: &mut InFlight, model: &mut Model, respawn: &dyn Fn(&[String]) -
     let (tx, stage) = mpsc::channel();
     flight.stage = stage;
     run_off_loop("dvr-branch-spawn", &flight.wake, tx, move || {
-        Stage::Started(crate::startup::spawn_replacement(cfg, move || attach))
+        Stage::Started(Box::new(crate::startup::spawn_replacement(
+            cfg,
+            move || attach,
+        )))
     });
 }
 
@@ -2651,7 +2657,7 @@ mod tests {
                 size: (0, 0),
             };
             let send = move || {
-                let _ = tx.send(Stage::Started(Ok(replacement)));
+                let _ = tx.send(Stage::Started(Box::new(Ok(replacement))));
             };
             let sender = if late {
                 Some(std::thread::spawn(move || {
@@ -2726,7 +2732,7 @@ mod tests {
         let (armed, unwinding) = mpsc::channel::<()>();
         let sender = std::thread::spawn(move || {
             let _ = unwinding.recv();
-            let _ = tx.send(Stage::Started(Ok(replacement)));
+            let _ = tx.send(Stage::Started(Box::new(Ok(replacement))));
         });
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _slot = FlightSlot(Some(flight));

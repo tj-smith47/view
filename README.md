@@ -147,6 +147,12 @@ down to 16 colors. The config is small: `[ui]` for the theme, `[engine]`
 for your own nvim or `NVIM_APPNAME`, everything else optional. Ctrl-Z
 suspends to the shell.
 
+**Check your setup.** `view doctor` lists what view finds on this machine:
+your config, the editor it runs and its version, what your terminal can show,
+and which parts of the screen view draws for you. Each problem comes with the
+line that fixes it, and `view doctor config` lists every setting with where it
+came from. See [`docs/doctor.md`](docs/doctor.md).
+
 ## Performance
 
 The numbers below were taken beside Neovim `v0.12.4` on a shared Linux dev
@@ -198,9 +204,9 @@ view brings together ideas from across the open-source community:
 
 ### Next
 
-- **`view doctor`.** Which terminal you are in and what it can show,
-  whether tmux is in the way, whether `mpv` is installed, and a report to
-  paste into an issue.
+- **More in `view doctor`.** Whether tmux is in the way, whether `mpv` is
+  installed, your agent and your browser, and the same report inside a
+  session.
 - **Windows.** A first-class Windows Terminal experience.
 
 Beyond the feature list there is one standing direction: syntax

@@ -1464,11 +1464,29 @@ const PROBE_SOURCE: CapsSource = CapsSource::Assumed;
 pub fn resolve(
     tier_override: Option<Tier>,
 ) -> io::Result<(TermCaps, Option<Probe<'static>>, CapsSource)> {
-    if let Some(tier) = tier_override {
-        return Ok((caps_for_override(tier), None, CapsSource::Override));
+    if tier_override.is_some() {
+        let (caps, source) = unprobed_with(tier_override, &EnvHints::default());
+        return Ok((caps, None, source));
     }
     let (caps, probe) = probe_real_terminal()?;
     Ok((caps, probe, PROBE_SOURCE))
+}
+
+/// What [`resolve`] would answer with no terminal to ask: a tier override
+/// decides the capabilities outright, and otherwise the environment's hints
+/// decide the bits a probe asks about, reported as assumed. Writes nothing
+/// and reads no input.
+#[must_use]
+pub fn unprobed(tier_override: Option<Tier>) -> (TermCaps, CapsSource) {
+    unprobed_with(tier_override, &EnvHints::from_env())
+}
+
+/// [`unprobed`] against the hints given.
+fn unprobed_with(tier_override: Option<Tier>, hints: &EnvHints) -> (TermCaps, CapsSource) {
+    match tier_override {
+        Some(tier) => (caps_for_override(tier), CapsSource::Override),
+        None => (no_probe_caps(hints), CapsSource::Assumed),
+    }
 }
 
 #[cfg(unix)]
@@ -3215,6 +3233,16 @@ mod tests {
         assert!(!unrecognized.truecolor);
 
         assert!(no_probe_caps(&utf8_locale()).unicode_boxes);
+    }
+
+    #[test]
+    fn with_no_terminal_to_ask_the_hints_decide_and_say_they_were_assumed() {
+        let (caps, source) = unprobed_with(None, &colorterm("truecolor"));
+        assert_eq!(source, CapsSource::Assumed);
+        assert_eq!(caps, no_probe_caps(&colorterm("truecolor")));
+        let (caps, source) = unprobed_with(Some(Tier::Basic), &colorterm("truecolor"));
+        assert_eq!(source, CapsSource::Override);
+        assert_eq!(caps, caps_for_override(Tier::Basic));
     }
 
     #[test]

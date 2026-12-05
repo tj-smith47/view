@@ -487,7 +487,8 @@ check_string_literal_width() {
 # Each row is path, the text that identifies the line, and the grounds.
 NOTICE_JOINER_EXEMPT='crates/view-core/src/native/ai_panel/review.rs|{position} -- {notice}|a review row: the position, and the notice beside it
 crates/view-core/src/native/ai_panel/review.rs|{position} -- {keys}|a review row: the position, and its key legend beside it
-crates/view/src/remote_guard.rs|env -- |the shell argument separator inside a command line view prints'
+crates/view/src/remote_guard.rs|env -- |the shell argument separator inside a command line view prints
+crates/view/src/main.rs|view -- doctor|the command line the help gives for opening a file named doctor'
 
 check_notice_joiners() {
   local files report status joiners

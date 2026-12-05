@@ -145,6 +145,59 @@ pub fn adopt_terminal_stdin() -> bool {
         .is_ok_and(|tty| rustix::stdio::dup2_stdin(&tty).is_ok())
 }
 
+/// Standard output pointed at this process's terminal for as long as the
+/// value lives, for a report that asks the terminal what it can do while
+/// its own output goes to a pipe or a file. Dropping it flushes what was
+/// written to the terminal and points descriptor 1 back where it was.
+#[cfg(unix)]
+pub struct StdoutOnTerminal(Option<OwnedFd>);
+
+#[cfg(unix)]
+impl StdoutOnTerminal {
+    /// Puts the terminal on descriptor 0 through
+    /// [`adopt_terminal_stdin`], then on descriptor 1 when that is not the
+    /// terminal already, keeping a copy of what descriptor 1 was. `None`
+    /// when this process has no terminal at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying `std::io::Error` when the terminal cannot be
+    /// opened or a descriptor cannot be copied.
+    pub fn point() -> std::io::Result<Option<Self>> {
+        if !adopt_terminal_stdin() {
+            return Ok(None);
+        }
+        if std::io::stdout().is_terminal() {
+            return Ok(Some(Self(None)));
+        }
+        let tty = match std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+        {
+            Ok(tty) => OwnedFd::from(tty),
+            Err(_) if std::io::stderr().is_terminal() => rustix::io::dup(std::io::stderr())?,
+            Err(err) => return Err(err),
+        };
+        let saved = rustix::io::dup(std::io::stdout())?;
+        rustix::stdio::dup2_stdout(&tty)?;
+        Ok(Some(Self(Some(saved))))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for StdoutOnTerminal {
+    fn drop(&mut self) {
+        use std::io::Write;
+        // bytes still buffered for the terminal would otherwise reach the
+        // pipe once descriptor 1 is pointed back at it
+        let _ = std::io::stdout().flush();
+        if let Some(saved) = &self.0 {
+            let _ = rustix::stdio::dup2_stdout(saved);
+        }
+    }
+}
+
 /// Reads whatever the terminal has ready right now, or `None` when it has
 /// nothing (or the read failed).
 ///

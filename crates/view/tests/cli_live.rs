@@ -10,7 +10,11 @@
 //!   which this crate reserves for the oracle/measurement matrix.
 //! - The stdin relay really lands piped content in nvim's first buffer via
 //!   `stdin_fd`, the mechanism `ui_attach_with_stdin_relay` arms.
+//! - `view doctor` starts the editor it reports on without running the
+//!   user's config, and exits with the status its report gives.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
 
 use view_engine::process::{Engine, EngineConfig};
 use view_test_support::ScratchDir;
@@ -164,4 +168,168 @@ fn piped_stdin_lands_in_the_first_buffer_via_the_relay_fd() {
          own ui-startup-stdin documents stdin_fd behaving"
     );
     let _ = engine.wait_exit();
+}
+
+/// How long a `view doctor` run may take: a terminal-less run asks no
+/// terminal, and the editor's handshake is bounded by its own timeout.
+#[cfg(unix)]
+const DOCTOR_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `view doctor` with `args` after it, in `home` with no terminal.
+#[cfg(unix)]
+fn doctor(home: &ScratchDir, args: &[&str]) -> std::process::Output {
+    let args: Vec<&std::ffi::OsStr> = std::iter::once("doctor")
+        .chain(args.iter().copied())
+        .map(std::ffi::OsStr::new)
+        .collect();
+    common::run_view(home, None, &args, DOCTOR_BUDGET)
+}
+
+/// Whether `report` has a `version` row, and it is no problem: the
+/// version an editor reports depends on the host's editor, and a row of
+/// another version is a warning or a note.
+#[cfg(unix)]
+fn has_a_working_version_row(report: &str) -> bool {
+    report.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        let mark = words.next();
+        words.next() == Some("version") && mark.is_some_and(|mark| mark != "PROBLEM")
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_prints_every_section_and_exits_zero_on_a_working_setup() {
+    let home = ScratchDir::for_sockets("doctor-working").unwrap();
+    let out = doctor(&home, &[]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for title in ["Config", "Engine", "Terminal", "Features", "Try"] {
+        assert!(said.contains(&format!("\n{title}\n")), "no {title}: {said}");
+    }
+    assert!(has_a_working_version_row(&said), "{said}");
+    assert!(said.trim_end().ends_with(" problems"), "{said}");
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_exits_one_when_the_named_editor_is_missing() {
+    let home = ScratchDir::for_sockets("doctor-missing").unwrap();
+    let missing = home.join("no-such-nvim");
+    let out = doctor(&home, &["--nvim-bin", missing.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("PROBLEM  editor"), "{said}");
+    let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("--nvim-bin names a file that is not there."),
+        "{said}"
+    );
+    assert!(said.contains("\n             view doctor\n"), "{said}");
+    assert!(
+        said.trim_end().ends_with(" problem (Engine: editor)"),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_never_runs_the_users_config() {
+    let home = ScratchDir::for_sockets("doctor-config").unwrap();
+    let marker = home.join("init-ran");
+    let config = home.join("config");
+    std::fs::create_dir_all(config.join("nvim")).unwrap();
+    std::fs::write(
+        config.join("nvim").join("init.lua"),
+        format!(
+            "vim.fn.writefile({{'ran'}}, {:?})\n",
+            marker.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let out = doctor(&home, &["engine"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(has_a_working_version_row(&said), "{said}");
+    assert!(!said.contains("\nConfig\n"), "{said}");
+    assert!(
+        !marker.exists(),
+        "view doctor ran the user's init.lua: {said}"
+    );
+    // the same config does run under a session's attach, so its absence
+    // above is the doctor's doing
+    let engine = Engine::spawn(
+        EngineConfig::default()
+            .with_env("XDG_CONFIG_HOME", &config)
+            .with_isolated_sockets(true),
+    )
+    .unwrap();
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    assert_eq!(engine.handle.eval_str("1").unwrap(), "1");
+    assert!(
+        marker.exists(),
+        "the fixture's init.lua never ran under an attach"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_refuses_a_word_that_names_no_section() {
+    let home = ScratchDir::for_sockets("doctor-word").unwrap();
+    let out = doctor(&home, &["media"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("`media` names no section of view doctor"),
+        "{err}"
+    );
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_config_lists_every_key() {
+    let home = ScratchDir::for_sockets("doctor-keys").unwrap();
+    let out = doctor(&home, &["config"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    for key in view_native::config::keys() {
+        let name = format!("{}.{}", key.table, key.key);
+        assert!(
+            said.lines()
+                .any(|line| line.split_whitespace().nth(1) == Some(&name)),
+            "{name} is not listed: {said}"
+        );
+    }
+    assert!(!said.contains("\nEngine\n"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_with_no_terminal_says_so_and_asks_nothing() {
+    let home = ScratchDir::for_sockets("doctor-no-terminal").unwrap();
+    let out = doctor(&home, &["terminal"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("this run has no terminal to ask. Run view doctor in the terminal you use"),
+        "{said}"
+    );
+    assert!(!said.contains('\x1b'), "{said:?}");
+    for never in ["no answer", "assumed"] {
+        assert!(!said.contains(never), "{never}: {said}");
+    }
 }

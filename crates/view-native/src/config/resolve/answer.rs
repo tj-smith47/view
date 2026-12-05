@@ -47,6 +47,14 @@ impl ResolvedConfig {
         &self.notices
     }
 
+    /// The `NVIM_APPNAME` this process carries, which an unset
+    /// `[engine] appname` runs the editor under, or `None` where it is unset
+    /// or empty.
+    #[must_use]
+    pub fn inherited_appname(&self) -> Option<&str> {
+        self.inherited_appname.as_deref()
+    }
+
     /// Whether each surface's `size` was set by the file or the
     /// environment, indexed by [`NativeSurface::index`].
     #[must_use]

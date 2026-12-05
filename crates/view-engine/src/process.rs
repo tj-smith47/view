@@ -1000,6 +1000,11 @@ pub struct ApiInfo {
     pub version_major: u64,
     /// Minor version component of the running Neovim's API.
     pub version_minor: u64,
+    /// Patch version component, or `None` where the engine sent none.
+    pub version_patch: Option<u64>,
+    /// Whether the engine is a development build of that version, as its
+    /// `prerelease` field says. `false` where it sent none.
+    pub version_prerelease: bool,
 }
 
 /// A spawned embedded Neovim process with its RPC handle and damage pump.
@@ -2694,6 +2699,8 @@ fn decode_api_info(v: Value) -> Result<ApiInfo, EngineError> {
         version_minor: map_get(&version, "minor")
             .and_then(|v| v.as_u64())
             .ok_or_else(bad)?,
+        version_patch: map_get(&version, "patch").and_then(|v| v.as_u64()),
+        version_prerelease: map_get(&version, "prerelease").and_then(|v| v.as_bool()) == Some(true),
     })
 }
 
@@ -4033,6 +4040,51 @@ mod tests {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::ExitStatusExt;
     use view_test_support::ScratchDir;
+
+    fn api_info_reply(version: Vec<(Value, Value)>) -> Value {
+        Value::Array(vec![
+            Value::from(7),
+            Value::Map(vec![(Value::from("version"), Value::Map(version))]),
+        ])
+    }
+
+    #[test]
+    fn the_handshake_reads_whether_the_engine_is_a_development_build() {
+        let version = |prerelease: Option<bool>| {
+            let mut fields = vec![
+                (Value::from("major"), Value::from(0)),
+                (Value::from("minor"), Value::from(13)),
+                (Value::from("patch"), Value::from(0)),
+            ];
+            fields.extend(prerelease.map(|dev| (Value::from("prerelease"), Value::from(dev))));
+            decode_api_info(api_info_reply(fields))
+                .unwrap()
+                .version_prerelease
+        };
+        assert!(version(Some(true)));
+        assert!(!version(Some(false)));
+        assert!(!version(None));
+    }
+
+    #[test]
+    fn the_handshake_reads_the_patch_version() {
+        let info = decode_api_info(api_info_reply(vec![
+            (Value::from("major"), Value::from(0)),
+            (Value::from("minor"), Value::from(12)),
+            (Value::from("patch"), Value::from(4)),
+        ]))
+        .unwrap();
+        assert_eq!(
+            (info.version_major, info.version_minor, info.version_patch),
+            (0, 12, Some(4))
+        );
+        let without = decode_api_info(api_info_reply(vec![
+            (Value::from("major"), Value::from(0)),
+            (Value::from("minor"), Value::from(12)),
+        ]))
+        .unwrap();
+        assert_eq!(without.version_patch, None);
+    }
 
     #[test]
     fn wait_exit_mapping_passes_normal_exit_code_through() {

@@ -185,9 +185,24 @@ mod tests {
 
     /// Every way out of the binary, one row per call, by file and line, with
     /// what decides its status and shape.
-    const EXITS: [(&str, &str, &str); 11] = [
+    const EXITS: [(&str, &str, &str); 14] = [
         ("refusal.rs", "std::process::exit(code)", "the printer"),
         ("main.rs", "std::process::exit(0);", "--print-caps printed"),
+        (
+            "doctor/cli.rs",
+            "let mut cli = parse(args).unwrap_or_else(|err| err.exit());",
+            "a usage error, in clap's shape with status 2 as every other one",
+        ),
+        (
+            "doctor/cli.rs",
+            "let part = part(&mut cli, section).unwrap_or_else(|err| err.exit());",
+            "a usage error, in clap's shape with status 2 as every other one",
+        ),
+        (
+            "main.rs",
+            "std::process::exit(doctor::report_on(args, section));",
+            "view doctor printed, 1 when a row is a problem",
+        ),
         (
             "main.rs",
             "std::process::exit(code);",

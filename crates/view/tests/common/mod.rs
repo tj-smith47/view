@@ -184,6 +184,78 @@ pub fn view_variables() -> Vec<String> {
         .collect()
 }
 
+/// `view args` in `home`, every XDG root under it and no `VIEW_*` variable
+/// set, in a session of its own with no terminal and stdin at the null
+/// device. `wrapper` runs in
+/// front of view when given. A run past the host's deadline for `budget`
+/// is killed and fails the test.
+#[cfg(unix)]
+pub fn run_view(
+    home: &ScratchDir,
+    wrapper: Option<&str>,
+    args: &[&std::ffi::OsStr],
+    budget: Duration,
+) -> std::process::Output {
+    let view = env!("CARGO_BIN_EXE_view");
+    let mut cmd = match wrapper {
+        Some(wrapper) => {
+            let mut cmd = Command::new(wrapper);
+            cmd.arg(view);
+            cmd
+        }
+        None => Command::new(view),
+    };
+    cmd.args(args)
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY");
+    for name in view_variables() {
+        cmd.env_remove(name);
+    }
+    for (name, dir) in [
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_RUNTIME_DIR", "runtime"),
+    ] {
+        let path = home.join(dir);
+        std::fs::create_dir_all(&path).unwrap();
+        cmd.env(name, path);
+    }
+    // a session of its own has no controlling terminal, so a run that looks
+    // for one through `/dev/tty` finds none whatever terminal the test
+    // runner has
+    // SAFETY: setsid is async-signal-safe and touches no memory of the parent
+    #[allow(unsafe_code)]
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+            rustix::process::setsid()
+                .map(drop)
+                .map_err(std::io::Error::from)
+        });
+    }
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let Ok(output) = rx.recv_timeout(host_deadline(budget)) else {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+        panic!("view {args:?} did not exit");
+    };
+    output.unwrap()
+}
+
 /// Blocks on `session`'s output until `ready` holds, re-checking at each
 /// chunk view writes and at least every 50 ms.
 pub fn wait_until(

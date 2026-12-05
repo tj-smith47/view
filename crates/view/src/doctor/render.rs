@@ -2,7 +2,7 @@
 
 use view_core::native::text::text_width;
 
-use super::{Report, Row, Section, Seen, Verdict};
+use super::{Report, Section, Seen, Verdict};
 
 /// Every verdict, from fine to broken.
 const VERDICTS: [Verdict; 4] = [Verdict::Ok, Verdict::Note, Verdict::Warn, Verdict::Problem];
@@ -43,11 +43,13 @@ const fn mark(verdict: Verdict) -> &'static str {
 }
 
 /// `report` as plain text: its title, each section under its own title with
-/// one line per row, each hint under its row and the section's note under
-/// its last row, and a last line counting the warnings and problems and
-/// naming the rows that carry them. Labels line up within a section, and so
-/// do the values of the rows that carry a source or a `predicted` after
-/// them. Hints and notes wrap at 80 columns; values are never wrapped.
+/// one line per row, each hint under its row with the row's command under
+/// that, the section's note under its last row, and a last line counting
+/// the warnings and problems and naming the rows that carry them. Labels
+/// line up within a section, and so do the values of the rows that carry a
+/// source or a `predicted` after them, and the `predicted` after a source.
+/// Hints and notes wrap at 80 columns; values and commands are never
+/// wrapped.
 #[must_use]
 pub(crate) fn text(report: &Report) -> String {
     let mut out = format!("{}\n\n", report.title);
@@ -74,8 +76,15 @@ fn push_section(out: &mut String, section: &Section) {
         section
             .rows
             .iter()
-            .filter(|row| trailing(row).is_some())
+            .filter(|row| row.source.is_some() || row.seen == Seen::Predicted)
             .map(|row| &row.value),
+    );
+    let source_width = widest(
+        section
+            .rows
+            .iter()
+            .filter(|row| row.seen == Seen::Predicted)
+            .filter_map(|row| row.source.as_ref()),
     );
     for row in &section.rows {
         let mut line = match row.verdict {
@@ -84,31 +93,35 @@ fn push_section(out: &mut String, section: &Section) {
         };
         line.push_str(&pad(&row.label, label_width));
         line.push_str("  ");
-        match trailing(row) {
-            Some(after) => {
+        match (&row.source, row.seen) {
+            (source, Seen::Predicted) => {
                 line.push_str(&pad(&row.value, value_width));
                 line.push_str("  ");
-                line.push_str(&after);
+                if source_width > 0 {
+                    line.push_str(&pad(source.as_deref().unwrap_or_default(), source_width));
+                    line.push_str("  ");
+                }
+                line.push_str("predicted");
             }
-            None => line.push_str(&row.value),
+            (Some(source), Seen::Observed) => {
+                line.push_str(&pad(&row.value, value_width));
+                line.push_str("  ");
+                line.push_str(source);
+            }
+            (None, Seen::Observed) => line.push_str(&row.value),
         }
         out.push_str(line.trim_end());
         out.push('\n');
         if let Some(hint) = &row.hint {
             push_wrapped(out, hint, indent);
         }
+        if let Some(command) = &row.command {
+            push_indented(out, command, indent + 2);
+        }
     }
     if let Some(note) = &section.note {
         push_wrapped(out, note, indent);
     }
-}
-
-/// What prints after a row's value: its source, then `predicted` when the
-/// row was predicted, or `None` when it carries neither.
-fn trailing(row: &Row) -> Option<String> {
-    let predicted = (row.seen == Seen::Predicted).then_some("predicted");
-    let parts: Vec<&str> = row.source.as_deref().into_iter().chain(predicted).collect();
-    (!parts.is_empty()).then(|| parts.join("  "))
 }
 
 /// The display width of the widest of `texts`.
@@ -154,17 +167,14 @@ fn push_indented(out: &mut String, line: &str, indent: usize) {
     out.push('\n');
 }
 
-/// The last line: how many rows are problems and warnings, each count
-/// followed by the `Section: label` of its rows. Problems lead when there
-/// are any.
+/// The last line: how many rows are warnings and problems, in that order,
+/// each count above zero followed by the `Section: label` of its rows.
 fn summary(report: &Report) -> String {
-    let problems = tally(report, Verdict::Problem, "problem");
-    let warnings = tally(report, Verdict::Warn, "warning");
-    if report.count(Verdict::Problem) > 0 {
-        format!("{problems}, {warnings}")
-    } else {
-        format!("{warnings}, {problems}")
-    }
+    format!(
+        "{}, {}",
+        tally(report, Verdict::Warn, "warning"),
+        tally(report, Verdict::Problem, "problem")
+    )
 }
 
 /// `3 warnings (Terminal: tmux, …)` for the rows carrying `verdict`, or
@@ -204,6 +214,7 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
+    use super::super::Row;
     use super::*;
 
     fn row(verdict: Option<Verdict>, label: &str, value: &str) -> Row {
@@ -212,6 +223,7 @@ mod tests {
             value: value.to_owned(),
             source: None,
             hint: None,
+            command: None,
             verdict,
             seen: Seen::Observed,
         }
@@ -226,6 +238,53 @@ mod tests {
             source: Some(source.to_owned()),
             ..row
         }
+    }
+
+    fn command(row: Row, command: &str) -> Row {
+        Row {
+            command: Some(command.to_owned()),
+            ..row
+        }
+    }
+
+    #[test]
+    fn a_command_prints_whole_on_its_own_line_two_columns_past_the_hint() {
+        let long = format!(
+            "view --nvim-bin /opt/{}/nvim",
+            "very-long-directory".repeat(4)
+        );
+        let missing = Row {
+            hint: Some(
+                "--nvim-bin names a file that is not there. Correct the path, or leave it out \
+                 to run nvim from PATH:"
+                    .to_owned(),
+            ),
+            ..command(row(Some(Verdict::Problem), "editor", "/x not found"), &long)
+        };
+        let out = lines(&one_section(vec![missing]));
+        let indent = " ".repeat(LABEL_COLUMN);
+        assert_eq!(
+            out[4..7],
+            [
+                format!(
+                    "{indent}--nvim-bin names a file that is not there. Correct the path, or leave"
+                ),
+                format!("{indent}it out to run nvim from PATH:"),
+                format!("{indent}  {long}"),
+            ],
+            "{out:#?}"
+        );
+        let bare = lines(&report_of(vec![section(
+            "Try",
+            vec![command(
+                row(None, "view without your config:", ""),
+                "view --clean",
+            )],
+        )]));
+        assert_eq!(
+            bare[3..5],
+            ["  view without your config:", "    view --clean"]
+        );
     }
 
     fn section(title: &str, rows: Vec<Row>) -> Section {
@@ -338,11 +397,11 @@ mod tests {
                     vec![warn("sound"), row(Some(Verdict::Note), "libmpv", "x")]
                 ),
             ]),
-            "1 problem (Engine: editor), 2 warnings (Terminal: tmux, Media: sound)"
+            "2 warnings (Terminal: tmux, Media: sound), 1 problem (Engine: editor)"
         );
         assert_eq!(
             last(vec![section("Engine", vec![problem("a"), problem("c")])]),
-            "2 problems (Engine: a, Engine: c), 0 warnings"
+            "0 warnings, 2 problems (Engine: a, Engine: c)"
         );
     }
 
@@ -415,9 +474,12 @@ mod tests {
         // the trailing column starts past the longest value that has one
         let trailing = LABEL_COLUMN + 21 + 2 + "multigrid".len() + 2;
         assert_eq!(column(&out[4], "config file"), trailing);
-        assert_eq!(column(&out[5], "predicted"), trailing);
-        assert!(out[6].ends_with("VIEW_NATIVE_TREE  predicted"), "{out:#?}");
         assert_eq!(column(&out[6], "VIEW_NATIVE_TREE"), trailing);
+        // `predicted` stands past the widest source of a predicted row,
+        // whether or not its own row has a source
+        let predicted = trailing + "VIEW_NATIVE_TREE".len() + 2;
+        assert_eq!(column(&out[5], "predicted"), predicted, "{out:#?}");
+        assert_eq!(column(&out[6], "predicted"), predicted, "{out:#?}");
         assert!(out.iter().all(|line| !line.ends_with(' ')), "{out:#?}");
     }
 
@@ -635,16 +697,18 @@ mod tests {
                 section(
                     "Try",
                     vec![
-                        row(None, "view --clean", "view without your config"),
-                        row(
-                            None,
+                        command(row(None, "view without your config:", ""), "view --clean"),
+                        command(
+                            row(None, "your config without view:", ""),
                             "~/.local/view/libexec/view/nvim",
-                            "your config without view",
                         ),
-                        row(
-                            None,
+                        command(
+                            row(
+                                None,
+                                "if a window is drawn in the wrong place (docs/multigrid.md):",
+                                "",
+                            ),
                             "view --single-grid",
-                            "if a window is drawn in the wrong place (docs/multigrid.md)",
                         ),
                     ],
                 ),
@@ -720,9 +784,12 @@ Remote
   ok       ssh  /usr/bin/ssh
 
 Try
-  view --clean                     view without your config
-  ~/.local/view/libexec/view/nvim  your config without view
-  view --single-grid               if a window is drawn in the wrong place (docs/multigrid.md)
+  view without your config:
+    view --clean
+  your config without view:
+    ~/.local/view/libexec/view/nvim
+  if a window is drawn in the wrong place (docs/multigrid.md):
+    view --single-grid
 
 1 warning (Terminal: tmux), 0 problems
 "#;
@@ -796,7 +863,8 @@ Try
     }
 
     /// Every source file of the doctor's report and renderer: `doctor.rs` and
-    /// everything under `doctor/` but `facts.rs`, which asks the machine.
+    /// everything under `doctor/` but `facts.rs`, which asks the machine,
+    /// and `cli.rs`, which reads the command line and the config file.
     fn report_sources() -> Vec<PathBuf> {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = vec![src.join("doctor.rs")];
@@ -807,7 +875,9 @@ Try
                 if path.is_dir() {
                     dirs.push(path);
                 } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && path.file_name().is_some_and(|name| name != "facts.rs")
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name != "facts.rs" && name != "cli.rs")
                 {
                     files.push(path);
                 }

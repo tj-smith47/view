@@ -2,7 +2,52 @@
 //! found, how it stands and, where something is wrong, the line that fixes
 //! it.
 
+mod cli;
+pub(crate) mod facts;
 pub(crate) mod render;
+mod rows;
+
+#[cfg(test)]
+pub(crate) use cli::{parse, part};
+pub(crate) use cli::{report_on, take_word};
+
+/// A section the report can be narrowed to with one word after `doctor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// The config file and every key.
+    Config,
+    /// The editor view runs.
+    Engine,
+    /// What the terminal can do.
+    Terminal,
+    /// The native features and what they take over.
+    Features,
+}
+
+impl Part {
+    /// Every section, in the order the report prints them.
+    pub(crate) const ALL: [Self; 4] = [Self::Config, Self::Engine, Self::Terminal, Self::Features];
+
+    /// The word that names the section.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::Engine => "engine",
+            Self::Terminal => "terminal",
+            Self::Features => "features",
+        }
+    }
+
+    /// The section's title in the report.
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::Config => "Config",
+            Self::Engine => "Engine",
+            Self::Terminal => "Terminal",
+            Self::Features => "Features",
+        }
+    }
+}
 
 /// How a row stands, from fine to broken. The order is the severity, so the
 /// worst row of a report is its maximum.
@@ -40,6 +85,9 @@ pub(crate) struct Row {
     pub(crate) source: Option<String>,
     /// The line that fixes or explains the row, printed under it.
     pub(crate) hint: Option<String>,
+    /// A command to paste, printed whole on a line of its own under the
+    /// hint.
+    pub(crate) command: Option<String>,
     /// How the row stands, or `None` for a suggestion that carries no
     /// verdict.
     pub(crate) verdict: Option<Verdict>,
@@ -79,14 +127,6 @@ impl Report {
     pub(crate) fn worst(&self) -> Option<Verdict> {
         self.rows().filter_map(|row| row.verdict).max()
     }
-
-    /// How many rows carry `verdict`.
-    #[must_use]
-    pub(crate) fn count(&self, verdict: Verdict) -> usize {
-        self.rows()
-            .filter(|row| row.verdict == Some(verdict))
-            .count()
-    }
 }
 
 /// The status a doctor run exits with: `1` when any row is a problem, and
@@ -98,6 +138,8 @@ pub(crate) fn exit_code(report: &Report) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn row(verdict: Option<Verdict>) -> Row {
@@ -106,6 +148,7 @@ mod tests {
             value: "value".to_owned(),
             source: None,
             hint: None,
+            command: None,
             verdict,
             seen: Seen::Observed,
         }
@@ -119,6 +162,24 @@ mod tests {
                 rows: verdicts.iter().copied().map(row).collect(),
                 note: None,
             }],
+        }
+    }
+
+    #[test]
+    fn the_doctor_page_names_every_section() {
+        let page = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/doctor.md"),
+        )
+        .unwrap();
+        for part in Part::ALL {
+            assert!(
+                page.contains(&format!("| `{}` |", part.word())),
+                "{part:?} is missing from the section table"
+            );
+            assert!(
+                page.contains(&format!("\n## {}\n", part.title())),
+                "{part:?} has no heading"
+            );
         }
     }
 

@@ -40,7 +40,7 @@ pub(crate) struct SessionArgs {
         num_args = 0..=1,
         conflicts_with_all = ["kill", "detachable", "session"]
     )]
-    list: Option<Option<String>>,
+    pub(crate) list: Option<Option<String>>,
     /// Stops the session `NAME`, or `HOST:NAME` on another host, and exits.
     /// Refused while it holds unsaved changes.
     #[arg(
@@ -48,7 +48,7 @@ pub(crate) struct SessionArgs {
         value_name = "NAME",
         conflicts_with_all = ["detachable", "session"]
     )]
-    kill: Option<String>,
+    pub(crate) kill: Option<String>,
     /// With `--kill`: discards unsaved changes, and kills a server that does
     /// not answer.
     #[arg(long, requires = "kill")]
