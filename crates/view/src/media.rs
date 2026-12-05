@@ -150,7 +150,8 @@ pub(crate) fn begin(
             let path_var = std::env::var_os("PATH");
             let path_ext = std::env::var_os("PATHEXT");
             let search = (path_var.as_deref(), path_ext.as_deref());
-            let mut command = player_command(&player, &paths, kitty_graphics);
+            let audio = pane::host_audio_outputs(&[]);
+            let mut command = player_command(&player, &paths, kitty_graphics, audio.as_deref());
             let started = on_the_terminal(&mut command)
                 .map_err(|err| LoanOutcome::PlayerFailed(err.to_string()))
                 .and_then(|()| start(term, &engine.heartbeat, command, &player, search, tx));
@@ -248,9 +249,15 @@ impl Screen for Term {
 }
 
 /// The player's command line: the video output the terminal can show, the
-/// options that keep it to the files it is given, then every path after
-/// `--`, so a file named like an option is still a file.
-fn player_command(player: &Path, paths: &[PathBuf], kitty_graphics: bool) -> Command {
+/// options that keep it to the files it is given, the sound outputs `audio`
+/// names where it names any, then every path after `--`, so a file named
+/// like an option is still a file.
+fn player_command(
+    player: &Path,
+    paths: &[PathBuf],
+    kitty_graphics: bool,
+    audio: Option<&str>,
+) -> Command {
     let mut command = Command::new(player);
     command
         .arg(if kitty_graphics {
@@ -263,6 +270,7 @@ fn player_command(player: &Path, paths: &[PathBuf], kitty_graphics: bool) -> Com
                 .iter()
                 .map(|(name, value)| format!("--{name}={value}")),
         )
+        .args(audio.map(|outputs| format!("--ao={outputs}")))
         .arg("--")
         .args(paths);
     command
@@ -763,7 +771,7 @@ mod tests {
 
     #[test]
     fn player_command_uses_kitty_video_when_the_terminal_shows_pictures() {
-        let command = player_command(Path::new("mpv"), &[PathBuf::from("a.mp4")], true);
+        let command = player_command(Path::new("mpv"), &[PathBuf::from("a.mp4")], true, None);
         assert_eq!(
             args(&command),
             [
@@ -779,7 +787,7 @@ mod tests {
 
     #[test]
     fn player_command_falls_back_to_text_cells() {
-        let command = player_command(Path::new("mpv"), &[PathBuf::from("a.mp4")], false);
+        let command = player_command(Path::new("mpv"), &[PathBuf::from("a.mp4")], false, None);
         assert_eq!(
             args(&command),
             [
@@ -795,7 +803,7 @@ mod tests {
 
     #[test]
     fn player_command_ends_options_before_paths() {
-        let command = player_command(Path::new("mpv"), &[PathBuf::from("-x.mp4")], false);
+        let command = player_command(Path::new("mpv"), &[PathBuf::from("-x.mp4")], false, None);
         assert_eq!(
             args(&command),
             [
@@ -815,7 +823,7 @@ mod tests {
     /// files in what the demuxer reads.
     #[test]
     fn player_command_keeps_the_player_to_the_files_it_is_given() {
-        let command = player_command(Path::new("mpv"), &[PathBuf::from("a.flac")], false);
+        let command = player_command(Path::new("mpv"), &[PathBuf::from("a.flac")], false, None);
         let args = args(&command);
         let paths_at = args.iter().position(|arg| *arg == "--").unwrap();
         for wanted in [
@@ -830,10 +838,37 @@ mod tests {
         }
     }
 
+    /// The full-screen player tries the sound outputs the tile's would,
+    /// where those are named or derived, and leaves mpv to choose otherwise.
+    #[test]
+    fn player_command_names_the_sound_outputs_the_tile_would_try() {
+        let path = [PathBuf::from("a.mp4")];
+        let command = player_command(Path::new("mpv"), &path, false, Some("pulse,alsa"));
+        assert_eq!(
+            args(&command),
+            [
+                "--vo=tct",
+                "--ytdl=no",
+                "--access-references=no",
+                "--demuxer-lavf-o=protocol_whitelist=[file,crypto,data]",
+                "--ao=pulse,alsa",
+                "--",
+                "a.mp4"
+            ]
+        );
+        let command = player_command(Path::new("mpv"), &path, false, None);
+        assert!(
+            !args(&command)
+                .iter()
+                .any(|arg| arg.to_string_lossy().starts_with("--ao")),
+            "{command:?}"
+        );
+    }
+
     #[test]
     fn several_media_operands_go_to_one_run() {
         let paths = ["a.mp4", "b.ogg"].map(PathBuf::from);
-        let command = player_command(Path::new("/opt/mpv"), &paths, false);
+        let command = player_command(Path::new("/opt/mpv"), &paths, false, None);
         assert_eq!(command.get_program(), "/opt/mpv");
         assert_eq!(
             args(&command),
@@ -860,7 +895,7 @@ mod tests {
     /// written to or dropped.
     fn fake_player(paths: &[PathBuf]) -> (PathBuf, Command, std::io::PipeWriter) {
         let player = fake_mpv();
-        let mut command = player_command(&player, paths, false);
+        let mut command = player_command(&player, paths, false, None);
         let (key, keys) = std::io::pipe().expect("a pipe for the fake player's input");
         command.stdin(key);
         command.stdout(std::process::Stdio::null());
@@ -908,7 +943,7 @@ mod tests {
             let started = start(
                 &mut screen,
                 &heartbeat,
-                player_command(player, &[], false),
+                player_command(player, &[], false, None),
                 player,
                 search,
                 &tx,

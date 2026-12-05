@@ -207,13 +207,16 @@ The player reads none of mpv's own config files. Your `mpv.conf`,
 `input.conf` and mpv scripts apply full screen, under
 `[media] mode = "handoff"`. On a machine with no sound device the player
 shows the picture and the status line, plays without sound, and says so
-once. `VIEW_MEDIA_AUDIO_OUTPUT` names the sound outputs the player tries, as
-a list in mpv's `--ao` syntax: `pulse,alsa`, or `null` for silence. The
-player stops at the end of the list. A file you open cannot make
-the player fetch a URL or open another file, as a playlist would, in the
-player or full screen. A URL you name yourself still plays. `<C-z>` pauses
-the music until `fg`. In a remote session audio and video open as text,
-since the file is on the other machine.
+once. `VIEW_MEDIA_AUDIO_OUTPUT` names the sound outputs to try, in the player
+and full screen, as a list in mpv's `--ao` syntax: `pulse,alsa`, or `null`
+for silence. Full screen, these outputs take the place of an `ao` set in your
+`mpv.conf`. On Linux, where the variable is unset and no PipeWire server
+runs, both try mpv's own outputs with PipeWire left out, and that list takes
+the place of your `ao` full screen too. The player stops after the last file.
+A file you open cannot make the player fetch a URL or open another file, as a
+playlist would, in the player or full screen. A URL you name yourself still
+plays. `<C-z>` pauses the music until `fg`. In a remote session audio and
+video open as text, since the file is on the other machine.
 
 The player plays on through `:restart`, through `:connect`, and through a
 `:detach` in a session that is not detachable, where view stays attached.

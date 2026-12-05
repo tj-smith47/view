@@ -7,9 +7,9 @@
 //! ffmpeg or libmpv skips each test with the reason printed, and fails it
 //! instead where `VIEW_MEDIA_TEST_REQUIRE_LIBMPV` is set, as on the CI leg
 //! that installs both. No test plays sound: a run started here is told
-//! `ao=null`, and the view binary is started with every sound output mpv
-//! probes on Linux made to fail, as on a host with no sound device, where
-//! the tile falls back to the null output and says so.
+//! `ao=null`, and the view binary is told to try only a sound output no mpv
+//! has, as on a host with no sound device, where the tile falls back to the
+//! null output and says so.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -242,22 +242,24 @@ fn libmpv_plays_a_fixture_and_reports_position() {
     assert_eq!(playing.duration_ms, Some(6000));
 
     run.command(MediaCommand::TogglePause);
-    until(&rx, "the pause", |s| s.paused);
-    // keys answered while paused report the position the pause left; the
-    // first one also takes in a position reported a moment after the
-    // pause, once the audio queued ahead of it is accounted for
+    let paused = until(&rx, "the pause", |s| s.paused);
+    // keys answered while paused report the position the pause left. mpv
+    // reports one more position some time after the pause, once the audio
+    // queued ahead of it is accounted for, and that report can land after
+    // any of the keys, so the positions take at most two values
     run.command(MediaCommand::Volume { percent: -2 });
     let quieter = until(&rx, "the volume", |s| s.volume == playing.volume - 2);
     assert!(quieter.paused && !quieter.muted);
     run.command(MediaCommand::ToggleMute);
     let muted = until(&rx, "the mute", |s| s.muted);
     run.command(MediaCommand::Volume { percent: -2 });
-    let quieter = until(&rx, "the volume again", |s| s.volume == playing.volume - 4);
-    assert_eq!(
-        quieter.position_ms, muted.position_ms,
-        "the position moved while paused"
+    let again = until(&rx, "the volume again", |s| s.volume == playing.volume - 4);
+    assert!(again.paused);
+    let positions = [&paused, &quieter, &muted, &again].map(|s| s.position_ms);
+    assert!(
+        positions.is_sorted() && positions.windows(2).filter(|w| w[0] != w[1]).count() <= 1,
+        "the position moved while paused: {positions:?}"
     );
-    assert!(quieter.paused);
 
     run.command(MediaCommand::TogglePause);
     let resumed = until(&rx, "playing again", |s| !s.paused);
@@ -445,24 +447,13 @@ fn threads(pid: u32) -> Vec<String> {
         .collect()
 }
 
-/// Makes every sound output mpv probes on Linux fail to open for the view
-/// binary `cmd` starts, as on a host with no sound device: PipeWire, Pulse,
-/// ALSA, JACK and sndio each find no server or device, so the tile's player
-/// falls back to the null output and nothing is heard on a developer's
-/// machine either.
+/// Names a sound output no mpv has for the view binary `cmd` starts, so the
+/// tile's player opens no device and falls back to the null output, as on a
+/// host with no sound device, and nothing is heard on a developer's machine
+/// either.
 #[cfg(target_os = "linux")]
-fn without_sound(cmd: &mut portable_pty::CommandBuilder, home: &ScratchDir) {
-    let alsa = home.join("alsa.conf");
-    std::fs::write(&alsa, "").unwrap();
-    cmd.env("ALSA_CONFIG_PATH", &alsa);
-    cmd.env("PIPEWIRE_REMOTE", home.join("no-pipewire"));
-    cmd.env(
-        "PULSE_SERVER",
-        format!("unix:{}", home.join("no-pulse").display()),
-    );
-    cmd.env("JACK_NO_START_SERVER", "1");
-    cmd.env("JACK_DEFAULT_SERVER", "view-no-jack");
-    cmd.env("AUDIODEVICE", "snd/view-no-sndio");
+fn without_sound(cmd: &mut portable_pty::CommandBuilder) {
+    cmd.env(pane::AUDIO_OUTPUT_VAR, "view-test-no-device");
 }
 
 /// The view binary opens an audio file in the media tile, whose bottom edge
@@ -492,7 +483,7 @@ fn an_audio_file_opens_in_the_tile_and_q_leaves_no_player() {
     .unwrap();
     let mut cmd = view_command(&home, &init);
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
-    without_sound(&mut cmd, &home);
+    without_sound(&mut cmd);
     let servers = Stray::holding_dir(runtime.path());
     let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
     let shows = |session: &mut PtySession, text: &str| {
@@ -598,7 +589,7 @@ fn a_windowed_tile_plays_on_through_a_typed_restart_and_detach() {
     .unwrap();
     let mut cmd = view_command_with(&home, &init, &["--config", config.to_str().unwrap()]);
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
-    without_sound(&mut cmd, &home);
+    without_sound(&mut cmd);
     let servers = Stray::holding_dir(runtime.path());
     let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
     let engine = |session: &mut PtySession| -> u32 {
@@ -727,7 +718,7 @@ fn a_video_opens_in_the_tile_in_half_blocks_and_q_leaves_no_player() {
     // half blocks
     let mut cmd = view_command_on(&home, &init, "standard");
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
-    without_sound(&mut cmd, &home);
+    without_sound(&mut cmd);
     let servers = Stray::holding_dir(runtime.path());
     let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
     assert!(
@@ -868,7 +859,7 @@ fn the_tile_reads_none_of_the_users_mpv_config() {
     .unwrap();
     let mut cmd = view_command(&home, &init);
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
-    without_sound(&mut cmd, &home);
+    without_sound(&mut cmd);
     cmd.env("MPV_HOME", &mpv_home);
     let servers = Stray::holding_dir(runtime.path());
     let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();

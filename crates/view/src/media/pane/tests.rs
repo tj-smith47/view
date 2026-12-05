@@ -101,6 +101,74 @@ fn a_command_maps_to_mpv_command_args() {
     }
 }
 
+/// Where no PipeWire server answers, the player tries mpv's own sound
+/// outputs with PipeWire left out; where one answers, mpv picks. The outputs
+/// a person names come first, and a run's own `ao` decides alone.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_host_where_no_pipewire_server_answers_skips_its_sound_output() {
+    use std::ffi::OsString;
+    use std::os::unix::net::UnixListener;
+
+    let dir = view_test_support::ScratchDir::for_sockets("media-pipewire").unwrap();
+    let env = |pairs: Vec<(&'static str, OsString)>| {
+        move |key: &str| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.clone())
+        }
+    };
+    let user = dir.join("user");
+    let system = dir.join("system");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::create_dir(&system).unwrap();
+    let runtime = || ("XDG_RUNTIME_DIR", user.as_os_str().to_owned());
+    let outputs = |pairs| audio_outputs(&[], &env(pairs), &system);
+    let without = Some(WITHOUT_PIPEWIRE.to_owned());
+    assert!(!WITHOUT_PIPEWIRE.split(',').any(|ao| ao == "pipewire"));
+
+    // a socket file no server listens on is no server
+    std::fs::write(user.join("pipewire-0"), b"").unwrap();
+    assert_eq!(outputs(vec![runtime()]), without);
+    std::fs::remove_file(user.join("pipewire-0")).unwrap();
+    // a relative name is tried in the system folder as well, where a host
+    // running PipeWire system-wide has its server
+    let system_server = UnixListener::bind(system.join("pipewire-0")).unwrap();
+    assert_eq!(outputs(vec![runtime()]), None);
+    drop(system_server);
+    std::fs::remove_file(system.join("pipewire-0")).unwrap();
+    assert_eq!(outputs(vec![runtime()]), without);
+    let _server = UnixListener::bind(user.join("pipewire-0")).unwrap();
+    assert_eq!(outputs(vec![runtime()]), None);
+
+    let remote = |value: &str| ("PIPEWIRE_REMOTE", OsString::from(value));
+    assert_eq!(
+        outputs(vec![runtime(), remote("pipewire-elsewhere")]),
+        without
+    );
+    let absolute = ("PIPEWIRE_REMOTE", user.join("pipewire-0").into_os_string());
+    assert_eq!(outputs(vec![absolute]), None);
+    // PipeWire's own list form names several sockets, each tried in turn
+    let listed = remote(r#"[ "pipewire-0-manager", 'pipewire-0' ]"#);
+    assert_eq!(outputs(vec![runtime(), listed]), None);
+    let listed = remote("[pipewire-0-manager, pipewire-elsewhere]");
+    assert_eq!(outputs(vec![runtime(), listed]), without);
+
+    let named = |value: &str| (AUDIO_OUTPUT_VAR, OsString::from(value));
+    assert_eq!(
+        outputs(vec![runtime(), named(" alsa, null ,")]).as_deref(),
+        Some("alsa,null")
+    );
+    assert_eq!(
+        audio_outputs(&[("ao", "null")], &env(vec![named("alsa")]), &system),
+        None
+    );
+    // an empty list names nothing, and the derivation decides
+    assert_eq!(outputs(vec![named(" , ")]), without);
+    assert_eq!(outputs(vec![runtime(), named("")]), None);
+}
+
 /// A position that moves alone is reported at most once per
 /// [`STATUS_PACE`], and any other change at once.
 #[test]
@@ -305,7 +373,10 @@ fn a_hold_pauses_within_its_bound_and_the_resume_plays_again() {
     assert!(stand_in::until(bound(), waited_once));
     assert!(slot.hold_for_suspend());
     slot.resume_after_suspend();
-    assert!(stand_in::until(bound(), |s| pause_sets(s) == ["yes", "no"]));
+    // the resume has returned, and not only reached the player, before the
+    // commands hang: one caught between the two would hang in its place
+    assert!(stand_in::until(bound(), |s| pause_sets(s) == ["yes", "no"]
+        && s.returned == s.commands.len()));
 
     // a player stuck in a command answers no hold
     stand_in::with(|script| script.hang_commands = true);

@@ -23,8 +23,12 @@ pub(crate) struct Script {
     pub(crate) terminal: bool,
     /// Every option set, in order.
     pub(crate) options: Vec<(String, String)>,
-    /// Every command run, in order.
+    /// Every command run, in order, recorded as it is called.
     pub(crate) commands: Vec<Vec<String>>,
+    /// How many commands have returned. A command is recorded before it
+    /// blocks on [`hang_commands`](Self::hang_commands), so one recorded is
+    /// not yet one that has returned.
+    pub(crate) returned: usize,
     /// A command blocks while this holds.
     pub(crate) hang_commands: bool,
     /// Destroying a player blocks while this holds.
@@ -186,14 +190,15 @@ extern "C" fn command(_: *mut c_void, args: *mut *const c_char) -> c_int {
         script.commands.push(words.clone());
     });
     hold_while(lock(), |script| script.hang_commands);
-    with(
-        |script| match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+    with(|script| {
+        script.returned += 1;
+        match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["cycle", "pause"] => script.paused = !script.paused,
             ["set", "pause", "yes"] => script.paused = true,
             ["set", "pause", "no"] => script.paused = false,
             _ => {}
-        },
-    );
+        }
+    });
     0
 }
 

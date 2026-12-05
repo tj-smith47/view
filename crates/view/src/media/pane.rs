@@ -63,6 +63,102 @@ pub(crate) const CONTAINED: &[(&str, &str)] = &[
     ("demuxer-lavf-o", "protocol_whitelist=[file,crypto,data]"),
 ];
 
+/// Names the sound outputs the media player tries, in the tile and full
+/// screen alike, in mpv's `ao` list syntax, in place of the ones it picks
+/// itself.
+pub(crate) const AUDIO_OUTPUT_VAR: &str = "VIEW_MEDIA_AUDIO_OUTPUT";
+
+/// mpv's own order of sound outputs on Linux and the BSDs, as in mpv 0.41's
+/// `audio/out/ao.c`, with PipeWire left out. A name the host's mpv was built
+/// without is passed over.
+const WITHOUT_PIPEWIRE: &str = "pulse,alsa,oss,jack,sndio,sdl,openal";
+
+/// [`audio_outputs`] for this process's environment and the system's
+/// PipeWire folder.
+pub(crate) fn host_audio_outputs(extra: &[(&str, &str)]) -> Option<String> {
+    audio_outputs(
+        extra,
+        &|key| std::env::var_os(key),
+        Path::new("/run/pipewire"),
+    )
+}
+
+/// The `ao` a run sets ahead of `extra`, or `None` for mpv's own choice: what
+/// [`AUDIO_OUTPUT_VAR`] names, read through `var`, and otherwise mpv's order
+/// without PipeWire where no PipeWire server answers, `system` being where a
+/// system-wide server has its socket. libpipewire can hang for good tearing
+/// down a connection that found no server, about one open in fifty, and the
+/// player stays at 00:00 with it. An `extra` that sets `ao` decides alone.
+fn audio_outputs(
+    extra: &[(&str, &str)],
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    system: &Path,
+) -> Option<String> {
+    if extra.iter().any(|&(name, _)| name == "ao") {
+        return None;
+    }
+    let named = var(AUDIO_OUTPUT_VAR).map(|list| {
+        list.to_string_lossy()
+            .split(',')
+            .map(str::trim)
+            .filter(|output| !output.is_empty())
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    if let Some(named) = named.filter(|list| !list.is_empty()) {
+        return Some(named);
+    }
+    if cfg!(any(target_os = "macos", not(unix))) || pipewire_answers(var, system) {
+        return None;
+    }
+    Some(WITHOUT_PIPEWIRE.to_owned())
+}
+
+/// Whether a PipeWire server accepts a connection on a socket a PipeWire
+/// client would try: each one `PIPEWIRE_REMOTE` names, alone or in
+/// PipeWire's `[a, b]` list form, or `pipewire-0`, in the runtime folder the
+/// environment names or in `system`.
+#[cfg(unix)]
+fn pipewire_answers(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, system: &Path) -> bool {
+    let remote = var("PIPEWIRE_REMOTE");
+    let listed = remote
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(|value| value.trim().strip_prefix('[')?.strip_suffix(']'));
+    let names: Vec<PathBuf> = match listed {
+        Some(list) => list
+            .split(',')
+            .map(|name| name.trim().trim_matches(['"', '\'']))
+            .filter(|name| !name.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+        None => vec![remote.map_or_else(|| PathBuf::from("pipewire-0"), PathBuf::from)],
+    };
+    let user = ["PIPEWIRE_RUNTIME_DIR", "XDG_RUNTIME_DIR", "USERPROFILE"]
+        .iter()
+        .find_map(|key| var(key))
+        .map(PathBuf::from);
+    names
+        .iter()
+        .flat_map(|name| {
+            if name.is_absolute() {
+                vec![name.clone()]
+            } else {
+                user.iter()
+                    .map(PathBuf::as_path)
+                    .chain([system])
+                    .map(|dir| dir.join(name))
+                    .collect()
+            }
+        })
+        .any(|socket| std::os::unix::net::UnixStream::connect(socket).is_ok())
+}
+
+#[cfg(not(unix))]
+fn pipewire_answers(_: &dyn Fn(&str) -> Option<std::ffi::OsString>, _: &Path) -> bool {
+    false
+}
+
 const PAUSE: u64 = 1;
 const TIME_POS: u64 = 2;
 const DURATION: u64 = 3;
@@ -592,7 +688,8 @@ fn play(run: &Run<'_>, paths: &[PathBuf], orders: &mpsc::Receiver<Order>) -> Opt
     if shared.stopped() {
         return None;
     }
-    let player = match open(lib, paths, options) {
+    let audio = host_audio_outputs(options.extra);
+    let player = match open(lib, paths, options, audio.as_deref()) {
         Ok(player) => player,
         Err(why) => return Some(LoanOutcome::PlayerFailed(why)),
     };
@@ -606,7 +703,11 @@ fn play(run: &Run<'_>, paths: &[PathBuf], orders: &mpsc::Receiver<Order>) -> Opt
     let null_asked = FORCED
         .iter()
         .chain(options.extra)
-        .any(|&(name, value)| name == "ao" && value == "null");
+        .filter(|&&(name, _)| name == "ao")
+        .map(|&(_, value)| value)
+        .chain(audio.as_deref())
+        .flat_map(|list| list.split(','))
+        .any(|output| output == "null");
     let mut report = Report::new(paths.len(), null_asked);
     let mut loaded_any = false;
     let mut failure = None;
@@ -694,14 +795,28 @@ fn obey(player: &Player, order: Order, held: &mut bool) {
     }
 }
 
-/// A player set up for the tile and playing `paths`.
-fn open(lib: &'static Lib, paths: &[PathBuf], options: PaneOptions) -> Result<Player, String> {
+/// A player set up for the tile and playing `paths`, trying the sound
+/// outputs `audio` names where it names any.
+fn open(
+    lib: &'static Lib,
+    paths: &[PathBuf],
+    options: PaneOptions,
+    audio: Option<&str>,
+) -> Result<Player, String> {
     let player = Player::create(lib)?;
     // mpv reads its config folder while it initializes: `mpv.conf`,
     // `input.conf` and every script there, `MPV_HOME` and the XDG folder
     // included. The tile reads none of them
     player.set_option("config", "no")?;
-    let forced = || FORCED.iter().chain(CONTAINED).chain(options.extra);
+    let audio = audio.map(|outputs| ("ao", outputs));
+    let forced = || {
+        FORCED
+            .iter()
+            .copied()
+            .chain(CONTAINED.iter().copied())
+            .chain(audio)
+            .chain(options.extra.iter().copied())
+    };
     for (name, value) in forced() {
         player.set_option(name, value)?;
     }
