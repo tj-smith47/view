@@ -28,6 +28,7 @@ spec; on conflict the spec wins and the plan gets fixed.
 | S5 agent-fleet attention and theme-switcher interop | `2026-10-03-s5-fleet-theme.md` (charters C2, C3) | Written against afc3d5d1; C2 ruled go 2026-10-03 |
 | S5 reattach persistence | `2026-10-03-s5-reattach.md` (charter C1) | Complete (2026-12-04; T1 to T14 committed through `b05b9652`; the reconnect gap is a ledgered shortfall) |
 | S6 workspace tiles (remote tree, live frames, media tile, in-pane video, browser tile) | `2026-12-04-s6-workspace-tiles.md` | Written 2026-12-04 against `8b3c6222`; build order B, A, C, D, E |
+| S7 setup and support (config audit, `view doctor`, adapter in the bundle, install from artifact, ACP version) | `2026-12-05-s7-setup-support.md` | Written 2026-12-05 against `f9d47f10`; ten units; rulings R1 (what ships with the adapter) and R2 (first tag) open, neither blocks |
 
 Policy: each pending plan is written when its phase starts, against the real
 interfaces produced by the previous phase, using the same task format as P0/P1
