@@ -418,8 +418,8 @@ fn every_documented_picker_key_answers_a_real_keystroke() {
             "`{key}` ({what}): {effects:?}"
         );
         let done = match action {
-            PickerAction::Move(delta) => {
-                selected(&m) == Some(1usize.saturating_add_signed(delta))
+            PickerAction::Move(to) => {
+                selected(&m) == Some(1usize.saturating_add_signed(to.delta(1)).min(2))
             }
             PickerAction::Open(how) => effects.iter().any(|effect| {
                 matches!(effect, Effect::Rpc(RpcCall::OpenPicked { how: h, .. }) if *h == how)
@@ -435,7 +435,7 @@ fn every_documented_picker_key_answers_a_real_keystroke() {
 /// as it was and asks the matcher for nothing.
 #[test]
 fn a_key_that_types_nothing_does_nothing() {
-    for key in ["<Tab>", "<Left>", "<Right>", "<PageDown>", "<F5>"] {
+    for key in ["<Tab>", "<Left>", "<Right>", "<Insert>", "<F5>"] {
         let mut m = files();
         let _ = press(&mut m, "<Down>");
         m.dirty = false;

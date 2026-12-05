@@ -60,6 +60,8 @@ While the finder is open:
 | `<BS>` | Deletes the last character of the search. |
 | `<Down>`, `<C-n>` or `<C-j>` | Moves to the next result. |
 | `<Up>`, `<C-p>` or `<C-k>` | Moves to the previous result. |
+| `<PageDown>` or `<PageUp>` | Moves a screen down or up. |
+| `<Home>` or `<End>` | Moves to the first or the last result. |
 | `<CR>` | Opens the selected result in the window you came from and closes the finder. |
 | `<C-v>` | Opens it in a split beside that window. |
 | `<C-x>` | Opens it in a split below that window. |
@@ -77,8 +79,12 @@ While you are in the file tree:
 
 | Key | What it does |
 | --- | --- |
-| `<Down>` | Moves to the next row. |
-| `<Up>` | Moves to the previous row. |
+| `j` or `<Down>` | Moves to the next row. |
+| `k` or `<Up>` | Moves to the previous row. |
+| `<C-d>` or `<C-u>` | Moves half a screen down or up. |
+| `<PageDown>` or `<PageUp>` | Moves a screen down or up. |
+| `gg` or `<Home>` | Moves to the first row. |
+| `G` or `<End>` | Moves to the last row. |
 | `<CR>` | Opens the file, or expands or collapses the folder. A floating tree closes as the file opens. |
 | `a` | Asks for a name and creates a file. |
 | `r` | Asks for a new name for the selected file. Folders are left alone. |
@@ -224,6 +230,10 @@ While the list of agents is open:
 | --- | --- |
 | `j` or `<Down>` | Selects the next agent. |
 | `k` or `<Up>` | Selects the previous agent. |
+| `<C-d>` or `<C-u>` | Selects half a screen down or up. |
+| `<PageDown>` or `<PageUp>` | Selects a screen down or up. |
+| `gg` or `<Home>` | Selects the first agent. |
+| `G` or `<End>` | Selects the last agent. |
 | `<CR>` | Brings the selected agent to the front and opens its review, or the file and line it is asking about. |
 | `x` | Ends the selected agent. One holding something undecided asks for a second press. |
 | `q` or `<Esc>` | Closes the list. |
@@ -238,8 +248,8 @@ While you are in the panel:
 | `<M-CR>` | Starts a new line in the prompt. |
 | `<S-CR>` | Starts a new line in the prompt (needs the kitty keyboard protocol). |
 | `<C-c>` | Stops the agent's answer. |
-| `<PageUp>` or `<PageDown>` | Scrolls the transcript a full window. |
-| `<C-u>` or `<C-d>` | Scrolls the transcript half a window. `<C-d>` also clears the crash banner while one is showing. |
+| `<PageUp>` or `<PageDown>` | Scrolls the transcript a screen. |
+| `<C-u>` or `<C-d>` | Scrolls the transcript half a screen. `<C-d>` also clears the crash banner while one is showing. |
 | `<Esc>` | Steps out of the panel and leaves it on screen. |
 
 While the agent is asking permission:
@@ -339,12 +349,12 @@ While the message history is open:
 
 | Key | What it does |
 | --- | --- |
-| `j` | Selects the next entry. |
-| `k` | Selects the previous entry. |
-| `<C-d>` | Selects half a screen further down. |
-| `<C-u>` | Selects half a screen further up. |
-| `gg` | Selects the newest entry. |
-| `G` | Selects the oldest entry. |
+| `j` or `<Down>` | Selects the next entry. |
+| `k` or `<Up>` | Selects the previous entry. |
+| `<C-d>` or `<C-u>` | Selects half a screen down or up. |
+| `<PageDown>` or `<PageUp>` | Selects a screen down or up. |
+| `gg` or `<Home>` | Selects the newest entry. |
+| `G` or `<End>` | Selects the oldest entry. |
 | `y` | Copies the selected entry to your clipboard. |
 | `d` | Takes down the standing notice the entry belongs to. Messages from the editor have none. |
 | `<Esc>` | Closes the history. In a window of its own, it takes you back to the window you came from. |

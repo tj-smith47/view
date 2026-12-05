@@ -378,6 +378,7 @@ fn every_store_the_fleet_keeps_for_an_agent_is_emptied_when_it_ends() {
         issued: _,
         armed,
         list,
+        pending_g: _,
         edges: _,
         revision: _,
         landing,

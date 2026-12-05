@@ -250,6 +250,8 @@ pub struct Fleet {
     /// The agent selected in the attention list while the list is open.
     /// Rows re-sort under it, so its row is found again on each read.
     list: Option<AgentId>,
+    /// Whether the list's last key was the first `g` of a `gg`.
+    pending_g: bool,
     /// The last stamp [`Self::note_edge`] handed out.
     edges: u64,
     revision: u64,
@@ -577,11 +579,13 @@ impl Fleet {
     /// Opens the attention list with `at` selected.
     pub fn list_open(&mut self, at: AgentId) {
         self.list = Some(at);
+        self.pending_g = false;
         self.bump();
     }
 
     /// Closes the attention list.
     pub fn list_close(&mut self) {
+        self.pending_g = false;
         if self.list.take().is_some() {
             self.bump();
         }
@@ -617,6 +621,16 @@ impl Fleet {
     pub fn list_row(&self, rows: &[AgentRow]) -> Option<usize> {
         let at = self.list?;
         Some(rows.iter().position(|row| row.id == at).unwrap_or(0))
+    }
+
+    /// Arms the list's `g` prefix, so the next `g` is a `gg`.
+    pub fn arm_g(&mut self) {
+        self.pending_g = true;
+    }
+
+    /// Whether the list's `g` was pending, clearing it either way.
+    pub fn take_g(&mut self) -> bool {
+        std::mem::take(&mut self.pending_g)
     }
 
     /// Selects the agent `delta` rows away from the selected one in

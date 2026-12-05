@@ -688,6 +688,41 @@ fn resting_on_an_image_schedules_a_hover() {
     );
 }
 
+/// Every key that moves the tree's selection rests the picture preview the
+/// way the arrows do: from the first row for a key moving down, from the
+/// last for one moving up, each landing on a picture arms the hover.
+#[test]
+fn every_tree_movement_key_rests_the_preview_the_arrows_do() {
+    let names: Vec<String> = (0..30).map(|i| format!("p{i:02}.png")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let down = ["j", "<Down>", "<C-d>", "<PageDown>", "G", "<End>"];
+    let up = ["k", "<Up>", "<C-u>", "<PageUp>", "gg", "<Home>"];
+    for (keys, seat) in [(down, None), (up, Some("G"))] {
+        for key in keys {
+            let mut m = model();
+            tree_over(&mut m, &names);
+            if let Some(seat) = seat {
+                let _ = press(&mut m, seat);
+            }
+            let presses: Vec<&str> = if key.starts_with('<') {
+                vec![key]
+            } else {
+                key.char_indices()
+                    .map(|(at, ch)| &key[at..at + ch.len_utf8()])
+                    .collect()
+            };
+            let mut effects = Vec::new();
+            for notation in presses {
+                effects = press(&mut m, notation);
+            }
+            assert!(
+                hover_armed(&effects).is_some(),
+                "`{key}` moved the selection without resting the preview: {effects:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn moving_before_the_delay_cancels_it() {
     let mut m = model();

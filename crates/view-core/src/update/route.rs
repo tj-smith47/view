@@ -287,7 +287,7 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
             engine_input(model, notation)
         }
         Focus::Pane(NativeSurface::Tree) => {
-            sequence_key(model, notation, modal_was_open, surfaces::tree_key)
+            sequence_key(model, notation, modal_was_open, super::tree_keys::key)
         }
         Focus::Pane(NativeSurface::Agent) => surfaces::agent_pane_key(model, &notation),
         Focus::Pane(NativeSurface::Notifications) => sequence_key(
@@ -375,7 +375,7 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
             }
             Some(OverlayKind::Picker(_)) => super::picker_keys::picker_key(model, &notation),
             Some(OverlayKind::Tree(_)) => {
-                sequence_key(model, notation, modal_was_open, surfaces::tree_key)
+                sequence_key(model, notation, modal_was_open, super::tree_keys::key)
             }
             // A pending permission request blocks the issuing agent's own
             // turn until answered; its digits and <Esc> reach it here
@@ -565,7 +565,7 @@ type Answer = fn(&mut Model, &str) -> Option<Vec<Effect>>;
 /// types no text, so a key it does not answer may begin a mapped sequence.
 fn sequence_answer(model: &Model) -> Option<Answer> {
     match model.focus() {
-        Focus::Pane(NativeSurface::Tree) => Some(surfaces::tree_key),
+        Focus::Pane(NativeSurface::Tree) => Some(super::tree_keys::key),
         Focus::Pane(NativeSurface::Notifications) => Some(surfaces::notifications_pane_key),
         Focus::Pane(NativeSurface::Image) => Some(super::image::viewer_key),
         Focus::Pane(NativeSurface::Media) => Some(super::media::media_key),
@@ -573,7 +573,7 @@ fn sequence_answer(model: &Model) -> Option<Answer> {
             Some(super::browser::browser_key)
         }
         Focus::Native(_) => match &model.focused_overlay()?.kind {
-            OverlayKind::Tree(_) => Some(surfaces::tree_key),
+            OverlayKind::Tree(_) => Some(super::tree_keys::key),
             OverlayKind::MessageHistory(_) => Some(message_history_key),
             OverlayKind::KeyLog(_) => Some(super::key_log::key),
             OverlayKind::Image(_) => Some(super::image::viewer_key),
@@ -588,11 +588,37 @@ fn sequence_answer(model: &Model) -> Option<Answer> {
 }
 
 /// The handler of the focused surface for a key of its own it let a key
-/// sequence try first, which it answers once no sequence follows. Only the
-/// media tile holds keys back so (see [`super::media::media_key`]).
+/// sequence try first, which it answers once no sequence follows: the media
+/// tile's keys (see [`super::media::media_key`]) and a list's first `g`
+/// (see [`begins_a_sequence`]).
 fn held_back_answer(model: &Model) -> Option<Answer> {
-    let media = model.focus() == Focus::Pane(NativeSurface::Media) || floating_media_focused(model);
-    media.then_some(super::media::held_key as Answer)
+    let held: Answer = match model.focus() {
+        Focus::Pane(NativeSurface::Media) => super::media::held_key,
+        Focus::Pane(NativeSurface::Tree) => super::tree_keys::held_key,
+        Focus::Pane(NativeSurface::Notifications) => surfaces::history_held_key,
+        Focus::Native(_) => match &model.focused_overlay()?.kind {
+            OverlayKind::Media(_) => super::media::held_key,
+            OverlayKind::Tree(_) => super::tree_keys::held_key,
+            OverlayKind::MessageHistory(_) => surfaces::history_held_key,
+            OverlayKind::KeyLog(_) => super::key_log::held_key,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(held)
+}
+
+/// Whether `notation`, a key the focused surface answers, begins a key
+/// sequence that reaches nvim from it. The surface then leaves the key to
+/// [`sequence_key`], which holds it for nvim's `'timeoutlen'` as it holds
+/// any other prefix, and answers it through [`held_back_answer`] once no
+/// sequence follows.
+pub(super) fn begins_a_sequence(model: &Model, notation: &str) -> bool {
+    let typed = [notation.to_owned()];
+    matches!(
+        model.submit_hold.sequence(&typed, passes_user_keys(model)),
+        Sequence::Prefix
+    )
 }
 
 fn holds_sequences(model: &Model) -> bool {
@@ -631,6 +657,7 @@ fn sequence_key(
         // inside one round trip reaches here before nvim reports it open
         let opens_a_line = notation == ":" && crate::native::submit_hold::may_open(model);
         if opens_a_line || model.engine.cmdline.is_some() || model.submit_hold.types_a_line() {
+            super::list_keys::spend_pending_g(model);
             return engine_input(model, notation);
         }
         if let Some(effects) = answer(model, &notation) {
@@ -684,7 +711,10 @@ fn resolve_held(
                 _ => Vec::new(),
             };
             for key in keys {
-                effects.extend(answer(model, &key).unwrap_or_default());
+                // a key after the first may be one the surface held back too
+                let answered = answer(model, &key);
+                let held_back = || held_back_answer(model).and_then(|held| held(model, &key));
+                effects.extend(answered.or_else(held_back).unwrap_or_default());
             }
             effects
         }
@@ -735,6 +765,7 @@ fn forward_invocation(
     // and a forwarded `<C-w>` reads as a window leave, so the prefix is
     // dropped and never sent.
     model.pending_chord = None;
+    super::list_keys::spend_pending_g(model);
     let mut effects = Vec::new();
     if !matches!(model.focus(), Focus::Pane(_))
         && focused_feature(model) != feature

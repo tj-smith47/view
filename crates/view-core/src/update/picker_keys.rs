@@ -6,35 +6,53 @@ use crate::msg::{Effect, OpenIn};
 use crate::native::open::OpenTarget;
 use crate::native::picker::Picked;
 
+use super::list_keys::ListMove;
 use super::open::{dispatch, open_chosen};
 
 /// What one picker key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PickerAction {
-    Move(isize),
+    Move(ListMove),
     Open(OpenIn),
     Erase,
     Close,
 }
+
+/// One result down, for the keys that share it.
+const NEXT: PickerAction = PickerAction::Move(ListMove::Step(1));
+/// One result up, for the keys that share it.
+const PREVIOUS: PickerAction = PickerAction::Move(ListMove::Step(-1));
 
 /// Every key the focused picker answers itself besides the characters it
 /// types into the query, what it does, and how it reads in
 /// `docs/keymaps.md`. [`picker_key`] dispatches from it, and
 /// `every_documented_picker_key_answers_a_real_keystroke` presses each.
 pub(crate) const PICKER_KEYS: &[(&str, PickerAction, &str)] = &[
-    ("<Down>", PickerAction::Move(1), "select the next result"),
-    ("<C-n>", PickerAction::Move(1), "select the next result"),
-    ("<C-j>", PickerAction::Move(1), "select the next result"),
-    ("<Up>", PickerAction::Move(-1), "select the previous result"),
+    ("<Down>", NEXT, "select the next result"),
+    ("<C-n>", NEXT, "select the next result"),
+    ("<C-j>", NEXT, "select the next result"),
+    ("<Up>", PREVIOUS, "select the previous result"),
+    ("<C-p>", PREVIOUS, "select the previous result"),
+    ("<C-k>", PREVIOUS, "select the previous result"),
     (
-        "<C-p>",
-        PickerAction::Move(-1),
-        "select the previous result",
+        "<PageDown>",
+        PickerAction::Move(ListMove::Page(1)),
+        "select a screen further down",
     ),
     (
-        "<C-k>",
-        PickerAction::Move(-1),
-        "select the previous result",
+        "<PageUp>",
+        PickerAction::Move(ListMove::Page(-1)),
+        "select a screen further up",
+    ),
+    (
+        "<Home>",
+        PickerAction::Move(ListMove::First),
+        "select the first result",
+    ),
+    (
+        "<End>",
+        PickerAction::Move(ListMove::Last),
+        "select the last result",
     ),
     (
         "<CR>",
@@ -92,8 +110,8 @@ pub(super) fn picker_key(model: &mut Model, notation: &str) -> Vec<Effect> {
             let generation = p.edit_query(notation);
             super::picker_far::query(p, generation)
         }
-        Some(PickerAction::Move(delta)) => {
-            if !p.move_selection(delta) {
+        Some(PickerAction::Move(to)) => {
+            if !p.move_selection(to.delta(rows)) {
                 return Vec::new();
             }
             p.keep_in_view(rows);

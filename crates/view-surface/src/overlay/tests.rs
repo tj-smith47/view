@@ -829,6 +829,46 @@ fn a_framed_palette_spends_four_rows_on_chrome() {
     }
 }
 
+/// How many of a framed tree's rows are never a tree row: the two border
+/// edges, the title standing in the top one.
+///
+/// `view_core::update::tree_keys`'s `TREE_CHROME_ROWS` is that same two,
+/// because a page key there moves the selection by what this painter shows.
+/// view-core cannot depend on view-surface, so this test and that
+/// constant's doc are the link, and a chrome row added or dropped here
+/// fails this by name.
+#[test]
+fn a_framed_tree_spends_two_rows_on_chrome() {
+    use view_core::native::views::{TreeRow, TreeView};
+    let labels: Vec<String> = (0..12).map(|i| format!("row{i:02}")).collect();
+    let tree = TreeView::new("Explorer")
+        .with_rows(labels.iter().map(|l| TreeRow::leaf(0, l.clone())).collect())
+        .with_selected(0);
+    // a far tree's footer takes one row more, which the tree's page keys
+    // read from `TreeState::footer_rows`
+    for (footer, kind) in [
+        (0, LayerKind::Tree(tree.clone())),
+        (1, LayerKind::Tree(tree.with_footer("listing stopped"))),
+    ] {
+        for height in 4_u16..10 {
+            let framed = rows(30, height, &kind, BorderSet::ASCII);
+            let items = framed
+                .lines
+                .iter()
+                .filter(|line| {
+                    let text = interior(&line_text(line));
+                    labels.iter().any(|l| text.contains(l.as_str()))
+                })
+                .count();
+            let shown = usize::from(height) - 2 - footer;
+            assert_eq!(
+                items, shown,
+                "a {height}-row tree with {footer} footer rows must draw {shown} rows"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_tree_row_shows_its_depth_and_whether_it_can_be_opened() {
     use view_core::native::views::{TreeRow, TreeView};

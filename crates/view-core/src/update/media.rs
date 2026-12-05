@@ -9,7 +9,6 @@ use crate::native::geometry::NativeSurface;
 use crate::native::keys::canonical;
 use crate::native::media_view::{MediaStatus, MediaViewState};
 use crate::native::open::MediaMode;
-use crate::native::submit_hold::Sequence;
 
 /// What one media key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,9 +248,7 @@ pub(super) fn media_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>
         }
     }
     let action = action(notation)?;
-    let typed = [notation.to_owned()];
-    let user = super::route::passes_user_keys(model);
-    if matches!(model.submit_hold.sequence(&typed, user), Sequence::Prefix) {
+    if super::route::begins_a_sequence(model, notation) {
         return None;
     }
     Some(act(model, action, windowed))

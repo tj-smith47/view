@@ -101,8 +101,8 @@ it, the focused panel scrolls:
 
 | key | moves |
 | --- | --- |
-| `<PageUp>` / `<PageDown>` | a full window |
-| `<C-u>` / `<C-d>` | half a window |
+| `<PageUp>` / `<PageDown>` | a screen |
+| `<C-u>` / `<C-d>` | half a screen |
 
 Scrolling up holds the window where you left it, so an agent that keeps
 talking leaves the text you are reading in place, and the last row says
@@ -191,11 +191,22 @@ src/client.rs:42
 
 | key | does |
 | --- | --- |
-| `j` or `<Down>` | selects the next agent |
-| `k` or `<Up>` | selects the previous agent |
-| `<CR>` | brings the selected agent to the front and opens what it is asking about |
-| `x` | ends the selected agent |
-| `q` or `<Esc>` | closes the list |
+| `j` | select the next agent |
+| `<Down>` | select the next agent |
+| `k` | select the previous agent |
+| `<Up>` | select the previous agent |
+| `<C-d>` | select half a screen further down |
+| `<C-u>` | select half a screen further up |
+| `<PageDown>` | select a screen further down |
+| `<PageUp>` | select a screen further up |
+| `gg` | select the first agent |
+| `<Home>` | select the first agent |
+| `G` | select the last agent |
+| `<End>` | select the last agent |
+| `<CR>` | bring the selected agent to the front and open what it is asking about |
+| `x` | end the selected agent |
+| `q` | close the list |
+| `<Esc>` | close the list |
 
 `<CR>` on a waiting agent opens its review, or the file and line its question
 names with the question left in the panel. On any other agent it shows that

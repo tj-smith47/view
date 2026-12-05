@@ -467,7 +467,7 @@ fn a_file_chosen_from_the_tree_over_a_docked_agent_opens_beside_the_panel() {
     );
     session
         .send(
-            format!("j\r:echo 'wins=' . bufwinnr('{OLD}') . '/' . (bufwinnr('{NEW}') > 0)\r")
+            format!("\r:echo 'wins=' . bufwinnr('{OLD}') . '/' . (bufwinnr('{NEW}') > 0)\r")
                 .as_bytes(),
         )
         .unwrap();
@@ -491,7 +491,7 @@ fn a_file_chosen_from_a_docked_tree_entered_from_the_docked_agent_opens_in_the_f
         "the tree never listed {NEW}; screen:\n{}",
         session.screen()
     );
-    session.send(b"j\rdd").unwrap();
+    session.send(b"\rdd").unwrap();
     assert!(
         lines_are(&mut session, "o1,o2,o3|n2,n3"),
         "the keys behind the open acted elsewhere; screen:\n{}",
@@ -537,7 +537,7 @@ fn a_file_chosen_from_a_docked_tree_skips_a_plugin_sidebar_before_the_file_windo
         "the tree never listed {NEW}; screen:\n{}",
         session.screen()
     );
-    session.send(b"j\rdd").unwrap();
+    session.send(b"\rdd").unwrap();
     assert!(
         lines_are(&mut session, "o1,o2,o3|n2,n3"),
         "the keys behind the open acted elsewhere; screen:\n{}",
@@ -562,8 +562,8 @@ fn a_file_chosen_from_a_docked_tree_skips_a_plugin_sidebar_before_the_file_windo
 /// The same keystrokes from the file tree, placed as `env` says.
 fn typed_ahead_from_the_tree(label: &str, env: &[(&str, &str)]) {
     let (_paths, _tree, mut session) = tree_open(label, env);
-    // the tree lists the two files by name, the chosen one second
-    session.send(b"j\rdd").unwrap();
+    // the tree lists the two files by name, the chosen one first, where the tree opens
+    session.send(b"\rdd").unwrap();
     assert!(
         lines_are(&mut session, "o1,o2,o3|n2,n3"),
         "the keys behind the open acted elsewhere; screen:\n{}",
@@ -587,7 +587,7 @@ fn a_key_typed_right_after_choosing_from_a_docked_tree_acts_in_that_file() {
 fn a_key_typed_behind_a_refused_open_from_a_docked_tree_acts_in_the_file() {
     let (_paths, tree, mut session) = tree_open("tree-docked-refused", &[TREE_WINDOWED]);
     std::fs::remove_file(tree.0.join(NEW)).unwrap();
-    session.send(b"j\rdd").unwrap();
+    session.send(b"\rdd").unwrap();
     assert!(
         session.wait_for("exists", budget()),
         "choosing a deleted file said nothing; screen:\n{}",

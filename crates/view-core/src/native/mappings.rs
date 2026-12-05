@@ -759,6 +759,20 @@ fn render_key_log_table() -> String {
     render_overlay_table(crate::update::key_log::KEY_LOG_KEYS)
 }
 
+/// The file tree's keys as a markdown table, pinned to the page for the
+/// reason [`render_history_table`] is.
+#[cfg(test)]
+fn render_tree_keys() -> String {
+    render_overlay_table(crate::update::tree_keys::TREE_KEYS)
+}
+
+/// The list of agents' keys as a markdown table, pinned to the pages for
+/// the reason [`render_history_table`] is.
+#[cfg(test)]
+fn render_agent_list_keys() -> String {
+    render_overlay_table(crate::update::fleet::AGENT_LIST_KEYS)
+}
+
 /// The scrub's keys as a markdown table, pinned to the page for the reason
 /// [`render_history_table`] is.
 #[cfg(test)]
@@ -1280,6 +1294,85 @@ mod tests {
             text.contains(&table),
             "docs/keymaps.md is stale, it must carry:\n{table}"
         );
+    }
+
+    /// The file tree's table, pinned the same way as the history overlay's.
+    #[test]
+    fn tree_keys_table_matches_the_docs() {
+        let table = render_tree_keys();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keymaps.md");
+        let text = std::fs::read_to_string(&path).expect("docs/keymaps.md must be readable");
+        assert!(
+            text.contains(&table),
+            "docs/keymaps.md is stale, it must carry:\n{table}"
+        );
+    }
+
+    /// The list of agents' table, pinned on both pages that teach it.
+    #[test]
+    fn agent_list_keys_table_matches_the_docs() {
+        let table = render_agent_list_keys();
+        for page in ["keymaps.md", "ai.md"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs")
+                .join(page);
+            let text = std::fs::read_to_string(&path).expect("the page must be readable");
+            assert!(
+                text.contains(&table),
+                "docs/{page} is stale, it must carry:\n{table}"
+            );
+        }
+    }
+
+    /// The cheat sheet groups a list's keys into sentences of its own, so it
+    /// is held to each key table by name: every key the table documents is
+    /// written, in backticks, in the table under the line that opens that
+    /// list's section.
+    #[test]
+    fn the_cheat_sheet_names_every_key_each_list_answers() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cheatsheet.md");
+        let text = std::fs::read_to_string(&path).expect("docs/cheatsheet.md must be readable");
+        let picker: Vec<(&str, &str)> = crate::update::picker_keys::PICKER_KEYS
+            .iter()
+            .map(|&(key, _, does)| (key, does))
+            .collect();
+        let sections: [(&str, &[(&str, &str)]); 4] = [
+            (
+                "While you are in the file tree:",
+                crate::update::tree_keys::TREE_KEYS,
+            ),
+            (
+                "While the message history is open:",
+                crate::update::surfaces::HISTORY_KEYS,
+            ),
+            (
+                "While the list of agents is open:",
+                crate::update::fleet::AGENT_LIST_KEYS,
+            ),
+            ("While the finder is open:", &picker),
+        ];
+        for (opening, keys) in sections {
+            let after = text.split_once(opening).map_or("", |(_, after)| after);
+            assert!(
+                !after.is_empty(),
+                "docs/cheatsheet.md has no `{opening}` section"
+            );
+            // the section's table runs from the line under its opening to
+            // the first blank line after a table row
+            let table: Vec<&str> = after
+                .lines()
+                .skip_while(|line| !line.starts_with('|'))
+                .take_while(|line| line.starts_with('|'))
+                .collect();
+            let table = table.join("\n");
+            for (key, _) in keys {
+                assert!(
+                    table.contains(&format!("`{key}`")),
+                    "docs/cheatsheet.md's `{opening}` table never names `{key}`"
+                );
+            }
+        }
     }
 
     /// The scrub's table, pinned the same way as the history overlay's.

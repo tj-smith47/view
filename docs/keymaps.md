@@ -95,16 +95,31 @@ Inside the tree:
 
 | key | does |
 | --- | --- |
-| `<Down>`, `<Up>` | move the selection |
-| `<CR>` on a directory | opens or closes it |
-| `<CR>` on a file | opens the file; a floating tree closes, and a windowed tree stays while the file opens in the window you came from |
-| `a` | asks for a name and creates that file in the selected directory, beside the selected file, or at the tree's root when nothing is selected |
-| `r` | asks for a new name for the selected file |
-| `d` | asks before it deletes the selected file |
-| `<Esc>` | as above |
+| `j` | select the next row |
+| `<Down>` | select the next row |
+| `k` | select the previous row |
+| `<Up>` | select the previous row |
+| `<C-d>` | select half a screen further down |
+| `<C-u>` | select half a screen further up |
+| `<PageDown>` | select a screen further down |
+| `<PageUp>` | select a screen further up |
+| `gg` | select the first row |
+| `<Home>` | select the first row |
+| `G` | select the last row |
+| `<End>` | select the last row |
+| `<CR>` | open the selected file, or open or close the selected directory; a floating tree closes as the file opens, and a windowed tree stays while the file opens in the window you came from |
+| `a` | ask for a name and create that file in the selected directory, beside the selected file, or at the tree's root when nothing is selected |
+| `r` | ask for a new name for the selected file |
+| `d` | ask before deleting the selected file |
+| `<Esc>` | close a floating tree; in a window of its own, go back to the window you came from |
 
 `r` and `d` do nothing on a directory. The resize keys under
 [Resizing the sidebars](#resizing-the-sidebars) work here too.
+
+In a tree in its own window, your own mappings that start with `g` still run.
+While you have one, a lone `g` waits as long as nvim waits for the rest of a
+mapping, and `gg` still selects the first row. The history in its own window
+does the same.
 
 ## Inside the picker
 
@@ -120,6 +135,10 @@ adds it to the query.
 | `<Up>` | select the previous result |
 | `<C-p>` | select the previous result |
 | `<C-k>` | select the previous result |
+| `<PageDown>` | select a screen further down |
+| `<PageUp>` | select a screen further up |
+| `<Home>` | select the first result |
+| `<End>` | select the last result |
 | `<CR>` | open the selected result in the window you came from |
 | `<C-v>` | open the selected result in a vertical split |
 | `<C-x>` | open the selected result in a horizontal split |
@@ -715,11 +734,22 @@ has your keys these act on it, and every other key does nothing:
 
 | key | does |
 | --- | --- |
-| `j`, `<Down>` | select the next agent |
-| `k`, `<Up>` | select the previous agent |
+| `j` | select the next agent |
+| `<Down>` | select the next agent |
+| `k` | select the previous agent |
+| `<Up>` | select the previous agent |
+| `<C-d>` | select half a screen further down |
+| `<C-u>` | select half a screen further up |
+| `<PageDown>` | select a screen further down |
+| `<PageUp>` | select a screen further up |
+| `gg` | select the first agent |
+| `<Home>` | select the first agent |
+| `G` | select the last agent |
+| `<End>` | select the last agent |
 | `<CR>` | bring the selected agent to the front and open what it is asking about |
 | `x` | end the selected agent |
-| `q`, `<Esc>` | close the list |
+| `q` | close the list |
+| `<Esc>` | close the list |
 
 While a permission request is up in the panel and more than one agent runs,
 `a` opens the list. An agent holding something undecided ends on a second
@@ -993,11 +1023,17 @@ and scrolls:
 | key | does |
 | --- | --- |
 | `j` | select the next entry |
+| `<Down>` | select the next entry |
 | `k` | select the previous entry |
+| `<Up>` | select the previous entry |
 | `<C-d>` | select half a screen further down |
 | `<C-u>` | select half a screen further up |
+| `<PageDown>` | select a screen further down |
+| `<PageUp>` | select a screen further up |
 | `gg` | select the newest entry |
+| `<Home>` | select the newest entry |
 | `G` | select the oldest entry |
+| `<End>` | select the oldest entry |
 | `y` | copy the selected entry verbatim, to the system clipboard and over OSC 52 |
 | `d` | take down the standing notice the selected entry belongs to |
 | `<Esc>` | close the history; in a window of its own, go back to the window you came from |
@@ -1049,11 +1085,17 @@ These keys then work on the log:
 | key | does |
 | --- | --- |
 | `j` | select the next older mapping |
+| `<Down>` | select the next older mapping |
 | `k` | select the next newer mapping |
+| `<Up>` | select the next newer mapping |
 | `<C-d>` | select half a screen further down |
 | `<C-u>` | select half a screen further up |
+| `<PageDown>` | select a screen further down |
+| `<PageUp>` | select a screen further up |
 | `gg` | select the newest mapping |
+| `<Home>` | select the newest mapping |
 | `G` | select the oldest mapping |
+| `<End>` | select the oldest mapping |
 | `y` | copy the selected row, to the system clipboard and over OSC 52 |
 | `<Esc>` | close the log |
 

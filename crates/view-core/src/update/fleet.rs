@@ -11,6 +11,7 @@ use crate::native::submit_hold::Sequence;
 
 use super::ai::{dropped_for_full_slots, on_ai_event, proposal_hunks, propose};
 use super::invoke::enter_ai_panel;
+use super::list_keys::ListKey;
 
 /// What a fleet verb answers while `[ai] fleet` is off.
 const FLEET_OFF: &str = "Agent list is off: set [ai] fleet = true";
@@ -263,6 +264,34 @@ pub(super) fn close_list(model: &mut Model) -> Vec<Effect> {
     Vec::new()
 }
 
+/// Every key the open list of agents answers, and what it does.
+/// `docs/keymaps.md` and `docs/ai.md` carry the rendered table, and
+/// `every_documented_agent_list_key_answers_a_real_keystroke` presses each.
+/// `gg` is two `g` presses. Test-only: nothing in a running session reads
+/// it.
+#[cfg(test)]
+pub(crate) const AGENT_LIST_KEYS: &[(&str, &str)] = &[
+    ("j", "select the next agent"),
+    ("<Down>", "select the next agent"),
+    ("k", "select the previous agent"),
+    ("<Up>", "select the previous agent"),
+    ("<C-d>", "select half a screen further down"),
+    ("<C-u>", "select half a screen further up"),
+    ("<PageDown>", "select a screen further down"),
+    ("<PageUp>", "select a screen further up"),
+    ("gg", "select the first agent"),
+    ("<Home>", "select the first agent"),
+    ("G", "select the last agent"),
+    ("<End>", "select the last agent"),
+    (
+        "<CR>",
+        "bring the selected agent to the front and open what it is asking about",
+    ),
+    ("x", "end the selected agent"),
+    ("q", "close the list"),
+    ("<Esc>", "close the list"),
+];
+
 /// Answers `notation` while the attention list is open, or `None` while it
 /// is closed. A key the list does not name is swallowed. A person's key
 /// other than `x` disarms an armed end: none of them reaches a command
@@ -272,30 +301,40 @@ pub(super) fn list_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>>
     if notation != "x" && !model.dvr.replaying() {
         model.fleet_mut().disarm();
     }
-    let delta = match notation {
-        "j" | "<Down>" => 1,
-        "k" | "<Up>" => -1,
-        "q" | "<Esc>" => return Some(close_list(model)),
+    let armed = model.fleet_mut().take_g();
+    match super::list_keys::plain(notation, armed) {
+        Some(ListKey::Move(to)) => {
+            let rows = model.agent_rows();
+            let revision = model.fleet().revision();
+            // the list draws every agent, at most eight, so its page is
+            // all of its rows
+            model.fleet_mut().list_move(to.delta(rows.len()), &rows);
+            if model.fleet().revision() != revision {
+                model.dirty = true;
+            }
+            return Some(Vec::new());
+        }
+        Some(ListKey::ArmG) => {
+            model.fleet_mut().arm_g();
+            return Some(Vec::new());
+        }
+        None => {}
+    }
+    match notation {
+        "q" | "<Esc>" => Some(close_list(model)),
         "x" => {
             let agent = selected_agent(model);
-            return Some(end_agent(model, agent));
+            Some(end_agent(model, agent))
         }
         // a replayed jump would switch the agent in front, which a replay
         // never changes
-        "<CR>" if model.dvr.replaying() => return Some(close_list(model)),
+        "<CR>" if model.dvr.replaying() => Some(close_list(model)),
         "<CR>" => {
             let agent = selected_agent(model);
-            return Some(jump(model, agent));
+            Some(jump(model, agent))
         }
-        _ => return Some(Vec::new()),
-    };
-    let revision = model.fleet().revision();
-    let rows = model.agent_rows();
-    model.fleet_mut().list_move(delta, &rows);
-    if model.fleet().revision() != revision {
-        model.dirty = true;
+        _ => Some(Vec::new()),
     }
-    Some(Vec::new())
 }
 
 /// The agent of the list's selected row.

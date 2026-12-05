@@ -65,11 +65,12 @@ mod ai_fs;
 mod bridge;
 pub(crate) mod browser;
 pub(crate) mod dvr;
-mod fleet;
+pub(crate) mod fleet;
 mod hand_off;
 pub(crate) mod image;
 mod invoke;
 pub(crate) mod key_log;
+pub(crate) mod list_keys;
 pub(crate) mod look;
 pub(crate) mod media;
 mod mouse;
@@ -87,6 +88,7 @@ mod theme;
 mod thread_ends;
 mod toast_exit;
 mod tree_far;
+pub(crate) mod tree_keys;
 mod ui_event;
 mod watch;
 mod window_verbs;
@@ -381,13 +383,15 @@ fn update_one(model: &mut Model, msg: Msg) -> Vec<Effect> {
     let arming = fleet::arming(model, &msg);
     let mut effects = dispatch(model, msg);
     fleet::settle_arming(model, arming, &effects);
-    // held keys belong to the surface they were typed on: a click, a
-    // `:View` command, an agent's review or a window nvim closed can move
-    // the keyboard with no key of the user's, and a sequence left standing
-    // would be completed by the next key typed after focus comes back
+    // held keys, and a list's pending `g`, belong to the surface they were
+    // typed on: a click, a `:View` command, an agent's review or a window
+    // nvim closed can move the keyboard with no key of the user's, and a
+    // sequence left standing would be completed by the next key typed
+    // after focus comes back
     let focus_moved = model.focus() != focus_before;
     if focus_moved {
         model.submit_hold.take_sequence();
+        list_keys::spend_pending_g(model);
     }
     // the resize mode belongs to what held the keyboard when it was entered,
     // and the busy modal answers keys the mode would otherwise take

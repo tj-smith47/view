@@ -275,6 +275,8 @@ pub struct TreeState {
     hover_generation: u64,
     /// Set on a tree whose paths name files on the host the engine runs on.
     far: Option<FarRoot>,
+    /// Whether the last key was the first `g` of a `gg`.
+    pending_g: bool,
 }
 
 /// Where a far tree's paths live, whether its listing stopped at
@@ -308,6 +310,7 @@ impl TreeState {
             hover: None,
             hover_generation: next_generation(),
             far: None,
+            pending_g: false,
         }
     }
 
@@ -523,13 +526,23 @@ impl TreeState {
             return false;
         }
         let current = self.selected.min(len - 1) as isize;
-        let next = (current + delta).clamp(0, len as isize - 1) as usize;
+        let next = current.saturating_add(delta).clamp(0, len as isize - 1) as usize;
         if next == self.selected {
             return false;
         }
         self.selected = next;
         self.close_hover();
         true
+    }
+
+    /// Arms the `g` prefix, so the next `g` is a `gg`.
+    pub fn arm_g(&mut self) {
+        self.pending_g = true;
+    }
+
+    /// Whether a `g` was pending, clearing it either way.
+    pub fn take_g(&mut self) -> bool {
+        std::mem::take(&mut self.pending_g)
     }
 
     /// The selection's latest rest, which a picture preview answers to.
@@ -612,6 +625,26 @@ impl TreeState {
         out
     }
 
+    /// The line a far tree keeps under its rows: its root is missing, or
+    /// its listing was cut.
+    fn footer(&self) -> Option<std::borrow::Cow<'static, str>> {
+        let far = self.far.as_ref()?;
+        if far.missing {
+            Some(far_missing_line(&far.host, &far.root).into())
+        } else if far.truncated {
+            Some(FAR_LISTING_CUT.into())
+        } else {
+            None
+        }
+    }
+
+    /// The rows [`Self::view`]'s footer takes under the listing, one or
+    /// none, which a page leaves out of the rows the tree shows.
+    #[must_use]
+    pub fn footer_rows(&self) -> u16 {
+        u16::from(self.footer().is_some())
+    }
+
     /// The tree's current paint frame: the visible rows, top to bottom,
     /// each carrying whatever git decoration the last accepted status reply
     /// mapped to its path.
@@ -664,12 +697,8 @@ impl TreeState {
             None => title(&self.root),
         };
         let mut view = TreeView::new(title).with_rows(rows);
-        match &self.far {
-            Some(far) if far.missing => {
-                view = view.with_footer(far_missing_line(&far.host, &far.root));
-            }
-            Some(far) if far.truncated => view = view.with_footer(FAR_LISTING_CUT),
-            _ => {}
+        if let Some(footer) = self.footer() {
+            view = view.with_footer(footer);
         }
         if !visible.is_empty() {
             view = view.with_selected(self.selected.min(visible.len() - 1));

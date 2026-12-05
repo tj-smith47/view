@@ -6,13 +6,12 @@
 //! so the router keeps to routing.
 
 use crate::model::{Focus, Model, OverlayKind};
-use crate::msg::{Effect, OpenIn, RegisterType, RpcCall, WinSplit};
+use crate::msg::{Effect, RegisterType, RpcCall, WinSplit};
 use crate::native::geometry::{Anchor, NativeSurface, OverlayBox};
 use crate::native::keys::{Action, Resolved};
-use crate::native::open::OpenTarget;
 use crate::native::palette::MessageHistoryState;
 
-use super::path_to_wire;
+use super::list_keys::ListKey;
 use super::route::take_binding;
 
 /// Issues an `Effect::Rpc(RpcCall::PreviewBufferWindow)` for `state`'s
@@ -326,7 +325,7 @@ pub(super) fn focus_tree(model: &mut Model) -> Vec<Effect> {
 
 /// The agent panel's key while it takes a window of its own: leaving the
 /// window is leaving the tile, the same as the tree's own `<Esc>` (see
-/// [`tree_key`]'s doc), and every other key is the panel's ordinary
+/// [`super::tree_keys::key`]'s doc), and every other key is the panel's ordinary
 /// composer/permission handling.
 ///
 /// A pending permission's own `<Esc>` (which cancels the request and
@@ -358,7 +357,7 @@ pub(super) fn agent_pane_key(model: &mut Model, notation: &str) -> Vec<Effect> {
     {
         // `take_binding` re-arms `pending_chord` for a follower that
         // completes nothing (nvim's own doubled `<C-w>` among them, see
-        // `tree_key`'s matching arm), and the window command clears it
+        // `tree_keys::key`'s matching arm), and the window command clears it
         return super::hand_off::window_command(model, notation);
     }
     super::ai::ai_panel_key(model, notation, binding)
@@ -723,7 +722,7 @@ pub(super) fn window_size_call(
 /// `resize_ai_panel` just stepped to the layout, windowed or not, and to
 /// the window it sits in when it is. `pub(super)`, since the resize key
 /// lives on `update::ai::ai_panel_key`'s own composer match, the same split
-/// `tree_key`'s own module keeps for the sidebar.
+/// `tree_keys::key`'s own module keeps for the sidebar.
 pub(super) fn resize_windowed_agent(model: &mut Model) -> Vec<Effect> {
     let layout = model.surfaces.layout(NativeSurface::Agent);
     let stepped = model.ai_panel_width_pct;
@@ -1142,7 +1141,7 @@ pub(super) fn notifications_pane_key(model: &mut Model, notation: &str) -> Optio
             ));
         }
         Some(Resolved::Act(Action::ResizeMode)) => return Some(super::resize::enter(model)),
-        // See `tree_key`'s matching arm: a follower that re-arms an
+        // See `tree_keys::key`'s matching arm: a follower that re-arms an
         // already-armed prefix is nvim's own doubled `<C-w>`, unarmed
         // and forwarded as the pair.
         Some(Resolved::Pending) if armed_before => {
@@ -1236,172 +1235,6 @@ fn close_windowed_notifications(model: &mut Model) -> Vec<Effect> {
 /// constant.
 const HISTORY_CHROME_ROWS: u16 = 4;
 
-/// Every key the file tree answers, whether it is floating over the buffer
-/// or sitting in a window of its own.
-///
-/// Shared by both placements so a key cannot mean one thing in a float and
-/// another in a tile. The payload of the overlay match that reaches it here
-/// is discarded deliberately: every branch below reaches the tree through
-/// `model.tree_mut()` fresh instead, since a bound `&mut TreeState` would
-/// keep `model` borrowed across the `pop_focused_overlay` and `close_tree`
-/// calls the `<CR>` and `<Esc>` arms need.
-pub(super) fn tree_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
-    // A windowed tree's own `<C-w>` chord is held the same way the
-    // notification stream's is (see `notifications_pane_key`): the prefix
-    // waits here after arming, so a follower this build resolves as its own
-    // resize never leaves nvim mid-chord.
-    let armed_before = model.tree_is_windowed() && model.pending_chord.as_deref() == Some("<C-w>");
-    // Ahead of the tree's own keys and resolved through the one
-    // shared set, so neither sidebar can drift onto a key the
-    // other does not answer (see [`take_binding`]).
-    match take_binding(model, notation) {
-        Some(Resolved::Act(Action::Resize(direction))) => {
-            if !model.resize_tree(direction.widens()) {
-                return Some(Vec::new());
-            }
-            model.dirty = true;
-            return Some(resize_windowed_tree(model));
-        }
-        Some(Resolved::Act(Action::ResizeMode)) => return Some(super::resize::enter(model)),
-        // The composer's line break is the agent panel's alone,
-        // and the tree answers it the way it answers any key no
-        // binding of its own names.
-        Some(Resolved::Act(Action::ComposerNewline)) => {}
-        // The chord's first key waits here, moving no selection and
-        // closing no sidebar; the follower that completes nothing falls
-        // straight through to the arms below on its own next pass. A
-        // follower that re-arms an already-armed prefix is nvim's own
-        // doubled `<C-w>` (next window): the resolver re-arms
-        // `pending_chord` for muscle memory, but this pane owns no share
-        // for either tap to step, so the pair is unarmed and forwarded as
-        // nvim's own chord.
-        Some(Resolved::Pending) if armed_before => {
-            return Some(super::hand_off::window_command(model, notation));
-        }
-        Some(Resolved::Pending) => return Some(Vec::new()),
-        None => {}
-    }
-    if armed_before {
-        return Some(super::hand_off::window_command(model, notation));
-    }
-    Some(match notation {
-        // leaving a windowed tree is leaving its window, and the tile
-        // stands: nvim's own layout is what put it there, and a key that
-        // dissolved a window the user split for themselves would be view
-        // undoing a window command
-        "<Esc>" if model.tree_is_windowed() => {
-            vec![Effect::Rpc(RpcCall::FocusPreviousWindow)]
-        }
-        "<Esc>" => {
-            model.pop_focused_overlay();
-            model.dirty = true;
-            vec![Effect::TreeClose]
-        }
-        "<Down>" => super::image::tree_step(model, 1),
-        "<Up>" => super::image::tree_step(model, -1),
-        // a directory toggles in place; a leaf's path is
-        // opened through RPC, since nvim owns the buffer
-        // this creates. A floating sidebar closes on the
-        // same keypress, matching a picker selection's own
-        // close-on-open behavior, and a windowed one stays,
-        // the way a tiled sidebar does everywhere else
-        "<CR>" => {
-            let to_open = model.tree_mut().and_then(|t| {
-                let entry = t.selected_entry()?;
-                if entry.is_dir {
-                    if let Some(idx) = t.view().selected {
-                        t.toggle_expand(idx);
-                    }
-                    None
-                } else {
-                    t.selected_path()
-                }
-            });
-            model.dirty = true;
-            let Some(path) = to_open else {
-                return Some(Vec::new());
-            };
-            if !model.tree_is_windowed() {
-                model.pop_focused_overlay();
-            }
-            let target = OpenTarget { path, line: None };
-            super::open::dispatch(model, vec![target], OpenIn::Current)
-        }
-        // opens the blocked-engine Prompt overlay through
-        // the entry's own RpcCall (`vim.fn.input` primed
-        // with a `kind = "confirm"` `nvim_echo`, see
-        // `RpcCall::TreeCreatePrompt`'s doc), with no local
-        // input state of its own: the reply routes back as
-        // `Msg::TreeCreatePromptReply` and resolves the
-        // actual file write from there, once nvim has
-        // answered. Any selection, including none at all
-        // (an empty tree), can create -- `TreeCreatePromptReply`
-        // resolves the target directory from whatever is
-        // selected at reply time (see its arm below), since
-        // nothing about the tree's selection can move while
-        // this prompt holds focus.
-        "a" => {
-            let Some(t) = model.tree_mut() else {
-                return Some(Vec::new());
-            };
-            let generation = t.generation();
-            vec![Effect::Rpc(RpcCall::TreeCreatePrompt { generation })]
-        }
-        // renaming a directory has no backing effect --
-        // `RpcCall::RenameFile` and the `Effect::Tree*File`
-        // pair are file-only by their own doc contracts --
-        // so a directory selection is a silent no-op here:
-        // a prompt's answer would have nothing to act on.
-        "r" => {
-            let Some(t) = model.tree_mut() else {
-                return Some(Vec::new());
-            };
-            let Some(entry) = t.selected_entry() else {
-                return Some(Vec::new());
-            };
-            if entry.is_dir {
-                return Some(Vec::new());
-            }
-            let current_name = entry
-                .path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let Some(old_path) = t.selected_path() else {
-                return Some(Vec::new());
-            };
-            let generation = t.generation();
-            vec![Effect::Rpc(RpcCall::TreeRenamePrompt {
-                generation,
-                old_path: path_to_wire(&old_path),
-                current_name,
-            })]
-        }
-        // same file-only restriction as "r", for the same
-        // reason.
-        "d" => {
-            let Some(t) = model.tree_mut() else {
-                return Some(Vec::new());
-            };
-            let Some(entry) = t.selected_entry() else {
-                return Some(Vec::new());
-            };
-            if entry.is_dir {
-                return Some(Vec::new());
-            }
-            let Some(path) = t.selected_path() else {
-                return Some(Vec::new());
-            };
-            let generation = t.generation();
-            vec![Effect::Rpc(RpcCall::TreeDeleteConfirm {
-                generation,
-                path: path_to_wire(&path),
-            })]
-        }
-        _ => return None,
-    })
-}
-
 /// Every key this overlay answers, with what the docs page says about it.
 ///
 /// The one list: [`message_history_key`] matches these notations and
@@ -1419,11 +1252,17 @@ pub(super) fn tree_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>>
 #[cfg(test)]
 pub(crate) const HISTORY_KEYS: &[(&str, &str)] = &[
     ("j", "select the next entry"),
+    ("<Down>", "select the next entry"),
     ("k", "select the previous entry"),
+    ("<Up>", "select the previous entry"),
     ("<C-d>", "select half a screen further down"),
     ("<C-u>", "select half a screen further up"),
+    ("<PageDown>", "select a screen further down"),
+    ("<PageUp>", "select a screen further up"),
     ("gg", "select the newest entry"),
+    ("<Home>", "select the newest entry"),
     ("G", "select the oldest entry"),
+    ("<End>", "select the oldest entry"),
     (
         "y",
         "copy the selected entry verbatim, to the system clipboard and over OSC 52",
@@ -1481,32 +1320,39 @@ pub(super) fn message_history_key(model: &mut Model, notation: &str) -> Option<V
         }
         _ => {}
     }
-    let page = history_page(model);
+    let key = super::list_keys::plain(notation, armed)?;
+    // a `g` beginning a key sequence waits for it first, and comes back to
+    // `history_held_key` when none follows
+    if key == ListKey::ArmG && super::route::begins_a_sequence(model, notation) {
+        return None;
+    }
+    let shown = history_shown(model);
     let Some(state) = history_mut(model) else {
         return Some(Vec::new());
     };
-    let moved = match notation {
-        "j" => state.move_selection(1),
-        "k" => state.move_selection(-1),
-        "<C-d>" => state.move_selection(page),
-        "<C-u>" => state.move_selection(-page),
-        "g" if armed => state.select(0),
-        "g" => {
+    let moved = match key {
+        ListKey::Move(to) => state.move_selection(to.delta(shown)),
+        ListKey::ArmG => {
             state.arm_g();
             false
         }
-        "G" => state.select(usize::MAX),
-        _ => return None,
     };
     model.dirty |= moved;
     Some(Vec::new())
 }
 
-/// The half-page `<C-d>`/`<C-u>` move, derived from the open overlay's own
-/// painted height rather than a fixed number, so a page is half of what the
-/// user can actually see. Floored at one: a frame with no room for entries
-/// at all still moves the selection rather than swallowing the key.
-fn history_page(model: &Model) -> isize {
+/// Answers a `g` that [`message_history_key`] let a key sequence try first,
+/// once none followed it: the first `g` of a `gg`.
+pub(super) fn history_held_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
+    let state = history_mut(model).filter(|_| notation == "g")?;
+    state.arm_g();
+    Some(Vec::new())
+}
+
+/// The rows the open history shows: its window's height in a window of
+/// its own, and its framed box less [`HISTORY_CHROME_ROWS`] while it
+/// floats.
+fn history_shown(model: &Model) -> usize {
     let rows = if model.notifications_is_windowed() {
         model
             .engine
@@ -1521,9 +1367,7 @@ fn history_page(model: &Model) -> isize {
                 .saturating_sub(HISTORY_CHROME_ROWS)
         })
     };
-    isize::try_from(rows.div_ceil(2))
-        .unwrap_or(isize::MAX)
-        .max(1)
+    usize::from(rows)
 }
 
 /// The open history overlay's state, wherever it sits: on top of the

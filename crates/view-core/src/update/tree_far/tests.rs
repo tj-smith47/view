@@ -775,3 +775,34 @@ fn a_session_with_no_named_root_takes_the_first_answer_as_its_root() {
     assert_eq!(m.remote_root.as_deref(), Some("/home/u/src"));
     assert_eq!(root_asked_on_reopen(&mut m), "/home/u/src");
 }
+
+/// A page in a far tree whose listing was cut moves by the rows its frame
+/// shows above the line saying so.
+#[test]
+fn a_page_in_a_cut_far_listing_moves_by_the_rows_above_its_footer() {
+    let mut m = remote_model(None);
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 80,
+            height: 24,
+        },
+    );
+    let _ = toggle_tree(&mut m);
+    let current = generation(&mut m);
+    let names: Vec<String> = (0..60).map(|i| format!("f{i:02}.rs")).collect();
+    let paths: Vec<(&str, bool)> = names.iter().map(|name| (name.as_str(), false)).collect();
+    let _ = answer(&mut m, listing(current, "/srv/app", &paths, true));
+    let height = m
+        .focused_overlay()
+        .map(|overlay| m.overlay_rect(overlay).height)
+        .expect("the tree floats");
+    assert!(height > 4, "a {height}-row frame shows too little to page");
+    let _ = update(&mut m, key("<PageDown>"));
+    let shown = usize::from(height) - 2 - 1;
+    assert_eq!(
+        m.tree_mut().expect("the tree is open").view().selected,
+        Some(shown),
+        "the two border rows and the footer row come off the {height}"
+    );
+}
