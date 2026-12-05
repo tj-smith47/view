@@ -1,0 +1,4 @@
+#!/bin/sh
+# A stand-in for npm, for tests that need a program of that name on PATH.
+# Nothing runs it.
+exit 1

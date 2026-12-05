@@ -96,6 +96,19 @@ impl MediaMode {
             _ => None,
         }
     }
+
+    /// Whether media opened under this mode plays in a tile: `pane_available`
+    /// says the in-pane player can run on this host, and `player` is
+    /// `[media] player`. `auto` takes the tile only for the default `mpv`,
+    /// since the tile is libmpv and another player is asked for by name.
+    #[must_use]
+    pub fn plays_in_tile(self, pane_available: bool, player: &Path) -> bool {
+        match self {
+            Self::Pane => pane_available,
+            Self::Auto => pane_available && player == Path::new("mpv"),
+            Self::Handoff => false,
+        }
+    }
 }
 
 /// The extensions a picture is named by, lowercase. [`classify`] matches
@@ -132,6 +145,17 @@ pub fn names_a_path(program: &Path) -> bool {
     program.components().count() > 1
 }
 
+/// What a person is told when `player`, `[media] player`, is no program a
+/// start can run: a path that is not there, or a name no `PATH` search finds.
+#[must_use]
+pub fn missing_player_notice(player: &Path) -> String {
+    if names_a_path(player) {
+        format!("{} not found; set [media] player", player.display())
+    } else {
+        format!("{} not found on PATH; set [media] player", player.display())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +176,18 @@ mod tests {
         assert_eq!(classify(Path::new("png"), &cfg), OpenKind::Text);
         assert_eq!(classify(Path::new(".png"), &cfg), OpenKind::Text);
         assert_eq!(classify(Path::new("notes.md"), &cfg), OpenKind::Text);
+    }
+
+    #[test]
+    fn media_plays_in_a_tile_only_where_the_mode_and_the_player_allow_it() {
+        let mpv = Path::new("mpv");
+        let other = Path::new("vlc");
+        assert!(MediaMode::Auto.plays_in_tile(true, mpv));
+        assert!(!MediaMode::Auto.plays_in_tile(true, other));
+        assert!(!MediaMode::Auto.plays_in_tile(false, mpv));
+        assert!(MediaMode::Pane.plays_in_tile(true, other));
+        assert!(!MediaMode::Pane.plays_in_tile(false, mpv));
+        assert!(!MediaMode::Handoff.plays_in_tile(true, mpv));
     }
 
     #[test]

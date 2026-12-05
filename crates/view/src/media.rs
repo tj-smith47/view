@@ -248,6 +248,18 @@ impl Screen for Term {
     }
 }
 
+/// The video output the full-screen player is told to draw with on a
+/// terminal that does or does not speak the kitty graphics protocol:
+/// mpv's `kitty`, which draws pixels, or its `tct`, which draws in text
+/// cells.
+pub(crate) fn video_output(kitty_graphics: bool) -> &'static str {
+    if kitty_graphics {
+        "kitty"
+    } else {
+        "tct"
+    }
+}
+
 /// The player's command line: the video output the terminal can show, the
 /// options that keep it to the files it is given, the sound outputs `audio`
 /// names where it names any, then every path after `--`, so a file named
@@ -260,11 +272,7 @@ fn player_command(
 ) -> Command {
     let mut command = Command::new(player);
     command
-        .arg(if kitty_graphics {
-            "--vo=kitty"
-        } else {
-            "--vo=tct"
-        })
+        .arg(format!("--vo={}", video_output(kitty_graphics)))
         .args(
             pane::CONTAINED
                 .iter()
@@ -274,6 +282,21 @@ fn player_command(
         .arg("--")
         .args(paths);
     command
+}
+
+/// Whether `player` is no program a start could run, searched for on
+/// `path_var` with `path_ext` when it is a bare name.
+pub(crate) fn player_missing(
+    player: &Path,
+    path_var: Option<&OsStr>,
+    path_ext: Option<&OsStr>,
+) -> bool {
+    match crate::on_path::resolve_program(player, path_var, path_ext) {
+        crate::on_path::Presence::Found => false,
+        crate::on_path::Presence::Absent => true,
+        // a named path is undetermined only when it is no file
+        crate::on_path::Presence::Undetermined => names_a_path(player),
+    }
 }
 
 /// What [`start`] did once the screen was handed over.
@@ -295,13 +318,7 @@ fn start<S: Screen>(
     (path_var, path_ext): (Option<&OsStr>, Option<&OsStr>),
     tx: &LoopSender,
 ) -> Result<Started, LoanOutcome> {
-    let missing = match crate::on_path::resolve_program(player, path_var, path_ext) {
-        crate::on_path::Presence::Found => false,
-        crate::on_path::Presence::Absent => true,
-        // a named path is undetermined only when it is no file
-        crate::on_path::Presence::Undetermined => names_a_path(player),
-    };
-    if missing {
+    if player_missing(player, path_var, path_ext) {
         return Err(LoanOutcome::PlayerMissing {
             player: player.to_path_buf(),
         });

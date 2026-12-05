@@ -153,10 +153,7 @@ pub enum ProvisionError {
     /// JavaScript cannot run without an interpreter, and failing here says
     /// so directly instead of letting the eventual `Command::new("node")`
     /// fail with a bare "not found".
-    #[error(
-        "node was not found on PATH; the claude-code adapter runs under Node.js. Install \
-         Node.js (https://nodejs.org) and ensure `node` is on PATH, then retry"
-    )]
+    #[error("{}, then retry", NODE_REMEDY)]
     NodeNotFound,
     /// The extracted package declares runtime dependencies and `npm` was not
     /// on `PATH` to install them. Its own variant rather than a reuse of
@@ -164,10 +161,7 @@ pub enum ProvisionError {
     /// tarball or a version manager shim with no `npm` beside it, and
     /// telling that host to install Node.js again is a remedy that does
     /// nothing.
-    #[error(
-        "npm was not found on PATH; the claude-code adapter's own dependencies are installed \
-         with it. Ensure the `npm` that ships with Node.js is on PATH, then retry"
-    )]
+    #[error("{}, then retry", NPM_REMEDY)]
     NpmNotFound,
     /// The pinned lockfile and the pin itself disagree -- a row whose
     /// package declares dependencies with no lockfile beside it, or a
@@ -296,6 +290,30 @@ const _: () = {
 /// it.
 fn lookup(id: &str) -> Option<&'static AdapterPin> {
     ADAPTERS.iter().find(|pin| pin.id == id)
+}
+
+/// What a host with no `node` on `PATH` is told: why the adapter needs it
+/// and how to install it. [`ProvisionError::NodeNotFound`] is this sentence
+/// with a retry clause after it.
+pub const NODE_REMEDY: &str = "node was not found on PATH; the claude-code adapter runs under \
+     Node.js. Install Node.js (https://nodejs.org) and ensure `node` is on PATH";
+
+/// What a host with no `npm` on `PATH` is told: why the adapter needs it
+/// and where it comes from. [`ProvisionError::NpmNotFound`] is this sentence
+/// with a retry clause after it.
+pub const NPM_REMEDY: &str = "npm was not found on PATH; the claude-code adapter's own \
+     dependencies are installed with it. Ensure the `npm` that ships with Node.js is on PATH";
+
+/// The npm package `ensure_adapter(id)` would download, as its pinned
+/// tarball's file name spells it, without touching the network or the
+/// filesystem.
+#[must_use]
+pub fn pinned_package(id: &str) -> Option<&'static str> {
+    let pin = lookup(id)?;
+    let file = pin.url_template.rsplit('/').next()?;
+    file.strip_suffix(".tgz")?
+        .strip_suffix(pin.version)?
+        .strip_suffix('-')
 }
 
 /// The pinned version `ensure_adapter(id)` would provision, without
@@ -1246,6 +1264,25 @@ mod tests {
             encoder.finish().expect("finish gzip");
         }
         gz_bytes
+    }
+
+    #[test]
+    fn the_pinned_package_is_named_by_its_tarball() {
+        assert_eq!(pinned_package("claude-code"), Some("claude-agent-acp"));
+        assert_eq!(pinned_package("no-such-agent"), None);
+    }
+
+    #[test]
+    fn a_missing_runtime_is_its_remedy_and_a_retry() {
+        assert_eq!(
+            ProvisionError::NodeNotFound.to_string(),
+            "node was not found on PATH; the claude-code adapter runs under Node.js. Install \
+             Node.js (https://nodejs.org) and ensure `node` is on PATH, then retry"
+        );
+        assert_eq!(
+            ProvisionError::NpmNotFound.to_string(),
+            format!("{NPM_REMEDY}, then retry")
+        );
     }
 
     #[test]

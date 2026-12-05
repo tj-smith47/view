@@ -196,6 +196,19 @@ pub fn run_view(
     args: &[&std::ffi::OsStr],
     budget: Duration,
 ) -> std::process::Output {
+    run_view_with(home, wrapper, args, budget, &[])
+}
+
+/// [`run_view`] with each of `vars` set for the run, after the variables
+/// it clears.
+#[cfg(unix)]
+pub fn run_view_with(
+    home: &ScratchDir,
+    wrapper: Option<&str>,
+    args: &[&std::ffi::OsStr],
+    budget: Duration,
+    vars: &[(&str, &std::ffi::OsStr)],
+) -> std::process::Output {
     let view = env!("CARGO_BIN_EXE_view");
     let mut cmd = match wrapper {
         Some(wrapper) => {
@@ -223,6 +236,9 @@ pub fn run_view(
         let path = home.join(dir);
         std::fs::create_dir_all(&path).unwrap();
         cmd.env(name, path);
+    }
+    for (name, value) in vars {
+        cmd.env(name, value);
     }
     // a session of its own has no controlling terminal, so a run that looks
     // for one through `/dev/tty` finds none whatever terminal the test

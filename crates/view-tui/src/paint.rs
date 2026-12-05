@@ -17,6 +17,7 @@ use view_surface::{overlay::BorderSet, Layer, LayerKind, Rect, Surface};
 mod emit;
 mod hints;
 pub(crate) mod image;
+pub use image::draws_pixels;
 mod kitty_diacritics;
 mod layers;
 mod panes;

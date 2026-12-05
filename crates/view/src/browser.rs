@@ -14,10 +14,12 @@ pub(crate) mod input;
 #[cfg(unix)]
 pub(crate) mod run;
 
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use view_core::msg::{BrowserCall, Msg};
+use view_native::browser::detect::Detection;
 use view_native::config::BrowserProfile;
 
 use crate::wake::LoopSender;
@@ -165,6 +167,51 @@ impl Drop for StopsTheBrowser {
     }
 }
 
+/// The browser the tile would drive with `configured` as `[browser]
+/// binary`, searched for the way [`detection_in`] searches with this
+/// process's `PATH`, home directory and user.
+pub(crate) fn detection(configured: Option<&Path>) -> Detection {
+    let path_var = std::env::var_os("PATH");
+    let home = std::env::home_dir();
+    #[cfg(unix)]
+    let euid_is_root = rustix::process::geteuid().is_root();
+    #[cfg(not(unix))]
+    let euid_is_root = false;
+    detection_in(
+        configured,
+        path_var.as_deref(),
+        home.as_deref(),
+        euid_is_root,
+    )
+}
+
+/// The browser the tile would drive with `configured` as `[browser]
+/// binary`: searched for on `path_var` and, on macOS, in the application
+/// folders and the ones under `home`, and refused when `euid_is_root`.
+pub(crate) fn detection_in(
+    configured: Option<&Path>,
+    path_var: Option<&OsStr>,
+    home: Option<&Path>,
+    euid_is_root: bool,
+) -> Detection {
+    let user = home.map(|home| home.join("Applications"));
+    let mut roots: Vec<&Path> = Vec::new();
+    if cfg!(target_os = "macos") {
+        roots.push(Path::new("/Applications"));
+        roots.extend(user.as_deref());
+    }
+    view_native::browser::detect::detect(configured, path_var, &roots, euid_is_root)
+}
+
+/// What the tile says in place of starting a browser when `detection`
+/// found none it can run.
+pub(crate) fn refusal(detection: &Detection) -> String {
+    view_native::browser::detect::notice(detection).unwrap_or_else(|| {
+        "view: no Chromium-family browser found. Install chromium or set [browser] binary"
+            .to_owned()
+    })
+}
+
 /// Where a run's messages go: the loop's channel, refusing a message only
 /// while it is full.
 #[cfg(unix)]
@@ -185,29 +232,10 @@ fn sink(tx: Option<LoopSender>) -> run::Sink {
 /// run's own thread, since a search of `PATH` can wait on a hung mount.
 #[cfg(unix)]
 fn find() -> Result<run::Launch, String> {
-    use std::path::Path;
-    use view_native::browser::detect::{detect, notice, Detection};
-
     let (configured, profile) = CONFIG.get().cloned().unwrap_or_default();
-    let user = std::env::home_dir().map(|home| home.join("Applications"));
-    let mut roots: Vec<&Path> = Vec::new();
-    if cfg!(target_os = "macos") {
-        roots.push(Path::new("/Applications"));
-        roots.extend(user.as_deref());
-    }
-    let path_var = std::env::var_os("PATH");
-    let euid_is_root = rustix::process::geteuid().is_root();
-    let detection = detect(
-        configured.as_deref(),
-        path_var.as_deref(),
-        &roots,
-        euid_is_root,
-    );
+    let detection = detection(configured.as_deref());
     let Detection::Found { path, confinement } = detection else {
-        return Err(notice(&detection).unwrap_or_else(|| {
-            "view: no Chromium-family browser found. Install chromium or set [browser] binary"
-                .to_owned()
-        }));
+        return Err(refusal(&detection));
     };
     let state = view_native::paths::state_dir().ok_or_else(|| {
         "view: the browser has no folder for its profile; set XDG_STATE_HOME or HOME".to_owned()

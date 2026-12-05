@@ -7,11 +7,20 @@ use anyhow::{Context, Result};
 use view_core::config::Source;
 use view_core::model::{TermCaps, Tier};
 use view_engine::process::{Engine, EngineConfig};
+use view_native::browser::detect::Detection;
 use view_native::config::{NativeConfigError, ResolvedConfig};
 use view_tui::terminal::Term;
 use view_tui::tiers::{CapsSource, Fallback};
 
 use super::Part;
+
+mod tiles;
+mod variables;
+
+pub(crate) use tiles::{
+    printable_notice, printable_url, Adapter, AgentFacts, Libmpv, Machine, MediaFacts, Named,
+};
+pub(crate) use variables::{Shows, State, VariableFacts};
 
 /// The engine version this release is built and tested against, as
 /// `.engine-pin` names it.
@@ -33,6 +42,15 @@ pub(crate) struct Facts {
     pub(crate) engine: Option<EngineFacts>,
     /// The terminal's capabilities.
     pub(crate) terminal: TerminalFacts,
+    /// The agent, or `None` where the report leaves it out.
+    pub(crate) agent: Option<AgentFacts>,
+    /// The media player, or `None` where the report leaves it out.
+    pub(crate) media: Option<MediaFacts>,
+    /// The browser the tile would drive, or `None` where the report leaves
+    /// it out.
+    pub(crate) browser: Option<Detection>,
+    /// Every variable view reads, and whether it is set.
+    pub(crate) variables: Vec<VariableFacts>,
 }
 
 /// The config file this run read, if any.
@@ -189,6 +207,7 @@ pub(crate) fn standalone(
     config_error: Option<&NativeConfigError>,
     part: Option<Part>,
 ) -> Facts {
+    let wanted = |section: Part| part.is_none_or(|named| named == section);
     let terminal = terminal(resolved);
     let file = match (cli.clean, config_path, config_error) {
         (true, _, _) => ConfigFile::Clean,
@@ -201,21 +220,43 @@ pub(crate) fn standalone(
         (false, Some(path), None) if path.exists() => ConfigFile::Read(path.to_path_buf()),
         (false, Some(path), None) => ConfigFile::Absent(path.to_path_buf()),
     };
-    let ai = view_ai::AiConfig::resolve(config_path, cli.clean).map_err(|err| err.to_string());
+    let ai = view_ai::AiConfig::resolve(config_path, cli.clean).map_err(|err| ai_error_line(&err));
+    let agent_config = ai.clone().unwrap_or_default();
+    let unreadable = ai.as_ref().err().cloned();
     let kitty_kbd = (terminal.source != CapsSource::Assumed).then_some(terminal.caps.kitty_kbd);
     let mut config = config_facts(file, resolved, kitty_kbd, ai);
     if config_error.is_some() {
         // the same file, so its own error already says why
         config.ai_error = None;
     }
+    let var = |name: &str| std::env::var_os(name);
+    #[cfg(unix)]
+    let root = rustix::process::geteuid().is_root();
+    #[cfg(not(unix))]
+    let root = false;
+    let machine = Machine {
+        var: &var,
+        home: std::env::home_dir(),
+        root,
+        pipewire: Path::new(crate::media::pane::SYSTEM_PIPEWIRE),
+    };
     Facts {
         version: crate::VERSION,
-        home: std::env::home_dir(),
+        home: machine.home.clone(),
         config,
-        engine: matches!(part, None | Some(Part::Engine)).then(|| engine(cli, resolved)),
+        engine: wanted(Part::Engine).then(|| engine(cli, resolved)),
         terminal,
+        agent: wanted(Part::Ai)
+            .then(|| tiles::agent(&machine, agent_config.agent_spec(), unreadable)),
+        media: wanted(Part::Media)
+            .then(|| tiles::media(&machine, resolved, Libmpv::on_this_host())),
+        browser: wanted(Part::Browser).then(|| tiles::browser(&machine, resolved)),
+        variables: variables::variables(&var),
     }
 }
+
+/// The config keys whose value is a URL, which can carry a credential.
+const URL_KEYS: [&str; 1] = ["browser.home"];
 
 /// The config facts for `file` and `resolved`, with the desktop modifier
 /// decided by `kitty_kbd` and `[ai]` as `ai` answered it. `kitty_kbd` is
@@ -239,16 +280,29 @@ pub(crate) fn config_facts(
         ai_config.enabled(),
         ai_config.fleet(),
     );
+    let agent = Named::of(ai_config.agent_spec()).shown();
     keys.extend(
         ai_config
             .rows()
             .into_iter()
             .map(|(table, key, value, source)| KeyRow {
                 name: format!("{table}.{key}"),
-                value,
+                // the agent's command line can carry a credential, so only
+                // what the report may print of it is kept
+                value: if (table, key) == ("ai", "agent") {
+                    agent.clone()
+                } else {
+                    value
+                },
                 source,
             }),
     );
+    for row in keys
+        .iter_mut()
+        .filter(|row| URL_KEYS.contains(&row.name.as_str()))
+    {
+        row.value = printable_url(&row.value);
+    }
     let order: Vec<String> = view_native::config::keys()
         .iter()
         .map(|key| format!("{}.{}", key.table, key.key))
@@ -261,6 +315,7 @@ pub(crate) fn config_facts(
         .cloned()
         .chain(held_notices)
         .chain(modifier_notice.filter(|_| kitty_kbd.is_some()))
+        .map(|notice| printable_notice(&notice))
         .collect();
     ConfigFacts {
         file,
@@ -321,20 +376,36 @@ fn held_rows_apart(
 fn config_error_line(err: &NativeConfigError) -> String {
     match err {
         NativeConfigError::ParseFile { source, .. } => {
-            // the first line names the line and column, and the lines after
-            // it quote the file and point at the column
-            let full = source.to_string();
-            let position = full.lines().next().unwrap_or_default();
-            let message: Vec<&str> = source
-                .message()
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .collect();
-            format!("{position}: {}", message.join(", "))
+            parse_error_line(&source.to_string(), source.message())
         }
         err => err.to_string(),
     }
+}
+
+/// `err`, why `[ai]` could not be read, on one line the way
+/// [`config_error_line`] writes a parse error, so no line of the file is
+/// quoted.
+fn ai_error_line(err: &view_ai::AiConfigError) -> String {
+    match err {
+        view_ai::AiConfigError::ParseFile { source, .. } | view_ai::AiConfigError::Toml(source) => {
+            parse_error_line(&source.to_string(), source.message())
+        }
+        err => err.to_string(),
+    }
+}
+
+/// A TOML parse error printed as `full`, with `message` its own words, on
+/// one line: the position from the first line of `full`, then the message.
+/// The lines after the first quote the file and point at the column, and
+/// a quoted line can hold a credential.
+fn parse_error_line(full: &str, message: &str) -> String {
+    let position = full.lines().next().unwrap_or_default();
+    let message: Vec<&str> = message
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    format!("{position}: {}", message.join(", "))
 }
 
 /// The terminal's capabilities: asked the way `--print-caps` asks wherever
@@ -471,6 +542,8 @@ fn handshake(cfg: EngineConfig) -> Result<EngineVersion, StartFailure> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+    use std::ffi::OsString;
+
     use view_test_support::ScratchDir;
 
     use super::*;
@@ -511,6 +584,173 @@ mod tests {
             .unwrap();
         assert_eq!(modifier.value, "super (kitty keyboard protocol)");
         assert_eq!(facts.ai_error.as_deref(), Some("bad [ai]"));
+    }
+
+    /// The production code of `path`, comments and literals blanked.
+    fn production(path: &std::path::Path) -> String {
+        use view_test_support::rust_source::{blank_non_code, without_test_modules};
+        let source = std::fs::read_to_string(path).unwrap();
+        blank_non_code(&without_test_modules(&source))
+    }
+
+    /// The facts no test can drive: whether libmpv is on this host and
+    /// opens is the host loader's answer, and whether the adapter is
+    /// installed is read from the platform's cache folder, so each is held
+    /// to the call the session makes by reading the doctor's source.
+    #[test]
+    fn the_facts_no_test_can_drive_call_what_the_session_calls() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let tiles = production(&crates.join("view/src/doctor/facts/tiles.rs"));
+        for call in [
+            "crate::media::pane::installed()",
+            "crate::media::pane::library_api_version()",
+            "view_ai::adapter_is_ready(id)",
+        ] {
+            assert!(tiles.contains(call), "the doctor does not call {call}");
+        }
+        let main = production(&crates.join("view/src/main.rs"));
+        assert!(main.contains("media::pane::installed()"), "main.rs");
+        let pane = production(&crates.join("view/src/media/pane.rs"));
+        assert!(pane.contains("library().map(Lib::api_version)"), "pane.rs");
+        let worker = production(&crates.join("view/src/ai_worker.rs"));
+        assert!(worker.contains("adapter_is_ready("), "ai_worker.rs");
+        let mut deciding = Vec::new();
+        for dir in ["view/src", "view-native/src"] {
+            let mut stack = vec![crates.join(dir)];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.extension().is_some_and(|ext| ext == "rs")
+                        && production(&path).contains("detect::detect(")
+                    {
+                        deciding.push(path);
+                    }
+                }
+            }
+        }
+        assert_eq!(deciding.len(), 1, "{deciding:?}");
+        assert!(deciding[0].ends_with("view/src/browser.rs"), "{deciding:?}");
+    }
+
+    /// The text that stands in for a credential in every planted value.
+    const MARKER: &str = "PLANTED-7f3a";
+
+    /// A full report and a `view doctor config` listing for the config file
+    /// `toml` and the environment `vars`, resolved the way a run resolves
+    /// them.
+    fn printed(toml: &str, vars: &[(&str, String)]) -> [String; 2] {
+        use view_native::config::{resolve_with, Overrides, ViewConfig};
+        let dir = ScratchDir::new("doctor-planted").unwrap();
+        let path = dir.join("view.toml");
+        std::fs::write(&path, toml).unwrap();
+        let env = |name: &str| {
+            vars.iter()
+                .find(|(set, _)| *set == name)
+                .map(|(_, value)| value.clone())
+        };
+        let os_env = |name: &str| env(name).map(OsString::from);
+        let (file, error) = match ViewConfig::load(Some(&path)) {
+            Ok(file) => (file, None),
+            Err(err) => (ViewConfig::defaults(), Some(err)),
+        };
+        let resolved = resolve_with(&file, &Overrides::default(), &env);
+        let ai = view_ai::AiConfig::resolve_with(Some(&path), false, &env)
+            .map_err(|err| ai_error_line(&err));
+        let spec = ai.clone().unwrap_or_default().agent_spec().clone();
+        let unreadable = ai.as_ref().err().cloned();
+        let config_file = match &error {
+            Some(err) => ConfigFile::Unreadable {
+                path: path.clone(),
+                error: config_error_line(err),
+                syntax: true,
+            },
+            None => ConfigFile::Read(path.clone()),
+        };
+        let nowhere = dir.join("pipewire");
+        let machine = Machine {
+            var: &os_env,
+            home: Some(PathBuf::from("/home/ada")),
+            root: false,
+            pipewire: &nowhere,
+        };
+        let facts = Facts {
+            version: "0.1.0",
+            home: machine.home.clone(),
+            config: config_facts(config_file, &resolved, Some(false), ai),
+            engine: None,
+            terminal: TerminalFacts {
+                asked: Asked::NoTerminal,
+                caps: TermCaps::from_probe(false, false, false),
+                source: CapsSource::Assumed,
+                source_label: "assumed".to_owned(),
+                variables: Vec::new(),
+            },
+            agent: Some(tiles::agent(&machine, &spec, unreadable)),
+            media: Some(tiles::media(&machine, &resolved, Libmpv::Absent)),
+            browser: Some(tiles::browser(&machine, &resolved)),
+            variables: variables::variables(&os_env),
+        };
+        [None, Some(Part::Config)]
+            .map(|part| super::super::render::text(&super::super::rows::report(&facts, part)))
+    }
+
+    #[test]
+    fn a_planted_credential_never_reaches_a_printed_report() {
+        let file = format!(
+            "[browser]\nhome = \"https://example.com/p?token={MARKER}#{MARKER}\"\n\
+             \n[ai]\nagent = [\"my-agent\", \"--api-key\", \"{MARKER}\"]\n"
+        );
+        let env = [
+            ("VIEW_AI_AGENT", format!("my-agent --token {MARKER}")),
+            ("VIEW_BROWSER_HOME", format!("https://u:{MARKER}@h/")),
+            ("PIPEWIRE_REMOTE", format!("/run/{MARKER}")),
+            ("SSH_CONNECTION", format!("10.0.0.1 {MARKER}")),
+        ];
+        let broken = format!("[ai]\nagent = [\"my-agent\", \"{MARKER}\"\n");
+        let wrong_type = format!("[ai]\nagent = {{ key = \"{MARKER}\" }}\n");
+        let userinfo = format!("[browser]\nhome = \"https://ada:{MARKER}@example.com/\"\n");
+        for (toml, vars) in [
+            (file.as_str(), &[][..]),
+            (file.as_str(), &env[..]),
+            ("", &env[..]),
+            (broken.as_str(), &[][..]),
+            (wrong_type.as_str(), &[][..]),
+            (userinfo.as_str(), &[][..]),
+        ] {
+            for text in printed(toml, vars) {
+                assert!(!text.contains(MARKER), "{toml} {vars:?}:\n{text}");
+            }
+        }
+        let [full, keys] = printed(&file, &[]);
+        assert!(full.contains("my-agent (and 2 arguments)"), "{full}");
+        assert!(
+            keys.contains("https://example.com/p (credentials and query left out)"),
+            "{keys}"
+        );
+    }
+
+    #[test]
+    fn a_planted_escape_or_newline_never_reaches_a_printed_report() {
+        let file = "[media]\nplayer = \"/opt/\\u001b[31mmpv\\nPROBLEM  forged\"\n\n\
+                    [browser]\nbinary = \"/opt/\\u001b]0;title\\u0007chromium\"\n\n\
+                    [ai]\nagent = [\"\\u001b[2Jagent\\nPROBLEM  forged\", \"--acp\"]\n";
+        let env = [
+            ("VIEW_LOG", "/tmp/\u{1b}[31mlog\nPROBLEM  forged".to_owned()),
+            ("TERM", "xterm\u{1b}[2J".to_owned()),
+        ];
+        for text in printed(file, &env) {
+            assert!(
+                !text.chars().any(|c| c.is_control() && c != '\n'),
+                "{text:?}"
+            );
+            assert!(
+                text.lines()
+                    .all(|line| !line.trim_start().starts_with("PROBLEM  forged")),
+                "{text}"
+            );
+        }
     }
 
     #[test]

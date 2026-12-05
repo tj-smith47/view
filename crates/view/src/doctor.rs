@@ -22,11 +22,28 @@ pub(crate) enum Part {
     Terminal,
     /// The native features and what they take over.
     Features,
+    /// The agent, the runtime it needs and the protocol view speaks.
+    Ai,
+    /// The media player and the sound outputs it tries.
+    Media,
+    /// The browser the browser tile drives.
+    Browser,
+    /// The environment variables view reads.
+    Variables,
 }
 
 impl Part {
     /// Every section, in the order the report prints them.
-    pub(crate) const ALL: [Self; 4] = [Self::Config, Self::Engine, Self::Terminal, Self::Features];
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Config,
+        Self::Engine,
+        Self::Terminal,
+        Self::Features,
+        Self::Ai,
+        Self::Media,
+        Self::Browser,
+        Self::Variables,
+    ];
 
     /// The word that names the section.
     pub(crate) const fn word(self) -> &'static str {
@@ -35,6 +52,10 @@ impl Part {
             Self::Engine => "engine",
             Self::Terminal => "terminal",
             Self::Features => "features",
+            Self::Ai => "ai",
+            Self::Media => "media",
+            Self::Browser => "browser",
+            Self::Variables => "variables",
         }
     }
 
@@ -45,6 +66,10 @@ impl Part {
             Self::Engine => "Engine",
             Self::Terminal => "Terminal",
             Self::Features => "Features",
+            Self::Ai => "AI",
+            Self::Media => "Media",
+            Self::Browser => "Browser",
+            Self::Variables => "Variables",
         }
     }
 }

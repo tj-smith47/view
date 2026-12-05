@@ -14,6 +14,10 @@ use super::facts::{
 };
 use super::{Part, Report, Row, Section, Seen, Verdict};
 
+mod agent;
+mod tiles;
+mod variables;
+
 /// What a notice's row says to do about it, after the notice itself.
 const NOTICE_HINT: &str = "Change or remove the setting it names";
 
@@ -39,6 +43,25 @@ pub(crate) fn report(facts: &Facts, part: Option<Part>) -> Report {
     if wanted(Part::Features) {
         sections.push(features(facts));
     }
+    if let Some(agent) = facts.agent.as_ref().filter(|_| wanted(Part::Ai)) {
+        sections.push(agent::section(facts, agent));
+    }
+    if let Some(media) = facts.media.as_ref().filter(|_| wanted(Part::Media)) {
+        sections.push(tiles::media(facts, media));
+    }
+    if let Some(browser) = facts.browser.as_ref().filter(|_| wanted(Part::Browser)) {
+        sections.push(tiles::browser(facts, browser));
+    }
+    if wanted(Part::Variables) {
+        let problems: Vec<&Row> = sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .filter(|row| row.verdict == Some(Verdict::Problem))
+            .collect();
+        let named = |name: &str| problems.iter().any(|row| names(row, name));
+        let section = variables::section(facts, part == Some(Part::Variables), &named);
+        sections.push(section);
+    }
     if part.is_none() {
         sections.push(try_section(facts));
     }
@@ -46,6 +69,20 @@ pub(crate) fn report(facts: &Facts, part: Option<Part>) -> Report {
         title: format!("view {} doctor", facts.version),
         sections,
     }
+}
+
+/// Whether `row` names the variable `name` as a word of its own.
+fn names(row: &Row, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    [Some(&row.value), row.hint.as_ref(), row.command.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|text| {
+            text.match_indices(name).any(|(at, _)| {
+                !text[..at].chars().next_back().is_some_and(word)
+                    && !text[at + name.len()..].chars().next().is_some_and(word)
+            })
+        })
 }
 
 /// A row observed with `verdict`, carrying no source and no hint.
@@ -92,8 +129,10 @@ impl Row {
     }
 }
 
-/// `path` with the home directory written `~`.
+/// `path` with the home directory written `~`. A home that is the root or
+/// empty rewrites nothing, since every path would read as under it.
 fn tilde(path: &Path, home: Option<&Path>) -> String {
+    let home = home.filter(|home| home.parent().is_some());
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~/{}", rest.display()),
@@ -525,8 +564,9 @@ mod tests {
     use view_tui::tiers::CapsSource;
 
     use super::super::facts::{
-        config_facts, Asked, Chosen, ConfigFacts, ConfigFile, EngineFacts, EngineVersion, KeyRow,
-        StartFailure, TerminalFacts,
+        config_facts, Adapter, AgentFacts, Asked, Chosen, ConfigFacts, ConfigFile, EngineFacts,
+        EngineVersion, KeyRow, Libmpv, MediaFacts, Named, Shows, StartFailure, State,
+        TerminalFacts, VariableFacts,
     };
     use super::super::render::text;
     use super::super::{Row, Seen, Verdict};
@@ -564,7 +604,7 @@ mod tests {
     /// A machine with a release bundle under the home directory, a config
     /// file setting one key and a variable setting another, in a terminal
     /// that answered and shows no pixels.
-    fn sample() -> Facts {
+    pub(super) fn sample() -> Facts {
         use Source::{Derived, Env, File};
         let bundled = under_home(".local/view/libexec/view/nvim");
         Facts {
@@ -589,6 +629,15 @@ mod tests {
                         "super (kitty keyboard protocol)",
                         Derived,
                     ),
+                    key("media.enabled", "true", Derived),
+                    key("media.player", "mpv", Derived),
+                    key("media.mode", "auto", Derived),
+                    key("media.audio_output", "auto", Derived),
+                    key("browser.enabled", "true", Derived),
+                    key("browser.binary", "searched", Derived),
+                    key("browser.profile", "ephemeral", Derived),
+                    key("ai.enabled", "true", Derived),
+                    key("ai.agent", "claude-code", Derived),
                 ],
                 notices: Vec::new(),
                 ai_error: None,
@@ -609,6 +658,51 @@ mod tests {
                 source_label: "probed".to_owned(),
                 variables: vec![("truecolor".to_owned(), "COLORTERM".to_owned())],
             },
+            agent: Some(AgentFacts {
+                named: Named::Id("claude-code".to_owned()),
+                adapter: Some(Adapter::Pinned {
+                    package: "claude-agent-acp",
+                    version: "0.81.2",
+                    ready: false,
+                }),
+                program: None,
+                runtime: view_ai::RuntimePresence::new(
+                    Some(PathBuf::from("/usr/bin/node")),
+                    Some(PathBuf::from("/usr/bin/npm")),
+                ),
+                unreadable: None,
+            }),
+            media: Some(MediaFacts {
+                player: Some(PathBuf::from("/usr/bin/mpv")),
+                libmpv: Libmpv::Opened { major: 2, minor: 5 },
+                in_tile: true,
+                sound: Some("pulse,alsa,oss,jack,sndio,sdl,openal".to_owned()),
+                sound_named: false,
+            }),
+            browser: Some(view_native::browser::detect::Detection::Found {
+                path: PathBuf::from("/usr/bin/chromium"),
+                confinement: None,
+            }),
+            variables: vec![
+                VariableFacts {
+                    name: "HOME".to_owned(),
+                    shows: Shows::Value,
+                    everyday: true,
+                    state: State::Value(HOME.to_owned()),
+                },
+                VariableFacts {
+                    name: "TERM".to_owned(),
+                    shows: Shows::Value,
+                    everyday: true,
+                    state: State::Value("xterm-kitty".to_owned()),
+                },
+                VariableFacts {
+                    name: "VIEW_LOG".to_owned(),
+                    shows: Shows::Value,
+                    everyday: false,
+                    state: State::Value(format!("{HOME}/view.log")),
+                },
+            ],
         }
     }
 
@@ -626,7 +720,7 @@ mod tests {
         facts
     }
 
-    fn section<'a>(report: &'a Report, title: &str) -> &'a [Row] {
+    pub(super) fn section<'a>(report: &'a Report, title: &str) -> &'a [Row] {
         &report
             .sections
             .iter()
@@ -635,7 +729,7 @@ mod tests {
             .rows
     }
 
-    fn labelled<'a>(rows: &'a [Row], label: &str) -> &'a Row {
+    pub(super) fn labelled<'a>(rows: &'a [Row], label: &str) -> &'a Row {
         rows.iter()
             .find(|row| row.label == label)
             .unwrap_or_else(|| panic!("no {label} row in {rows:#?}"))
@@ -660,6 +754,21 @@ mod tests {
             .iter()
             .map(|key| format!("{}.{}", key.table, key.key))
             .collect()
+    }
+
+    #[test]
+    fn a_path_under_home_prints_with_a_tilde_unless_home_is_the_root_or_empty() {
+        let home = Path::new(HOME);
+        assert_eq!(tilde(&under_home("bin/agent"), Some(home)), "~/bin/agent");
+        assert_eq!(tilde(home, Some(home)), "~");
+        assert_eq!(tilde(Path::new("/usr/bin/mpv"), Some(home)), "/usr/bin/mpv");
+        for home in ["/", ""] {
+            assert_eq!(
+                tilde(Path::new("/usr/bin/mpv"), Some(Path::new(home))),
+                "/usr/bin/mpv",
+                "{home:?}"
+            );
+        }
     }
 
     #[test]
@@ -1315,7 +1424,7 @@ Config
   ok       ui.panes               tiles                            config file
   ok       native.tree            false                            VIEW_NATIVE_TREE
   ok       keys.desktop_modifier  super (kitty keyboard protocol)  default
-           9 other keys are at their defaults: view doctor config lists them
+           18 other keys are at their defaults: view doctor config lists them
 
 Engine
   ok       editor        ~/.local/view/libexec/view/nvim  bundled
@@ -1349,6 +1458,35 @@ Features
            to give a feature back to your plugins, write native.<name> = false
            at the top of view.toml, above any [table] line. For example:
            native.picker = false
+
+AI
+  ok       agent     claude-code  default
+  note     adapter   claude-agent-acp 0.81.2, not on this machine yet
+           view fetches it on first use: the first time the agent panel opens
+           (<leader>ai or :View ai toggle), view downloads the adapter and
+           installs its packages with npm
+  ok       node      /usr/bin/node
+  ok       npm       /usr/bin/npm
+  ok       protocol  view speaks ACP version 1
+
+Media
+  ok       player    /usr/bin/mpv                          default
+  ok       libmpv    client API 2.5
+  ok       plays in  a tile                                default  predicted
+  ok       video     half blocks                                    predicted
+  note     sound     pulse,alsa,oss,jack,sndio,sdl,openal  default
+           no PipeWire server is running, so the player tries these outputs in
+           order. If you hear nothing, name yours in view.toml:
+             [media] audio_output = "pulse"
+
+Browser
+  ok       browser  /usr/bin/chromium  default
+  ok       page     half blocks        predicted
+  ok       profile  ephemeral          default
+
+Variables
+  ok       VIEW_LOG  ~/view.log
+           view doctor variables lists every variable view reads
 
 Try
   view without your config:

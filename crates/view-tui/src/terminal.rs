@@ -1258,7 +1258,7 @@ impl Term {
         // answers a key carries no picture's bytes ahead of its cells, and
         // the first frame of a stream leaves its cells blank for the length
         // of that one pass
-        if model.caps.kitty_graphics {
+        if crate::paint::draws_pixels(model.caps) {
             let shown = crate::paint::image::shown(
                 &self.shadow,
                 surface,

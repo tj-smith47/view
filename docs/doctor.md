@@ -1,8 +1,9 @@
 # view doctor
 
 `view doctor` lists what view finds on this machine: the config it reads, the
-editor it runs, what the terminal can show and which of view's own features are
-on. Each row that needs attention carries the line that fixes it.
+editor it runs, what the terminal can show, which of view's own features are
+on, the agent, the media player, the browser and the environment variables view
+reads. Each row that needs attention carries the line that fixes it.
 
 ```sh
 view doctor
@@ -35,8 +36,12 @@ One word after `doctor` prints one section:
 | `engine` | the editor view runs, its version and its profile |
 | `terminal` | what the terminal can show |
 | `features` | the parts of the screen view draws, each on or off |
+| `ai` | the agent, what it needs to run and the protocol view speaks |
+| `media` | the player, libmpv, where video plays and the sound outputs |
+| `browser` | the browser the browser tile starts |
+| `variables` | every environment variable view reads |
 
-With no word, the report prints all four and then the Try lines. Any other word
+With no word, the report prints all eight and then the Try lines. Any other word
 is refused with the list above, and the run exits with status 2.
 
 ## Verdicts
@@ -131,6 +136,88 @@ native.picker = false
 panes = "tiles"
 ```
 
+## AI
+
+| Row | What it means | What to do |
+|---|---|---|
+| `[ai]` | the `[ai]` table could not be read, with the parser's reason | a `PROBLEM`: until the table is fixed, view uses the default agent |
+| `agent` | the agent `[ai] agent` names, or `off` | a `PROBLEM` means this build has no agent by that name, or the program of the command `[ai] agent` gives is not on `PATH` |
+| `adapter` | the adapter package the agent runs through, its pinned version, and whether it is already on this machine | a `note` says it is not yet: view fetches it the first time the agent panel opens, and installs its packages with npm |
+| `node` | where Node.js is, which the claude-code agent runs under | a `PROBLEM` means it is missing: install Node.js and put `node` on `PATH`, or turn the agent off with `[ai] enabled = false` |
+| `npm` | where npm is, which installs the adapter's packages | a `PROBLEM` while the adapter is not installed yet. Once it is installed, view needs no npm |
+| `protocol` | the version of the Agent Client Protocol view speaks | |
+
+`view doctor ai` downloads and installs nothing, and starts no agent. An agent
+given as a command line needs no `node` or `npm`, and the report leaves those
+rows out for it. A command line prints as its program and the number of
+arguments after it, such as `my-agent (and 2 arguments)`: an argument can be a
+key or a token.
+
+```text
+AI
+  ok       agent     claude-code  default
+  note     adapter   claude-agent-acp 0.81.2, not on this machine yet
+           view fetches it on first use: the first time the agent panel opens
+           (<leader>ai or :View ai toggle), view downloads the adapter and
+           installs its packages with npm
+  ok       node      /home/linuxbrew/.linuxbrew/bin/node
+  ok       npm       /home/linuxbrew/.linuxbrew/bin/npm
+  ok       protocol  view speaks ACP version 1
+```
+
+## Media
+
+| Row | What it means | What to do |
+|---|---|---|
+| `player` | the program `[media] player` names, found on `PATH` | a `note` when media plays in a tile, since only the full-screen player needs it. A `warn` when media plays full screen: audio and video do not play until you install mpv or name another player |
+| `libmpv` | the library a video tile plays through, with the client API version it speaks | a `note` says it is missing and videos play full screen. A `warn` gives the reason it could not be opened, and videos play full screen |
+| `plays in` | `a tile` or `the whole screen`, from `[media] mode` and libmpv | a `note` under `[media] mode = "pane"` without libmpv: install libmpv, or write `[media] mode = "auto"` |
+| `video` | in a tile, `pixels` in a terminal that speaks the kitty graphics protocol and `half blocks` elsewhere. Full screen, `pixels` or `text cells` for mpv, and the video output view starts any other player with | |
+| `sound` | the sound outputs the player tries, or `the player's own order` | a `note` says no PipeWire server is running and the player tries the listed outputs in order. If you hear nothing, name yours, such as `[media] audio_output = "pulse"` |
+
+`[media] enabled = false` turns the section into one row, `off`.
+
+## Browser
+
+| Row | What it means | What to do |
+|---|---|---|
+| `browser` | the browser the browser tile starts, from `[browser] binary` or a search of `PATH` | the line under a `warn` or a `note` starts with what the tile itself shows. A browser view did not find comes with the line that names one, `[browser] binary = "/usr/bin/chromium"`, and every `warn` says that `[browser] enabled = false` turns the tile off |
+| `page` | `pixels` or `half blocks`, how the tile draws the page in this terminal | |
+| `profile` | `ephemeral` or `persistent`, from `[browser] profile` | |
+
+## Variables
+
+`view doctor variables` lists every variable view reads, with `not set` beside
+the ones this run does not carry. The full report lists the variables that are
+set and that your setup gave view. `PATH`, `HOME`, `USER`, `LOGNAME`,
+`USERPROFILE`, `TERM` and `LANG` are set on every login, so the full report
+lists them only when a `PROBLEM` row names one of them.
+
+What a row prints:
+
+| Variable | Row |
+|---|---|
+| `HOME` | the folder, written out whole |
+| `PATH`, `LD_LIBRARY_PATH`, `TERMINFO_DIRS` | the folders it lists, with your home folder written `~` |
+| a single path, a word or a number | the value, with your home folder written `~` |
+| a config key's variable | `set`. The key's row in the Config section shows the value |
+| one that can hold a list, a command line, a web address or a password | `set` |
+| one that only view's own tests and benchmarks read | listed when it is set, as a `note` |
+| a value holding a control character | `set` |
+
+The same rules hold in every section. A value from your config or your
+environment that holds a control character prints as `set`. The `ai.agent` row
+prints a command line as its program and the number of its arguments. The
+`browser.home` row, and a notice that quotes an address, print the address
+without a user, a password, a query or a fragment.
+
+```text
+Variables
+  ok       XDG_CACHE_HOME   ~/.cache
+  ok       XDG_CONFIG_HOME  ~/.config
+           view doctor variables lists every variable view reads
+```
+
 ## Try
 
 Three commands, always printed with the whole report:
@@ -143,8 +230,9 @@ Three commands, always printed with the whole report:
 
 ## Sample
 
-A run in a terminal that answers none of the capability questions, on a Linux
-machine with `nvim` on `PATH` and no config file:
+A run as a normal user in a terminal that answers none of the capability
+questions, on a Linux machine with `nvim`, `node`, `npm` and `mpv` on `PATH`,
+libmpv installed, no Chromium and no config file:
 
 ```text
 view 0.0.1 doctor
@@ -184,6 +272,41 @@ Features
            at the top of view.toml, above any [table] line. For example:
            native.picker = false
 
+AI
+  ok       agent     claude-code  default
+  note     adapter   claude-agent-acp 0.81.2, not on this machine yet
+           view fetches it on first use: the first time the agent panel opens
+           (<leader>ai or :View ai toggle), view downloads the adapter and
+           installs its packages with npm
+  ok       node      /home/linuxbrew/.linuxbrew/bin/node
+  ok       npm       /home/linuxbrew/.linuxbrew/bin/npm
+  ok       protocol  view speaks ACP version 1
+
+Media
+  ok       player    /usr/bin/mpv                          default
+  ok       libmpv    client API 2.5
+  ok       plays in  a tile                                default  predicted
+  ok       video     half blocks                                    predicted
+  note     sound     pulse,alsa,oss,jack,sndio,sdl,openal  default
+           no PipeWire server is running, so the player tries these outputs in
+           order. If you hear nothing, name yours in view.toml:
+             [media] audio_output = "pulse"
+
+Browser
+  warn     browser  not found  default
+           no Chromium-family browser found (searched chromium,
+           chromium-browser, google-chrome-stable, google-chrome, brave-browser,
+           microsoft-edge-stable). Install chromium or set [browser] binary. If
+           you do not use the browser tile, write [browser] enabled = false in
+           view.toml. To name the browser view starts:
+             [browser] binary = "/usr/bin/chromium"
+  ok       profile  ephemeral  default
+
+Variables
+  ok       XDG_CACHE_HOME   ~/.cache
+  ok       XDG_CONFIG_HOME  ~/.config
+           view doctor variables lists every variable view reads
+
 Try
   view without your config:
     view --clean
@@ -192,7 +315,7 @@ Try
   if a window is drawn in the wrong place (docs/multigrid.md):
     view --single-grid
 
-0 warnings, 0 problems
+1 warning (Browser: browser), 0 problems
 ```
 
 The same run with no terminal at all prints its Terminal section like this:

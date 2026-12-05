@@ -155,9 +155,11 @@ impl From<&Cli> for Overrides {
                   must appear before the first argument meant for nvim: once a token does \
                   not match one of view's flags, every remaining token, a later \
                   view flag included, is forwarded to nvim verbatim.\n\n\
-                  view doctor [config|engine|terminal|features] reports what view finds on \
-                  this machine: the config, the editor, the terminal and the features in \
-                  use, each problem with the line that fixes it. It exits 1 when there is \
+                  view doctor [config|engine|terminal|features|ai|media|browser|variables] \
+                  reports what view finds on this machine: the config, the editor, the \
+                  terminal, the features in use, the agent, the media player, the browser \
+                  and the environment variables view reads, each problem with the line that \
+                  fixes it. It exits 1 when there is \
                   a problem, and `view doctor config` lists every key. The word doctor \
                   comes first, and view's flags follow it, before or after the section \
                   word. A file named doctor opens with view ./doctor or view -- doctor."
@@ -3106,10 +3108,13 @@ mod tests {
 
     #[test]
     fn a_doctor_usage_error_names_the_doctor_usage() {
-        for line in [&["media"][..], &["config", "engine"], &["--print-caps"]] {
+        for line in [&["plugins"][..], &["config", "engine"], &["--print-caps"]] {
             let said = doctor_refused(line).to_string();
             assert!(
-                said.contains("Usage: view doctor [OPTIONS] [config|engine|terminal|features]"),
+                said.contains(
+                    "Usage: view doctor [OPTIONS] \
+                     [config|engine|terminal|features|ai|media|browser|variables]"
+                ),
                 "{line:?}: {said}"
             );
         }
@@ -3146,7 +3151,10 @@ mod tests {
     #[test]
     fn a_word_after_doctor_that_names_no_section_is_refused_with_the_list() {
         for (line, said_first) in [
-            (&["media"][..], "`media` names no section of view doctor."),
+            (
+                &["plugins"][..],
+                "`plugins` names no section of view doctor.",
+            ),
             (
                 &["config", "engine"],
                 "view doctor takes one section word at most.",
@@ -3159,13 +3167,17 @@ mod tests {
                 &["engine", "notes.md"],
                 "`notes.md` names no section of view doctor.",
             ),
+            (&["agent"], "`agent` names no section of view doctor."),
         ] {
             let err = doctor_refused(line);
             assert_eq!(err.exit_code(), 2, "{line:?}");
             let said = err.to_string();
             assert!(said.contains(said_first), "{line:?}: {said}");
             assert!(
-                said.contains("The sections are config, engine, terminal and features"),
+                said.contains(
+                    "The sections are config, engine, terminal, features, ai, media, \
+                     browser and variables"
+                ),
                 "{said}"
             );
         }

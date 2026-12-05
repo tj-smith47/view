@@ -11,7 +11,9 @@
 //! - The stdin relay really lands piped content in nvim's first buffer via
 //!   `stdin_fd`, the mechanism `ui_attach_with_stdin_relay` arms.
 //! - `view doctor` starts the editor it reports on without running the
-//!   user's config, and exits with the status its report gives.
+//!   user's config, exits with the status its report gives, downloads
+//!   and installs no agent adapter, and prints no credential planted in its
+//!   config file or environment.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -178,11 +180,7 @@ const DOCTOR_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 /// `view doctor` with `args` after it, in `home` with no terminal.
 #[cfg(unix)]
 fn doctor(home: &ScratchDir, args: &[&str]) -> std::process::Output {
-    let args: Vec<&std::ffi::OsStr> = std::iter::once("doctor")
-        .chain(args.iter().copied())
-        .map(std::ffi::OsStr::new)
-        .collect();
-    common::run_view(home, None, &args, DOCTOR_BUDGET)
+    doctor_with(home, args, &[])
 }
 
 /// Whether `report` has a `version` row, and it is no problem: the
@@ -197,11 +195,38 @@ fn has_a_working_version_row(report: &str) -> bool {
     })
 }
 
+/// `view doctor` with `args` after it, in `home` with no terminal and
+/// each of `vars` set.
+#[cfg(unix)]
+fn doctor_with(
+    home: &ScratchDir,
+    args: &[&str],
+    vars: &[(&str, &std::ffi::OsStr)],
+) -> std::process::Output {
+    let args: Vec<&std::ffi::OsStr> = std::iter::once("doctor")
+        .chain(args.iter().copied())
+        .map(std::ffi::OsStr::new)
+        .collect();
+    common::run_view_with(home, None, &args, DOCTOR_BUDGET, vars)
+}
+
+/// This process's `PATH` with the committed folder holding stand-in `node`
+/// and `npm` in front of it, so the agent's runtime is found whatever the
+/// host carries.
+#[cfg(unix)]
+fn path_with_a_runtime() -> std::ffi::OsString {
+    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/test-fixtures/doctor-runtime");
+    let host = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(runtime).chain(std::env::split_paths(&host))).unwrap()
+}
+
 #[cfg(unix)]
 #[test]
 fn view_doctor_prints_every_section_and_exits_zero_on_a_working_setup() {
     let home = ScratchDir::for_sockets("doctor-working").unwrap();
-    let out = doctor(&home, &[]);
+    let path = path_with_a_runtime();
+    let out = doctor_with(&home, &[], &[("PATH", &path)]);
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         out.status.code(),
@@ -209,11 +234,21 @@ fn view_doctor_prints_every_section_and_exits_zero_on_a_working_setup() {
         "{said}{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    for title in ["Config", "Engine", "Terminal", "Features", "Try"] {
+    for title in [
+        "Config",
+        "Engine",
+        "Terminal",
+        "Features",
+        "AI",
+        "Media",
+        "Browser",
+        "Variables",
+        "Try",
+    ] {
         assert!(said.contains(&format!("\n{title}\n")), "no {title}: {said}");
     }
     assert!(has_a_working_version_row(&said), "{said}");
-    assert!(said.trim_end().ends_with(" problems"), "{said}");
+    assert!(said.trim_end().ends_with(" 0 problems"), "{said}");
     assert!(
         out.stderr.is_empty(),
         "{}",
@@ -288,11 +323,11 @@ fn view_doctor_never_runs_the_users_config() {
 #[test]
 fn view_doctor_refuses_a_word_that_names_no_section() {
     let home = ScratchDir::for_sockets("doctor-word").unwrap();
-    let out = doctor(&home, &["media"]);
+    let out = doctor(&home, &["plugins"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{err}");
     assert!(
-        err.contains("`media` names no section of view doctor"),
+        err.contains("`plugins` names no section of view doctor"),
         "{err}"
     );
     assert!(out.stdout.is_empty(), "{:?}", out.stdout);
@@ -332,4 +367,150 @@ fn view_doctor_with_no_terminal_says_so_and_asks_nothing() {
     for never in ["no answer", "assumed"] {
         assert!(!said.contains(never), "{never}: {said}");
     }
+}
+
+/// The sections `view doctor <word>` prints, and nothing else beside them.
+#[cfg(unix)]
+fn sections(report: &str) -> Vec<&str> {
+    report
+        .lines()
+        .filter(|line| line.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_ai_downloads_and_installs_nothing() {
+    let home = ScratchDir::for_sockets("doctor-agent").unwrap();
+    let out = doctor(&home, &["ai"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(sections(&said), ["AI"], "{said}");
+    assert!(
+        said.contains(&format!(
+            "view speaks ACP version {}",
+            view_ai::PROTOCOL_VERSION
+        )),
+        "{said}"
+    );
+    assert!(
+        said.lines()
+            .any(|line| line.contains(" adapter ") && line.ends_with("not on this machine yet")),
+        "{said}"
+    );
+    // the run's cache home is where the adapter would be downloaded to
+    let cached: Vec<_> = std::fs::read_dir(home.join("cache"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(cached.is_empty(), "view doctor wrote {cached:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_ai_on_an_unreadable_ai_table_is_a_problem() {
+    let home = ScratchDir::for_sockets("doctor-ai-broken").unwrap();
+    std::fs::create_dir_all(home.join("config/view")).unwrap();
+    std::fs::write(
+        home.join("config/view/view.toml"),
+        "[ai]\nfleet = \"often\"\n",
+    )
+    .unwrap();
+    let out = doctor(&home, &["ai"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert_eq!(sections(&said), ["AI"], "{said}");
+    let first = said.lines().nth(3).unwrap_or_default();
+    assert!(first.starts_with("  PROBLEM  [ai]"), "{said}");
+    let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("Until it is fixed, view uses the default agent"),
+        "{said}"
+    );
+}
+
+/// The text that stands in for a credential in every planted value.
+#[cfg(unix)]
+const MARKER: &str = "PLANTED-c41e";
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_never_prints_a_planted_credential() {
+    let home = ScratchDir::for_sockets("doctor-secret").unwrap();
+    std::fs::create_dir_all(home.join("config/view")).unwrap();
+    std::fs::write(
+        home.join("config/view/view.toml"),
+        format!(
+            "[browser]\nhome = \"https://example.com/?token={MARKER}\"\n\n\
+             [ai]\nagent = [\"my-agent\", \"--api-key\", \"{MARKER}\"]\n"
+        ),
+    )
+    .unwrap();
+    let agent = format!("my-agent --token {MARKER}");
+    let home_url = format!("https://ada:{MARKER}@example.com/");
+    let from_variables: [(&str, &std::ffi::OsStr); 2] = [
+        ("VIEW_AI_AGENT", agent.as_ref()),
+        ("VIEW_BROWSER_HOME", home_url.as_ref()),
+    ];
+    for vars in [&[][..], &from_variables[..]] {
+        for args in [&[][..], &["config"][..], &["ai"][..], &["variables"][..]] {
+            let out = doctor_with(&home, args, vars);
+            let said = String::from_utf8_lossy(&out.stdout);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !said.contains(MARKER) && !err.contains(MARKER),
+                "{args:?} {vars:?}:\n{said}{err}"
+            );
+        }
+    }
+    let out = doctor_with(&home, &["ai"], &[]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("my-agent not found"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_media_and_browser_print_their_sections_with_no_problem() {
+    for (word, title, first) in [
+        ("media", "Media", "player"),
+        ("browser", "Browser", "browser"),
+    ] {
+        let home = ScratchDir::for_sockets("doctor-tiles").unwrap();
+        let out = doctor(&home, &[word]);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert_eq!(sections(&said), [title], "{said}");
+        assert!(
+            said.lines()
+                .any(|line| line.split_whitespace().nth(1) == Some(first)),
+            "{said}"
+        );
+        assert!(!said.contains('\x1b'), "{said:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn view_doctor_variables_lists_every_config_variable() {
+    let home = ScratchDir::for_sockets("doctor-variables").unwrap();
+    let out = doctor(&home, &["variables"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert_eq!(sections(&said), ["Variables"], "{said}");
+    let row = |name: &str| {
+        said.lines()
+            .find(|line| line.split_whitespace().nth(1) == Some(name))
+            .map(str::to_owned)
+    };
+    for name in common::view_variables() {
+        // the run starts with no config variable set
+        let line = row(&name).unwrap_or_else(|| panic!("{name} is not listed: {said}"));
+        assert!(line.ends_with(" not set"), "{line}");
+    }
+    // the home directory is printed whole, since every `~` stands for it
+    let home_row = row("HOME").unwrap();
+    assert!(
+        home_row.ends_with(&format!(" {}", home.path().display())),
+        "{home_row}"
+    );
+    assert!(row("VIEW_LOG").is_some(), "{said}");
 }

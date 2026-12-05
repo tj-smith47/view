@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::Model;
 use crate::msg::{Effect, LoanOutcome, OpenIn, ReviewOpenTarget, RpcCall, TerminalLoan};
-use crate::native::open::{classify, names_a_path, MediaMode, OpenKind, OpenTarget};
+use crate::native::open::{classify, MediaMode, OpenKind, OpenTarget};
 use crate::native::picker::Picked;
 use crate::native::submit_hold::hold_for_open;
 
@@ -179,14 +179,14 @@ fn play(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> {
             super::dvr::MEDIA_DRAIN_NOTICE.to_owned(),
         );
     }
-    let pane = model.media_pane_available;
-    let mut effects = match model.open.media_mode {
-        MediaMode::Pane if pane => return super::media::open_media(model, paths),
-        MediaMode::Auto if pane && model.open.player == Path::new("mpv") => {
-            return super::media::open_media(model, paths)
-        }
-        MediaMode::Pane => pane_unavailable(model, None),
-        _ => Vec::new(),
+    let mode = model.open.media_mode;
+    if mode.plays_in_tile(model.media_pane_available, &model.open.player) {
+        return super::media::open_media(model, paths);
+    }
+    let mut effects = if mode == MediaMode::Pane {
+        pane_unavailable(model, None)
+    } else {
+        Vec::new()
     };
     effects.push(lend_media(model, paths));
     effects
@@ -248,11 +248,8 @@ pub(super) fn loan_notice(outcome: LoanOutcome) -> Option<String> {
         } => {
             return None;
         }
-        LoanOutcome::PlayerMissing { player } if names_a_path(&player) => {
-            format!("{} not found; set [media] player", player.display())
-        }
         LoanOutcome::PlayerMissing { player } => {
-            format!("{} not found on PATH; set [media] player", player.display())
+            crate::native::open::missing_player_notice(&player)
         }
         LoanOutcome::PlayerFailed(err) => format!("the media player did not start: {err}"),
         LoanOutcome::PaneUnavailable(why) => {

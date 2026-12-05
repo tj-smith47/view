@@ -30,6 +30,14 @@ const LOWER_HALF: &str = "\u{2584}";
 /// a large picture shown small to a constant per cell.
 const SAMPLES: u32 = 4;
 
+/// Whether a picture or a live frame on a terminal with `caps` is drawn in
+/// pixels: the terminal holds it and each cell names it. Otherwise it is
+/// drawn in half blocks.
+#[must_use]
+pub fn draws_pixels(caps: TermCaps) -> bool {
+    caps.kitty_graphics
+}
+
 /// Paints `image` scaled into `area`, on the rows `damage` repaints only.
 ///
 /// With `caps.kitty_graphics` every cell is a placeholder for the picture the
@@ -51,7 +59,7 @@ pub(super) fn paint(
     damage: &Damage,
     buf: &mut Buffer,
 ) {
-    if caps.kitty_graphics {
+    if draws_pixels(caps) {
         paint_placeholders(id, backdrop, area, damage, buf);
     } else {
         paint_picture(image, backdrop, area, damage, buf);

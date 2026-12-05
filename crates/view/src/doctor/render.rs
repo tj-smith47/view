@@ -91,24 +91,28 @@ fn push_section(out: &mut String, section: &Section) {
             Some(verdict) => format!("  {}  ", pad(mark(verdict), MARK_WIDTH)),
             None => " ".repeat(indent),
         };
-        line.push_str(&pad(&row.label, label_width));
+        line.push_str(&pad(shown(&row.label), label_width));
         line.push_str("  ");
+        let value = shown(&row.value);
         match (&row.source, row.seen) {
             (source, Seen::Predicted) => {
-                line.push_str(&pad(&row.value, value_width));
+                line.push_str(&pad(value, value_width));
                 line.push_str("  ");
                 if source_width > 0 {
-                    line.push_str(&pad(source.as_deref().unwrap_or_default(), source_width));
+                    line.push_str(&pad(
+                        shown(source.as_deref().unwrap_or_default()),
+                        source_width,
+                    ));
                     line.push_str("  ");
                 }
                 line.push_str("predicted");
             }
             (Some(source), Seen::Observed) => {
-                line.push_str(&pad(&row.value, value_width));
+                line.push_str(&pad(value, value_width));
                 line.push_str("  ");
-                line.push_str(source);
+                line.push_str(shown(source));
             }
-            (None, Seen::Observed) => line.push_str(&row.value),
+            (None, Seen::Observed) => line.push_str(value),
         }
         out.push_str(line.trim_end());
         out.push('\n');
@@ -116,7 +120,7 @@ fn push_section(out: &mut String, section: &Section) {
             push_wrapped(out, hint, indent);
         }
         if let Some(command) = &row.command {
-            push_indented(out, command, indent + 2);
+            push_indented(out, shown(command), indent + 2);
         }
     }
     if let Some(note) = &section.note {
@@ -124,9 +128,20 @@ fn push_section(out: &mut String, section: &Section) {
     }
 }
 
-/// The display width of the widest of `texts`.
+/// `text` as the report prints it: `set` in place of a text holding a
+/// control character, so a value taken from the environment or a config
+/// file can neither forge a line nor colour the report.
+fn shown(text: &str) -> &str {
+    if text.chars().any(char::is_control) {
+        "set"
+    } else {
+        text
+    }
+}
+
+/// The display width of the widest of `texts`, as they print.
 fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> usize {
-    texts.map(|text| width(text)).max().unwrap_or(0)
+    texts.map(|text| width(shown(text))).max().unwrap_or(0)
 }
 
 /// How many terminal columns `text` takes.
@@ -145,7 +160,7 @@ fn pad(text: &str, columns: usize) -> String {
 fn push_wrapped(out: &mut String, text: &str, indent: usize) {
     let room = LINE_WIDTH.saturating_sub(indent);
     let mut line = String::new();
-    for word in text.split_whitespace() {
+    for word in text.split_whitespace().map(shown) {
         if !line.is_empty() && width(&line) + 1 + width(word) > room {
             push_indented(out, &line, indent);
             line.clear();
@@ -188,7 +203,7 @@ fn tally(report: &Report, verdict: Verdict, noun: &str) -> String {
                 .rows
                 .iter()
                 .filter(move |row| row.verdict == Some(verdict))
-                .map(move |row| format!("{}: {}", section.title, row.label))
+                .map(move |row| format!("{}: {}", section.title, shown(&row.label)))
         })
         .collect();
     let counted = format!("{} {}", named.len(), plural(named.len(), noun));
@@ -794,6 +809,36 @@ Try
 1 warning (Terminal: tmux), 0 problems
 "#;
 
+    #[test]
+    fn a_control_character_never_reaches_the_printed_text() {
+        let planted = Row {
+            hint: Some("a hint \x1b]0;title\x07 here\nPROBLEM  forged row".to_owned()),
+            command: Some("run\x1b[2J".to_owned()),
+            ..from(ok("label", "/opt/\x1b[31mred\nPROBLEM  forged"), "x\x7fy")
+        };
+        let printed = text(&one_section(vec![planted]));
+        assert!(
+            !printed.chars().any(|c| c.is_control() && c != '\n'),
+            "{printed:?}"
+        );
+        assert!(
+            printed
+                .lines()
+                .all(|line| !line.trim_start().starts_with("PROBLEM")),
+            "{printed}"
+        );
+        let row = printed.lines().find(|line| line.contains("label")).unwrap();
+        assert_eq!(
+            row.split_whitespace().collect::<Vec<_>>(),
+            ["ok", "label", "set", "set"]
+        );
+        assert!(
+            printed.contains("a hint set here PROBLEM forged row"),
+            "{printed}"
+        );
+        assert!(printed.contains("\n             set\n"), "{printed}");
+    }
+
     /// The first name in `code` that reads the process's environment, files,
     /// children, network, standard input or clock, or `None`.
     fn process_state_named(code: &str) -> Option<&'static str> {
@@ -807,10 +852,20 @@ Try
                 !before.is_some_and(is_ident) && !(whole && after.is_some_and(is_ident))
             })
         };
+        // the agent's command-line variant is the one `Command` that starts
+        // no process, and it is exempt in that one spelling
+        let named = |name: &str| {
+            code.match_indices(name).any(|(at, _)| {
+                let before = code[..at].chars().next_back();
+                let after = code[at + name.len()..].chars().next();
+                let variant = name == "Command" && code[..at].ends_with("AgentSpec::");
+                !variant && !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+            })
+        };
         SEGMENTS
             .into_iter()
             .find(|segment| found(code, segment, false))
-            .or_else(|| NAMES.into_iter().find(|name| found(code, name, true)))
+            .or_else(|| NAMES.into_iter().find(|name| named(name)))
             .or_else(|| {
                 grouped_std_uses(code)
                     .find_map(|group| GROUPED.into_iter().find(|name| found(group, name, true)))
@@ -849,6 +904,11 @@ Try
             ("let now = SystemTime::now();", "SystemTime"),
             ("let t = Instant::now();", "Instant"),
             ("let c = Command::new(\"nvim\");", "Command"),
+            ("let c = std::process::Command::new(\"nvim\");", "process::"),
+            ("let c = crate::proc::Command::new(\"nvim\");", "Command"),
+            ("let c = proc::Command::new(\"nvim\");", "Command"),
+            ("let spec = MySpec::Command(argv);", "Command"),
+            ("let spec = view_ai::AgentSpecs::Command(argv);", "Command"),
             ("use std::{env, fmt::Write};", "env"),
             ("use std::{fmt, fs};", "fs"),
             ("use std::{io::Write, process};", "process"),
@@ -858,13 +918,15 @@ Try
             assert_eq!(process_state_named(code), Some(name), "{code}");
         }
         let clean = "use std::fmt::Write;\nuse std::{collections::HashMap, fmt};\n\
-                     let commands = 2; let view_env = 3; my_fs::read(); fn instant() {}";
+                     let commands = 2; let view_env = 3; my_fs::read(); fn instant() {}\n\
+                     let spec = AgentSpec::Command(argv);";
         assert_eq!(process_state_named(clean), None);
     }
 
     /// Every source file of the doctor's report and renderer: `doctor.rs` and
-    /// everything under `doctor/` but `facts.rs`, which asks the machine,
-    /// and `cli.rs`, which reads the command line and the config file.
+    /// everything under `doctor/` but `facts.rs` and the `facts/` folder,
+    /// which ask the machine, and `cli.rs`, which reads the command line and
+    /// the config file.
     fn report_sources() -> Vec<PathBuf> {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = vec![src.join("doctor.rs")];
@@ -873,7 +935,9 @@ Try
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    dirs.push(path);
+                    if !path.ends_with("facts") {
+                        dirs.push(path);
+                    }
                 } else if path.extension().is_some_and(|ext| ext == "rs")
                     && path
                         .file_name()
@@ -892,6 +956,12 @@ Try
 
         let files = report_sources();
         assert!(files.iter().any(|path| path.ends_with("doctor/render.rs")));
+        assert!(files
+            .iter()
+            .any(|path| path.ends_with("doctor/rows/tiles.rs")));
+        assert!(!files
+            .iter()
+            .any(|path| path.ends_with("doctor/facts/tiles.rs")));
         for path in files {
             let source = std::fs::read_to_string(&path).unwrap();
             let code = blank_non_code(&without_test_modules(&source));

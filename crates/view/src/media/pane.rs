@@ -86,8 +86,18 @@ pub(crate) fn host_audio_outputs(extra: &[(&str, &str)]) -> Option<String> {
         extra,
         CONFIGURED_AUDIO_OUTPUT.get().and_then(Option::as_deref),
         &|key| std::env::var_os(key),
-        Path::new("/run/pipewire"),
+        Path::new(SYSTEM_PIPEWIRE),
     )
+}
+
+/// The folder a system-wide PipeWire server puts its socket in.
+pub(crate) const SYSTEM_PIPEWIRE: &str = "/run/pipewire";
+
+/// The libmpv client API version the in-pane player would drive, as
+/// `(major, minor)`, opening the library the way the first run does, or the
+/// loader's reason it cannot be opened.
+pub(crate) fn library_api_version() -> Result<(u64, u64), String> {
+    library().map(Lib::api_version)
 }
 
 /// The `ao` a run sets ahead of `extra`, or `None` for mpv's own choice: the
@@ -96,7 +106,7 @@ pub(crate) fn host_audio_outputs(extra: &[(&str, &str)]) -> Option<String> {
 /// system-wide server has its socket. libpipewire can hang for good tearing
 /// down a connection that found no server, about one open in fifty, and the
 /// player stays at 00:00 with it. An `extra` that sets `ao` decides alone.
-fn audio_outputs(
+pub(crate) fn audio_outputs(
     extra: &[(&str, &str)],
     named: Option<&str>,
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,

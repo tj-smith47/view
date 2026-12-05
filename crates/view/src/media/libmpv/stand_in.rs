@@ -120,6 +120,7 @@ static LIB: Lib = Lib {
     render_update,
     render_render,
     render_free,
+    api_version: (2, 0),
 };
 
 fn lock() -> MutexGuard<'static, Option<Script>> {

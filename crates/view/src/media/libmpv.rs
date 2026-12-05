@@ -109,6 +109,15 @@ pub(crate) struct Lib {
     render_update: unsafe extern "C" fn(*mut c_void) -> u64,
     render_render: unsafe extern "C" fn(*mut c_void, *mut RenderParam) -> c_int,
     render_free: unsafe extern "C" fn(*mut c_void),
+    /// The client API version the library reported, as `(major, minor)`.
+    api_version: (u64, u64),
+}
+
+impl Lib {
+    /// The client API version the library reported, as `(major, minor)`.
+    pub(crate) fn api_version(&self) -> (u64, u64) {
+        self.api_version
+    }
 }
 
 /// Opens the first of `names` the platform loader finds that is a libmpv
@@ -199,6 +208,7 @@ fn bind(handle: *mut c_void) -> Result<Lib, String> {
             render_update: symbol(handle, c"mpv_render_context_update")?,
             render_render: symbol(handle, c"mpv_render_context_render")?,
             render_free: symbol(handle, c"mpv_render_context_free")?,
+            api_version: (0, 0),
         };
         (version, lib)
     };
@@ -213,7 +223,10 @@ fn bind(handle: *mut c_void) -> Result<Lib, String> {
             version & 0xffff
         ));
     }
-    Ok(lib)
+    Ok(Lib {
+        api_version: (major, version & 0xffff),
+        ..lib
+    })
 }
 
 /// The address of `name` in `handle`, as the function pointer type `T`.
