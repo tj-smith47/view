@@ -756,6 +756,45 @@ impl PtySession {
         preload: &[u8],
     ) -> Result<Self, OracleError> {
         hermetic_env(&mut cmd)?;
+        Self::open(cmd, cols, rows, policy, preload)
+    }
+
+    /// Spawns `cmd` with every inherited variable removed and `env` alone in
+    /// their place, so the child sees nothing of the host's environment that
+    /// the caller did not name.
+    ///
+    /// For a caller that builds a whole environment of its own, such as a
+    /// person's machine with nothing installed: the hermetic layer
+    /// [`spawn_configured`](Self::spawn_configured) applies points `HOME` and
+    /// the standard-path roots at the harness's shared directories, and
+    /// here every root is the caller's.
+    ///
+    /// # Errors
+    ///
+    /// As [`spawn_configured`](Self::spawn_configured).
+    pub fn spawn_with_only(
+        mut cmd: CommandBuilder,
+        env: &[(OsString, OsString)],
+        cols: u16,
+        rows: u16,
+        policy: QueryPolicy,
+    ) -> Result<Self, OracleError> {
+        cmd.env_clear();
+        for (name, value) in env {
+            cmd.env(name, value);
+        }
+        Self::open(cmd, cols, rows, policy, &[])
+    }
+
+    /// The one place a pty child is spawned, so every `nvim` started in a pty
+    /// listens in a socket directory of its own.
+    fn open(
+        mut cmd: CommandBuilder,
+        cols: u16,
+        rows: u16,
+        policy: QueryPolicy,
+        preload: &[u8],
+    ) -> Result<Self, OracleError> {
         let socket = listen_privately(&mut cmd);
         let pty = native_pty_system();
         let pair = pty

@@ -163,11 +163,7 @@ fn every_nvim_this_tree_starts_listens_where_its_socket_is_removed() {
     );
     assert_eq!(
         spawned,
-        vec![
-            "view-oracle/src/pty.rs:".to_string()
-                + &line_of_spawn_in_funnel(&sources)
-                + ":spawn_preloaded"
-        ],
+        vec!["view-oracle/src/pty.rs:".to_string() + &line_of_spawn_in_funnel(&sources) + ":open"],
         "a `CommandBuilder` spawned outside the pty funnel starts its nvim \
          on the default address"
     );
@@ -176,7 +172,7 @@ fn every_nvim_this_tree_starts_listens_where_its_socket_is_removed() {
         .find(|(name, _)| name == "view-oracle/src/pty.rs")
         .unwrap()
         .1;
-    let (open, close) = function_body(&blank_non_code(funnel), "spawn_preloaded").unwrap();
+    let (open, close) = function_body(&blank_non_code(funnel), "open").unwrap();
     assert!(
         funnel[open..close].contains("listen_privately(&mut cmd)"),
         "the pty funnel no longer gives an nvim a socket of its own"

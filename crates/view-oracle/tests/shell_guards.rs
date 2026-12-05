@@ -696,6 +696,7 @@ fn every_evidence_upload_reads_the_dump_directory() {
 /// that asks the staged binary for its engine pin asks it for the adapter it
 /// ships with in the same arm, so the name the tarball is staged under and
 /// the name the binary reads are proven to agree wherever the binary runs.
+/// The same arm installs the archive the step wrote into an empty folder.
 #[test]
 fn every_release_leg_that_checks_its_engine_checks_its_adapter() {
     let release =
@@ -710,6 +711,9 @@ fn every_release_leg_that_checks_its_engine_checks_its_adapter() {
         required < stage,
         "VIEW_ADAPTER_TARBALL is required only after the stage ran"
     );
+    let archived = release
+        .find("package-bundle.sh archive \"$root\" \"$PWD/$out\"")
+        .expect("the bundle step archives no bundle");
     let mut arms = 0;
     for (at, _) in release.match_indices("--version | head -1 | grep -F \"${ENGINE_PIN#v}\"") {
         let arm = &release[at..];
@@ -718,6 +722,19 @@ fn every_release_leg_that_checks_its_engine_checks_its_adapter() {
             arm.contains("/bin/view${suffix}\" doctor ai)")
                 && arm.contains("grep -F 'bundled with this install' <<<"),
             "an arm checks the engine and not the adapter: {arm}"
+        );
+        assert!(
+            arm.contains(
+                "cargo run --locked -p view-harness --bin install-artifact -- \
+                 --artifact \"$PWD/$out\" --unsigned"
+            ) && archived < at,
+            "an arm checks the engine and does not install the archive it \
+             made into an empty folder with a dev build of the harness: {arm}"
+        );
+        assert!(
+            !arm.contains("--this-machine-only"),
+            "a release arm accepts a bundle that loads libraries from this \
+             runner's own folders: {arm}"
         );
         arms += 1;
     }

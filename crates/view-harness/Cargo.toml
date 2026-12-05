@@ -17,6 +17,10 @@ path = "src/bin/bench.rs"
 name = "rtt-acceptance"
 path = "src/bin/rtt_acceptance.rs"
 
+[[bin]]
+name = "install-artifact"
+path = "src/bin/install_artifact.rs"
+
 [lints]
 workspace = true
 
@@ -29,6 +33,9 @@ serde_json = "1.0.150"
 thiserror = "2.0.18"
 toml = "0.8"
 view-bench = { version = "0.0.1", path = "../view-bench" }
+# for BundledEngine: the install run finds the bundled editor where the
+# binary it installs looks for it
+view-engine = { version = "0.0.1", path = "../view-engine" }
 view-oracle = { version = "0.0.1", path = "../view-oracle" }
 # each bin's `main` prepares the tie before it spawns anything
 view-proc = { version = "0.0.1", path = "../view-proc" }

@@ -130,24 +130,30 @@ jobs:
           bash scripts/package-bundle.sh stage "$TARGET" \
             "target/${TARGET}/release/view${suffix}" "$root"
 
+          bash scripts/package-bundle.sh archive "$root" "$PWD/$out"
+
           # The archive has to carry the pinned engine, not merely have been
           # built by a script that reads the pin. Asked of the staged binary
           # wherever it can answer, which is every leg whose triple is the
           # runner's own architecture. The same binary is asked whether it
           # finds the adapter tarball it ships with, which proves the name
-          # view-fetch-adapter wrote is the name the binary reads. A
-          # cross-built leg checks neither.
+          # view-fetch-adapter wrote is the name the binary reads. Then the
+          # archive itself is unpacked into an empty folder and run with
+          # nothing else on the machine: it starts, passes its own doctor
+          # and edits a file. A cross-built leg checks none of these. The
+          # harness is built with the dev profile, because the release
+          # profile's fat LTO would build most of the workspace a second time.
           ENGINE_PIN=$(cat .engine-pin)
           case "${TARGET}:$(uname -m)" in
             x86_64-*:x86_64 | aarch64-*:arm64 | aarch64-*:aarch64)
               "$root/libexec/view/nvim${suffix}" --version | head -1 | grep -F "${ENGINE_PIN#v}"
               adapter_report=$("$root/bin/view${suffix}" doctor ai)
-              grep -F 'bundled with this install' <<< "$adapter_report" ;;
+              grep -F 'bundled with this install' <<< "$adapter_report"
+              cargo run --locked -p view-harness --bin install-artifact -- --artifact "$PWD/$out" --unsigned ;;
             *)
-              echo "cross-built for ${TARGET}; its engine and adapter check cannot run on $(uname -m)" ;;
+              echo "cross-built for ${TARGET}; its engine, adapter and install checks cannot run on $(uname -m)" ;;
           esac
 
-          bash scripts/package-bundle.sh archive "$root" "$PWD/$out"
           rm -rf "$root" "$root.engine"
 
       - name: Upload the bundle

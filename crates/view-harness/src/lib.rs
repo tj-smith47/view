@@ -19,6 +19,7 @@ pub mod corpus;
 pub mod fixture;
 pub mod fuzz;
 pub mod hang;
+pub mod install;
 pub mod page;
 pub mod remote;
 pub mod results;

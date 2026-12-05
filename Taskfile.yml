@@ -293,6 +293,44 @@ tasks:
     # gate that drifts. The script names the leg it is skipping.
     cmd: bash scripts/acceptance/ai-conformance.sh 2 3 4 5 6 7 8 9
 
+  acceptance:install:
+    desc: Install a release bundle into an empty folder with nothing else on the machine, then check that it starts, passes view doctor and edits a file (task acceptance:install ARTIFACT=path takes an archive; without one it builds and stages a bundle for this host, the engine from VIEW_ENGINE_PREFIX or the pinned download and the adapter from VIEW_ADAPTER_TARBALL or the pinned fetch. A bundle staged from VIEW_ENGINE_PREFIX may load the engine's libraries from that prefix, so the run passes --this-machine-only and prints those libraries as a note)
+    vars:
+      ARTIFACT: '{{.ARTIFACT | default ""}}'
+    cmds:
+      - |
+        set -eu
+        artifact="{{.ARTIFACT}}"
+        built="${CARGO_TARGET_DIR:-$PWD/target}"
+        out="$built/install-artifact"
+        # the unpacked tree and its engine are thousands of files, too many
+        # for the small shared temporary filesystem
+        work="$out/runs"
+        mkdir -p "$work"
+        this_machine=""
+        if [ -z "$artifact" ]; then
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          root="$out/view-local-$target"
+          case "$target" in
+            *-windows-*) suffix=".exe"; artifact="$root.zip" ;;
+            *) suffix=""; artifact="$root.tar.gz" ;;
+          esac
+          for stale in "$root" "$root.engine"; do
+            if [ -d "$stale" ]; then rm -r "$stale"; fi
+          done
+          cargo build --release --locked -p view
+          if [ -n "${VIEW_ENGINE_PREFIX:-}" ]; then this_machine="--this-machine-only"; fi
+          if [ -z "${VIEW_ADAPTER_TARBALL:-}" ]; then
+            VIEW_ADAPTER_TARBALL=$(cargo run --release --locked -p view-ai --bin view-fetch-adapter -- claude-code "$out/adapter")
+          fi
+          VIEW_ADAPTER_TARBALL="$VIEW_ADAPTER_TARBALL" bash scripts/package-bundle.sh stage "$target" "$built/release/view$suffix" "$root"
+          bash scripts/package-bundle.sh archive "$root" "$artifact"
+        fi
+        # an archive published with its signature is checked against it
+        unsigned="--unsigned"
+        if [ -f "$artifact.sig" ]; then unsigned=""; fi
+        cargo run --locked -p view-harness --bin install-artifact -- --artifact "$artifact" --work "$work" $unsigned $this_machine
+
   bench:
     desc: The scenario x fixture measurement matrix (task bench -- --scenario echo --fixture minimal --class dev-linux; --all --record / --gate; --campaign N proposes seats, factors and draws from N gated replicates)
     # the ship guard on the no-speculate arm refuses an optimized build that
