@@ -469,7 +469,9 @@ fn engine_input(model: &mut Model, notation: String) -> Vec<Effect> {
 /// a prompt nvim relays, where nvim's own input loop reads the keys, the
 /// Meta key is sent in the `<Esc>`'s place. At a pending permission the
 /// question keeps the keyboard, and the Meta key answers nothing and types
-/// nothing.
+/// nothing. A floating media tile, and a floating browser in normal mode
+/// with no key pending, whose `<Esc>` would end what it plays or shows,
+/// keep the keyboard and send the Meta key to nvim whole.
 ///
 /// A chord nvim maps to one of view's own verbs goes to nvim whole from
 /// any surface of view's own (see [`forward_invocation`]).
@@ -493,6 +495,9 @@ pub(super) fn route_unescaped(
     }
     match crate::native::keys::escaped_key(&notation) {
         Some(_) if unbound && permission_owns_the_keys(model) => Vec::new(),
+        // the `<Esc>` would stop the music or close the page, so the tile
+        // stays and the Meta key goes on whole, as from a buffer tile
+        Some(_) if unbound && esc_ends_floating_tile(model) => engine_input(model, notation),
         Some(key) if unbound => {
             let mut effects = route_key(model, "<Esc>".to_string(), modal_was_open);
             if let Some(sent) = effects.iter_mut().find_map(|effect| match effect {
@@ -734,11 +739,7 @@ fn forward_invocation(
     if !matches!(model.focus(), Focus::Pane(_))
         && focused_feature(model) != feature
         && !permission_owns_the_keys(model)
-        && !floating_media_focused(model)
-        && !matches!(
-            model.focused_overlay().map(|ov| &ov.kind),
-            Some(OverlayKind::Browser(_))
-        )
+        && !floating_tile_focused(model)
     {
         effects.extend(route_key(model, "<Esc>".to_string(), modal_was_open));
     }
@@ -773,6 +774,31 @@ fn floating_media_focused(model: &Model) -> bool {
         )
 }
 
+/// Whether a floating tile whose `<Esc>` ends what it plays or shows holds
+/// the keyboard: the media tile, whose `<Esc>` stops the music, and the
+/// browser, whose `<Esc>` closes the page.
+fn floating_tile_focused(model: &Model) -> bool {
+    floating_media_focused(model)
+        || matches!(model.focus(), Focus::Native(_))
+            && matches!(
+                model.focused_overlay().map(|ov| &ov.kind),
+                Some(OverlayKind::Browser(_))
+            )
+}
+
+/// Whether the floating tile holding the keyboard is one its `<Esc>` would
+/// end: the media tile, and the browser in normal mode with no key
+/// pending. In insert, address and hint mode the browser's `<Esc>` leaves
+/// that mode, and behind a pending key it drops the key.
+fn esc_ends_floating_tile(model: &Model) -> bool {
+    floating_media_focused(model)
+        || floating_tile_focused(model)
+            && super::browser::browser(model).is_some_and(|state| {
+                state.mode() == crate::native::browser_view::BrowseMode::Normal
+                    && state.pending().is_none()
+            })
+}
+
 /// The feature whose floating surface holds the keyboard.
 fn focused_feature(model: &Model) -> Option<&'static str> {
     match model.focused_overlay().map(|ov| &ov.kind)? {
@@ -793,5 +819,175 @@ mod tests {
     fn the_media_tile_holds_the_keyboard_and_the_palette_does_not() {
         assert!(!engine_takes_keys(Focus::Pane(NativeSurface::Media)));
         assert!(engine_takes_keys(Focus::Pane(NativeSurface::Palette)));
+    }
+
+    /// A key no binding claims leaves a floating media tile playing and a
+    /// floating browser tile open, in every modifier form a terminal sends:
+    /// Meta and Alt, which arrive as the bytes of `<Esc>` and the key and go
+    /// on to nvim whole, Super, Ctrl on a letter, and function keys bare and
+    /// modified. That holds where the tile's `<Esc>` would end it: the media
+    /// tile, and the browser in normal mode with no key pending. In insert,
+    /// address and hint mode, and behind a pending key, the browser's
+    /// `<Esc>` ends only that, so a Meta key is read as its `<Esc>` there as
+    /// from any surface of view's own, and the tile stays.
+    #[test]
+    fn an_unbound_modified_key_ends_no_floating_tile() {
+        use crate::msg::{BrowserCall, Key, MediaCall};
+        use crate::native::browser_view::BrowseMode;
+        use crate::native::open::{MediaMode, OpenConfig};
+        const KEYS: &[&str] = &[
+            "<M-x>", "<M-z>", "<M-:>", "<M-q>", "<A-x>", "<A-j>", "<D-x>", "<D-q>", "<C-x>",
+            "<C-g>", "<F5>", "<F12>", "<S-F3>", "<M-F5>", "<C-F2>",
+        ];
+        fn resized() -> Msg {
+            Msg::Resized {
+                width: 80,
+                height: 24,
+            }
+        }
+        let media_tile = || {
+            let mut m = Model::new();
+            m.open = OpenConfig {
+                media: true,
+                media_mode: MediaMode::Pane,
+                ..OpenConfig::default()
+            };
+            m.media_pane_available = true;
+            let _ = crate::update::update(&mut m, resized());
+            let _ = crate::update::update(
+                &mut m,
+                Msg::OpenPaths {
+                    paths: vec!["a.flac".into()],
+                },
+            );
+            m
+        };
+        let browser_tile = |mode: Option<BrowseMode>| {
+            let mut m = Model::new();
+            let _ = crate::update::update(&mut m, resized());
+            let _ = crate::update::update(
+                &mut m,
+                Msg::FeatureInvoke {
+                    generation: None,
+                    feature: "browser".to_owned(),
+                    verb: "open docs.rs".to_owned(),
+                },
+            );
+            let state = m.overlays_mut().iter_mut().find_map(|o| match &mut o.kind {
+                OverlayKind::Browser(state) => Some(state),
+                _ => None,
+            });
+            if let Some(state) = state {
+                match mode {
+                    Some(mode) => {
+                        let _ = state.set_mode(mode);
+                    }
+                    None => state.arm('g'),
+                }
+            }
+            m
+        };
+        let browser_open = |m: &Model| {
+            m.overlays()
+                .iter()
+                .any(|o| matches!(o.kind, OverlayKind::Browser(_)))
+        };
+        // the tile, whether its `<Esc>` ends it, and the fixture
+        type Fixture = Box<dyn Fn() -> Model>;
+        let tiles: [(&str, bool, Fixture); 6] = [
+            ("media", true, Box::new(media_tile)),
+            (
+                "browser",
+                true,
+                Box::new(move || browser_tile(Some(BrowseMode::Normal))),
+            ),
+            (
+                "browser insert",
+                false,
+                Box::new(move || browser_tile(Some(BrowseMode::Insert))),
+            ),
+            (
+                "browser address",
+                false,
+                Box::new(move || browser_tile(Some(BrowseMode::Address))),
+            ),
+            (
+                "browser hints",
+                false,
+                Box::new(move || browser_tile(Some(BrowseMode::Hints))),
+            ),
+            (
+                "browser pending",
+                false,
+                Box::new(move || browser_tile(None)),
+            ),
+        ];
+        for (tile, ended_by_esc, fixture) in &tiles {
+            for key in KEYS {
+                let mut m = fixture();
+                let open = |m: &Model| {
+                    if *tile == "media" {
+                        super::super::media::media(m).is_some()
+                    } else {
+                        browser_open(m)
+                    }
+                };
+                assert!(open(&m) && floating_tile_focused(&m), "{tile}: the fixture");
+                assert_eq!(
+                    esc_ends_floating_tile(&m),
+                    *ended_by_esc,
+                    "{tile}: the fixture"
+                );
+                assert!(
+                    m.key_bindings.resolve(None, key).is_none(),
+                    "{key} is bound"
+                );
+                let press = |m: &mut Model, notation: &str| {
+                    crate::update::update(
+                        m,
+                        Msg::Key(Key {
+                            notation: notation.to_owned(),
+                        }),
+                    )
+                };
+                let stops = |effects: &[Effect]| {
+                    effects.iter().any(|e| {
+                        matches!(
+                            e,
+                            Effect::Media(MediaCall::Stop { .. })
+                                | Effect::Browser(BrowserCall::Stop { .. })
+                        )
+                    })
+                };
+                let effects = press(&mut m, key);
+                let escaped = crate::native::keys::escaped_key(key);
+                if let (Some(bare), false) = (&escaped, ended_by_esc) {
+                    // read as the `<Esc>` and then the key, as before
+                    let mut twin = fixture();
+                    let mut typed = press(&mut twin, "<Esc>");
+                    typed.extend(press(&mut twin, bare));
+                    assert_eq!(stops(&effects), stops(&typed), "{tile} {key}: {effects:?}");
+                    assert_eq!(open(&m), open(&twin), "{tile} {key}");
+                    let modes = |m: &Model| {
+                        super::super::browser::browser(m).map(|s| (s.mode(), s.pending()))
+                    };
+                    assert_eq!(modes(&m), modes(&twin), "{tile} {key}");
+                    continue;
+                }
+                assert!(!stops(&effects), "{tile} {key}: {effects:?}");
+                assert!(open(&m), "{tile} {key}: the tile closed");
+                assert!(floating_tile_focused(&m), "{tile} {key}: the tile let go");
+                if escaped.is_some() {
+                    let sent: Vec<&str> = effects
+                        .iter()
+                        .filter_map(|e| match e {
+                            Effect::Rpc(RpcCall::Input { notation }) => Some(notation.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(sent, [*key], "{tile} {key}: {effects:?}");
+                }
+            }
+        }
     }
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::model::{Focus, Model, OverlayKind};
 use crate::msg::{Effect, ImageUse, RpcCall};
-use crate::native::geometry::{NativeSurface, OverlayBox};
+use crate::native::geometry::NativeSurface;
 use crate::native::image_view::ImageViewState;
 use crate::native::keys::{Action, Resolved};
 use crate::native::open::OpenKind;
@@ -15,7 +15,9 @@ use crate::native::picker::Source;
 use super::open::open_kind;
 use super::picker_keys::media_preview;
 use super::route::take_binding;
-use super::surfaces::{open_native_window, picker_preview_request, resize_windowed_step};
+use super::surfaces::{
+    open_native_window, picker_preview_request, place_tile, resize_windowed_step,
+};
 
 /// What one viewer key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,18 +52,7 @@ pub(super) fn open_viewer(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect>
     if let Some(tree) = model.tree_mut() {
         tree.close_hover();
     }
-    let size = model.surfaces.layout(NativeSurface::Image).size;
-    let geometry = OverlayBox::new(size, size);
-    let prompt_is_topmost = matches!(
-        model.overlays().last().map(|overlay| &overlay.kind),
-        Some(OverlayKind::Prompt(_))
-    );
-    if prompt_is_topmost {
-        model.insert_overlay_beneath_top(geometry, OverlayKind::Image(state));
-    } else {
-        model.push_overlay(geometry, OverlayKind::Image(state));
-    }
-    model.dirty = true;
+    place_tile(model, NativeSurface::Image, OverlayKind::Image(state));
     let mut effects = vec![decode];
     if model.surfaces.windowed(NativeSurface::Image) {
         effects.push(Effect::Rpc(open_native_window(

@@ -33,13 +33,13 @@ const STATUS_PACE: Duration = Duration::from_millis(250);
 /// hangs on its way out is left to the process exit, which ends it.
 pub(crate) const STOP_BOUND: Duration = Duration::from_millis(500);
 
-/// Options every run sets, before the user's mpv config is read and again
-/// after it. The tile's player has no video output until a file has a
-/// picture, when `vo` turns to `libmpv` and draws into memory view owns. It
-/// never touches the terminal view draws on, binds no keys of its own,
-/// opens no IPC socket, and ends when its list does. The user's own scripts
-/// still load, and the terminal options switch off what a script reaches of
-/// the terminal through mpv: its messages, its on-screen text and its keys.
+/// Options every run sets, before the player initializes and again after
+/// it. The tile's player has no video output until a file has a picture,
+/// when `vo` turns to `libmpv` and draws into memory view owns. It never
+/// touches the terminal view draws on, binds no keys of its own, opens no
+/// IPC socket, and ends when its list does. A host with no sound device
+/// still plays the picture and the status line, and the run reports that
+/// it plays without sound.
 const FORCED: &[(&str, &str)] = &[
     ("vo", "null"),
     ("terminal", "no"),
@@ -49,6 +49,7 @@ const FORCED: &[(&str, &str)] = &[
     ("osc", "no"),
     ("idle", "once"),
     ("keep-open", "no"),
+    ("audio-fallback-to-null", "yes"),
 ];
 
 /// Options that keep a player to the files it is given, in the tile and full
@@ -71,6 +72,7 @@ const PLAYLIST_POS: u64 = 6;
 const PLAYLIST_COUNT: u64 = 7;
 const TITLE: u64 = 8;
 const VIDEO: u64 = 9;
+const AUDIO_OUTPUT: u64 = 10;
 
 /// The properties a [`MediaStatus`] is built from, by the id each is
 /// observed under.
@@ -84,6 +86,7 @@ const OBSERVED: &[(u64, &str, Format)] = &[
     (PLAYLIST_COUNT, "playlist-count", Format::Int),
     (TITLE, "metadata/by-key/title", Format::Text),
     (VIDEO, "current-tracks/video/id", Format::Int),
+    (AUDIO_OUTPUT, "current-ao", Format::Text),
 ];
 
 static LIBRARY: OnceLock<Result<Lib, String>> = OnceLock::new();
@@ -223,8 +226,7 @@ pub(crate) struct PaneOptions {
 
 impl PaneOptions {
     /// The options a session runs with: the libmpv the platform loader
-    /// finds, and mpv's own choice of audio output, or the user's from
-    /// their mpv config.
+    /// finds, and mpv's own choice of audio output.
     pub(crate) const SESSION: PaneOptions = PaneOptions {
         library,
         extra: &[],
@@ -601,7 +603,11 @@ fn play(run: &Run<'_>, paths: &[PathBuf], orders: &mpsc::Receiver<Order>) -> Opt
     // declared after the player, so every way out drops it first
     let mut picture: Option<render::Renderer<'_>> = None;
     let mut picture_refused = false;
-    let mut report = Report::new(paths.len());
+    let null_asked = FORCED
+        .iter()
+        .chain(options.extra)
+        .any(|&(name, value)| name == "ao" && value == "null");
+    let mut report = Report::new(paths.len(), null_asked);
     let mut loaded_any = false;
     let mut failure = None;
     let mut held = false;
@@ -691,23 +697,25 @@ fn obey(player: &Player, order: Order, held: &mut bool) {
 /// A player set up for the tile and playing `paths`.
 fn open(lib: &'static Lib, paths: &[PathBuf], options: PaneOptions) -> Result<Player, String> {
     let player = Player::create(lib)?;
+    // mpv reads its config folder while it initializes: `mpv.conf`,
+    // `input.conf` and every script there, `MPV_HOME` and the XDG folder
+    // included. The tile reads none of them
+    player.set_option("config", "no")?;
     let forced = || FORCED.iter().chain(CONTAINED).chain(options.extra);
     for (name, value) in forced() {
         player.set_option(name, value)?;
     }
-    player.set_option("config", "yes")?;
     player.initialize()?;
-    // the user's mpv config is read while the player initializes and can
-    // set any of these, so they are set again; a config that turns the
-    // terminal on has it on until this point, and one that holds it on past
-    // the reset ends the run here, before anything plays
+    // a client option the init sequence revises is set back, and a
+    // terminal still on past the reset ends the run here, before anything
+    // plays
     for (name, value) in forced() {
         let _ = player.set_option(name, value);
     }
     for name in ["terminal", "input-terminal"] {
         if player.flag(name)? {
             return Err(format!(
-                "the mpv config holds {name}=yes, and the tile's player may not use the terminal"
+                "the player has {name}=yes, and the tile's player may not use the terminal"
             ));
         }
     }
@@ -736,18 +744,22 @@ fn path_bytes(path: &Path) -> Vec<u8> {
 struct Report {
     now: MediaStatus,
     heard: bool,
+    /// Whether the run was told to use the null sound output, which then
+    /// says nothing about a missing device.
+    null_asked: bool,
     sent: Option<(MediaStatus, Instant)>,
     /// When a status the sink did not take is offered again.
     retry: Option<Instant>,
 }
 
 impl Report {
-    fn new(count: usize) -> Self {
+    fn new(count: usize, null_asked: bool) -> Self {
         let mut now = MediaStatus::default();
         now.count = count;
         Self {
             now,
             heard: false,
+            null_asked,
             sent: None,
             retry: None,
         }
@@ -774,6 +786,11 @@ impl Report {
             (TITLE, Value::Text(title)) => now.title = title,
             (TITLE, _) => now.title.clear(),
             (VIDEO, value) => now.video = matches!(value, Value::Int(_)),
+            // the output the first file with sound opened: `null` where no
+            // device could be opened and mpv fell back to it
+            (AUDIO_OUTPUT, value) => {
+                now.silent = !self.null_asked && matches!(&value, Value::Text(ao) if ao == "null");
+            }
             _ => {}
         }
     }

@@ -253,6 +253,30 @@ pub(in crate::paint) fn name_of(names: &[TileName], surface: NativeSurface) -> &
         .map_or("", |named| named.name.as_str())
 }
 
+/// The status `names` holds for `surface`'s bottom edge, empty when it
+/// holds none.
+pub(in crate::paint) fn edge_of(names: &[TileName], surface: NativeSurface) -> &str {
+    names
+        .iter()
+        .find(|named| named.surface == surface)
+        .map_or("", |named| named.edge.as_str())
+}
+
+/// Appends the status a native surface's bottom edge carries beside its
+/// window's own segments to `out`, at its widest: the media tile's status
+/// and the browser's address. Nothing for any other surface.
+pub(in crate::paint) fn write_native_edge(model: &Model, surface: NativeSurface, out: &mut String) {
+    let groups = match surface {
+        NativeSurface::Media => media_tile(model).map(|tile| tile.edge_groups(u16::MAX)),
+        NativeSurface::Browser => browser_tile(model).map(|tile| tile.edge_groups(u16::MAX)),
+        _ => None,
+    };
+    for span in groups.iter().flatten().flatten() {
+        out.push_str(&span.text);
+        out.push(' ');
+    }
+}
+
 /// Appends the name a native surface's tile edge carries to `out`: the
 /// agent panel's agent, numbered while a second one runs, or the attention
 /// list's title while it is open; the picture the viewer shows; the file

@@ -9320,6 +9320,9 @@ fn every_surface_passes_on_the_keys_it_does_not_answer() {
 /// Typed quickly, `<Esc>` and `:` arrive as `<M-:>`, which nvim reads as
 /// both. A floating surface answers its own `<Esc>`, closing or leaving
 /// itself on the spot, so nothing is handed off and nvim is never sent it.
+/// A floating media or browser tile keeps the keyboard behind `<M-:>`,
+/// since its `<Esc>` would stop the music or close the page, and the line
+/// still reaches nvim.
 #[test]
 fn keys_typed_behind_leaving_a_windowed_surface_reach_nvim() {
     let line = [
@@ -9374,7 +9377,13 @@ fn keys_typed_behind_leaving_a_windowed_surface_reach_nvim() {
                     expected,
                     "{name}, {mode}, behind {first}: {effects:?}"
                 );
-                assert_eq!(m.focus(), Focus::Engine, "{name}, {mode}, behind {first}");
+                let keeps =
+                    first == "<M-:>" && matches!(name, "media tile float" | "browser tile float");
+                if keeps {
+                    assert!(matches!(m.focus(), Focus::Native(_)), "{name}, {mode}");
+                } else {
+                    assert_eq!(m.focus(), Focus::Engine, "{name}, {mode}, behind {first}");
+                }
                 if windowed {
                     left.push(name);
                 }
@@ -15727,6 +15736,145 @@ fn a_restart_reopens_the_windowed_notification_stream_at_the_replacements_vim_en
     let focus_before = m.focus();
     let reopened = replacement_vim_enter(&mut m);
     assert_reopened(&m, &reopened, NativeSurface::Notifications, focus_before);
+}
+
+/// `surface` in a window of its own, with its window claimed.
+fn windowed_surface(surface: crate::native::geometry::NativeSurface) -> Model {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let open = |m: &mut Model| -> Vec<Effect> {
+        let open_paths = |m: &mut Model, path: &str| {
+            update(
+                m,
+                Msg::OpenPaths {
+                    paths: vec![std::path::PathBuf::from(path)],
+                },
+            )
+        };
+        match surface {
+            NativeSurface::Image => open_paths(m, "a.png"),
+            NativeSurface::Media => open_paths(m, "a.flac"),
+            _ => update(m, feature_invoke("browser", "open docs.rs")),
+        }
+    };
+    match surface {
+        NativeSurface::Tree => return focused_windowed_tree(),
+        NativeSurface::Agent => return focused_windowed_agent(),
+        NativeSurface::Notifications => return focused_windowed_notifications(),
+        _ => {}
+    }
+    let mut m = model();
+    m.open = crate::native::open::OpenConfig {
+        image: true,
+        media: true,
+        media_mode: crate::native::open::MediaMode::Pane,
+        ..crate::native::open::OpenConfig::default()
+    };
+    m.media_pane_available = true;
+    m.surfaces.set_layout(
+        surface,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 40),
+    );
+    let effects = open(&mut m);
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation: opened_generation(&effects),
+            surface,
+            win: crate::events::WinHandle(1500),
+        },
+    );
+    m
+}
+
+/// Whether `surface` has its state on the overlay stack.
+fn surface_open(m: &Model, surface: crate::native::geometry::NativeSurface) -> bool {
+    use crate::native::geometry::NativeSurface;
+    m.overlays().iter().any(|overlay| {
+        matches!(
+            (&overlay.kind, surface),
+            (OverlayKind::Tree(_), NativeSurface::Tree)
+                | (OverlayKind::Ai, NativeSurface::Agent)
+                | (OverlayKind::MessageHistory(_), NativeSurface::Notifications)
+                | (OverlayKind::Image(_), NativeSurface::Image)
+                | (OverlayKind::Media(_), NativeSurface::Media)
+                | (OverlayKind::Browser(_), NativeSurface::Browser)
+        )
+    })
+}
+
+/// What every surface in a window of its own does across each kind of
+/// reattach. A typed `:restart` keeps every one of them, as a crash
+/// restart does, and the restarted editor's `VimEnter` opens each window
+/// again. A `:connect`, and a reattach to the same editor after a
+/// `:detach` or a `:connect` that was refused or went unanswered, keep the
+/// media tile playing and the browser showing its page, and open their
+/// windows again at the `VimEnter` the attached editor sends; the tree, the
+/// agent panel, the message stream and the picture viewer close. No kind
+/// stops the music or the page, says anything, or sends the editor that
+/// left a call.
+#[test]
+fn every_windowed_surface_across_every_kind_of_reattach() {
+    use crate::msg::{BrowserCall, MediaCall, Reattached};
+    use crate::native::geometry::NativeSurface;
+    const KINDS: [Reattached; 3] = [Reattached::Restart, Reattached::Connect, Reattached::Detach];
+    const KEPT: [(NativeSurface, [bool; 3]); 6] = [
+        (NativeSurface::Tree, [true, false, false]),
+        (NativeSurface::Agent, [true, false, false]),
+        (NativeSurface::Notifications, [true, false, false]),
+        (NativeSurface::Image, [true, false, false]),
+        (NativeSurface::Media, [true, true, true]),
+        (NativeSurface::Browser, [true, true, true]),
+    ];
+    let windowed = NativeSurface::ALL
+        .iter()
+        .filter(|&&surface| surface != NativeSurface::Palette)
+        .count();
+    assert_eq!(KEPT.len(), windowed, "a windowed surface has no row");
+    for (surface, kept) in KEPT {
+        for (leave, kept) in KINDS.into_iter().zip(kept) {
+            let mut m = windowed_surface(surface);
+            assert!(surface_open(&m, surface), "{surface:?}: the fixture");
+            let said = m.engine.messages.entries.len();
+            let closed = prepare_reattach_after(&mut m, leave);
+            let what = format!("{surface:?} after {leave:?}");
+            assert!(
+                !closed.iter().any(|effect| matches!(
+                    effect,
+                    Effect::Rpc(_)
+                        | Effect::Media(MediaCall::Stop { .. })
+                        | Effect::Browser(BrowserCall::Stop { .. })
+                )),
+                "{what}: {closed:?}"
+            );
+            assert_eq!(m.engine.messages.entries.len(), said, "{what}: a notice");
+            // what the loop forgets of the engine that left
+            let _ = forget_native_windows(&mut m);
+            m.engine.forget_overlays();
+            m.forget_engine_windows();
+            let focus_before = m.focus();
+            let reopened = replacement_vim_enter(&mut m);
+            assert_eq!(surface_open(&m, surface), kept, "{what}");
+            if kept {
+                assert_reopened(&m, &reopened, surface, focus_before);
+            } else {
+                assert!(
+                    !reopened.iter().any(|effect| matches!(
+                        effect,
+                        Effect::Rpc(RpcCall::OpenNativeWindow { .. })
+                    )),
+                    "{what}: {reopened:?}"
+                );
+            }
+            assert!(
+                !reopened.iter().any(|effect| matches!(
+                    effect,
+                    Effect::Media(MediaCall::Start { .. })
+                        | Effect::Browser(BrowserCall::Start { .. })
+                )),
+                "{what}: a second run started: {reopened:?}"
+            );
+        }
+    }
 }
 
 /// A second `VimEnter` reopens nothing: the record is spent by the first.
@@ -31749,7 +31897,7 @@ fn no_event_from_a_parked_agent_reaches_the_agent_in_front() {
 }
 
 #[test]
-fn reattach_closes_pickers_and_keeps_buffers() {
+fn a_connect_closes_pickers_and_keeps_buffers() {
     let mut m = model();
     let _ = update(
         &mut m,
@@ -31766,7 +31914,7 @@ fn reattach_closes_pickers_and_keeps_buffers() {
         "the fixture opens a picker"
     );
     m.buffers = vec![crate::model::BufferEntry::new(7, "a.rs".into(), true, true)];
-    let effects = prepare_reattach(&mut m);
+    let effects = prepare_reattach_after(&mut m, crate::msg::Reattached::Connect);
     assert!(
         effects.iter().any(|e| matches!(e, Effect::PickerClose)),
         "the picker's worker is told it closed: {effects:?}"
@@ -31777,18 +31925,21 @@ fn reattach_closes_pickers_and_keeps_buffers() {
 }
 
 #[test]
-fn a_pending_echo_prediction_is_dropped_at_reattach() {
-    let mut m = model();
-    let predicted = m
-        .speculate
-        .predict("insert", GLOBAL_GRID, 'x', (0, 0), SpecStamp::default());
-    assert!(predicted.is_some(), "the fixture predicts a glyph");
-    let _ = prepare_reattach(&mut m);
-    assert!(
-        m.speculate.pending().is_empty(),
-        "{:?}",
-        m.speculate.pending()
-    );
+fn a_pending_echo_prediction_is_dropped_at_every_reattach() {
+    use crate::msg::Reattached;
+    for leave in [Reattached::Restart, Reattached::Connect, Reattached::Detach] {
+        let mut m = model();
+        let predicted =
+            m.speculate
+                .predict("insert", GLOBAL_GRID, 'x', (0, 0), SpecStamp::default());
+        assert!(predicted.is_some(), "the fixture predicts a glyph");
+        let _ = prepare_reattach_after(&mut m, leave);
+        assert!(
+            m.speculate.pending().is_empty(),
+            "{leave:?}: {:?}",
+            m.speculate.pending()
+        );
+    }
 }
 
 #[test]

@@ -647,6 +647,12 @@ impl BrowserState {
         }
     }
 
+    /// The first key of a two-key command typed so far: `g` of `gg`.
+    #[must_use]
+    pub fn pending(&self) -> Option<char> {
+        self.pending
+    }
+
     /// The first key of a two-key command typed so far, taken: `g` of `gg`.
     pub fn take_pending(&mut self) -> Option<char> {
         self.pending.take()

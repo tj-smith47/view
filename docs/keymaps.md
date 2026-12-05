@@ -189,6 +189,10 @@ through the list as they do in the picture viewer.
 The player is a float by default. Under `[ui.surfaces.media]`,
 `placement = "windowed"` opens it in a window of its own, and the resize
 keys under [Resizing the sidebars](#resizing-the-sidebars) work there too.
+A video is drawn at the size the terminal reports for a cell in pixels,
+read again each time the terminal is resized, a font size change included.
+A terminal that reports no pixel size keeps the size view read when it
+started.
 
 The player needs libmpv, on Linux or macOS. `[media] mode` says where audio
 and video play. `"auto"` plays them in the player when libmpv is installed
@@ -199,12 +203,20 @@ player of your own. Without libmpv, on Windows, or where libmpv is
 installed and does not load, they play full screen in `[media] player`.
 Under `"pane"` a notice says so, and says why libmpv did not load.
 
-Your mpv config applies to the player, apart from its window, its terminal,
-its own keys and its IPC socket. The player stops at the end of the list. A
-file you open cannot make the player fetch a URL or open another file, as a
-playlist would, in the player or full screen. A URL you name yourself still
-plays. `<C-z>` pauses the music until `fg`. In a remote session audio and
-video open as text, since the file is on the other machine.
+The player reads none of mpv's own config files. Your `mpv.conf`,
+`input.conf` and mpv scripts apply full screen, under
+`[media] mode = "handoff"`. On a machine with no sound device the player
+shows the picture and the status line, plays without sound, and says so
+once. The player stops at the end of the list. A file you open cannot make
+the player fetch a URL or open another file, as a playlist would, in the
+player or full screen. A URL you name yourself still plays. `<C-z>` pauses
+the music until `fg`. In a remote session audio and video open as text,
+since the file is on the other machine.
+
+The player plays on through `:restart`, through `:connect`, and through a
+`:detach` in a session that is not detachable, where view stays attached.
+In a window of its own, its window opens again in the editor view shows
+after.
 
 ## The browser
 
@@ -262,6 +274,9 @@ theme, and changes when your colorscheme does.
 The browser is a float by default. Under `[ui.surfaces.browser]`,
 `placement = "windowed"` opens it in a window of its own, and the resize
 keys under [Resizing the sidebars](#resizing-the-sidebars) work there too.
+The page stays through `:restart`, through `:connect`, and through a
+`:detach` in a session that is not detachable. In a window of its own, its
+window opens again in the editor view shows after.
 
 The tile runs a Chromium-family browser installed on your machine:
 `chromium`, Google Chrome, Brave or Microsoft Edge, or the program

@@ -40,7 +40,7 @@ mod far_grep;
 mod media;
 mod takeover;
 pub use browser::{BrowserCall, BrowserScroll};
-pub use engine_leave::EngineLeave;
+pub use engine_leave::{EngineLeave, Reattached};
 pub use engine_request::{EngineRequest, RegisterType, ReplyToken, ReplyValue};
 pub use far_grep::FarGrepFailure;
 pub use media::{LoanOutcome, MediaCall, MediaCommand, TerminalLoan};

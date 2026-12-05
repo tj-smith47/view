@@ -386,11 +386,11 @@ impl Player {
             .map_err(|why| format!("{name}={value}: {why}"))
     }
 
-    /// Starts the player, reading the user's mpv config when `config=yes`.
+    /// Starts the player with the options set so far.
     ///
     /// # Errors
     ///
-    /// mpv could not start, as with a config it cannot read.
+    /// mpv could not start, as with an option value it cannot use.
     pub(crate) fn initialize(&self) -> Result<(), String> {
         // SAFETY: the handle is live and not yet initialized.
         #[allow(unsafe_code)]

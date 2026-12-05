@@ -4,7 +4,7 @@
 use crate::model::{LiveFrame, Model, OverlayKind};
 use crate::msg::{BrowserCall, BrowserScroll, Effect, MouseInput, RpcCall};
 use crate::native::browser_view::{admit_url, BrowseMode, BrowserState, HintStep, HintTarget};
-use crate::native::geometry::{NativeSurface, OverlayBox, OverlayRect};
+use crate::native::geometry::{NativeSurface, OverlayRect};
 use crate::native::keys::canonical;
 
 /// What one browser key does.
@@ -169,8 +169,9 @@ fn enter(model: &mut Model) -> Vec<Effect> {
             true,
         ))];
     }
-    let state = model.close_browser_tile();
-    restore_floating(model, state);
+    if let Some(state) = model.close_browser_tile() {
+        super::surfaces::place_tile(model, NativeSurface::Browser, OverlayKind::Browser(state));
+    }
     Vec::new()
 }
 
@@ -184,7 +185,7 @@ fn start(model: &mut Model, url: String) -> Vec<Effect> {
     if let Some(tree) = model.tree_mut() {
         tree.close_hover();
     }
-    place(model, state);
+    super::surfaces::place_tile(model, NativeSurface::Browser, OverlayKind::Browser(state));
     let px = tile_px(model);
     let cells = page_cells(model);
     if let Some(state) = browser_mut(model) {
@@ -223,28 +224,6 @@ fn tile_px(model: &Model) -> (u32, u32) {
     super::media::cells_px(model, cells)
 }
 
-/// Puts the tile on top of the stack, or under the prompt on top of it,
-/// which keeps the keyboard.
-fn place(model: &mut Model, state: BrowserState) {
-    let geometry = tile_box(model);
-    let prompt_is_topmost = matches!(
-        model.overlays().last().map(|overlay| &overlay.kind),
-        Some(OverlayKind::Prompt(_))
-    );
-    if prompt_is_topmost {
-        model.insert_overlay_beneath_top(geometry, OverlayKind::Browser(state));
-    } else {
-        model.push_overlay(geometry, OverlayKind::Browser(state));
-    }
-    model.dirty = true;
-}
-
-/// The share of the terminal a floating tile covers.
-fn tile_box(model: &Model) -> OverlayBox {
-    let size = model.surfaces.layout(NativeSurface::Browser).size;
-    OverlayBox::new(size, size)
-}
-
 /// Tells the browser the tile's size when it differs from the size it was
 /// last told.
 pub(super) fn resize(model: &mut Model) -> Option<Effect> {
@@ -274,25 +253,6 @@ pub(super) fn follow_scheme(model: &mut Model) -> Option<Effect> {
             dark,
         })
     })
-}
-
-/// Takes a floating tile off the stack with its browser still running, for
-/// [`restore_floating`] to put back.
-pub(super) fn take_floating(model: &mut Model) -> Option<BrowserState> {
-    if model.surfaces.windowed(NativeSurface::Browser) {
-        return None;
-    }
-    let mut state = model.close_browser_tile()?;
-    state.leave_hints();
-    Some(state)
-}
-
-/// Puts back on top of the stack, under a prompt standing there, a tile
-/// [`take_floating`] took.
-pub(super) fn restore_floating(model: &mut Model, state: Option<BrowserState>) {
-    if let Some(state) = state {
-        place(model, state);
-    }
 }
 
 /// Whether the tile holds the keyboard and takes every key as text: the

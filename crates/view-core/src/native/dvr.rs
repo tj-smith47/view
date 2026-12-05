@@ -274,6 +274,9 @@ pub struct Dvr {
     sequenced: bool,
     /// Whether this drain has said that it drops review and DVR verbs.
     told_drop: bool,
+    /// Whether a key, paste or click of the person's was folded since this
+    /// drain began.
+    live_input: bool,
     /// Whether this drain has said that its replay outran a bound.
     told_slow: bool,
     /// Whether this branch has said that the replacement is slow to start.
@@ -921,6 +924,7 @@ impl Dvr {
         }
         self.unfolded = replay.len();
         self.draining = true;
+        self.live_input = false;
         self.flush = None;
         self.starting = None;
         self.start_timer = None;
@@ -954,6 +958,8 @@ impl Dvr {
     pub(crate) fn note_sent(&mut self, msg: &Msg, replayed: bool) {
         if replayed {
             self.unfolded = self.unfolded.saturating_sub(1);
+        } else if self.draining && matches!(msg, Msg::Key(_) | Msg::Paste(_) | Msg::Mouse(_)) {
+            self.live_input = true;
         }
         let closing = !replayed && self.flush.is_none() && matches!(msg, Msg::Resized { .. });
         let late = replayed && self.flush.is_some();
@@ -1142,6 +1148,7 @@ impl Dvr {
 
     fn end_drain(&mut self) {
         self.draining = false;
+        self.live_input = false;
         self.deadline = None;
         self.starting = None;
         self.start_timer = None;
@@ -1155,6 +1162,13 @@ impl Dvr {
     #[must_use]
     pub fn draining(&self) -> bool {
         self.draining
+    }
+
+    /// Whether a key, paste or click of the person's was folded since the
+    /// replay began draining, so what nvim hands over now may be theirs.
+    #[must_use]
+    pub fn live_input_while_draining(&self) -> bool {
+        self.draining && self.live_input
     }
 
     /// Whether the loop paints nothing: a branch's replay waits for the

@@ -150,31 +150,61 @@ pub fn prepare_branch(model: &mut Model) -> Vec<Effect> {
 }
 
 /// Readies the model for an engine attached in place of the one that left
-/// it: what a branch closes, with no surface to reopen, since the server
-/// kept every buffer and window, and no glyph predicted for the engine that
-/// left. A floating media tile stays open and its music plays on, and a
-/// floating browser tile keeps its page, the two in the order they stood.
+/// it by `leave`, returning what the closes owe the executor: the scrub,
+/// the overlays and the surfaces view had open close, as for a branch, and
+/// no glyph predicted for the engine that left is kept. The media tile and
+/// the browser tile stay, floating or in a window of their own, with the
+/// music and the page going on, in the order they stood. After a restart
+/// every surface in a window of its own stays as well, as it does through
+/// a crash. Each windowed surface kept opens its window again at the
+/// attached engine's `VimEnter`, which a restarted server sends once its
+/// startup ends and a running one sends when view attaches.
 #[must_use]
-pub fn prepare_reattach(model: &mut Model) -> Vec<Effect> {
+pub fn prepare_reattach_after(model: &mut Model, leave: crate::msg::Reattached) -> Vec<Effect> {
     model.speculate.reset_epoch();
-    let at = |model: &Model, tile: fn(&OverlayKind) -> bool| {
-        model.overlays().iter().position(|o| tile(&o.kind))
-    };
-    let media_below = at(model, |kind| matches!(kind, OverlayKind::Media(_)))
-        < at(model, |kind| matches!(kind, OverlayKind::Browser(_)));
-    // a windowed tile still stops: only a restart's `VimEnter` would open
-    // its window again, and an attach after `:connect` sends none
-    let floating = media::take_floating(model);
-    let page = browser::take_floating(model);
-    let effects = prepare_branch(model);
-    if media_below {
-        media::restore_floating(model, floating);
-        browser::restore_floating(model, page);
-    } else {
-        browser::restore_floating(model, page);
-        media::restore_floating(model, floating);
+    let _ = model.dvr.close_scrub();
+    let mut effects = forget_native_windows(model);
+    for surface in model.surfaces.take_reopen() {
+        if reopens_after(surface, leave) {
+            model.surfaces.mark_reopen(surface);
+        }
+    }
+    let viewer =
+        model.surfaces.windowed(NativeSurface::Image) && reopens_after(NativeSurface::Image, leave);
+    let kept = model.take_overlays(|kind| match kind {
+        OverlayKind::Media(_) | OverlayKind::Browser(_) => true,
+        OverlayKind::Image(_) => viewer,
+        _ => false,
+    });
+    effects.extend(dvr::close_view_surfaces(model));
+    for mut kind in kept {
+        let surface = match &mut kind {
+            OverlayKind::Browser(state) => {
+                state.leave_hints();
+                NativeSurface::Browser
+            }
+            OverlayKind::Image(_) => NativeSurface::Image,
+            _ => NativeSurface::Media,
+        };
+        surfaces::place_tile(model, surface, kind);
     }
     effects
+}
+
+/// Whether `surface`, in a window of its own when its engine left by
+/// `leave`, opens that window again on the engine attached after it: the
+/// media tile and the browser always, and every other surface after a
+/// restart alone. The palette opens with the next command line.
+#[must_use]
+fn reopens_after(surface: NativeSurface, leave: crate::msg::Reattached) -> bool {
+    match surface {
+        NativeSurface::Media | NativeSurface::Browser => true,
+        NativeSurface::Palette => false,
+        NativeSurface::Tree
+        | NativeSurface::Agent
+        | NativeSurface::Notifications
+        | NativeSurface::Image => leave == crate::msg::Reattached::Restart,
+    }
 }
 
 /// The attach the engine owes ([`Model::takes_attach`]), followed by the

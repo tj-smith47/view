@@ -393,12 +393,18 @@ impl Shadow {
             });
         for index in 0..now.len().max(self.native_panes.len()) {
             let (was, is) = (self.native_panes.get(index), now.get(index));
-            // the edges either side carry the tile's title, repainted only
-            // when the name in it changed, which a picture whose pixels and
-            // place are those of the last one changes alone
-            let retitled = was
-                .map(|&(.., surface)| panes::frames::name_of(&self.native_names, surface))
-                != is.map(|&(.., surface)| panes::frames::name_of(&self.scratch.names, surface));
+            // the edges either side carry the tile's title and the media
+            // tile's status or the browser's address, repainted only when
+            // that text changed, which a picture whose pixels and place are
+            // those of the last one changes alone
+            fn edges(names: &[scratch::TileName], surface: NativeSurface) -> (&str, &str) {
+                (
+                    panes::frames::name_of(names, surface),
+                    panes::frames::edge_of(names, surface),
+                )
+            }
+            let retitled = was.map(|&(.., surface)| edges(&self.native_names, surface))
+                != is.map(|&(.., surface)| edges(&self.scratch.names, surface));
             if was == is && !retitled {
                 continue;
             }

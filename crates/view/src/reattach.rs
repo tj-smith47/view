@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use view_core::model::Model;
-use view_core::msg::{EngineLeave, Msg, RpcCall};
+use view_core::msg::{EngineLeave, Msg, Reattached, RpcCall};
 use view_core::native::ext::Ext;
 use view_core::native::supervision::{
     connect_notice, connect_session_notice, connect_unanswered_notice, left_engine_stopped_line,
@@ -679,7 +679,12 @@ impl Reattach {
             None if flight.leave != Leave::Connect => engine.hand_over(&mut fresh),
             None => {}
         }
-        for effect in view_core::update::prepare_reattach(model) {
+        let reattached = match flight.leave {
+            Leave::Restart => Reattached::Restart,
+            Leave::Connect => Reattached::Connect,
+            Leave::Detach => Reattached::Detach,
+        };
+        for effect in view_core::update::prepare_reattach_after(model, reattached) {
             // a close owes only local work, which answers no flow of its own
             let _ = executor.run(effect);
         }

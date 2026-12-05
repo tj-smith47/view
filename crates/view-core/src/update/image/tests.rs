@@ -1113,18 +1113,19 @@ fn a_windowed_tree_keeps_its_hover_while_it_holds_the_keys() {
     );
 }
 
-/// A DVR branch and an engine reattach each close a viewer in a window of
-/// its own, which takes no keyboard and so sits under no pop.
+/// A DVR branch, a `:connect` and a reattach after `:detach` each close a
+/// viewer in a window of its own, which takes no keyboard and so sits under
+/// no pop.
 #[test]
-fn a_branch_or_reattach_closes_a_windowed_viewer() {
-    for reattach in [false, true] {
+fn a_branch_a_connect_or_a_detach_closes_a_windowed_viewer() {
+    use crate::msg::Reattached;
+    for leave in [None, Some(Reattached::Connect), Some(Reattached::Detach)] {
         let mut m = focused_windowed_viewer(&["a.png"]);
         assert!(viewer(&m).is_some());
-        let _ = if reattach {
-            crate::update::prepare_reattach(&mut m)
-        } else {
-            crate::update::prepare_branch(&mut m)
+        let _ = match leave {
+            Some(leave) => crate::update::prepare_reattach_after(&mut m, leave),
+            None => crate::update::prepare_branch(&mut m),
         };
-        assert!(viewer(&m).is_none(), "reattach {reattach}");
+        assert!(viewer(&m).is_none(), "{leave:?}");
     }
 }

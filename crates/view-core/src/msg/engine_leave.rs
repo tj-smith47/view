@@ -51,3 +51,19 @@ impl EngineLeave {
         }
     }
 }
+
+/// What the session reattached to after the engine it was on left: the
+/// same session, restarted, or another server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Reattached {
+    /// `:restart`: the same session on a server it started, which runs its
+    /// startup and sends `VimEnter` once view attaches.
+    Restart,
+    /// Another server: a `:connect`, or a guest going back to its
+    /// session's own server.
+    Connect,
+    /// The server the session was on, after a `:detach` that leaves view
+    /// attached, or a `:connect` that was refused or went unanswered.
+    Detach,
+}

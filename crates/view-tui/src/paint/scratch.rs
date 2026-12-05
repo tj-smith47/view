@@ -35,7 +35,10 @@ impl PaintScratch {
             .painted_grids()
             .panes_in_z_order_into(&mut self.panes);
         // each slot's buffer is written in place, so a frame whose names
-        // fit the buffers the last one grew allocates nothing here
+        // fit the buffers the last one grew allocates nothing for them. An
+        // open media or browser tile's edge text is built from its spans,
+        // a few short strings per frame for that one tile, which a frame
+        // with neither tile open never builds
         let mut count = 0;
         for surface in self
             .panes
@@ -46,12 +49,15 @@ impl PaintScratch {
                 self.names.push(TileName {
                     surface,
                     name: String::new(),
+                    edge: String::new(),
                 });
             }
             if let Some(slot) = self.names.get_mut(count) {
                 slot.surface = surface;
                 slot.name.clear();
                 super::panes::frames::write_native_name(model, surface, &mut slot.name);
+                slot.edge.clear();
+                super::panes::frames::write_native_edge(model, surface, &mut slot.edge);
             }
             count += 1;
         }
@@ -60,11 +66,13 @@ impl PaintScratch {
     }
 }
 
-/// The name a native surface's tile edge carries.
+/// The name a native surface's tile edge carries, and the status its
+/// bottom edge carries beside its window's own segments.
 #[derive(Debug)]
 pub(super) struct TileName {
     pub(super) surface: NativeSurface,
     pub(super) name: String,
+    pub(super) edge: String,
 }
 
 impl Clone for TileName {
@@ -72,6 +80,7 @@ impl Clone for TileName {
         Self {
             surface: self.surface,
             name: self.name.clone(),
+            edge: self.edge.clone(),
         }
     }
 
@@ -80,6 +89,7 @@ impl Clone for TileName {
     fn clone_from(&mut self, source: &Self) {
         self.surface = source.surface;
         self.name.clone_from(&source.name);
+        self.edge.clone_from(&source.edge);
     }
 }
 

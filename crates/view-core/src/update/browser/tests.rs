@@ -594,12 +594,17 @@ fn a_click_and_a_wheel_on_the_page_reach_the_page_at_their_cell() {
 }
 
 #[test]
-fn a_reattach_keeps_a_floating_tile_and_a_branch_closes_it() {
+fn every_reattach_keeps_a_floating_tile_and_a_branch_closes_it() {
+    use crate::msg::Reattached;
+    for leave in [Reattached::Restart, Reattached::Connect, Reattached::Detach] {
+        let mut m = floating();
+        let generation = browser(&m).unwrap().generation();
+        let effects = crate::update::prepare_reattach_after(&mut m, leave);
+        assert!(!stops(&effects, generation), "{leave:?}: {effects:?}");
+        assert_eq!(browser(&m).map(|s| s.generation()), Some(generation));
+    }
     let mut m = floating();
     let generation = browser(&m).unwrap().generation();
-    let effects = crate::update::prepare_reattach(&mut m);
-    assert!(!stops(&effects, generation), "{effects:?}");
-    assert!(browser(&m).is_some());
     let effects = crate::update::prepare_branch(&mut m);
     assert!(stops(&effects, generation), "{effects:?}");
     assert!(browser(&m).is_none());
@@ -993,16 +998,7 @@ fn a_restart_keeps_a_windowed_tile_and_reopens_its_window() {
 }
 
 #[test]
-fn a_reattach_stops_a_windowed_tile_once() {
-    let mut m = windowed();
-    let generation = browser(&m).unwrap().generation();
-    let effects = crate::update::prepare_reattach(&mut m);
-    assert_eq!(stop_count(&effects, generation), 1, "{effects:?}");
-    assert!(browser(&m).is_none());
-}
-
-#[test]
-fn a_reattach_keeps_the_two_floating_tiles_in_their_order() {
+fn a_connect_keeps_the_two_floating_tiles_in_their_order() {
     use crate::model::OverlayKind;
     let order = |m: &Model| -> Vec<&'static str> {
         m.overlays()
@@ -1026,14 +1022,14 @@ fn a_reattach_keeps_the_two_floating_tiles_in_their_order() {
     let mut m = floating();
     let _ = m.push_overlay(crate::native::geometry::OverlayBox::new(50, 50), media());
     assert_eq!(order(&m), ["browser", "media"]);
-    let _ = crate::update::prepare_reattach(&mut m);
+    let _ = crate::update::prepare_reattach_after(&mut m, crate::msg::Reattached::Connect);
     assert_eq!(order(&m), ["browser", "media"]);
     // and over it
     let mut m = model();
     let _ = m.push_overlay(crate::native::geometry::OverlayBox::new(50, 50), media());
     let _ = invoke(&mut m, "open docs.rs");
     assert_eq!(order(&m), ["media", "browser"]);
-    let _ = crate::update::prepare_reattach(&mut m);
+    let _ = crate::update::prepare_reattach_after(&mut m, crate::msg::Reattached::Connect);
     assert_eq!(order(&m), ["media", "browser"]);
 }
 
@@ -1481,10 +1477,10 @@ fn hint_mode_ends_when_the_tile_gives_up_the_keyboard() {
 }
 
 #[test]
-fn hint_mode_ends_across_a_reattach_a_restart_and_a_rewind() {
+fn hint_mode_ends_across_a_connect_a_restart_and_a_rewind() {
     let mut m = floating();
     let generation = hinted(&mut m, vec![PageRect::new(0, 0, 9, 9)]);
-    let _ = crate::update::prepare_reattach(&mut m);
+    let _ = crate::update::prepare_reattach_after(&mut m, crate::msg::Reattached::Connect);
     assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
     assert!(labels(&m).is_empty());
     let effects = update(&mut m, Msg::AnimTick);

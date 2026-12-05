@@ -6,8 +6,10 @@
 //! integration test cannot link against a binary crate. A host without
 //! ffmpeg or libmpv skips each test with the reason printed, and fails it
 //! instead where `VIEW_MEDIA_TEST_REQUIRE_LIBMPV` is set, as on the CI leg
-//! that installs both. No sound device is assumed: every run here sets
-//! `ao=null`, and reads its mpv config from a scratch directory.
+//! that installs both. No test plays sound: a run started here is told
+//! `ao=null`, and the view binary is started with every sound output mpv
+//! probes on Linux made to fail, as on a host with no sound device, where
+//! the tile falls back to the null output and says so.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -60,23 +62,21 @@ fn skipped() -> bool {
     true
 }
 
-/// Options for a run on a host with no sound device, reading its mpv config
-/// from `config` alone, so the developer's own config never reaches a run.
-fn options(config: &Path) -> PaneOptions {
-    options_with(config, &[])
+/// Options for a run that plays no sound on any host: the null output.
+fn options() -> PaneOptions {
+    options_with(&[])
 }
 
 /// [`options`] with `more` set after them.
-fn options_with(config: &Path, more: &[(&'static str, &'static str)]) -> PaneOptions {
-    let dir: &'static str = Box::leak(config.to_str().unwrap().to_owned().into_boxed_str());
-    let mut extra = vec![("ao", "null"), ("config-dir", dir)];
+fn options_with(more: &[(&'static str, &'static str)]) -> PaneOptions {
+    let mut extra = vec![("ao", "null")];
     extra.extend_from_slice(more);
     PaneOptions::SESSION.with_extra(Box::leak(extra.into_boxed_slice()))
 }
 
 /// [`options`] with the player starting paused.
-fn paused(config: &Path) -> PaneOptions {
-    options_with(config, &[("pause", "yes")])
+fn paused() -> PaneOptions {
+    options_with(&[("pause", "yes")])
 }
 
 /// The small picture the frame tests ask for.
@@ -201,10 +201,10 @@ fn rest(rx: &mpsc::Receiver<Msg>) -> Vec<Msg> {
     }
 }
 
-fn start(paths: Vec<PathBuf>, generation: u64, config: &Path) -> (PaneRun, mpsc::Receiver<Msg>) {
+fn start(paths: Vec<PathBuf>, generation: u64) -> (PaneRun, mpsc::Receiver<Msg>) {
     let (sink, rx) = channel();
     (
-        pane::start(generation, paths, AUDIO, options(config), sink).unwrap(),
+        pane::start(generation, paths, AUDIO, options(), sink).unwrap(),
         rx,
     )
 }
@@ -233,7 +233,7 @@ fn libmpv_plays_a_fixture_and_reports_position() {
     let dir = ScratchDir::new("media-pane-live").unwrap();
     let first = tone(dir.path(), "first.flac", "First", 6);
     let second = tone(dir.path(), "second.flac", "Second", 6);
-    let (run, rx) = start(vec![first.clone(), second.clone()], 41, dir.path());
+    let (run, rx) = start(vec![first.clone(), second.clone()], 41);
 
     let playing = until(&rx, "the position advancing", |s| s.position_ms >= 300);
     assert!(!playing.paused);
@@ -280,7 +280,7 @@ fn libmpv_plays_a_fixture_and_reports_position() {
     assert!(run.wait_done(host_deadline(BUDGET)));
 
     // a stopped run says nothing more: no status, and no end
-    let (run, rx) = start(vec![first, second], 42, dir.path());
+    let (run, rx) = start(vec![first, second], 42);
     until(&rx, "the second run playing", |s| s.position_ms > 0);
     run.stop();
     let after = rest(&rx);
@@ -304,7 +304,7 @@ fn libmpv_video_frames_reach_the_loop() {
     let video = clip(dir.path(), "clip.mp4", 2);
     let small = SMALL;
     let (sink, rx) = channel();
-    let run = pane::start(81, vec![video.clone()], small, options(dir.path()), sink).unwrap();
+    let run = pane::start(81, vec![video.clone()], small, options(), sink).unwrap();
     let frame = |what: &str, ready: &mut dyn FnMut(&view_core::model::LiveFrame) -> bool| {
         let deadline = Instant::now() + host_deadline(BUDGET);
         loop {
@@ -397,7 +397,7 @@ fn libmpv_video_frames_reach_the_loop() {
             true
         })
     };
-    let run = pane::start(82, vec![video.clone()], small, options(dir.path()), sink).unwrap();
+    let run = pane::start(82, vec![video.clone()], small, options(), sink).unwrap();
     let deadline = Instant::now() + host_deadline(BUDGET);
     while !matches!(
         rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
@@ -414,7 +414,7 @@ fn libmpv_video_frames_reach_the_loop() {
     // and the video's frames once it does
     let song = tone(dir.path(), "song.flac", "Song", 1);
     let (sink, rx) = channel();
-    let run = pane::start(83, vec![song, video], small, options(dir.path()), sink).unwrap();
+    let run = pane::start(83, vec![song, video], small, options(), sink).unwrap();
     let mut index = 0;
     let deadline = Instant::now() + host_deadline(BUDGET);
     loop {
@@ -445,11 +445,30 @@ fn threads(pid: u32) -> Vec<String> {
         .collect()
 }
 
+/// Makes every sound output mpv probes on Linux fail to open for the view
+/// binary `cmd` starts, as on a host with no sound device: PipeWire, Pulse,
+/// ALSA, JACK and sndio each find no server or device, so the tile's player
+/// falls back to the null output and nothing is heard on a developer's
+/// machine either.
+#[cfg(target_os = "linux")]
+fn without_sound(cmd: &mut portable_pty::CommandBuilder, home: &ScratchDir) {
+    let alsa = home.join("alsa.conf");
+    std::fs::write(&alsa, "").unwrap();
+    cmd.env("ALSA_CONFIG_PATH", &alsa);
+    cmd.env("PIPEWIRE_REMOTE", home.join("no-pipewire"));
+    cmd.env(
+        "PULSE_SERVER",
+        format!("unix:{}", home.join("no-pulse").display()),
+    );
+    cmd.env("JACK_NO_START_SERVER", "1");
+    cmd.env("JACK_DEFAULT_SERVER", "view-no-jack");
+    cmd.env("AUDIODEVICE", "snd/view-no-sndio");
+}
+
 /// The view binary opens an audio file in the media tile, whose bottom edge
 /// reads the player's status, and `q` closes the tile and ends the player's
-/// thread and every thread libmpv started for it. The user's mpv config
-/// sets the null audio output, which is also the config path a person's
-/// own settings take.
+/// thread and every thread libmpv started for it. No sound output opens, so
+/// the player plays on without sound and the tile says so.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_audio_file_opens_in_the_tile_and_q_leaves_no_player() {
@@ -463,9 +482,6 @@ fn an_audio_file_opens_in_the_tile_and_q_leaves_no_player() {
     let home = ScratchDir::new("media-pane-view").unwrap();
     let runtime = ScratchDir::for_sockets("media-pane-view-run").unwrap();
     tone(home.path(), "song.flac", "Song", 30);
-    let mpv = home.join("config").join("mpv");
-    std::fs::create_dir_all(&mpv).unwrap();
-    std::fs::write(mpv.join("mpv.conf"), "ao=null\n").unwrap();
     let init = home.join("init.lua");
     std::fs::write(
         &init,
@@ -476,6 +492,7 @@ fn an_audio_file_opens_in_the_tile_and_q_leaves_no_player() {
     .unwrap();
     let mut cmd = view_command(&home, &init);
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    without_sound(&mut cmd, &home);
     let servers = Stray::holding_dir(runtime.path());
     let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
     let shows = |session: &mut PtySession, text: &str| {
@@ -495,6 +512,11 @@ fn an_audio_file_opens_in_the_tile_and_q_leaves_no_player() {
     );
     assert!(shows(&mut session, "Song"), "{}", session.screen());
     assert!(shows(&mut session, "▶ 00:0"), "{}", session.screen());
+    assert!(
+        shows(&mut session, "No sound device was found"),
+        "the tile never said it plays without sound:\n{}",
+        session.screen()
+    );
     let playing = threads(pid);
     assert!(
         playing.iter().any(|name| name == "media-pane"),
@@ -521,6 +543,140 @@ fn an_audio_file_opens_in_the_tile_and_q_leaves_no_player() {
         settled,
         "threads left after q: {left:?}; before the open {before:?}, while playing {playing:?}"
     );
+
+    session.send(b":qa!\r").unwrap();
+    assert!(
+        session.wait_for_exit(host_deadline(BUDGET)).is_some(),
+        "view did not exit:\n{}",
+        session.screen()
+    );
+}
+
+/// The seconds the media tile's status reads as played, from its
+/// `▶ MM:SS` mark.
+#[cfg(target_os = "linux")]
+fn played(screen: &str) -> Option<u32> {
+    let (_, after) = screen.split_once("▶ ")?;
+    let (minutes, rest) = after.split_once(':')?;
+    let seconds = rest.get(..2)?;
+    Some(minutes.trim().parse::<u32>().ok()? * 60 + seconds.parse::<u32>().ok()?)
+}
+
+/// A media tile in a window of its own plays on through a typed `:restart`
+/// and then a `:detach` that leaves view attached: each time the editor view
+/// shows after it opens the tile's window again with the same run playing,
+/// its position past where it stood when the command was typed, and with no
+/// second player started.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_windowed_tile_plays_on_through_a_typed_restart_and_detach() {
+    use common::{view_command_with, wait_until};
+    use view_oracle::PtySession;
+    use view_test_support::reap::Stray;
+
+    if skipped() {
+        return;
+    }
+    let home = ScratchDir::new("media-restart").unwrap();
+    let runtime = ScratchDir::for_sockets("media-restart-run").unwrap();
+    tone(home.path(), "song.flac", "Song", 120);
+    let config = home.join("view.toml");
+    std::fs::write(&config, "[ui.surfaces.media]\nplacement = \"windowed\"\n").unwrap();
+    let record = home.join("vimenter.txt");
+    let init = home.join("init.lua");
+    std::fs::write(
+        &init,
+        format!(
+            "vim.api.nvim_create_autocmd('VimEnter', {{ once = true, callback = function()\n  \
+             vim.api.nvim_buf_set_lines(0, 0, -1, false, {{ 'RESTART MARKER' }})\n  \
+             vim.bo.modified = false\n  \
+             vim.fn.writefile({{ tostring(vim.fn.getpid()) }}, '{out}.part')\n  \
+             vim.fn.rename('{out}.part', '{out}')\nend }})\n",
+            out = record.display()
+        ),
+    )
+    .unwrap();
+    let mut cmd = view_command_with(&home, &init, &["--config", config.to_str().unwrap()]);
+    cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    without_sound(&mut cmd, &home);
+    let servers = Stray::holding_dir(runtime.path());
+    let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
+    let engine = |session: &mut PtySession| -> u32 {
+        assert!(
+            wait_until(session, BUDGET, |_| record.exists()),
+            "the editor never recorded its pid:\n{}",
+            session.screen()
+        );
+        std::fs::read_to_string(&record)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let old = engine(&mut session);
+    let _ = servers.held();
+    let pid = session.pid().unwrap();
+
+    session.send(b":e song.flac\r").unwrap();
+    let mut before = 0;
+    assert!(
+        wait_until(&mut session, BUDGET, |s| {
+            before = played(&s.screen()).unwrap_or(0);
+            before >= 2 && s.screen().contains("vol 100%")
+        }),
+        "the tile never played:\n{}",
+        session.screen()
+    );
+    let players = threads(pid)
+        .iter()
+        .filter(|name| *name == "media-pane")
+        .count();
+    assert_eq!(players, 1, "{:?}", threads(pid));
+
+    std::fs::remove_file(&record).unwrap();
+    session.send(b":restart\r").unwrap();
+    let new = engine(&mut session);
+    assert_ne!(new, old, "the editor did not restart");
+    let _ = servers.held();
+    let mut after = 0;
+    assert!(
+        wait_until(&mut session, BUDGET, |s| {
+            let screen = s.screen();
+            after = played(&screen).unwrap_or(0);
+            screen.contains("RESTART MARKER") && screen.contains("vol 100%") && after > before
+        }),
+        "the tile did not come back playing past {before}s:\n{}",
+        session.screen()
+    );
+    let players = threads(pid)
+        .iter()
+        .filter(|name| *name == "media-pane")
+        .count();
+    assert_eq!(players, 1, "{:?}", threads(pid));
+
+    // a session started without `--detachable` stays on the same editor
+    let before = played(&session.screen()).unwrap_or(after);
+    session.send(b":detach\r").unwrap();
+    assert!(
+        wait_until(&mut session, BUDGET, |s| s.screen().contains("detachable;")),
+        "the detach was not refused:\n{}",
+        session.screen()
+    );
+    let mut after = 0;
+    assert!(
+        wait_until(&mut session, BUDGET, |s| {
+            let screen = s.screen();
+            after = played(&screen).unwrap_or(0);
+            screen.contains("vol 100%") && after >= before + 2
+        }),
+        "the tile did not play on past {before}s after the detach:\n{}",
+        session.screen()
+    );
+    let players = threads(pid)
+        .iter()
+        .filter(|name| *name == "media-pane")
+        .count();
+    assert_eq!(players, 1, "{:?}", threads(pid));
 
     session.send(b":qa!\r").unwrap();
     assert!(
@@ -559,9 +715,6 @@ fn a_video_opens_in_the_tile_in_half_blocks_and_q_leaves_no_player() {
     let home = ScratchDir::new("media-video-view").unwrap();
     let runtime = ScratchDir::for_sockets("media-video-view-run").unwrap();
     clip(home.path(), "clip.mp4", 30);
-    let mpv = home.join("config").join("mpv");
-    std::fs::create_dir_all(&mpv).unwrap();
-    std::fs::write(mpv.join("mpv.conf"), "ao=null\n").unwrap();
     let init = home.join("init.lua");
     std::fs::write(
         &init,
@@ -574,6 +727,7 @@ fn a_video_opens_in_the_tile_in_half_blocks_and_q_leaves_no_player() {
     // half blocks
     let mut cmd = view_command_on(&home, &init, "standard");
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    without_sound(&mut cmd, &home);
     let servers = Stray::holding_dir(runtime.path());
     let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
     assert!(
@@ -638,17 +792,13 @@ fn a_video_opens_in_the_tile_in_half_blocks_and_q_leaves_no_player() {
     );
 }
 
-/// A person's mpv config that turns the terminal on, opens an IPC socket
-/// and keeps the player open at the end is held off: nothing answers on the
-/// socket while the run plays, the run ends at the end of its list, and the
-/// terminal options read `no`, which the run checks before it plays. The
-/// rest of the config applies.
-///
-/// mpv opens the socket while it initializes, before the forced options are
-/// set again, and leaves its file behind when the reset closes it, so the
-/// file's presence says nothing here; a listener on it does.
+/// An mpv config in a folder the player is pointed at as its config folder
+/// never reaches it: a config that turns the terminal on, opens an IPC
+/// socket, keeps the player open at the end and sets the volume changes
+/// nothing. The run plays at mpv's own volume, no socket file is made, and
+/// the run ends at the end of its list.
 #[test]
-fn a_users_mpv_config_keeps_no_socket_open_and_neither_the_terminal_nor_the_player() {
+fn an_mpv_config_in_the_players_folder_never_reaches_it() {
     if skipped() {
         return;
     }
@@ -663,30 +813,104 @@ fn a_users_mpv_config_keeps_no_socket_open_and_neither_the_terminal_nor_the_play
     )
     .unwrap();
     let song = tone(dir.path(), "song.flac", "Song", 1);
-    let (run, rx) = start(vec![song], 51, dir.path());
+    let folder: &'static str = Box::leak(dir.path().to_str().unwrap().to_owned().into_boxed_str());
+    let (sink, rx) = channel();
+    let pointed = options_with(Box::leak(Box::new([("config-dir", folder)])));
+    let run = pane::start(51, vec![song], AUDIO, pointed, sink).unwrap();
     let playing = until(&rx, "the run playing", |s| s.position_ms > 0);
-    assert_eq!(
-        playing.volume, 37,
-        "the run did not read the scratch config"
-    );
-    assert!(!answers(&socket), "the config's IPC socket is listening");
+    assert_eq!(playing.volume, 100, "the run read the config's volume");
+    assert!(!socket.exists(), "the config's IPC socket was made");
     assert_eq!(
         ends(&rx),
         [(51, LoanOutcome::Resumed)],
         "the run did not end at the end of its list"
     );
+    assert!(!socket.exists(), "the config's IPC socket was made");
     assert!(run.wait_done(host_deadline(BUDGET)));
 }
 
-/// Whether something listens on the Unix socket at `path`.
-#[cfg(unix)]
-fn answers(path: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(path).is_ok()
-}
+/// The view binary's tile reads none of the person's own mpv config, from
+/// `MPV_HOME` or from the XDG config folder: a config there that turns the
+/// terminal on, prints its own status and messages, opens an IPC socket and
+/// sets the volume leaves the tile playing at mpv's own volume, writes
+/// nothing of the player's to the terminal, and makes no socket file.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_tile_reads_none_of_the_users_mpv_config() {
+    use common::{view_command, wait_until};
+    use view_oracle::PtySession;
+    use view_test_support::reap::Stray;
 
-#[cfg(not(unix))]
-fn answers(_: &Path) -> bool {
-    false
+    if skipped() {
+        return;
+    }
+    let home = ScratchDir::new("media-user-conf").unwrap();
+    let runtime = ScratchDir::for_sockets("media-user-conf-run").unwrap();
+    tone(home.path(), "song.flac", "Song", 30);
+    let socket = runtime.join("mpv-ipc");
+    let conf = format!(
+        "terminal=yes\ninput-terminal=yes\nmsg-level=all=v\nterm-playing-msg=MPVLEAK\n\
+         term-status-msg=MPVLEAK ${{time-pos}}\ninput-ipc-server={}\nvolume=37\n",
+        socket.display()
+    );
+    let mpv_home = home.join("mpv-home");
+    for dir in [home.join("config").join("mpv"), mpv_home.clone()] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mpv.conf"), &conf).unwrap();
+    }
+    let init = home.join("init.lua");
+    std::fs::write(
+        &init,
+        "vim.api.nvim_create_autocmd('VimEnter', { once = true, callback = function()\n  \
+         vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'CONF MARKER' })\n  \
+         vim.bo.modified = false\nend })\n",
+    )
+    .unwrap();
+    let mut cmd = view_command(&home, &init);
+    cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    without_sound(&mut cmd, &home);
+    cmd.env("MPV_HOME", &mpv_home);
+    let servers = Stray::holding_dir(runtime.path());
+    let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
+    let shows = |session: &mut PtySession, text: &str| {
+        wait_until(session, BUDGET, |s| s.screen().contains(text))
+    };
+    assert!(shows(&mut session, "CONF MARKER"), "{}", session.screen());
+    let _ = servers.held();
+
+    session.send(b":e song.flac\r").unwrap();
+    assert!(
+        shows(&mut session, "vol 100%"),
+        "the tile never played at mpv's own volume:\n{}",
+        session.screen()
+    );
+    assert!(shows(&mut session, "▶ 00:0"), "{}", session.screen());
+    // a status the player printed would land within its own pace of the
+    // position moving on
+    assert!(shows(&mut session, "▶ 00:02"), "{}", session.screen());
+    let screen = session.screen();
+    assert!(
+        !screen.contains("MPVLEAK"),
+        "the player wrote to the terminal:\n{screen}"
+    );
+    assert!(
+        !screen.contains("vol 37%"),
+        "the config's volume applied:\n{screen}"
+    );
+    assert!(!socket.exists(), "the config's IPC socket was made");
+
+    session.send(b"q").unwrap();
+    assert!(
+        wait_until(&mut session, BUDGET, |s| !s.screen().contains("vol 100%")),
+        "q left the tile open:\n{}",
+        session.screen()
+    );
+    session.send(b":qa!\r").unwrap();
+    assert!(
+        session.wait_for_exit(host_deadline(BUDGET)).is_some(),
+        "view did not exit:\n{}",
+        session.screen()
+    );
 }
 
 /// A listener on a loopback port that counts the connections it gets, and
@@ -778,7 +1002,7 @@ fn a_playlist_inside_an_audio_file_reaches_no_network() {
         format!("#EXTM3U\nhttp://127.0.0.1:{}/x\n", server.port),
     )
     .unwrap();
-    let (run, rx) = start(vec![list], 61, dir.path());
+    let (run, rx) = start(vec![list], 61);
     let ended = ends(&rx);
     assert_eq!(server.hits(), 0, "the playlist reached the network");
     assert!(
@@ -798,7 +1022,7 @@ fn a_url_named_on_purpose_still_plays() {
     let song = tone(dir.path(), "far.flac", "Far", 6);
     let server = Server::start("far.flac", Some(std::fs::read(song).unwrap()));
     let url = PathBuf::from(format!("http://127.0.0.1:{}/far.flac", server.port));
-    let (run, rx) = start(vec![url], 71, dir.path());
+    let (run, rx) = start(vec![url], 71);
     let playing = until(&rx, "the URL playing", |s| s.position_ms >= 300);
     assert_eq!(playing.title, "Far");
     assert!(server.hits() >= 1);
@@ -834,7 +1058,7 @@ fn a_paused_videos_frame_the_loop_refused_is_sent_again() {
             true
         })
     };
-    let run = pane::start(91, vec![video], SMALL, paused(dir.path()), sink).unwrap();
+    let run = pane::start(91, vec![video], SMALL, paused(), sink).unwrap();
     let frame = first_frame(&rx, "the paused picture after its refusals");
     assert!(
         first_refusal.lock().unwrap().is_some(),
@@ -875,7 +1099,7 @@ fn a_frame_ahead_of_the_status_that_shows_pictures_is_drawn_again() {
             true
         })
     };
-    let run = pane::start(92, vec![video], SMALL, paused(dir.path()), sink).unwrap();
+    let run = pane::start(92, vec![video], SMALL, paused(), sink).unwrap();
     let deadline = Instant::now() + host_deadline(BUDGET);
     let mut shows = false;
     loop {
@@ -907,7 +1131,7 @@ fn a_run_under_its_cap_plays_on_time_and_draws_at_the_cap() {
     };
     let (sink, rx) = channel();
     let started = Instant::now();
-    let run = pane::start(93, vec![video], capped, options(dir.path()), sink).unwrap();
+    let run = pane::start(93, vec![video], capped, options(), sink).unwrap();
     let mut seqs = Vec::new();
     let mut ended = Vec::new();
     for msg in rest(&rx) {
@@ -946,7 +1170,7 @@ fn a_paused_run_sends_no_frames_once_started() {
     let dir = ScratchDir::new("media-pane-paused").unwrap();
     let video = clip(dir.path(), "clip.mp4", 2);
     let (sink, rx) = channel();
-    let run = pane::start(94, vec![video], SMALL, paused(dir.path()), sink).unwrap();
+    let run = pane::start(94, vec![video], SMALL, paused(), sink).unwrap();
     let first = first_frame(&rx, "the paused picture");
     let frames_within = |window: Duration| {
         let until = Instant::now() + window;

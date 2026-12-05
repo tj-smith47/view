@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Lib, RawEvent, RawProperty, RenderParam, UpdateFn, EVENT_NONE, EVENT_PROPERTY_CHANGE,
-    FORMAT_DOUBLE,
+    FORMAT_DOUBLE, FORMAT_STRING,
 };
 
 /// What the stand-in does, and what it saw.
@@ -49,6 +49,8 @@ pub(crate) struct Script {
     pub(crate) woken: bool,
     /// The last `time-pos` reported, in seconds.
     pub(crate) position: f64,
+    /// A `current-ao` the next wait reports, once it is observed.
+    pub(crate) ao: Option<&'static CStr>,
 }
 
 static SCRIPT: Mutex<Option<Script>> = Mutex::new(None);
@@ -226,7 +228,12 @@ extern "C" fn wait_event(_: *mut c_void, timeout: f64) -> *mut RawEvent {
             .find(|(observed, _)| observed == name)
             .map_or(0, |(_, id)| *id)
     };
-    let event = if script.ticking {
+    let ao = id_of(script, "current-ao");
+    let event = if let Some(name) = script.ao.filter(|_| ao != 0) {
+        script.ao = None;
+        let text = Box::into_raw(Box::new(name.as_ptr()));
+        property(ao, FORMAT_STRING, text.cast())
+    } else if script.ticking {
         script.position += 0.1;
         let id = id_of(script, "time-pos");
         let at = Box::into_raw(Box::new(script.position));

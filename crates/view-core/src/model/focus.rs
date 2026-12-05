@@ -247,6 +247,24 @@ impl Model {
         true
     }
 
+    /// Takes every overlay whose kind `pick` answers `true` for off the
+    /// stack, wherever it sits, and returns their kinds bottom first.
+    pub fn take_overlays(
+        &mut self,
+        mut pick: impl FnMut(&OverlayKind) -> bool,
+    ) -> Vec<OverlayKind> {
+        let mut taken = Vec::new();
+        let mut pos = 0;
+        while let Some(overlay) = self.overlays.get(pos) {
+            if pick(&overlay.kind) {
+                taken.push(self.take_overlay_at(pos).kind);
+            } else {
+                pos += 1;
+            }
+        }
+        taken
+    }
+
     /// Closes the media tile, wherever it sits in the stack, and returns
     /// its state.
     pub fn close_media_tile(&mut self) -> Option<crate::native::media_view::MediaViewState> {

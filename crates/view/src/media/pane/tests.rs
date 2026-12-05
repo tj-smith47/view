@@ -106,7 +106,7 @@ fn a_command_maps_to_mpv_command_args() {
 #[test]
 fn a_moving_position_is_reported_at_the_status_pace() {
     let start = Instant::now();
-    let mut report = Report::new(2);
+    let mut report = Report::new(2, false);
     assert_eq!(report.ready(start), None, "nothing was heard yet");
     report.take(VOLUME, Value::Double(80.0));
     report.take(TIME_POS, Value::Double(0.1));
@@ -135,7 +135,7 @@ fn a_moving_position_is_reported_at_the_status_pace() {
 #[test]
 fn a_status_the_sink_did_not_take_is_offered_again() {
     let start = Instant::now();
-    let mut report = Report::new(1);
+    let mut report = Report::new(1, false);
     report.take(PAUSE, Value::Flag(false));
     assert!(report.ready(start).is_some());
     report.delivered(true, start);
@@ -335,6 +335,77 @@ fn a_hold_pauses_within_its_bound_and_the_resume_plays_again() {
     assert!(stand_in::until(bound(), |s| s.destroyed == 1));
 }
 
+/// The player is told to read no config before any other option and
+/// before it initializes, and is never told to read one. Every forced
+/// option is set ahead of the initialize as well.
+#[test]
+fn the_player_reads_no_config_and_is_told_so_before_it_initializes() {
+    let _serial = stand_in::serial(Script {
+        hang_init: true,
+        ..Script::default()
+    });
+    let slot: &'static PlayerSlot = Box::leak(Box::new(PlayerSlot::new(STAND_IN)));
+    let (tx, _rx) = mpsc::channel();
+    start_in(slot, 1, &tx);
+    let set = |script: &Script| {
+        FORCED
+            .iter()
+            .chain(CONTAINED)
+            .all(|&(name, value)| script.options.iter().any(|(n, v)| n == name && v == value))
+    };
+    assert!(stand_in::until(bound(), set));
+    let (before, initialized) = stand_in::with(|s| (s.options.clone(), s.initialized));
+    assert!(!initialized, "the player initialized before {before:?}");
+    assert_eq!(
+        before.first(),
+        Some(&("config".to_owned(), "no".to_owned())),
+        "{before:?}"
+    );
+    stand_in::with(|script| script.hang_init = false);
+    assert!(stand_in::until(bound(), waited_once));
+    let all = stand_in::with(|s| s.options.clone());
+    assert!(
+        all.iter()
+            .filter(|(name, _)| name == "config")
+            .all(|(_, v)| v == "no"),
+        "{all:?}"
+    );
+    slot.stop_bounded();
+    assert!(stand_in::until(bound(), |s| s.destroyed == 1));
+}
+
+/// The player reads which sound output it opened. A run whose player fell
+/// back to the null output, which neither the forced options nor the
+/// caller asked for, reports that it plays without sound; a run told to use
+/// the null output reports nothing of the kind.
+#[test]
+fn a_null_sound_output_nobody_asked_for_reads_as_silent() {
+    const NULL: &[(&str, &str)] = &[("ao", "null")];
+    for (options, silent) in [(STAND_IN, true), (STAND_IN.with_extra(NULL), false)] {
+        let _serial = stand_in::serial(Script {
+            ao: Some(c"null"),
+            ..Script::default()
+        });
+        let slot = PlayerSlot::new(options);
+        let (tx, rx) = mpsc::channel();
+        start_in(&slot, 1, &tx);
+        let status = loop {
+            match rx.recv_timeout(bound()) {
+                Ok(Msg::MediaStatus { status, .. }) => break status,
+                Ok(_) => {}
+                Err(err) => panic!("silent {silent}: no status came: {err}"),
+            }
+        };
+        assert!(
+            stand_in::with(|s| s.observed.iter().any(|(name, _)| name == "current-ao")),
+            "the sound output is not read"
+        );
+        assert_eq!(status.silent, silent, "{status:?}");
+        slot.stop_bounded();
+        assert!(stand_in::until(bound(), |s| s.destroyed == 1));
+    }
+}
+
 /// Nothing reaches the player from another thread before it is set up:
 /// a hold asked for while it initializes waits for it in the order.
 #[test]
@@ -499,8 +570,8 @@ fn nothing_of_a_run_arrives_after_its_stop_returns() {
     assert!(late.is_empty(), "after their stop: {late:?}");
 }
 
-/// A player whose config turned the terminal on and kept it on through
-/// the reset ends the run with the reason, before it plays.
+/// A player that has the terminal on after the forced options are set
+/// again ends the run with the reason, before it plays.
 #[test]
 fn a_terminal_left_on_ends_the_run() {
     let _serial = stand_in::serial(Script {

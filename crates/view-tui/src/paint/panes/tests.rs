@@ -7330,6 +7330,67 @@ fn a_media_tile_frame_under_tiles() {
     }
 }
 
+/// A new status from the player changes the windowed media tile's bottom
+/// edge and nothing in its pane or nvim's grid, so the edge row is damage
+/// of its own: the position, the pause mark and the volume each repaint it,
+/// and the front buffer matches a from-scratch frame after each.
+#[test]
+fn a_windowed_media_tiles_new_status_repaints_its_edge() {
+    use view_core::model::OverlayKind;
+    use view_core::native::media_view::MediaStatus;
+
+    let (mut model, pane) = media_tile_in_the_left_slot(TILED_WIDTH, Some("A Talk"));
+    let generation = model
+        .overlays()
+        .iter()
+        .find_map(|overlay| match &overlay.kind {
+            OverlayKind::Media(state) => Some(state.generation()),
+            _ => None,
+        })
+        .expect("the tile is open");
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let _ = model.take_paint_damage();
+    shadow.compose(&model, &surface, &Damage::full());
+    shadow.commit();
+    let edge = pane.y + pane.height;
+    let mut status = MediaStatus::default();
+    status.title = "A Talk".to_owned();
+    status.duration_ms = Some(296_000);
+    status.volume = 80;
+    status.count = 2;
+    for step in 0..3 {
+        match step {
+            0 => status.position_ms = 84_000,
+            1 => status.paused = true,
+            _ => status.volume = 78,
+        }
+        let _ = update(
+            &mut model,
+            Msg::MediaStatus {
+                generation,
+                status: status.clone(),
+            },
+        );
+        let surface = view_surface::render(&model);
+        let mut rows = shadow.overlay_damage(&surface);
+        shadow.native_pane_damage(&model, &surface, area, &mut rows);
+        assert!(
+            rows.contains(&edge),
+            "step {step}: the edge was not damaged: {rows:?}"
+        );
+        let offset = view_surface::grid_origin(&model).0;
+        let damage = Damage::from_frame(&model.take_paint_damage(), offset, &rows, false);
+        shadow.compose(&model, &surface, &damage);
+        shadow.commit();
+        assert_eq!(shadow.front(), &tiled_frame(&model), "step {step}");
+    }
+}
+
 /// A video in a windowed media tile is drawn in its pane, in half blocks on
 /// a terminal with no pictures, each cell carrying the frame's colours,
 /// while the bottom edge still reads the player's status. A file with no
@@ -7407,14 +7468,9 @@ fn a_windowed_media_tile_draws_its_frame_in_half_blocks() {
     assert!(!left, "the last frame stayed on a file with no picture");
 }
 
-/// Labels over the page of a browser tile in a window of its own stand at
-/// their cells from the pane's top left, and their coming repaints the
-/// pane's rows while the picture under them is unchanged.
-#[test]
-fn hint_labels_stand_over_a_windowed_page_and_repaint_its_rows() {
-    use std::sync::Arc;
-    use view_core::model::{DecodedImage, LiveFrame, OverlayKind};
-    use view_core::native::browser_view::PageRect;
+/// A model with the browser tile open in a window of its own in the left
+/// slot, and that tile's pane.
+fn browser_tile_in_the_left_slot() -> (Model, ratatui::layout::Rect) {
     use view_core::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
 
     let tiles = tiled_at(true, (TILED_WIDTH, TILED_HEIGHT), 0);
@@ -7464,6 +7520,87 @@ fn hint_labels_stand_over_a_windowed_page_and_repaint_its_rows() {
             UiEvent::Flush,
         ],
     );
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let pane = shadow.native_panes.first().expect("the tile has a pane").0;
+    (model, pane)
+}
+
+/// An address typed on the bottom edge of a browser tile in a window of its
+/// own changes that edge and nothing in its pane or nvim's grid, so the
+/// edge row is damage of its own: entering address mode and each letter
+/// typed repaint it, and the front buffer matches a from-scratch frame
+/// after each.
+#[test]
+fn a_windowed_browsers_typed_address_repaints_its_edge() {
+    use view_core::model::OverlayKind;
+    use view_core::native::browser_view::BrowseMode;
+
+    let (mut model, pane) = browser_tile_in_the_left_slot();
+    let area = ratatui::layout::Rect::new(0, 0, model.term_width, model.term_height);
+    let mut shadow = Shadow::new();
+    assert!(shadow.resize(area));
+    let surface = view_surface::render(&model);
+    let _ = shadow.overlay_damage(&surface);
+    shadow.native_pane_damage(&model, &surface, area, &mut Vec::new());
+    let _ = model.take_paint_damage();
+    shadow.compose(&model, &surface, &Damage::full());
+    shadow.commit();
+    let edge = pane.y + pane.height;
+    for step in 0..3 {
+        let state = model
+            .overlays_mut()
+            .iter_mut()
+            .find_map(|overlay| match &mut overlay.kind {
+                OverlayKind::Browser(state) => Some(state),
+                _ => None,
+            })
+            .expect("the tile is open");
+        match step {
+            0 => {
+                let _ = state.set_mode(BrowseMode::Address);
+            }
+            1 => {
+                let _ = state.edit_address("r");
+            }
+            _ => {
+                let _ = state.edit_address("s");
+            }
+        }
+        let surface = view_surface::render(&model);
+        let mut rows = shadow.overlay_damage(&surface);
+        shadow.native_pane_damage(&model, &surface, area, &mut rows);
+        assert!(
+            rows.contains(&edge),
+            "step {step}: the edge was not damaged: {rows:?}"
+        );
+        let offset = view_surface::grid_origin(&model).0;
+        let damage = Damage::from_frame(&model.take_paint_damage(), offset, &rows, false);
+        shadow.compose(&model, &surface, &damage);
+        shadow.commit();
+        assert_eq!(shadow.front(), &tiled_frame(&model), "step {step}");
+    }
+    assert!(
+        row_text(shadow.front(), edge).contains("rs"),
+        "{}",
+        row_text(shadow.front(), edge)
+    );
+}
+
+/// Labels over the page of a browser tile in a window of its own stand at
+/// their cells from the pane's top left, and their coming repaints the
+/// pane's rows while the picture under them is unchanged.
+#[test]
+fn hint_labels_stand_over_a_windowed_page_and_repaint_its_rows() {
+    use std::sync::Arc;
+    use view_core::model::{DecodedImage, LiveFrame, OverlayKind};
+    use view_core::native::browser_view::PageRect;
+
+    let (mut model, _) = browser_tile_in_the_left_slot();
     fn state(model: &mut Model) -> &mut view_core::native::browser_view::BrowserState {
         model
             .overlays_mut()

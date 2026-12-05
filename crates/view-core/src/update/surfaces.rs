@@ -829,6 +829,24 @@ fn close_windowed_tree(model: &mut Model) -> Vec<Effect> {
     effects
 }
 
+/// Puts a tile's overlay, `kind`, on the stack at the share of the terminal
+/// `surface`'s layout gives a floating tile: beneath a prompt standing on
+/// top, which keeps the keyboard, and on top otherwise.
+pub(super) fn place_tile(model: &mut Model, surface: NativeSurface, kind: OverlayKind) {
+    let size = model.surfaces.layout(surface).size;
+    let geometry = OverlayBox::new(size, size);
+    let prompt_is_topmost = matches!(
+        model.overlays().last().map(|overlay| &overlay.kind),
+        Some(OverlayKind::Prompt(_))
+    );
+    if prompt_is_topmost {
+        model.insert_overlay_beneath_top(geometry, kind);
+    } else {
+        model.push_overlay(geometry, kind);
+    }
+    model.dirty = true;
+}
+
 /// The call that opens `surface`'s window, or enters the one it already
 /// has, at the anchor and size this session resolved for it.
 ///

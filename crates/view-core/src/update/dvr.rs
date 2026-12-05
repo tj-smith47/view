@@ -250,6 +250,14 @@ fn agent_waits(model: &Model) -> Vec<&'static str> {
 pub(super) const DRAIN_NOTICE: &str =
     "view: review and DVR commands, new agents and switching agents do nothing until the branch's replay finishes; press it again after";
 
+/// The opening of [`MEDIA_DRAIN_NOTICE`], which keeps one of them standing.
+pub(super) const MEDIA_DRAIN_FAMILY: &str =
+    "view: the branch's replay has not finished, so the media";
+
+/// What media opened while a branch's replay drains says.
+pub(super) const MEDIA_DRAIN_NOTICE: &str =
+    "view: the branch's replay has not finished, so the media you opened was not played; open it again after";
+
 /// What a replay whose answer has not come within its bound says.
 pub(super) const UNANSWERED_NOTICE: &str =
     "view: the branch's replay has not finished; review and DVR commands, new agents and switching agents do nothing until it has";
@@ -1439,6 +1447,79 @@ mod tests {
                     "{verb}: the live review is untouched"
                 );
             }
+        }
+    }
+
+    /// A session recording, branched, and draining its replay, with media
+    /// set to play in the tile.
+    fn draining_with_media() -> Model {
+        let mut m = recorded();
+        m.open = crate::native::open::OpenConfig {
+            media: true,
+            media_mode: crate::native::open::MediaMode::Pane,
+            ..crate::native::open::OpenConfig::default()
+        };
+        m.media_pane_available = true;
+        let _ = update(&mut m, key("x"));
+        m.dvr.note_frame(10, 2);
+        let _ = branched(&mut m, 10, 12);
+        assert!(m.dvr.draining(), "drains until nvim answers");
+        m
+    }
+
+    /// An open nvim hands over while the replay drains.
+    fn opened_while_draining(m: &mut Model) -> Vec<Effect> {
+        update(
+            m,
+            Msg::OpenPaths {
+                paths: vec![std::path::PathBuf::from("a.flac")],
+            },
+        )
+    }
+
+    fn plays_media(effects: &[Effect]) -> bool {
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Media(_) | Effect::LendTerminal(_)))
+    }
+
+    /// Media opened while the replay drains, with no input of the person's
+    /// since the drain began, is a replayed open: it is not played and
+    /// nothing is said, since it was heard when it was recorded.
+    #[test]
+    fn a_replayed_open_while_the_replay_drains_plays_nothing_and_says_nothing() {
+        let mut m = draining_with_media();
+        let effects = opened_while_draining(&mut m);
+        assert!(!plays_media(&effects), "{effects:?}");
+        assert_eq!(told(&m, MEDIA_DRAIN_NOTICE), 0);
+    }
+
+    /// Once the person has typed, pasted or clicked since the drain began,
+    /// media opened while it drains may be theirs: it is not played, and
+    /// the person is told so once, the way a command refused during the
+    /// drain is. The next drain starts with nothing heard.
+    #[test]
+    fn media_opened_after_live_input_while_the_replay_drains_says_it_was_not_played() {
+        let inputs = [
+            key("j"),
+            Msg::Paste("p".to_owned()),
+            Msg::Mouse(MouseInput {
+                button: "left".to_owned(),
+                action: "press".to_owned(),
+                modifier: String::new(),
+                row: 1,
+                col: 1,
+            }),
+        ];
+        for input in inputs {
+            let mut m = draining_with_media();
+            let what = format!("{input:?}");
+            let _ = update(&mut m, input);
+            assert!(m.dvr.draining(), "{what}: the drain ended");
+            let mut effects = opened_while_draining(&mut m);
+            effects.extend(opened_while_draining(&mut m));
+            assert!(!plays_media(&effects), "{what}: {effects:?}");
+            assert_eq!(told(&m, MEDIA_DRAIN_NOTICE), 1, "{what}: said once");
         }
     }
 

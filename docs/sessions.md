@@ -163,7 +163,7 @@ you pass with `--ssh-opt` is used in place of view's own.
 | --- | --- |
 | `:View session detach` | view closes and the editor keeps running. The terminal shows the command that comes back. |
 | `:detach` | the same as `:View session detach` |
-| `:restart` | the editor restarts and view shows the restarted one, still under the session's name. `--list` and `--kill` reach it. |
+| `:restart` | the editor restarts and view shows the restarted one, still under the session's name. `--list` and `--kill` reach it. The tree, the agent panel, the message history, the picture viewer, the player and the browser open again in it where each had a window of its own. |
 | `:connect PATH` | this view moves to the editor at `PATH`. A notice says the session keeps running, and `:detach` there brings you back to it. |
 | `:q` or `:qa!` in the editor `:connect` reached | that editor quits and view goes back to the session. The same happens when that editor dies. |
 | `:cq 3` in the editor `:connect` reached | that editor quits and view exits with status 3. The session keeps running, and the terminal shows the command that comes back. |

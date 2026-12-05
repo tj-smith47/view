@@ -157,12 +157,27 @@ const PLAYING_FULL_SCREEN: &str = "playing full screen (set [media] mode)";
 /// `[media] mode` and this build allow it, and otherwise with the terminal
 /// lent to the player. `auto` uses the tile only for the default player,
 /// and `pane` without the tile says why it lends the terminal, once while
-/// the notice stands. A replay plays nothing.
+/// the notice stands. A replay plays nothing, and an open while a replay
+/// drains plays nothing, and says so once the person has sent input since
+/// the drain began.
 fn play(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> {
-    // a replayed open, or one nvim hands over while a replay drains, was
-    // heard when the person opened it
-    if paths.is_empty() || model.dvr.replaying() || model.dvr.draining() {
+    // a replayed open was heard when the person opened it
+    if paths.is_empty() || model.dvr.replaying() {
         return Vec::new();
+    }
+    // one nvim hands over now may be a replayed input too, and cannot be
+    // told from a person's, so it is refused the way a review command is;
+    // it is said only once the person has sent input of their own, since
+    // a replayed open was heard when it was recorded
+    if model.dvr.draining() {
+        if !model.dvr.live_input_while_draining() {
+            return Vec::new();
+        }
+        model.dirty = true;
+        return model.engine.record_native_notice_once(
+            super::dvr::MEDIA_DRAIN_FAMILY,
+            super::dvr::MEDIA_DRAIN_NOTICE.to_owned(),
+        );
     }
     let pane = model.media_pane_available;
     let mut effects = match model.open.media_mode {

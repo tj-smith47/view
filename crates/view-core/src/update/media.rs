@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::model::{fit_pixels, LiveFrame, Model, OverlayKind, MAX_LIVE_PIXELS};
 use crate::msg::{Effect, LoanOutcome, MediaCall, MediaCommand, RpcCall};
-use crate::native::geometry::{NativeSurface, OverlayBox};
+use crate::native::geometry::NativeSurface;
 use crate::native::keys::canonical;
 use crate::native::media_view::{MediaStatus, MediaViewState};
 use crate::native::open::MediaMode;
@@ -128,16 +128,7 @@ pub(super) fn open_media(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> 
     }
     let generation = state.generation();
     let paths = state.paths().to_vec();
-    let geometry = tile_box(model);
-    let prompt_is_topmost = matches!(
-        model.overlays().last().map(|overlay| &overlay.kind),
-        Some(OverlayKind::Prompt(_))
-    );
-    if prompt_is_topmost {
-        model.insert_overlay_beneath_top(geometry, OverlayKind::Media(state));
-    } else {
-        model.push_overlay(geometry, OverlayKind::Media(state));
-    }
+    super::surfaces::place_tile(model, NativeSurface::Media, OverlayKind::Media(state));
     let px = tile_px(model);
     if let Some(state) = media_mut(model) {
         let _ = state.note_px(px);
@@ -148,7 +139,6 @@ pub(super) fn open_media(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> 
         px,
         fps: frame_cap(model),
     }));
-    model.dirty = true;
     if model.surfaces.windowed(NativeSurface::Media) {
         effects.push(Effect::Rpc(super::surfaces::open_native_window(
             model,
@@ -241,30 +231,6 @@ pub(super) fn resize(model: &mut Model) -> Option<Effect> {
             px,
         })
     })
-}
-
-/// The share of the terminal a floating tile covers.
-fn tile_box(model: &Model) -> OverlayBox {
-    let size = model.surfaces.layout(NativeSurface::Media).size;
-    OverlayBox::new(size, size)
-}
-
-/// Takes a floating tile off the stack with its run still playing, for
-/// [`restore_floating`] to put back.
-pub(super) fn take_floating(model: &mut Model) -> Option<MediaViewState> {
-    if model.surfaces.windowed(NativeSurface::Media) {
-        return None;
-    }
-    model.close_media_tile()
-}
-
-/// Puts back on top of the stack a tile [`take_floating`] took.
-pub(super) fn restore_floating(model: &mut Model, state: Option<MediaViewState>) {
-    if let Some(state) = state {
-        let geometry = tile_box(model);
-        model.push_overlay(geometry, OverlayKind::Media(state));
-        model.dirty = true;
-    }
 }
 
 /// Answers `notation` for the tile holding the keyboard, in either
@@ -364,13 +330,28 @@ fn stop(state: &MediaViewState) -> Effect {
     })
 }
 
-/// Takes the player's report on its run, when the run is the tile's.
+/// Takes the player's report on its run, when the run is the tile's, and
+/// says once when the run plays without sound.
 pub(super) fn status(model: &mut Model, generation: u64, status: MediaStatus) -> Vec<Effect> {
-    if media_mut(model).is_some_and(|state| state.take_status(generation, status)) {
-        model.dirty = true;
+    let Some(state) = media_mut(model) else {
+        return Vec::new();
+    };
+    if !state.take_status(generation, status) {
+        return Vec::new();
     }
-    Vec::new()
+    let silent = state.first_silent();
+    model.dirty = true;
+    if !silent {
+        return Vec::new();
+    }
+    model
+        .engine
+        .record_native_notice(NO_SOUND_NOTICE.to_owned(), false)
 }
+
+/// What a run whose player found no sound device says, once.
+pub(crate) const NO_SOUND_NOTICE: &str =
+    "No sound device was found, so the media plays without sound.";
 
 /// Takes a picture the player drew, when the run is the tile's.
 pub(super) fn frame(model: &mut Model, generation: u64, frame: LiveFrame) -> Vec<Effect> {

@@ -35,6 +35,8 @@ pub struct MediaStatus {
     /// Whether the file playing has a picture to show: a video, or a
     /// song's cover art.
     pub video: bool,
+    /// Whether the player found no sound device and plays without sound.
+    pub silent: bool,
 }
 
 /// The media tile's state on the overlay stack, in both placements.
@@ -46,6 +48,8 @@ pub struct MediaViewState {
     status: Option<MediaStatus>,
     frame: Option<LiveFrame>,
     px: (u32, u32),
+    /// Whether the run has said that it plays without sound.
+    told_silent: bool,
 }
 
 impl MediaViewState {
@@ -62,6 +66,7 @@ impl MediaViewState {
             status: None,
             frame: None,
             px: (0, 0),
+            told_silent: false,
         })
     }
 
@@ -100,6 +105,13 @@ impl MediaViewState {
         }
         self.status = Some(status);
         true
+    }
+
+    /// Whether the player said the run plays without sound, the first time
+    /// it says so.
+    pub fn first_silent(&mut self) -> bool {
+        let silent = self.status.as_ref().is_some_and(|status| status.silent);
+        silent && !std::mem::replace(&mut self.told_silent, true)
     }
 
     /// Takes a picture the player drew when it is for this tile's run.

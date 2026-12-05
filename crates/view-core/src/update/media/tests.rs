@@ -1094,21 +1094,23 @@ fn a_floating_tile_holds_the_space_of_a_leader_invocation() {
     assert_eq!(media(&m).map(|s| s.generation()), Some(generation));
 }
 
-/// A restart through `prepare_reattach` leaves a floating tile playing,
-/// since it owns no window, and stops a windowed one exactly once.
+/// Every kind of reattach leaves a floating tile playing and holding the
+/// keyboard, and says nothing.
 #[test]
-fn a_reattach_keeps_a_floating_tile_and_stops_a_windowed_one() {
-    let (mut m, generation) = floating_tile();
-    let effects = crate::update::prepare_reattach(&mut m);
-    assert_eq!(stop_count(&effects, generation), 0, "{effects:?}");
-    assert_eq!(media(&m).map(|s| s.generation()), Some(generation));
-    assert!(matches!(m.focus(), Focus::Native(_)));
-
-    let mut m = focused_windowed_tile(&["a.flac"]);
-    let generation = media(&m).unwrap().generation();
-    let effects = crate::update::prepare_reattach(&mut m);
-    assert_eq!(stop_count(&effects, generation), 1, "{effects:?}");
-    assert!(media(&m).is_none());
+fn every_reattach_keeps_a_floating_tile_playing() {
+    use crate::msg::Reattached;
+    for leave in [Reattached::Restart, Reattached::Connect, Reattached::Detach] {
+        let (mut m, generation) = floating_tile();
+        let effects = crate::update::prepare_reattach_after(&mut m, leave);
+        assert_eq!(
+            stop_count(&effects, generation),
+            0,
+            "{leave:?}: {effects:?}"
+        );
+        assert_eq!(media(&m).map(|s| s.generation()), Some(generation));
+        assert!(matches!(m.focus(), Focus::Native(_)), "{leave:?}");
+        assert!(notices(&m).is_empty(), "{leave:?}: {:?}", notices(&m));
+    }
 }
 
 /// Closing the tabpage that holds the tile's window stops playback once,
@@ -1290,4 +1292,159 @@ fn a_libmpv_that_does_not_load_hands_the_run_to_the_full_screen_player() {
         assert!(lends(&next), "{mode:?}");
         assert_eq!(notices(&m), said, "{mode:?}: the notice changed");
     }
+}
+
+/// A resize that leaves the terminal's cell count unchanged, folded after
+/// the cell's size in pixels changed, as a font size change does, resizes
+/// the media run and the browser to the new pixels.
+#[test]
+fn a_cell_size_change_at_the_same_cell_count_resizes_both_tiles() {
+    use crate::msg::BrowserCall;
+    let mut m = model(MediaMode::Pane, true);
+    m.caps = m
+        .caps
+        .with_kitty_graphics(true)
+        .with_cell_px(Some((10, 20)));
+    let (generation, _) = started(&open(&mut m, &["a.flac"])).unwrap();
+    let _ = update(
+        &mut m,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "browser".to_owned(),
+            verb: "open docs.rs".to_owned(),
+        },
+    );
+    let page = m
+        .overlays()
+        .iter()
+        .find_map(|o| match &o.kind {
+            OverlayKind::Browser(state) => Some(state.generation()),
+            _ => None,
+        })
+        .expect("the browser tile is open");
+    let cells = float_cells(&m, 80, 24);
+    m.caps = m.caps.with_cell_px(Some((12, 20)));
+    let effects = update(
+        &mut m,
+        Msg::Resized {
+            width: 80,
+            height: 24,
+        },
+    );
+    assert_eq!(
+        resizes(&effects),
+        [(generation, super::cells_px(&m, Some(cells)))],
+        "{effects:?}"
+    );
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Browser(BrowserCall::Resize { generation, .. }) if *generation == page
+        )),
+        "{effects:?}"
+    );
+}
+
+/// The picture viewer, the media tile and the browser each open under a
+/// prompt standing on top, which keeps the keyboard, at their own
+/// surface's floating share.
+#[test]
+fn every_tile_opens_under_a_topmost_prompt_at_its_own_share() {
+    use crate::native::geometry::OverlayBox;
+    let prompt = || {
+        OverlayKind::Prompt(crate::native::prompt::PromptState::ai_trust_prompt(
+            PathBuf::from("/p"),
+            "open".to_owned(),
+            "Trust?".to_owned(),
+        ))
+    };
+    type Opens = fn(&mut Model);
+    let opens: [(&str, NativeSurface, Opens); 3] = [
+        ("image", NativeSurface::Image, |m| {
+            let _ = open(m, &["a.png"]);
+        }),
+        ("media", NativeSurface::Media, |m| {
+            let _ = open(m, &["a.flac"]);
+        }),
+        ("browser", NativeSurface::Browser, |m| {
+            let _ = update(
+                m,
+                Msg::FeatureInvoke {
+                    generation: None,
+                    feature: "browser".to_owned(),
+                    verb: "open docs.rs".to_owned(),
+                },
+            );
+        }),
+    ];
+    let is = |kind: &OverlayKind, surface: NativeSurface| match kind {
+        OverlayKind::Image(_) => surface == NativeSurface::Image,
+        OverlayKind::Media(_) => surface == NativeSurface::Media,
+        OverlayKind::Browser(_) => surface == NativeSurface::Browser,
+        _ => false,
+    };
+    for (name, surface, opened) in opens {
+        let mut m = model(MediaMode::Pane, true);
+        m.open.image = true;
+        m.surfaces.set_layout(
+            surface,
+            SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Center, 70),
+        );
+        let _ = m.push_overlay(OverlayBox::new(20, 20), prompt());
+        opened(&mut m);
+        let kinds: Vec<&OverlayKind> = m.overlays().iter().map(|o| &o.kind).collect();
+        assert_eq!(kinds.len(), 2, "{name}: {kinds:?}");
+        assert!(is(kinds[0], surface), "{name}: {kinds:?}");
+        assert!(matches!(kinds[1], OverlayKind::Prompt(_)), "{name}");
+        assert_eq!(
+            m.overlays()[0].geometry,
+            OverlayBox::new(70, 70),
+            "{name}: the tile's share"
+        );
+    }
+}
+
+/// A run whose player found no sound device says so once, however many
+/// statuses repeat it, and a run with sound says nothing. The next run says
+/// it again.
+#[test]
+fn a_run_with_no_sound_device_says_so_once() {
+    let mut m = model(MediaMode::Pane, true);
+    let status = |silent: bool| MediaStatus {
+        position_ms: 1_000,
+        silent,
+        ..MediaStatus::default()
+    };
+    let (generation, _) = started(&open(&mut m, &["a.flac"])).unwrap();
+    let _ = update(
+        &mut m,
+        Msg::MediaStatus {
+            generation,
+            status: status(false),
+        },
+    );
+    assert!(notices(&m).is_empty(), "{:?}", notices(&m));
+    for _ in 0..3 {
+        let _ = update(
+            &mut m,
+            Msg::MediaStatus {
+                generation,
+                status: status(true),
+            },
+        );
+    }
+    assert_eq!(notices(&m), [super::NO_SOUND_NOTICE]);
+    let (next, _) = started(&open(&mut m, &["b.flac"])).unwrap();
+    assert_ne!(next, generation);
+    let _ = update(
+        &mut m,
+        Msg::MediaStatus {
+            generation: next,
+            status: status(true),
+        },
+    );
+    assert_eq!(
+        notices(&m),
+        [super::NO_SOUND_NOTICE, super::NO_SOUND_NOTICE]
+    );
 }
