@@ -92,6 +92,22 @@ pub(crate) fn erase_byte() -> Option<u8> {
     Some(mode.special_codes[rustix::termios::SpecialCodeIndex::VERASE])
 }
 
+/// The device path of this process's terminal, such as `/dev/pts/3`: the
+/// first of standard input, output and error that is a terminal. `None`
+/// when none is.
+#[cfg(unix)]
+#[must_use]
+pub fn terminal_name() -> Option<std::path::PathBuf> {
+    let named = |fd: BorrowedFd<'_>| {
+        let name = rustix::termios::ttyname(fd, Vec::new()).ok()?;
+        let name: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(name.into_bytes());
+        Some(std::path::PathBuf::from(name))
+    };
+    named(std::io::stdin().as_fd())
+        .or_else(|| named(std::io::stdout().as_fd()))
+        .or_else(|| named(std::io::stderr().as_fd()))
+}
+
 /// Makes descriptor 0 name this process's terminal when it does not
 /// already, reporting whether terminal input has a descriptor to arrive on
 /// once this returns.

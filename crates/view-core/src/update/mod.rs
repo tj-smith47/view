@@ -961,6 +961,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         Msg::ConfirmExternalRemoval { path } => on_confirm_external_removal(model, path),
         Msg::ExternalWatchDegraded { reason } => on_external_watch_degraded(model, reason),
         Msg::ClipboardUnavailable => notice_clipboard_unavailable(model),
+        Msg::TerminalCopyLost(bytes) => surfaces::notice_terminal_copy_lost(model, bytes),
         Msg::BackgroundTaskFailed { thread, log } => thread_ends::notice(model, &thread, log),
         Msg::InputLost => thread_ends::input_lost(model),
         // Through the same notice channel `on_external_watch_degraded`

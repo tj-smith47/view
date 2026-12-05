@@ -262,6 +262,10 @@ impl ReconnectSchedule {
 pub(crate) struct LoopChannels {
     pub(crate) clipboard: mpsc::Sender<crate::clipboard::ClipboardJob>,
     pub(crate) osc52: mpsc::Sender<Osc52Job>,
+    /// Whether the clipboard worker copies through tmux, which every
+    /// executor this session builds is told (see
+    /// [`crate::clipboard::TerminalCopies::through_tmux`]).
+    pub(crate) tmux_copies: bool,
     pub(crate) picker: mpsc::Sender<view_native::picker::matcher::WorkerRequest>,
     pub(crate) msg: crate::wake::LoopSender,
     /// The project's agent session worker -- see `Executor`'s own `ai`
@@ -296,6 +300,7 @@ impl LoopChannels {
             .with_clipboard(self.clipboard.clone())
             .with_reply_epoch(reply_epoch)
             .with_osc52(self.osc52.clone())
+            .with_tmux_copies(self.tmux_copies)
             .with_toast_timer(self.msg.clone())
             .with_picker(self.picker.clone())
             .with_ai(self.ai.clone())
@@ -1016,6 +1021,7 @@ mod tests {
         let channels = LoopChannels {
             clipboard,
             osc52,
+            tmux_copies: false,
             picker,
             ai_context,
             loans: mpsc::channel().0,
@@ -1281,6 +1287,7 @@ mod tests {
         let channels = LoopChannels {
             clipboard,
             osc52,
+            tmux_copies: false,
             picker,
             ai: inert_ai_worker(&msg),
             ai_context,
@@ -1373,6 +1380,7 @@ mod tests {
         let channels = LoopChannels {
             clipboard,
             osc52,
+            tmux_copies: false,
             picker,
             ai: inert_ai_worker(&msg),
             ai_context,
@@ -1420,6 +1428,7 @@ mod tests {
         let channels = LoopChannels {
             clipboard,
             osc52,
+            tmux_copies: false,
             picker,
             ai: inert_ai_worker(&msg),
             ai_context,
@@ -1463,6 +1472,7 @@ mod tests {
         let channels = LoopChannels {
             clipboard: mpsc::channel().0,
             osc52: mpsc::channel().0,
+            tmux_copies: false,
             picker: mpsc::channel().0,
             ai: inert_ai_worker(&msg),
             ai_context: mpsc::channel().0,
@@ -1720,6 +1730,7 @@ mod tests {
         let channels = LoopChannels {
             clipboard,
             osc52,
+            tmux_copies: false,
             picker,
             ai: inert_ai_worker(&msg),
             ai_context,

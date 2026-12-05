@@ -1,0 +1,60 @@
+#!/bin/sh
+# A stand-in for a tmux 3.2 or later, which takes load-buffer -w. Each mode
+# is read from the environment:
+#
+#   VIEW_TMUX_RECORD    each call appends "argv:" and its arguments, then
+#                       "stdin:" and what a load-buffer read on its
+#                       standard input, to this file
+#   VIEW_TMUX_BUFFER    the newest paste buffer save-buffer writes; unset,
+#                       save-buffer fails the way tmux does with no buffer
+#   VIEW_TMUX_VERSION   the version display-message answers, 3.7c unset
+#   VIEW_TMUX_PANE_TTY  the pane terminal display-message answers; unset,
+#                       the terminal of the program that ran this one
+#   VIEW_TMUX_LOAD      hang: no load-buffer ever answers; hang-once or
+#                       fail-once: the first one never answers, or exits 1
+#   VIEW_TMUX_READ      hang: refresh-client and save-buffer never answer
+#
+# A call that never answers ends in `exec`, so the program a bound ends is
+# this one and no child is left holding a pipe.
+act=run
+case "$1:${VIEW_TMUX_LOAD:-}" in
+  (load-buffer:hang) act=hang ;;
+  (load-buffer:hang-once | load-buffer:fail-once)
+    if [ ! -e "$VIEW_TMUX_RECORD.once" ]; then
+      : > "$VIEW_TMUX_RECORD.once"
+      act=${VIEW_TMUX_LOAD%-once}
+    fi
+    ;;
+esac
+case "$1:${VIEW_TMUX_READ:-}" in
+  (refresh-client:hang | save-buffer:hang) act=hang ;;
+esac
+{
+  printf 'argv:'
+  printf ' %s' "$@"
+  printf '\nstdin:'
+  if [ "$1" = load-buffer ] && [ "$act" = run ]; then
+    cat
+  fi
+  printf '\n'
+} >> "$VIEW_TMUX_RECORD"
+case $act in
+  (hang) exec tail -f /dev/null ;;
+  (fail)
+    echo 'lost server' >&2
+    exit 1
+    ;;
+esac
+case "$1" in
+  (display-message)
+    pane=${VIEW_TMUX_PANE_TTY:-/dev/$(ps -o tty= -p "$PPID" | tr -d ' ')}
+    printf '%s|%s\n' "${VIEW_TMUX_VERSION:-3.7c}" "$pane"
+    ;;
+  (save-buffer)
+    if [ -z "${VIEW_TMUX_BUFFER+set}" ]; then
+      echo 'no buffers' >&2
+      exit 1
+    fi
+    printf '%s' "$VIEW_TMUX_BUFFER"
+    ;;
+esac

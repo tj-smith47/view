@@ -626,6 +626,7 @@ mod tests {
             let channels = LoopChannels {
                 clipboard: mpsc::channel().0,
                 osc52: mpsc::channel().0,
+                tmux_copies: false,
                 picker: mpsc::channel().0,
                 // a program that does not exist, so nothing a test types
                 // can start an agent

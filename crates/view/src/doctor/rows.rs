@@ -38,10 +38,11 @@ pub(crate) const WHAT_A_SHELL_CHECKS: &str =
 pub(crate) const WHAT_A_SHELL_CHECKS_REMOTE: &str =
     "the browser, checked from a shell on this machine:";
 
-/// What the Try line under a session's report inside tmux names, the
-/// clipboard setting a session leaves to the report run from a shell.
+/// What the Try line under a session's report inside tmux names: whether
+/// tmux passes a copy on, which a session leaves to the report run from a
+/// shell.
 pub(crate) const WHAT_TMUX_LEAVES_TO_A_SHELL: &str =
-    "tmux's clipboard setting, checked from a shell:";
+    "whether tmux passes a copy on, checked from a shell:";
 
 /// The report `facts` read as, narrowed to `part` when one is named. The
 /// config section lists every key when it is the one named, and the keys a
@@ -1452,6 +1453,8 @@ mod tests {
                 answer: TmuxAnswer::NoAnswer,
                 display_clipboard: None,
                 over_ssh: false,
+                pane_set: true,
+                own_tty: None,
             }),
         };
         let mut unasked = no_terminal();
@@ -1465,18 +1468,24 @@ mod tests {
                 error: "closed".to_owned(),
             }));
         }
-        let in_tmux = |clipboard: &str, terminal: &str, takes_copy| {
+        let in_tmux = |version: &str, clipboard: &str, terminal: &str, takes_copy| {
             let mut facts = sample();
             facts.terminal.tmux = Some(TmuxFacts {
                 answer: TmuxAnswer::Answered {
+                    version: version.to_owned(),
                     clipboard: clipboard.to_owned(),
+                    pane_tty: String::new(),
+                    receiver: String::new(),
                     clients: vec![TmuxClient {
+                        tty: String::new(),
                         terminal: terminal.to_owned(),
                         takes_copy: Some(takes_copy),
                     }],
                 },
                 display_clipboard: Some(false),
                 over_ssh: false,
+                pane_set: true,
+                own_tty: None,
             });
             facts
         };
@@ -1485,8 +1494,10 @@ mod tests {
             unasked,
             failed,
             silent,
-            in_tmux("external", "xterm-256color", true),
-            in_tmux("on", "vt100", false),
+            in_tmux("3.7c", "external", "xterm-256color", true),
+            in_tmux("3.7c", "on", "vt100", false),
+            in_tmux("3.1c", "external", "xterm-256color", true),
+            in_tmux("", "on", "vt100", false),
             with_engine(Chosen::Path, None, None),
             with_engine(Chosen::Named(Source::Flag), None, None),
             with_engine(Chosen::Named(Source::Env), None, None),

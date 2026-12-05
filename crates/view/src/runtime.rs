@@ -1291,8 +1291,15 @@ pub fn run(
     // `clipboard_tx` clone (held by `channels` and by `executor`) drops at
     // the end of this function, same lifetime as the engine's own
     // reader/writer threads
-    let _clipboard_worker =
-        crate::clipboard::spawn(clipboard_route.clone(), clipboard_rx, msg_tx.clone())?;
+    let terminal_copies =
+        crate::clipboard::TerminalCopies::for_this_session(osc52_tx.clone(), &msg_tx);
+    let tmux_copies = terminal_copies.through_tmux();
+    let _clipboard_worker = crate::clipboard::spawn(
+        clipboard_route.clone(),
+        clipboard_rx,
+        msg_tx.clone(),
+        terminal_copies,
+    )?;
     let (picker_tx, picker_rx) = mpsc::channel();
     // kept alive for the process's duration, the same shape as
     // `_clipboard_worker` above: the matcher worker exits once `picker_tx`
@@ -1322,6 +1329,7 @@ pub fn run(
     let channels = LoopChannels {
         clipboard: clipboard_tx,
         osc52: osc52_tx,
+        tmux_copies,
         picker: picker_tx,
         ai_context: ai_context_tx,
         loans: loans_tx,
@@ -5241,6 +5249,59 @@ mod tests {
             panic!("a TermWrite effect must queue a passthrough job");
         };
         assert_eq!(bytes, ESCAPE);
+    }
+
+    /// Inside tmux both kinds of terminal copy go to the clipboard worker,
+    /// in order, and the loop writes no escape for them.
+    #[test]
+    fn inside_tmux_a_terminal_copy_goes_to_the_clipboard_worker_and_not_the_loop() {
+        let ops = FakeOps::default();
+        let (osc52_tx, osc52_rx) = mpsc::channel();
+        let (jobs_tx, jobs_rx) = mpsc::channel();
+        let executor = Executor::new(&ops)
+            .with_osc52(osc52_tx)
+            .with_clipboard(jobs_tx)
+            .with_tmux_copies(true);
+        let _ = executor.run(Effect::Osc52Copy {
+            register: '+',
+            lines: vec!["a".to_owned()],
+            regtype: RegisterType::Charwise,
+        });
+        let _ = executor.run(Effect::TermWrite {
+            bytes: b"\x1b]52;c;aGk=\x1b\\".to_vec(),
+        });
+        assert!(
+            osc52_rx.try_recv().is_err(),
+            "the loop must write no escape"
+        );
+        let kinds: Vec<_> = jobs_rx.try_iter().map(|job| job.kind).collect();
+        assert!(
+            matches!(
+                kinds.as_slice(),
+                [
+                    crate::clipboard::ClipboardJobKind::Terminal(Osc52Job::Copy { .. }),
+                    crate::clipboard::ClipboardJobKind::Terminal(Osc52Job::Passthrough(_)),
+                ]
+            ),
+            "{} jobs",
+            kinds.len()
+        );
+    }
+
+    /// A terminal copy no worker takes is written by the loop as before.
+    #[test]
+    fn inside_tmux_with_no_worker_the_loop_writes_the_escape() {
+        let ops = FakeOps::default();
+        let (osc52_tx, osc52_rx) = mpsc::channel();
+        let executor = Executor::new(&ops)
+            .with_osc52(osc52_tx)
+            .with_tmux_copies(true);
+        let _ = executor.run(Effect::Osc52Copy {
+            register: '+',
+            lines: vec!["a".to_owned()],
+            regtype: RegisterType::Charwise,
+        });
+        assert!(osc52_rx.try_recv().is_ok(), "the copy must reach the loop");
     }
 
     #[test]

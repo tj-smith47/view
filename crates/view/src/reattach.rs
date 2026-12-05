@@ -1108,6 +1108,7 @@ mod tests {
             let channels = LoopChannels {
                 clipboard,
                 osc52,
+                tmux_copies: false,
                 picker,
                 ai_context,
                 loans: mpsc::channel().0,

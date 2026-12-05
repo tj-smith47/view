@@ -21,6 +21,10 @@ use view_tui::terminal::Term;
 /// register and lines are encoded here at drain time) and nvim's built-in
 /// one over `nvim_ui_send` (`Effect::TermWrite`, already formed). Both get
 /// the same cap and the same skip-and-log degrade.
+///
+/// Inside tmux a job goes to the clipboard worker first, which copies
+/// through tmux and queues the job here only when tmux takes no copy (see
+/// [`crate::clipboard::TerminalCopies`]).
 pub enum Osc52Job {
     Copy {
         register: char,
@@ -28,6 +32,24 @@ pub enum Osc52Job {
         regtype: RegisterType,
     },
     Passthrough(Vec<u8>),
+}
+
+impl Osc52Job {
+    /// What the escape for this job weighs against
+    /// [`OSC52_MAX_PAYLOAD_BYTES`]: a copy's base64, an escape's own length.
+    pub(crate) fn payload_len(&self) -> usize {
+        match self {
+            Self::Copy { lines, regtype, .. } => {
+                base64_len(view_native::clipboard::lines_to_text(lines, *regtype).len())
+            }
+            Self::Passthrough(bytes) => bytes.len(),
+        }
+    }
+}
+
+/// The length of `raw` bytes in base64, which turns 3 bytes into 4.
+fn base64_len(raw: usize) -> usize {
+    raw.div_ceil(3) * 4
 }
 
 /// The capabilities [`drain_osc52`] needs of the real terminal, factored
@@ -73,7 +95,7 @@ pub(crate) fn drain_osc52<S: Osc52Sink>(osc52_rx: &mpsc::Receiver<Osc52Job>, sin
                 // base64 expands 3 raw bytes to 4 encoded ones; this is the
                 // size the terminal actually receives and the bound
                 // `OSC52_MAX_PAYLOAD_BYTES` states in `Osc52Copy`'s own doc
-                if over_cap(text.len().div_ceil(3) * 4) {
+                if over_cap(base64_len(text.len())) {
                     continue;
                 }
                 sink.write_osc52(register, &text)

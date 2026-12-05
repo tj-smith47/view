@@ -1,0 +1,429 @@
+//! A copy and a paste through tmux itself, for a view running inside it.
+//!
+//! nvim's own clipboard provider copies inside tmux with
+//! `tmux load-buffer -w -` and pastes with
+//! `tmux refresh-client -l && sleep 0.05 && tmux save-buffer -`. The `-w`
+//! copy sets the clipboard of the terminal tmux runs in from tmux's own
+//! side, whatever `set-clipboard` says, and it is not held back while tmux
+//! redraws the pane the way an OSC 52 escape written into the pane can be.
+//! tmux sends it to one terminal: the client attached to the session that
+//! was used last, which is the terminal being typed in.
+//!
+//! [`route`] is the one rule for whether a copy goes this way, and `view
+//! doctor`'s tmux row reads it too.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::osc52::Osc52Job;
+
+/// How long a copy through tmux may take before it is ended and the copy is
+/// written as an escape.
+pub(crate) const COPY_BOUND: Duration = Duration::from_secs(1);
+
+/// How long tmux is given to say its version and the terminal of view's
+/// pane, the answer [`route`] decides from.
+pub(crate) const PROBE_BOUND: Duration = Duration::from_secs(1);
+
+/// The pause between asking the outer terminal for its clipboard and reading
+/// tmux's newest buffer, the `sleep 0.05` of nvim's provider. A fixed wait:
+/// the terminal's answer reaches tmux with nothing on view's side to wait
+/// on.
+const REFRESH_WAIT: Duration = Duration::from_millis(50);
+
+/// The format the probe asks tmux to expand for view's pane.
+const PROBE_FORMAT: &str = "#{version}|#{pane_tty}";
+
+/// The tmux a copy goes through, the environment it runs with, the pane
+/// view runs in and the terminal view itself runs in.
+#[derive(Clone)]
+pub(crate) struct Tmux {
+    program: PathBuf,
+    env: Vec<(&'static str, OsString)>,
+    pane: Option<OsString>,
+    own_tty: Option<PathBuf>,
+}
+
+/// Where a copy bound for the terminal goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// Through `tmux load-buffer -w`.
+    Through,
+    /// Through tmux, from a tmux whose version does not say whether it
+    /// takes `-w`: the first copy finds out.
+    Untested,
+    /// To the terminal as the OSC 52 escape, for the rest of the session.
+    Escape(Why),
+}
+
+/// Why copies go to the terminal as an escape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// `TMUX` is set and `TMUX_PANE` is not, so view cannot ask about its
+    /// pane.
+    NoPane,
+    /// view runs in a terminal other than the tmux pane `TMUX_PANE` names,
+    /// such as one started from a tmux pane that inherited `TMUX`.
+    OtherTerminal,
+    /// The tmux takes no `-w`.
+    OlderTmux,
+    /// No `tmux` on `PATH`.
+    NotFound,
+}
+
+/// What the probe found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Probed {
+    Route(Route),
+    /// tmux failed or gave no answer within [`PROBE_BOUND`]: nothing is
+    /// known, and the next copy asks again.
+    NoAnswer,
+}
+
+/// How a copy through tmux went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Copied {
+    Taken,
+    /// tmux refused `-w` as a flag it does not know.
+    Refused,
+    NotFound,
+    /// tmux failed in some other way or gave no answer: this copy only.
+    Failed,
+}
+
+/// Whether a tmux of `version`, as `#{version}` expands, takes
+/// `load-buffer -w`. `None` where the version does not say.
+///
+/// `-w` came with tmux 3.2. `master` and `next-*` are builds of the
+/// development tree, which has it. OpenBSD's base tmux writes
+/// `openbsd-X.Y`: the flag was committed in September 2020, after OpenBSD
+/// 6.7 and before 6.9, and whether 6.8 carries it is not known. An empty
+/// version comes from a tmux older than 2.4, the first with `#{version}`.
+pub(crate) fn takes_w(version: &str) -> Option<bool> {
+    let version = version.trim();
+    if version.is_empty() {
+        return Some(false);
+    }
+    if version == "master" || version.starts_with("next-") {
+        return Some(true);
+    }
+    if let Some(release) = version.strip_prefix("openbsd-") {
+        return match numbers(release)? {
+            (6, 8) => None,
+            release => Some(release >= (6, 9)),
+        };
+    }
+    Some(numbers(version)? >= (3, 2))
+}
+
+/// The major and minor number in `text`, read the way nvim's own provider
+/// reads tmux's version: from its first number.
+fn numbers(text: &str) -> Option<(u32, u32)> {
+    let start = text.find(|c: char| c.is_ascii_digit())?;
+    let mut parts = text[start..]
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|part| part.parse::<u32>().unwrap_or(0));
+    Some((parts.next().unwrap_or(0), parts.next().unwrap_or(0)))
+}
+
+/// Where a copy goes from a tmux of `version` whose pane, when `pane_set`,
+/// runs on `pane_tty`, for a view whose own terminal is `own_tty`.
+///
+/// A terminal view cannot name, or a pane tmux names no terminal for, is
+/// taken to be the pane.
+pub(crate) fn route(
+    version: &str,
+    pane_set: bool,
+    pane_tty: &str,
+    own_tty: Option<&Path>,
+) -> Route {
+    if !pane_set {
+        return Route::Escape(Why::NoPane);
+    }
+    let pane_tty = pane_tty.trim();
+    if own_tty.is_some_and(|own| !pane_tty.is_empty() && own != Path::new(pane_tty)) {
+        return Route::Escape(Why::OtherTerminal);
+    }
+    match takes_w(version) {
+        Some(true) => Route::Through,
+        Some(false) => Route::Escape(Why::OlderTmux),
+        None => Route::Untested,
+    }
+}
+
+/// Whether `stderr` is tmux refusing a flag `load-buffer` does not know:
+/// `command load-buffer: unknown flag -w` from tmux 3.3 and later, and the
+/// usage line from older ones.
+fn refused(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr);
+    text.contains("unknown flag -w") || text.trim_start().starts_with("usage: load-buffer")
+}
+
+impl Tmux {
+    /// The `tmux` on `PATH`, when `TMUX` said at launch that view runs
+    /// inside tmux, with `TMUX_PANE` and the terminal view runs in. `None`
+    /// elsewhere, and off unix, where the loop has no waker to call when a
+    /// copy has to go back to it as an escape.
+    pub(crate) fn inside() -> Option<Self> {
+        let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+        if !cfg!(unix) || set("TMUX").is_none() {
+            return None;
+        }
+        #[cfg(unix)]
+        let own_tty = view_tui::input::terminal_name();
+        #[cfg(not(unix))]
+        let own_tty = None;
+        Some(Self {
+            program: PathBuf::from("tmux"),
+            env: Vec::new(),
+            pane: set("TMUX_PANE"),
+            own_tty,
+        })
+    }
+
+    /// The tmux at `program`, run with `env` added to view's environment,
+    /// for a view in `pane` whose own terminal is `own_tty`.
+    #[cfg(test)]
+    pub(crate) fn at(
+        program: PathBuf,
+        env: Vec<(&'static str, OsString)>,
+        pane: Option<&str>,
+        own_tty: Option<&Path>,
+    ) -> Self {
+        Self {
+            program,
+            env,
+            pane: pane.map(OsString::from),
+            own_tty: own_tty.map(Path::to_path_buf),
+        }
+    }
+
+    fn command(&self, args: &[&std::ffi::OsStr]) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(args)
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// Asks tmux its version and the terminal of view's pane, in one call
+    /// ended at [`PROBE_BOUND`], and decides the [`Route`] from them.
+    pub(crate) fn probe(&self) -> Probed {
+        let Some(pane) = &self.pane else {
+            return Probed::Route(Route::Escape(Why::NoPane));
+        };
+        let command = self.command(&[
+            "display-message".as_ref(),
+            "-p".as_ref(),
+            "-t".as_ref(),
+            pane,
+            PROBE_FORMAT.as_ref(),
+        ]);
+        let failure = match view_proc::output_within(command, PROBE_BOUND) {
+            Ok(Some(output)) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let first = text.lines().next().unwrap_or_default();
+                let (version, pane_tty) = first.split_once('|').unwrap_or((first, ""));
+                return Probed::Route(route(version, true, pane_tty, self.own_tty.as_deref()));
+            }
+            Ok(Some(output)) => format!("tmux display-message exited with {}", output.status),
+            Ok(None) => format!("tmux display-message gave no answer in {PROBE_BOUND:?}"),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Probed::Route(Route::Escape(Why::NotFound))
+            }
+            Err(err) => format!("tmux display-message could not run: {err}"),
+        };
+        crate::vlog::log("clipboard", &failure);
+        Probed::NoAnswer
+    }
+
+    /// Puts `text` in a tmux paste buffer and on the clipboard of the
+    /// terminal tmux sends it to, the text on tmux's standard input and
+    /// nowhere else.
+    pub(crate) fn copy(&self, text: &str) -> Copied {
+        let command = self.command(&["load-buffer".as_ref(), "-w".as_ref(), "-".as_ref()]);
+        let (failure, copied) =
+            match view_proc::output_within_feeding(command, text.as_bytes().to_vec(), COPY_BOUND) {
+                Ok(Some(output)) if output.status.success() => return Copied::Taken,
+                Ok(Some(output)) if refused(&output.stderr) => {
+                    ("tmux load-buffer refused -w".to_owned(), Copied::Refused)
+                }
+                Ok(Some(output)) => (
+                    format!("tmux load-buffer -w exited with {}", output.status),
+                    Copied::Failed,
+                ),
+                Ok(None) => (
+                    format!("tmux load-buffer -w gave no answer in {COPY_BOUND:?}"),
+                    Copied::Failed,
+                ),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    ("no tmux on PATH".to_owned(), Copied::NotFound)
+                }
+                Err(err) => (
+                    format!("tmux load-buffer -w could not run: {err}"),
+                    Copied::Failed,
+                ),
+            };
+        crate::vlog::log("clipboard", &failure);
+        copied
+    }
+
+    /// The text of tmux's newest paste buffer, read the way nvim's provider
+    /// reads it: `refresh-client -l` asks the outer terminal for its
+    /// clipboard, whose answer becomes tmux's newest buffer, and after
+    /// [`REFRESH_WAIT`] `save-buffer -` writes that buffer. `refresh-client
+    /// -l` came with tmux 2.9, older than any tmux a copy goes through.
+    ///
+    /// The read runs on a thread of its own and is given up at `budget`,
+    /// the processes, the wait and the read of their output included; the
+    /// thread is left to end at its processes' own bounds. `None` when tmux
+    /// holds no buffer, fails, or has not answered by `budget`.
+    pub(crate) fn paste_within(&self, budget: Duration) -> Option<String> {
+        let tmux = self.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        if view_proc::spawn_thread("view-clipboard-tmux-read", move || {
+            let _ = tx.send(tmux.paste(budget));
+        })
+        .is_err()
+        {
+            crate::vlog::log("clipboard", "could not start a tmux read thread");
+            return None;
+        }
+        match rx.recv_timeout(budget) {
+            Ok(text) => text,
+            Err(_) => {
+                crate::vlog::log_with("clipboard", || {
+                    format!("tmux read exceeded {budget:?}; answering from the shadow register")
+                });
+                None
+            }
+        }
+    }
+
+    fn paste(&self, bound: Duration) -> Option<String> {
+        let refresh = self.command(&["refresh-client".as_ref(), "-l".as_ref()]);
+        let _ = view_proc::output_within(refresh, bound);
+        let until = Instant::now() + REFRESH_WAIT;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            if left.is_zero() {
+                break;
+            }
+            std::thread::park_timeout(left);
+        }
+        let save = self.command(&["save-buffer".as_ref(), "-".as_ref()]);
+        match view_proc::output_within(save, bound) {
+            Ok(Some(output)) if output.status.success() => {
+                Some(String::from_utf8_lossy(&output.stdout).into_owned())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The text `job` copies: view's own lines joined, or the decoded payload
+/// of an escape nvim formed. `None` for an escape whose payload is not
+/// base64; it goes to the terminal as it came.
+pub(crate) fn job_text(job: &Osc52Job) -> Option<String> {
+    match job {
+        Osc52Job::Copy { lines, regtype, .. } => {
+            Some(view_native::clipboard::lines_to_text(lines, *regtype))
+        }
+        Osc52Job::Passthrough(bytes) => {
+            let body = bytes.strip_prefix(b"\x1b]52;")?;
+            let body = body
+                .strip_suffix(b"\x1b\\")
+                .or_else(|| body.strip_suffix(b"\x07"))?;
+            let payload = &body[body.iter().position(|&byte| byte == b';')? + 1..];
+            let decoded = view_core::osc52::base64_decode(std::str::from_utf8(payload).ok()?)?;
+            Some(String::from_utf8_lossy(&decoded).into_owned())
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use view_core::msg::RegisterType;
+
+    #[test]
+    fn a_copy_job_is_its_lines_and_an_escape_is_its_decoded_payload() {
+        let copy = Osc52Job::Copy {
+            register: '+',
+            lines: vec!["a".to_owned(), "b".to_owned()],
+            regtype: RegisterType::Linewise,
+        };
+        assert_eq!(job_text(&copy).as_deref(), Some("a\nb\n"));
+        for escape in [&b"\x1b]52;c;aGk=\x1b\\"[..], b"\x1b]52;p;aGk=\x07"] {
+            let job = Osc52Job::Passthrough(escape.to_vec());
+            assert_eq!(job_text(&job).as_deref(), Some("hi"));
+        }
+        for broken in [&b"\x1b]52;c;a!k=\x07"[..], b"\x1b]52;c;aGk=", b"plain"] {
+            assert_eq!(job_text(&Osc52Job::Passthrough(broken.to_vec())), None);
+        }
+    }
+
+    /// Each version tmux writes, decided from what a tmux of that name
+    /// takes.
+    #[test]
+    fn whether_a_tmux_takes_w_is_read_from_its_version() {
+        for (version, takes) in [
+            ("3.2", Some(true)),
+            ("3.2a", Some(true)),
+            ("3.7c", Some(true)),
+            ("4.0", Some(true)),
+            ("10.1", Some(true)),
+            ("next-3.8", Some(true)),
+            ("master", Some(true)),
+            ("openbsd-7.6", Some(true)),
+            ("openbsd-6.9", Some(true)),
+            ("openbsd-6.8", None),
+            ("openbsd-6.7", Some(false)),
+            ("3.1c", Some(false)),
+            ("3.1", Some(false)),
+            ("2.9a", Some(false)),
+            ("3", Some(false)),
+            ("", Some(false)),
+            ("unknown", None),
+        ] {
+            assert_eq!(takes_w(version), takes, "{version}");
+        }
+    }
+
+    #[test]
+    fn a_copy_goes_through_tmux_only_from_its_own_pane() {
+        let own = Some(Path::new("/dev/pts/3"));
+        assert_eq!(route("3.7c", true, "/dev/pts/3", own), Route::Through);
+        assert_eq!(
+            route("3.7c", true, "/dev/pts/9", own),
+            Route::Escape(Why::OtherTerminal)
+        );
+        assert_eq!(
+            route("3.7c", false, "/dev/pts/3", own),
+            Route::Escape(Why::NoPane)
+        );
+        assert_eq!(route("3.7c", true, "/dev/pts/9", None), Route::Through);
+        assert_eq!(route("3.7c", true, "", own), Route::Through);
+        assert_eq!(
+            route("3.1c", true, "/dev/pts/3", own),
+            Route::Escape(Why::OlderTmux)
+        );
+        assert_eq!(
+            route("openbsd-6.8", true, "/dev/pts/3", own),
+            Route::Untested
+        );
+    }
+
+    #[test]
+    fn only_tmuxs_own_refusal_of_the_flag_is_read_as_one() {
+        assert!(refused(b"command load-buffer: unknown flag -w\n"));
+        assert!(refused(b"usage: load-buffer [-b buffer-name] path\n"));
+        for other in [&b"lost server"[..], b"no server running on /tmp/x", b""] {
+            assert!(!refused(other), "{other:?}");
+        }
+    }
+}

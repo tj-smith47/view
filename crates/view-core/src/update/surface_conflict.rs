@@ -2501,6 +2501,7 @@ mod tests {
             // reason: nothing else instantiates it, so a wording that came
             // to prefix another family would go unnoticed
             crate::update::surfaces::CLIPBOARD_NOTICE_FAMILY.to_string(),
+            crate::update::surfaces::TERMINAL_COPY_LOST_FAMILY.to_string(),
             crate::update::thread_ends::BACKGROUND_FAILURE_FAMILY.to_string(),
         ];
         // what a plugin can call a float, through the wire boundary rather

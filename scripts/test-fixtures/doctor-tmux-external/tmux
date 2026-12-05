@@ -1,5 +1,5 @@
 #!/bin/sh
-# A stand-in for a tmux server left at its default set-clipboard, with one
-# client whose terminal takes a copy: it writes the answer the real server
-# gave view doctor's clipboard read in that state.
-printf 'external\nxterm-256color|bpaste,ccolour,clipboard,cstyle,focus,RGB,title\n'
+# A stand-in for a tmux 3.7c server left at its default set-clipboard, with
+# one client whose terminal takes a copy: it writes the answer the real
+# server gave view doctor's clipboard read in that state.
+printf '3.7c|external|/dev/pts/6|/dev/pts/7\n/dev/pts/7|xterm-256color|256,bpaste,ccolour,clipboard,hyperlinks,cstyle,extkeys,focus,mouse,overline,progressbar,RGB,strikethrough,title,usstyle\n'

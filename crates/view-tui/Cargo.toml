@@ -62,6 +62,9 @@ rustix = { version = "1", default-features = false, features = [
     "event",
     # the stop a suspended session raises against itself (src/terminal.rs)
     "process",
+    # ttyname, which names the terminal a copy inside tmux is checked
+    # against (src/input.rs)
+    "fs",
 ] }
 # The SIGWINCH self-pipe behind `input::InputSource` (see that module's
 # docs): a resize is a signal, not a tty byte, so the runtime loop's fd

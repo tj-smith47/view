@@ -512,24 +512,30 @@ fn tmux_row(report: &str) -> Vec<&str> {
 
 #[cfg(unix)]
 #[test]
-fn view_doctor_inside_tmux_that_keeps_a_copy_names_the_setting_and_the_line_that_fixes_it() {
+fn view_doctor_inside_tmux_3_2_or_later_says_a_copy_goes_through_tmux_at_its_default_setting() {
     let home = ScratchDir::for_sockets("doctor-tmux-external").unwrap();
     let path = path_with_tmux("doctor-tmux-external");
     let tmux = std::ffi::OsStr::new("/tmp/tmux-1000/default,4242,0");
-    let out = doctor_with(&home, &["terminal"], &[("PATH", &path), ("TMUX", tmux)]);
+    let pane = std::ffi::OsStr::new("%0");
+    let out = doctor_with(
+        &home,
+        &["terminal"],
+        &[("PATH", &path), ("TMUX", tmux), ("TMUX_PANE", pane)],
+    );
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{said}");
     let row = tmux_row(&said);
-    // warn or note turns on whether this host opens a display's clipboard,
-    // which the row tests decide
-    assert!(
-        row.first()
-            .is_some_and(|line| line.ends_with("set-clipboard is external")),
+    assert_eq!(
+        row,
+        ["  ok       tmux                a copy goes through tmux 3.7c"],
         "{said}"
     );
+    let no_pane = doctor_with(&home, &["terminal"], &[("PATH", &path), ("TMUX", tmux)]);
+    let said = String::from_utf8_lossy(&no_pane.stdout);
     assert!(
-        row.iter()
-            .any(|line| line.trim() == "tmux set -s set-clipboard on"),
+        tmux_row(&said).first().is_some_and(
+            |line| line.starts_with("  note ") && line.ends_with("TMUX_PANE is not set")
+        ),
         "{said}"
     );
     let outside = doctor_with(&home, &["terminal"], &[("PATH", &path)]);
@@ -539,11 +545,45 @@ fn view_doctor_inside_tmux_that_keeps_a_copy_names_the_setting_and_the_line_that
 
 #[cfg(unix)]
 #[test]
+fn view_doctor_inside_an_older_tmux_that_keeps_a_copy_names_the_line_that_fixes_it() {
+    let home = ScratchDir::for_sockets("doctor-tmux-old").unwrap();
+    let path = path_with_tmux("doctor-tmux-old");
+    let tmux = std::ffi::OsStr::new("/tmp/tmux-1000/default,4242,0");
+    let pane = std::ffi::OsStr::new("%0");
+    let out = doctor_with(
+        &home,
+        &["terminal"],
+        &[("PATH", &path), ("TMUX", tmux), ("TMUX_PANE", pane)],
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let row = tmux_row(&said);
+    // warn or note turns on whether this host opens a display's clipboard,
+    // which the row tests decide
+    assert!(
+        row.first()
+            .is_some_and(|line| line.ends_with("tmux 3.1c, set-clipboard is external")),
+        "{said}"
+    );
+    assert!(
+        row.iter()
+            .any(|line| line.trim() == "tmux set -s set-clipboard on"),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn view_doctor_inside_a_tmux_that_never_answers_says_so_and_ends() {
     let home = ScratchDir::for_sockets("doctor-tmux-silent").unwrap();
     let path = path_with_tmux("doctor-tmux-silent");
     let tmux = std::ffi::OsStr::new("/tmp/tmux-1000/default,4242,0");
-    let out = doctor_with(&home, &["terminal"], &[("PATH", &path), ("TMUX", tmux)]);
+    let pane = std::ffi::OsStr::new("%0");
+    let out = doctor_with(
+        &home,
+        &["terminal"],
+        &[("PATH", &path), ("TMUX", tmux), ("TMUX_PANE", pane)],
+    );
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{said}");
     let row = tmux_row(&said);

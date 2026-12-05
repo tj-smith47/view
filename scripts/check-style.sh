@@ -643,6 +643,7 @@ crates/view-test-support/src/reap.rs 3 the process-table reads and the kill a gu
 crates/view-tui/src/terminal.rs 1 the keyboard reader thread, not a process
 crates/view-tui/src/terminal/graphics.rs 1 the picture scaler thread, not a process
 crates/view/src/browser/run.rs 1 the browser, tied, ended and reaped when its tile closes
+crates/view/src/clipboard/tmux.rs 1 the tmux display-message that decides where copies go, the load-buffer a copy goes through and the refresh-client and save-buffer a paste reads, run through view_proc::output_within_feeding and view_proc::output_within, tied and in its own process group or job, bounded by its own deadline and ended whole on it
 crates/view/src/doctor/facts/tmux.rs 1 a tmux display-message and list-clients in one call, run through view_proc::output_within, tied and in its own process group or job, bounded by its own deadline and ended whole on it
 crates/view/src/media.rs 1 the media player, tied, in its own job on windows from before it runs, and waited on to its exit while it holds the terminal
 crates/view/src/reattach.rs 1 the remote quit sent to the server a restart started on windows, tied, bounded by the engine shutdown timeout and killed on it

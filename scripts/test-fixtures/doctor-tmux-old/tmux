@@ -1,0 +1,5 @@
+#!/bin/sh
+# A stand-in for a tmux older than 3.2 left at set-clipboard external, with
+# one client whose terminal takes a copy: the answer view doctor's
+# clipboard read gets from it.
+printf '3.1c|external|/dev/pts/6|/dev/pts/7\n/dev/pts/7|xterm-256color|bpaste,ccolour,clipboard,cstyle,focus,RGB,title\n'

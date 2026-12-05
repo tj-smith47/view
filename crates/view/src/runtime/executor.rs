@@ -135,6 +135,10 @@ pub struct Executor<E: EngineOps> {
     /// loop on the thread that owns `Term` (see `Effect::Osc52Copy`'s doc
     /// for why this cannot be a write from the clipboard worker thread).
     osc52: Option<mpsc::Sender<Osc52Job>>,
+    /// Whether a copy bound for the terminal goes to the clipboard worker,
+    /// which copies through tmux, in place of the escape `osc52` carries
+    /// (see [`crate::clipboard::TerminalCopies`]).
+    tmux_copies: bool,
     /// The loop's own message channel, handed to the timer thread every
     /// scheduled message such as `Effect::ScheduleToastExpiry` waits on (see
     /// `run`'s match arm below). `None` degrades a scheduled expiry to a silent no-op --
@@ -263,6 +267,7 @@ impl<E: EngineOps> Executor<E> {
             clipboard: None,
             reply_epoch: 0,
             osc52: None,
+            tmux_copies: false,
             toast_timer: None,
             picker: None,
             tree_scan_cancel: std::sync::Mutex::new(None),
@@ -341,6 +346,15 @@ impl<E: EngineOps> Executor<E> {
     #[must_use]
     pub fn with_osc52(mut self, tx: mpsc::Sender<Osc52Job>) -> Self {
         self.osc52 = Some(tx);
+        self
+    }
+
+    /// Hands every copy bound for the terminal to the clipboard worker when
+    /// `through_tmux`, as [`crate::clipboard::TerminalCopies::through_tmux`]
+    /// answers.
+    #[must_use]
+    pub fn with_tmux_copies(mut self, through_tmux: bool) -> Self {
+        self.tmux_copies = through_tmux;
         self
     }
 
@@ -487,6 +501,34 @@ impl<E: EngineOps> Executor<E> {
     /// [`crate::clipboard::dispatch`]).
     fn hand_to_clipboard(&self, kind: crate::clipboard::ClipboardJobKind) -> Flow {
         crate::clipboard::dispatch(self.clipboard.as_ref(), &self.ops, self.reply_epoch, kind);
+        Flow::Continue
+    }
+
+    /// Sends a copy bound for the terminal on its way: to the clipboard
+    /// worker inside tmux, and to the loop's escape writer otherwise or when
+    /// no worker takes it.
+    fn to_terminal(&self, job: Osc52Job) -> Flow {
+        use crate::clipboard::{ClipboardJob, ClipboardJobKind};
+        let job = match (&self.clipboard, self.tmux_copies) {
+            (Some(tx), true) => {
+                let queued = tx.send(ClipboardJob {
+                    epoch: self.reply_epoch,
+                    kind: ClipboardJobKind::Terminal(job),
+                });
+                match queued {
+                    Ok(()) => return Flow::Continue,
+                    Err(mpsc::SendError(ClipboardJob {
+                        kind: ClipboardJobKind::Terminal(job),
+                        ..
+                    })) => job,
+                    Err(_) => return Flow::Continue,
+                }
+            }
+            _ => job,
+        };
+        if let Some(tx) = &self.osc52 {
+            let _ = tx.send(job);
+        }
         Flow::Continue
     }
 
@@ -849,25 +891,15 @@ impl<E: EngineOps> Executor<E> {
                 register,
                 lines,
                 regtype,
-            } => {
-                if let Some(tx) = &self.osc52 {
-                    let _ = tx.send(Osc52Job::Copy {
-                        register,
-                        lines,
-                        regtype,
-                    });
-                }
-                Flow::Continue
-            }
+            } => self.to_terminal(Osc52Job::Copy {
+                register,
+                lines,
+                regtype,
+            }),
             // the same channel and the same fire-and-forget degrade as
             // `Osc52Copy` above; only the encoding side differs (see
             // `Osc52Job`)
-            Effect::TermWrite { bytes } => {
-                if let Some(tx) = &self.osc52 {
-                    let _ = tx.send(Osc52Job::Passthrough(bytes));
-                }
-                Flow::Continue
-            }
+            Effect::TermWrite { bytes } => self.to_terminal(Osc52Job::Passthrough(bytes)),
             // the player's worker answers on the loop's channel; a start
             // the host refused a thread for is answered here instead
             Effect::Media(call) => {

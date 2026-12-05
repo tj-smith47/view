@@ -1446,6 +1446,25 @@ pub(super) const CLIPBOARD_NOTICE_FAMILY: &str = "view: no system clipboard ";
 const CLIPBOARD_UNAVAILABLE: &str = "view: no system clipboard is reachable; copies went to \
                                      view's own registers and to OSC 52.";
 
+/// The opening every notice about a copy that never reached the terminal
+/// shares.
+pub(super) const TERMINAL_COPY_LOST_FAMILY: &str = "view: a copy of ";
+
+/// Answers [`crate::msg::Msg::TerminalCopyLost`]: one notice naming the
+/// copy's size and never its text.
+pub(super) fn notice_terminal_copy_lost(model: &mut Model, bytes: usize) -> Vec<Effect> {
+    let text = format!(
+        "{TERMINAL_COPY_LOST_FAMILY}{bytes} bytes did not reach the terminal. tmux took none, \
+         and it is over the {} KiB a terminal copy carries.",
+        crate::msg::OSC52_MAX_PAYLOAD_BYTES / 1024
+    );
+    let effects = model
+        .engine
+        .record_native_notice_once(TERMINAL_COPY_LOST_FAMILY, text);
+    model.dirty |= !effects.is_empty();
+    effects
+}
+
 /// Answers [`crate::msg::Msg::ClipboardUnavailable`]: the once-per-family
 /// notice, and nothing else -- the copy itself already succeeded into the
 /// worker's shadow register and onto the terminal.

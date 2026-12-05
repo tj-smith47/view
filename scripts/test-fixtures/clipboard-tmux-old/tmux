@@ -1,0 +1,29 @@
+#!/bin/sh
+# A stand-in for a tmux that has no load-buffer -w. It refuses the flag
+# with the error text and exit status tmux 3.1c gives a load-buffer flag it
+# does not know. Each mode is read from the environment:
+#
+#   VIEW_TMUX_RECORD    each call appends "argv:" and its arguments to
+#                       this file, when one is named
+#   VIEW_TMUX_VERSION   the version display-message answers, 3.1c unset
+#   VIEW_TMUX_PANE_TTY  the pane terminal display-message answers; unset,
+#                       the terminal of the program that ran this one
+if [ -n "${VIEW_TMUX_RECORD:-}" ]; then
+  printf 'argv:' >> "$VIEW_TMUX_RECORD"
+  printf ' %s' "$@" >> "$VIEW_TMUX_RECORD"
+  printf '\n' >> "$VIEW_TMUX_RECORD"
+fi
+case "$1" in
+  (display-message)
+    pane=${VIEW_TMUX_PANE_TTY:-/dev/$(ps -o tty= -p "$PPID" | tr -d ' ')}
+    printf '%s|%s\n' "${VIEW_TMUX_VERSION:-3.1c}" "$pane"
+    exit 0
+    ;;
+esac
+for arg in "$@"; do
+  if [ "$arg" = -w ]; then
+    echo 'usage: load-buffer [-b buffer-name] path' >&2
+    exit 1
+  fi
+done
+cat > /dev/null

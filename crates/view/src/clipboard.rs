@@ -20,10 +20,20 @@
 //! session, and reading a value copied on the far end (something no local
 //! backend can do either) simply is not promised.
 //!
+//! Inside tmux this worker also hands each copy bound for the terminal to a
+//! thread that carries it through tmux itself (see [`TerminalCopies`]), and
+//! a paste with no reachable clipboard reads tmux's newest paste buffer
+//! (see [`read_text`]).
+//!
 //! Both providers reach the same state, which is the point of the `Store`
 //! and `Query` pair: a user whose own `g:clipboard` names nvim's OSC 52
 //! provider gets the identical paste semantics as one who left the slot for
 //! view, rather than a second set that depends on which provider won.
+
+mod terminal;
+pub(crate) mod tmux;
+
+pub use terminal::TerminalCopies;
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -35,6 +45,7 @@ use view_engine::handle::EngineError;
 use view_native::clipboard::{lines_to_text, text_to_lines};
 
 use crate::engine_ops::EngineOps;
+use crate::osc52::Osc52Job;
 
 /// One clipboard request the loop has handed off. The obligation each kind
 /// carries rides inside it: the two that answer a blocked nvim request carry
@@ -99,6 +110,11 @@ pub enum ClipboardJobKind {
     Query {
         register: char,
     },
+    /// A copy bound for the terminal, handed here in place of the loop's
+    /// escape when view runs inside tmux (see [`TerminalCopies`]). Queued
+    /// behind the `Write` or `Store` of the same copy, so copies reach
+    /// tmux in the order they were made.
+    Terminal(Osc52Job),
 }
 
 /// The one capability this worker needs of a system clipboard, factored out
@@ -319,7 +335,9 @@ pub(crate) fn dispatch<E: EngineOps>(
         ClipboardJobKind::Query { register } => {
             let _ = ops.ui_term_event(&view_core::osc52::clipboard_escape(register, ""));
         }
-        ClipboardJobKind::Store { .. } => {}
+        // the executor keeps a terminal copy no worker took and writes it
+        // as the escape itself (see `Executor::to_terminal`)
+        ClipboardJobKind::Store { .. } | ClipboardJobKind::Terminal(_) => {}
     }
 }
 
@@ -340,6 +358,9 @@ pub(crate) fn dispatch<E: EngineOps>(
 /// reached no system clipboard. The worker cannot raise a notice itself:
 /// the message log lives in the model, on the loop thread.
 ///
+/// `terminal` is where the copies the loop hands over as
+/// [`ClipboardJobKind::Terminal`] go.
+///
 /// # Errors
 ///
 /// Returns the underlying `std::io::Error` if the OS cannot start the
@@ -348,9 +369,10 @@ pub fn spawn<E: EngineOps + Send + 'static, S: MsgSink + Send + 'static>(
     route: ReplyRoute<E>,
     jobs: mpsc::Receiver<ClipboardJob>,
     msgs: S,
+    mut terminal: TerminalCopies,
 ) -> std::io::Result<JoinHandle<()>> {
     view_proc::spawn_thread("view-clipboard", move || {
-        run(&route, &jobs, &msgs, open_system)
+        run(&route, &jobs, &msgs, open_system, &mut terminal);
     })
 }
 
@@ -382,13 +404,15 @@ fn run<E: EngineOps, S: MsgSink, C: ClipboardBackend + Send + 'static>(
     jobs: &mpsc::Receiver<ClipboardJob>,
     msgs: &S,
     connect: impl Fn() -> Option<C>,
+    terminal: &mut TerminalCopies,
 ) {
     let mut shadow: HashMap<char, String> = HashMap::new();
     let mut clip: Option<C> = connect();
     while let Ok(job) = jobs.recv() {
         match job.kind {
             ClipboardJobKind::Read { token, register } => {
-                let (lines, regtype) = read_lines(&mut clip, &connect, register, &shadow);
+                let tmux = terminal.paste_source();
+                let (lines, regtype) = read_lines(&mut clip, &connect, register, &shadow, tmux);
                 // an EngineError here means the engine connection is
                 // already gone (the writer thread exited), and the token
                 // it answered belonged to that engine: a restart brings up
@@ -442,12 +466,14 @@ fn run<E: EngineOps, S: MsgSink, C: ClipboardBackend + Send + 'static>(
                 // path, which for this job are the same requirement: nvim's
                 // provider is inside `vim.wait` for one second, so a late
                 // answer costs exactly what silence does
-                let text = read_text(&mut clip, &connect, register, &shadow);
+                let tmux = terminal.paste_source();
+                let text = read_text(&mut clip, &connect, register, &shadow, tmux);
                 let _ = route.ui_term_event(
                     job.epoch,
                     &view_core::osc52::clipboard_escape(register, &text),
                 );
             }
+            ClipboardJobKind::Terminal(job) => terminal.copy(job),
         }
     }
 }
@@ -518,8 +544,9 @@ fn read_lines<C: ClipboardBackend + Send + 'static>(
     connect: &impl Fn() -> Option<C>,
     register: char,
     shadow: &HashMap<char, String>,
+    tmux: Option<&tmux::Tmux>,
 ) -> (Vec<String>, RegisterType) {
-    text_to_lines(&read_text(clip, connect, register, shadow))
+    text_to_lines(&read_text(clip, connect, register, shadow, tmux))
 }
 
 /// Reads the system clipboard, falling back to `shadow`'s entry for
@@ -538,6 +565,16 @@ fn read_lines<C: ClipboardBackend + Send + 'static>(
 /// end: an OSC 52 answer carries text and has no regtype field to split
 /// one out for (see `Effect::ClipboardQuery`), and [`read_lines`] recovers
 /// the pair from the same string.
+///
+/// # Inside tmux
+///
+/// An unreachable clipboard inside tmux answers with tmux's newest paste
+/// buffer, which is where nvim's own provider pastes from there: it holds a
+/// copy made in another pane, in tmux's copy mode or on the outer terminal
+/// as well as view's own. `tmux` is `None` while view's newest copy is not
+/// in that buffer (see [`TerminalCopies::paste_source`]). The shadow
+/// answers when tmux holds no buffer or has not answered within
+/// [`READ_BUDGET`], which bounds the whole read.
 ///
 /// # The [`READ_BUDGET`] and what it costs
 ///
@@ -568,11 +605,14 @@ fn read_text<C: ClipboardBackend + Send + 'static>(
     connect: &impl Fn() -> Option<C>,
     register: char,
     shadow: &HashMap<char, String>,
+    tmux: Option<&tmux::Tmux>,
 ) -> String {
     let from_shadow = || shadow.get(&register).cloned().unwrap_or_default();
     ensure_clip(clip, connect);
     let Some(mut backend) = clip.take() else {
-        return from_shadow();
+        return tmux
+            .and_then(|tmux| tmux.paste_within(READ_BUDGET))
+            .unwrap_or_else(from_shadow);
     };
     let (tx, rx) = mpsc::channel();
     if view_proc::spawn_thread("view-clipboard-read", move || {
@@ -607,8 +647,9 @@ fn read_text<C: ClipboardBackend + Send + 'static>(
 
 /// Writes `text` to the system clipboard, reporting whether a backend was
 /// reachable at all. The copy is never lost either way: the shadow register
-/// the caller updates regardless is what keeps `"+p` working, and the OSC 52
-/// escape its companion effect wrote has already left for the terminal.
+/// the caller updates regardless is what keeps `"+p` working, and the copy
+/// bound for the terminal travels on its own, as the escape the loop writes
+/// or, inside tmux, as a job queued behind this one.
 ///
 /// Reachability alone, not success. A backend that exists and then refuses
 /// the write (a wedged selection owner, a clipboard holding something it
@@ -722,7 +763,7 @@ mod tests {
     fn an_unreachable_clipboard_with_no_shadow_entry_reads_no_lines() {
         let shadow: HashMap<char, String> = HashMap::new();
         let mut clip: Option<FakeClipboard> = None;
-        let (lines, regtype) = read_lines(&mut clip, &unreachable_connect, '+', &shadow);
+        let (lines, regtype) = read_lines(&mut clip, &unreachable_connect, '+', &shadow, None);
         assert!(lines.is_empty());
         assert_eq!(regtype, RegisterType::Charwise);
     }
@@ -739,7 +780,7 @@ mod tests {
             lines_to_text(&["yanked".to_owned()], RegisterType::Charwise),
         );
         let mut clip: Option<FakeClipboard> = None;
-        let (lines, regtype) = read_lines(&mut clip, &unreachable_connect, '+', &shadow);
+        let (lines, regtype) = read_lines(&mut clip, &unreachable_connect, '+', &shadow, None);
         assert_eq!(lines, vec!["yanked"]);
         assert_eq!(regtype, RegisterType::Charwise);
     }
@@ -759,7 +800,7 @@ mod tests {
         );
         let mut clip = Some(FakeClipboard::reachable_but_unreadable());
         let connect = || Some(FakeClipboard::reachable_but_unreadable());
-        let (lines, regtype) = read_lines(&mut clip, &connect, '+', &shadow);
+        let (lines, regtype) = read_lines(&mut clip, &connect, '+', &shadow, None);
         assert!(
             lines.is_empty(),
             "a reachable-but-unreadable clipboard must read as empty, not resurrect \
@@ -777,7 +818,7 @@ mod tests {
         );
         let mut clip = Some(FakeClipboard::reachable(Some("fresh\n")));
         let connect = || Some(FakeClipboard::reachable(Some("fresh\n")));
-        let (lines, regtype) = read_lines(&mut clip, &connect, '+', &shadow);
+        let (lines, regtype) = read_lines(&mut clip, &connect, '+', &shadow, None);
         assert_eq!(lines, vec!["fresh"]);
         assert_eq!(regtype, RegisterType::Linewise);
     }
@@ -807,7 +848,7 @@ mod tests {
                 RegisterType::Charwise,
             ),
         );
-        let (lines, regtype) = read_lines(&mut None, &unreachable_connect, '+', &shadow);
+        let (lines, regtype) = read_lines(&mut None, &unreachable_connect, '+', &shadow, None);
         assert_eq!(lines, vec!["hello", "world"]);
         assert_eq!(regtype, RegisterType::Charwise);
     }
@@ -1336,6 +1377,7 @@ mod tests {
             ReplyRoute::new(ReplyRecorder::replies_only(reply_tx)),
             job_rx,
             mpsc::sync_channel::<Msg>(1).0,
+            no_tmux(),
         )
         .unwrap();
         job_tx
@@ -1375,6 +1417,7 @@ mod tests {
             ReplyRoute::new(ReplyRecorder::replies_only(reply_tx)),
             job_rx,
             mpsc::sync_channel::<Msg>(1).0,
+            no_tmux(),
         )
         .unwrap();
         job_tx
@@ -1435,7 +1478,7 @@ mod tests {
     ) -> (JoinHandle<()>, mpsc::Receiver<Msg>) {
         let (msgs, notices) = mpsc::sync_channel::<Msg>(8);
         (
-            std::thread::spawn(move || run(&route, &jobs, &msgs, connect)),
+            std::thread::spawn(move || run(&route, &jobs, &msgs, connect, &mut no_tmux())),
             notices,
         )
     }
@@ -1951,5 +1994,539 @@ mod tests {
 
         drop(job_tx);
         let _ = worker.join();
+    }
+
+    /// The terminal the tests' view runs in, and its tmux pane.
+    const OWN_TTY: &str = "/dev/pts/test";
+    const PANE: &str = "%1";
+
+    /// The committed stand-in `tmux` in `scripts/test-fixtures/{name}`, in
+    /// the modes `env` names on top of its record file and the pane
+    /// terminal [`OWN_TTY`], for a view in pane [`PANE`] on [`OWN_TTY`].
+    fn tmux_fixture(
+        name: &str,
+        record: &std::path::Path,
+        env: &[(&'static str, &str)],
+    ) -> tmux::Tmux {
+        let mut all = vec![
+            ("VIEW_TMUX_RECORD", record.as_os_str().to_owned()),
+            ("VIEW_TMUX_PANE_TTY", OWN_TTY.into()),
+        ];
+        all.extend(env.iter().map(|(name, value)| (*name, (*value).into())));
+        let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-fixtures")
+            .join(name)
+            .join("tmux");
+        tmux::Tmux::at(
+            program,
+            all,
+            Some(PANE),
+            Some(std::path::Path::new(OWN_TTY)),
+        )
+    }
+
+    /// What the stand-in recorded, or nothing when it was never run.
+    fn recorded(record: &std::path::Path) -> String {
+        std::fs::read_to_string(record).unwrap_or_default()
+    }
+
+    /// The probe as the stand-in records it.
+    const PROBE: &str = "argv: display-message -p -t %1 #{version}|#{pane_tty}\nstdin:\n";
+
+    /// A worker without tmux, whose terminal copies go nowhere.
+    fn no_tmux() -> TerminalCopies {
+        TerminalCopies::new(None, |_| {}, |_| {})
+    }
+
+    /// What a run through the worker gave back.
+    struct Ran {
+        /// The paste's answer.
+        value: ReplyValue,
+        /// How long the paste took from the moment it was queued.
+        took: std::time::Duration,
+        /// The text of each copy handed back to the loop as an escape.
+        escapes: Vec<String>,
+        /// The size of each copy that reached neither tmux nor the escape.
+        lost: Vec<usize>,
+    }
+
+    /// Runs `jobs` and then a paste through a worker whose terminal copies
+    /// go to `tmux`, on a host where the system clipboard is reachable and
+    /// holds `system`, or unreachable when that is `None`.
+    fn through_worker(
+        tmux: Option<tmux::Tmux>,
+        system: Option<&'static str>,
+        jobs: Vec<ClipboardJobKind>,
+    ) -> Ran {
+        through_worker_after(tmux, system, jobs, false)
+    }
+
+    /// [`through_worker`], with the paste made only once the copier is done
+    /// with every copy in `jobs` when `settled`.
+    fn through_worker_after(
+        tmux: Option<tmux::Tmux>,
+        system: Option<&'static str>,
+        jobs: Vec<ClipboardJobKind>,
+        settled: bool,
+    ) -> Ran {
+        let (job_tx, job_rx) = mpsc::channel();
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (escape_tx, escape_rx) = mpsc::channel();
+        let (lost_tx, lost_rx) = mpsc::channel();
+        let route = ReplyRoute::new(ReplyRecorder::replies_only(reply_tx));
+        let mut terminal = TerminalCopies::new(
+            tmux,
+            move |job| {
+                let _ = escape_tx.send(job);
+            },
+            move |bytes| {
+                let _ = lost_tx.send(bytes);
+            },
+        );
+        // a paste made before tmux answered at launch reads the shadow, and
+        // these tests are about the paste after it
+        let waiter = terminal.waiter();
+        if let Some(waiter) = &waiter {
+            waiter.probed();
+        }
+        let worker = std::thread::spawn(move || {
+            let (msgs, _notices) = mpsc::sync_channel::<Msg>(8);
+            let connect = move || system.map(|text| FakeClipboard::reachable(Some(text)));
+            run(&route, &job_rx, &msgs, connect, &mut terminal);
+        });
+        let copies = jobs
+            .iter()
+            .filter(|kind| matches!(kind, ClipboardJobKind::Terminal(_)))
+            .count() as u64;
+        for kind in jobs {
+            job_tx.send(ClipboardJob { epoch: 0, kind }).unwrap();
+        }
+        if settled {
+            if let Some(waiter) = &waiter {
+                waiter.finished(copies);
+            }
+        }
+        let queued = std::time::Instant::now();
+        job_tx
+            .send(ClipboardJob {
+                epoch: 0,
+                kind: ClipboardJobKind::Read {
+                    token: ReplyToken { msgid: 9 },
+                    register: '+',
+                },
+            })
+            .unwrap();
+        let (_, value) = reply_rx
+            .recv_timeout(view_test_support::host_deadline(
+                std::time::Duration::from_secs(10),
+            ))
+            .expect("the paste behind the copies must be answered");
+        let took = queued.elapsed();
+        drop(job_tx);
+        worker.join().unwrap();
+        Ran {
+            value,
+            took,
+            escapes: escape_rx
+                .try_iter()
+                .map(|job| tmux::job_text(&job).unwrap())
+                .collect(),
+            lost: lost_rx.try_iter().collect(),
+        }
+    }
+
+    fn terminal_copy(text: &str) -> ClipboardJobKind {
+        ClipboardJobKind::Terminal(Osc52Job::Copy {
+            register: '+',
+            lines: vec![text.to_owned()],
+            regtype: RegisterType::Charwise,
+        })
+    }
+
+    /// A copy through view's own provider: its `Write`, then the copy bound
+    /// for the terminal queued behind it.
+    fn copy_of(text: &str) -> [ClipboardJobKind; 2] {
+        let lines = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![text.to_owned()]
+        };
+        [
+            ClipboardJobKind::Write {
+                token: None,
+                register: '+',
+                lines: lines.clone(),
+                regtype: RegisterType::Charwise,
+            },
+            ClipboardJobKind::Terminal(Osc52Job::Copy {
+                register: '+',
+                lines,
+                regtype: RegisterType::Charwise,
+            }),
+        ]
+    }
+
+    /// The lines a paste answered, none for an answer of any other kind.
+    fn pasted(value: &ReplyValue) -> Vec<String> {
+        match value {
+            ReplyValue::ClipboardLines { lines, .. } => lines.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The calls the stand-in recorded whose arguments start with `verb`.
+    fn calls(record: &std::path::Path, verb: &str) -> usize {
+        recorded(record)
+            .lines()
+            .filter(|line| line.starts_with(&format!("argv: {verb}")))
+            .count()
+    }
+
+    #[test]
+    fn inside_tmux_a_copy_goes_through_load_buffer_w_with_the_text_on_stdin_and_no_escape() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-copy").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("clipboard-tmux", &record, &[]);
+        let ran = through_worker(
+            Some(tmux),
+            Some("system"),
+            vec![terminal_copy("secret one")],
+        );
+        assert!(ran.escapes.is_empty(), "{:?}", ran.escapes);
+        assert_eq!(
+            recorded(&record),
+            format!("{PROBE}argv: load-buffer -w -\nstdin:secret one\n")
+        );
+    }
+
+    #[test]
+    fn two_quick_copies_reach_tmux_in_the_order_they_were_made() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-order").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("clipboard-tmux", &record, &[]);
+        // the second is the escape nvim's own OSC 52 provider forms
+        let from_nvim = view_core::osc52::clipboard_escape('+', "second");
+        let ran = through_worker(
+            Some(tmux),
+            Some("system"),
+            vec![
+                terminal_copy("first"),
+                ClipboardJobKind::Terminal(Osc52Job::Passthrough(from_nvim.into_bytes())),
+            ],
+        );
+        assert!(ran.escapes.is_empty(), "{:?}", ran.escapes);
+        let said = recorded(&record);
+        assert_eq!(
+            said,
+            format!(
+                "{PROBE}argv: load-buffer -w -\nstdin:first\nargv: load-buffer -w -\nstdin:second\n"
+            )
+        );
+        assert!(
+            said.lines()
+                .filter(|line| line.starts_with("argv:"))
+                .all(|line| !line.contains("first") && !line.contains("second")),
+            "{said}"
+        );
+    }
+
+    /// A tmux whose version does not say whether it takes `-w` is tried
+    /// once; its refusal is a property of the host and is kept.
+    #[test]
+    fn a_tmux_that_refuses_w_sends_that_copy_and_every_later_one_as_an_escape() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-refuses").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture(
+            "clipboard-tmux-old",
+            &record,
+            &[("VIEW_TMUX_VERSION", "openbsd-6.8")],
+        );
+        let ran = through_worker(
+            Some(tmux),
+            Some("system"),
+            vec![terminal_copy("one"), terminal_copy("two")],
+        );
+        assert_eq!(ran.escapes, ["one", "two"]);
+        assert_eq!(
+            recorded(&record),
+            "argv: display-message -p -t %1 #{version}|#{pane_tty}\nargv: load-buffer -w -\n"
+        );
+    }
+
+    #[test]
+    fn a_tmux_older_than_3_2_is_never_asked_to_take_a_copy() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-old").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("clipboard-tmux-old", &record, &[]);
+        let ran = through_worker(
+            Some(tmux),
+            None,
+            vec![terminal_copy("one"), terminal_copy("two")],
+        );
+        assert_eq!(ran.escapes, ["one", "two"]);
+        assert_eq!(calls(&record, "load-buffer"), 0);
+        assert_eq!(calls(&record, "display-message"), 1);
+        assert_eq!(calls(&record, "save-buffer"), 0, "the paste reads no tmux");
+    }
+
+    #[test]
+    fn a_tmux_missing_from_path_sends_every_copy_as_an_escape() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-missing").unwrap();
+        let tmux = tmux::Tmux::at(
+            dir.path().join("no-tmux-here"),
+            Vec::new(),
+            Some(PANE),
+            None,
+        );
+        let ran = through_worker(
+            Some(tmux),
+            Some("system"),
+            vec![terminal_copy("one"), terminal_copy("two")],
+        );
+        assert_eq!(ran.escapes, ["one", "two"]);
+    }
+
+    #[test]
+    fn outside_tmux_a_copy_handed_here_goes_to_the_terminal_as_an_escape() {
+        let ran = through_worker(None, Some("system"), vec![terminal_copy("one")]);
+        assert_eq!(ran.escapes, ["one"]);
+    }
+
+    /// A tmux that never answers is asked again at the next copy: a
+    /// timeout is no property of the host.
+    #[test]
+    fn a_tmux_that_never_answers_is_ended_at_the_bound_and_asked_again() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-silent").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("doctor-tmux-silent", &record, &[]);
+        let ran = through_worker(
+            Some(tmux),
+            Some("system"),
+            vec![terminal_copy("one"), terminal_copy("two")],
+        );
+        assert_eq!(ran.escapes, ["one", "two"]);
+        assert!(
+            calls(&record, "display-message") >= 2,
+            "{}",
+            recorded(&record)
+        );
+    }
+
+    #[test]
+    fn a_copy_that_timed_out_leaves_the_next_copy_to_go_through_tmux() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-hang-once").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture(
+            "clipboard-tmux",
+            &record,
+            &[("VIEW_TMUX_LOAD", "hang-once")],
+        );
+        let ran = through_worker(
+            Some(tmux),
+            Some("system"),
+            vec![terminal_copy("one"), terminal_copy("two")],
+        );
+        assert_eq!(ran.escapes, ["one"]);
+        assert_eq!(calls(&record, "load-buffer"), 2, "{}", recorded(&record));
+        assert!(
+            recorded(&record).ends_with("stdin:two\n"),
+            "{}",
+            recorded(&record)
+        );
+    }
+
+    #[test]
+    fn a_copy_tmux_failed_leaves_the_next_copy_to_go_through_tmux() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-fail-once").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture(
+            "clipboard-tmux",
+            &record,
+            &[("VIEW_TMUX_LOAD", "fail-once")],
+        );
+        let ran = through_worker(
+            Some(tmux),
+            Some("system"),
+            vec![terminal_copy("one"), terminal_copy("two")],
+        );
+        assert_eq!(ran.escapes, ["one"]);
+        assert_eq!(calls(&record, "load-buffer"), 2, "{}", recorded(&record));
+        assert!(
+            recorded(&record).ends_with("stdin:two\n"),
+            "{}",
+            recorded(&record)
+        );
+    }
+
+    /// A copy tmux did not take and the escape cannot carry is told once,
+    /// by its size, and written nowhere.
+    #[test]
+    fn a_copy_too_large_for_the_escape_that_tmux_failed_is_told_once() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-lost").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture(
+            "clipboard-tmux",
+            &record,
+            &[("VIEW_TMUX_LOAD", "fail-once")],
+        );
+        let big = "a".repeat(view_core::msg::OSC52_MAX_PAYLOAD_BYTES);
+        let ran = through_worker(Some(tmux), Some("system"), vec![terminal_copy(&big)]);
+        assert!(ran.escapes.is_empty(), "{} escapes", ran.escapes.len());
+        assert_eq!(ran.lost, [big.len()]);
+    }
+
+    /// TMUX inherited by a terminal that is not the tmux pane sends every
+    /// copy to view's own terminal, and the answer is kept.
+    #[test]
+    fn a_view_in_a_terminal_other_than_its_tmux_pane_copies_as_an_escape() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-other").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture(
+            "clipboard-tmux",
+            &record,
+            &[("VIEW_TMUX_PANE_TTY", "/dev/pts/other")],
+        );
+        let ran = through_worker(
+            Some(tmux),
+            Some("system"),
+            vec![terminal_copy("one"), terminal_copy("two")],
+        );
+        assert_eq!(ran.escapes, ["one", "two"]);
+        assert_eq!(recorded(&record), PROBE);
+    }
+
+    #[test]
+    fn with_no_tmux_pane_named_a_copy_goes_as_an_escape_and_tmux_is_not_asked() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-no-pane").unwrap();
+        let record = dir.path().join("record");
+        let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-fixtures/clipboard-tmux/tmux");
+        let tmux = tmux::Tmux::at(
+            program,
+            vec![("VIEW_TMUX_RECORD", record.as_os_str().to_owned())],
+            None,
+            Some(std::path::Path::new(OWN_TTY)),
+        );
+        let ran = through_worker(Some(tmux), None, vec![terminal_copy("one")]);
+        assert_eq!(ran.escapes, ["one"]);
+        assert_eq!(recorded(&record), "");
+    }
+
+    /// What a paste behind a copy gets on top of its own [`READ_BUDGET`].
+    const PASTE_SLACK: std::time::Duration = std::time::Duration::from_millis(150);
+
+    /// A paste queued behind a copy tmux is still holding is answered
+    /// inside its budget, from the shadow, which holds that copy.
+    #[test]
+    fn a_paste_behind_a_copy_tmux_never_answers_is_answered_inside_its_budget() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-hung-copy").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture(
+            "clipboard-tmux",
+            &record,
+            &[("VIEW_TMUX_LOAD", "hang"), ("VIEW_TMUX_BUFFER", "older")],
+        );
+        let ran = through_worker(Some(tmux), None, Vec::from(copy_of("newest")));
+        assert_eq!(pasted(&ran.value), ["newest"]);
+        assert!(
+            ran.took < view_test_support::HostBudget::new(READ_BUDGET, PASTE_SLACK).total(),
+            "the paste took {:?}",
+            ran.took
+        );
+    }
+
+    /// The whole tmux read, its wait and its processes' own bounds
+    /// included, ends inside the budget when tmux never answers it.
+    #[test]
+    fn a_tmux_paste_that_never_answers_ends_inside_its_budget() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-hung-read").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("clipboard-tmux", &record, &[("VIEW_TMUX_READ", "hang")]);
+        let ran = through_worker(Some(tmux), None, Vec::new());
+        assert_eq!(pasted(&ran.value), Vec::<String>::new());
+        assert!(
+            ran.took < view_test_support::HostBudget::new(READ_BUDGET, PASTE_SLACK).total(),
+            "the paste took {:?}",
+            ran.took
+        );
+    }
+
+    #[test]
+    fn inside_tmux_with_no_system_clipboard_a_paste_reads_tmuxs_newest_buffer() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-paste").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture(
+            "clipboard-tmux",
+            &record,
+            &[("VIEW_TMUX_BUFFER", "from another pane")],
+        );
+        let ran = through_worker(Some(tmux), None, Vec::new());
+        assert_eq!(pasted(&ran.value), ["from another pane"]);
+    }
+
+    /// nvim's paste step: the outer terminal is asked for its clipboard
+    /// before tmux's newest buffer is read.
+    #[test]
+    fn a_tmux_paste_asks_the_outer_terminal_before_reading_the_buffer() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-refresh").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("clipboard-tmux", &record, &[("VIEW_TMUX_BUFFER", "outer")]);
+        let ran = through_worker(Some(tmux), None, Vec::new());
+        assert_eq!(pasted(&ran.value), ["outer"]);
+        assert_eq!(
+            recorded(&record),
+            format!("{PROBE}argv: refresh-client -l\nstdin:\nargv: save-buffer -\nstdin:\n")
+        );
+    }
+
+    /// Once view's own copy is in tmux, the paste reads tmux's newest
+    /// buffer, which holds it or something newer.
+    #[test]
+    fn a_paste_after_a_copy_tmux_took_reads_tmuxs_buffer() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-after").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("clipboard-tmux", &record, &[("VIEW_TMUX_BUFFER", "newer")]);
+        let ran = through_worker_after(Some(tmux), None, Vec::from(copy_of("own")), true);
+        assert_eq!(pasted(&ran.value), ["newer"]);
+    }
+
+    /// tmux makes no buffer for an empty copy, so the paste after one
+    /// answers the empty copy from the shadow and never tmux's older buffer.
+    #[test]
+    fn a_paste_after_an_empty_copy_answers_empty_and_not_tmuxs_older_buffer() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-empty-copy").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("clipboard-tmux", &record, &[("VIEW_TMUX_BUFFER", "older")]);
+        let ran = through_worker_after(Some(tmux), None, Vec::from(copy_of("")), true);
+        assert!(pasted(&ran.value).is_empty(), "{:?}", ran.value);
+    }
+
+    #[test]
+    fn a_tmux_with_no_buffer_leaves_the_paste_to_the_shadow_register() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-empty").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("clipboard-tmux", &record, &[]);
+        let write = ClipboardJobKind::Write {
+            token: None,
+            register: '+',
+            lines: vec!["own copy".to_owned()],
+            regtype: RegisterType::Charwise,
+        };
+        let ran = through_worker(Some(tmux), None, vec![write]);
+        assert_eq!(pasted(&ran.value), ["own copy"]);
+    }
+
+    #[test]
+    fn a_reachable_system_clipboard_answers_a_paste_without_asking_tmux() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-system").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture(
+            "clipboard-tmux",
+            &record,
+            &[("VIEW_TMUX_BUFFER", "from another pane")],
+        );
+        let ran = through_worker(Some(tmux), Some("system"), Vec::new());
+        assert_eq!(pasted(&ran.value), ["system"]);
+        assert_eq!(calls(&record, "save-buffer"), 0);
     }
 }

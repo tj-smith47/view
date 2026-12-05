@@ -122,36 +122,59 @@ error otherwise.
 | one row per capability | what the terminal answered | |
 | `pictures and video` | `pixels` in a terminal that speaks the kitty graphics protocol, `half blocks` elsewhere | |
 | `cell size` | the size of one cell in pixels, as the terminal reports it | |
-| `tmux` | inside tmux only: whether tmux passes a copy on to the terminals attached to it | a `warn` or a `note` names the line that fixes it, such as `tmux set -s set-clipboard on` |
+| `tmux` | inside tmux only: whether tmux passes a copy on to the terminal attached to it | a `warn` or a `note` names the line that fixes it, such as `tmux set -as terminal-features ',vt100:clipboard'` |
 
 The terminal is asked whenever the run has one, also when the report itself goes
 to a pipe or a file. A run with no terminal at all, such as a CI job or an ssh
 command without one, reads every row from the environment and marks it
 `predicted`. A capability a variable decided names that variable.
 
-Inside tmux, a copy in view reaches the terminal tmux runs in only when tmux's
-`set-clipboard` is `on`. With `external` or `off` the row is a `warn`. It is a
-`note` when view opens the clipboard of a display outside an ssh login, where a
-copy goes to that clipboard. Over ssh with a display, a copy goes to the display
-`DISPLAY` names and the terminal you type in gets none. The row is then a `warn`
-that says both.
+Inside tmux 3.2 or later, a copy in view goes through tmux itself, the way
+nvim's own clipboard provider copies there. tmux passes it on to one terminal,
+the one attached to the session that was typed in last, whatever
+`set-clipboard` says. The row is `ok`, or a `note` when tmux reports no
+`clipboard` feature for that terminal, with the line that adds the feature.
+When tmux does not say which terminal was typed in last, the note names each
+terminal that lacks the feature. tmux also passes a copy on to a terminal whose
+terminfo entry has `Ms`, and reports no feature for it. In a session with no
+terminal attached the row names the version alone. A tmux whose version does
+not say whether it takes the copy, such as `openbsd-6.8`, makes the row
+`predicted`, and the first copy decides.
 
-With `on`, the row names each terminal attached to the session that tmux reports
-no `clipboard` feature for, as a `note` with the line that adds the feature.
-tmux also sends a copy to a terminal whose terminfo entry has `Ms`, and reports
-no feature for it. In a session with no terminal attached the row names the
-setting alone. Inside tmux running in tmux, the row describes the inner server.
-
-A row that says tmux could not be read, gave an empty answer or answered a value
-view does not know names the line that shows the setting. In tmux left at its
-default, on a machine with no display:
+tmux sends a copy that goes through it with an empty selection, `\e]52;;`, as
+it does for nvim's provider and for its own copy mode. A terminal that reads an
+empty selection as its primary selection puts the copy there, and `"*` and `"+`
+reach the same place. This line has tmux name the clipboard in each copy it
+sends, and an escape it passes on with `set-clipboard on` then names the
+clipboard beside its own selection:
 
 ```text
-  warn     tmux                set-clipboard is external
-           a copy in view stops at tmux and never reaches the clipboard of the
-           terminal tmux runs in. The line below lets it through, and the same
-           line without tmux in ~/.tmux.conf keeps it that way
-             tmux set -s set-clipboard on
+tmux set -as terminal-overrides ',*:Ms=\E]52;c%p1%s;%p2%s\007'
+```
+
+Inside tmux running in tmux, the row describes the inner server. The outer
+server passes the copy on to its own terminal only with `set-clipboard on`.
+
+When `TMUX` is set in a terminal other than the tmux pane `TMUX_PANE` names,
+such as a terminal started from a tmux pane, a copy goes to that terminal as an
+escape, and the row is a `note` that says so. With `TMUX` set and no
+`TMUX_PANE`, a copy goes as an escape too.
+
+An older tmux takes a copy from view as an escape. It passes the escape on only
+when `set-clipboard` is `on`, and the row names the version and the setting.
+With `external` or `off` the row is a `warn`. It is a `note` when view opens the
+clipboard of a display outside an ssh login, where a copy goes to that
+clipboard. Over ssh with a display, a copy goes to the display `DISPLAY` names
+and the terminal you type in gets none. The row is then a `warn` that says both.
+With no `tmux` on `PATH`, a copy goes as an escape too, and the row is a `note`
+that says so.
+
+A row that says tmux could not be read, gave an empty answer or answered a value
+view does not know names the line that shows the setting. In tmux 3.7c left at
+its default:
+
+```text
+  ok       tmux                a copy goes through tmux 3.7c
 ```
 
 Pictures and video inside tmux show as half blocks.
@@ -401,7 +424,7 @@ in a remote session, and the AI section says so with the host.
 
 These checks are left to `view doctor` in a shell: the player, libmpv and the
 sound outputs, the browser, the agent's adapter, `node` and `npm`, an `nvim` on
-`PATH` other than the one in use, and tmux's clipboard setting.
+`PATH` other than the one in use, and whether tmux passes a copy on.
 `:View doctor config` and the other section words answer with the shell command
 for that section.
 

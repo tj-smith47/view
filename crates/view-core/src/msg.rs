@@ -1316,6 +1316,10 @@ pub enum Msg {
     /// OSC 52 escape both still carry it, which is what the notice's own
     /// wording tells the user.
     ClipboardUnavailable,
+    /// A copy of this many bytes reached neither tmux nor the terminal:
+    /// tmux took none, and the escape that would carry it is over
+    /// [`OSC52_MAX_PAYLOAD_BYTES`]. Raised once per such copy.
+    TerminalCopyLost(usize),
     /// A thread of view's other than the loop's own panicked and ended.
     /// `thread` is its name and `log` the file the panic was written to,
     /// `None` where no such file could be written. Raised as a notice, so a
@@ -1577,6 +1581,11 @@ pub enum Effect {
     /// escape targets must see the identical linewise/charwise text shape
     /// the local system clipboard just got, not a charwise-only rendering
     /// of the same `lines` (see [`RegisterType`]).
+    ///
+    /// Inside tmux the runtime hands this copy, and a
+    /// [`TermWrite`](Self::TermWrite), to its clipboard worker, which
+    /// copies through tmux's own `load-buffer -w` and writes the escape
+    /// only for a copy tmux did not take.
     Osc52Copy {
         register: char,
         lines: Vec<String>,

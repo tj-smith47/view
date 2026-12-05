@@ -1,7 +1,14 @@
 #!/bin/sh
 # A stand-in for a tmux server that never answers. For the bound on view
-# doctor's clipboard read: the report says tmux gave no answer and ends.
+# doctor's clipboard read and on a copy through tmux: the report says tmux
+# gave no answer and ends, and the copy falls back to the escape. Each call
+# appends its arguments to the file VIEW_TMUX_RECORD names, when one is.
 #
 # `exec`, so the program the read ends at its bound is this one and no
 # child is left holding the output pipe.
+if [ -n "${VIEW_TMUX_RECORD:-}" ]; then
+  printf 'argv:' >> "$VIEW_TMUX_RECORD"
+  printf ' %s' "$@" >> "$VIEW_TMUX_RECORD"
+  printf '\n' >> "$VIEW_TMUX_RECORD"
+fi
 exec tail -f /dev/null

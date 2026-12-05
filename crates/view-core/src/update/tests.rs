@@ -14064,6 +14064,30 @@ fn the_copied_text_is_the_entry_verbatim() {
     );
 }
 
+/// A copy that reached neither tmux nor the terminal is told once, with its
+/// size.
+#[test]
+fn a_terminal_copy_that_was_lost_is_told_once_with_its_size() {
+    let mut m = started_model();
+    let first = update(&mut m, Msg::TerminalCopyLost(200_000));
+    assert!(!first.is_empty(), "the lost copy must raise the notice");
+    assert!(m.dirty, "raising a notice must ask for a repaint");
+    m.dirty = false;
+    let again = update(&mut m, Msg::TerminalCopyLost(200_000));
+    assert!(again.is_empty(), "the same notice stands once: {again:?}");
+    let standing: Vec<String> = visible_texts(&m)
+        .into_iter()
+        .filter(|line| line.starts_with("view: a copy of "))
+        .collect();
+    assert_eq!(
+        standing,
+        [
+            "view: a copy of 200000 bytes did not reach the terminal. tmux took none, and it \
+          is over the 100 KiB a terminal copy carries."
+        ]
+    );
+}
+
 /// The worker sends one `Msg::ClipboardUnavailable` per unreachable copy;
 /// the family dedupe is what turns a session's worth of them into one line
 /// the user reads once.

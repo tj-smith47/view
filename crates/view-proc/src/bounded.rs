@@ -42,9 +42,56 @@ pub fn output_within_capped(
     wait_with_timeout(child, timeout, cap, |child| end_group(child, &group))
 }
 
+/// [`output_within`], with `input` written to the child's standard input,
+/// which is then closed. The write runs on a thread of its own, so a child
+/// that reads none of it is still ended at `timeout`.
+///
+/// Standard error is piped and its first 4096 bytes come back in
+/// `stderr`. The group is ended once the child has exited, on every path, so
+/// a process it started that holds the input open without reading it ends
+/// with it, and the write ends with that process.
+///
+/// # Errors
+///
+/// A spawn that fails, a thread for the write the host refused, or a wait
+/// on the child that fails.
+pub fn output_within_feeding(
+    mut cmd: Command,
+    input: Vec<u8>,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::Output>> {
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let (mut child, group) = spawn_in_own_group(cmd)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let fed = crate::spawn_thread("view-input-feed", move || {
+            let _ = std::io::Write::write_all(&mut stdin, &input);
+        });
+        if let Err(err) = fed {
+            // the input went with the refused closure, so the child would
+            // read an empty one and act on it
+            end_group(&child, &group);
+            let _ = child.kill();
+            let _ = crate::wait(&mut child);
+            return Err(err);
+        }
+    }
+    let errors = child
+        .stderr
+        .take()
+        .and_then(|pipe| spawn_pipe_drain(pipe, STDERR_CAP));
+    wait_until_done(child, timeout, usize::MAX, Fed(errors), |child| {
+        end_group(child, &group);
+    })
+}
+
 /// How long the read of a child that exited on its own may run past the
 /// deadline, so one that exits just before it keeps the output it wrote.
 const READ_AFTER_EXIT: Duration = Duration::from_millis(100);
+
+/// How much of a fed child's standard error [`output_within_feeding`] keeps.
+const STDERR_CAP: usize = 4096;
 
 /// Every process a child started, as one unit [`end_group`] ends: the
 /// child's own process group on unix, a job object on Windows.
@@ -118,9 +165,29 @@ fn end_group(child: &Child, group: &Group) {
 /// may already be free for another process to take, so neither `end` nor a
 /// kill is sent to it.
 fn wait_with_timeout(
+    child: Child,
+    timeout: Duration,
+    cap: usize,
+    end: impl Fn(&Child),
+) -> std::io::Result<Option<std::process::Output>> {
+    wait_until_done(child, timeout, cap, Unfed, end)
+}
+
+/// Whether a child [`wait_until_done`] waits on was fed its input, with the
+/// drain of its standard error when it was.
+enum Feeding {
+    Unfed,
+    Fed(Option<std::sync::mpsc::Receiver<Vec<u8>>>),
+}
+use Feeding::{Fed, Unfed};
+
+/// [`wait_with_timeout`]'s body. A `Fed` child has its group ended after
+/// its exit as well, and its standard error read from the drain it names.
+fn wait_until_done(
     mut child: Child,
     timeout: Duration,
     cap: usize,
+    feeding: Feeding,
     end: impl Fn(&Child),
 ) -> std::io::Result<Option<std::process::Output>> {
     let stdout_reader = child
@@ -149,11 +216,22 @@ fn wait_with_timeout(
         let _ = crate::wait(&mut child);
         return Ok(None);
     };
+    let stderr = match feeding {
+        Unfed => Vec::new(),
+        Fed(errors) => {
+            // a member still holding the input open leaves the feeding
+            // thread blocked on a write nobody reads
+            end(&child);
+            errors
+                .and_then(|chunks| drained(&chunks, read_until))
+                .unwrap_or_default()
+        }
+    };
     let status = crate::wait(&mut child)?;
     Ok(Some(std::process::Output {
         status,
         stdout,
-        stderr: Vec::new(),
+        stderr,
     }))
 }
 
@@ -283,6 +361,84 @@ mod tests {
         assert!(output.status.success(), "{:?}", output.status);
         assert_eq!(output.stdout.len(), 1000);
         assert!(output.stdout.starts_with(b"head\0"));
+    }
+
+    /// The input reaches the child's standard input whole, which is then
+    /// closed, so a child reading to the end of it exits.
+    #[cfg(unix)]
+    #[test]
+    fn a_fed_child_reads_its_input_to_the_end() {
+        let input = b"line one\n".repeat(40_000);
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "cat"]);
+        let output = output_within_feeding(cmd, input.clone(), Duration::from_secs(10))
+            .expect("the wait must succeed")
+            .expect("the child exits well inside its deadline");
+        assert!(output.status.success(), "{:?}", output.status);
+        assert_eq!(output.stdout, input);
+    }
+
+    /// A child that reads none of its input and never exits is ended at
+    /// the deadline, with more input than a pipe holds still unwritten, and
+    /// the call returns.
+    #[cfg(unix)]
+    #[test]
+    fn a_fed_child_that_reads_nothing_is_ended_at_its_deadline() {
+        let mut cmd = Command::new("tail");
+        cmd.args(["-f", "/dev/null"]);
+        let output = output_within_feeding(cmd, vec![b'a'; 1 << 20], Duration::from_millis(300))
+            .expect("the wait must succeed");
+        assert!(output.is_none(), "{output:?}");
+    }
+
+    /// A child that exits at once, leaving a member of its group holding
+    /// its standard input open without reading it, returns with its output,
+    /// and the member is ended with the group, which ends the write of
+    /// input no reader takes.
+    #[cfg(unix)]
+    #[test]
+    fn a_fed_child_whose_group_still_holds_its_input_is_ended_on_exit() {
+        let mut cmd = Command::new("sh");
+        // fd 3 carries the pipe past the /dev/null an asynchronous list
+        // gets on its standard input when job control is off
+        cmd.args([
+            "-c",
+            "exec 3<&0; tail -f /dev/null <&3 >/dev/null 2>&1 & echo $!",
+        ]);
+        let output = output_within_feeding(cmd, vec![b'a'; 1 << 20], Duration::from_secs(10))
+            .expect("the wait must succeed")
+            .expect("the leader exits well inside its deadline");
+        let member: u32 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .expect("the leader reports the member's pid");
+        let ended = within_the_deadline(|| gone(member));
+        if !ended {
+            let _ = crate::kill_pid(member, || true);
+        }
+        assert!(ended, "the member holding the input outlived the call");
+    }
+
+    /// What the child writes on its standard error comes back beside its
+    /// output, up to [`STDERR_CAP`] bytes.
+    #[cfg(unix)]
+    #[test]
+    fn a_fed_child_hands_back_what_it_wrote_on_standard_error() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "cat >/dev/null; echo refused >&2; head -c 9000 /dev/zero >&2; exit 1",
+        ]);
+        let output = output_within_feeding(cmd, b"in".to_vec(), Duration::from_secs(10))
+            .expect("the wait must succeed")
+            .expect("the child exits well inside its deadline");
+        assert!(!output.status.success());
+        assert!(
+            output.stderr.starts_with(b"refused\n"),
+            "{:?}",
+            output.stderr
+        );
+        assert_eq!(output.stderr.len(), STDERR_CAP);
     }
 
     /// The group is ended while the child that exited still holds its pid:
