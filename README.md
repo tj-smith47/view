@@ -144,7 +144,8 @@ your config loaded. See [Performance](#performance).
 
 **Everyday details.** Looks right in every terminal, from kitty and ghostty
 down to 16 colors. The config is small: `[ui]` for the theme, `[engine]`
-for your own nvim or `NVIM_APPNAME`, everything else optional. Ctrl-Z
+for your own nvim or `NVIM_APPNAME`, everything else optional, and
+[`docs/config.md`](docs/config.md) lists every key with its default. Ctrl-Z
 suspends to the shell.
 
 **Check your setup.** `view doctor` lists what view finds on this machine:

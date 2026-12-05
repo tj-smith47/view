@@ -39,7 +39,9 @@ tabline_shows = "tabs"     # default: tabs -- what the pill names while one
                            # instead; a second tabpage is named as tabpages
                            # either way, since a tabpage you made is the thing
                            # the row would otherwise hide
-tree_width = 30            # default: 30 -- percent of the terminal width,
+# tree_width = 30         # default: 30 -- the same value as
+                           # [ui.surfaces.tree] size, written there below.
+                           # Percent of the terminal width,
                            # clamped to 15..70: any whole number outside that
                            # range opens at the nearest end, and anything that
                            # is not a whole number opens at 30 with a notice.
@@ -401,9 +403,10 @@ anchor = "top-right"       # default: "top-right" under "overlay"; "right"
                            # | bottom-left | bottom-right -- the corner the
                            # toast stack grows away from and leaves toward.
                            # windowed: left | right | top | bottom
-size = 30                  # default: 30 -- percent of the terminal width
+# size = 30               # default: 30 -- percent of the terminal width
                            # (left/right) or height (top/bottom) the
-                           # windowed stream or ticker opens at
+                           # windowed stream or ticker opens at. Read only
+                           # with placement = "windowed"
 
 [ui.surfaces.image]
 placement = "overlay"      # default: "overlay" -- the picture viewer floats

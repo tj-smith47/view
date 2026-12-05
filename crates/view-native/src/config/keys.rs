@@ -423,6 +423,8 @@ mod tests {
 
     use std::collections::BTreeSet;
 
+    use view_core::native::mappings::Rhs;
+
     use super::*;
 
     /// The shipped example, embedded for the reason the loader's own copy
@@ -482,6 +484,226 @@ mod tests {
             example_keys(),
             "the registry and view.toml.example must document the same keys"
         );
+    }
+
+    /// The page a person reads the keys from. Read from the manifest
+    /// directory so the test sees the file the repository ships.
+    const CONFIG_PAGE: &str = "../../docs/config.md";
+
+    /// Every table row of the page as `(table, cells)`, where the table is
+    /// the `## [name]` heading above it. The header and separator rows are
+    /// not keys and are skipped. A `\|` inside a cell is a pipe of the
+    /// cell's own text. A table of rows under any other heading fails.
+    fn page_rows(page: &str) -> Vec<(String, Vec<String>)> {
+        let mut table = String::new();
+        let mut rows = Vec::new();
+        for line in page.lines() {
+            if line.starts_with('#') {
+                table = line
+                    .strip_prefix("## [")
+                    .and_then(|rest| rest.strip_suffix(']'))
+                    .unwrap_or_default()
+                    .to_string();
+                continue;
+            }
+            if !line.starts_with('|') {
+                continue;
+            }
+            assert!(
+                !table.is_empty(),
+                "docs/config.md has a table under a heading that is not `## [name]`: {line}"
+            );
+            let cells: Vec<String> = line
+                .replace("\\|", "\u{1}")
+                .trim_matches('|')
+                .split('|')
+                .map(|cell| cell.trim().replace('\u{1}', "|"))
+                .collect();
+            let separator = cells
+                .iter()
+                .all(|c| c.chars().all(|ch| ch == '-' || ch == ':'));
+            if separator || cells.first().is_some_and(|c| c == "Key") {
+                continue;
+            }
+            rows.push((table.clone(), cells));
+        }
+        rows
+    }
+
+    /// The words a machine-derived default is written with, per key: what
+    /// the page's cell has to say about what the default is read from.
+    const DERIVED_WORDS: [(&str, &str, &[&str]); 6] = [
+        ("ui", "panes", &["tiles", "tiling window manager", "nvim"]),
+        ("engine", "appname", &["NVIM_APPNAME"]),
+        ("native", "tabline", &["ui.panes"]),
+        ("keys", "profile", &["ssh", "desktop", "editor"]),
+        ("keys", "desktop_modifier", &["super", "alt", "kitty"]),
+        ("browser", "binary", &["PATH"]),
+    ];
+
+    /// `docs/config.md` has one row per registry key, with the key's own
+    /// variable, flag and derived default, and no row for anything else.
+    /// A default that depends on the machine names what it is read from.
+    /// A desktop chord shows its super spelling beside the word super and
+    /// its alt spelling beside the word alt, and says what it runs.
+    #[test]
+    fn the_config_page_lists_every_registry_key_with_its_default() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(CONFIG_PAGE);
+        let page = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{} cannot be read: {e}", path.display()));
+        let rows = page_rows(&page);
+        let mut seen = BTreeSet::new();
+        for (table, cells) in &rows {
+            assert_eq!(
+                cells.len(),
+                5,
+                "[{table}] row has {} cells: {cells:?}",
+                cells.len()
+            );
+            let key = cells[0].trim_matches('`');
+            assert!(
+                keys()
+                    .iter()
+                    .any(|row| row.table == table && row.key == key),
+                "docs/config.md has a row for [{table}] {key}, which is no registry key"
+            );
+            assert!(
+                seen.insert((table.clone(), key.to_string())),
+                "docs/config.md lists [{table}] {key} twice"
+            );
+        }
+        for row in keys() {
+            let name = format!("[{}] {}", row.table, row.key);
+            let Some((_, cells)) = rows
+                .iter()
+                .find(|(t, c)| t == row.table && c[0] == format!("`{}`", row.key))
+            else {
+                panic!("docs/config.md has no row for {name}");
+            };
+            assert_eq!(
+                cells[1],
+                row.flag.map_or("none".to_string(), |f| format!("`{f}`")),
+                "{name}: the flag cell differs from the registry"
+            );
+            assert_eq!(
+                cells[2],
+                format!("`{}`", env_name(row)),
+                "{name}: the variable cell differs from the registry"
+            );
+            match row.derived {
+                Some(default) => assert_eq!(
+                    cells[3],
+                    format!("`{default}`"),
+                    "{name}: the default cell differs from the registry's derived default"
+                ),
+                None if row.table == "keys.desktop" => {
+                    let chord = chords::desktop_chords()
+                        .iter()
+                        .find(|c| c.id == row.key)
+                        .expect("a keys.desktop row names a chord");
+                    assert_eq!(
+                        cells[3],
+                        format!(
+                            "`{}` with super, `{}` with alt",
+                            chord.with_super, chord.with_alt
+                        ),
+                        "{name}: the default cell pairs the spellings with the wrong modifier"
+                    );
+                    let runs = match chord.rhs {
+                        Rhs::Keys(keys) => format!("Sends `{keys}` to nvim."),
+                        _ => format!("Runs `:View {} {}`.", chord.feature, chord.verb),
+                    };
+                    assert_eq!(
+                        cells[4], runs,
+                        "{name}: the cell does not say what the chord runs"
+                    );
+                }
+                None => {
+                    let words = DERIVED_WORDS
+                        .iter()
+                        .find(|(t, k, _)| *t == row.table && *k == row.key)
+                        .unwrap_or_else(|| {
+                            panic!("{name}: no phrases say what its default is read from")
+                        })
+                        .2;
+                    for word in words {
+                        assert!(
+                            cells[3].contains(word),
+                            "{name}: the default cell does not mention {word:?}: {}",
+                            cells[3]
+                        );
+                    }
+                }
+            }
+            assert!(
+                !cells[4].is_empty(),
+                "{name}: says nothing about leaving it out"
+            );
+        }
+    }
+
+    /// The example ships with its live lines uncommented, so it is parsed
+    /// as shipped. It resolves with no environment and no flags to the
+    /// answer an empty file gives, and with no notice from any layer, so a
+    /// live line holding a value view cannot use fails here. The `[ai]`
+    /// rows, which another crate resolves, are compared to the registry's
+    /// stated default.
+    ///
+    /// The example ships `native.tabline`, `native.tree_width`,
+    /// `browser.binary`, `engine.appname`, the `size` of the agent,
+    /// notifications, image, media and browser surfaces and all 47
+    /// `[keys.desktop]` chords as commented lines. The test says nothing
+    /// about those.
+    #[test]
+    fn the_shipped_example_resolves_to_every_derived_default() {
+        use super::super::{resolve_with, Overrides, ViewConfig};
+        let file = ViewConfig::from_toml_str(EXAMPLE_TOML).expect("the example parses");
+        let shipped = resolve_with(&file, &Overrides::default(), &|_| None);
+        let empty = resolve_with(&ViewConfig::defaults(), &Overrides::default(), &|_| None);
+        assert!(
+            shipped.notices().is_empty(),
+            "the example holds a value view reports: {:?}",
+            shipped.notices()
+        );
+        assert!(
+            shipped.tables.keys.notices().is_empty(),
+            "the example holds a key view reports: {:?}",
+            shipped.tables.keys.notices()
+        );
+        assert_eq!(shipped.tables.native.tree_width_notice(), None);
+        assert_eq!(shipped.tables.native.tabline_shows_notice(), None);
+        let derived = empty.rows();
+        for (key, value, _) in shipped.rows() {
+            let (_, want, _) = derived
+                .iter()
+                .find(|(k, _, _)| k.table == key.table && k.key == key.key)
+                .expect("both resolutions answer the same keys");
+            assert_eq!(
+                &value, want,
+                "[{}] {}: the example resolves to {value:?}, the derived default is {want:?}",
+                key.table, key.key
+            );
+        }
+        let doc: toml::Table = EXAMPLE_TOML.parse().expect("the example is toml");
+        for key in keys().iter().filter(|k| k.table.starts_with("ai")) {
+            let table = key
+                .table
+                .split('.')
+                .try_fold(&doc, |t, part| t.get(part)?.as_table())
+                .expect("the example has the table");
+            let written = match table.get(key.key) {
+                Some(toml::Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+                None => panic!("[{}] {} is not in the example", key.table, key.key),
+            };
+            assert_eq!(
+                Some(written.as_str()),
+                key.derived,
+                "[{}] {}: the example writes {written:?}",
+                key.table,
+                key.key
+            );
+        }
     }
 
     #[test]
