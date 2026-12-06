@@ -381,8 +381,8 @@ pub const PROBE_HARD_CAP: Duration = Duration::from_millis(400);
 /// existed.
 ///
 /// Kept as the anchor rather than replaced: [`startup_budget`] widens only
-/// what the host is being asked to do, so an idle host -- and a host that
-/// publishes no load at all -- still asserts exactly this.
+/// what the host is being asked to do, so an idle host -- and a host whose
+/// load cannot be read -- still asserts exactly this.
 pub const FLAT_STARTUP_BOUND: Duration = Duration::from_secs(3);
 
 /// The wall clock a pty startup sequence may take, given that the sequence's

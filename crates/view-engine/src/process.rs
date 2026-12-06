@@ -23,6 +23,7 @@ pub(crate) mod attach;
 mod child_guard;
 mod operands;
 pub(crate) mod remote;
+pub mod runtime_folder;
 pub(crate) mod socket;
 mod spawn_attempt;
 mod startup_cmd;
@@ -132,7 +133,8 @@ impl BundledEngine {
     /// in, whether or not it exists. An `exe` that is a symbolic link is
     /// resolved first, so a `bin/view` linked in from another prefix finds
     /// the layout beside the file the link names. A link that resolves to
-    /// nothing is read as given.
+    /// nothing is read as given. On Windows an `exe` spelled with the
+    /// verbatim `\\?\` prefix is read without it.
     #[must_use]
     pub fn libexec_from(exe: &Path) -> Option<PathBuf> {
         // Unix only: `canonicalize` on Windows answers a verbatim `\\?\`
@@ -142,8 +144,11 @@ impl BundledEngine {
             .is_symlink()
             .then(|| std::fs::canonicalize(exe).ok())
             .flatten();
+        // a program that started view by a resolved path hands it the
+        // prefix, and the engine sources its runtime through commands that
+        // read the `?` as a wildcard and match no file
         #[cfg(not(unix))]
-        let target: Option<PathBuf> = None;
+        let target = Some(view_core::path::without_verbatim_prefix(exe.to_path_buf()));
         let exe = target.as_deref().unwrap_or(exe);
         Some(exe.parent()?.parent()?.join("libexec").join("view"))
     }
@@ -2343,8 +2348,9 @@ fn swap_recovery_cmd(cfg: &EngineConfig) -> std::borrow::Cow<'static, str> {
 ///
 /// The remote branch fails over a token it cannot forward without altering
 /// it (see `remote::token_bytes`), and on Windows over a command line
-/// longer than the host takes. The local branch fails on Windows alone,
-/// where the startup file cannot be kept (see [`local_command`]).
+/// longer than the host takes. The local branch fails where the bundled
+/// runtime sits in a folder the editor cannot read, and on Windows where
+/// the startup file cannot be kept (see [`local_command`]).
 fn build_command(
     cfg: &EngineConfig,
     socket: Option<&socket::SocketDir>,
@@ -2390,13 +2396,15 @@ fn build_command(
 ///
 /// # Errors
 ///
-/// On Windows, an error naming the directory and the host's reason when
-/// the startup file cannot be kept. No other host returns one.
-#[cfg_attr(not(windows), allow(clippy::unnecessary_wraps))]
+/// An error naming the folder and the character, where the bundled runtime
+/// sits in a folder the editor cannot read (see [`runtime_folder`]); and on
+/// Windows, one naming the directory and the host's reason when the startup
+/// file cannot be kept.
 pub(crate) fn local_command(
     cfg: &EngineConfig,
     socket: Option<&socket::SocketDir>,
 ) -> std::io::Result<Command> {
+    runtime_folder::refuse_bundled(cfg)?;
     #[cfg(unix)]
     let session = cfg.session.as_ref();
     #[cfg(not(unix))]
@@ -2954,7 +2962,13 @@ mod config_tests {
             writes_pid.is_some() && writes_pid < waits,
             "the pid file is written after the wait for view: {args:?}"
         );
-        let plain = local_command(&EngineConfig::default().with_late_attach(80, 24), None).unwrap();
+        let plain = local_command(
+            &EngineConfig::default()
+                .with_isolated_sockets(true)
+                .with_late_attach(80, 24),
+            None,
+        )
+        .unwrap();
         assert!(!plain
             .get_args()
             .any(|arg| arg == remote::session::SESSION_PID_FILE));
@@ -2980,14 +2994,15 @@ mod config_tests {
     }
 
     /// The startup `--cmd`, every chunk it loads included, spawns a process
-    /// from one place: the bridge's `read_branch`, which runs only after the
-    /// segment `--startuptime`'s `NVIM STARTED` closes. A spawn added
-    /// anywhere else in that text runs inside the segment on every launch.
+    /// from one place: the bridge's `git`, which only `read_branch` reaches,
+    /// and that runs only after the segment `--startuptime`'s `NVIM STARTED`
+    /// closes. A spawn added anywhere else in that text runs inside the
+    /// segment on every launch.
     #[test]
     fn the_startup_command_spawns_only_from_read_branch() {
         let cmd = late_attach_cmd(80, 24, None);
         let spawns: Vec<(usize, &str)> = [
-            "vim.system(",
+            "vim.system",
             "jobstart",
             "vim.fn.system",
             "uv.spawn",
@@ -3003,16 +3018,25 @@ mod config_tests {
             1,
             "spawn sites in the startup --cmd: {spawns:?}"
         );
-        let start = cmd
-            .find("local function read_branch()")
-            .expect("the bridge chunk defines read_branch");
-        let end = start
-            + cmd[start..]
-                .find("\nend\n")
-                .expect("read_branch closes at the chunk's own indent");
+        let region = |opening: &str| {
+            let start = cmd.find(opening).expect(opening);
+            let end = start
+                + cmd[start..]
+                    .find("\nend\n")
+                    .expect("the function closes at the chunk's own indent");
+            start..end
+        };
+        let git = region("local function git(args, on_exit)");
         assert!(
-            (start..end).contains(&spawns[0].0),
-            "the one spawn stands outside read_branch: {spawns:?}"
+            git.contains(&spawns[0].0),
+            "the one spawn stands outside the bridge's git: {spawns:?}"
+        );
+        let read = region("read_branch = function()");
+        let calls: Vec<usize> = cmd.match_indices("git({").map(|(at, _)| at).collect();
+        assert!(!calls.is_empty(), "nothing calls the bridge's git");
+        assert!(
+            calls.iter().all(|at| read.contains(at)),
+            "the bridge's git is called outside read_branch: {calls:?}"
         );
     }
 
@@ -4031,6 +4055,54 @@ mod config_tests {
             BundledEngine::resolve_from(&link).map(|layout| layout.bin),
             Some(engine.join(bundled_engine_file_name()))
         );
+    }
+
+    /// An executable started under its verbatim `\\?\` spelling finds the
+    /// layout under the plain one. Paths are resolved and nothing is run.
+    #[cfg(windows)]
+    #[test]
+    fn an_executable_named_verbatim_resolves_the_layout_without_the_prefix() {
+        let root = view_test_support::ScratchDir::new("bundled-verbatim").unwrap();
+        let exe = std::fs::canonicalize(plant_layout(&root, true)).unwrap();
+        assert!(
+            exe.to_str().unwrap().starts_with(r"\\?\"),
+            "{} is no verbatim spelling, so this run proves nothing",
+            exe.display()
+        );
+        let layout = BundledEngine::resolve_from(&exe).expect("the layout was just planted");
+        for path in [&layout.bin, &layout.runtime] {
+            assert!(
+                !path.to_str().unwrap().contains('?'),
+                "{} still carries the prefix",
+                path.display()
+            );
+        }
+    }
+
+    /// A bundled runtime in a folder whose name holds a character the
+    /// editor reads as a wildcard is refused before anything starts, by an
+    /// error naming that folder and the character; the same layout in a
+    /// plain folder builds its command. Nothing is run.
+    #[test]
+    fn a_bundled_runtime_in_a_folder_the_editor_cannot_read_is_refused_by_name() {
+        let root = view_test_support::ScratchDir::new("bundled-pattern").unwrap();
+        let plain = BundledEngine::resolve_from(&plant_layout(&root.join("plain"), true))
+            .expect("the layout was just planted");
+        let cfg = |layout: &BundledEngine| {
+            EngineConfig::default()
+                .with_isolated_sockets(true)
+                .with_late_attach(80, 24)
+                .with_bundled(layout.clone())
+        };
+        assert!(local_command(&cfg(&plain), None).is_ok());
+        let named = root.join("Tools [x64]");
+        let layout = BundledEngine::resolve_from(&plant_layout(&named, true))
+            .expect("the layout was just planted");
+        let err = local_command(&cfg(&layout), None).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
+        let said = err.to_string();
+        assert!(said.contains(&named.display().to_string()), "{said}");
+        assert!(said.contains("`[`"), "{said}");
     }
 
     /// The plan half of the two live-child proofs in

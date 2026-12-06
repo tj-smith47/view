@@ -20,6 +20,8 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 mod bounded;
+#[cfg(any(windows, test))]
+mod load;
 pub mod writer;
 
 pub use bounded::{output_within, output_within_capped, output_within_feeding};
@@ -442,7 +444,15 @@ pub fn pid_running(_pid: u32) -> bool {
     true
 }
 
-/// This host's 1-minute load average, or `None` where it cannot be read.
+/// This host's load, or `None` where it cannot be read: the 1-minute load
+/// average on unix, and on Windows, which publishes none, the share of
+/// their time the processors spent busy since this process last asked,
+/// times their count.
+///
+/// The Windows reading is on the load average's scale up to the processor
+/// count and stops there, since it counts nothing that waits for a
+/// processor. The first one a process takes waits a tenth of a second to
+/// have a span to read over.
 #[must_use]
 pub fn host_load() -> Option<f64> {
     #[cfg(target_os = "linux")]
@@ -466,7 +476,11 @@ pub fn host_load() -> Option<f64> {
         let read = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
         (read == 1).then_some(load[0])
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        load::host_load()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         None
     }
@@ -1287,6 +1301,47 @@ mod tests {
     #[test]
     fn a_unix_host_reports_its_load() {
         assert!(super::host_load().is_some_and(|load| load >= 0.0));
+    }
+
+    /// A Windows host reports a load between nothing and its processor
+    /// count, so a load-scaled bound widens there too.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_host_reports_its_load() {
+        let cpus = std::thread::available_parallelism().unwrap().get();
+        let load = super::host_load();
+        assert!(
+            load.is_some_and(|load| (0.0..=cpus as f64).contains(&load)),
+            "{load:?} over {cpus} processors"
+        );
+    }
+
+    /// Work on every processor moves the reading: one taken after a spell
+    /// of it reads at least half the processors busy.
+    #[cfg(windows)]
+    #[test]
+    fn a_reading_taken_after_busy_processors_says_so() {
+        let cpus = std::thread::available_parallelism().unwrap().get();
+        // the span the next reading covers starts here at the latest
+        let _ = super::host_load();
+        let until = std::time::Instant::now() + super::load::windows::WINDOW * 5;
+        let spinners: Vec<_> = (0..cpus)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    while std::time::Instant::now() < until {
+                        std::hint::spin_loop();
+                    }
+                })
+            })
+            .collect();
+        for spinner in spinners {
+            spinner.join().unwrap();
+        }
+        let load = super::host_load().unwrap();
+        assert!(
+            load >= cpus as f64 / 2.0,
+            "{load} after every one of {cpus} processors was kept busy"
+        );
     }
 
     #[cfg(unix)]

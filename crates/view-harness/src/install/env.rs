@@ -290,9 +290,13 @@ mod tests {
             None,
         );
         assert_eq!(value(&env, "PATH"), Some("/i/bin:/usr/bin:/bin"));
-        assert_eq!(value(&env, "HOME"), Some("/s/home"));
-        assert_eq!(value(&env, "TMPDIR"), Some("/s/tmp"));
-        assert_eq!(value(&env, "XDG_RUNTIME_DIR"), Some("/s/run"));
+        // joined the way the host this test runs on joins a path, which is
+        // how the folders themselves are made
+        let under = |name: &str| Path::new("/s").join(name);
+        let folder = |name: &str| value(&env, name).map(PathBuf::from);
+        assert_eq!(folder("HOME"), Some(under("home")));
+        assert_eq!(folder("TMPDIR"), Some(under("tmp")));
+        assert_eq!(folder("XDG_RUNTIME_DIR"), Some(under("run")));
         assert_eq!(value(&env, "PATHEXT"), None);
     }
 

@@ -2,6 +2,7 @@
 //! the chunk is longer than the whole command line the host accepts: one
 //! file per build of view, shared by every editor that build starts.
 
+use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,42 +22,81 @@ use crate::process::EngineConfig;
 /// above it are not checked.
 ///
 /// No file is ever removed: a build that has run on this machine leaves
-/// its one file behind.
+/// its one file behind. A test binary therefore keeps none in the
+/// account's own state directory: an editor it starts there is refused,
+/// and one it starts with the directory moved by a variable is not.
 ///
 /// # Errors
 ///
 /// An error naming the directory and what the host said, where no state
 /// directory is set, the directory cannot be made, it is open to another
-/// user, or the file cannot be written.
+/// user, or the file cannot be written; and one naming the directory and
+/// the config to build, for a test binary whose config is not isolated
+/// and whose state directory is the account's own.
 pub(super) fn keep(cfg: &EngineConfig, body: &str) -> io::Result<PathBuf> {
     let dir = if cfg.isolated_sockets {
         crate::env::isolated_socket_root().join("view-startup")
     } else {
-        state_root()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "view could not keep its startup file: none of \
-                     XDG_STATE_HOME, HOME and LOCALAPPDATA is set",
-                )
-            })?
-            .join("view")
-            .join("startup")
+        let (root, own) = state_root_with(|name| std::env::var_os(name)).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "view could not keep its startup file: none of \
+                 XDG_STATE_HOME, HOME and LOCALAPPDATA is set",
+            )
+        })?;
+        let dir = root.join("view").join("startup");
+        if own && std::env::current_exe().is_ok_and(|exe| is_test_binary(&exe)) {
+            return Err(io::Error::other(format!(
+                "a test started an editor that would keep view's startup \
+                 file in {}, this account's own state directory: build its \
+                 config with `EngineConfig::isolated()` or \
+                 `with_isolated_sockets(true)`, or point XDG_STATE_HOME at \
+                 a scratch folder",
+                dir.display()
+            )));
+        }
+        dir
     };
     keep_in(&dir, body)
 }
 
+/// Whether `exe` is a test binary: one cargo built, named with a dash and
+/// sixteen hex digits in a folder named `deps`, or a doctest, which rustdoc
+/// names `rust_out`. No view a person installs is named either way.
+fn is_test_binary(exe: &Path) -> bool {
+    let stem = exe.file_stem().and_then(|stem| stem.to_str());
+    let hashed = stem
+        .and_then(|stem| stem.rsplit_once('-'))
+        .is_some_and(|(_, hash)| {
+            hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+    let in_deps = exe.parent().and_then(Path::file_name) == Some("deps".as_ref());
+    (hashed && in_deps) || stem == Some("rust_out")
+}
+
 /// The directory view's per-user state goes under, by the rule the view
-/// binary's own caches follow.
-fn state_root() -> Option<PathBuf> {
+/// binary's own caches follow, read from `var`; and whether it is the
+/// account's own, the one no variable moved: `%HOME%` naming the account's
+/// profile folder, or `%LOCALAPPDATA%` naming the one inside it. A host
+/// that names no profile folder in `USERPROFILE` counts `HOME` and
+/// `LOCALAPPDATA` as the account's own.
+fn state_root_with(var: impl Fn(&str) -> Option<OsString>) -> Option<(PathBuf, bool)> {
     let set = |name: &str| {
-        std::env::var_os(name)
+        var(name)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
-    set("XDG_STATE_HOME")
-        .or_else(|| set("HOME").map(|home| home.join(".local").join("state")))
-        .or_else(|| set("LOCALAPPDATA"))
+    let profile = set("USERPROFILE");
+    if let Some(dir) = set("XDG_STATE_HOME") {
+        return Some((dir, false));
+    }
+    if let Some(home) = set("HOME") {
+        let own = profile.is_none_or(|profile| profile == home);
+        return Some((home.join(".local").join("state"), own));
+    }
+    let dir = set("LOCALAPPDATA")?;
+    let own = profile.is_none_or(|profile| profile.join("AppData").join("Local") == dir);
+    Some((dir, own))
 }
 
 /// [`keep`] in `dir`.
@@ -444,6 +484,109 @@ mod tests {
             "{said}"
         );
         let _ = std::fs::remove_file(dir);
+    }
+
+    /// Cargo's and rustdoc's names for a test binary are told from every
+    /// name a person's view has.
+    #[test]
+    fn a_test_binary_is_told_by_its_name_and_its_folder() {
+        for (exe, test) in [
+            (r"C:\src\target\debug\deps\view-0123456789abcdef.exe", true),
+            (
+                r"C:\src\target\debug\deps\bridge_live-0123456789ABCDEF.exe",
+                true,
+            ),
+            ("/tmp/rustdoctestXyZ/rust_out", true),
+            (
+                r"C:\Users\a\AppData\Local\Temp\rustdoctestXyZ\rust_out.exe",
+                true,
+            ),
+            (r"C:\src\target\debug\view.exe", false),
+            (r"C:\tools\deps\view.exe", false),
+            (r"C:\tools\deps\view-nightly.exe", false),
+            (r"C:\tools\bin\view-0123456789abcdef.exe", false),
+        ] {
+            assert_eq!(
+                is_test_binary(Path::new(&exe.replace('\\', "/"))),
+                test,
+                "{exe}"
+            );
+        }
+    }
+
+    /// The state directory is the account's own unless a variable moved it:
+    /// `XDG_STATE_HOME` always does, and `HOME` or `LOCALAPPDATA` do when
+    /// they name anything but the profile folder or the one inside it.
+    #[test]
+    fn the_state_directory_is_the_accounts_own_unless_a_variable_moved_it() {
+        let profile = PathBuf::from("/u/ada");
+        let local = profile.join("AppData").join("Local");
+        let read = |pairs: &[(&str, PathBuf)]| {
+            let pairs = pairs.to_vec();
+            state_root_with(move |name| {
+                pairs
+                    .iter()
+                    .find(|(known, _)| *known == name)
+                    .map(|(_, value)| value.clone().into_os_string())
+            })
+        };
+        let scratch = PathBuf::from("/scratch");
+        assert_eq!(
+            read(&[
+                ("USERPROFILE", profile.clone()),
+                ("LOCALAPPDATA", local.clone())
+            ]),
+            Some((local.clone(), true))
+        );
+        assert_eq!(
+            read(&[("USERPROFILE", profile.clone()), ("HOME", profile.clone())]),
+            Some((profile.join(".local").join("state"), true))
+        );
+        assert_eq!(
+            read(&[
+                ("USERPROFILE", profile.clone()),
+                ("LOCALAPPDATA", scratch.clone())
+            ]),
+            Some((scratch.clone(), false))
+        );
+        assert_eq!(
+            read(&[("USERPROFILE", profile.clone()), ("HOME", scratch.clone())]),
+            Some((scratch.join(".local").join("state"), false))
+        );
+        assert_eq!(
+            read(&[
+                ("HOME", profile.clone()),
+                ("XDG_STATE_HOME", scratch.clone())
+            ]),
+            Some((scratch.clone(), false))
+        );
+        assert_eq!(
+            read(&[("HOME", scratch.clone())]),
+            Some((scratch.join(".local").join("state"), true))
+        );
+        assert_eq!(read(&[]), None);
+    }
+
+    /// This test binary, run with the account's own state directory, is
+    /// refused it by an error naming the directory and the config to
+    /// build, and nothing is written there.
+    #[test]
+    fn a_test_binary_keeps_no_file_in_the_accounts_state_directory() {
+        let own = state_root_with(|name| std::env::var_os(name));
+        if !own.as_ref().is_some_and(|(_, own)| *own) {
+            // this run's state directory was moved, which the refusal leaves alone
+            return;
+        }
+        let body = format!("-- a test binary's body {}", std::process::id());
+        let refused = keep(&EngineConfig::default(), &body).inspect(|path| {
+            let _ = std::fs::remove_file(path);
+        });
+        let said = refused.unwrap_err().to_string();
+        assert!(said.contains("with_isolated_sockets(true)"), "{said}");
+        assert!(
+            said.contains("this account's own state directory"),
+            "{said}"
+        );
     }
 
     /// An isolated config's file is under the build tree and a person's

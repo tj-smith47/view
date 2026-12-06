@@ -533,6 +533,9 @@ fn version_row(
                 ),
             }
         }
+        Err(failure) if failure.refused => {
+            row(Verdict::Problem, "version", "not started").hinted(failure.error.clone())
+        }
         Err(failure) => {
             let value = if failure.timed_out {
                 "the editor did not answer"
@@ -1397,6 +1400,7 @@ mod tests {
         if let Some(engine) = facts.engine.as_mut() {
             engine.version = Some(Err(StartFailure {
                 timed_out,
+                refused: false,
                 error: error.to_owned(),
             }));
         }
@@ -1419,6 +1423,28 @@ mod tests {
             closed.command.as_deref(),
             Some(as_printed_here("~/.local/view/libexec/view/nvim --version").as_str())
         );
+    }
+
+    /// An install folder the editor cannot read is a problem the refusal
+    /// itself explains, with no command to try: the editor would start on
+    /// its own and fail inside.
+    #[test]
+    fn an_install_folder_the_editor_cannot_read_is_a_problem_named_by_the_refusal() {
+        let said = "view cannot start its editor from D:\\Tools [x64]: the name holds `[`";
+        let mut facts = sample();
+        if let Some(engine) = facts.engine.as_mut() {
+            engine.version = Some(Err(StartFailure {
+                timed_out: false,
+                refused: true,
+                error: said.to_owned(),
+            }));
+        }
+        let report = report(&facts, None);
+        let row = labelled(section(&report, "Engine"), "version");
+        assert_eq!(row.verdict, Some(Verdict::Problem));
+        assert_eq!(row.value, "not started");
+        assert_eq!(row.hint.as_deref(), Some(said));
+        assert_eq!(row.command, None);
     }
 
     #[test]
@@ -1565,6 +1591,7 @@ mod tests {
         if let Some(engine) = silent.engine.as_mut() {
             engine.version = Some(Err(StartFailure {
                 timed_out: false,
+                refused: false,
                 error: "closed".to_owned(),
             }));
         }

@@ -243,7 +243,7 @@ pub(super) fn run(
     println!(
         "campaign on class {class}: {target} included replicate(s) wanted, at most {cap} run(s) \
          over {} cell(s) = up to {} cell measurement(s), excluding any replicate whose pre-run \
-         1-min load exceeds {}",
+         host load exceeds {}",
         cells.len(),
         cap.saturating_mul(cells.len()),
         cli.max_load

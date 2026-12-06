@@ -431,6 +431,7 @@ fn check_holds(root: &Path) -> Result<(String, PathBuf), String> {
             view.display()
         )
     })?;
+    view_engine::process::runtime_folder::check(&engine.runtime).map_err(|err| err.to_string())?;
     let runtime = files_under(&engine.runtime).map_err(|err| err.to_string())?;
     if runtime.is_empty() {
         return Err(format!(
@@ -940,11 +941,28 @@ mod tests {
         std::fs::create_dir(&elsewhere).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&elsewhere, prefix.join("view")).unwrap();
+        // a junction, the link to a folder an account needs no privilege
+        // to make
         #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&elsewhere, prefix.join("view")).unwrap();
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(prefix.join("view"))
+                .arg(&elsewhere)
+                .output()
+                .unwrap();
+            assert!(
+                made.status.success(),
+                "{}",
+                String::from_utf8_lossy(&made.stderr)
+            );
+        }
         let err = top_folder(&prefix).unwrap_err();
         assert!(err.contains("symbolic link"), "{err}");
+        #[cfg(unix)]
         std::fs::remove_file(prefix.join("view")).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(prefix.join("view")).unwrap();
         std::fs::create_dir(prefix.join("view")).unwrap();
         assert!(top_folder(&prefix).unwrap().ends_with("view"));
     }
@@ -966,9 +984,27 @@ mod tests {
         let scratch = view_test_support::ScratchDir::new("install-holds").unwrap();
         let root = planted_bundle(&scratch).canonicalize().unwrap();
         let (line, engine) = check_holds(&root).unwrap();
-        assert_eq!(engine, root.join("libexec/view").join(exe("nvim")));
+        // resolved, since view names the editor without the `\\?\` prefix
+        // a resolved root carries on Windows
+        assert_eq!(
+            engine.canonicalize().unwrap(),
+            root.join("libexec/view").join(exe("nvim"))
+        );
         assert!(line.contains("a runtime of 1 files"), "{line}");
         assert!(line.contains("no adapter folder"), "{line}");
+    }
+
+    /// A bundle unpacked under a folder whose name holds a character the
+    /// editor reads as a wildcard fails the layout with view's own refusal,
+    /// naming that folder.
+    #[test]
+    fn a_bundle_in_a_folder_the_editor_cannot_read_fails_the_layout_naming_it() {
+        let scratch = view_test_support::ScratchDir::new("install-pattern").unwrap();
+        let named = scratch.join("Tools [x64]");
+        let root = planted_bundle(&named);
+        let err = check_holds(&root).unwrap_err();
+        assert!(err.contains(&named.display().to_string()), "{err}");
+        assert!(err.contains("`[`"), "{err}");
     }
 
     #[test]

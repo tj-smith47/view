@@ -566,6 +566,14 @@ fn spawn_failure_context(engine: &ResolvedEngine) -> String {
     }
 }
 
+/// Whether `err` is the refusal of a bundled runtime in a folder the editor
+/// cannot read.
+fn refused_install(err: &view_engine::EngineError) -> bool {
+    matches!(err, view_engine::EngineError::Io(io) if io
+        .get_ref()
+        .is_some_and(|inner| inner.is::<view_engine::process::runtime_folder::UnusableRuntime>()))
+}
+
 /// The config a *replacement* engine is spawned from, when the one this
 /// session started with died.
 ///
@@ -1579,6 +1587,9 @@ fn start() -> Result<()> {
             return anyhow::Error::new(err).context(context);
         }
         match failure {
+            // the refusal names the folder and what to do, and a line about
+            // which editor was chosen would point away from it
+            startup::AttachFailure::Spawn(err) if refused_install(&err) => anyhow::Error::new(err),
             startup::AttachFailure::Spawn(err) => {
                 anyhow::Error::new(err).context(spawn_failure_context(&resolved.engine))
             }

@@ -166,6 +166,9 @@ impl std::fmt::Display for EngineVersion {
 pub(crate) struct StartFailure {
     /// Whether it started and gave no answer in time.
     pub(crate) timed_out: bool,
+    /// Whether view refused to start it, because the install folder holds a
+    /// character the editor reads as a wildcard.
+    pub(crate) refused: bool,
     /// The error, as the spawn reported it.
     pub(crate) error: String,
 }
@@ -628,6 +631,7 @@ fn handshake(cfg: EngineConfig) -> Result<EngineVersion, StartFailure> {
             err,
             EngineError::Timeout { .. } | EngineError::RemoteHandshakeTimeout { .. }
         ),
+        refused: crate::refused_install(&err),
         error: err.to_string(),
     })?;
     let version = engine_version(&engine.api_info);

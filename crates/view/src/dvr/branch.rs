@@ -1498,6 +1498,7 @@ mod tests {
         std::fs::create_dir_all(&swaps).unwrap();
         let session = || {
             EngineConfig::default()
+                .with_isolated_sockets(true)
                 .with_arg("--clean")
                 .with_arg("--cmd")
                 .with_arg(format!("lua vim.o.directory = [[{}//]]", swaps.display()))
@@ -1652,6 +1653,7 @@ mod tests {
         std::fs::create_dir_all(&swaps).unwrap();
         let bare = || {
             EngineConfig::default()
+                .with_isolated_sockets(true)
                 .with_arg("--clean")
                 .with_arg("--cmd")
                 .with_arg(format!("lua vim.o.directory = [[{}//]]", swaps.display()))
@@ -1719,6 +1721,7 @@ mod tests {
         std::fs::create_dir_all(&swaps).unwrap();
         let bare = || {
             EngineConfig::default()
+                .with_isolated_sockets(true)
                 .with_arg("--clean")
                 .with_arg("--cmd")
                 .with_arg(format!("lua vim.o.directory = [[{}//]]", swaps.display()))
@@ -1803,6 +1806,7 @@ mod tests {
         let mut rig = Rig::new();
         let (mut engine, pump, _route, _ai_route, executor) = rig.launch(
             EngineConfig::default()
+                .with_isolated_sockets(true)
                 .with_arg("--clean")
                 .with_arg("--cmd")
                 .with_arg(format!("lua vim.o.directory = [[{}//]]", swaps.display()))
@@ -1895,6 +1899,7 @@ mod tests {
         let mut rig = Rig::new();
         let (mut engine, _pump, _route, _ai_route, _executor) = rig.launch(
             EngineConfig::default()
+                .with_isolated_sockets(true)
                 .with_arg("--clean")
                 .with_arg("--cmd")
                 .with_arg(options)

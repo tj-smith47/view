@@ -1,0 +1,40 @@
+#!/bin/sh
+# A stand-in git for the bridge's branch read. Each run appends its
+# arguments to the file VIEW_TEST_GIT_LOG names, and VIEW_TEST_GIT_MODE
+# picks the answer:
+#   detached    HEAD names no branch: symbolic-ref fails quietly and
+#               rev-parse prints a short hash
+#   deaf        never answers, and ignores the TERM a timeout sends
+#   slow-first  the first run answers old once a later run has answered
+#               new, or after a second at most; every later run answers new
+set -eu
+
+echo "$*" >> "$VIEW_TEST_GIT_LOG"
+case "$VIEW_TEST_GIT_MODE" in
+  (detached)
+    case "$*" in
+      (*--abbrev-ref*) echo HEAD ;;
+      (*symbolic-ref*) exit 1 ;;
+      (*rev-parse*) echo 1a2b3c4 ;;
+    esac
+    ;;
+  (deaf)
+    trap '' TERM
+    # `exec`, so the pid a kill reaches is the one holding the pipes
+    exec sleep 30
+    ;;
+  (slow-first)
+    dir=$(dirname "$VIEW_TEST_GIT_LOG")
+    if mkdir "$dir/first" 2>/dev/null; then
+      tries=0
+      while [ ! -e "$dir/answered" ] && [ "$tries" -lt 100 ]; do
+        sleep 0.01
+        tries=$((tries + 1))
+      done
+      echo old
+    else
+      echo new
+      : > "$dir/answered"
+    fi
+    ;;
+esac

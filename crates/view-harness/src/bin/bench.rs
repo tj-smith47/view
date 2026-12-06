@@ -272,7 +272,7 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["record", "gate"])]
     campaign: Option<usize>,
     /// Pre-registered load exclusion for --campaign: a replicate whose
-    /// pre-run 1-minute load exceeds this is published as an excluded draw
+    /// pre-run host load exceeds this is published as an excluded draw
     /// and replaced rather than folded into the band
     #[arg(long, default_value_t = MAX_CAMPAIGN_LOAD, requires = "campaign")]
     max_load: f64,
@@ -453,12 +453,12 @@ fn run_stayed_quiet(start_deviation: f64, end_deviation: f64) -> bool {
     start_deviation <= NULL_RATIO_FLOOR && end_deviation <= NULL_RATIO_FLOOR
 }
 
-/// Prints this host's load under `when`, or says it is unavailable rather
-/// than printing nothing (a missing line reads as "nobody measured").
+/// Prints this host's load under `when`, or says it could not be read
+/// rather than printing nothing (a missing line reads as "nobody measured").
 fn announce_load(when: &str) {
     match view_proc::host_load() {
-        Some(load) => println!("host load (1 min, {when}): {load:.2}"),
-        None => println!("host load (1 min, {when}): unavailable on this host"),
+        Some(load) => println!("host load ({when}): {load:.2}"),
+        None => println!("host load ({when}): this host's load could not be read"),
     }
 }
 

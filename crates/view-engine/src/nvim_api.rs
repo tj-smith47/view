@@ -52,6 +52,7 @@ use view_core::native::mappings::{command_only_forms, default_maps, MappingSpec,
 
 #[cfg(any(test, feature = "test-support"))]
 pub use bridge::LEAVE_CALL;
+pub use bridge::{BRANCH_READ_GIVE_UP, BRANCH_READ_TIMEOUT};
 pub(crate) use bridge::{FLOAT_SCAN_THROTTLE_MS, REGISTER_BRIDGE_CHUNK};
 pub(crate) use buffers::REGISTER_BUFFERS_CHUNK;
 // the two switch calls live beside their chunks; their own pin reads them

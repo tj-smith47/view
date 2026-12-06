@@ -17,6 +17,16 @@ macro_rules! leave_call_lua {
 #[cfg(any(test, feature = "test-support"))]
 pub const LEAVE_CALL: &str = leave_call_lua!();
 
+/// How long the bridge's branch read waits on git before it stops it and
+/// reports no branch.
+pub const BRANCH_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(3000);
+
+/// How long the bridge's branch read waits on a git that has not exited
+/// after it was stopped before it kills it, reports no branch and starts
+/// the next read. Two such reads left unanswered end branch reads for the
+/// session.
+pub const BRANCH_READ_GIVE_UP: std::time::Duration = std::time::Duration::from_millis(6000);
+
 /// The lua chunk [`EngineHandle::register_bridge`] runs inside nvim, taking
 /// view's channel id as its single vararg. Constant by construction for the
 /// same reason as [`FEED_KEYS_CHUNK`]: no caller data is interpolated into
@@ -53,7 +63,12 @@ pub const LEAVE_CALL: &str = leave_call_lua!();
 /// - The git trigger group's callback calls `vim.system(...)`
 ///   asynchronously, off nvim's main loop, and only sends its `rpcnotify`
 ///   once that resolves -- never blocking the autocommand itself despite
-///   shelling out.
+///   shelling out. One read runs at a time: a trigger that fires while one
+///   is running asks for one more after it, and the answer of the read it
+///   replaces is dropped. A read is bounded by [`BRANCH_READ_TIMEOUT`] and
+///   [`BRANCH_READ_GIVE_UP`]. A detached `HEAD` reads as its short hash. A
+///   machine with no git refuses the spawn with an error; the read reports
+///   no branch and keeps the reason in `_G.view_branch.error`.
 /// - The new buffer trigger group's callback reads `vim.fn.expand('%:t')`
 ///   and `vim.bo.modified`, both plain synchronous option/API reads.
 ///
@@ -552,15 +567,99 @@ vim.api.nvim_create_autocmd('DiagnosticChanged', {
       warnings)
   end,
 })
-local function read_branch()
-  vim.system({ 'git', '--no-optional-locks', 'rev-parse', '--abbrev-ref',
-    'HEAD' }, { text = true }, function(res)
-    local branch = ''
-    if res.code == 0 and res.stdout then
-      branch = res.stdout:gsub('%s+$', '')
+local branch = { seq = 0, given_up = {}, stuck = 0 }
+_G.view_branch = branch
+local read_branch
+local function send_branch(name)
+  pcall(vim.rpcnotify, channel, 'view_bridge', 'git', name)
+end
+local function git(args, on_exit)
+  local cmd = { 'git', '--no-optional-locks', unpack(args) }
+  local ok, started = pcall(vim.system, cmd, { text = true,
+    timeout = 3000 }, on_exit)
+  if not ok then
+    branch.error = tostring(started)
+    return nil
+  end
+  return started
+end
+local function trimmed(text)
+  return ((text or ''):gsub('%s+$', ''))
+end
+local function why(res)
+  if res.code == 124 then
+    return 'git did not answer within 3000 ms'
+  end
+  if (res.signal or 0) ~= 0 then
+    return 'git was ended by signal ' .. res.signal
+  end
+  return trimmed(res.stderr)
+end
+local function answered(res)
+  return res.code == 0 and (res.signal or 0) == 0
+end
+local function settle(seq, name, reason)
+  if seq ~= branch.seq then
+    if branch.given_up[seq] then
+      branch.given_up[seq] = nil
+      branch.stuck = branch.stuck - 1
     end
-    pcall(vim.rpcnotify, channel, 'view_bridge', 'git', branch)
+    return
+  end
+  branch.proc, branch.error = nil, reason
+  if branch.again then
+    branch.again = false
+    return read_branch()
+  end
+  send_branch(name)
+end
+local function give_up(seq)
+  if seq ~= branch.seq or not branch.proc then
+    return
+  end
+  pcall(branch.proc.kill, branch.proc, 9)
+  branch.given_up[seq], branch.stuck = true, branch.stuck + 1
+  branch.seq, branch.proc = seq + 1, nil
+  branch.error = 'git did not exit after it was stopped'
+  send_branch('')
+  if branch.again then
+    branch.again = false
+    read_branch()
+  end
+end
+read_branch = function()
+  if branch.proc then
+    branch.again = true
+    return
+  end
+  if branch.stuck >= 2 then
+    return send_branch('')
+  end
+  branch.seq = branch.seq + 1
+  local seq = branch.seq
+  local proc = git({ 'symbolic-ref', '--short', '-q', 'HEAD' }, function(res)
+    if answered(res) then
+      return settle(seq, trimmed(res.stdout))
+    end
+    if res.code ~= 1 or seq ~= branch.seq then
+      return settle(seq, '', why(res))
+    end
+    local short = git({ 'rev-parse', '--short', 'HEAD' }, function(head)
+      settle(seq, answered(head) and trimmed(head.stdout) or '', why(head))
+    end)
+    if short then
+      branch.proc = short
+    else
+      settle(seq, '', branch.error)
+    end
   end)
+  if not proc then
+    return settle(seq, '', branch.error)
+  end
+  branch.proc = proc
+  vim.defer_fn(function()
+    give_up(seq)
+  end, 6000)
 end
 local branch_live = vim.v.vim_did_enter == 1
 vim.api.nvim_create_autocmd({ 'BufEnter', 'DirChanged', 'FocusGained' }, {
@@ -838,8 +937,22 @@ mod tests {
             "diagnostics must read real counts, not forward a bare match"
         );
         assert!(
-            REGISTER_BRIDGE_CHUNK.contains("vim.system("),
+            REGISTER_BRIDGE_CHUNK.contains("pcall(vim.system, cmd, { text = true,"),
             "the git lookup must run asynchronously, off nvim's main loop"
+        );
+        assert!(
+            REGISTER_BRIDGE_CHUNK.contains("local ok, started = pcall(vim.system, cmd,"),
+            "a machine with no git refuses the spawn with an error, which \
+             must stay inside the read"
+        );
+        assert!(
+            REGISTER_BRIDGE_CHUNK
+                .contains(&format!("timeout = {}", BRANCH_READ_TIMEOUT.as_millis()))
+                && REGISTER_BRIDGE_CHUNK
+                    .contains(&format!("within {} ms", BRANCH_READ_TIMEOUT.as_millis()))
+                && REGISTER_BRIDGE_CHUNK
+                    .contains(&format!("end, {})", BRANCH_READ_GIVE_UP.as_millis())),
+            "the chunk's bounds on a branch read are the ones view states"
         );
         let triggers = REGISTER_BRIDGE_CHUNK
             .find("'BufEnter', 'DirChanged', 'FocusGained'")

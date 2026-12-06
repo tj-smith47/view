@@ -662,9 +662,10 @@ mod tests {
             .collect()
     }
 
-    /// `base` widened by four runs of `probe`, which is timed here. Windows
-    /// publishes no load average for the host deadline to scale by, so what
-    /// this host costs is read off the work the test goes on to wait for.
+    /// `base` widened by four runs of `probe`, which is timed here. The load
+    /// Windows gives the host deadline stops at the processor count and
+    /// says nothing of a stall, so what this host costs is also read off
+    /// the work the test goes on to wait for.
     #[cfg(windows)]
     fn widened_by(base: Duration, probe: impl FnOnce()) -> Duration {
         let began = Instant::now();

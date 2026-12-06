@@ -213,17 +213,38 @@ impl ScratchDir {
 
 /// `path` without the `\\?\` or `\\?\UNC\` prefix Windows puts on a
 /// resolved path, where what follows is a drive or a share and so names the
-/// same file without it. On unix the path is its own spelling.
-fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+/// same file without it. A volume named by its GUID keeps the prefix. On
+/// unix the path is its own spelling.
+///
+/// The same rule as `view_core::path::without_verbatim_prefix`, which this
+/// crate cannot depend on; view-core's tests hold the two to one answer.
+#[must_use]
+pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
-    if let Some(spelled) = path.to_str() {
-        if let Some(share) = spelled.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{share}"));
-        }
-        if let Some(drive) = spelled.strip_prefix(r"\\?\") {
-            if drive.as_bytes().get(1) == Some(&b':') {
-                return PathBuf::from(drive);
-            }
+    {
+        use std::ffi::OsString;
+        use std::path::{Component, Prefix};
+        let mut parts = path.components();
+        let plain = match parts.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => {
+                    Some(OsString::from(format!("{}:", char::from(drive))))
+                }
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut spelled = OsString::from(r"\\");
+                    spelled.push(server);
+                    spelled.push(r"\");
+                    spelled.push(share);
+                    Some(spelled)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(plain) = plain {
+            let mut stripped = PathBuf::from(plain);
+            stripped.extend(parts);
+            return stripped;
         }
     }
     path
@@ -366,7 +387,7 @@ pub const MAX_LOAD_FACTOR: f64 = 3.0;
 /// host's half scale with the contention the run actually started under
 /// while the code's half stays exactly where it was.
 ///
-/// An idle host and a host that publishes no load average both keep the
+/// An idle host and a host whose load cannot be read both keep the
 /// unscaled bound, so this only ever widens, never narrows, what a bound
 /// asserted before it was derived this way.
 pub struct HostBudget {
@@ -374,19 +395,33 @@ pub struct HostBudget {
     host_share: Duration,
     load: Option<f64>,
     factor: f64,
+    reading: Duration,
 }
 
 impl HostBudget {
     /// A budget whose constants cost `fixed` and whose host work is allowed
-    /// `host_share` before scaling.
+    /// `host_share` before scaling. The time spent reading the host's load
+    /// is added to the whole bound, so a deadline stamped before the budget
+    /// was built keeps all of it.
     #[must_use]
     pub fn new(fixed: Duration, host_share: Duration) -> Self {
-        let load = view_proc::host_load();
+        Self::reading_load_with(fixed, host_share, view_proc::host_load)
+    }
+
+    /// [`new`](Self::new) with the load read by `read`.
+    fn reading_load_with(
+        fixed: Duration,
+        host_share: Duration,
+        read: impl FnOnce() -> Option<f64>,
+    ) -> Self {
+        let began = std::time::Instant::now();
+        let load = read();
         Self {
             fixed,
             host_share,
             load,
             factor: load.map_or(1.0, load_factor),
+            reading: began.elapsed(),
         }
     }
 
@@ -397,10 +432,11 @@ impl HostBudget {
         Self::new(Duration::ZERO, host_share)
     }
 
-    /// The whole bound: the fixed part plus the host's scaled share.
+    /// The whole bound: the fixed part, the host's scaled share and the
+    /// time spent reading the load.
     #[must_use]
     pub fn total(&self) -> Duration {
-        self.fixed + self.host_share.mul_f64(self.factor)
+        self.fixed + self.host_share.mul_f64(self.factor) + self.reading
     }
 
     /// What the sequence's own constants cost.
@@ -415,8 +451,8 @@ impl HostBudget {
         self.host_share.mul_f64(self.factor)
     }
 
-    /// The 1-minute load average this budget was built under, or `None` on
-    /// a host that publishes none.
+    /// The load this budget was built under, as [`view_proc::host_load`]
+    /// reads it, or `None` on a host it cannot be read on.
     #[must_use]
     pub fn load(&self) -> Option<f64> {
         self.load
@@ -427,22 +463,24 @@ impl std::fmt::Display for HostBudget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{:?} = {:?} of the code's own constants + {:?} for the host",
+            "{:?} = {:?} of the code's own constants + {:?} for the host + {:?} \
+             spent reading its load",
             self.total(),
             self.fixed,
-            self.allowance()
+            self.allowance(),
+            self.reading
         )?;
         match self.load {
             Some(load) => write!(
                 f,
-                " ({:?} x{:.2} at 1-min load {load:.2} over {} cpu(s))",
+                " ({:?} x{:.2} at load {load:.2} over {} cpu(s))",
                 self.host_share,
                 self.factor,
                 cpus()
             ),
             None => write!(
                 f,
-                " (this host publishes no load average, so the host's share \
+                " (this host's load could not be read, so the host's share \
                  keeps its unscaled {:?})",
                 self.host_share
             ),
@@ -618,7 +656,8 @@ impl ScanGate {
     }
 }
 
-/// What a 1-minute load average of `load` multiplies the host's share by.
+/// What a load of `load`, as [`view_proc::host_load`] reads it, multiplies
+/// the host's share by.
 ///
 /// Contention, not raw runnable count: a load of four is idle on a
 /// twelve-core host and a threefold overcommit on one core, and a bound has
@@ -1077,6 +1116,44 @@ mod budget_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
+    /// A budget built on a unix or a Windows host carries that host's load,
+    /// so its bound is the base widened by what the load asks for. The line
+    /// printed is the one a failing wait shows.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_budget_built_here_scales_by_this_hosts_load() {
+        let base = Duration::from_secs(10);
+        let budget = HostBudget::host_only(base);
+        println!("{budget}");
+        let load = budget.load().expect("this host's load is read");
+        assert_eq!(
+            budget.total() - budget.reading,
+            base.mul_f64(load_factor(load))
+        );
+        assert!(budget.total() >= base);
+    }
+
+    /// A caller that stamped the clock before building a budget loses none
+    /// of it to the time the load took to read: the first reading of a
+    /// Windows process waits for a span to read over.
+    #[test]
+    fn the_time_spent_reading_the_load_is_added_to_the_bound() {
+        let base = Duration::from_secs(10);
+        let mut waited = Duration::ZERO;
+        let budget = HostBudget::reading_load_with(Duration::ZERO, base, || {
+            let began = std::time::Instant::now();
+            while began.elapsed() == Duration::ZERO {
+                std::hint::spin_loop();
+            }
+            waited = began.elapsed();
+            Some(0.0)
+        });
+        assert!(
+            budget.total() >= base + waited,
+            "{budget} after {waited:?} spent reading the load"
+        );
+    }
+
     #[test]
     fn an_idle_host_keeps_the_unscaled_bound() {
         assert!((load_factor(0.0) - 1.0).abs() < f64::EPSILON);
@@ -1085,6 +1162,7 @@ mod budget_tests {
             host_share: Duration::from_millis(2450),
             load: Some(0.0),
             factor: 1.0,
+            reading: Duration::ZERO,
         };
         assert_eq!(budget.total(), Duration::from_secs(3));
     }
@@ -1096,10 +1174,11 @@ mod budget_tests {
             host_share: Duration::from_secs(5),
             load: None,
             factor: 1.0,
+            reading: Duration::ZERO,
         };
         assert_eq!(budget.total(), Duration::from_secs(5));
         assert!(
-            format!("{budget}").contains("no load average"),
+            format!("{budget}").contains("load could not be read"),
             "the rendering must say why the bound did not scale: {budget}"
         );
     }
@@ -1116,6 +1195,7 @@ mod budget_tests {
             host_share: Duration::from_millis(2450),
             load: Some(1.0),
             factor: 2.0,
+            reading: Duration::ZERO,
         };
         assert_eq!(budget.fixed(), Duration::from_millis(550));
         assert_eq!(budget.allowance(), Duration::from_millis(4900));

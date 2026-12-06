@@ -134,7 +134,7 @@ fn a_session_whose_pty_master_closed_ends_instead_of_spinning() {
     let mut written = 0_usize;
     let deadline = Instant::now() + view_test_support::host_deadline(STARTS);
     // hoisted out of the loop rather than scaled inside it: `host_deadline`
-    // reads the host's load average, and the loop below spins on a
+    // reads the host's load, and the loop below spins on a
     // non-blocking read
     let settled = view_test_support::host_deadline(SETTLED);
     let mut quiet_since = Instant::now();

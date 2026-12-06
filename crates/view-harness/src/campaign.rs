@@ -684,7 +684,7 @@ pub fn render(campaign: &Campaign, provenance: &Provenance, proposals: &[Proposa
 #   {os}/{arch}; the host's own hardware model is not something the tool
 #   reads, so name it by hand beside this line
 #   {runs} replicate(s) run: {included} included, {excluded} load-excluded, {refused} refused
-#   pre-registered load exclusion: pre-replicate 1-min load > {max_load}{exclusion}
+#   pre-registered load exclusion: pre-replicate host load > {max_load}{exclusion}
 #   protocol per replicate: {samples} samples, {warmup} warmup, {trials} trials,
 #   one unchanged binary pair throughout
 {ledger}machine_class = \"{class}\"

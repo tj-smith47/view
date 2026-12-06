@@ -1,5 +1,7 @@
 //! The spelling of a resolved path that nvim and a user write.
 
+#[cfg(windows)]
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 /// `value` as one word a POSIX shell reads back unchanged: as written when
@@ -209,20 +211,36 @@ fn prefix(path: &Path) -> Option<Prefix<'_>> {
 
 /// `path` without the `\\?\` or `\\?\UNC\` prefix Windows puts on a path
 /// [`std::fs::canonicalize`] resolves, where what follows is a drive or a
-/// share and so names the same file without it. nvim names no file with the
-/// prefix, so a resolved path that keeps it equals no name nvim reports. On
-/// unix the path is its own spelling.
+/// share and so names the same file without it, whatever the rest of the
+/// path holds. nvim names no file with the prefix, so a resolved path that
+/// keeps it equals no name nvim reports. A volume named by its GUID has no
+/// other spelling and keeps the prefix. On unix the path is its own
+/// spelling.
 #[must_use]
 pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
-    if let Some(spelled) = path.to_str() {
-        if let Some(share) = spelled.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{share}"));
-        }
-        if let Some(drive) = spelled.strip_prefix(r"\\?\") {
-            if drive.as_bytes().get(1) == Some(&b':') {
-                return PathBuf::from(drive);
-            }
+    {
+        let mut parts = path.components();
+        let plain = match parts.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => {
+                    Some(OsString::from(format!("{}:", char::from(drive))))
+                }
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut spelled = OsString::from(r"\\");
+                    spelled.push(server);
+                    spelled.push(r"\");
+                    spelled.push(share);
+                    Some(spelled)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(plain) = plain {
+            let mut stripped = PathBuf::from(plain);
+            stripped.extend(parts);
+            return stripped;
         }
     }
     path
@@ -311,6 +329,33 @@ mod tests {
         let resolved = without_verbatim_prefix(std::fs::canonicalize(&*dir).unwrap());
         assert_eq!(resolved, dir.path());
         assert!(!resolved.to_string_lossy().starts_with(r"\\?\"));
+    }
+
+    /// A drive or share path under the verbatim prefix loses it whatever
+    /// its folders hold, a name that is no Unicode included, and a volume
+    /// named by its GUID keeps it.
+    #[cfg(windows)]
+    #[test]
+    fn the_verbatim_prefix_goes_from_any_drive_or_share_path() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let unpaired = |spelled: &str| {
+            let mut wide: Vec<u16> = OsStr::new(spelled).encode_wide().collect();
+            wide.push(0xD800);
+            wide.extend(OsStr::new(r"\view.exe").encode_wide());
+            PathBuf::from(OsString::from_wide(&wide))
+        };
+        let stripped = without_verbatim_prefix(unpaired(r"\\?\C:\Tools\a"));
+        assert_eq!(stripped, unpaired(r"C:\Tools\a"));
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(r"\\?\UNC\host\share\view\bin")),
+            PathBuf::from(r"\\host\share\view\bin")
+        );
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(r"\\?\D:\")),
+            PathBuf::from(r"D:\")
+        );
+        let volume = PathBuf::from(r"\\?\Volume{0b5f2d1e-0000-0000-0000-100000000000}\view");
+        assert_eq!(without_verbatim_prefix(volume.clone()), volume);
     }
 
     /// A name is a device when its stem, cut at the first `.` or `:` with
