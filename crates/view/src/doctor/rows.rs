@@ -294,7 +294,8 @@ fn config(facts: &Facts, every: bool) -> Section {
         })
         .collect();
     rows.extend(listed.iter().map(|key| {
-        let key_row = row(Verdict::Ok, key.name.clone(), key.value.clone()).from(answered(key));
+        let key_row =
+            row(Verdict::Ok, key.name.clone(), key_value(&key.value, home)).from(answered(key));
         if key.name == MODIFIER_KEY && !config.keyboard_known {
             key_row.seen(Seen::Predicted)
         } else {
@@ -319,6 +320,17 @@ fn config(facts: &Facts, every: bool) -> Section {
         title: Part::Config.title().to_owned(),
         rows,
         note,
+    }
+}
+
+/// A key's value as the report prints it: a path under the home folder is
+/// written with `~`, as every other row writes one.
+fn key_value(value: &str, home: Option<&Path>) -> String {
+    let path = Path::new(value);
+    if path.is_absolute() {
+        tilde(path, home)
+    } else {
+        value.to_owned()
     }
 }
 
@@ -1021,6 +1033,27 @@ mod tests {
         }
         assert_eq!(report.sections.len(), 1, "{report:#?}");
         assert_eq!(report.sections[0].note, None, "{report:#?}");
+    }
+
+    #[test]
+    fn a_key_naming_a_path_under_the_home_folder_writes_it_with_a_tilde() {
+        let mut facts = sample();
+        let bin = under_home(".cache/nvim/bin/nvim");
+        let elsewhere = "/opt/nvim/bin/nvim";
+        facts.config.keys = vec![
+            key("engine.nvim_bin", &bin.display().to_string(), Source::Flag),
+            key("media.player", elsewhere, Source::File),
+            key("ui.panes", "tiles", Source::File),
+        ];
+        let report = report(&facts, Some(Part::Config));
+        let rows = section(&report, "Config");
+        assert_eq!(
+            labelled(rows, "engine.nvim_bin").value,
+            tilde(&bin, facts.home.as_deref())
+        );
+        assert!(labelled(rows, "engine.nvim_bin").value.starts_with('~'));
+        assert_eq!(labelled(rows, "media.player").value, elsewhere);
+        assert_eq!(labelled(rows, "ui.panes").value, "tiles");
     }
 
     #[test]
