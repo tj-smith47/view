@@ -4,9 +4,22 @@
 
 use std::time::Duration;
 
-#[cfg(doc)]
+#[cfg(any(doc, windows))]
 use super::EngineConfig;
 use super::{COMBINED_PARSE_BYTES, SYNC_PARSE_BYTES};
+
+#[cfg(windows)]
+mod startup_file;
+
+/// The most UTF-16 units Windows takes for one process's whole command
+/// line, the NUL that ends it included.
+#[cfg(any(windows, test))]
+pub(super) const WINDOWS_LINE_MAX: usize = 32_767;
+
+/// What the loader writes to the editor's standard error, ahead of the
+/// file's path and the reason, when it cannot read the startup file. The
+/// editor then exits.
+pub(super) const STARTUP_FILE_UNREAD: &str = "view: cannot read its startup file";
 
 /// The chunk a late-attaching spawn runs from `--cmd`. With `wait`, the
 /// chunk first waits that long for `g:view_channels`, which view sets once it
@@ -246,6 +259,18 @@ pub(super) fn late_attach_cmd(width: u16, height: u16, wait: Option<Duration>) -
             wait.as_millis()
         )
     });
+    format!(
+        "lua {}",
+        chunk(&width.to_string(), &height.to_string(), &wait)
+    )
+}
+
+/// The chunk [`late_attach_cmd`] documents, with `width` and `height`
+/// written where the editor's size is read and `wait` as the line that
+/// waits for `g:view_channels`, empty for none. Each is Lua text: a number
+/// for a chunk that rides the command line, a local's name for the text a
+/// startup file holds.
+fn chunk(width: &str, height: &str, wait: &str) -> String {
     let vocabulary: Vec<String> = crate::nvim_api::UI_EXT_OPTIONS_MULTIGRID
         .iter()
         .map(|name| format!("'{name}'"))
@@ -262,7 +287,7 @@ pub(super) fn late_attach_cmd(width: u16, height: u16, wait: Option<Duration>) -
     let sync_parse_bytes = SYNC_PARSE_BYTES;
     let combined_parse_bytes = COMBINED_PARSE_BYTES;
     format!(
-        "lua vim.o.columns = {width} vim.o.lines = {height}\n\
+        "vim.o.columns = {width} vim.o.lines = {height}\n\
          vim.g.view = 1\n\
          local sync_parse_bytes = {sync_parse_bytes}\n\
          local combined_parse_bytes = {combined_parse_bytes}\n\
@@ -383,10 +408,456 @@ pub(super) fn late_attach_cmd(width: u16, height: u16, wait: Option<Duration>) -
     )
 }
 
+/// The text a startup file holds: the chunk [`late_attach_cmd`] documents,
+/// reading its size and its wait from the locals `width`, `height` and
+/// `wait_ms`, which [`loader`] declares ahead of it. One text for every
+/// launch of a build.
+#[cfg(any(windows, test))]
+fn file_body() -> String {
+    chunk(
+        "width",
+        "height",
+        "if wait_ms and not vim.wait(wait_ms, function() \
+         return vim.g.view_channels ~= nil end, 5) \
+         then vim.cmd('qall!') end\n",
+    )
+}
+
+/// The `--cmd` argument that reads the startup file at `path` and runs it
+/// at `width` by `height` under the chunk name `:lua` gives its own
+/// argument. Where the file cannot be read, the argument writes
+/// [`STARTUP_FILE_UNREAD`], the path and the reason to standard error and
+/// ends the editor with status 1.
+///
+/// The file is read through `vim.uv`, which takes a path in UTF-8 on every
+/// host. The path sits in a long bracket of a level it does not close.
+#[cfg(any(windows, test))]
+fn loader(path: &str, width: u16, height: u16, wait: Option<Duration>) -> String {
+    let mut level = String::from("=");
+    while path.contains(&format!("]{level}]")) {
+        level.push('=');
+    }
+    let wait = wait.map_or_else(|| "nil".into(), |wait| wait.as_millis().to_string());
+    format!(
+        "lua local path = [{level}[{path}]{level}] \
+         local fd, err = vim.uv.fs_open(path, 'r', 0) \
+         local body \
+         if fd then \
+         local stat = vim.uv.fs_fstat(fd) \
+         body, err = vim.uv.fs_read(fd, stat and stat.size or 0, 0) \
+         vim.uv.fs_close(fd) \
+         end \
+         if not body or body == '' then \
+         io.stderr:write('{STARTUP_FILE_UNREAD} ' .. path .. ': ' .. \
+         tostring(err or 'the file is empty') .. '\\n') \
+         os.exit(1) \
+         end \
+         assert(loadstring('local width, height, wait_ms = \
+         {width}, {height}, {wait} ' .. body, ':lua'))()"
+    )
+}
+
+/// The `--cmd` argument a local late-attaching spawn of `cfg` carries on
+/// Windows: [`loader`] over this build's startup file, which holds the
+/// chunk [`late_attach_cmd`] would have put on the command line. That chunk
+/// alone is longer than [`WINDOWS_LINE_MAX`].
+///
+/// # Errors
+///
+/// [`startup_file::keep`]'s, and an `InvalidData` naming the file where
+/// its path is not Unicode. No launch is attempted without the file.
+#[cfg(windows)]
+pub(super) fn late_attach_arg(
+    cfg: &EngineConfig,
+    width: u16,
+    height: u16,
+    wait: Option<Duration>,
+) -> std::io::Result<String> {
+    let path = startup_file::keep(cfg, &file_body())?;
+    let Some(path) = path.to_str() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "view could not name its startup file {} to the editor: the path is not Unicode",
+                path.display()
+            ),
+        ));
+    };
+    Ok(loader(path, width, height, wait))
+}
+
+/// The length of the command line Windows is handed for `command`, in
+/// UTF-16 units: the program always quoted, each argument quoted where it
+/// is empty or holds a space or a tab, backslashes doubled ahead of a quote
+/// and a quote escaped, all joined on single spaces, as the standard
+/// library builds it.
+#[cfg(any(windows, test))]
+pub(super) fn windows_line_len(command: &std::process::Command) -> usize {
+    let quoted = |arg: &std::ffi::OsStr, always: bool| {
+        let arg = arg.to_string_lossy();
+        let quote = always || arg.is_empty() || arg.contains([' ', '\t']);
+        let mut len = if quote { 2 } else { 0 };
+        let mut backslashes = 0;
+        for unit in arg.encode_utf16() {
+            if unit == u16::from(b'\\') {
+                backslashes += 1;
+            } else {
+                if unit == u16::from(b'"') {
+                    len += backslashes + 1;
+                }
+                backslashes = 0;
+            }
+            len += 1;
+        }
+        len + if quote { backslashes } else { 0 }
+    };
+    quoted(command.get_program(), true)
+        + command
+            .get_args()
+            .map(|arg| 1 + quoted(arg, false))
+            .sum::<usize>()
+}
+
+/// Why the remote launch `command` runs cannot be started from Windows, or
+/// `None` where its command line fits.
+///
+/// A remote launch hands `ssh` the whole startup chunk as one argument,
+/// since the far host has no startup file, and that is longer than the
+/// command line Windows gives any process.
+#[cfg(any(windows, test))]
+pub(super) fn remote_refusal_on_windows(command: &std::process::Command) -> Option<String> {
+    let len = windows_line_len(command);
+    (len >= WINDOWS_LINE_MAX).then(|| {
+        format!(
+            "remote sessions cannot yet be started from Windows: view hands \
+             ssh a command line of {len} characters, and Windows takes at \
+             most {}",
+            WINDOWS_LINE_MAX - 1
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::late_attach_cmd;
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    use super::{
+        file_body, late_attach_cmd, loader, remote_refusal_on_windows, windows_line_len,
+        STARTUP_FILE_UNREAD, WINDOWS_LINE_MAX,
+    };
     use crate::nvim_api::native_window::tests::run_lua;
+    #[cfg(unix)]
+    use crate::process::remote::far_sessions::{far_sessions_line, Op};
+    use crate::process::remote::remote_command_line;
+    #[cfg(unix)]
+    use crate::process::remote::session::far_launch_line;
+    use crate::process::socket::EarlyStderr;
+    use crate::process::{local_command, EngineConfig, RemoteSpec, SocketDir};
+
+    /// The most bytes Linux takes for one argument (`MAX_ARG_STRLEN`).
+    const POSIX_ARG_MAX: usize = 131_072;
+
+    /// A headless editor of the isolated config, listening on `socket`, that
+    /// runs `arg` as its one `--cmd` and then quits.
+    fn editor_running(socket: Option<&SocketDir>, arg: &str) -> Command {
+        let cfg = EngineConfig::isolated();
+        let mut command = Command::new(&cfg.nvim_bin);
+        if let Some(socket) = socket {
+            command.arg("--listen").arg(socket.socket());
+        }
+        command
+            .args(["--headless", "-u", "NONE", "-i", "NONE", "--cmd", arg])
+            .arg("+qa!")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (name, value) in cfg.env_plan() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        command
+    }
+
+    /// A directory under the build tree whose name is not ASCII.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = crate::env::isolated_socket_root().join(format!(
+            "startup-{name}-\u{fc}\u{f1}\u{ef}-\u{65e5}\u{672c}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The loader reads a file whose path is not ASCII and runs it under
+    /// the chunk name of an inline `:lua`, with the size and the wait it
+    /// names as the locals the file's text reads.
+    #[test]
+    fn the_loader_runs_a_startup_file_under_a_path_that_is_not_ascii() {
+        let dir = scratch("read");
+        let file = dir.join("body ]=] ]==].lua");
+        std::fs::write(
+            &file,
+            "io.stdout:write(width, ' ', height, ' ', tostring(wait_ms), ' ',\n\
+             debug.getinfo(1, 'S').source, ' ',\n\
+             debug.getinfo(1, 'l').currentline)",
+        )
+        .unwrap();
+        let wait = Some(Duration::from_millis(1500));
+        let socket = SocketDir::isolated();
+        let ran = |wait| {
+            let out = editor_running(
+                socket.as_ref(),
+                &loader(file.to_str().unwrap(), 120, 40, wait),
+            )
+            .output()
+            .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert_eq!(ran(wait), "120 40 1500 :lua 3");
+        assert_eq!(ran(None), "120 40 nil :lua 3");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The text a startup file holds starts the editor as the chunk on a
+    /// command line does: the size is set and the hook is in place.
+    #[test]
+    fn the_startup_file_text_sets_the_size_the_loader_names() {
+        let dir = scratch("body");
+        let file = dir.join("startup.lua");
+        std::fs::write(
+            &file,
+            format!(
+                "vim.rpcrequest = function() end \
+                 vim.rpcnotify = function() end \
+                 vim.g.view_channels = {{ 1 }} {}\n\
+                 io.stdout:write(vim.o.columns, ' ', vim.o.lines, ' ',\n\
+                 vim.g.view, ' ', vim.fn.exists(':View'))",
+                file_body()
+            ),
+        )
+        .unwrap();
+        let socket = SocketDir::isolated();
+        let out = editor_running(
+            socket.as_ref(),
+            &loader(file.to_str().unwrap(), 132, 43, None),
+        )
+        .output()
+        .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "132 43 1 2",
+            "{out:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An editor whose startup file is gone, or empty, stops with status 1
+    /// and says so on its standard error, and the spawn's own reading of
+    /// that standard error is an error naming view, the file and the
+    /// reason.
+    #[test]
+    fn an_editor_that_cannot_read_its_startup_file_stops_and_says_which() {
+        let dir = scratch("gone");
+        let gone = dir.join("gone.lua");
+        let empty = dir.join("empty.lua");
+        std::fs::write(&empty, "").unwrap();
+        for file in [&gone, &empty] {
+            let path = file.to_str().unwrap();
+            let socket = SocketDir::isolated();
+            let mut child = editor_running(socket.as_ref(), &loader(path, 80, 24, None))
+                .spawn()
+                .unwrap();
+            let stderr = EarlyStderr::read(child.stderr.take().unwrap()).unwrap();
+            let read = crate::process::wait_for_exit(&mut child, Duration::from_secs(20));
+            assert_eq!(
+                read.unwrap().and_then(|status| status.code()),
+                Some(1),
+                "{path}"
+            );
+            let (said, retry) = stderr.exited_at_start(&mut child).unwrap();
+            let said = said.to_string();
+            assert!(!retry, "another address does not bring the file back");
+            assert!(
+                said.starts_with(&format!(
+                    "the editor exited at start: {STARTUP_FILE_UNREAD} {path}: "
+                )) && said.len() > path.len() + 70,
+                "{said}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every local launch: a plain late attach, one listening in a socket
+    /// directory, and a session's server.
+    fn local_launches() -> Vec<(&'static str, Command)> {
+        let late = || EngineConfig::isolated().with_late_attach(500, 200);
+        let socket = SocketDir::isolated();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut launches = vec![
+            ("late attach", local_command(&late(), None).unwrap()),
+            (
+                "late attach, listening",
+                local_command(&late(), socket.as_ref()).unwrap(),
+            ),
+        ];
+        #[cfg(unix)]
+        {
+            let dir = view_test_support::ScratchDir::for_sockets("startup-len").unwrap();
+            let slot = crate::sessions::allocate_in(dir.path(), "notes").unwrap();
+            launches.push((
+                "session",
+                local_command(&late().with_session(slot), None).unwrap(),
+            ));
+        }
+        launches
+    }
+
+    /// The command line of a launch from Windows: `command` itself there,
+    /// and elsewhere `command` with its inline chunk replaced by the loader
+    /// over a path as long as Windows lets a file's be.
+    fn as_from_windows(command: &Command) -> Command {
+        let mut line = Command::new(command.get_program());
+        for arg in command.get_args() {
+            let text = arg.to_string_lossy();
+            if cfg!(not(windows)) && text.starts_with("lua vim.o.columns = ") {
+                let wait = text
+                    .contains("if not vim.wait(")
+                    .then_some(Duration::from_secs(600));
+                let path = format!("C:\\{}.lua", "x".repeat(253));
+                line.arg(loader(&path, u16::MAX, u16::MAX, wait));
+            } else {
+                line.arg(arg);
+            }
+        }
+        line
+    }
+
+    /// Windows refuses a command line over 32,767 UTF-16 units, the
+    /// editor's path and the caller's own arguments included. What view
+    /// adds to a local launch stays under a quarter of that, so a loader
+    /// or an argument that grows fails here, on every host.
+    #[test]
+    fn a_local_launch_from_windows_fits_its_command_line_with_room() {
+        for (name, command) in local_launches() {
+            let line = as_from_windows(&command);
+            let chunks = line
+                .get_args()
+                .filter(|arg| arg.to_string_lossy().contains("vim.uv.fs_open"))
+                .count();
+            assert_eq!(chunks, 1, "{name}: no loader on the line");
+            let len = windows_line_len(&line);
+            assert!(
+                len <= WINDOWS_LINE_MAX / 4,
+                "{name}: a command line of {len} UTF-16 units, against Windows' {WINDOWS_LINE_MAX}"
+            );
+        }
+    }
+
+    /// The program is always quoted and an argument only where it has to
+    /// be, with a quote escaped and the backslashes ahead of one doubled.
+    #[test]
+    fn a_windows_line_is_counted_as_the_standard_library_writes_it() {
+        let mut command = Command::new("tool");
+        // "tool"
+        assert_eq!(windows_line_len(&command), 6);
+        // "tool" --embed
+        command.arg("--embed");
+        assert_eq!(windows_line_len(&command), 14);
+        // + ` "a b"`, ` ""`, ` a\b`, ` a\\\"b` and ` "a b\\"`
+        command.args(["a b", "", "a\\b", "a\\\"b", "a b\\"]);
+        assert_eq!(windows_line_len(&command), 14 + 6 + 3 + 4 + 7 + 8);
+    }
+
+    /// Every launch through `ssh`: a remote editor with and without the far
+    /// socket script, a far session's server, and the far list and stop.
+    fn remote_launches() -> Vec<(&'static str, std::ffi::OsString)> {
+        let remote = RemoteSpec::new("host");
+        let cfg = EngineConfig::isolated()
+            .with_remote(remote.clone())
+            .with_late_attach(500, 200);
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut launches = vec![
+            ("remote", remote_command_line(&remote, &cfg, true).unwrap()),
+            (
+                "remote, default address",
+                remote_command_line(&remote, &cfg, false).unwrap(),
+            ),
+        ];
+        #[cfg(unix)]
+        {
+            let within = Duration::from_secs(5);
+            let stop = Op::Stop {
+                name: "notes",
+                force: true,
+            };
+            launches.extend([
+                (
+                    "far session",
+                    far_launch_line(&remote, &cfg, "base", "hint").unwrap(),
+                ),
+                (
+                    "far list",
+                    far_sessions_line(&cfg, &remote, Op::List, within).unwrap(),
+                ),
+                (
+                    "far stop",
+                    far_sessions_line(&cfg, &remote, stop, within).unwrap(),
+                ),
+            ]);
+        }
+        launches
+    }
+
+    /// A far launch is one argument to `ssh` here and one to the far shell,
+    /// and Linux refuses a single argument over 131,072 bytes. The line view
+    /// builds stays under half of that, so a chunk added to the startup
+    /// text fails here before it fails a launch.
+    #[test]
+    fn a_far_launch_fits_one_posix_argument_with_room() {
+        for (name, line) in remote_launches() {
+            let len = line.as_encoded_bytes().len();
+            assert!(
+                len <= POSIX_ARG_MAX / 2,
+                "{name}: a command of {len} bytes, against Linux's {POSIX_ARG_MAX} for one argument"
+            );
+        }
+    }
+
+    /// A remote editor's `ssh` command line is longer than Windows takes,
+    /// with the socket script and without it, so a launch from there is
+    /// refused by name before any process is started. The day the line
+    /// fits, this fails and the refusal has nothing left to refuse.
+    #[test]
+    fn a_remote_launch_from_windows_is_refused_by_name() {
+        let remote = RemoteSpec::new("host");
+        let cfg = EngineConfig::isolated()
+            .with_remote(remote.clone())
+            .with_late_attach(500, 200);
+        for place in [true, false] {
+            let mut command = Command::new(&remote.ssh_bin);
+            command
+                .args(remote.connection_args())
+                .arg(remote_command_line(&remote, &cfg, place).unwrap());
+            let refusal = remote_refusal_on_windows(&command)
+                .expect("the line fits: a remote launch from Windows can be let through");
+            assert!(
+                refusal.starts_with("remote sessions cannot yet be started from Windows: "),
+                "{refusal}"
+            );
+            let built = crate::process::remote::remote_command(&remote, &cfg, place);
+            #[cfg(windows)]
+            assert_eq!(built.unwrap_err().to_string(), refusal);
+            #[cfg(not(windows))]
+            assert!(built.is_ok(), "a launch from this host was refused");
+        }
+        let short = Command::new("ssh");
+        assert_eq!(remote_refusal_on_windows(&short), None);
+    }
 
     /// Runs the startup chunk with `g:view_channels` at `{ 1, 2 }` and fires
     /// `VimEnter`, with every `rpcrequest` logged and a request to a channel

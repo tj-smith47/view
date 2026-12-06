@@ -119,6 +119,10 @@ windows-sys = { version = "0.61.2", features = [
     # binding on this feature as well as on Win32_System_Pipes; without it the
     # crate builds only while some other dependency happens to ask for it.
     "Win32_Security",
+    # the startup file's directory is made for one user and its owner and
+    # access list are read back
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Pipes",
     # QueryFullProcessImageNameW names the ssh client a remote handshake

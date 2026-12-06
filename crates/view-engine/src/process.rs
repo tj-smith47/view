@@ -1273,10 +1273,10 @@ impl Engine {
         let refused = |guard: &mut ChildGuard, err: EngineError| match stderr
             .as_ref()
             .zip(guard.0.as_mut())
-            .and_then(|(stderr, child)| stderr.refused(child))
+            .and_then(|(stderr, child)| stderr.exited_at_start(child))
         {
-            Some(said) if placed_here => SpawnAttempt::ListenRefused(said),
-            Some(said) => SpawnAttempt::Fatal(said),
+            Some((said, true)) if placed_here => SpawnAttempt::ListenRefused(said),
+            Some((said, _)) => SpawnAttempt::Fatal(said),
             None => SpawnAttempt::Fatal(err),
         };
         #[cfg(not(windows))]
@@ -2341,16 +2341,17 @@ fn swap_recovery_cmd(cfg: &EngineConfig) -> std::borrow::Cow<'static, str> {
 ///
 /// # Errors
 ///
-/// Only the remote branch can fail, and only over a token it cannot forward
-/// without altering it (see `remote::token_bytes`). The local branch is
-/// infallible: `Command` carries an `OsStr` to the child verbatim.
+/// The remote branch fails over a token it cannot forward without altering
+/// it (see `remote::token_bytes`), and on Windows over a command line
+/// longer than the host takes. The local branch fails on Windows alone,
+/// where the startup file cannot be kept (see [`local_command`]).
 fn build_command(
     cfg: &EngineConfig,
     socket: Option<&socket::SocketDir>,
     place: bool,
 ) -> Result<Command, EngineError> {
     let mut command = match &cfg.remote {
-        None => local_command(cfg, socket),
+        None => local_command(cfg, socket)?,
         Some(remote) => remote_command(remote, cfg, place)?,
     };
     command
@@ -2382,7 +2383,20 @@ fn build_command(
 /// with [`EngineConfig::env_plan`] applied entry by entry so the environment
 /// the child gets is the plan a caller can inspect, never a second
 /// derivation of it.
-pub(crate) fn local_command(cfg: &EngineConfig, socket: Option<&socket::SocketDir>) -> Command {
+///
+/// The late-attach chunk rides the command line whole, except on Windows,
+/// where it is longer than the command line the host takes: there the
+/// argument reads it from view's startup file.
+///
+/// # Errors
+///
+/// On Windows, an error naming the directory and the host's reason when
+/// the startup file cannot be kept. No other host returns one.
+#[cfg_attr(not(windows), allow(clippy::unnecessary_wraps))]
+pub(crate) fn local_command(
+    cfg: &EngineConfig,
+    socket: Option<&socket::SocketDir>,
+) -> std::io::Result<Command> {
     #[cfg(unix)]
     let session = cfg.session.as_ref();
     #[cfg(not(unix))]
@@ -2415,9 +2429,11 @@ pub(crate) fn local_command(cfg: &EngineConfig, socket: Option<&socket::SocketDi
         // view's attach and its setting of `g:view_channels` each get a
         // handshake timeout of their own
         let wait = session.map(|_| cfg.handshake_timeout.saturating_mul(2));
-        command
-            .arg("--cmd")
-            .arg(late_attach_cmd(width, height, wait));
+        #[cfg(windows)]
+        let chunk = startup_cmd::late_attach_arg(cfg, width, height, wait)?;
+        #[cfg(not(windows))]
+        let chunk = late_attach_cmd(width, height, wait);
+        command.arg("--cmd").arg(chunk);
     }
     #[cfg(unix)]
     if let Some(slot) = session {
@@ -2433,7 +2449,7 @@ pub(crate) fn local_command(cfg: &EngineConfig, socket: Option<&socket::SocketDi
             None => command.env_remove(name),
         };
     }
-    command
+    Ok(command)
 }
 
 /// Duplicates `source` onto the child's fd
@@ -2915,7 +2931,7 @@ mod config_tests {
             .with_late_attach(80, 24)
             .with_handshake_timeout(Duration::from_millis(1234))
             .with_session(slot.clone());
-        let command = local_command(&cfg, None);
+        let command = local_command(&cfg, None).unwrap();
         let args: Vec<_> = command.get_args().map(OsStr::to_os_string).collect();
         assert_eq!(
             args.first().map(OsString::as_os_str),
@@ -2938,7 +2954,7 @@ mod config_tests {
             writes_pid.is_some() && writes_pid < waits,
             "the pid file is written after the wait for view: {args:?}"
         );
-        let plain = local_command(&EngineConfig::default().with_late_attach(80, 24), None);
+        let plain = local_command(&EngineConfig::default().with_late_attach(80, 24), None).unwrap();
         assert!(!plain
             .get_args()
             .any(|arg| arg == remote::session::SESSION_PID_FILE));
@@ -3363,13 +3379,18 @@ mod config_tests {
     }
 
     /// The one string the client joins everything trailing the destination
-    /// into, which is the whole of what the remote shell re-parses.
+    /// into, which is the whole of what the remote shell re-parses. Read
+    /// where it is built, and held to the last argument of the built
+    /// `Command` wherever this host builds one: Windows refuses a line
+    /// longer than it can hand `ssh`.
     fn remote_line(cfg: &EngineConfig) -> String {
-        let (_, args) = built(cfg);
-        args.last()
-            .expect("a remote command carries at least the command string")
-            .to_string_lossy()
-            .into_owned()
+        let remote = cfg.remote.as_ref().expect("a remote config");
+        let line = remote::remote_command_line(remote, cfg, true)
+            .expect("this config must build a command line");
+        if let Ok(command) = build_command(cfg, None, true) {
+            assert_eq!(command.get_args().last(), Some(line.as_os_str()));
+        }
+        line.to_string_lossy().into_owned()
     }
 
     /// `token` as it appears in the assembled command line: the quoting

@@ -812,7 +812,7 @@ pub(crate) fn spawn_server(cfg: &EngineConfig, slot: &SessionSlot) -> Result<Eng
             slot.sock.display()
         ));
     }
-    let server = view_proc::spawn_detached(crate::process::local_command(cfg, None))?;
+    let server = view_proc::spawn_detached(crate::process::local_command(cfg, None)?)?;
     let pid = server.pid();
     let target = AttachTarget::new(EngineAddr::Socket(slot.sock.clone()), true);
     let attached =
@@ -1331,7 +1331,7 @@ mod tests {
             .with_late_attach(80, 24)
             .with_handshake_timeout(wait)
             .with_session(slot.clone());
-        let pid = view_proc::spawn_detached(crate::process::local_command(&cfg, None))
+        let pid = view_proc::spawn_detached(crate::process::local_command(&cfg, None).unwrap())
             .unwrap()
             .pid();
         let _started = Started(pid);
@@ -1594,7 +1594,7 @@ mod tests {
         let cfg = EngineConfig::isolated()
             .with_late_attach(80, 24)
             .with_session(slot.clone());
-        let old = view_proc::spawn_detached(crate::process::local_command(&cfg, None))
+        let old = view_proc::spawn_detached(crate::process::local_command(&cfg, None).unwrap())
             .unwrap()
             .pid();
         let _started = Started(old);

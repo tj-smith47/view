@@ -1648,7 +1648,24 @@ fn without_ext_messages_an_error_is_drawn_as_nvim_draws_it() {
                     "nvim_input",
                     vec![Value::from(format!(":edit {name}<CR>"))],
                 );
-                prompts((engine, pump), grid, &case, || true)
+                // a request sent behind the keys is answered once the
+                // command they typed has run and its last prompt is
+                // answered. The mode alone reads Normal before the keys
+                // are read and between two prompts.
+                let handle = engine.handle.clone();
+                let worker = std::thread::spawn(move || {
+                    handle.request_timeout(
+                        "nvim_exec_lua",
+                        vec![Value::from("return 1"), Value::Array(Vec::new())],
+                        common::rpc_deadline_for(4),
+                    )
+                });
+                let shown = prompts((engine, pump), grid, &case, || worker.is_finished());
+                worker
+                    .join()
+                    .unwrap()
+                    .unwrap_or_else(|err| panic!("{case}: {err:?}"));
+                shown
             } else {
                 let handle = engine.handle.clone();
                 let call = format!("return probe('edit {name}', false, '{plant}', 'FocusLost')");

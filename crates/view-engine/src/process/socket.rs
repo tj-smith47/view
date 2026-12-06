@@ -6,6 +6,7 @@
 //! (`nvim.<pid>.0` in the runtime directory), every killed editor leaves one
 //! socket behind, and a runtime directory is a tmpfs with a fixed inode count.
 
+use super::startup_cmd::STARTUP_FILE_UNREAD;
 use super::EngineConfig;
 use crate::handle::EngineError;
 use std::ffi::OsStr;
@@ -447,13 +448,14 @@ pub(crate) fn connect(path: &std::path::Path) -> rustix::io::Result<std::os::fd:
 /// `--listen` names, and exits.
 const LISTEN_REFUSED: &[u8] = b"Failed to --listen";
 
-/// How much of a child's standard error is kept for [`EarlyStderr::refused`]:
-/// the last bytes written, since nvim says it cannot listen just before it
-/// exits.
+/// How much of a child's standard error is kept for
+/// [`EarlyStderr::exited_at_start`]: the last bytes written, since nvim says
+/// it cannot listen just before it exits.
 const KEPT_STDERR: usize = 4096;
 
 /// How long a child whose handshake failed is given to exit and finish its
-/// standard error before it is read for `LISTEN_REFUSED`.
+/// standard error before it is read for `LISTEN_REFUSED` and
+/// `STARTUP_FILE_UNREAD`.
 pub const REFUSAL_WAIT: Duration = Duration::from_millis(500);
 
 /// The latest bytes of a child's standard error, read on a thread of its
@@ -500,11 +502,13 @@ impl EarlyStderr {
         Ok(Self(shared))
     }
 
-    /// The refusal `child` exited with when it could not bind its `--listen`
-    /// address, as an error carrying the line nvim wrote: it exits within
-    /// [`REFUSAL_WAIT`] and its standard error says so by the end of that
-    /// wait.
-    pub(super) fn refused(&self, child: &mut Child) -> Option<EngineError> {
+    /// Why `child` exited at its start, as an error carrying the line it
+    /// wrote, and whether a launch on the editor's own address can get past
+    /// it: nvim could not bind its `--listen` address, which one can, or
+    /// the loader could not read view's startup file, which none can. The
+    /// child exits within [`REFUSAL_WAIT`] and its standard error says so
+    /// by the end of that wait.
+    pub(super) fn exited_at_start(&self, child: &mut Child) -> Option<(EngineError, bool)> {
         let deadline = Instant::now() + REFUSAL_WAIT;
         if !matches!(super::wait_for_exit(child, REFUSAL_WAIT), Ok(Some(_))) {
             return None;
@@ -512,13 +516,13 @@ impl EarlyStderr {
         let (lock, ready) = &*self.0;
         let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            let said = state
-                .bytes
-                .windows(LISTEN_REFUSED.len())
-                .position(|w| w == LISTEN_REFUSED);
+            let find = |marker: &[u8]| state.bytes.windows(marker.len()).position(|w| w == marker);
+            let said = find(LISTEN_REFUSED)
+                .map(|at| (at, true))
+                .or_else(|| find(STARTUP_FILE_UNREAD.as_bytes()).map(|at| (at, false)));
             let left = deadline.saturating_duration_since(Instant::now());
             if said.is_some() || state.closed || left.is_zero() {
-                return said.map(|at| refusal(&state.bytes, at));
+                return said.map(|(at, retry)| (refusal(&state.bytes, at), retry));
             }
             state = ready
                 .wait_timeout(state, left)
@@ -528,8 +532,8 @@ impl EarlyStderr {
     }
 }
 
-/// nvim's refusal in `bytes`, from `at` to the end of its line, as the
-/// spawn's error.
+/// What the child wrote in `bytes`, from `at` to the end of its line, as
+/// the spawn's error.
 fn refusal(bytes: &[u8], at: usize) -> EngineError {
     let said = bytes.get(at..).unwrap_or_default();
     let end = said.iter().position(|&b| b == b'\n').unwrap_or(said.len());
@@ -966,9 +970,15 @@ mod tests {
             .spawn()
             .unwrap();
         let stderr = EarlyStderr::read(child.stderr.take().unwrap()).unwrap();
-        let refused = stderr.refused(&mut child);
+        let refused = stderr.exited_at_start(&mut child);
         let _ = child.wait();
-        refused.map(|err| err.to_string())
+        refused.map(|(err, retry)| {
+            assert!(
+                retry,
+                "a refused address is not retried on the editor's own"
+            );
+            err.to_string()
+        })
     }
 
     #[test]

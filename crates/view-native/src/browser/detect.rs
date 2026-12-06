@@ -490,7 +490,14 @@ mod tests {
                 None
             );
         }
-        // a confined browser is flagged when named
+    }
+
+    /// A confined browser is flagged when named. A Flatpak export is told
+    /// by the forward slashes of its path, which only a unix path has.
+    #[cfg(unix)]
+    #[test]
+    fn a_configured_flatpak_export_is_flagged() {
+        let dir = scratch("configured-flatpak");
         let flatpak = dir.join("flatpak/exports/bin/org.chromium.Chromium");
         touch(&flatpak);
         assert_eq!(

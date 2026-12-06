@@ -1026,7 +1026,7 @@ new_geometry_case() {
   plant_geometry 'crates/view-core/src/update/look.rs' 2
   plant_geometry 'crates/view-core/src/update/mod.rs' 3
   plant_geometry 'crates/view-engine/src/nvim_api.rs' 11
-  plant_geometry 'crates/view-engine/src/process.rs' 8
+  plant_geometry 'crates/view-engine/src/process.rs' 9
   # the render and the field read, the two spellings that carry the seed
   # without being a call named late_attach: a walk narrowed to
   # `late_attach(` or to `with_late_attach` stops counting them
@@ -1035,7 +1035,7 @@ new_geometry_case() {
   printf 'if let Some((width, height)) = cfg.late_attach {\n' \
     >> "$CASE/crates/view-engine/src/process.rs"
   plant_geometry 'crates/view-engine/src/process/attach.rs' 3
-  plant_geometry 'crates/view-engine/src/process/startup_cmd.rs' 1
+  plant_geometry 'crates/view-engine/src/process/startup_cmd.rs' 2
   plant_geometry 'crates/view-engine/src/process/remote.rs' 3
   plant_geometry 'crates/view-engine/src/process/remote/session.rs' 3
   plant_geometry 'crates/view-engine/src/sessions.rs' 3

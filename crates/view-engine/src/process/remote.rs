@@ -534,6 +534,13 @@ pub(super) fn refuse_incoherent_remote(cfg: &EngineConfig) -> Result<(), EngineE
 /// documents `BatchMode=yes` and `-T` and is the one place either is
 /// spelled: a diagnostic connection opened after this one fails has to
 /// carry the same options to be describing the same connection at all.
+///
+/// # Errors
+///
+/// [`remote_command_line`]'s. On Windows, an `InvalidInput` saying remote
+/// sessions cannot yet be started from there, whenever the command line is
+/// longer than the host takes for one process: the startup chunk rides it
+/// whole, and that alone is over the limit.
 pub(super) fn remote_command(
     remote: &RemoteSpec,
     cfg: &EngineConfig,
@@ -544,6 +551,15 @@ pub(super) fn remote_command(
     // the destination ends the client's own arguments; the single command
     // string the far side's shell re-parses follows it
     command.arg(remote_command_line(remote, cfg, place)?);
+    // refused here by name: started, the host answers only that a file
+    // name is too long
+    #[cfg(windows)]
+    if let Some(refusal) = super::startup_cmd::remote_refusal_on_windows(&command) {
+        return Err(EngineError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            refusal,
+        )));
+    }
     Ok(command)
 }
 

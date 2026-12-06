@@ -211,7 +211,7 @@ stopped()
 
 /// What a far stop asks for: the session and whether it is forced.
 #[derive(Debug, Clone, Copy)]
-enum Op<'a> {
+pub(in crate::process) enum Op<'a> {
     List,
     Stop { name: &'a str, force: bool },
 }
@@ -248,7 +248,7 @@ fn far_sessions_cmd(op: Op<'_>, within: Duration) -> Result<String, String> {
 /// The command line a far list or stop hands `ssh`, under `cfg`'s
 /// environment plan as the far launch runs, so both find the sessions
 /// directory from the same variables.
-fn far_sessions_line(
+pub(in crate::process) fn far_sessions_line(
     cfg: &EngineConfig,
     remote: &RemoteSpec,
     op: Op<'_>,

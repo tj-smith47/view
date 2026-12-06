@@ -662,6 +662,21 @@ mod tests {
             .collect()
     }
 
+    /// `base` widened by four runs of `probe`, which is timed here. Windows
+    /// publishes no load average for the host deadline to scale by, so what
+    /// this host costs is read off the work the test goes on to wait for.
+    #[cfg(windows)]
+    fn widened_by(base: Duration, probe: impl FnOnce()) -> Duration {
+        let began = Instant::now();
+        probe();
+        view_test_support::host_deadline(base) + began.elapsed() * 4
+    }
+
+    /// How many times a Windows case is run before a run that showed nothing
+    /// is reported as that.
+    #[cfg(windows)]
+    const RUNS_FOR_A_SIGHTING: u32 = 5;
+
     /// A process a Windows status started is ended with it, whether it
     /// writes elsewhere while the status hangs, holds stdout while the status
     /// waits on it, or holds stdout after the status has exited. The
@@ -673,57 +688,69 @@ mod tests {
         let program = fixture("fake-git-orphan.cmd");
         let mut failures = Vec::new();
         for (case, mode) in (0_u32..).zip(["console", "pipe", "exits"]) {
-            // one per case: the three together take most of one bound on an
-            // idle host
-            let _watchdog = view_test_support::watchdog();
-            let root = scratch(&format!("windows-orphan-{mode}"));
-            let count = 600 + 3 * (std::process::id() % 3000) + case;
-            std::fs::write(root.join("mode.txt"), mode).expect("write mode.txt");
-            std::fs::write(root.join("pings.txt"), count.to_string()).expect("write pings.txt");
+            // a run whose child was never seen shows nothing either way, and
+            // a host that stalls for longer than the status waits yields one,
+            // so it is taken again; a wrong answer fails at once
+            for run in 1..=RUNS_FOR_A_SIGHTING {
+                // one per run: the three cases together take most of one bound
+                // on an idle host
+                let _watchdog = view_test_support::watchdog();
+                let root = scratch(&format!("windows-orphan-{mode}"));
+                let count = 600 + 3 * (std::process::id() % 3000) + case;
+                std::fs::write(root.join("mode.txt"), mode).expect("write mode.txt");
+                std::fs::write(root.join("pings.txt"), count.to_string()).expect("write pings.txt");
 
-            let watching = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-            let seen = std::thread::spawn({
-                let watching = std::sync::Arc::clone(&watching);
-                move || {
-                    while watching.load(std::sync::atomic::Ordering::Relaxed) {
-                        if !pings(count).is_empty() {
-                            return true;
+                // the child is seen by a query that has to end while the status
+                // still waits, and a first PowerShell on a paging host has taken
+                // longer than a fixed wait
+                let wait = widened_by(Duration::from_secs(5), || {
+                    let _ = pings(count);
+                });
+                let watching = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+                let seen = std::thread::spawn({
+                    let watching = std::sync::Arc::clone(&watching);
+                    move || {
+                        while watching.load(std::sync::atomic::Ordering::Relaxed) {
+                            if !pings(count).is_empty() {
+                                return true;
+                            }
                         }
+                        false
                     }
-                    false
+                });
+                let result = run_git_status(&root, &program, wait);
+                watching.store(false, std::sync::atomic::Ordering::Relaxed);
+                let seen = seen.join().expect("the watcher thread");
+                let left = pings(count);
+                for pid in &left {
+                    end_pid(*pid);
                 }
-            });
-            let result = run_git_status(
-                &root,
-                &program,
-                view_test_support::host_deadline(Duration::from_secs(5)),
-            );
-            watching.store(false, std::sync::atomic::Ordering::Relaxed);
-            let seen = seen.join().expect("the watcher thread");
-            let left = pings(count);
-            for pid in &left {
-                end_pid(*pid);
-            }
 
-            match result {
-                Ok((entries, true)) if entries.is_empty() => {}
-                other => failures.push(format!(
-                    "{mode}: expected no entries and a timeout, got {other:?}"
-                )),
-            }
-            if !seen {
-                failures.push(format!(
-                    "{mode}: the fixture's child was never seen running, so \
-                     this run shows nothing"
-                ));
-            }
-            if !left.is_empty() {
-                failures.push(format!(
-                    "{mode}: the child the status started outlived the call: {left:?}"
-                ));
-            }
+                let wrong = failures.len();
+                match result {
+                    Ok((entries, true)) if entries.is_empty() => {}
+                    other => failures.push(format!(
+                        "{mode}: expected no entries and a timeout, got {other:?}"
+                    )),
+                }
+                if !left.is_empty() {
+                    failures.push(format!(
+                        "{mode}: the child the status started outlived the call: {left:?}"
+                    ));
+                }
 
-            let _ = std::fs::remove_dir_all(&root);
+                let _ = std::fs::remove_dir_all(&root);
+                if seen || failures.len() > wrong {
+                    break;
+                }
+                if run == RUNS_FOR_A_SIGHTING {
+                    failures.push(format!(
+                        "{mode}: the fixture's child was never seen running in \
+                         {run} runs, the last waiting {wait:?}, so they show \
+                         nothing"
+                    ));
+                }
+            }
         }
         assert!(failures.is_empty(), "{failures:#?}");
     }
@@ -863,10 +890,10 @@ mod tests {
         let _watchdog = view_test_support::watchdog();
         let root = fake_repo("file-watcher-once");
         let program = fixture("fake-git-fsmonitor.cmd");
-        let timeout = view_test_support::host_deadline(Duration::from_secs(5));
+        let wait = view_test_support::host_deadline(Duration::from_secs(5));
 
-        let _ = status_bounded_with(&root, &program, timeout);
-        let _ = status_bounded_with(&root, &program, timeout);
+        let _ = status_bounded_with(&root, &program, wait);
+        let _ = status_bounded_with(&root, &program, wait);
         let runs = [
             ("config", runs_of(&root, "config")),
             ("daemon status", runs_of(&root, "fsmonitor--daemon status")),
@@ -909,11 +936,11 @@ mod tests {
             .expect("run mklink");
         assert!(made.status.success(), "mklink /J failed: {made:?}");
         let program = fixture("fake-git-fsmonitor.cmd");
-        let timeout = view_test_support::host_deadline(Duration::from_secs(5));
+        let wait = view_test_support::host_deadline(Duration::from_secs(5));
 
-        let _ = status_bounded_with(&sub, &program, timeout);
-        let _ = status_bounded_with(&shouted, &program, timeout);
-        let _ = status_bounded_with(&junction, &program, timeout);
+        let _ = status_bounded_with(&sub, &program, wait);
+        let _ = status_bounded_with(&shouted, &program, wait);
+        let _ = status_bounded_with(&junction, &program, wait);
         // rmdir on a junction removes the link and leaves its target alone
         let _ = std::fs::remove_dir(&junction);
         let runs_in_both = |subcommand| runs_of(&root, subcommand) + runs_of(&sub, subcommand);
