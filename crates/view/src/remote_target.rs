@@ -94,6 +94,35 @@ pub(crate) fn remote_root(remote: Option<&str>) -> Option<String> {
 
 pub(crate) use view_core::path::shell_word;
 
+/// `value` as one word the shell a person types into on this machine reads
+/// back unchanged: PowerShell on Windows, a POSIX shell elsewhere.
+pub(crate) fn local_word(value: &str) -> String {
+    if cfg!(windows) {
+        view_core::path::powershell_word(value)
+    } else {
+        shell_word(value)
+    }
+}
+
+/// `words`, each already a [`local_word`], as one line that shell runs. On
+/// Windows a line whose program is quoted starts with PowerShell's call
+/// operator `&`, since PowerShell reads a quoted string that starts a line
+/// as a value to print.
+pub(crate) fn local_line(words: &[String]) -> String {
+    line_for(words, cfg!(windows))
+}
+
+/// [`local_line`] for PowerShell where `windows`, and for a POSIX shell
+/// otherwise.
+fn line_for(words: &[String], windows: bool) -> String {
+    let line = words.join(" ");
+    if windows && line.starts_with('\'') {
+        format!("& {line}")
+    } else {
+        line
+    }
+}
+
 /// The line a person runs to send the far command whose words are `far` to
 /// the host `spec` names, over a connection made the way a session makes
 /// one: the client, the session's connection options and the destination,
@@ -102,10 +131,10 @@ pub(crate) use view_core::path::shell_word;
 /// that reads it again.
 pub(crate) fn by_hand(spec: &RemoteSpec, far: &[&str]) -> String {
     let far_line: Vec<String> = far.iter().map(|word| shell_word(word)).collect();
-    let mut words = vec![shell_word(&spec.ssh_bin.to_string_lossy())];
-    words.extend(spec.connection_args().iter().map(|arg| shell_word(arg)));
-    words.push(shell_word(&far_line.join(" ")));
-    words.join(" ")
+    let mut words = vec![local_word(&spec.ssh_bin.to_string_lossy())];
+    words.extend(spec.connection_args().iter().map(|arg| local_word(arg)));
+    words.push(local_word(&far_line.join(" ")));
+    local_line(&words)
 }
 
 /// The characters OpenSSH refuses in a host name given on its command line.
@@ -207,12 +236,60 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
     fn fixture(name: &str) -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/test-fixtures")
             .join(name)
             .canonicalize()
             .expect("the test fixtures are committed alongside the crate")
+    }
+
+    /// On Windows the hand line is a PowerShell line: a quoted client is
+    /// run through `&`, and the far command, quoted for the far POSIX
+    /// shell, is quoted again with PowerShell's doubled quotes.
+    #[test]
+    fn a_hand_line_is_quoted_for_the_shell_of_this_machine() {
+        let spec = RemoteSpec::new("mbp").with_ssh_bin(r"C:\Program Files\OpenSSH\ssh.exe");
+        let line = by_hand(&spec, &["env", "--", "it's", "--version"]);
+        if cfg!(windows) {
+            assert_eq!(
+                line,
+                r"& 'C:\Program Files\OpenSSH\ssh.exe' -T -o BatchMode=yes mbp 'env -- ''it''\''''s'' --version'"
+            );
+        } else {
+            assert_eq!(
+                line,
+                r"'C:\Program Files\OpenSSH\ssh.exe' -T -o BatchMode=yes mbp 'env -- '\''it'\''\'\'''\''s'\'' --version'"
+            );
+        }
+        assert_eq!(
+            local_line(&[local_word("view"), local_word("doctor")]),
+            "view doctor"
+        );
+    }
+
+    /// PowerShell prints a quoted string that starts a line, so only a
+    /// line whose program is quoted starts with `&`. A POSIX line never
+    /// does.
+    #[test]
+    fn only_a_powershell_line_with_a_quoted_program_starts_with_the_call_operator() {
+        let words = |words: &[&str]| -> Vec<String> {
+            words.iter().map(|word| (*word).to_owned()).collect()
+        };
+        let quoted = words(&[r"'C:\Program Files\nvim.exe'", "--version"]);
+        assert_eq!(
+            line_for(&quoted, true),
+            r"& 'C:\Program Files\nvim.exe' --version"
+        );
+        assert_eq!(
+            line_for(&quoted, false),
+            r"'C:\Program Files\nvim.exe' --version"
+        );
+        let plain = words(&[r"C:\tools\nvim.exe", "'a b'"]);
+        assert_eq!(line_for(&plain, true), r"C:\tools\nvim.exe 'a b'");
+        assert_eq!(line_for(&plain, false), r"C:\tools\nvim.exe 'a b'");
+        assert_eq!(line_for(&[], true), "");
     }
 
     /// The line printed for a far editor whose path holds shell syntax,
@@ -271,9 +348,16 @@ mod tests {
             "ssh -T -o BatchMode=yes -p 2222 -o 'ProxyJump bastion' ada@mbp true"
         );
         let spec = RemoteSpec::new("[::1]").with_remote_nvim_bin("/opt/it's/nvim");
+        // the far command is quoted for the far POSIX shell, then again for
+        // the shell this machine types into
+        let far = if cfg!(windows) {
+            r"'env -- ''/opt/it''\''''s/nvim'' --version'"
+        } else {
+            r"'env -- '\''/opt/it'\''\'\'''\''s/nvim'\'' --version'"
+        };
         assert_eq!(
             by_hand(&spec, &spec.editor_words(&["--version"])),
-            r"ssh -T -o BatchMode=yes '[::1]' 'env -- '\''/opt/it'\''\'\'''\''s/nvim'\'' --version'"
+            format!("ssh -T -o BatchMode=yes '[::1]' {far}")
         );
     }
 

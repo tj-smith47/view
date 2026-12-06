@@ -646,7 +646,7 @@ impl EngineConfig {
     }
 
     /// Leaves the spawn outside any detachable session, undoing
-    /// [`with_session`](Self::with_session).
+    /// `with_session`, which unix builds alone carry.
     #[must_use]
     pub fn without_session(self) -> Self {
         #[cfg(unix)]
@@ -670,7 +670,7 @@ impl EngineConfig {
     }
 
     /// Whether the spawn attaches to a server already running, set through
-    /// [`with_connect`](Self::with_connect), and starts none.
+    /// `with_connect`, which unix builds alone carry, and starts none.
     #[must_use]
     pub fn attaches_running(&self) -> bool {
         #[cfg(unix)]

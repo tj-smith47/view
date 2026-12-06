@@ -7187,6 +7187,14 @@ mod tests {
     /// it as one would respawn the editor its user had just closed.
     #[test]
     fn a_detach_from_a_detachable_session_ends_view_cleanly() {
+        if !cfg!(unix) {
+            view_test_support::announce_skip(
+                "a_detach_from_a_detachable_session_ends_view_cleanly",
+                "an engine listens on a socket on unix alone, and Windows starts no detachable \
+                 session",
+            );
+            return;
+        }
         let cfg = view_engine::process::EngineConfig::isolated();
         let server = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
         let addr = server.addr().cloned().expect("a spawned engine listens");

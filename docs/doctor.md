@@ -330,6 +330,8 @@ with `--detachable` or `--session` gives up after 15 seconds. The report waits
 15 seconds, and a host that gives no answer by then is reported as silent. A
 host that answers after 5 seconds is a `warn`.
 
+Windows starts no detachable session, so there the report waits 5 seconds.
+
 When the connection fails, the `editor` row is a `note` that points at the
 Remote section, and the connection is the one problem. When the host answers
 and its editor fails to run, the connection is `ok` and the `editor` row is the
@@ -456,6 +458,24 @@ report taken with `--remote`, each command names the host with `--remote` and
 the editor's own path is left out. A `--nvim-bin` given on the command line
 stays on each command. A remote session's report names `view doctor browser`
 and `view doctor terminal` for the checks left on this machine.
+
+## On Windows
+
+The report prints paths and commands as Windows PowerShell 5.1 reads them.
+
+| What | How it prints |
+|---|---|
+| a path under your home folder | with `~\` in front, such as `~\AppData\Local` |
+| a path in a command | whole, such as `C:\Users\ada\nvim-win64\bin\nvim.exe --version` |
+| a program whose path holds a space | quoted and run with `&`, such as `& 'C:\Program Files\Neovim\bin\nvim.exe' --version` |
+| the line that removes a variable | `Remove-Item Env:VIEW_ENGINE_NVIM_BIN` |
+| the editor's own line under a profile | `$env:NVIM_APPNAME = 'lazyvim'; C:\tools\nvim.exe; Remove-Item Env:NVIM_APPNAME` |
+| the `ssh` line of a `--remote` report | the far command quoted for the far shell, then once more for PowerShell |
+| the `browser` row | `not available on Windows`, with `[browser] enabled = false` under it |
+
+The profile line sets `NVIM_APPNAME` for the PowerShell window, runs the
+editor, and removes the variable when the editor quits. A value the window
+already held for `NVIM_APPNAME` is removed with it.
 
 ## In a session
 

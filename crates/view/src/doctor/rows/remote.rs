@@ -10,7 +10,7 @@ use super::super::facts::{
 use super::super::{Part, Row, Section, Seen, Verdict};
 use super::{key, layer, layout_row, profile_row, row, tilde, version_row};
 use crate::remote_guard::{CLIENT_FAILURE_CAUSES, SSH_CLIENT_FAILURE};
-use crate::remote_target::shell_word;
+use crate::remote_target::local_word;
 
 /// What the ssh row says when there is no client.
 const NO_CLIENT: &str = "view --remote runs ssh to open a session on another machine. \
@@ -52,12 +52,18 @@ pub(super) fn section(facts: &Facts, remote: &RemoteFacts) -> Section {
     }
 }
 
-/// How long each kind of session waits for the far side, as a hint says it.
+/// How long each kind of session this build starts waits for the far side,
+/// as a hint says it.
 fn bounds() -> String {
+    let plain = format!(
+        "a session started with view --remote gives up after {} seconds",
+        PLAIN_BOUND.as_secs()
+    );
+    if FAR_BOUND == PLAIN_BOUND {
+        return plain;
+    }
     format!(
-        "a session started with view --remote gives up after {} seconds, and one started \
-         with --detachable or --session after {} seconds",
-        PLAIN_BOUND.as_secs(),
+        "{plain}, and one started with --detachable or --session after {} seconds",
         FAR_BOUND.as_secs()
     )
 }
@@ -133,7 +139,7 @@ fn connection_row(far: &FarFacts) -> Option<Row> {
 fn doctor_line(far: &FarFacts, then: &str) -> String {
     format!(
         "view doctor --remote {}{} {then}",
-        shell_word(&far.host),
+        local_word(&far.host),
         far.flags
     )
 }
@@ -598,18 +604,23 @@ mod tests {
             )
         );
         let hint = connection.hint.as_ref().unwrap();
-        for said in [
-            format!(
+        assert!(
+            hint.contains(&format!(
                 "view --remote gives up after {} seconds",
                 PLAIN_BOUND.as_secs()
-            ),
-            format!(
-                "--detachable or --session after {} seconds",
-                FAR_BOUND.as_secs()
-            ),
-        ] {
-            assert!(hint.contains(&said), "{hint}");
-        }
+            )),
+            "{hint}"
+        );
+        // a build that starts no detachable session names none
+        let detachable = format!(
+            "--detachable or --session after {} seconds",
+            FAR_BOUND.as_secs()
+        );
+        assert_eq!(
+            hint.contains(&detachable),
+            FAR_BOUND > PLAIN_BOUND,
+            "{hint}"
+        );
         assert_eq!(connection.command.as_deref(), Some(CONNECT));
     }
 

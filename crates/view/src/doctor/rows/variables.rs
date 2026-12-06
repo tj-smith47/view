@@ -67,7 +67,7 @@ mod tests {
     use super::super::super::facts::{Shows, State, VariableFacts};
     use super::super::super::Verdict;
     use super::super::tests::{labelled, sample, section};
-    use super::super::{report, Part};
+    use super::super::{after_tilde, report, Part};
 
     fn variable(name: &str, shows: Shows, everyday: bool, state: State) -> VariableFacts {
         VariableFacts {
@@ -119,7 +119,10 @@ mod tests {
             labels(rows),
             ["XDG_CONFIG_HOME", "VIEW_AI_AGENT", "VIEW_REMOTE_ROOT"]
         );
-        assert_eq!(labelled(rows, "XDG_CONFIG_HOME").value, "~/.config");
+        assert_eq!(
+            labelled(rows, "XDG_CONFIG_HOME").value,
+            after_tilde(".config", cfg!(windows))
+        );
         assert_eq!(labelled(rows, "VIEW_AI_AGENT").value, "set");
         let internal = labelled(rows, "VIEW_REMOTE_ROOT");
         assert_eq!(internal.verdict, Some(Verdict::Note));
@@ -165,7 +168,7 @@ mod tests {
         let separator = if cfg!(windows) { ";" } else { ":" };
         assert_eq!(
             labelled(rows, "PATH").value,
-            format!("~/bin{separator}/usr/bin")
+            format!("{}{separator}/usr/bin", after_tilde("bin", cfg!(windows)))
         );
         assert_eq!(labelled(rows, "TERM").value, "not set");
         assert_eq!(report.sections[0].note, None);

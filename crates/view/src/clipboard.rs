@@ -2004,6 +2004,9 @@ mod tests {
     /// The committed stand-in `tmux` in `scripts/test-fixtures/{name}`, in
     /// the modes `env` names on top of its record file and the pane
     /// terminal [`OWN_TTY`], for a view in pane [`PANE`] on [`OWN_TTY`].
+    /// The stand-in is a `#!` script, which Windows runs as no program,
+    /// and view asks no tmux off unix, so every test that needs its
+    /// answers is `#[cfg(unix)]`.
     fn tmux_fixture(
         name: &str,
         record: &std::path::Path,
@@ -2032,6 +2035,7 @@ mod tests {
     }
 
     /// The probe as the stand-in records it.
+    #[cfg(unix)]
     const PROBE: &str = "argv: display-message -p -t %1 #{version}|#{pane_tty}\nstdin:\n";
 
     /// A worker without tmux, whose terminal copies go nowhere.
@@ -2040,6 +2044,9 @@ mod tests {
     }
 
     /// What a run through the worker gave back.
+    // `took` and `lost` are read by the tests of tmux's answers alone,
+    // which run on unix
+    #[cfg_attr(not(unix), allow(dead_code))]
     struct Ran {
         /// The paste's answer.
         value: ReplyValue,
@@ -2146,6 +2153,7 @@ mod tests {
 
     /// A copy through view's own provider: its `Write`, then the copy bound
     /// for the terminal queued behind it.
+    #[cfg(unix)]
     fn copy_of(text: &str) -> [ClipboardJobKind; 2] {
         let lines = if text.is_empty() {
             Vec::new()
@@ -2183,6 +2191,7 @@ mod tests {
             .count()
     }
 
+    #[cfg(unix)]
     #[test]
     fn inside_tmux_a_copy_goes_through_load_buffer_w_with_the_text_on_stdin_and_no_escape() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-copy").unwrap();
@@ -2200,6 +2209,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn two_quick_copies_reach_tmux_in_the_order_they_were_made() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-order").unwrap();
@@ -2233,6 +2243,7 @@ mod tests {
 
     /// A tmux whose version does not say whether it takes `-w` is tried
     /// once; its refusal is a property of the host and is kept.
+    #[cfg(unix)]
     #[test]
     fn a_tmux_that_refuses_w_sends_that_copy_and_every_later_one_as_an_escape() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-refuses").unwrap();
@@ -2254,6 +2265,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_tmux_older_than_3_2_is_never_asked_to_take_a_copy() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-old").unwrap();
@@ -2295,6 +2307,7 @@ mod tests {
 
     /// A tmux that never answers is asked again at the next copy: a
     /// timeout is no property of the host.
+    #[cfg(unix)]
     #[test]
     fn a_tmux_that_never_answers_is_ended_at_the_bound_and_asked_again() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-silent").unwrap();
@@ -2313,6 +2326,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_copy_that_timed_out_leaves_the_next_copy_to_go_through_tmux() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-hang-once").unwrap();
@@ -2336,6 +2350,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_copy_tmux_failed_leaves_the_next_copy_to_go_through_tmux() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-fail-once").unwrap();
@@ -2361,6 +2376,7 @@ mod tests {
 
     /// A copy tmux did not take and the escape cannot carry is told once,
     /// by its size, and written nowhere.
+    #[cfg(unix)]
     #[test]
     fn a_copy_too_large_for_the_escape_that_tmux_failed_is_told_once() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-lost").unwrap();
@@ -2378,6 +2394,7 @@ mod tests {
 
     /// TMUX inherited by a terminal that is not the tmux pane sends every
     /// copy to view's own terminal, and the answer is kept.
+    #[cfg(unix)]
     #[test]
     fn a_view_in_a_terminal_other_than_its_tmux_pane_copies_as_an_escape() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-other").unwrap();
@@ -2414,10 +2431,12 @@ mod tests {
     }
 
     /// What a paste behind a copy gets on top of its own [`READ_BUDGET`].
+    #[cfg(unix)]
     const PASTE_SLACK: std::time::Duration = std::time::Duration::from_millis(150);
 
     /// A paste queued behind a copy tmux is still holding is answered
     /// inside its budget, from the shadow, which holds that copy.
+    #[cfg(unix)]
     #[test]
     fn a_paste_behind_a_copy_tmux_never_answers_is_answered_inside_its_budget() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-hung-copy").unwrap();
@@ -2438,6 +2457,7 @@ mod tests {
 
     /// The whole tmux read, its wait and its processes' own bounds
     /// included, ends inside the budget when tmux never answers it.
+    #[cfg(unix)]
     #[test]
     fn a_tmux_paste_that_never_answers_ends_inside_its_budget() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-hung-read").unwrap();
@@ -2452,6 +2472,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn inside_tmux_with_no_system_clipboard_a_paste_reads_tmuxs_newest_buffer() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-paste").unwrap();
@@ -2467,6 +2488,7 @@ mod tests {
 
     /// nvim's paste step: the outer terminal is asked for its clipboard
     /// before tmux's newest buffer is read.
+    #[cfg(unix)]
     #[test]
     fn a_tmux_paste_asks_the_outer_terminal_before_reading_the_buffer() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-refresh").unwrap();
@@ -2482,6 +2504,7 @@ mod tests {
 
     /// Once view's own copy is in tmux, the paste reads tmux's newest
     /// buffer, which holds it or something newer.
+    #[cfg(unix)]
     #[test]
     fn a_paste_after_a_copy_tmux_took_reads_tmuxs_buffer() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-after").unwrap();
@@ -2493,6 +2516,7 @@ mod tests {
 
     /// tmux makes no buffer for an empty copy, so the paste after one
     /// answers the empty copy from the shadow and never tmux's older buffer.
+    #[cfg(unix)]
     #[test]
     fn a_paste_after_an_empty_copy_answers_empty_and_not_tmuxs_older_buffer() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-empty-copy").unwrap();
@@ -2502,6 +2526,7 @@ mod tests {
         assert!(pasted(&ran.value).is_empty(), "{:?}", ran.value);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_tmux_with_no_buffer_leaves_the_paste_to_the_shadow_register() {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-empty").unwrap();

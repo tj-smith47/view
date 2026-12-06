@@ -15,6 +15,87 @@ pub fn shell_word(value: &str) -> String {
     }
 }
 
+/// The characters PowerShell reads as a single quote.
+const POWERSHELL_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+
+/// `value` as a PowerShell string: always single-quoted, with every
+/// character PowerShell reads as a single quote doubled. This is the
+/// spelling of a value PowerShell itself keeps, such as the right side of
+/// an assignment, where a bare word would be run as a command.
+#[must_use]
+pub fn powershell_string(value: &str) -> String {
+    let mut word = String::from("'");
+    for c in value.chars() {
+        if POWERSHELL_QUOTES.contains(&c) {
+            word.push(c);
+        }
+        word.push(c);
+    }
+    word.push('\'');
+    word
+}
+
+/// `value` as one argument Windows PowerShell 5.1 hands a native program
+/// unchanged: as written when it holds only characters PowerShell treats
+/// as plain in an argument, and a [`powershell_string`] otherwise.
+///
+/// Windows PowerShell 5.1 is the target, the `powershell.exe` every
+/// Windows ships. It rebuilds the program's command line from the string
+/// and escapes nothing in it, so the string carries the escapes the
+/// program's own argument parser reads: `\"` for a double quote, a doubled
+/// `\` where a quote follows it, and `""` for the empty word. 5.1 wraps
+/// the string in double quotes only where it sees whitespace outside a
+/// pair of them. A word whose whitespace all sits inside such a pair, and
+/// the word `--%`, which 5.1 would read as its stop-parsing mark, carry
+/// their own double quotes, with `""` for a quote inside them.
+#[must_use]
+pub fn powershell_word(value: &str) -> String {
+    // `%` stays out of the plain set, since `--%` stops PowerShell parsing
+    // the rest of the line, and `@` opens a splat or an array only at the
+    // start of a word. A word led by `-` is split at its first `.`.
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._/\\:+=@-".contains(c);
+    let split = value.starts_with('-') && value.contains('.');
+    if !value.is_empty() && value.chars().all(plain) && !value.starts_with('@') && !split {
+        return value.to_owned();
+    }
+    powershell_string(&native_argument(value))
+}
+
+/// `value` as Windows PowerShell 5.1 must hold it for a native program to
+/// read `value` as one argument (see [`powershell_word`]).
+fn native_argument(value: &str) -> String {
+    // 5.1 counts every `"` as opening or closing a pair, escaped or not
+    let mut inside = false;
+    let (mut spaced, mut wrapped) = (false, false);
+    for c in value.chars() {
+        inside ^= c == '"';
+        spaced |= c.is_whitespace();
+        wrapped |= c.is_whitespace() && !inside;
+    }
+    let own_quotes = value.is_empty() || value == "--%" || (spaced && !wrapped);
+    let mut out = String::new();
+    let mut slashes = 0;
+    for c in value.chars() {
+        if c == '"' {
+            // the parser halves a run of `\` that a quote follows
+            out.extend(std::iter::repeat_n('\\', slashes));
+            out.push_str(if own_quotes { "\"\"" } else { "\\\"" });
+        } else {
+            out.push(c);
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    if own_quotes || wrapped {
+        // the closing quote follows the word's last run of `\`
+        out.extend(std::iter::repeat_n('\\', slashes));
+    }
+    if own_quotes {
+        format!("\"{out}\"")
+    } else {
+        out
+    }
+}
+
 /// Whether an agent may name `path` in a session rooted at `root`. `path`
 /// is absolute and, on Windows, starts with a drive letter (`C:\`,
 /// `\\?\C:\`) or with the share `root` is on, and is no device (see
@@ -152,6 +233,74 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use std::ffi::OsStr;
+
+    /// A word PowerShell would parse is quoted, and every character it
+    /// reads as a single quote is doubled inside the quotes.
+    #[test]
+    fn a_powershell_word_reads_back_as_one_argument() {
+        assert_eq!(powershell_word(r"C:\tools\nvim.exe"), r"C:\tools\nvim.exe");
+        assert_eq!(powershell_word("-T"), "-T");
+        assert_eq!(powershell_word("ada@mbp"), "ada@mbp");
+        assert_eq!(
+            powershell_word(r"C:\Program Files\nvim.exe"),
+            r"'C:\Program Files\nvim.exe'"
+        );
+        assert_eq!(powershell_word(r"C:\Users\O'Brien"), r"'C:\Users\O''Brien'");
+        assert_eq!(powershell_word("a\u{2019}b"), "'a\u{2019}\u{2019}b'");
+        for parsed in ["", "--%", "a;b", "$env:x", "a,b", "@x", "`n", "a b", "(x)"] {
+            assert!(powershell_word(parsed).starts_with('\''), "{parsed}");
+        }
+    }
+
+    /// Each spelling here was pasted into Windows PowerShell 5.1 in front
+    /// of a program that prints its arguments, and the program printed the
+    /// word on the left as one argument.
+    #[test]
+    fn a_powershell_word_survives_the_rebuilt_command_line() {
+        for (word, spelled) in [
+            // a double quote, alone and after a `\`
+            (r#"a"b"#, r#"'a\"b'"#),
+            (r#"a "b" c"#, r#"'a \"b\" c'"#),
+            (r#"a\"b"#, r#"'a\\\"b'"#),
+            (r#"a b"c d"#, r#"'a b\"c d'"#),
+            (r#"a "" b"#, r#"'a \"\" b'"#),
+            // a word PowerShell wraps in quotes ends in `\`
+            (r"C:\Program Files\", r"'C:\Program Files\\'"),
+            ("x\ty\\", "'x\ty\\\\'"),
+            // one it leaves unwrapped keeps its single `\`
+            (r"C:\dir;x\", r"'C:\dir;x\'"),
+            (r"C:\x\", r"C:\x\"),
+            (r"a\ b", r"'a\ b'"),
+            // the empty word
+            ("", r#"'""'"#),
+            // a word led by `-` that holds `.`
+            ("-a.b", "'-a.b'"),
+            ("-a=b.c", "'-a=b.c'"),
+            ("--a.b", "'--a.b'"),
+            ("-oServerAliveInterval=5", "-oServerAliveInterval=5"),
+            ("-a:b", "-a:b"),
+            // whitespace that all sits inside a pair of double quotes
+            (r#""a b""#, r#"'"""a b"""'"#),
+            (r#"x"y z"#, r#"'"x""y z"'"#),
+            (r#"x\"y z\"#, r#"'"x\\""y z\\"'"#),
+            (r#""a b" c"#, r#"'\"a b\" c'"#),
+            // the stop-parsing mark
+            ("--%", r#"'"--%"'"#),
+            ("--%x", "'--%x'"),
+            ("a%b", "'a%b'"),
+        ] {
+            assert_eq!(powershell_word(word), spelled, "{word}");
+        }
+    }
+
+    /// A value PowerShell keeps is quoted whatever it holds.
+    #[test]
+    fn a_powershell_string_is_always_quoted() {
+        assert_eq!(powershell_string("lazyvim"), "'lazyvim'");
+        assert_eq!(powershell_string("it's"), "'it''s'");
+        assert_eq!(powershell_string(r#"a"b"#), r#"'a"b'"#);
+        assert_eq!(powershell_string(""), "''");
+    }
 
     /// A resolved directory is spelled as its own unresolved spelling is, so
     /// the two name the directory alike wherever it has no link or short

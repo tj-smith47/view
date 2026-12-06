@@ -48,7 +48,7 @@ use view_native::config::{
 use view_tui::terminal::Term;
 use view_tui::tiers::CapsSource;
 
-use remote_target::{pill_host, remote_root, remote_spec, shell_word, split_remote_target};
+use remote_target::{local_word, pill_host, remote_root, remote_spec, split_remote_target};
 
 /// What this build calls itself, in `--version` and in its own startup
 /// diagnostics.
@@ -452,8 +452,8 @@ fn deny_incoherent_remote(cli: &Cli) -> Result<()> {
              piped content to the far side. Pipe into a local session \
              (`... | view -`), or send the content over first (`... | ssh \
              {} 'cat > /tmp/piped'`) and open it with `view --remote {}`.",
-            shell_word(split_remote_target(remote).destination),
-            shell_word(&format!(
+            local_word(split_remote_target(remote).destination),
+            local_word(&format!(
                 "{}:/tmp/piped",
                 split_remote_target(remote).destination
             ))
@@ -3998,6 +3998,25 @@ mod tests {
                 text.contains(expected),
                 "the refusal must name {expected}, got: {text}"
             );
+        }
+    }
+
+    // The two commands the refusal offers are typed into the shell of this
+    // machine, so each destination is a word of that shell: PowerShell
+    // reads a `,` as an array, a POSIX shell as text.
+    #[test]
+    fn the_stdin_refusal_quotes_its_commands_for_the_shell_of_this_machine() {
+        let cli = Cli::parse_from(["view", "--remote", "a,b", "-"]);
+        let text = deny_incoherent_remote(&cli)
+            .expect_err("a remote session has no descriptor to carry piped content")
+            .to_string();
+        let (host, target) = if cfg!(windows) {
+            ("ssh 'a,b' 'cat", "view --remote 'a,b:/tmp/piped'")
+        } else {
+            ("ssh a,b 'cat", "view --remote a,b:/tmp/piped")
+        };
+        for expected in [host, target] {
+            assert!(text.contains(expected), "expected {expected}, got: {text}");
         }
     }
 

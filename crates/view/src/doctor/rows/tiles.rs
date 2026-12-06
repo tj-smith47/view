@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use view_core::config::Source;
-use view_native::browser::detect::{notice, Detection};
+use view_native::browser::detect::{notice, Detection, WINDOWS_ABSENT};
 
 use super::super::facts::{Facts, Libmpv, MediaFacts};
 use super::super::{Part, Row, Section, Seen, Verdict};
@@ -183,6 +183,13 @@ pub(super) fn browser(facts: &Facts, detection: &Detection) -> Section {
                 "{}. {BROWSER_OFF}",
                 sentence(crate::browser::refusal(detection))
             )),
+        // nothing is searched for on Windows, so there is no browser to name
+        Detection::Absent {
+            reason: Some(reason),
+            ..
+        } if reason == WINDOWS_ABSENT => row(Verdict::Warn, "browser", "not available on Windows")
+            .from(from)
+            .hinted(format!("{}. {BROWSER_OFF}", sentence(reason.clone()))),
         _ => row(Verdict::Warn, "browser", "not found")
             .from(from)
             .hinted(format!(
@@ -212,7 +219,7 @@ mod tests {
     use std::path::PathBuf;
 
     use view_core::config::Source;
-    use view_native::browser::detect::{Detection, ROOT_REFUSAL};
+    use view_native::browser::detect::{Detection, ROOT_REFUSAL, WINDOWS_ABSENT};
 
     use super::super::super::facts::{Facts, Libmpv, MediaFacts};
     use super::super::super::{Row, Seen, Verdict};
@@ -495,6 +502,17 @@ mod tests {
             row.command.as_deref(),
             Some("[browser] binary = \"/usr/bin/chromium\"")
         );
+        let windows = browser_rows(Detection::Absent {
+            searched: Vec::new(),
+            reason: Some(WINDOWS_ABSENT.to_owned()),
+        });
+        let row = labelled(&windows, "browser");
+        assert_eq!(
+            (row.value.as_str(), row.verdict, row.command.as_deref()),
+            ("not available on Windows", Some(Verdict::Warn), None)
+        );
+        let hint = row.hint.as_deref().unwrap();
+        assert!(hint.contains("[browser] enabled = false"), "{hint}");
         let found = browser_rows(Detection::Found {
             path: PathBuf::from("/usr/bin/chromium"),
             confinement: None,

@@ -129,6 +129,11 @@ jobs:
       - name: Install libmpv and ffmpeg (linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libmpv2 ffmpeg
+      # `task lint:cross` builds the view crate for x86_64-pc-windows-gnu,
+      # and ring's build script needs that target's C compiler
+      - name: Install mingw-w64 (linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y gcc-mingw-w64-x86-64
 
       # A bash-only-visible nvim (POSIX-style GITHUB_PATH entry) passes the
       # bash check above but is invisible to CreateProcessW, which is how the

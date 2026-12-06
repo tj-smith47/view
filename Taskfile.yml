@@ -88,6 +88,12 @@ tasks:
       # other leg compiles: the job object, and the process-table probe
       - rustup target add x86_64-pc-windows-msvc
       - cargo clippy -p view-core -p view-engine -p view-tui -p view-proc -p view-test-support --lib --target x86_64-pc-windows-msvc -- -D warnings
+      # the view crate reaches ring through view-ai, so it takes the gnu
+      # target, whose C compiler (mingw-w64) a Linux host can install. The
+      # doctor and the command line live in this crate, and a unix-only
+      # item named there once reached the Windows leg uncompiled.
+      - rustup target add x86_64-pc-windows-gnu
+      - cargo clippy -p view --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 
   test:
     desc: Run the full test suite (requires nvim >= 0.11 on PATH)

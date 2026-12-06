@@ -1,5 +1,5 @@
 //! The browser tile's runner: the answer each of the tile's calls gets,
-//! the Chromium child that draws the page ([`run`]), and the Chrome
+//! the Chromium child that draws the page (`run`, on unix), and the Chrome
 //! DevTools Protocol messages view exchanges with it over the
 //! `--remote-debugging-pipe` transport, including the mapping from view's
 //! key notation and cell coordinates to the page's input events.
@@ -151,8 +151,8 @@ pub(crate) fn answer(call: BrowserCall, _loop_tx: Option<LoopSender>) -> Option<
 }
 
 /// Stops the tile's browser when dropped, on every way out of the loop,
-/// waiting up to [`STOP_BOUND`] for it and every browser stopped before it
-/// to be reaped and their profiles removed.
+/// waiting on unix up to `STOP_BOUND` for it and every browser stopped
+/// before it to be reaped and their profiles removed.
 pub(crate) struct StopsTheBrowser;
 
 impl Drop for StopsTheBrowser {
@@ -170,13 +170,11 @@ impl Drop for StopsTheBrowser {
 /// The browser the tile would drive with `configured` as `[browser]
 /// binary`, searched for the way [`detection_in`] searches with this
 /// process's `PATH`, home directory and user.
+#[cfg(unix)]
 pub(crate) fn detection(configured: Option<&Path>) -> Detection {
     let path_var = std::env::var_os("PATH");
     let home = std::env::home_dir();
-    #[cfg(unix)]
     let euid_is_root = rustix::process::geteuid().is_root();
-    #[cfg(not(unix))]
-    let euid_is_root = false;
     detection_in(
         configured,
         path_var.as_deref(),

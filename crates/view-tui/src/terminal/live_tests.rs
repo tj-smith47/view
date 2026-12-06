@@ -1,7 +1,12 @@
 //! A video playing in a tile, painted through [`Term`]: the bytes the
 //! live-tile bench rows read a tile and its frames from, and the bench
 //! taps' attribution of the frames it draws.
+//!
+//! Unix only, as the bench's live-tile rows are: their readers and the
+//! taps channel exist there alone, and the full tier sends a frame by file
+//! only where the system's temporary directory is one a terminal reads.
 
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
@@ -151,7 +156,6 @@ fn pass_over(term: &mut Term, model: &mut Model, surface: &Surface) -> Vec<u8> {
 /// frame's pixels by file after them. The bench rows' readers find the
 /// tile in those cells and count one transmission per frame, none for a
 /// pass that draws no new frame, and no tile on a screen without one.
-#[cfg(unix)]
 #[test]
 fn the_bench_rows_find_the_tile_and_count_its_frames_in_the_full_tiers_bytes() {
     use view_bench::scenarios::live_tile::{tile_drawn, Transmits};
@@ -213,7 +217,7 @@ fn the_bench_rows_find_the_tile_and_count_its_frames_in_the_full_tiers_bytes() {
 /// alone is announced; one that also carries grid damage, one that adds a
 /// toast on a row the picture covers, and one that changes nothing are
 /// not.
-#[cfg(all(unix, feature = "bench-taps"))]
+#[cfg(feature = "bench-taps")]
 #[test]
 fn only_a_frame_that_advances_the_stream_and_changes_nothing_beside_it_is_a_live_paint() {
     for windowed in [false, true] {

@@ -130,7 +130,14 @@ mod tests {
             .map(|path| {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let production = source.split("\n#[cfg(test)]\nmod ").next().unwrap_or("");
-                let file = path.strip_prefix(&root).unwrap().display().to_string();
+                // spelled with `/` on every host, as the table spells it
+                let file = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
                 (file, production.to_owned())
             })
             .collect()

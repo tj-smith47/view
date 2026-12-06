@@ -507,14 +507,19 @@ mod tests {
         let dir = scratch("configured-missing");
         let path = path_of(&[&dir]);
         let missing = dir.join("no/such/chrome");
-        let mut cases = vec![missing.clone(), PathBuf::from("not-on-path-chrome")];
+        let folder = dir.join("plain");
+        std::fs::create_dir_all(&folder).unwrap();
+        let cases = vec![missing.clone(), PathBuf::from("not-on-path-chrome"), folder];
+        // an execute bit is a unix permission, so only there can a file
+        // exist and still not run
         #[cfg(unix)]
-        {
+        let cases = {
+            let mut cases = cases;
             let unrunnable_file = dir.join("plain/chrome");
             unrunnable(&unrunnable_file);
             cases.push(unrunnable_file);
-            cases.push(dir.join("plain"));
-        }
+            cases
+        };
         for named in cases {
             let found = detect_on(false, Some(&named), Some(&path), &[], false);
             assert!(

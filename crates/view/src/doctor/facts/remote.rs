@@ -9,7 +9,7 @@ use view_engine::process::{EngineConfig, RemoteSpec, DEFAULT_HANDSHAKE_TIMEOUT};
 use view_native::config::ResolvedConfig;
 
 use crate::remote_guard::{FarRun, SSH_CLIENT_FAILURE};
-use crate::remote_target::{by_hand, shell_word};
+use crate::remote_target::{by_hand, local_word};
 
 use super::{Chosen, EngineVersion};
 
@@ -20,7 +20,13 @@ pub(crate) const PLAIN_BOUND: Duration = DEFAULT_HANDSHAKE_TIMEOUT;
 /// How long the far machine is given to answer: the time a session started
 /// with `--detachable` or `--session` gives its far launch, the longest any
 /// session waits, so a host some session reaches is never reported silent.
+#[cfg(unix)]
 pub(crate) const FAR_BOUND: Duration = view_engine::sessions::far_launch_within(PLAIN_BOUND);
+
+/// How long the far machine is given to answer: [`PLAIN_BOUND`], since
+/// Windows starts no detachable session and so no far launch.
+#[cfg(not(unix))]
+pub(crate) const FAR_BOUND: Duration = PLAIN_BOUND;
 
 /// How much of the far editor's answer is read. Its version is on the first
 /// line, after whatever a login banner prints.
@@ -122,7 +128,7 @@ fn far(spec: &RemoteSpec, chosen: Chosen, asked: Option<(FarAnswer, Duration)>) 
         flags.push_str(&format!(" --ssh-port {port}"));
     }
     for opt in &spec.extra_ssh_opts {
-        flags.push_str(&format!(" --ssh-opt {}", shell_word(opt)));
+        flags.push_str(&format!(" --ssh-opt {}", local_word(opt)));
     }
     let (answer, took) = asked.unzip();
     FarFacts {
@@ -195,6 +201,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/test-fixtures")
@@ -206,6 +213,7 @@ mod tests {
     /// A host reached through the committed client `ssh`, whose editor is
     /// the committed fixture `editor` or, where no fixture has the name,
     /// the name as given.
+    #[cfg(unix)]
     fn host(ssh: &str, editor: &str) -> RemoteSpec {
         let editor = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/test-fixtures")
@@ -355,10 +363,15 @@ mod tests {
     #[test]
     fn the_far_bound_is_the_longest_a_session_waits() {
         assert_eq!(PLAIN_BOUND, DEFAULT_HANDSHAKE_TIMEOUT);
-        assert_eq!(
-            FAR_BOUND,
-            view_engine::sessions::far_launch_within(DEFAULT_HANDSHAKE_TIMEOUT)
-        );
-        assert!(FAR_BOUND > PLAIN_BOUND);
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                FAR_BOUND,
+                view_engine::sessions::far_launch_within(DEFAULT_HANDSHAKE_TIMEOUT)
+            );
+            assert!(FAR_BOUND > PLAIN_BOUND);
+        }
+        #[cfg(not(unix))]
+        assert_eq!(FAR_BOUND, PLAIN_BOUND);
     }
 }

@@ -13,7 +13,7 @@ use super::facts::{
     TerminalFacts, ENGINE_PIN, MODIFIER_KEY,
 };
 use super::{Part, Report, Row, Section, Seen, Verdict};
-use crate::remote_target::shell_word;
+use crate::remote_target::{local_line, local_word};
 
 mod agent;
 mod remote;
@@ -183,18 +183,66 @@ fn tilde(path: &Path, home: Option<&Path>) -> String {
     let home = home.filter(|home| home.parent().is_some());
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Some(rest) => format!("~/{}", rest.display()),
+        Some(rest) => after_tilde(&rest.display().to_string(), cfg!(windows)),
         None => path.display().to_string(),
     }
 }
 
-/// `path`, as [`tilde`] writes it, as one word a POSIX shell reads back
-/// unchanged with its leading `~` still expanded.
-fn path_word(path: &str) -> String {
+/// `rest`, a path below the home directory, written after `~`. On Windows
+/// the separator after `~` is `\` unless `rest` is itself written with
+/// `/`, so a native path reads `~\AppData\Local` throughout and a file in
+/// the home directory reads `~\nvim.exe`.
+fn after_tilde(rest: &str, windows: bool) -> String {
+    let separator = if windows && !rest.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    format!("~{separator}{rest}")
+}
+
+/// The line that runs `editor`, a command already quoted for the shell,
+/// under the profile `appname`. A POSIX shell sets the variable for that
+/// one command. PowerShell has no such form, so its line sets the
+/// variable, runs the editor and removes the variable again.
+fn profile_line(appname: &str, editor: &str, windows: bool) -> String {
+    if windows {
+        format!(
+            "$env:NVIM_APPNAME = {}; {editor}; Remove-Item Env:NVIM_APPNAME",
+            view_core::path::powershell_string(appname)
+        )
+    } else {
+        format!(
+            "NVIM_APPNAME={} {editor}",
+            view_core::path::shell_word(appname)
+        )
+    }
+}
+
+/// `path` as one word of a command line a person types. Elsewhere it is
+/// written as [`tilde`] writes it, its leading `~` left for a POSIX shell
+/// to expand. On Windows it is written whole and quoted for PowerShell,
+/// which hands a program a `~` unexpanded.
+fn path_arg(path: &Path, home: Option<&Path>) -> String {
+    if cfg!(windows) {
+        return local_word(&path.display().to_string());
+    }
+    let path = tilde(path, home);
     match path.strip_prefix("~/") {
-        Some(rest) => format!("~/{}", shell_word(rest)),
-        None if path == "~" => path.to_owned(),
-        None => shell_word(path),
+        Some(rest) => format!("~/{}", local_word(rest)),
+        None if path == "~" => path,
+        None => local_word(&path),
+    }
+}
+
+/// The line that removes the environment variable `name` for the rest of
+/// the shell a person types into: PowerShell's on Windows, a POSIX shell's
+/// elsewhere.
+fn unset_line(name: &str) -> String {
+    if cfg!(windows) {
+        format!("Remove-Item Env:{name}")
+    } else {
+        format!("unset {name}")
     }
 }
 
@@ -326,18 +374,21 @@ fn engine_section(facts: &Facts, engine: &EngineFacts) -> Section {
         engine
             .version
             .as_ref()
-            .map(|version| version_row(engine.chosen, version, &program)),
+            .map(|version| version_row(engine.chosen, version, &path_arg(&engine.program, home))),
     );
     if let Some(path) = engine
         .path_nvim
         .as_ref()
         .filter(|path| engine.chosen != Chosen::Path && engine.found.as_ref() != Some(*path))
     {
-        let path = tilde(path, home);
         rows.push(
-            row(Verdict::Note, "nvim on PATH", format!("{path}, not used"))
-                .hinted("to run this one:")
-                .run(format!("view --nvim-bin {}", path_word(&path))),
+            row(
+                Verdict::Note,
+                "nvim on PATH",
+                format!("{}, not used", tilde(path, home)),
+            )
+            .hinted("to run this one:")
+            .run(format!("view --nvim-bin {}", path_arg(path, home))),
         );
     }
     // a remote editor runs under the far machine's own `NVIM_APPNAME`
@@ -404,7 +455,7 @@ fn missing_editor(facts: &Facts, engine: &EngineFacts, program: &str) -> Row {
                 .hinted(format!(
                     "{variable} {names}. Correct {what}, or unset it to run nvim from PATH:"
                 ))
-                .run(format!("unset {variable}"))
+                .run(unset_line(&variable))
         }
         Chosen::Named(Source::File) => {
             let file = match &facts.config.file {
@@ -430,7 +481,7 @@ fn missing_editor(facts: &Facts, engine: &EngineFacts, program: &str) -> Row {
 }
 
 /// The row for the version the editor `chosen` picked reported, or why it
-/// reported none.
+/// reported none, `program` being the editor as a word of a command line.
 fn version_row(
     chosen: Chosen,
     version: &Result<super::facts::EngineVersion, StartFailure>,
@@ -481,7 +532,7 @@ fn version_row(
                     "{}. See whether it starts on its own:",
                     failure.error
                 ))
-                .run(format!("{} --version", path_word(program)))
+                .run(local_line(&[program.to_owned(), "--version".to_owned()]))
         }
     }
 }
@@ -659,13 +710,11 @@ fn try_section(facts: &Facts) -> Section {
     // a far machine's paths are its own, so no `~` stands for this
     // machine's home in them
     let nvim_bin = match (far(facts), &facts.engine) {
-        (Some(far), _) => named(far.chosen).then(|| shell_word(&far.editor)),
+        (Some(far), _) => named(far.chosen).then(|| local_word(&far.editor)),
         (None, Some(engine)) if remote.is_some() => {
-            named(engine.chosen).then(|| shell_word(&engine.program.display().to_string()))
+            named(engine.chosen).then(|| local_word(&engine.program.display().to_string()))
         }
-        (None, Some(engine)) => {
-            named(engine.chosen).then(|| path_word(&tilde(&engine.program, home)))
-        }
+        (None, Some(engine)) => named(engine.chosen).then(|| path_arg(&engine.program, home)),
         (None, None) => None,
     };
     let flags = format!(
@@ -675,7 +724,7 @@ fn try_section(facts: &Facts) -> Section {
     );
     // a remote session's faults are told apart on the same machine
     let on_host = |command: &str| match remote {
-        Some(host) => format!("{command} --remote {}{flags}", shell_word(host)),
+        Some(host) => format!("{command} --remote {}{flags}", local_word(host)),
         None => format!("{command}{flags}"),
     };
     let mut rows = vec![suggestion(
@@ -688,10 +737,10 @@ fn try_section(facts: &Facts) -> Section {
         .and_then(|e| e.found.as_ref())
         .filter(|_| remote.is_none())
     {
-        let editor = path_word(&tilde(found, home));
+        let editor = local_line(&[path_arg(found, home)]);
         let command = match key(facts, "engine.appname") {
             Some(profile) if profile.value != "nvim" => {
-                format!("NVIM_APPNAME={} {editor}", shell_word(&profile.value))
+                profile_line(&profile.value, &editor, cfg!(windows))
             }
             _ => editor,
         };
@@ -1272,7 +1321,13 @@ mod tests {
                 .starts_with("VIEW_ENGINE_NVIM_BIN names a file that is not there."),
             "{env:?}"
         );
-        assert_eq!(env.command.as_deref(), Some("unset VIEW_ENGINE_NVIM_BIN"));
+        assert_eq!(
+            env.command.as_deref(),
+            Some(cfg_str(
+                "unset VIEW_ENGINE_NVIM_BIN",
+                "Remove-Item Env:VIEW_ENGINE_NVIM_BIN"
+            ))
+        );
         let file = missing(Chosen::Named(Source::File), "/opt/nvim");
         assert!(
             file.hint.as_deref().unwrap().starts_with(
@@ -1323,7 +1378,7 @@ mod tests {
         );
         assert_eq!(
             closed.command.as_deref(),
-            Some("~/.local/view/libexec/view/nvim --version")
+            Some(as_printed_here("~/.local/view/libexec/view/nvim --version").as_str())
         );
     }
 
@@ -1779,12 +1834,23 @@ mod tests {
     }
 
     /// A local editor named with --nvim-bin stays on every Try line, and
-    /// every path a printed command carries is one shell word that keeps
-    /// its `~`.
+    /// every path a printed command carries is one word of the shell a
+    /// person types into: keeping its `~` for a POSIX shell, and whole for
+    /// PowerShell, which expands no `~` in a program's argument.
     #[test]
     fn the_try_lines_keep_a_named_editor_and_quote_every_path() {
         let mut facts = sample();
         let editor = under_home("my bin/nvim");
+        let quoted = if cfg!(windows) {
+            format!("'{}'", editor.display())
+        } else {
+            "~/'my bin/nvim'".to_owned()
+        };
+        let run = if cfg!(windows) {
+            format!("& {quoted}")
+        } else {
+            quoted.clone()
+        };
         facts.engine = facts.engine.map(|engine| EngineFacts {
             chosen: Chosen::Named(Source::Flag),
             program: editor.clone(),
@@ -1798,24 +1864,123 @@ mod tests {
         assert_eq!(
             commands,
             [
-                "view --clean --nvim-bin ~/'my bin/nvim'",
-                "~/'my bin/nvim'",
-                "view --single-grid --nvim-bin ~/'my bin/nvim'"
+                format!("view --clean --nvim-bin {quoted}"),
+                run,
+                format!("view --single-grid --nvim-bin {quoted}")
             ]
         );
-        assert_eq!(path_word("~"), "~");
-        assert_eq!(path_word("/opt/a;b"), "'/opt/a;b'");
+        let home = Some(Path::new(HOME));
+        assert_eq!(path_arg(Path::new(HOME), home), cfg_str("~", HOME));
+        assert_eq!(path_arg(Path::new("/opt/a;b"), home), "'/opt/a;b'");
+    }
+
+    /// The profile line quotes the name on both shells' terms, and the
+    /// PowerShell one, which cannot set a variable for one command alone,
+    /// removes it once the editor has left.
+    #[test]
+    fn the_profile_line_quotes_the_name_and_leaves_no_variable_behind() {
+        let editor = r"C:\tools\nvim.exe";
+        assert_eq!(
+            profile_line("lazyvim", editor, true),
+            r"$env:NVIM_APPNAME = 'lazyvim'; C:\tools\nvim.exe; Remove-Item Env:NVIM_APPNAME"
+        );
+        assert_eq!(
+            profile_line("it's", editor, true),
+            r"$env:NVIM_APPNAME = 'it''s'; C:\tools\nvim.exe; Remove-Item Env:NVIM_APPNAME"
+        );
+        assert_eq!(
+            profile_line("lazyvim", "~/bin/nvim", false),
+            "NVIM_APPNAME=lazyvim ~/bin/nvim"
+        );
+        assert_eq!(
+            profile_line("it's", "~/bin/nvim", false),
+            r"NVIM_APPNAME='it'\''s' ~/bin/nvim"
+        );
+    }
+
+    /// The Try section prints the profile line for a profile that is not
+    /// the default one, in the shell a person types into here.
+    #[test]
+    fn a_named_profile_reaches_the_line_that_runs_the_editor_alone() {
+        let mut facts = sample();
+        for row in &mut facts.config.keys {
+            if row.name == "engine.appname" {
+                row.value = "lazyvim".to_owned();
+            }
+        }
+        let commands: Vec<String> = section(&report(&facts, None), "Try")
+            .iter()
+            .filter(|row| row.label == "your config without view:")
+            .filter_map(|row| row.command.clone())
+            .collect();
+        let editor = facts.engine.as_ref().and_then(|e| e.found.clone()).unwrap();
+        let home = Some(Path::new(HOME));
+        assert_eq!(
+            commands,
+            [profile_line(
+                "lazyvim",
+                &path_arg(&editor, home),
+                cfg!(windows)
+            )]
+        );
+        assert!(commands[0].contains(cfg_str("=lazyvim ", "= 'lazyvim'; ")));
+    }
+
+    /// A Windows path below the home directory is written with `\` after
+    /// the `~`, a file in the home directory itself included.
+    #[test]
+    fn a_path_under_the_home_keeps_one_separator_throughout() {
+        assert_eq!(after_tilde("nvim.exe", true), r"~\nvim.exe");
+        assert_eq!(after_tilde(r"AppData\Local", true), r"~\AppData\Local");
+        assert_eq!(after_tilde("a/b", true), "~/a/b");
+        assert_eq!(after_tilde("nvim", false), "~/nvim");
+        assert_eq!(after_tilde(r"odd\name", false), r"~/odd\name");
+    }
+
+    /// `text`, written for a POSIX shell, as the report prints it here: on
+    /// Windows a command names the bundled editor by its whole path, since
+    /// PowerShell hands a program a `~` unexpanded, and a file in the home
+    /// directory itself is written `~\view.log`.
+    fn as_printed_here(text: &str) -> String {
+        let bundled = "~/.local/view/libexec/view/nvim";
+        if cfg!(windows) {
+            let whole = under_home(".local/view/libexec/view/nvim");
+            text.replace(
+                &format!("    {bundled}\n"),
+                &format!("    {}\n", whole.display()),
+            )
+            .replace(
+                &format!("{bundled} --version"),
+                &format!("{} --version", whole.display()),
+            )
+            .replace("~/view.log", r"~\view.log")
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// `unix` where this test runs on unix, `windows` where it runs on
+    /// Windows.
+    fn cfg_str<'a>(unix: &'a str, windows: &'a str) -> &'a str {
+        if cfg!(windows) {
+            windows
+        } else {
+            unix
+        }
     }
 
     #[test]
     fn a_live_report_for_fixed_facts_prints_as_pinned() {
-        assert_eq!(text(&report(&session_sample(), None)), SESSION_SAMPLE);
+        assert_eq!(
+            text(&report(&session_sample(), None)),
+            as_printed_here(SESSION_SAMPLE)
+        );
     }
 
     #[test]
     fn a_report_for_fixed_facts_prints_as_pinned() {
         let printed = text(&report(&sample(), None));
-        assert_eq!(printed, SAMPLE);
+        assert_eq!(printed, as_printed_here(SAMPLE));
         // the example in the features note is a line a person writes, so it
         // stands whole on a line of its own
         assert!(

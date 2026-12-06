@@ -857,6 +857,8 @@ enum DetachTarget {
 
 impl DetachTarget {
     /// The line the shell is shown once view has left this server running.
+    /// Its command is quoted for a POSIX shell: a detachable session and a
+    /// socket connection exist on unix alone, so no Windows shell reads it.
     fn detached_note(&self) -> String {
         match self {
             Self::Session(name) => format!(
