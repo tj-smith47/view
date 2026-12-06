@@ -1,5 +1,5 @@
 //! What `view doctor` asks tmux: whether the server view runs under passes a
-//! copy on to the terminal attached to it.
+//! copy and a picture on to the terminal attached to it.
 //!
 //! Inside tmux 3.2 or later view copies through `tmux load-buffer -w`, which
 //! reaches the terminal typed in last, when tmux knows it takes a copy,
@@ -16,13 +16,19 @@ use std::time::Duration;
 /// How long tmux is given to answer, and the display's clipboard to open.
 pub(crate) const TMUX_BOUND: Duration = Duration::from_secs(2);
 
-/// The format tmux expands once: its version, the setting, the terminal of
-/// view's pane and the terminal of the client a copy goes to.
-const SERVER_FORMAT: &str = "#{version}|#{set-clipboard}|#{pane_tty}|#{client_tty}";
+/// The format tmux expands once: its version, the clipboard setting, the
+/// terminal of view's pane, the terminal of the client a copy goes to, the
+/// passthrough setting of view's pane, `focus-events` and the session of
+/// view's pane.
+const SERVER_FORMAT: &str = "#{version}|#{set-clipboard}|#{pane_tty}|#{client_tty}|\
+                             #{allow-passthrough}|#{focus-events}|#{session_id}";
 
-/// The format tmux expands for each client showing the session: its
-/// device, its terminal and the features tmux knows that terminal has.
-const CLIENT_FORMAT: &str = "#{client_tty}|#{client_termname}|#{client_termfeatures}";
+/// The format tmux expands for each client on the server: its device, its
+/// terminal, the features tmux knows that terminal has, the session it
+/// shows and the name the terminal gave itself, last since a name may hold
+/// any character.
+const CLIENT_FORMAT: &str =
+    "#{client_tty}|#{client_termname}|#{client_termfeatures}|#{session_id}|#{client_termtype}";
 
 /// What tmux answered about passing a copy on, beside where else a copy in
 /// view goes.
@@ -61,8 +67,15 @@ pub(crate) enum TmuxAnswer {
         /// The terminal of the client a copy through tmux goes to, the one
         /// typed in last, empty where tmux named none.
         receiver: String,
-        /// Each client showing the session, none for a detached one.
+        /// Each client on the server.
         clients: Vec<TmuxClient>,
+        /// `allow-passthrough` for view's pane as tmux wrote it: `on`,
+        /// `all` or `off`, empty from a tmux that does not know it.
+        passthrough: String,
+        /// `focus-events` as tmux wrote it: `on` or `off`.
+        focus_events: String,
+        /// The session of view's pane, as `#{session_id}` expands.
+        session: String,
     },
     /// tmux exited with success and wrote nothing.
     Empty,
@@ -87,7 +100,23 @@ pub(crate) struct TmuxClient {
     /// `None` where tmux reports no features at all, as tmux before 3.2
     /// does.
     pub(crate) takes_copy: Option<bool>,
+    /// The name the terminal gave itself, as tmux keeps it, empty where
+    /// tmux knows none.
+    pub(crate) termtype: String,
+    /// The session the client shows, as `#{session_id}` expands.
+    pub(crate) session: String,
+    /// What that name and the colours tmux writes the terminal say about
+    /// pictures.
+    pub(crate) pictures: view_core::model::TmuxClient,
 }
+
+/// A client tmux names nothing about, for tests that read no pictures.
+#[cfg(test)]
+pub(crate) const NO_PICTURES: view_core::model::TmuxClient = view_core::model::TmuxClient {
+    name: view_core::model::ClientName::Unnamed,
+    foreground: false,
+    underline: false,
+};
 
 /// tmux's clipboard setting, read through `var`, the environment, only
 /// when `TMUX` says this process runs inside tmux.
@@ -139,26 +168,23 @@ fn opens_within(open: impl FnOnce() -> bool + Send + 'static, bound: Duration) -
     rx.recv_timeout(bound).unwrap_or(false)
 }
 
-/// `program`'s answer to the clipboard read, ended at `bound`: the
-/// server's version and `set-clipboard`, the terminal of `pane` and of the
-/// client a copy goes to, then one line per client showing the session
-/// `pane` belongs to, in one call. Without a pane, every client of the
-/// server.
+/// `program`'s answer to the tmux read, ended at `bound` and kept to
+/// [`crate::clipboard::tmux::PICTURES_CAP`]: the server's version and
+/// settings, the terminal of `pane` and of the client a copy goes to, then
+/// one line per client on the server, then what tmux writes to each
+/// client's terminal, in one call.
 fn ask(program: &Path, pane: Option<&std::ffi::OsStr>, bound: Duration) -> TmuxAnswer {
     let mut command = Command::new(program);
     command.args(["display-message", "-p"]);
     if let Some(pane) = pane {
         command.arg("-t").arg(pane);
     }
-    command.args([SERVER_FORMAT, ";", "list-clients"]);
-    if let Some(pane) = pane {
-        command.arg("-t").arg(pane);
-    }
     command
-        .args(["-F", CLIENT_FORMAT])
+        .args([SERVER_FORMAT, ";", "list-clients", "-F", CLIENT_FORMAT])
+        .args([";", "show-messages", "-T"])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
-    match view_proc::output_within(command, bound) {
+    match view_proc::output_within_capped(command, bound, crate::clipboard::tmux::PICTURES_CAP) {
         Ok(Some(output)) if output.status.success() => parse(&output.stdout),
         Ok(Some(output)) => TmuxAnswer::Failed(output.status.to_string()),
         Ok(None) => TmuxAnswer::NoAnswer,
@@ -167,11 +193,13 @@ fn ask(program: &Path, pane: Option<&std::ffi::OsStr>, bound: Duration) -> TmuxA
     }
 }
 
-/// The answer tmux wrote: the version, the setting and the two terminals on
-/// the first line, a client on each line after it.
+/// The answer tmux wrote: the version, the settings and the two terminals
+/// on the first line, a client on each line after it, then
+/// `show-messages -T`.
 fn parse(stdout: &[u8]) -> TmuxAnswer {
     let text = String::from_utf8_lossy(stdout);
-    let mut lines = text.lines();
+    let (head, terminals) = crate::clipboard::tmux::split_terminals(&text);
+    let mut lines = head.into_iter();
     let Some(first) = lines.next().filter(|line| !line.trim().is_empty()) else {
         return TmuxAnswer::Empty;
     };
@@ -184,17 +212,23 @@ fn parse(stdout: &[u8]) -> TmuxAnswer {
     let clients = lines
         .filter(|line| !line.is_empty())
         .map(|line| {
-            let parts: Vec<&str> = line.splitn(3, '|').collect();
-            let (tty, terminal, features) = match parts.as_slice() {
-                [tty, terminal, features] => (*tty, *terminal, *features),
-                [terminal, features] => ("", *terminal, *features),
-                _ => ("", line, ""),
+            let parts: Vec<&str> = line.splitn(5, '|').collect();
+            let (tty, terminal, features, session, termtype) = match parts.as_slice() {
+                [tty, terminal, features, session, termtype] => {
+                    (*tty, *terminal, *features, *session, *termtype)
+                }
+                [tty, terminal, features] => (*tty, *terminal, *features, "", ""),
+                [terminal, features] => ("", *terminal, *features, "", ""),
+                _ => ("", line, "", "", ""),
             };
             TmuxClient {
                 tty: tty.to_owned(),
                 terminal: terminal.to_owned(),
                 takes_copy: (!features.is_empty())
                     .then(|| features.split(',').any(|feature| feature == "clipboard")),
+                termtype: termtype.to_owned(),
+                session: session.to_owned(),
+                pictures: crate::clipboard::tmux::client(termtype, tty, &terminals),
             }
         })
         .collect();
@@ -204,12 +238,21 @@ fn parse(stdout: &[u8]) -> TmuxAnswer {
         pane_tty: field(2).trim().to_owned(),
         receiver: field(3).trim().to_owned(),
         clients,
+        passthrough: field(4).trim().to_owned(),
+        // a flag option, which a format expands to 1 or 0
+        focus_events: match field(5).trim() {
+            "1" => "on".to_owned(),
+            "0" => "off".to_owned(),
+            other => other.to_owned(),
+        },
+        session: field(6).trim().to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use view_core::model::ClientName;
 
     fn answered(version: &str, clipboard: &str, clients: &[(&str, Option<bool>)]) -> TmuxAnswer {
         TmuxAnswer::Answered {
@@ -223,8 +266,14 @@ mod tests {
                     tty: String::new(),
                     terminal: (*terminal).to_owned(),
                     takes_copy: *takes_copy,
+                    termtype: String::new(),
+                    session: String::new(),
+                    pictures: crate::doctor::facts::NO_PICTURES,
                 })
                 .collect(),
+            passthrough: String::new(),
+            focus_events: String::new(),
+            session: String::new(),
         }
     }
 
@@ -270,6 +319,9 @@ mod tests {
             tty: tty.to_owned(),
             terminal: terminal.to_owned(),
             takes_copy,
+            termtype: String::new(),
+            session: String::new(),
+            pictures: crate::doctor::facts::NO_PICTURES,
         };
         assert_eq!(
             parse(
@@ -285,7 +337,81 @@ mod tests {
                     client("/dev/pts/4", "xterm-256color", Some(true)),
                     client("/dev/pts/5", "vt100", Some(false)),
                 ],
+                passthrough: String::new(),
+                focus_events: String::new(),
+                session: String::new(),
             }
+        );
+    }
+
+    #[test]
+    #[allow(clippy::panic)]
+    fn focus_events_is_read_as_the_flag_tmux_expands_it_to() {
+        for (flag, word) in [("1", "on"), ("0", "off")] {
+            let line = format!("3.7c|external|/dev/pts/3|/dev/pts/4|on|{flag}|$0\n");
+            let TmuxAnswer::Answered { focus_events, .. } = parse(line.as_bytes()) else {
+                panic!("{line}");
+            };
+            assert_eq!(focus_events, word);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::panic)]
+    fn the_answer_names_the_settings_and_what_tmux_writes_each_client() {
+        let answer = parse(
+            b"3.7c|external|/dev/pts/3|/dev/pts/4|on|off|$0\n\
+              /dev/pts/4|xterm-kitty|clipboard|$0|kitty(0.45.0)\n\
+              /dev/pts/5|xterm-256color|clipboard|$1|WezTerm 2024|odd\n\
+              Terminal 0: xterm-kitty for /dev/pts/4, flags=0x30:\n \
+              210: setrgbf: (string) x\n 211: Setulc: (string) y\n\
+              Terminal 1: xterm-256color for /dev/pts/5, flags=0x31:\n \
+              199: RGB: [missing]\n 211: Setulc: [missing]\n",
+        );
+        let TmuxAnswer::Answered {
+            passthrough,
+            focus_events,
+            session,
+            clients,
+            ..
+        } = &answer
+        else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(
+            (
+                passthrough.as_str(),
+                focus_events.as_str(),
+                session.as_str()
+            ),
+            ("on", "off", "$0")
+        );
+        let read: Vec<_> = clients
+            .iter()
+            .map(|c| (c.termtype.as_str(), c.session.as_str(), c.pictures))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (
+                    "kitty(0.45.0)",
+                    "$0",
+                    view_core::model::TmuxClient {
+                        name: ClientName::Draws,
+                        foreground: true,
+                        underline: true,
+                    }
+                ),
+                (
+                    "WezTerm 2024|odd",
+                    "$1",
+                    view_core::model::TmuxClient {
+                        name: ClientName::Refused,
+                        foreground: false,
+                        underline: false,
+                    }
+                ),
+            ]
         );
     }
 

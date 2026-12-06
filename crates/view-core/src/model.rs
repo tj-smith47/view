@@ -270,6 +270,12 @@ pub struct Model {
     /// Whether this build can play media in a tile, found once at startup.
     /// While it is false every play lends the terminal to the player.
     pub media_pane_available: bool,
+    /// How many times the terminal has said view's window gained focus,
+    /// which the frontend reads to draw the pictures on screen again.
+    pub focus_gains: u64,
+    /// Whether view's window has focus, false from a focus-out report until
+    /// the next focus-in. True where the terminal reports no focus.
+    pub focused: bool,
     /// `[browser] enabled` and `[browser] home`, set once at startup.
     pub browser: crate::native::browser_view::BrowserConfig,
     /// Every listed buffer, as the bridge's `buffers` trigger last
@@ -511,6 +517,8 @@ impl Model {
             remote_root: None,
             open: crate::native::open::OpenConfig::default(),
             media_pane_available: false,
+            focus_gains: 0,
+            focused: true,
             browser: crate::native::browser_view::BrowserConfig::default(),
             buffers: Vec::new(),
             tabline_shows: crate::native::pill::TablineShows::default(),
@@ -2242,7 +2250,10 @@ mod rows;
 mod window_status;
 
 pub use buffers::{reopen_order, unsaved_files, unsaved_without_swap, BufferEntry};
-pub use caps::{TermCaps, Tier, ASSUMED_CELL_PX, HALF_BLOCK_PX};
+pub use caps::{
+    tmux_pictures, ClientName, TermCaps, Tier, TmuxClient, TmuxClients, TmuxGraphics, TmuxPictures,
+    ASSUMED_CELL_PX, HALF_BLOCK_PX,
+};
 pub use held::RESTART_LAYOUT_HOLD;
 pub use image::DecodedImage;
 pub use live::{fit_pixels, LiveFrame, LIVE_BASE64_BUDGET, MAX_LIVE_PIXELS};

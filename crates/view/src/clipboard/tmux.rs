@@ -11,11 +11,20 @@
 //!
 //! [`route`] is the one rule for whether a copy goes this way, and `view
 //! doctor`'s tmux row reads it too.
+//!
+//! Pictures reach the terminal behind tmux wrapped for tmux to pass on.
+//! [`client`] reads what tmux says about one attached terminal: the name it
+//! gave tmux, and from `show-messages -T` whether tmux writes it the two
+//! colours a placeholder cell carries. [`Tmux::pictures`] reads every
+//! client on the server in one call, for
+//! [`view_core::model::tmux_pictures`] to decide from.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+use view_core::model::{ClientName, TmuxClient, TmuxClients};
 
 use crate::osc52::Osc52Job;
 
@@ -35,6 +44,120 @@ const REFRESH_WAIT: Duration = Duration::from_millis(50);
 
 /// The format the probe asks tmux to expand for view's pane.
 const PROBE_FORMAT: &str = "#{version}|#{pane_tty}";
+
+/// The format the pictures read asks tmux to expand for view's pane: its
+/// terminal and its `allow-passthrough`.
+const PICTURES_PANE_FORMAT: &str = "#{pane_tty}|#{allow-passthrough}";
+
+/// The format the pictures read asks tmux to expand for each client on its
+/// server: the client's terminal device, then the name that terminal gave
+/// itself, last since a name may hold any character.
+const PICTURES_CLIENT_FORMAT: &str = "#{client_tty}|#{client_termtype}";
+
+/// The most of tmux's answer to the pictures read that is kept, room for
+/// the `show-messages -T` entries of more than a hundred clients. A client
+/// whose entry falls past it is read as one tmux writes neither colour to.
+pub(crate) const PICTURES_CAP: usize = 1 << 20;
+
+/// What `show-messages -T` says tmux writes to one terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TerminalColours {
+    /// The terminal's device, such as `/dev/pts/4`.
+    pub(crate) tty: String,
+    /// Whether tmux writes a 24-bit foreground as it is: `setrgbf`, `Tc`
+    /// or `RGB` in its entry.
+    pub(crate) foreground: bool,
+    /// Whether tmux writes the underline colour: `Setulc` in its entry.
+    pub(crate) underline: bool,
+}
+
+/// `text` split at the first `Terminal N: ...` block of `show-messages -T`:
+/// the lines ahead of it, and what each block says.
+pub(crate) fn split_terminals(text: &str) -> (Vec<&str>, Vec<TerminalColours>) {
+    let mut head = Vec::new();
+    let mut terminals: Vec<TerminalColours> = Vec::new();
+    for line in text.lines() {
+        if let Some(block) = line.strip_prefix("Terminal ") {
+            let tty = block
+                .rfind(" for ")
+                .map(|at| &block[at + 5..])
+                .and_then(|rest| rest.rsplit_once(", flags=").map(|(tty, _)| tty))
+                .unwrap_or_default();
+            terminals.push(TerminalColours {
+                tty: tty.to_owned(),
+                foreground: false,
+                underline: false,
+            });
+            continue;
+        }
+        let Some(terminal) = terminals.last_mut() else {
+            head.push(line);
+            continue;
+        };
+        let Some((name, value)) = line
+            .trim_start()
+            .split_once(": ")
+            .and_then(|(_, rest)| rest.split_once(": "))
+        else {
+            continue;
+        };
+        let string = value.starts_with("(string)");
+        let flag = value == "(flag) true";
+        match name {
+            "setrgbf" => terminal.foreground |= string,
+            "Tc" | "RGB" => terminal.foreground |= flag,
+            "Setulc" => terminal.underline |= string,
+            _ => {}
+        }
+    }
+    (head, terminals)
+}
+
+/// What tmux says about the client on `tty` whose terminal named itself
+/// `termtype`, as `#{client_termtype}` expands, with the colours read from
+/// `terminals`. A client with no terminal block passes neither colour.
+pub(crate) fn client(termtype: &str, tty: &str, terminals: &[TerminalColours]) -> TmuxClient {
+    let name = if termtype.trim().is_empty() {
+        ClientName::Unnamed
+    } else if view_tui::tiers::draws_placeholders(termtype) {
+        ClientName::Draws
+    } else {
+        ClientName::Refused
+    };
+    let colours = terminals.iter().find(|t| !tty.is_empty() && t.tty == tty);
+    TmuxClient {
+        name,
+        foreground: colours.is_some_and(|t| t.foreground),
+        underline: colours.is_some_and(|t| t.underline),
+    }
+}
+
+/// What tmux's answer to the pictures read says: the terminal of view's
+/// pane and its `allow-passthrough` on the first line, a client on each
+/// line after it, then `show-messages -T`. A view in a terminal other than
+/// the pane reads as no client.
+fn pictures_read(stdout: &str, own_tty: Option<&Path>) -> TmuxClients {
+    let (head, terminals) = split_terminals(stdout);
+    let mut lines = head.into_iter();
+    let first = lines.next().unwrap_or_default();
+    let (pane_tty, passthrough) = first.split_once('|').unwrap_or((first, ""));
+    if !in_pane(pane_tty, own_tty) {
+        return TmuxClients::default();
+    }
+    let clients = lines.filter(|line| !line.is_empty()).map(|line| {
+        let (tty, termtype) = line.split_once('|').unwrap_or((line, ""));
+        client(termtype, tty, &terminals)
+    });
+    TmuxClients::read(clients, passthrough.trim() == "all")
+}
+
+/// Whether view, in `own_tty`, runs in the pane tmux says runs on
+/// `pane_tty`. A terminal view cannot name, or a pane tmux names no
+/// terminal for, is taken to be the pane.
+pub(crate) fn in_pane(pane_tty: &str, own_tty: Option<&Path>) -> bool {
+    let pane_tty = pane_tty.trim();
+    own_tty.is_none_or(|own| pane_tty.is_empty() || own == Path::new(pane_tty))
+}
 
 /// The tmux a copy goes through, the environment it runs with, the pane
 /// view runs in and the terminal view itself runs in.
@@ -142,8 +265,7 @@ pub(crate) fn route(
     if !pane_set {
         return Route::Escape(Why::NoPane);
     }
-    let pane_tty = pane_tty.trim();
-    if own_tty.is_some_and(|own| !pane_tty.is_empty() && own != Path::new(pane_tty)) {
+    if !in_pane(pane_tty, own_tty) {
         return Route::Escape(Why::OtherTerminal);
     }
     match takes_w(version) {
@@ -239,6 +361,52 @@ impl Tmux {
         };
         crate::vlog::log("clipboard", &failure);
         Probed::NoAnswer
+    }
+
+    /// The one call the pictures read makes: the terminal and
+    /// `allow-passthrough` of view's pane, every client on the server, and
+    /// what tmux writes to each client's terminal.
+    fn pictures_command(&self, pane: &std::ffi::OsStr) -> Command {
+        self.command(&[
+            "display-message".as_ref(),
+            "-p".as_ref(),
+            "-t".as_ref(),
+            pane,
+            PICTURES_PANE_FORMAT.as_ref(),
+            ";".as_ref(),
+            "list-clients".as_ref(),
+            "-F".as_ref(),
+            PICTURES_CLIENT_FORMAT.as_ref(),
+            ";".as_ref(),
+            "show-messages".as_ref(),
+            "-T".as_ref(),
+        ])
+    }
+
+    /// What tmux says about every terminal attached to its server, read in
+    /// one call ended at [`PROBE_BOUND`] and kept to [`PICTURES_CAP`].
+    /// `None` when tmux gave no answer.
+    pub(crate) fn pictures(&self) -> Option<TmuxClients> {
+        let Some(pane) = &self.pane else {
+            return Some(TmuxClients::default());
+        };
+        let failure = match view_proc::output_within_capped(
+            self.pictures_command(pane),
+            PROBE_BOUND,
+            PICTURES_CAP,
+        ) {
+            Ok(Some(output)) if output.status.success() => {
+                return Some(pictures_read(
+                    &String::from_utf8_lossy(&output.stdout),
+                    self.own_tty.as_deref(),
+                ))
+            }
+            Ok(Some(output)) => format!("tmux list-clients exited with {}", output.status),
+            Ok(None) => format!("tmux list-clients gave no answer in {PROBE_BOUND:?}"),
+            Err(err) => format!("tmux list-clients could not run: {err}"),
+        };
+        crate::vlog::log("pictures", &failure);
+        None
     }
 
     /// Puts `text` in a tmux paste buffer and on the clipboard of the
@@ -416,6 +584,145 @@ mod tests {
             route("openbsd-6.8", true, "/dev/pts/3", own),
             Route::Untested
         );
+    }
+
+    /// The answer a real tmux 3.7c server gave the pictures read, with
+    /// three clients attached: `TERM=xterm-kitty` answering tmux's version
+    /// question as kitty 0.45.0, `TERM=xterm-256color` with
+    /// `COLORTERM=truecolor` answering as xterm, and `TERM=screen-256color`
+    /// answering nothing, `COLORTERM` unset for both others.
+    const CAPTURED: &str =
+        include_str!("../../../../scripts/test-fixtures/tmux-terminals/pictures-read.txt");
+
+    #[test]
+    fn show_messages_says_which_colours_tmux_writes_each_terminal() {
+        let (head, terminals) = split_terminals(CAPTURED);
+        assert_eq!(head.len(), 4, "{head:?}");
+        let read = |tty: &str| {
+            let t = terminals.iter().find(|t| t.tty == tty).unwrap();
+            (t.foreground, t.underline)
+        };
+        assert_eq!(terminals.len(), 3, "{terminals:?}");
+        assert_eq!(read("/dev/pts/19"), (true, true), "xterm-kitty");
+        assert_eq!(read("/dev/pts/21"), (true, false), "xterm-256color");
+        assert_eq!(read("/dev/pts/22"), (false, false), "screen-256color");
+    }
+
+    #[test]
+    fn the_captured_read_names_each_clients_failure() {
+        let kitty = TmuxClient {
+            name: ClientName::Draws,
+            foreground: true,
+            underline: true,
+        };
+        let (_, terminals) = split_terminals(CAPTURED);
+        assert_eq!(client("kitty(0.45.0)", "/dev/pts/19", &terminals), kitty);
+        assert_eq!(
+            client("xterm(390)", "/dev/pts/21", &terminals),
+            TmuxClient {
+                underline: false,
+                ..kitty
+            }
+        );
+        assert_eq!(
+            client("", "/dev/pts/22", &terminals),
+            TmuxClient {
+                name: ClientName::Unnamed,
+                foreground: false,
+                underline: false,
+            }
+        );
+        // a client whose terminal block is missing passes neither colour
+        assert_eq!(
+            client("kitty(0.45.0)", "/dev/pts/99", &terminals),
+            TmuxClient {
+                foreground: false,
+                underline: false,
+                ..kitty
+            }
+        );
+        let own = Some(Path::new("/dev/pts/15"));
+        let read = pictures_read(CAPTURED, own);
+        assert_eq!(read.count(), 3);
+        assert_eq!(
+            view_core::model::tmux_pictures(true, false, Some(read)),
+            view_core::model::TmuxPictures::Unnamed
+        );
+        assert_eq!(
+            client("WezTerm 20240203", "/dev/pts/19", &terminals).name,
+            ClientName::Refused
+        );
+        // the same answer read from another terminal than the pane
+        assert_eq!(
+            pictures_read(CAPTURED, Some(Path::new("/dev/pts/9"))).count(),
+            0
+        );
+    }
+
+    #[test]
+    fn pictures_draw_only_when_every_client_passes_by_name_and_colours() {
+        let own = Some(Path::new("/dev/pts/3"));
+        let kitty_block = "Terminal 0: xterm-kitty for /dev/pts/4, flags=0x30:\n \
+                           210: setrgbf: (string) x\n 211: Setulc: (string) y\n";
+        let verdict = |text: &str| {
+            view_core::model::tmux_pictures(true, false, Some(pictures_read(text, own)))
+        };
+        assert_eq!(
+            verdict(&format!(
+                "/dev/pts/3|on\n/dev/pts/4|kitty(0.45.0)\n{kitty_block}"
+            )),
+            view_core::model::TmuxPictures::Drawn
+        );
+        // a name holding the separator is still one name
+        assert_eq!(
+            verdict(&format!(
+                "/dev/pts/3|on\n/dev/pts/4|kitty|odd(1)\n{kitty_block}"
+            )),
+            view_core::model::TmuxPictures::Drawn
+        );
+        // tmux's `Tc` and `RGB` flags keep the foreground as `setrgbf` does
+        for flag in [" 228: Tc: (flag) true", " 199: RGB: (flag) true"] {
+            let block = format!(
+                "Terminal 0: xterm for /dev/pts/4, flags=0x30:\n 211: Setulc: (string) y\n{flag}\n"
+            );
+            assert_eq!(
+                verdict(&format!("/dev/pts/3|on\n/dev/pts/4|kitty(0.45.0)\n{block}")),
+                view_core::model::TmuxPictures::Drawn,
+                "{flag}"
+            );
+        }
+        assert_eq!(
+            verdict("/dev/pts/3|on\n"),
+            view_core::model::TmuxPictures::NoClient
+        );
+        assert!(pictures_read("/dev/pts/3|all\n", own).passes_hidden);
+    }
+
+    #[test]
+    fn the_pictures_read_is_one_call_for_the_pane_and_every_client() {
+        let tmux = Tmux::at(PathBuf::from("tmux"), Vec::new(), Some("%3"), None);
+        let command = tmux.pictures_command("%3".as_ref());
+        let args: Vec<&std::ffi::OsStr> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "display-message",
+                "-p",
+                "-t",
+                "%3",
+                "#{pane_tty}|#{allow-passthrough}",
+                ";",
+                "list-clients",
+                "-F",
+                "#{client_tty}|#{client_termtype}",
+                ";",
+                "show-messages",
+                "-T",
+            ]
+        );
+        assert_eq!(command.get_program(), "tmux");
+        let without_pane = Tmux::at(PathBuf::from("tmux"), Vec::new(), None, None);
+        assert_eq!(without_pane.pictures().map(|r| r.count()), Some(0));
     }
 
     #[test]

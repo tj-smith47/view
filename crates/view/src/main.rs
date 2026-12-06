@@ -1539,6 +1539,9 @@ fn start() -> Result<()> {
     });
     #[cfg(not(unix))]
     let mut input_source = ();
+    // a tmux process on a thread of its own, after the probe has had the
+    // terminal, so nothing on the way to the first frame waits on it
+    clipboard::tmux_pictures::start(&msg_tx);
 
     let drained = startup::drain_pre_attach(
         &msg_rx,

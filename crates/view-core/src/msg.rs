@@ -39,12 +39,14 @@ mod engine_request;
 mod far_grep;
 mod media;
 mod takeover;
+mod win_split;
 pub use browser::{BrowserCall, BrowserScroll};
 pub use engine_leave::{EngineLeave, Reattached};
 pub use engine_request::{EngineRequest, RegisterType, ReplyToken, ReplyValue};
 pub use far_grep::FarGrepFailure;
 pub use media::{LoanOutcome, MediaCall, MediaCommand, TerminalLoan};
 pub use takeover::TakeoverStep;
+pub use win_split::WinSplit;
 
 /// Every input `update()` can react to.
 #[non_exhaustive]
@@ -153,6 +155,14 @@ pub enum Msg {
     /// loan ended. The frame on screen is whatever the borrower left, so
     /// the fold repaints.
     TerminalReturned(LoanOutcome),
+    /// What tmux said about every terminal attached to its server, `None`
+    /// when the read failed (see [`crate::model::TmuxGraphics::clients`]).
+    TmuxClients(Option<crate::model::TmuxClients>),
+    /// The terminal said view's window gained focus: a tmux window switched
+    /// back to, or the terminal's own window raised.
+    FocusGained,
+    /// The terminal said view's window lost focus.
+    FocusLost,
     /// How long the terminal reader may wait for the rest of a key code
     /// before reading what it has as the Escape key and the literal bytes
     /// behind it: nvim's own effective `ttimeoutlen`, relayed by the
@@ -2202,64 +2212,6 @@ pub enum OpenIn {
     Horizontal,
     /// A new tab.
     Tab,
-}
-
-/// Which side of the current window a windowed surface splits off.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WinSplit {
-    /// To the left of the current window.
-    Left,
-    /// To the right of it.
-    Right,
-    /// Above it.
-    Above,
-    /// Below it.
-    Below,
-}
-
-impl WinSplit {
-    /// The word `nvim_open_win`'s own `split` field takes.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::Above => "above",
-            Self::Below => "below",
-        }
-    }
-
-    /// Whether the split divides the screen sideways, which is the axis a
-    /// surface anchored to a side owns.
-    #[must_use]
-    pub const fn is_vertical(self) -> bool {
-        matches!(self, Self::Left | Self::Right)
-    }
-
-    /// The split that puts a surface at `anchor`.
-    ///
-    /// `view-native`'s `config::surfaces::anchors` restricts a windowed
-    /// surface to `Left`/`Right`/`Top`/`Bottom` under
-    /// `SurfacePlacement::Windowed`, so the five arms below for `Center` and
-    /// the corners are never reached by a windowed open. Each still names
-    /// its own split (`Left`, matching the sidebar `Left` already gets)
-    /// because a wildcard arm stops the compiler from catching a real anchor
-    /// `Anchor` gains later.
-    #[must_use]
-    pub const fn for_anchor(anchor: crate::native::geometry::Anchor) -> Self {
-        match anchor {
-            crate::native::geometry::Anchor::Right => Self::Right,
-            crate::native::geometry::Anchor::Top => Self::Above,
-            crate::native::geometry::Anchor::Bottom => Self::Below,
-            crate::native::geometry::Anchor::Left
-            | crate::native::geometry::Anchor::Center
-            | crate::native::geometry::Anchor::TopLeft
-            | crate::native::geometry::Anchor::TopRight
-            | crate::native::geometry::Anchor::BottomLeft
-            | crate::native::geometry::Anchor::BottomRight => Self::Left,
-        }
-    }
 }
 
 /// Where [`RpcCall::MoveWindowToTabpage`] takes a window.

@@ -31999,3 +31999,42 @@ fn view_session_detach_in_a_default_session_only_says_so() {
         vec!["This session is not detachable. Start it with view --detachable.".to_string()]
     );
 }
+
+#[test]
+fn the_tmux_client_verdict_survives_a_late_capability_answer() {
+    use crate::model::{ClientName, TermCaps, TmuxClient, TmuxClients};
+    let kitty = TmuxClient {
+        name: ClientName::Draws,
+        foreground: true,
+        underline: true,
+    };
+    let mut m = model();
+    m.dirty = false;
+    let _ = update(
+        &mut m,
+        Msg::TmuxClients(Some(TmuxClients::read([kitty], false))),
+    );
+    assert!(m.caps.tmux.clients.is_some() && m.dirty);
+    // the probe's late answer knows nothing of the clients, and the read
+    // that came first still decides the pictures it proves passable
+    let late = TermCaps::default().with_tmux(true, false);
+    let _ = update(&mut m, Msg::CapsUpgraded(late));
+    assert!(
+        m.caps.tmux.answered && m.caps.kitty_graphics,
+        "{:?}",
+        m.caps
+    );
+    let _ = update(&mut m, Msg::TmuxClients(None));
+    assert!(!m.caps.kitty_graphics, "{:?}", m.caps);
+}
+
+#[test]
+fn focus_gained_is_counted_and_repaints_and_focus_lost_is_held() {
+    let mut m = model();
+    m.dirty = false;
+    let _ = update(&mut m, Msg::FocusLost);
+    assert!(!m.focused && !m.dirty);
+    let _ = update(&mut m, Msg::FocusGained);
+    assert_eq!(m.focus_gains, 1);
+    assert!(m.focused && m.dirty);
+}

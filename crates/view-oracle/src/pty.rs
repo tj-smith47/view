@@ -21,6 +21,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -78,6 +79,22 @@ pub enum QueryPolicy {
     /// reached only when the attach is slow. What must hold on either side
     /// is the same, and is what the leg using this asserts.
     AnswerFullTierBarelyLate,
+    /// Answer the whole probe batch, and as well the graphics query and the
+    /// placeholder feature query a child inside tmux sends wrapped, once
+    /// tmux has unwrapped them, as a terminal that draws placeholder cells
+    /// does behind a tmux that lets them through.
+    AnswerFullTierBehindTmux,
+    /// Answer the whole probe batch, the graphics query a child inside tmux
+    /// sends wrapped once tmux has unwrapped it, and tmux's own version
+    /// question with kitty 0.45.0's name, as kitty 0.45.0 does behind a tmux
+    /// that lets pictures through. kitty before 0.50.0 answers no
+    /// placeholder feature query.
+    AnswerKitty045BehindTmux,
+    /// [`AnswerKitty045BehindTmux`](Self::AnswerKitty045BehindTmux) with the
+    /// graphics query a child inside tmux sends wrapped left unanswered
+    /// until [`PtySession::answer_withheld_queries`], as behind a tmux that
+    /// dropped the query. A repeat of the query after that is answered.
+    AnswerKitty045BehindTmuxOnRelease,
     /// Answer nothing, modelling a terminal that ignores every query.
     Silent,
 }
@@ -196,6 +213,26 @@ const DSR: Answer = (b"\x1b[5n", b"\x1b[0n");
 /// rather than typed.
 const CPR: Answer = (b"\x1b[6n", b"\x1b[1;1R");
 
+/// The graphics query a child inside tmux sends wrapped, as tmux writes it
+/// to its terminal, and the `OK` of a terminal that shows pictures.
+const TMUX_GRAPHICS: Answer = (
+    b"\x1b_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\",
+    b"\x1b_Gi=34;OK\x1b\\",
+);
+
+/// The placeholder feature query a child inside tmux sends wrapped, as tmux
+/// writes it to its terminal, and the reply of a terminal that draws
+/// placeholder cells in place.
+const TMUX_PLACEHOLDERS: Answer = (
+    b"\x1b_Ga=q,i=33,e=T,U=1\x1b\\",
+    b"\x1b_Gi=33,e=T,U=1;OK\x1b\\",
+);
+
+/// The version question tmux asks the terminal it runs in as a client
+/// attaches, and kitty 0.45.0's answer, which tmux keeps as the client's
+/// `#{client_termtype}`.
+const TMUX_XTVERSION: Answer = (b"\x1b[>q", b"\x1bP>|kitty(0.45.0)\x1b\\");
+
 const BASE_ANSWERS: &[Answer] = &[BACKGROUND, DSR, CPR, DA1];
 const FULL_TIER: &[Answer] = &[
     BACKGROUND,
@@ -210,8 +247,62 @@ const FULL_TIER: &[Answer] = &[
     CPR,
     DA1,
 ];
+const BEHIND_TMUX: &[Answer] = &[
+    BACKGROUND,
+    DSR,
+    SYNC,
+    KITTY,
+    TRUECOLOR,
+    XTVERSION,
+    KITTY_GRAPHICS,
+    PICTURE_FILE,
+    TMUX_GRAPHICS,
+    TMUX_PLACEHOLDERS,
+    BOX_GLYPH,
+    CPR,
+    DA1,
+];
+const KITTY_045_BEHIND_TMUX: &[Answer] = &[
+    BACKGROUND,
+    DSR,
+    SYNC,
+    KITTY,
+    TRUECOLOR,
+    XTVERSION,
+    TMUX_XTVERSION,
+    KITTY_GRAPHICS,
+    PICTURE_FILE,
+    TMUX_GRAPHICS,
+    BOX_GLYPH,
+    CPR,
+    DA1,
+];
+
+/// [`KITTY_045_BEHIND_TMUX`] without the answer to the wrapped graphics
+/// query.
+const KITTY_045_BEHIND_TMUX_WITHHELD: &[Answer] = &[
+    BACKGROUND,
+    DSR,
+    SYNC,
+    KITTY,
+    TRUECOLOR,
+    XTVERSION,
+    TMUX_XTVERSION,
+    KITTY_GRAPHICS,
+    PICTURE_FILE,
+    BOX_GLYPH,
+    CPR,
+    DA1,
+];
 
 impl QueryPolicy {
+    /// The query/reply pairs a session under this policy answers once
+    /// [`PtySession::answer_withheld_queries`] is called, where they differ
+    /// from [`answers`](Self::answers).
+    pub(crate) fn answers_on_release(self) -> Option<&'static [Answer]> {
+        (self == Self::AnswerKitty045BehindTmuxOnRelease).then_some(KITTY_045_BEHIND_TMUX)
+    }
+
     /// The query/reply pairs a session under this policy answers.
     pub(crate) fn answers(self) -> &'static [Answer] {
         match self {
@@ -219,6 +310,9 @@ impl QueryPolicy {
             Self::AnswerFullTier | Self::AnswerFullTierLate | Self::AnswerFullTierBarelyLate => {
                 FULL_TIER
             }
+            Self::AnswerFullTierBehindTmux => BEHIND_TMUX,
+            Self::AnswerKitty045BehindTmux => KITTY_045_BEHIND_TMUX,
+            Self::AnswerKitty045BehindTmuxOnRelease => KITTY_045_BEHIND_TMUX_WITHHELD,
             Self::Silent => &[],
         }
     }
@@ -316,6 +410,7 @@ fn spawn_reader(
     mut reader: Box<dyn Read + Send>,
     writer: &SharedWriter,
     policy: QueryPolicy,
+    released: Arc<AtomicBool>,
 ) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     // replies leave on their own thread rather than being written from the
@@ -360,11 +455,17 @@ fn spawn_reader(
     };
     std::thread::spawn(move || {
         let mut responder = QueryResponder::new(answers);
+        let mut on_release = policy.answers_on_release();
         let mut buf = [0_u8; 65536];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    if released.load(Ordering::Acquire) {
+                        if let Some(answers) = on_release.take() {
+                            responder.answers = answers;
+                        }
+                    }
                     if let Some(reply_tx) = &reply_tx {
                         let replies = responder.replies_for(&buf[..n]);
                         if !replies.is_empty() && reply_tx.send(replies).is_err() {
@@ -590,6 +691,9 @@ pub struct PtySession {
     // group kill aimed at that pid could hit an unrelated process; before
     // reaping the pid is held (live or zombie) and the group signal is safe
     reaped: bool,
+    // read by the reader thread, which answers the queries its policy
+    // withholds once this is set
+    released: Arc<AtomicBool>,
     // declared after `child` and dropped after `Drop::drop` has reaped it.
     // The `--embed` server a TUI starts runs in a session of its own, so it
     // outlives the directory by about half a second and unlinks its own
@@ -833,7 +937,8 @@ impl PtySession {
         // never sees EOF once the child exits
         drop(pair.slave);
 
-        let rx = spawn_reader(reader, &writer, policy);
+        let released = Arc::new(AtomicBool::new(false));
+        let rx = spawn_reader(reader, &writer, policy, Arc::clone(&released));
         // the kernel takes the caller's dimensions verbatim -- a pty nothing
         // has sized is 0x0, which is the reading a child under test may be
         // asked to start on -- but `vt100`'s own grid underflows on a zero
@@ -851,8 +956,17 @@ impl PtySession {
             raw_limit: RAW_RECORD_LIMIT,
             screen_unsized: rows == 0 || cols == 0,
             reaped: false,
+            released,
             _socket: socket,
         })
+    }
+
+    /// Has the session answer, from the next bytes the child writes, the
+    /// queries its policy withholds until asked
+    /// ([`QueryPolicy::AnswerKitty045BehindTmuxOnRelease`]). A query the
+    /// child wrote before this stays unanswered.
+    pub fn answer_withheld_queries(&self) {
+        self.released.store(true, Ordering::Release);
     }
 
     /// Starts keeping the child's raw output bytes, up to
@@ -1315,12 +1429,33 @@ mod responder_tests {
     /// policy a session picked for its capability tier must not decide
     /// whether it waits.
     #[test]
+    fn the_withholding_policy_answers_the_wrapped_graphics_query_only_on_release() {
+        let policy = QueryPolicy::AnswerKitty045BehindTmuxOnRelease;
+        let mut r = QueryResponder::for_policy(policy);
+        assert!(r.replies_for(TMUX_GRAPHICS.0).is_empty());
+        assert_eq!(r.replies_for(TMUX_XTVERSION.0), TMUX_XTVERSION.1);
+        r.answers = policy.answers_on_release().unwrap();
+        assert_eq!(r.replies_for(TMUX_GRAPHICS.0), TMUX_GRAPHICS.1);
+        assert_eq!(
+            policy.answers_on_release(),
+            Some(QueryPolicy::AnswerKitty045BehindTmux.answers())
+        );
+        assert_eq!(
+            QueryPolicy::AnswerKitty045BehindTmux.answers_on_release(),
+            None
+        );
+    }
+
+    #[test]
     fn every_answering_policy_answers_the_queries_no_tier_depends_on() {
         for policy in [
             QueryPolicy::AnswerDa1,
             QueryPolicy::AnswerFullTier,
             QueryPolicy::AnswerFullTierLate,
             QueryPolicy::AnswerFullTierBarelyLate,
+            QueryPolicy::AnswerFullTierBehindTmux,
+            QueryPolicy::AnswerKitty045BehindTmux,
+            QueryPolicy::AnswerKitty045BehindTmuxOnRelease,
         ] {
             let mut r = QueryResponder::for_policy(policy);
             let mut asked = BACKGROUND.0.to_vec();

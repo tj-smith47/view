@@ -17,6 +17,8 @@ The wire strings this doc traces:
 | `QUERY_BOX_GLYPH` | `\r` `╭` `\x1b[6n` `\r\x1b[K` | every capture below |
 | `QUERY_KITTY_GRAPHICS` | `\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\` | J to AB |
 | `QUERY_XTVERSION` | `\x1b[>0q` | P to AB |
+| `QUERY_TMUX_GRAPHICS` | `\x1bPtmux;\x1b\x1b_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\` | AC |
+| `QUERY_TMUX_PLACEHOLDERS` | `\x1bPtmux;\x1b\x1b_Ga=q,i=33,e=T,U=1\x1b\x1b\\\x1b\\` | AC |
 
 Captures A to I recorded the box-glyph probe before any code sent it, and
 `QUERY_BOX_GLYPH` is that question as `Probe::start` writes it. Captures J to O
@@ -620,6 +622,114 @@ cursor-position question and the fence itself, and sends nothing for DECRPM,
 the keyboard flags, DECRQSS, the version or the graphics query. None of the
 batch reaches kitty, so nothing of kitty's arrives before the fence or behind
 it. 12 bytes.
+
+## AC. tmux 3.7c inside P, allow-passthrough on
+
+A pane of tmux 3.7c, started with `set -g allow-passthrough on` alone, in the
+kitty of P. Inside a tmux pane the batch carries the graphics query and the
+placeholder feature query a second time, each wrapped for tmux, behind the bare
+graphics query:
+
+```
+sent:     \x1b[?2026$p\x1b[?u\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m\x1b[>0q\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1bPtmux;\x1b\x1b_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\\x1bPtmux;\x1b\x1b_Ga=q,i=33,e=T,U=1\x1b\x1b\\\x1b\\\r\xe2\x95\xad\x1b[6n\r\x1b[K\x1b[c
+received: \x1b[?2026;2$y\x1bP0$r\x1b\\\x1bP>|tmux 3.7c\x1b\\\x1b[1;2R\x1b[?1;2c\x1b_Gi=34;OK\x1b\\
+hex:      1b 5b 3f 32 30 32 36 3b 32 24 79 1b 50 30 24 72 1b 5c 1b 50 3e 7c 74
+          6d 75 78 20 33 2e 37 63 1b 5c 1b 5b 31 3b 32 52 1b 5b 3f 31 3b 32 63
+          1b 5f 47 69 3d 33 34 3b 4f 4b 1b 5c
+```
+
+Q's bytes, then kitty's `OK` to the wrapped graphics query under image id 34,
+after tmux's own fence. tmux drops the bare graphics query under id 31, and
+kitty 0.45.0 sends nothing for the feature query. 58 bytes.
+
+## Pictures through tmux
+
+Recorded with tmux 3.7c on dev-linux. A pty stood in for the terminal tmux
+runs in and kept every byte tmux wrote to it. The wrap is `ESC P tmux ;`, the
+command with every `ESC` written twice, and `ESC \`. It costs 11 bytes per
+command.
+
+With `allow-passthrough off`, tmux drops the whole wrapped command, and only
+its own fence answer reaches the pane. With `on` or `all`, the terminal behind
+tmux receives the command unwrapped. A transmission in two chunks and a
+placement for placeholder cells, each wrapped on its own, arrived as:
+
+```text
+\x1b_Ga=t,f=32,s=2,v=2,i=66,q=2,m=1;CgoKCgoKCgoK\x1b\\
+\x1b_Gm=0,q=2;CgoKCgoKCg==\x1b\\
+\x1b_Ga=p,U=1,i=66,p=8196,c=2,r=1,q=2\x1b\\
+```
+
+From a pane whose window is not the current one, tmux drops the command under
+`on` and passes it on under `all`. tmux keeps the underline colour a
+placeholder cell carries its placement in only for a terminal whose terminfo
+entry or terminal features give it `Setulc`, and the 24-bit foreground that
+names the picture only for one with `setrgbf`, `Tc` or `RGB`.
+
+tmux 3.7c writes its terminal neither wrapped query when it reads them in the
+same read as the pane's alternate-screen entry. Twelve launches of view as the
+command of `new-session` ran under `tmux -vv`, six of them on a busy host. In
+eight, one read held view's `\x1b[?1049h` and both wrapped queries, and the
+terminal received neither. In the other four the entry came in an earlier read
+and the terminal received both. tmux's log of a dropped pair, with the middle
+of the first line cut out, and then of a pair it passed on:
+
+```text
+input_parse_buffer: %0 ground, 277 bytes: \033[?1049h\033[?2004h\033[?2026$p (cut) \033Ptmux;\033\033_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\033\033\\\033\\ (cut)
+input_dcs_dispatch: "tmux;\033_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\033\\"
+input_dcs_dispatch: "tmux;\033_Ga=q,i=33,e=T,U=1\033\\"
+server_client_check_redraw: redrawing pane %0
+```
+
+```text
+input_parse_buffer: %0 ground, 261 bytes: \033[?2026$p\033[?u\033[48;2;1;2;3m (cut)
+input_dcs_dispatch: "tmux;\033_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\033\\"
+/dev/pts/14: \033_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\033\\
+input_dcs_dispatch: "tmux;\033_Ga=q,i=33,e=T,U=1\033\\"
+/dev/pts/14: \033_Ga=q,i=33,e=T,U=1\033\\
+```
+
+view writes the two wrapped queries again 50, 200, 650 and 2000 ms after its
+probe hands the terminal over, while the graphics one stands unanswered. An
+answer under either id is read whenever it arrives, also after the 400 ms in
+which every other answer is read. A focus gain or a resize starts the four
+repeats over once they are spent, up to four times. The pair is 78 bytes.
+Nothing is written while the terminal is lent to another program or paint is
+held, and the repeats still owed are counted from the end of that.
+
+Past the 400 ms an answer under either id is read between keys and is pasted
+text inside a bracketed paste. An answer a read cut behind its whole head
+(`\x1b_Gi=34` or `\x1b_Gi=33`) waits one key timeout for its end with the
+bytes behind it, up to 128 bytes from its `\x1b`. Then what the first read
+brought of it is dropped, the bytes behind that are read as keys, and the end
+of the answer is dropped where it arrives in the next 400 ms. A run cut before
+the head is whole (`\x1b_G`, `\x1b_Gi=3`) waits one key timeout and is then
+read as the keys it spells. `\x1b_` alone is Alt+`_` at once.
+
+tmux keeps the name each attached terminal gives itself. For the kitty of P,
+`#{client_termtype}` is `kitty(0.45.0)`. tmux asks a terminal for its name as
+it attaches, with `\x1b[>q`, so a pane started by `new-session` from that
+terminal can read an empty name for a moment.
+
+`show-messages -T` lists what tmux writes each attached terminal, read from its
+terminfo entry and its terminal features. Under `TERM=xterm-kitty` the entry
+has `Setulc` and `Tc`, with `#{client_termfeatures}` naming no `usstyle`, and
+tmux wrote the cells as `\x1b[38:2:0:0:66m\x1b[58:2:0:32:5m`. Under
+`TERM=xterm-256color` with `COLORTERM=truecolor` it has `setrgbf` and no
+`Setulc`. Under `TERM=screen-256color` with `COLORTERM` unset it has neither,
+and tmux wrote the same cell's foreground as `\x1b[38;5;17m`. The answer a
+tmux 3.7c server gave the pictures read with those three attached is
+`scripts/test-fixtures/tmux-terminals/pictures-read.txt`.
+
+In the kitty of P, placeholder cells drawn through tmux showed the picture in
+the pane's own cells, and a window switch hid it with the pane. On switching
+back, tmux wrote the cells again, and kitty 0.45.0 drew nothing on the render
+that first met them. It drew the picture on the next output in the pane.
+
+A pty that answered the wrapped graphics query `OK` and tmux's version
+question with `WezTerm 20240203-110809-5046fc22`, with `usstyle` set for its
+`TERM`, got 4 graphics queries and no transmission or placement from a view
+opening a picture, and the pane showed half blocks.
 
 ## What a terminal that does not support this answers
 

@@ -123,6 +123,8 @@ from any moment still in the recording, export a clip, and play it back.
 **Pictures in the editor.** Open a PNG, JPEG, GIF or WebP from the command
 line, the tree or the picker, or rest on one in the tree to preview it. Sharp
 on kitty, ghostty and other terminals that show pictures, blocky elsewhere.
+Inside tmux they stay sharp once tmux lets pictures through, and
+`view doctor` names the tmux line that does it.
 
 **Video and audio beside your code.** `view talk.mp4`, or a song or a video
 picked in the tree or the picker, plays in a tile next to the file you are

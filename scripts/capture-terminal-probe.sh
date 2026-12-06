@@ -94,14 +94,28 @@ fi
 # order: the version query, the graphics query and the box-glyph CPR probe all
 # go ahead of the DA1 fence, so the capture shows whether the fence still
 # answers last.
+# Inside a tmux pane view also sends the graphics query and the placeholder
+# feature query wrapped for tmux to pass on, behind the bare one.
+IN_TMUX=
+if [ -n "${TMUX-}" ] && [ -n "${TMUX_PANE-}" ]; then
+  IN_TMUX=1
+fi
 emit "== sent"
-emit '  escaped: \x1b[?2026$p\x1b[?u\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m\x1b[>0q\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\r\xe2\x95\xad\x1b[6n\r\x1b[K\x1b[c'
+if [ -n "$IN_TMUX" ]; then
+  emit '  escaped: \x1b[?2026$p\x1b[?u\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m\x1b[>0q\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1bPtmux;\x1b\x1b_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\\x1bPtmux;\x1b\x1b_Ga=q,i=33,e=T,U=1\x1b\x1b\\\x1b\\\r\xe2\x95\xad\x1b[6n\r\x1b[K\x1b[c'
+else
+  emit '  escaped: \x1b[?2026$p\x1b[?u\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m\x1b[>0q\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\r\xe2\x95\xad\x1b[6n\r\x1b[K\x1b[c'
+fi
 arm_raw 10
 printf '\033[?2026$p'
 printf '\033[?u'
 printf '\033[48;2;1;2;3m\033P$qm\033\\\033[0m'
 printf '\033[>0q'
 printf '\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\'
+if [ -n "$IN_TMUX" ]; then
+  printf '\033Ptmux;\033\033_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\033\033\\\033\\'
+  printf '\033Ptmux;\033\033_Ga=q,i=33,e=T,U=1\033\033\\\033\\'
+fi
 printf '\r\342\225\255\033[6n\r\033[K'
 printf '\033[c'
 

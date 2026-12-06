@@ -712,11 +712,30 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             // ones it replaces -- borders, palette and the synchronized
             // bracket all read off these. The cell size is read where the
             // terminal's size is, after the probe the upgrade answers
-            model.caps = caps.with_cell_px(model.caps.cell_px.or(caps.cell_px));
+            model.caps = caps
+                .with_cell_px(model.caps.cell_px.or(caps.cell_px))
+                .with_tmux_clients(model.caps.tmux.clients);
             model.dirty = true;
             Vec::new()
         }
         Msg::TerminalReturned(outcome) => open::returned(model, outcome),
+        Msg::TmuxClients(clients) => {
+            // read every second while pictures draw, so only a change repaints
+            let caps = model.caps.with_tmux_clients(clients);
+            model.dirty |= caps != model.caps;
+            model.caps = caps;
+            Vec::new()
+        }
+        Msg::FocusGained => {
+            model.focus_gains = model.focus_gains.wrapping_add(1);
+            model.focused = true;
+            model.dirty = true;
+            Vec::new()
+        }
+        Msg::FocusLost => {
+            model.focused = false;
+            Vec::new()
+        }
         Msg::HlProbeReply { generation, fg, bg } => {
             // guards the write, not just the read: without this, a
             // reordered stale reply (an older generation's probe answered

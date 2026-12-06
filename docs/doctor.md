@@ -123,6 +123,7 @@ error otherwise.
 | `pictures and video` | `pixels` in a terminal that speaks the kitty graphics protocol, `half blocks` elsewhere | |
 | `cell size` | the size of one cell in pixels, as the terminal reports it | |
 | `tmux` | inside tmux only: whether tmux passes a copy on to the terminal attached to it | a `warn` or a `note` names the line that fixes it, such as `tmux set -as terminal-features ',vt100:clipboard'` |
+| `tmux pictures` | inside tmux only: whether pictures and video draw in view's pane | a `note` names why they do not and the line that changes it, such as `tmux set -g allow-passthrough on` |
 
 The terminal is asked whenever the run has one, also when the report itself goes
 to a pipe or a file. A run with no terminal at all, such as a CI job or an ssh
@@ -175,9 +176,67 @@ its default:
 
 ```text
   ok       tmux                a copy goes through tmux 3.7c
+  note     tmux pictures       allow-passthrough is off
+           tmux keeps pictures from the terminal it runs in, so view draws them
+           in half blocks. The line below lets it through, and the same line
+           without tmux in ~/.tmux.conf keeps it that way
+             tmux set -g allow-passthrough on
 ```
 
-Pictures and video inside tmux show as half blocks.
+Inside tmux 3.3 or later, pictures and video draw in view's pane when tmux's
+`allow-passthrough` is `on` or `all`, the terminal behind tmux answers view's
+pictures question through tmux, and every terminal attached to the tmux server
+passes. A terminal passes when tmux holds a name for it of a terminal that
+draws pictures in place, and tmux writes it both colours a picture cell
+carries: the 24-bit foreground and the underline colour. kitty passes with
+tmux's own settings. A terminal that answers the placeholder question with
+`U=1` stands in for its own name when it is the only one attached. Every
+terminal attached to the server counts, also one that shows another session.
+
+The `tmux pictures` row is `ok` when pictures draw. Otherwise pictures and video
+show as half blocks, and the row is a `note` that names why and the line that
+changes it:
+
+| why | line under the row |
+|---|---|
+| `allow-passthrough` is off | `tmux set -g allow-passthrough on` |
+| tmux writes a terminal 256 colours | `tmux set -as terminal-features ',<TERM>:RGB'` |
+| tmux drops a terminal's underline colour | `tmux set -as terminal-features ',<TERM>:usstyle'` |
+| a terminal draws no pictures in place, or tmux holds no name for it | `tmux list-clients -F '#{client_termtype}'`, which names each terminal |
+
+After a `terminal-features` line, attach to tmux again.
+
+tmux can drop the pictures question view asks at launch. view waits up to 50 ms
+for the terminal's first answers, then asks the question again 50, 200, 650 and
+2000 ms after that wait ends while it stands unanswered. Pictures drawn as half
+blocks turn to pixels when the answer comes. A terminal that draws no pictures,
+a slow link to the terminal, or a window that is not shown leaves the question
+unanswered, and the row says so. Once the four asks are spent, a focus gain or
+a resize starts them over, up to four times in a session. Each ask is 78 bytes,
+so a terminal that never answers is sent 1,638 bytes at most, the question at
+launch included. While another program has the terminal, a video player for
+one, view asks nothing, and the asks still owed are counted from the moment
+view has the terminal back. On Windows view asks at launch only. Inside tmux,
+`view doctor` waits up to 400 ms for the answers that come back through tmux
+and asks again 50 and 200 ms in. It waits all 400 ms when an answer never
+comes: under kitty 0.45, with `allow-passthrough off`, and inside tmux running
+in tmux.
+
+Inside tmux running in tmux, pictures and video show as half blocks.
+
+Switching back to view's window draws its pictures again when tmux's
+`focus-events` is `on`, a picture opened while the window was hidden included.
+Nothing else tells view the window is shown again. While `focus-events` is off
+the `tmux pictures` row is a `note` that names `tmux set -g focus-events on`,
+and a picture in an idle view stays blank after the switch until view next
+writes to the screen. Under `allow-passthrough on` a picture opened while the
+window is hidden then never draws.
+
+A terminal attached later is read on view's next focus gain or resize, and
+every second while pictures draw. It is sent the pictures that go out until
+that read, which comes within about two seconds of the attach: the second
+between reads, and up to 0.8 s more while tmux learns the new terminal's name.
+The pictures are then deleted and show as half blocks.
 
 ## Features
 

@@ -253,6 +253,9 @@ pub fn log_msg(msg: &view_core::msg::Msg) {
                 )
             });
         }
+        Msg::TmuxClients(clients) => {
+            log_with("startup", || format!("tmux clients {clients:?}"));
+        }
         Msg::FeatureInvoke { feature, verb, .. } => {
             log_with("native", || format!("invoke feature={feature} verb={verb}"));
         }

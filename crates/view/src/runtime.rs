@@ -24,6 +24,7 @@
 //! again once it has been handed to `run`.
 
 use crate::bridge::ThemeBridge;
+use crate::clipboard::tmux_pictures;
 use crate::dvr::Painted;
 use crate::engine_ops::EngineOps;
 use crate::native::NativeSession;
@@ -215,6 +216,7 @@ pub(crate) fn dispatch<E: EngineOps>(
     // own answer. Empty, and so free, with no `VIEW_LOG` sink open
     let layout = crate::vlog::layout_events(&msg);
     let stage = crate::native::stage(&msg);
+    tmux_pictures::note(&msg, &model.caps);
     let trigger = follow_ups.theme.classify(&msg);
     // the one call site that legitimately needs redraw content: what the
     // engine just said is the only thing a prediction can be judged against
@@ -1654,6 +1656,7 @@ pub fn run(
         // a lent terminal shows another program's screen, and a branch's
         // replay shows the person nothing until nvim has run all of it
         let held = view_tui::input::is_lent() || model.dvr.holds_paint();
+        term.park_pictures(held, Instant::now());
         term.owe_built_pictures(&mut model);
         if let Some(why) = term.take_picture_failure() {
             crate::vlog::log("picture", &why);
@@ -1730,7 +1733,7 @@ pub fn run(
             .flatten();
         let spinner = crate::spinner::next_frame(spinner_due, Instant::now());
         let attach_wait = attach_wait_left(&model, attach_started, Instant::now());
-        let pictures = term.pictures_due(Instant::now());
+        let pictures = tmux_pictures::poll(&model.caps, term.pictures_due(Instant::now()));
         #[cfg(unix)]
         let received = wait_for_msg_unified(
             &msg_rx,
@@ -2018,6 +2021,11 @@ mod tests {
                 && body.contains("if model.dirty && !backlog && !held {"),
             "the loop paints over the screen of the program the terminal is \
              lent to, or over a branch's replay before nvim has run it"
+        );
+        assert!(
+            body.contains("term.park_pictures(held, Instant::now());"),
+            "a picture timer that comes due while paint is held is written \
+             by no pass, so the loop wakes for it at once, every pass"
         );
         assert!(
             body.contains("if !backlog && !held {\n            felt.note_pass("),
@@ -6836,6 +6844,50 @@ mod tests {
     /// without the speculation deadline in this fold a glyph painted on a
     /// one-second promise would stand until something unrelated happened to
     /// wake the loop.
+    /// An ask through tmux that comes due while the terminal is lent is
+    /// written by no pass, so it is no wakeup either: reported due, it has
+    /// the loop wait zero and pass again for as long as the loan lasts.
+    #[test]
+    fn an_ask_overdue_while_the_terminal_is_lent_does_not_wake_the_loop() {
+        let watch = OutboxStallWatch::new(TEST_STALL_THRESHOLD);
+        let fold = SupervisionFold::default();
+        let heartbeat = HeartbeatWatch::new(TEST_STALL_THRESHOLD);
+        let wait = |pictures| {
+            watch_deadline(Wakeups {
+                write: &watch,
+                read: &heartbeat,
+                supervision: &fold,
+                speculation: None,
+                spinner: None,
+                attach_wait: None,
+                pictures,
+                input: None,
+                reconnect: None,
+            })
+        };
+        let start = Instant::now();
+        let mut term = Term::frame_probe(view_core::model::TermCaps::default());
+        term.ask_through_tmux_from(start);
+        let late = start + std::time::Duration::from_secs(10);
+        assert_eq!(
+            wait(term.pictures_due(late)),
+            Some(std::time::Duration::ZERO),
+            "the ask this test is about is overdue"
+        );
+        term.park_pictures(true, late);
+        assert_eq!(
+            wait(term.pictures_due(late)),
+            None,
+            "the loop spins on a timer no pass writes"
+        );
+        term.park_pictures(false, late);
+        let back = wait(term.pictures_due(late));
+        assert!(
+            back.is_some_and(|wait| !wait.is_zero()),
+            "the asks left are counted from the end of the loan: {back:?}"
+        );
+    }
+
     #[cfg(not(feature = "bench-no-speculate"))]
     #[test]
     fn a_silent_session_with_a_prediction_pending_cannot_sleep_past_the_age_bound() {

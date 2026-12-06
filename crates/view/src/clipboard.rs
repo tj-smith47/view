@@ -32,6 +32,7 @@
 
 mod terminal;
 pub(crate) mod tmux;
+pub(crate) mod tmux_pictures;
 
 pub use terminal::TerminalCopies;
 

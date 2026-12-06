@@ -3,6 +3,7 @@
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use view_core::model::TermCaps;
 use view_core::msg::{Key, Msg};
 use view_core::native::keys::canonical_keys;
 
@@ -215,6 +216,11 @@ pub(crate) struct ResidueDecode {
     // run out of time holding a partial sequence
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) unfinished: usize,
+    /// Whether the unfinished tail is an answer through tmux that the read
+    /// cut ([`decode_residue_through_tmux`]), and then whether its head is
+    /// whole, which no keyboard writes. `None` for any other tail.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) cut_answer: Option<bool>,
 }
 
 /// [`encode_residue_bytes`]'s decode, in full: the messages and the tail
@@ -225,11 +231,82 @@ pub(crate) fn decode_residue(residue: &[u8], registered: &[String]) -> ResidueDe
     decode_residue_under(residue, registered, crate::fkeys::installed())
 }
 
+/// [`decode_residue`] for a session whose probe sent graphics queries
+/// wrapped for tmux, which holds `caps`. An answer to either is taken
+/// wherever it stands between keys: it is folded onto `caps`, the upgrade is
+/// one of the messages where it changed them, and the answer types nothing.
+/// Inside a bracketed paste the same bytes are pasted text.
+///
+/// The terminal writes an answer whole, so each `ESC` in front of one is a
+/// key of its own, read as it is once its key timeout has passed. An answer
+/// the read cut is the unfinished tail, with every byte behind it.
+// read by the unix descriptor loop alone
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn decode_residue_through_tmux(
+    residue: &[u8],
+    registered: &[String],
+    caps: &mut TermCaps,
+) -> ResidueDecode {
+    decode(residue, registered, crate::fkeys::installed(), Some(caps))
+}
+
 /// [`decode_residue`] with the function keys of a given terminal type.
 pub(crate) fn decode_residue_under(
     residue: &[u8],
     registered: &[String],
     fkeys: &FunctionKeys,
+) -> ResidueDecode {
+    decode(residue, registered, fkeys, None)
+}
+
+/// What stands at an `ESC` of the top-level pass in a session that reads
+/// answers through tmux.
+enum AtEscape {
+    /// A key, for the key decoder.
+    Key,
+    /// This many bytes are accounted for: an answer, or the escapes typed
+    /// in front of one.
+    Past(usize),
+    /// An answer the read cut, and whether its head is whole.
+    Cut(bool),
+}
+
+/// Reads `run`, which opens with `ESC`, for an answer through tmux, folding
+/// a whole one onto `caps`.
+fn answer_through_tmux(run: &[u8], caps: &mut TermCaps, msgs: &mut Vec<Msg>) -> AtEscape {
+    use crate::tiers::TmuxAnswer;
+    let escapes = run.iter().take_while(|&&byte| byte == 0x1b).count() - 1;
+    match crate::tiers::tmux_answer(&run[escapes..]) {
+        TmuxAnswer::No => AtEscape::Key,
+        _ if escapes > 0 => {
+            let alt = if escapes > 1 {
+                KeyModifiers::ALT
+            } else {
+                KeyModifiers::NONE
+            };
+            msgs.extend(forced_key(KeyCode::Esc, alt));
+            AtEscape::Past(escapes)
+        }
+        TmuxAnswer::Whole(len) => {
+            let upgraded = crate::tiers::tmux_answer_upgraded(&run[..len], *caps);
+            if upgraded != *caps {
+                *caps = upgraded;
+                msgs.push(Msg::CapsUpgraded(upgraded));
+            }
+            AtEscape::Past(len)
+        }
+        TmuxAnswer::Cut { head } => AtEscape::Cut(head),
+    }
+}
+
+/// The decode behind [`decode_residue_under`] and
+/// [`decode_residue_through_tmux`]: `answers` holds the capabilities of a
+/// session that reads answers through tmux, and is `None` for any other.
+fn decode(
+    residue: &[u8],
+    registered: &[String],
+    fkeys: &FunctionKeys,
+    mut answers: Option<&mut TermCaps>,
 ) -> ResidueDecode {
     let mut msgs = Vec::new();
     let mut i = 0;
@@ -237,6 +314,24 @@ pub(crate) fn decode_residue_under(
         match residue[i] {
             0x1b => {
                 let run = &residue[i..];
+                let at = match answers.as_deref_mut() {
+                    Some(caps) => answer_through_tmux(run, caps, &mut msgs),
+                    None => AtEscape::Key,
+                };
+                match at {
+                    AtEscape::Key => {}
+                    AtEscape::Past(len) => {
+                        i += len;
+                        continue;
+                    }
+                    AtEscape::Cut(head) => {
+                        return ResidueDecode {
+                            msgs,
+                            unfinished: residue.len() - i,
+                            cut_answer: Some(head),
+                        }
+                    }
+                }
                 match escape_run(run, KeyModifiers::NONE, registered, fkeys) {
                     Escape::Decoded { len, msg } => {
                         msgs.extend(msg);
@@ -247,6 +342,7 @@ pub(crate) fn decode_residue_under(
                         return ResidueDecode {
                             msgs,
                             unfinished: residue.len() - i,
+                            cut_answer: None,
                         }
                     }
                 }
@@ -260,6 +356,7 @@ pub(crate) fn decode_residue_under(
                     return ResidueDecode {
                         msgs,
                         unfinished: residue.len() - i,
+                        cut_answer: None,
                     }
                 }
                 Utf8::Invalid => i += 1,
@@ -275,6 +372,7 @@ pub(crate) fn decode_residue_under(
     ResidueDecode {
         msgs,
         unfinished: 0,
+        cut_answer: None,
     }
 }
 
@@ -460,6 +558,19 @@ fn csi_sequence(run: &[u8], held: KeyModifiers, registered: &[String]) -> Escape
     if final_byte == b'~' && params == PASTE_OPEN_PARAMS {
         return paste(run, len);
     }
+    // the focus reports view asks for inside tmux, the one way it learns its
+    // window was hidden and switched back to
+    if matches!(final_byte, b'I' | b'O') && params.is_empty() && held.is_empty() {
+        let msg = if final_byte == b'I' {
+            Msg::FocusGained
+        } else {
+            Msg::FocusLost
+        };
+        return Escape::Decoded {
+            len,
+            msg: Some(msg),
+        };
+    }
     let fields = param_fields(params);
     let modifier = modifiers(field(&fields, 1)) | held;
     let unnamed = Escape::Unknown { len };
@@ -514,9 +625,8 @@ fn csi_sequence(run: &[u8], held: KeyModifiers, registered: &[String]) -> Escape
         b'I' | b'O' if fields.is_empty() && held.contains(KeyModifiers::ALT) => {
             escape_key(len, held.difference(KeyModifiers::ALT))
         }
-        // a focus report, which `event_to_msg` also drops for crossterm's
-        // own events -- and which typed through would insert at the line
-        // start or open a line above
+        // a focus report under some other held modifier, which typed
+        // through would insert at the line start or open a line above
         b'I' | b'O' if fields.is_empty() => Escape::Decoded { len, msg: None },
         // `CSI R` is a cursor-position report in every form a terminal
         // sends one unasked, and crossterm names none of those a key: bare
@@ -2653,8 +2763,7 @@ mod tests {
         for report in [
             // an SGR mouse press, which typed through is nine keystrokes
             b"\x1b[<0;24;10M".as_slice(),
-            // focus in and out, which `event_to_msg` drops for crossterm's
-            // own events too
+            // focus in and out, which are messages of their own
             b"\x1b[I".as_slice(),
             b"\x1b[O".as_slice(),
             // a key no table here names, in a form that cannot be anything
@@ -3020,6 +3129,69 @@ mod tests {
         );
     }
 
+    /// What `bytes` decode to in a session that reads answers through
+    /// tmux: each key by its notation, a paste and an upgrade by name, then
+    /// the unfinished tail's length and whether it is a cut answer.
+    fn through_tmux(bytes: &[u8]) -> (Vec<String>, usize, Option<bool>) {
+        let mut caps = TermCaps::default();
+        let decoded = decode_residue_through_tmux(bytes, &[], &mut caps);
+        let msgs = decoded
+            .msgs
+            .into_iter()
+            .map(|msg| match msg {
+                Msg::Key(key) => key.notation,
+                Msg::Paste(_) => "paste".to_string(),
+                Msg::CapsUpgraded(caps) if caps.tmux.answered => "upgrade".to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        (msgs, decoded.unfinished, decoded.cut_answer)
+    }
+
+    #[test]
+    fn an_answer_through_tmux_is_taken_between_keys_and_never_inside_a_paste() {
+        const OK: &[u8] = b"\x1b_Gi=34;OK\x1b\\";
+        let join = |parts: &[&[u8]]| parts.concat();
+        for (bytes, msgs, unfinished, cut) in [
+            (join(&[b"a", OK, b"b"]), vec!["a", "upgrade", "b"], 0, None),
+            // a second answer changes nothing and types nothing
+            (join(&[OK, b"\x1b[A", OK]), vec!["upgrade", "<Up>"], 0, None),
+            (
+                join(&[b"\x1b[200~", OK, b"\x1b[201~a"]),
+                vec!["paste", "a"],
+                0,
+                None,
+            ),
+            // a paste still arriving holds the answer inside it as text
+            (join(&[b"\x1b[200~", OK]), vec![], 6 + OK.len(), None),
+            (
+                join(&[b"\x1b", OK, b"x"]),
+                vec!["<Esc>", "upgrade", "x"],
+                0,
+                None,
+            ),
+            (
+                join(&[b"\x1b\x1b", OK]),
+                vec!["<M-Esc>", "upgrade"],
+                0,
+                None,
+            ),
+            (join(&[b"a\x1b_G"]), vec!["a"], 3, Some(false)),
+            (join(&[b"a\x1b_Gi=33,e=Tbc"]), vec!["a"], 13, Some(true)),
+            (join(&[b"\x1b\x1b_Gi=34"]), vec!["<Esc>"], 7, Some(true)),
+            // another image's answer is a report like any other
+            (join(&[b"\x1b_Gi=31;OK\x1b\\a"]), vec!["a"], 0, None),
+            (join(&[b"\x1b_x"]), vec!["<M-_>", "x"], 0, None),
+            (join(&[b"\x1b"]), vec![], 1, None),
+        ] {
+            let msgs: Vec<String> = msgs.into_iter().map(str::to_string).collect();
+            assert_eq!(through_tmux(&bytes), (msgs, unfinished, cut), "{bytes:?}");
+        }
+        // a session that sent nothing wrapped reads none of it as an answer
+        let plain = decode_residue(&join(&[b"\x1b", OK]), &[]);
+        assert!(plain.msgs.is_empty() && plain.cut_answer.is_none());
+    }
+
     #[test]
     fn residue_a_bracketed_paste_arrives_as_one_paste_not_as_keystrokes() {
         // an `ESC` sharing the read with the opener is a keystroke of its
@@ -3206,5 +3378,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_focus_in_report_is_focus_gained_and_a_focus_out_is_focus_lost() {
+        let decoded = decode_residue_under(b"\x1b[Ia\x1b[O", &[], &FunctionKeys::default());
+        assert!(
+            matches!(
+                decoded.msgs.as_slice(),
+                [Msg::FocusGained, Msg::Key(key), Msg::FocusLost] if key.notation == "a"
+            ),
+            "{:?}",
+            decoded.msgs
+        );
     }
 }

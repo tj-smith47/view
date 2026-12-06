@@ -422,6 +422,20 @@ pub struct InputSource {
     /// The keys the session registers in nvim, which a kitty report may
     /// reach by its base-layout key.
     registered: Vec<String>,
+    /// The capabilities the guard ended on and every answer through tmux
+    /// since, where the probe sent queries wrapped. tmux can drop those and
+    /// view asks them again, so an answer is taken whenever it comes. See
+    /// [`InputSource::open_after_probe`].
+    through_tmux: Option<TermCaps>,
+    /// Where `pending` is an answer through tmux a read cut behind its
+    /// whole head: how many bytes the read that brought the head brought.
+    /// Those are the terminal's if the answer never ends, and what came
+    /// behind them was typed.
+    cut_answer: Option<usize>,
+    /// After an answer through tmux was given up on: how many bytes of its
+    /// longest length were not dropped with its head, and until when its
+    /// end is still dropped where it arrives.
+    late_tail: Option<(usize, std::time::Instant)>,
 }
 
 /// The state behind [`InputSource::open_after_probe`]: how long the terminal is
@@ -466,6 +480,17 @@ struct LateReplyGuard {
     /// The probe's [`pictures_refused`](crate::tiers::ProbeOutcome::pictures_refused),
     /// replaced by the name in an XTVERSION answer any sweep reads.
     pictures_refused: bool,
+    /// The probe's [`asked_through_tmux`](crate::tiers::ProbeOutcome::asked_through_tmux).
+    asked_through_tmux: bool,
+}
+
+#[cfg(unix)]
+impl LateReplyGuard {
+    /// The capabilities to go on folding answers through tmux onto once the
+    /// guard is over, or `None` where nothing went out wrapped.
+    fn through_tmux(&self) -> Option<TermCaps> {
+        self.asked_through_tmux.then_some(self.caps)
+    }
 }
 
 #[cfg(unix)]
@@ -715,6 +740,24 @@ impl InputSource {
     /// read each brought one byte. Behind any other fence the wait is nvim's
     /// key timeout. Either way the run is then typed as the keys it spells.
     ///
+    /// The answers to the two graphics queries sent wrapped for tmux are
+    /// the exception to the cap: tmux can drop those queries, the terminal
+    /// is asked them again, and an answer under either id upgrades the
+    /// session whenever it arrives. Past the cap only those two ids are
+    /// read as answers. Every other grammar is a keypress again.
+    ///
+    /// Past the cap an answer is taken between keys, by the key decoder's
+    /// own pass, and is pasted text inside a bracketed paste. One a read
+    /// cut behind its whole head waits for its end with the bytes behind
+    /// it, for one key timeout from the read that brought the head and
+    /// while it is no longer than the longest answer runs. Given up on,
+    /// what that first read brought of it is dropped, the bytes behind are
+    /// read as keys in order, and the end of the answer is dropped where it
+    /// still arrives within [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP).
+    /// A run cut before the head is whole is `ESC _ G` and what a person
+    /// typed behind it: it waits as any unfinished key code does and is
+    /// then read as the keys it spells.
+    ///
     /// A separate constructor rather than a call after `open`, so the
     /// seeded tail is in hand before this handle's first read rather than
     /// one read later.
@@ -739,6 +782,7 @@ impl InputSource {
             fence_proxied: outcome.fence_from_conpty,
             cpr_wanted: !outcome.cpr_seen,
             pictures_refused: outcome.pictures_refused,
+            asked_through_tmux: outcome.asked_through_tmux,
         }))
     }
 
@@ -766,6 +810,9 @@ impl InputSource {
             dead: false,
             guard: None,
             guard_msgs: std::collections::VecDeque::new(),
+            through_tmux: None,
+            cut_answer: None,
+            late_tail: None,
             pending: None,
             escape_timeout: DEFAULT_ESCAPE_TIMEOUT,
             registered: Vec::new(),
@@ -799,6 +846,7 @@ impl InputSource {
         };
         let now = std::time::Instant::now();
         if now >= guard.until {
+            self.through_tmux = guard.through_tmux();
             // out of time is not proof of anything about bytes that could
             // still be a keypress, so those go on to the steady-state
             // decoder, dated from their last byte, which also keeps a paste
@@ -1182,11 +1230,16 @@ impl InputSource {
     /// Escape with nothing behind it -- which is termkey's own reading of
     /// the same bytes, and the reading under which either ever reaches the
     /// buffer at all.
+    ///
+    /// An answer through tmux that a read cut is kept the same way, on the
+    /// terms [`open_after_probe`](Self::open_after_probe) states.
     fn read_and_decode(&mut self, sink: &mut impl FnMut(Msg)) {
         let (mut buf, since) = match self.pending.take() {
             Some((bytes, since)) => (bytes, Some(since)),
             None => (Vec::new(), None),
         };
+        let cut = self.cut_answer.take();
+        let fresh = buf.len();
         let mut arrived = false;
         while let Some(chunk) = read_ready(self.tty.as_fd()) {
             #[cfg(all(unix, feature = "bench-taps"))]
@@ -1197,24 +1250,65 @@ impl InputSource {
         if buf.is_empty() {
             return;
         }
-        let decoded = crate::keys::decode_residue(&buf, &self.registered);
-        let tail = buf.split_off(buf.len() - decoded.unfinished);
-        for msg in decoded.msgs {
-            emit(msg, sink);
+        self.drop_late_tail(&mut buf, fresh);
+        // a key code left unfinished is dated from the read that delivered
+        // a byte, not from the one the run opened with: the engine re-arms
+        // its escape timer on every read that leaves a sequence unfinished
+        // (`tui/input.c`), so a sequence trickling in a byte at a time gets
+        // the whole wait again for each of them. A pass that read nothing
+        // is the timer itself coming due, and keeps the instant it is being
+        // measured against
+        let mut key_since = since.filter(|_| !arrived && cut.is_none());
+        let mut cut = cut.zip(since);
+        loop {
+            let decoded = match &mut self.through_tmux {
+                Some(caps) => {
+                    crate::keys::decode_residue_through_tmux(&buf, &self.registered, caps)
+                }
+                None => crate::keys::decode_residue(&buf, &self.registered),
+            };
+            let still_cut = cut.take().filter(|_| decoded.unfinished == buf.len());
+            let tail = buf.split_off(buf.len() - decoded.unfinished);
+            for msg in decoded.msgs {
+                emit(msg, sink);
+            }
+            if tail.is_empty() {
+                return;
+            }
+            let now = std::time::Instant::now();
+            if decoded.cut_answer != Some(true) {
+                return self.hold_key_code(tail, key_since.take().unwrap_or(now), sink);
+            }
+            // dated from the read that brought the head and never again:
+            // the keys typed behind half an answer wait with it, and for no
+            // longer than a key code waits for its own end
+            let (brought, opened) = still_cut.unwrap_or((tail.len(), now));
+            if now < opened + self.escape_timeout && tail.len() < crate::tiers::TMUX_ANSWER_MAX {
+                self.pending = Some((tail, opened));
+                self.cut_answer = Some(brought);
+                return;
+            }
+            // given up on: what its first read brought is the terminal's,
+            // up to the longest an answer runs, and the rest was typed
+            let dropped = brought.min(crate::tiers::TMUX_ANSWER_MAX);
+            self.late_tail = Some((
+                crate::tiers::TMUX_ANSWER_MAX - dropped,
+                now + crate::tiers::PROBE_HARD_CAP,
+            ));
+            buf = tail;
+            buf.drain(..dropped);
         }
-        if tail.is_empty() {
-            return;
-        }
-        // dated from the read that delivered a byte, not from the one the
-        // run opened with: the engine re-arms its escape timer on every
-        // read that leaves a sequence unfinished (`tui/input.c`), so a
-        // sequence trickling in a byte at a time gets the whole wait again
-        // for each of them. A pass that read nothing is the timer itself
-        // coming due, and keeps the instant it is being measured against
-        let opened = match since {
-            Some(since) if !arrived => since,
-            _ => std::time::Instant::now(),
-        };
+    }
+
+    /// Holds `tail`, a key code whose final byte has not arrived, for the
+    /// read that brings it, or reads it as the chord its bytes spell once
+    /// the key timeout has passed since `opened`.
+    fn hold_key_code(
+        &mut self,
+        tail: Vec<u8>,
+        opened: std::time::Instant,
+        sink: &mut impl FnMut(Msg),
+    ) {
         if opened + self.escape_timeout <= std::time::Instant::now()
             && crate::keys::forceable(&tail)
         {
@@ -1224,6 +1318,28 @@ impl InputSource {
             return;
         }
         self.pending = Some((tail, opened));
+    }
+
+    /// Drops the end of an answer through tmux whose head was given up on,
+    /// where it arrives in the bytes of `buf` from `fresh` on: everything
+    /// up to its string terminator, within what is left of an answer's
+    /// longest length. Typed as keys it would run as commands.
+    fn drop_late_tail(&mut self, buf: &mut Vec<u8>, fresh: usize) {
+        let Some((left, until)) = self.late_tail else {
+            return;
+        };
+        if std::time::Instant::now() > until {
+            self.late_tail = None;
+            return;
+        }
+        let read = &buf[fresh..];
+        let end = read[..read.len().min(left)]
+            .windows(2)
+            .position(|pair| pair == b"\x1b\\");
+        if let Some(end) = end {
+            buf.drain(fresh..fresh + end + 2);
+            self.late_tail = None;
+        }
     }
 }
 
@@ -1288,7 +1404,8 @@ pub(crate) fn event_to_msg(event: Event, size: &TermSizeCell) -> Option<Msg> {
         }
         Event::Paste(text) => Some(Msg::Paste(text)),
         Event::Mouse(m) => Some(Msg::Mouse(encode_mouse(&m))),
-        _ => None,
+        Event::FocusGained => Some(Msg::FocusGained),
+        Event::FocusLost => Some(Msg::FocusLost),
     }
 }
 

@@ -29,6 +29,8 @@ pub(crate) use tiles::{
     printable_notice, printable_url, Adapter, AgentFacts, Libmpv, Machine, MediaFacts, Named,
     SourceFailure,
 };
+#[cfg(test)]
+pub(crate) use tmux::NO_PICTURES;
 pub(crate) use tmux::{TmuxAnswer, TmuxClient, TmuxFacts, TMUX_BOUND};
 pub(crate) use variables::{Shows, State, VariableFacts};
 
@@ -579,7 +581,7 @@ fn deciding_variables(is_set: impl Fn(&str) -> bool) -> Vec<(String, String)> {
 pub(crate) fn probe_terminal(tier: Option<Tier>) -> Result<(TermCaps, CapsSource)> {
     let mut term = Term::init_bare(tier).context("failed to initialize terminal backend")?;
     let _probe = term
-        .settle_probe()
+        .settle_probe_through_tmux()
         .context("failed to take the terminal capability probe off the terminal")?;
     let found = (term.caps(), term.caps_source());
     term.restore_now();

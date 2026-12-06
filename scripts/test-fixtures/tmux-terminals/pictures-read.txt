@@ -1,0 +1,706 @@
+/dev/pts/15|off
+/dev/pts/19|kitty(0.45.0)
+/dev/pts/21|xterm(390)
+/dev/pts/22|
+Terminal 0: screen-256color for /dev/pts/22, flags=0x20:
+   0: acsc: (string) ++,,--..00``aaffgghhiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~
+   1: am: (flag) true
+   2: AX: (flag) true
+   3: bce: (flag) false
+   4: bel: (string) \a
+   5: Bidi: [missing]
+   6: blink: (string) \033[5m
+   7: bold: (string) \033[1m
+   8: civis: (string) \033[?25l
+   9: clear: (string) \033[H\033[J
+  10: Clmg: [missing]
+  11: Cmg: [missing]
+  12: cnorm: (string) \033[34h\033[?25h
+  13: colors: (number) 256
+  14: Cr: [missing]
+  15: Cs: [missing]
+  16: csr: (string) \033[%i%p1%d;%p2%dr
+  17: cub: (string) \033[%p1%dD
+  18: cub1: (string) \b
+  19: cud: (string) \033[%p1%dB
+  20: cud1: (string) \n
+  21: cuf: (string) \033[%p1%dC
+  22: cuf1: (string) \033[C
+  23: cup: (string) \033[%i%p1%d;%p2%dH
+  24: cuu: (string) \033[%p1%dA
+  25: cuu1: (string) \033M
+  26: cvvis: (string) \033[34l
+  27: dch: (string) \033[%p1%dP
+  28: dch1: (string) \033[P
+  29: dim: (string) \033[2m
+  30: dl: (string) \033[%p1%dM
+  31: dl1: (string) \033[M
+  32: Dsbp: (string) \033[?2004l
+  33: Dseks: [missing]
+  34: Dsfcs: (string) \033[?1004l
+  35: Dsmg: [missing]
+  36: E3: [missing]
+  37: ech: [missing]
+  38: ed: (string) \033[J
+  39: el: (string) \033[K
+  40: el1: (string) \033[1K
+  41: enacs: (string) \033(B\033)0
+  42: Enbp: (string) \033[?2004h
+  43: Eneks: [missing]
+  44: Enfcs: (string) \033[?1004h
+  45: Enmg: [missing]
+  46: fsl: (string) \a
+  47: Hls: [missing]
+  48: home: (string) \033[H
+  49: hpa: (string) \033[%i%p1%dG
+  50: ich: (string) \033[%p1%d@
+  51: ich1: [missing]
+  52: il: (string) \033[%p1%dL
+  53: il1: (string) \033[L
+  54: indn: (string) \033[%p1%dS
+  55: invis: [missing]
+  56: kcbt: (string) \033[Z
+  57: kcub1: (string) \033OD
+  58: kcud1: (string) \033OB
+  59: kcuf1: (string) \033OC
+  60: kcuu1: (string) \033OA
+  61: kDC: [missing]
+  62: kDC3: [missing]
+  63: kDC4: [missing]
+  64: kDC5: [missing]
+  65: kDC6: [missing]
+  66: kDC7: [missing]
+  67: kdch1: (string) \033[3~
+  68: kDN: [missing]
+  69: kDN3: [missing]
+  70: kDN4: [missing]
+  71: kDN5: [missing]
+  72: kDN6: [missing]
+  73: kDN7: [missing]
+  74: kend: (string) \033[4~
+  75: kEND: [missing]
+  76: kEND3: [missing]
+  77: kEND4: [missing]
+  78: kEND5: [missing]
+  79: kEND6: [missing]
+  80: kEND7: [missing]
+  81: kf1: (string) \033OP
+  82: kf10: (string) \033[21~
+  83: kf11: (string) \033[23~
+  84: kf12: (string) \033[24~
+  85: kf13: [missing]
+  86: kf14: [missing]
+  87: kf15: [missing]
+  88: kf16: [missing]
+  89: kf17: [missing]
+  90: kf18: [missing]
+  91: kf19: [missing]
+  92: kf2: (string) \033OQ
+  93: kf20: [missing]
+  94: kf21: [missing]
+  95: kf22: [missing]
+  96: kf23: [missing]
+  97: kf24: [missing]
+  98: kf25: [missing]
+  99: kf26: [missing]
+ 100: kf27: [missing]
+ 101: kf28: [missing]
+ 102: kf29: [missing]
+ 103: kf3: (string) \033OR
+ 104: kf30: [missing]
+ 105: kf31: [missing]
+ 106: kf32: [missing]
+ 107: kf33: [missing]
+ 108: kf34: [missing]
+ 109: kf35: [missing]
+ 110: kf36: [missing]
+ 111: kf37: [missing]
+ 112: kf38: [missing]
+ 113: kf39: [missing]
+ 114: kf4: (string) \033OS
+ 115: kf40: [missing]
+ 116: kf41: [missing]
+ 117: kf42: [missing]
+ 118: kf43: [missing]
+ 119: kf44: [missing]
+ 120: kf45: [missing]
+ 121: kf46: [missing]
+ 122: kf47: [missing]
+ 123: kf48: [missing]
+ 124: kf49: [missing]
+ 125: kf5: (string) \033[15~
+ 126: kf50: [missing]
+ 127: kf51: [missing]
+ 128: kf52: [missing]
+ 129: kf53: [missing]
+ 130: kf54: [missing]
+ 131: kf55: [missing]
+ 132: kf56: [missing]
+ 133: kf57: [missing]
+ 134: kf58: [missing]
+ 135: kf59: [missing]
+ 136: kf6: (string) \033[17~
+ 137: kf60: [missing]
+ 138: kf61: [missing]
+ 139: kf62: [missing]
+ 140: kf63: [missing]
+ 141: kf7: (string) \033[18~
+ 142: kf8: (string) \033[19~
+ 143: kf9: (string) \033[20~
+ 144: kHOM: [missing]
+ 145: kHOM3: [missing]
+ 146: kHOM4: [missing]
+ 147: kHOM5: [missing]
+ 148: kHOM6: [missing]
+ 149: kHOM7: [missing]
+ 150: khome: (string) \033[1~
+ 151: kIC: [missing]
+ 152: kIC3: [missing]
+ 153: kIC4: [missing]
+ 154: kIC5: [missing]
+ 155: kIC6: [missing]
+ 156: kIC7: [missing]
+ 157: kich1: (string) \033[2~
+ 158: kind: [missing]
+ 159: kLFT: [missing]
+ 160: kLFT3: [missing]
+ 161: kLFT4: [missing]
+ 162: kLFT5: [missing]
+ 163: kLFT6: [missing]
+ 164: kLFT7: [missing]
+ 165: kmous: (string) \033[M
+ 166: knp: (string) \033[6~
+ 167: kNXT: [missing]
+ 168: kNXT3: [missing]
+ 169: kNXT4: [missing]
+ 170: kNXT5: [missing]
+ 171: kNXT6: [missing]
+ 172: kNXT7: [missing]
+ 173: kpp: (string) \033[5~
+ 174: kPRV: [missing]
+ 175: kPRV3: [missing]
+ 176: kPRV4: [missing]
+ 177: kPRV5: [missing]
+ 178: kPRV6: [missing]
+ 179: kPRV7: [missing]
+ 180: kri: [missing]
+ 181: kRIT: [missing]
+ 182: kRIT3: [missing]
+ 183: kRIT4: [missing]
+ 184: kRIT5: [missing]
+ 185: kRIT6: [missing]
+ 186: kRIT7: [missing]
+ 187: kUP: [missing]
+ 188: kUP3: [missing]
+ 189: kUP4: [missing]
+ 190: kUP5: [missing]
+ 191: kUP6: [missing]
+ 192: kUP7: [missing]
+ 193: Ms: [missing]
+ 194: Nobr: [missing]
+ 195: ol: [missing]
+ 196: op: (string) \033[39;49m
+ 197: Rect: [missing]
+ 198: rev: (string) \033[7m
+ 199: RGB: [missing]
+ 200: ri: (string) \033M
+ 201: rin: (string) \033[%p1%dT
+ 202: rmacs: (string) \017
+ 203: rmcup: (string) \033[?1049l
+ 204: rmkx: (string) \033[?1l\033>
+ 205: Se: [missing]
+ 206: setab: (string) \033[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m
+ 207: setaf: (string) \033[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m
+ 208: setal: [missing]
+ 209: setrgbb: [missing]
+ 210: setrgbf: [missing]
+ 211: Setulc: [missing]
+ 212: Setulc1: [missing]
+ 213: sgr0: (string) \033[m\017
+ 214: sitm: [missing]
+ 215: smacs: (string) \016
+ 216: smcup: (string) \033[?1049h
+ 217: smkx: (string) \033[?1h\033=
+ 218: Smol: [missing]
+ 219: smso: (string) \033[3m
+ 220: smul: (string) \033[4m
+ 221: Smulx: [missing]
+ 222: smxx: [missing]
+ 223: Spb: [missing]
+ 224: Sxl: [missing]
+ 225: Ss: [missing]
+ 226: Swd: [missing]
+ 227: Sync: [missing]
+ 228: Tc: [missing]
+ 229: tsl: (string) \033]0;
+ 230: U8: (number) 1
+ 231: vpa: (string) \033[%i%p1%dd
+ 232: XT: [missing]
+Terminal 1: xterm-256color for /dev/pts/21, flags=0x31:
+   0: acsc: (string) ``aaffggiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~
+   1: am: (flag) true
+   2: AX: (flag) true
+   3: bce: (flag) true
+   4: bel: (string) \a
+   5: Bidi: [missing]
+   6: blink: (string) \033[5m
+   7: bold: (string) \033[1m
+   8: civis: (string) \033[?25l
+   9: clear: (string) \033[H\033[2J
+  10: Clmg: [missing]
+  11: Cmg: [missing]
+  12: cnorm: (string) \033[?12l\033[?25h
+  13: colors: (number) 256
+  14: Cr: (string) \033]112\a
+  15: Cs: (string) \033]12;%p1%s\a
+  16: csr: (string) \033[%i%p1%d;%p2%dr
+  17: cub: (string) \033[%p1%dD
+  18: cub1: (string) \b
+  19: cud: (string) \033[%p1%dB
+  20: cud1: (string) \n
+  21: cuf: (string) \033[%p1%dC
+  22: cuf1: (string) \033[C
+  23: cup: (string) \033[%i%p1%d;%p2%dH
+  24: cuu: (string) \033[%p1%dA
+  25: cuu1: (string) \033[A
+  26: cvvis: (string) \033[?12;25h
+  27: dch: (string) \033[%p1%dP
+  28: dch1: (string) \033[P
+  29: dim: (string) \033[2m
+  30: dl: (string) \033[%p1%dM
+  31: dl1: (string) \033[M
+  32: Dsbp: (string) \033[?2004l
+  33: Dseks: [missing]
+  34: Dsfcs: (string) \033[?1004l
+  35: Dsmg: [missing]
+  36: E3: (string) \033[3J
+  37: ech: (string) \033[%p1%dX
+  38: ed: (string) \033[J
+  39: el: (string) \033[K
+  40: el1: (string) \033[1K
+  41: enacs: [missing]
+  42: Enbp: (string) \033[?2004h
+  43: Eneks: [missing]
+  44: Enfcs: (string) \033[?1004h
+  45: Enmg: [missing]
+  46: fsl: (string) \a
+  47: Hls: [missing]
+  48: home: (string) \033[H
+  49: hpa: (string) \033[%i%p1%dG
+  50: ich: (string) \033[%p1%d@
+  51: ich1: [missing]
+  52: il: (string) \033[%p1%dL
+  53: il1: (string) \033[L
+  54: indn: (string) \033[%p1%dS
+  55: invis: (string) \033[8m
+  56: kcbt: (string) \033[Z
+  57: kcub1: (string) \033OD
+  58: kcud1: (string) \033OB
+  59: kcuf1: (string) \033OC
+  60: kcuu1: (string) \033OA
+  61: kDC: (string) \033[3;2~
+  62: kDC3: (string) \033[3;3~
+  63: kDC4: (string) \033[3;4~
+  64: kDC5: (string) \033[3;5~
+  65: kDC6: (string) \033[3;6~
+  66: kDC7: (string) \033[3;7~
+  67: kdch1: (string) \033[3~
+  68: kDN: (string) \033[1;2B
+  69: kDN3: (string) \033[1;3B
+  70: kDN4: (string) \033[1;4B
+  71: kDN5: (string) \033[1;5B
+  72: kDN6: (string) \033[1;6B
+  73: kDN7: (string) \033[1;7B
+  74: kend: (string) \033OF
+  75: kEND: (string) \033[1;2F
+  76: kEND3: (string) \033[1;3F
+  77: kEND4: (string) \033[1;4F
+  78: kEND5: (string) \033[1;5F
+  79: kEND6: (string) \033[1;6F
+  80: kEND7: (string) \033[1;7F
+  81: kf1: (string) \033OP
+  82: kf10: (string) \033[21~
+  83: kf11: (string) \033[23~
+  84: kf12: (string) \033[24~
+  85: kf13: (string) \033[1;2P
+  86: kf14: (string) \033[1;2Q
+  87: kf15: (string) \033[1;2R
+  88: kf16: (string) \033[1;2S
+  89: kf17: (string) \033[15;2~
+  90: kf18: (string) \033[17;2~
+  91: kf19: (string) \033[18;2~
+  92: kf2: (string) \033OQ
+  93: kf20: (string) \033[19;2~
+  94: kf21: (string) \033[20;2~
+  95: kf22: (string) \033[21;2~
+  96: kf23: (string) \033[23;2~
+  97: kf24: (string) \033[24;2~
+  98: kf25: (string) \033[1;5P
+  99: kf26: (string) \033[1;5Q
+ 100: kf27: (string) \033[1;5R
+ 101: kf28: (string) \033[1;5S
+ 102: kf29: (string) \033[15;5~
+ 103: kf3: (string) \033OR
+ 104: kf30: (string) \033[17;5~
+ 105: kf31: (string) \033[18;5~
+ 106: kf32: (string) \033[19;5~
+ 107: kf33: (string) \033[20;5~
+ 108: kf34: (string) \033[21;5~
+ 109: kf35: (string) \033[23;5~
+ 110: kf36: (string) \033[24;5~
+ 111: kf37: (string) \033[1;6P
+ 112: kf38: (string) \033[1;6Q
+ 113: kf39: (string) \033[1;6R
+ 114: kf4: (string) \033OS
+ 115: kf40: (string) \033[1;6S
+ 116: kf41: (string) \033[15;6~
+ 117: kf42: (string) \033[17;6~
+ 118: kf43: (string) \033[18;6~
+ 119: kf44: (string) \033[19;6~
+ 120: kf45: (string) \033[20;6~
+ 121: kf46: (string) \033[21;6~
+ 122: kf47: (string) \033[23;6~
+ 123: kf48: (string) \033[24;6~
+ 124: kf49: (string) \033[1;3P
+ 125: kf5: (string) \033[15~
+ 126: kf50: (string) \033[1;3Q
+ 127: kf51: (string) \033[1;3R
+ 128: kf52: (string) \033[1;3S
+ 129: kf53: (string) \033[15;3~
+ 130: kf54: (string) \033[17;3~
+ 131: kf55: (string) \033[18;3~
+ 132: kf56: (string) \033[19;3~
+ 133: kf57: (string) \033[20;3~
+ 134: kf58: (string) \033[21;3~
+ 135: kf59: (string) \033[23;3~
+ 136: kf6: (string) \033[17~
+ 137: kf60: (string) \033[24;3~
+ 138: kf61: (string) \033[1;4P
+ 139: kf62: (string) \033[1;4Q
+ 140: kf63: (string) \033[1;4R
+ 141: kf7: (string) \033[18~
+ 142: kf8: (string) \033[19~
+ 143: kf9: (string) \033[20~
+ 144: kHOM: (string) \033[1;2H
+ 145: kHOM3: (string) \033[1;3H
+ 146: kHOM4: (string) \033[1;4H
+ 147: kHOM5: (string) \033[1;5H
+ 148: kHOM6: (string) \033[1;6H
+ 149: kHOM7: (string) \033[1;7H
+ 150: khome: (string) \033OH
+ 151: kIC: (string) \033[2;2~
+ 152: kIC3: (string) \033[2;3~
+ 153: kIC4: (string) \033[2;4~
+ 154: kIC5: (string) \033[2;5~
+ 155: kIC6: (string) \033[2;6~
+ 156: kIC7: (string) \033[2;7~
+ 157: kich1: (string) \033[2~
+ 158: kind: (string) \033[1;2B
+ 159: kLFT: (string) \033[1;2D
+ 160: kLFT3: (string) \033[1;3D
+ 161: kLFT4: (string) \033[1;4D
+ 162: kLFT5: (string) \033[1;5D
+ 163: kLFT6: (string) \033[1;6D
+ 164: kLFT7: (string) \033[1;7D
+ 165: kmous: (string) \033[<
+ 166: knp: (string) \033[6~
+ 167: kNXT: (string) \033[6;2~
+ 168: kNXT3: (string) \033[6;3~
+ 169: kNXT4: (string) \033[6;4~
+ 170: kNXT5: (string) \033[6;5~
+ 171: kNXT6: (string) \033[6;6~
+ 172: kNXT7: (string) \033[6;7~
+ 173: kpp: (string) \033[5~
+ 174: kPRV: (string) \033[5;2~
+ 175: kPRV3: (string) \033[5;3~
+ 176: kPRV4: (string) \033[5;4~
+ 177: kPRV5: (string) \033[5;5~
+ 178: kPRV6: (string) \033[5;6~
+ 179: kPRV7: (string) \033[5;7~
+ 180: kri: (string) \033[1;2A
+ 181: kRIT: (string) \033[1;2C
+ 182: kRIT3: (string) \033[1;3C
+ 183: kRIT4: (string) \033[1;4C
+ 184: kRIT5: (string) \033[1;5C
+ 185: kRIT6: (string) \033[1;6C
+ 186: kRIT7: (string) \033[1;7C
+ 187: kUP: (string) \033[1;2A
+ 188: kUP3: (string) \033[1;3A
+ 189: kUP4: (string) \033[1;4A
+ 190: kUP5: (string) \033[1;5A
+ 191: kUP6: (string) \033[1;6A
+ 192: kUP7: (string) \033[1;7A
+ 193: Ms: (string) \033]52;%p1%s;%p2%s\a
+ 194: Nobr: [missing]
+ 195: ol: [missing]
+ 196: op: (string) \033[39;49m
+ 197: Rect: [missing]
+ 198: rev: (string) \033[7m
+ 199: RGB: [missing]
+ 200: ri: (string) \033M
+ 201: rin: (string) \033[%p1%dT
+ 202: rmacs: (string) \033(B
+ 203: rmcup: (string) \033[?1049l\033[23;0;0t
+ 204: rmkx: (string) \033[?1l\033>
+ 205: Se: (string) \033[2 q
+ 206: setab: (string) \033[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m
+ 207: setaf: (string) \033[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m
+ 208: setal: [missing]
+ 209: setrgbb: (string) \033[48;2;%p1%d;%p2%d;%p3%dm
+ 210: setrgbf: (string) \033[38;2;%p1%d;%p2%d;%p3%dm
+ 211: Setulc: [missing]
+ 212: Setulc1: [missing]
+ 213: sgr0: (string) \033(B\033[m
+ 214: sitm: (string) \033[3m
+ 215: smacs: (string) \033(0
+ 216: smcup: (string) \033[?1049h\033[22;0;0t
+ 217: smkx: (string) \033[?1h\033=
+ 218: Smol: [missing]
+ 219: smso: (string) \033[7m
+ 220: smul: (string) \033[4m
+ 221: Smulx: [missing]
+ 222: smxx: (string) \033[9m
+ 223: Spb: [missing]
+ 224: Sxl: [missing]
+ 225: Ss: (string) \033[%p1%d q
+ 226: Swd: [missing]
+ 227: Sync: [missing]
+ 228: Tc: [missing]
+ 229: tsl: (string) \033]0;
+ 230: U8: [missing]
+ 231: vpa: (string) \033[%i%p1%dd
+ 232: XT: (flag) true
+Terminal 2: xterm-kitty for /dev/pts/19, flags=0x30:
+   0: acsc: (string) ++,,--..00``aaffgghhiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~
+   1: am: (flag) true
+   2: AX: [missing]
+   3: bce: (flag) false
+   4: bel: (string) \a
+   5: Bidi: [missing]
+   6: blink: [missing]
+   7: bold: (string) \033[1m
+   8: civis: (string) \033[?25l
+   9: clear: (string) \033[H\033[2J
+  10: Clmg: [missing]
+  11: Cmg: [missing]
+  12: cnorm: (string) \033[?12h\033[?25h
+  13: colors: (number) 256
+  14: Cr: (string) \033]112\a
+  15: Cs: (string) \033]12;%p1%s\a
+  16: csr: (string) \033[%i%p1%d;%p2%dr
+  17: cub: (string) \033[%p1%dD
+  18: cub1: (string) \b
+  19: cud: (string) \033[%p1%dB
+  20: cud1: (string) \n
+  21: cuf: (string) \033[%p1%dC
+  22: cuf1: (string) \033[C
+  23: cup: (string) \033[%i%p1%d;%p2%dH
+  24: cuu: (string) \033[%p1%dA
+  25: cuu1: (string) \033[A
+  26: cvvis: (string) \033[?12;25h
+  27: dch: (string) \033[%p1%dP
+  28: dch1: (string) \033[P
+  29: dim: (string) \033[2m
+  30: dl: (string) \033[%p1%dM
+  31: dl1: (string) \033[M
+  32: Dsbp: (string) \033[?2004l
+  33: Dseks: [missing]
+  34: Dsfcs: (string) \033[?1004l
+  35: Dsmg: [missing]
+  36: E3: [missing]
+  37: ech: (string) \033[%p1%dX
+  38: ed: (string) \033[J
+  39: el: (string) \033[K
+  40: el1: (string) \033[1K
+  41: enacs: [missing]
+  42: Enbp: (string) \033[?2004h
+  43: Eneks: [missing]
+  44: Enfcs: (string) \033[?1004h
+  45: Enmg: [missing]
+  46: fsl: (string) \a
+  47: Hls: [missing]
+  48: home: (string) \033[H
+  49: hpa: (string) \033[%i%p1%dG
+  50: ich: (string) \033[%p1%d@
+  51: ich1: [missing]
+  52: il: (string) \033[%p1%dL
+  53: il1: (string) \033[L
+  54: indn: (string) \033[%p1%dS
+  55: invis: [missing]
+  56: kcbt: (string) \033[Z
+  57: kcub1: (string) \033OD
+  58: kcud1: (string) \033OB
+  59: kcuf1: (string) \033OC
+  60: kcuu1: (string) \033OA
+  61: kDC: (string) \033[3;2~
+  62: kDC3: (string) \033[3;3~
+  63: kDC4: (string) \033[3;4~
+  64: kDC5: (string) \033[3;5~
+  65: kDC6: (string) \033[3;6~
+  66: kDC7: (string) \033[3;7~
+  67: kdch1: (string) \033[3~
+  68: kDN: (string) \033[1;2B
+  69: kDN3: (string) \033[1;3B
+  70: kDN4: (string) \033[1;4B
+  71: kDN5: (string) \033[1;5B
+  72: kDN6: (string) \033[1;6B
+  73: kDN7: (string) \033[1;7B
+  74: kend: (string) \033OF
+  75: kEND: (string) \033[1;2F
+  76: kEND3: (string) \033[1;3F
+  77: kEND4: (string) \033[1;4F
+  78: kEND5: (string) \033[1;5F
+  79: kEND6: (string) \033[1;6F
+  80: kEND7: (string) \033[1;7F
+  81: kf1: (string) \033OP
+  82: kf10: (string) \033[21~
+  83: kf11: (string) \033[23~
+  84: kf12: (string) \033[24~
+  85: kf13: (string) \033[1;2P
+  86: kf14: (string) \033[1;2Q
+  87: kf15: (string) \033[13;2~
+  88: kf16: (string) \033[1;2S
+  89: kf17: (string) \033[15;2~
+  90: kf18: (string) \033[17;2~
+  91: kf19: (string) \033[18;2~
+  92: kf2: (string) \033OQ
+  93: kf20: (string) \033[19;2~
+  94: kf21: (string) \033[20;2~
+  95: kf22: (string) \033[21;2~
+  96: kf23: (string) \033[23;2~
+  97: kf24: (string) \033[24;2~
+  98: kf25: (string) \033[1;5P
+  99: kf26: (string) \033[1;5Q
+ 100: kf27: (string) \033[13;5~
+ 101: kf28: (string) \033[1;5S
+ 102: kf29: (string) \033[15;5~
+ 103: kf3: (string) \033OR
+ 104: kf30: (string) \033[17;5~
+ 105: kf31: (string) \033[18;5~
+ 106: kf32: (string) \033[19;5~
+ 107: kf33: (string) \033[20;5~
+ 108: kf34: (string) \033[21;5~
+ 109: kf35: (string) \033[23;5~
+ 110: kf36: (string) \033[24;5~
+ 111: kf37: (string) \033[1;6P
+ 112: kf38: (string) \033[1;6Q
+ 113: kf39: (string) \033[13;6~
+ 114: kf4: (string) \033OS
+ 115: kf40: (string) \033[1;6S
+ 116: kf41: (string) \033[15;6~
+ 117: kf42: (string) \033[17;6~
+ 118: kf43: (string) \033[18;6~
+ 119: kf44: (string) \033[19;6~
+ 120: kf45: (string) \033[20;6~
+ 121: kf46: (string) \033[21;6~
+ 122: kf47: (string) \033[23;6~
+ 123: kf48: (string) \033[24;6~
+ 124: kf49: (string) \033[1;3P
+ 125: kf5: (string) \033[15~
+ 126: kf50: (string) \033[1;3Q
+ 127: kf51: (string) \033[13;3~
+ 128: kf52: (string) \033[1;3S
+ 129: kf53: (string) \033[15;3~
+ 130: kf54: (string) \033[17;3~
+ 131: kf55: (string) \033[18;3~
+ 132: kf56: (string) \033[19;3~
+ 133: kf57: (string) \033[20;3~
+ 134: kf58: (string) \033[21;3~
+ 135: kf59: (string) \033[23;3~
+ 136: kf6: (string) \033[17~
+ 137: kf60: (string) \033[24;3~
+ 138: kf61: (string) \033[1;4P
+ 139: kf62: (string) \033[1;4Q
+ 140: kf63: (string) \033[13;4~
+ 141: kf7: (string) \033[18~
+ 142: kf8: (string) \033[19~
+ 143: kf9: (string) \033[20~
+ 144: kHOM: (string) \033[1;2H
+ 145: kHOM3: (string) \033[1;3H
+ 146: kHOM4: (string) \033[1;4H
+ 147: kHOM5: (string) \033[1;5H
+ 148: kHOM6: (string) \033[1;6H
+ 149: kHOM7: (string) \033[1;7H
+ 150: khome: (string) \033OH
+ 151: kIC: (string) \033[2;2~
+ 152: kIC3: (string) \033[2;3~
+ 153: kIC4: (string) \033[2;4~
+ 154: kIC5: (string) \033[2;5~
+ 155: kIC6: (string) \033[2;6~
+ 156: kIC7: (string) \033[2;7~
+ 157: kich1: (string) \033[2~
+ 158: kind: (string) \033[1;2B
+ 159: kLFT: (string) \033[1;2D
+ 160: kLFT3: (string) \033[1;3D
+ 161: kLFT4: (string) \033[1;4D
+ 162: kLFT5: (string) \033[1;5D
+ 163: kLFT6: (string) \033[1;6D
+ 164: kLFT7: (string) \033[1;7D
+ 165: kmous: (string) \033[M
+ 166: knp: (string) \033[6~
+ 167: kNXT: (string) \033[6;2~
+ 168: kNXT3: (string) \033[6;3~
+ 169: kNXT4: (string) \033[6;4~
+ 170: kNXT5: (string) \033[6;5~
+ 171: kNXT6: (string) \033[6;6~
+ 172: kNXT7: (string) \033[6;7~
+ 173: kpp: (string) \033[5~
+ 174: kPRV: (string) \033[5;2~
+ 175: kPRV3: (string) \033[5;3~
+ 176: kPRV4: (string) \033[5;4~
+ 177: kPRV5: (string) \033[5;5~
+ 178: kPRV6: (string) \033[5;6~
+ 179: kPRV7: (string) \033[5;7~
+ 180: kri: (string) \033[1;2A
+ 181: kRIT: (string) \033[1;2C
+ 182: kRIT3: (string) \033[1;3C
+ 183: kRIT4: (string) \033[1;4C
+ 184: kRIT5: (string) \033[1;5C
+ 185: kRIT6: (string) \033[1;6C
+ 186: kRIT7: (string) \033[1;7C
+ 187: kUP: (string) \033[1;2A
+ 188: kUP3: (string) \033[1;3A
+ 189: kUP4: (string) \033[1;4A
+ 190: kUP5: (string) \033[1;5A
+ 191: kUP6: (string) \033[1;6A
+ 192: kUP7: (string) \033[1;7A
+ 193: Ms: (string) \033]52;%p1%s;%p2%s\a
+ 194: Nobr: [missing]
+ 195: ol: [missing]
+ 196: op: (string) \033[39;49m
+ 197: Rect: [missing]
+ 198: rev: (string) \033[7m
+ 199: RGB: [missing]
+ 200: ri: (string) \033M
+ 201: rin: (string) \033[%p1%dT
+ 202: rmacs: (string) \033(B
+ 203: rmcup: (string) \033[?1049l
+ 204: rmkx: (string) \033[?1l
+ 205: Se: (string) \033[2 q
+ 206: setab: (string) \033[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m
+ 207: setaf: (string) \033[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m
+ 208: setal: [missing]
+ 209: setrgbb: (string) \033[48:2:%p1%d:%p2%d:%p3%dm
+ 210: setrgbf: (string) \033[38:2:%p1%d:%p2%d:%p3%dm
+ 211: Setulc: (string) \033[58:2:%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%d%;m
+ 212: Setulc1: [missing]
+ 213: sgr0: (string) \033(B\033[m
+ 214: sitm: (string) \033[3m
+ 215: smacs: (string) \033(0
+ 216: smcup: (string) \033[?1049h
+ 217: smkx: (string) \033[?1h
+ 218: Smol: [missing]
+ 219: smso: (string) \033[7m
+ 220: smul: (string) \033[4m
+ 221: Smulx: (string) \033[4:%p1%dm
+ 222: smxx: (string) \033[9m
+ 223: Spb: [missing]
+ 224: Sxl: [missing]
+ 225: Ss: (string) \033[%p1%d q
+ 226: Swd: [missing]
+ 227: Sync: (string) \033P=%p1%ds\033\\
+ 228: Tc: (flag) true
+ 229: tsl: (string) \033]0;
+ 230: U8: [missing]
+ 231: vpa: (string) \033[%i%p1%dd
+ 232: XT: [missing]

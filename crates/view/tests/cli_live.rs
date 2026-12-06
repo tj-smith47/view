@@ -530,6 +530,22 @@ fn view_doctor_inside_tmux_3_2_or_later_says_a_copy_goes_through_tmux_at_its_def
         ["  ok       tmux                a copy goes through tmux 3.7c"],
         "{said}"
     );
+    let pictures: Vec<&str> = said
+        .lines()
+        .skip_while(|line| !line.contains(" tmux pictures "))
+        .collect();
+    assert!(
+        pictures.first().is_some_and(
+            |line| line.starts_with("  note ") && line.ends_with("allow-passthrough is off")
+        ),
+        "{said}"
+    );
+    assert!(
+        pictures
+            .iter()
+            .any(|line| line.trim() == "tmux set -g allow-passthrough on"),
+        "{said}"
+    );
     let no_pane = doctor_with(&home, &["terminal"], &[("PATH", &path), ("TMUX", tmux)]);
     let said = String::from_utf8_lossy(&no_pane.stdout);
     assert!(

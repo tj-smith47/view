@@ -895,7 +895,14 @@ impl PreAttach {
             // of the attach the answer happened to land on.
             Msg::CapsUpgraded(caps) => {
                 crate::vlog::log_msg(&msg);
-                model.caps = caps.with_cell_px(model.caps.cell_px.or(caps.cell_px));
+                model.caps = caps
+                    .with_cell_px(model.caps.cell_px.or(caps.cell_px))
+                    .with_tmux_clients(model.caps.tmux.clients);
+                false
+            }
+            Msg::TmuxClients(clients) => {
+                crate::vlog::log_msg(&msg);
+                model.caps = model.caps.with_tmux_clients(clients);
                 false
             }
             Msg::EngineReady => {

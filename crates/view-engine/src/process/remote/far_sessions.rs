@@ -660,7 +660,7 @@ mod tests {
                     Path::new(sock),
                     "nvim_command",
                     vec![Value::from("qa!")],
-                    Duration::from_secs(2),
+                    view_test_support::host_deadline(Duration::from_secs(2)),
                 );
                 let pid: u32 = pid.parse().unwrap();
                 let deadline =
@@ -743,7 +743,7 @@ mod tests {
             &sock,
             "nvim_command",
             vec![Value::from("call setline(1, 'x') | file notes.md")],
-            Duration::from_secs(2),
+            view_test_support::host_deadline(Duration::from_secs(2)),
         )
         .unwrap();
         let stop = |force| {
@@ -764,7 +764,7 @@ mod tests {
             &sock,
             "nvim_command",
             vec![Value::from("set nomodified")],
-            Duration::from_secs(2),
+            view_test_support::host_deadline(Duration::from_secs(2)),
         )
         .unwrap();
         assert!(matches!(stop(false), Some(Ok(()))), "the stop failed");

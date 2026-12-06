@@ -138,6 +138,104 @@ const QUERY_PICTURE_FILE: &[u8] = b"\x1b_Gi=32,s=1,v=1,a=q,t=t,f=24;";
 /// What every reply to [`QUERY_PICTURE_FILE`] opens with.
 const PICTURE_FILE_REPLY_HEAD: &[u8] = b"\x1b_Gi=32";
 
+/// [`QUERY_KITTY_GRAPHICS`] under image id 34, wrapped for tmux to pass on
+/// to the terminal behind it: `ESC P tmux ;`, the query with every `ESC`
+/// doubled, and the string terminator. tmux drops the bare query, so an
+/// answer under this id came back through tmux and one under id 31 did
+/// not. Captured in `docs/terminal-probe-wire-capture.md`, "Pictures through
+/// tmux".
+const QUERY_TMUX_GRAPHICS: &[u8] =
+    b"\x1bPtmux;\x1b\x1b_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\";
+
+/// What every reply to [`QUERY_TMUX_GRAPHICS`] opens with.
+const TMUX_GRAPHICS_REPLY_HEAD: &[u8] = b"\x1b_Gi=34";
+
+/// The protocol's feature query for placeholder cells, under image id 33,
+/// wrapped for tmux the same way. A terminal that draws placeholder cells
+/// in place answers it with `U=1` among the keys of its reply; kitty before
+/// 0.50.0 answers nothing.
+const QUERY_TMUX_PLACEHOLDERS: &[u8] = b"\x1bPtmux;\x1b\x1b_Ga=q,i=33,e=T,U=1\x1b\x1b\\\x1b\\";
+
+/// The shares of its wait after which [`Probe::finish_through_tmux`] asks
+/// the two wrapped queries again: an eighth of it and half of it.
+const ONCE_REPEATS: [u32; 2] = [8, 2];
+
+/// What every reply to [`QUERY_TMUX_PLACEHOLDERS`] opens with.
+const PLACEHOLDERS_REPLY_HEAD: &[u8] = b"\x1b_Gi=33";
+
+/// Writes [`QUERY_TMUX_GRAPHICS`] and [`QUERY_TMUX_PLACEHOLDERS`], the two
+/// questions a launch inside tmux asks again while they stand unanswered.
+/// A tmux that reads the pair in the same read as the pane's
+/// alternate-screen entry writes its terminal neither.
+///
+/// # Errors
+///
+/// Returns the error `out` fails a write with.
+pub(crate) fn write_tmux_queries(out: &mut impl Write) -> io::Result<()> {
+    out.write_all(QUERY_TMUX_GRAPHICS)?;
+    out.write_all(QUERY_TMUX_PLACEHOLDERS)
+}
+
+/// The most bytes an answer to either wrapped query runs to, from its
+/// `ESC _ G` to the end of its string terminator: an error with its message
+/// fits. A run with no end inside this many bytes is no answer, which bounds
+/// what the input path holds back or drops for one.
+pub(crate) const TMUX_ANSWER_MAX: usize = 128;
+
+/// How the head of a run stands against the answers to the two wrapped
+/// queries, for the input path once its guard is over, where every other
+/// answer grammar is a keypress again.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TmuxAnswer {
+    /// The run opens with neither.
+    No,
+    /// The run's first bytes, this many, are one answer: whole, or cut off
+    /// by the escape sequence that follows them.
+    Whole(usize),
+    /// The run ends inside what may be an answer. `head` once its head is
+    /// whole, which no keyboard writes; before that the run is `ESC _ G`
+    /// and what a person typed behind it. A run with no end inside
+    /// [`TMUX_ANSWER_MAX`] bytes reads this way too, for the caller to give
+    /// up on.
+    Cut {
+        /// Whether the head is whole.
+        head: bool,
+    },
+}
+
+/// Reads the head of `run`, which opens with `ESC`, against the answers to
+/// the two wrapped queries. An answer ends within [`TMUX_ANSWER_MAX`] bytes.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn tmux_answer(run: &[u8]) -> TmuxAnswer {
+    const OPENER: &[u8] = b"\x1b_G";
+    if !run.starts_with(OPENER) {
+        return TmuxAnswer::No;
+    }
+    let heads = [TMUX_GRAPHICS_REPLY_HEAD, PLACEHOLDERS_REPLY_HEAD];
+    if heads
+        .iter()
+        .any(|head| run.len() < head.len() && head.starts_with(run))
+    {
+        return TmuxAnswer::Cut { head: false };
+    }
+    if !heads.iter().any(|head| run.starts_with(head)) {
+        return TmuxAnswer::No;
+    }
+    match graphics_head(&run[..run.len().min(TMUX_ANSWER_MAX)]) {
+        AnswerHead::Complete { len, .. } => TmuxAnswer::Whole(len),
+        AnswerHead::Partial { .. } => TmuxAnswer::Cut { head: true },
+        AnswerHead::NotAnAnswer { .. } => TmuxAnswer::No,
+    }
+}
+
+/// `known` plus what `answer`, one whole answer to a wrapped query, adds to
+/// it.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn tmux_answer_upgraded(answer: &[u8], known: TermCaps) -> TermCaps {
+    scan_replies(answer, false).upgraded(known, false)
+}
+
 /// The DA1 parameters a Windows ConPTY answers the fence with itself.
 const CONPTY_DA1_PARAMS: &[u8] = b"61;6;7;21;22;23;24;28;32;42";
 
@@ -373,6 +471,15 @@ pub struct EnvHints {
     /// `None` where it is not asked: inside an ssh login, whose terminal
     /// runs on another machine, and off unix.
     pub picture_dir: Option<std::path::PathBuf>,
+    /// Whether `TMUX` and `TMUX_PANE` say view runs in a tmux pane, where
+    /// the graphics queries also go out wrapped for tmux to pass on. A bare
+    /// answer still decides: only a terminal view reaches directly answers
+    /// one. Telling the pane from a terminal that inherited `TMUX` takes a
+    /// tmux process, which the probe never starts, so such a terminal is
+    /// sent the two wrapped queries too. A terminal outside tmux reads each
+    /// as a device control string it does not know, which ECMA-48 has it
+    /// take in up to the string terminator and ignore.
+    pub tmux: bool,
 }
 
 impl EnvHints {
@@ -386,6 +493,9 @@ impl EnvHints {
                 .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty())),
             term_program: std::env::var("TERM_PROGRAM").ok(),
             picture_dir: local_picture_dir(|name| std::env::var_os(name).is_some()),
+            tmux: ["TMUX", "TMUX_PANE"]
+                .iter()
+                .all(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())),
         }
     }
 }
@@ -468,6 +578,10 @@ pub struct ProbeOutcome {
     /// Whether the fence was answered by a Windows ConPTY, which passes the
     /// queries it does not answer on to the terminal in front of it.
     pub fence_from_conpty: bool,
+    /// Whether the graphics queries also went out wrapped for tmux, whose
+    /// answers are taken for as long as the session runs and asked for
+    /// again while they stand unanswered.
+    pub asked_through_tmux: bool,
 }
 
 /// A capability probe in flight: the query batch is written, the first
@@ -527,6 +641,9 @@ impl<'a> Probe<'a> {
         // ahead of the glyph, whose `\r ESC [ K` erases the line: a terminal
         // that prints an APC it does not parse has that text cleared with it
         writer.write_all(QUERY_KITTY_GRAPHICS)?;
+        if hints.tmux {
+            write_tmux_queries(writer)?;
+        }
         // a terminal named as one that draws no placeholder cells is never
         // handed a file, since nothing it reads would be shown
         let refused = hints
@@ -586,6 +703,55 @@ impl<'a> Probe<'a> {
     #[must_use]
     pub fn finish(mut self, hard_cap: Duration) -> ProbeOutcome {
         self.read_until(hard_cap);
+        self.outcome()
+    }
+
+    /// [`Self::finish`], and inside tmux reading on past the fence until
+    /// the two answers that come back through tmux after tmux's own fence
+    /// are in, or `hard_cap` from the query has passed. For a caller that
+    /// reads the capabilities once and has no input path to catch a late
+    /// answer.
+    ///
+    /// While the graphics answer is missing, the two wrapped queries are
+    /// written to `out` again an eighth of the way and half of the way
+    /// through `hard_cap`, since tmux can drop them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error `out` fails a write with.
+    pub fn finish_through_tmux(
+        mut self,
+        hard_cap: Duration,
+        out: &mut impl Write,
+    ) -> io::Result<ProbeOutcome> {
+        self.read_until(hard_cap);
+        let mut repeats = ONCE_REPEATS
+            .iter()
+            .map(|share| hard_cap / *share)
+            .peekable();
+        while self.hints.tmux {
+            let answered = contains(&self.buf, TMUX_GRAPHICS_REPLY_HEAD);
+            if answered && contains(&self.buf, PLACEHOLDERS_REPLY_HEAD) {
+                break;
+            }
+            let elapsed = self.started.elapsed();
+            if elapsed >= hard_cap {
+                break;
+            }
+            if !answered && repeats.next_if(|at| *at <= elapsed).is_some() {
+                write_tmux_queries(out)?;
+                out.flush()?;
+            }
+            let Some(chunk) = self.source.next_chunk(hard_cap - elapsed) else {
+                break;
+            };
+            self.buf.extend_from_slice(&chunk);
+        }
+        Ok(self.outcome())
+    }
+
+    /// What the replies read so far resolve to.
+    fn outcome(mut self) -> ProbeOutcome {
         // true, unconditionally: a probe's own buffer is never drained
         // before this point, so every scan it runs sees the whole window
         // from the beginning and the "one match" bound holds inside it
@@ -601,6 +767,7 @@ impl<'a> Probe<'a> {
             pictures_refused,
             unprobed: false,
             fence_from_conpty: replies.da1_conpty,
+            asked_through_tmux: self.hints.tmux,
         }
     }
 
@@ -621,6 +788,10 @@ impl<'a> Probe<'a> {
             .with_boxes_measured(replies.unicode_boxes == Some(true))
             .with_kitty_graphics(pictures)
             .with_picture_files(pictures && replies.picture_files)
+            .with_tmux(
+                replies.tmux_graphics && !replies.kitty_graphics,
+                replies.tmux_placeholders,
+            )
     }
 
     /// Whether `TERM_PROGRAM` names a terminal that draws no placeholder
@@ -647,6 +818,11 @@ impl<'a> Probe<'a> {
             self.buf.extend_from_slice(&chunk);
         }
     }
+}
+
+/// Whether `needle` stands anywhere in `hay`.
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
 }
 
 /// Runs the whole capability probe against `source` within one deadline:
@@ -841,6 +1017,10 @@ pub(crate) struct Replies {
     /// Whether the name the terminal gave in its XTVERSION answer draws
     /// placeholder cells, `None` where it gave no name.
     placeholders: Option<bool>,
+    /// Whether the graphics query answered `OK` through tmux.
+    tmux_graphics: bool,
+    /// Whether the feature query sent through tmux was answered with `U=1`.
+    tmux_placeholders: bool,
     pub(crate) residue: Vec<u8>,
     /// How many leading bytes of the buffer this scan accounted for.
     /// Everything past it is a reply the terminal has only half delivered,
@@ -863,6 +1043,10 @@ impl Replies {
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn upgraded(&self, known: TermCaps, pictures_refused: bool) -> TermCaps {
         let pictures_refused = self.pictures_refused(pictures_refused);
+        // a bare answer means nothing stands between view and the terminal,
+        // whichever sweep it arrived in
+        let direct = (known.kitty_graphics && !known.tmux.answered) || self.kitty_graphics;
+        let through_tmux = !direct && (known.tmux.answered || self.tmux_graphics);
         TermCaps::from_probe(
             known.sync || self.sync,
             known.truecolor || self.truecolor == Some(true),
@@ -870,12 +1054,19 @@ impl Replies {
         )
         .with_unicode_boxes(known.unicode_boxes || self.unicode_boxes == Some(true))
         .with_boxes_measured(known.boxes_measured || self.unicode_boxes == Some(true))
-        .with_kitty_graphics(known.kitty_graphics || (self.kitty_graphics && !pictures_refused))
+        .with_kitty_graphics(
+            (known.kitty_graphics && !known.tmux.answered)
+                || (self.kitty_graphics && !pictures_refused),
+        )
         .with_picture_files(
             known.picture_files
                 || (self.picture_files
                     && (known.kitty_graphics || self.kitty_graphics)
                     && !pictures_refused),
+        )
+        .with_tmux(
+            through_tmux,
+            known.tmux.placeholders || self.tmux_placeholders,
         )
     }
 
@@ -927,6 +1118,11 @@ enum AnswerKind {
     /// A kitty graphics reply under the temporary-file query's image id, and
     /// whether it says `OK`.
     PictureFile(bool),
+    /// A kitty graphics reply under the wrapped query's image id, and
+    /// whether it says `OK`.
+    TmuxGraphics(bool),
+    /// A reply to the wrapped feature query, and whether it carries `U=1`.
+    Placeholders(bool),
     /// An XTVERSION reply, and whether the name in it draws placeholder
     /// cells. `None` where another escape sequence cut it off before its
     /// terminator.
@@ -1053,8 +1249,20 @@ fn version_name(text: &[u8]) -> &[u8] {
     &text[..end]
 }
 
-/// A graphics reply's head and the answer a reply under it is.
-type ReplyHead = (&'static [u8], fn(bool) -> AnswerKind);
+/// A graphics reply's head and the answer a reply under it is, read from
+/// what follows the head up to the string terminator.
+type ReplyHead = (&'static [u8], fn(&[u8]) -> AnswerKind);
+
+/// Whether a graphics reply's text says `OK` after its keys.
+fn says_ok(body: &[u8]) -> bool {
+    body.splitn(2, |&b| b == b';').nth(1) == Some(b"OK".as_slice())
+}
+
+/// Whether a feature reply's keys carry `U=1`.
+fn says_placeholders(body: &[u8]) -> bool {
+    let keys = body.split(|&b| b == b';').next().unwrap_or_default();
+    keys.split(|&b| b == b',').any(|key| key == b"U=1")
+}
 
 /// The kitty graphics reply grammar, from the APC introducer on, for the
 /// two queries' image ids.
@@ -1065,9 +1273,19 @@ type ReplyHead = (&'static [u8], fn(bool) -> AnswerKind);
 /// terminal's: it waits for its string terminator, and the message after
 /// the first `;` decides the answer.
 fn graphics_head(buf: &[u8]) -> AnswerHead {
-    let heads: [ReplyHead; 2] = [
-        (GRAPHICS_REPLY_HEAD, AnswerKind::Graphics),
-        (PICTURE_FILE_REPLY_HEAD, AnswerKind::PictureFile),
+    let heads: [ReplyHead; 4] = [
+        (GRAPHICS_REPLY_HEAD, |body| {
+            AnswerKind::Graphics(says_ok(body))
+        }),
+        (PICTURE_FILE_REPLY_HEAD, |body| {
+            AnswerKind::PictureFile(says_ok(body))
+        }),
+        (TMUX_GRAPHICS_REPLY_HEAD, |body| {
+            AnswerKind::TmuxGraphics(says_ok(body))
+        }),
+        (PLACEHOLDERS_REPLY_HEAD, |body| {
+            AnswerKind::Placeholders(says_placeholders(body))
+        }),
     ];
     let Some((head, rest, kind)) = heads
         .iter()
@@ -1088,11 +1306,11 @@ fn graphics_head(buf: &[u8]) -> AnswerHead {
     match string_end(rest) {
         StringEnd::Terminated { body, past } => AnswerHead::Complete {
             len: head.len() + past,
-            kind: kind(body.splitn(2, |&b| b == b';').nth(1) == Some(b"OK".as_slice())),
+            kind: kind(body),
         },
         StringEnd::Aborted { at } => AnswerHead::Complete {
             len: head.len() + at,
-            kind: kind(false),
+            kind: kind(b""),
         },
         StringEnd::Open => AnswerHead::Partial {
             keyboard_possible: false,
@@ -1235,6 +1453,8 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
     let mut kitty_graphics = false;
     let mut picture_files = false;
     let mut placeholders = None;
+    let mut tmux_graphics = false;
+    let mut tmux_placeholders = false;
     let mut cpr_wanted = cpr_wanted;
     let mut residue = Vec::new();
     let mut i = 0;
@@ -1258,6 +1478,8 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
                     }
                     AnswerKind::Graphics(ok) => kitty_graphics |= ok,
                     AnswerKind::PictureFile(ok) => picture_files |= ok,
+                    AnswerKind::TmuxGraphics(ok) => tmux_graphics |= ok,
+                    AnswerKind::Placeholders(drawn) => tmux_placeholders |= drawn,
                     AnswerKind::Version(drawn) => placeholders = placeholders.or(drawn),
                 }
                 i += len;
@@ -1280,6 +1502,8 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
         kitty_graphics,
         picture_files,
         placeholders,
+        tmux_graphics,
+        tmux_placeholders,
         residue,
         consumed: i,
     }
@@ -1293,6 +1517,16 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
 /// and S in `docs/terminal-probe-wire-capture.md`) and reads no `U` key.
 fn placeholders_drawn_under(name: &[u8]) -> bool {
     name != b"WezTerm"
+}
+
+/// Whether a terminal that names itself `text`, the way an XTVERSION answer
+/// does and tmux keeps it as `#{client_termtype}`, draws the placeholder
+/// cells a picture is shown through. An empty name says nothing, and reads
+/// as no.
+#[must_use]
+pub fn draws_placeholders(text: &str) -> bool {
+    let name = version_name(text.trim().as_bytes());
+    !name.is_empty() && placeholders_drawn_under(name)
 }
 
 /// `params` is a DECRPM reply's parameter bytes between `?` and the final
@@ -1572,6 +1806,7 @@ mod tests {
             locale: None,
             term_program: None,
             picture_dir: None,
+            tmux: false,
         }
     }
 
@@ -1582,6 +1817,7 @@ mod tests {
             locale: Some("en_US.UTF-8".to_owned()),
             term_program: None,
             picture_dir: None,
+            tmux: false,
         }
     }
 
@@ -1700,6 +1936,7 @@ mod tests {
                 locale: None,
                 term_program: None,
                 picture_dir: None,
+                tmux: false,
             };
             let (caps, _residue) = detect(&mut source, &mut sink, PROBE_DEADLINE, &hints)
                 .expect("detect should not error against an in-memory writer");
@@ -2548,7 +2785,7 @@ mod tests {
         expect_graphics: bool,
     }
 
-    fn live_captures() -> [Capture; 25] {
+    fn live_captures() -> [Capture; 26] {
         [
             Capture {
                 section: "A. kitty 0.45.0, dev-linux",
@@ -2818,6 +3055,21 @@ mod tests {
                 expect_boxes: true,
                 expect_graphics: false,
             },
+            Capture {
+                // the answer through tmux alone shows no picture until a
+                // confirmation that the terminal draws them in place
+                section: AC,
+                hints: || EnvHints {
+                    tmux: true,
+                    ..colorterm("truecolor")
+                },
+                expect_tier: "standard",
+                expect_sync: true,
+                expect_truecolor: true,
+                expect_kitty: false,
+                expect_boxes: true,
+                expect_graphics: false,
+            },
         ]
     }
 
@@ -2953,6 +3205,7 @@ mod tests {
                     locale: Some("C".to_owned()),
                     term_program: None,
                     picture_dir: None,
+                    tmux: false,
                 },
                 false,
                 "the C locale",
@@ -3285,7 +3538,25 @@ mod tests {
             .and_then(|(_, rest)| rest.rsplit_once('}'))
             .map(|(body, _)| body)
             .expect("TermCaps derives Debug as a braced struct");
-        body.split(',')
+        // a field holding a struct of its own renders braces and commas of
+        // its own, and only the top level names `TermCaps` fields
+        let mut depth = 0_usize;
+        let top: String = body
+            .chars()
+            .map(|c| {
+                match c {
+                    '{' | '(' => depth += 1,
+                    '}' | ')' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                if c == ',' && depth > 0 {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        top.split(',')
             .filter_map(|field| field.split(':').next())
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty())
@@ -3306,11 +3577,13 @@ mod tests {
         // `unicode_boxes` row's own probe answered, so it has no question
         // or fallback of its own either. `cell_px` is read with the
         // terminal's size, at startup and on each resize, and no probe
-        // question asks it.
+        // question asks it. `tmux` records how the `kitty_graphics` row's
+        // answer came back through tmux and what confirmed it, and that row
+        // reads the result.
         let probed: Vec<&str> = fields
             .iter()
             .map(String::as_str)
-            .filter(|name| !["tier", "boxes_measured", "cell_px"].contains(name))
+            .filter(|name| !["tier", "boxes_measured", "cell_px", "tmux"].contains(name))
             .collect();
 
         for field in &probed {
@@ -3407,5 +3680,359 @@ mod tests {
             }
         ));
         assert!(matches!(SYNC.fallback, Fallback::Unanswered));
+    }
+
+    /// The hints of a view in a tmux pane, with nothing else set.
+    fn in_tmux() -> EnvHints {
+        EnvHints {
+            tmux: true,
+            ..EnvHints::default()
+        }
+    }
+
+    /// The capabilities a probe started under `hints` settles on after
+    /// hearing `reply`, and the residue it left.
+    fn probed(hints: &EnvHints, reply: &[u8]) -> (TermCaps, Vec<u8>) {
+        let mut source = ScriptedSource::new(vec![Some(reply)]);
+        let outcome = Probe::start(&mut source, &mut Vec::new(), PROBE_DEADLINE, hints)
+            .unwrap()
+            .finish(PROBE_DEADLINE);
+        (outcome.caps, outcome.residue)
+    }
+
+    /// Where `needle` first stands in `hay`.
+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+
+    const TMUX_DA1: &[u8] = b"\x1b[?1;2c";
+    const TMUX_OK: &[u8] = b"\x1b_Gi=34;OK\x1b\\";
+    const PLACEHOLDERS_OK: &[u8] = b"\x1b_Gi=33,e=T,U=1;OK\x1b\\";
+
+    #[test]
+    fn inside_tmux_the_graphics_queries_also_go_out_wrapped() {
+        let mut batch = Vec::new();
+        let mut source = ScriptedSource::new(vec![]);
+        let _probe = Probe::start(&mut source, &mut batch, PROBE_DEADLINE, &in_tmux()).unwrap();
+        let wrapped: &[u8] = b"\x1bPtmux;\x1b\x1b_Gi=34,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\x1b\\\x1b\\\
+                              \x1bPtmux;\x1b\x1b_Ga=q,i=33,e=T,U=1\x1b\x1b\\\x1b\\";
+        let at = find(&batch, QUERY_KITTY_GRAPHICS).expect("the bare query stays");
+        assert_eq!(
+            &batch
+                [at + QUERY_KITTY_GRAPHICS.len()..at + QUERY_KITTY_GRAPHICS.len() + wrapped.len()],
+            wrapped
+        );
+        assert!(
+            find(&batch, QUERY_DA1_FENCE).unwrap() > at,
+            "the fence stays last"
+        );
+        let mut outside = Vec::new();
+        let mut source = ScriptedSource::new(vec![]);
+        let _probe = Probe::start(
+            &mut source,
+            &mut outside,
+            PROBE_DEADLINE,
+            &EnvHints::default(),
+        )
+        .unwrap();
+        assert!(find(&outside, b"Ptmux;").is_none());
+        assert_eq!(batch.len() - outside.len(), 2 * 11 + 35 + 21);
+    }
+
+    #[test]
+    fn a_run_is_read_against_the_two_answers_through_tmux_and_no_other() {
+        let known = TermCaps::default();
+        for (run, read) in [
+            (TMUX_OK, TmuxAnswer::Whole(TMUX_OK.len())),
+            (PLACEHOLDERS_OK, TmuxAnswer::Whole(PLACEHOLDERS_OK.len())),
+            (b"\x1b_Gi=34;OK\x1b\\abc".as_slice(), TmuxAnswer::Whole(12)),
+            (b"\x1b_Gi=34;ENOTSUPPORTED\x1b\\", TmuxAnswer::Whole(23)),
+            // cut off by the key typed behind it
+            (b"\x1b_Gi=33,e=T\x1b[A", TmuxAnswer::Whole(11)),
+            (b"\x1b_G", TmuxAnswer::Cut { head: false }),
+            (b"\x1b_Gi=3", TmuxAnswer::Cut { head: false }),
+            (b"\x1b_Gi=34", TmuxAnswer::Cut { head: true }),
+            (b"\x1b_Gi=33,e=T", TmuxAnswer::Cut { head: true }),
+            (b"\x1b_Gi=34;OK\x1b", TmuxAnswer::Cut { head: true }),
+            // Alt+_, another image's, the bare queries', a key behind `G`
+            (b"\x1b_", TmuxAnswer::No),
+            (b"\x1b", TmuxAnswer::No),
+            (b"\x1b_Gi=340;OK\x1b\\", TmuxAnswer::No),
+            (b"\x1b_Gi=31;OK\x1b\\", TmuxAnswer::No),
+            (b"\x1b_Gi=32;O", TmuxAnswer::No),
+            (b"\x1b_Ga", TmuxAnswer::No),
+            (b"\x1b[A", TmuxAnswer::No),
+        ] {
+            assert_eq!(tmux_answer(run), read, "{run:?}");
+        }
+        let caps = tmux_answer_upgraded(TMUX_OK, known);
+        let caps = tmux_answer_upgraded(PLACEHOLDERS_OK, caps);
+        assert_eq!(
+            caps,
+            known.with_tmux(true, true),
+            "an answer through tmux changed something else"
+        );
+        assert_eq!(
+            tmux_answer_upgraded(b"\x1b_Gi=34;ENOTSUPPORTED\x1b\\", known),
+            known
+        );
+    }
+
+    #[test]
+    fn an_answer_through_tmux_ends_within_its_longest_length() {
+        let mut run = b"\x1b_Gi=34;E".to_vec();
+        run.resize(TMUX_ANSWER_MAX - 2, b'x');
+        assert_eq!(tmux_answer(&run), TmuxAnswer::Cut { head: true });
+        let whole = [run.as_slice(), b"\x1b\\"].concat();
+        assert_eq!(tmux_answer(&whole), TmuxAnswer::Whole(TMUX_ANSWER_MAX));
+        // one byte longer and its end is past the bound, however much
+        // stands behind it
+        let long = [run.as_slice(), b"x\x1b\\abc"].concat();
+        assert_eq!(tmux_answer(&long), TmuxAnswer::Cut { head: true });
+    }
+
+    /// A terminal behind a tmux that dropped the first wrapped queries: it
+    /// answers once `asked` holds them a second time.
+    struct AnswersTheSecondAsk {
+        asked: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+        fenced: bool,
+        answered: bool,
+    }
+
+    impl ReplySource for AnswersTheSecondAsk {
+        fn next_chunk(&mut self, _budget: Duration) -> Option<Vec<u8>> {
+            if !std::mem::replace(&mut self.fenced, true) {
+                return Some(b"\x1b[?62;1;6c".to_vec());
+            }
+            let asks = self
+                .asked
+                .borrow()
+                .windows(QUERY_TMUX_GRAPHICS.len())
+                .filter(|w| *w == QUERY_TMUX_GRAPHICS)
+                .count();
+            if asks >= 2 && !std::mem::replace(&mut self.answered, true) {
+                return Some([TMUX_OK, PLACEHOLDERS_OK].concat());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            Some(Vec::new())
+        }
+    }
+
+    /// A writer onto bytes a [`ReplySource`] also reads.
+    struct Shared(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_caller_that_reads_once_asks_through_tmux_again_until_answered() {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let source = AnswersTheSecondAsk {
+            asked: std::rc::Rc::clone(&asked),
+            fenced: false,
+            answered: false,
+        };
+        let mut out = Shared(std::rc::Rc::clone(&asked));
+        let outcome = Probe::start(source, &mut out, PROBE_DEADLINE, &in_tmux())
+            .unwrap()
+            .finish_through_tmux(PROBE_HARD_CAP, &mut out)
+            .unwrap();
+        assert!(
+            outcome.caps.tmux.answered && outcome.caps.tmux.placeholders,
+            "{:?}",
+            outcome.caps
+        );
+        let asks = asked
+            .borrow()
+            .windows(QUERY_TMUX_GRAPHICS.len())
+            .filter(|w| *w == QUERY_TMUX_GRAPHICS)
+            .count();
+        assert_eq!(asks, 2, "asked again after the answer");
+    }
+
+    #[test]
+    fn a_caller_that_reads_once_asks_a_silent_terminal_twice_more() {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let source = AnswersTheSecondAsk {
+            asked: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            fenced: false,
+            answered: false,
+        };
+        let mut out = Shared(std::rc::Rc::clone(&asked));
+        let cap = Duration::from_millis(80);
+        let outcome = Probe::start(source, &mut out, Duration::ZERO, &in_tmux())
+            .unwrap()
+            .finish_through_tmux(cap, &mut out)
+            .unwrap();
+        assert!(!outcome.caps.tmux.answered, "{:?}", outcome.caps);
+        let asks = asked
+            .borrow()
+            .windows(QUERY_TMUX_GRAPHICS.len())
+            .filter(|w| *w == QUERY_TMUX_GRAPHICS)
+            .count();
+        assert_eq!(asks, 1 + ONCE_REPEATS.len());
+    }
+
+    #[test]
+    fn the_queries_asked_again_are_the_two_the_probe_wrote_wrapped() {
+        let mut asked = Vec::new();
+        write_tmux_queries(&mut asked).unwrap();
+        let mut batch = Vec::new();
+        let mut source = ScriptedSource::new(vec![None]);
+        let _ = Probe::start(&mut source, &mut batch, PROBE_DEADLINE, &in_tmux()).unwrap();
+        assert!(find(&batch, &asked).is_some(), "{batch:?}");
+        assert_eq!(asked.len(), 78);
+    }
+
+    #[test]
+    fn a_probe_says_whether_it_asked_through_tmux() {
+        for (hints, asked) in [(in_tmux(), true), (EnvHints::default(), false)] {
+            let mut source = ScriptedSource::new(vec![None]);
+            let outcome = Probe::start(&mut source, &mut Vec::new(), PROBE_DEADLINE, &hints)
+                .unwrap()
+                .finish(Duration::ZERO);
+            assert_eq!(outcome.asked_through_tmux, asked);
+        }
+    }
+
+    #[test]
+    fn a_wrapped_ok_alone_leaves_half_blocks() {
+        let mut reply = TMUX_DA1.to_vec();
+        reply.extend_from_slice(TMUX_OK);
+        let (caps, residue) = probed(&in_tmux(), &reply);
+        assert!(caps.tmux.answered && !caps.kitty_graphics, "{caps:?}");
+        assert!(residue.is_empty(), "{residue:?}");
+        // late, the way it lands behind tmux's own fence
+        let late = scan_replies(TMUX_OK, true).upgraded(TermCaps::default(), false);
+        assert!(late.tmux.answered && !late.kitty_graphics, "{late:?}");
+        // the name tmux answers with is tmux's, and passes for nothing
+        let mut named = b"\x1bP>|tmux 3.7c\x1b\\".to_vec();
+        named.extend_from_slice(&reply);
+        assert!(!probed(&in_tmux(), &named).0.kitty_graphics);
+    }
+
+    #[test]
+    fn a_wrapped_ok_and_the_placeholder_feature_are_both_recorded() {
+        let mut reply = TMUX_DA1.to_vec();
+        reply.extend_from_slice(TMUX_OK);
+        reply.extend_from_slice(PLACEHOLDERS_OK);
+        let (caps, residue) = probed(&in_tmux(), &reply);
+        assert!(caps.tmux.answered && caps.tmux.placeholders, "{caps:?}");
+        // no client read yet, so no pictures
+        assert!(!caps.kitty_graphics, "{caps:?}");
+        assert!(residue.is_empty(), "{residue:?}");
+        // each answer in a sweep of its own
+        let known = scan_replies(TMUX_OK, true).upgraded(TermCaps::default(), false);
+        let late = scan_replies(PLACEHOLDERS_OK, true).upgraded(known, false);
+        assert!(late.tmux.answered && late.tmux.placeholders, "{late:?}");
+        // a reply without `U=1` confirms nothing
+        let mut without = TMUX_OK.to_vec();
+        without.extend_from_slice(b"\x1b_Gi=33,e=T;OK\x1b\\");
+        let without = scan_replies(&without, true).upgraded(TermCaps::default(), false);
+        assert!(!without.tmux.placeholders, "{without:?}");
+        // the feature reply with no graphics answer through tmux shows nothing
+        let alone = scan_replies(PLACEHOLDERS_OK, true).upgraded(TermCaps::default(), false);
+        assert!(!alone.tmux.answered && !alone.kitty_graphics, "{alone:?}");
+    }
+
+    #[test]
+    fn a_wrapped_ok_and_passing_clients_show_pictures() {
+        let kitty = view_core::model::TmuxClient {
+            name: view_core::model::ClientName::Draws,
+            foreground: true,
+            underline: true,
+        };
+        let caps = scan_replies(TMUX_OK, true)
+            .upgraded(TermCaps::default(), false)
+            .with_tmux_clients(Some(view_core::model::TmuxClients::read([kitty], false)));
+        assert!(caps.kitty_graphics, "{caps:?}");
+    }
+
+    #[test]
+    fn nothing_answering_through_tmux_leaves_half_blocks() {
+        // a tmux inside tmux, or `allow-passthrough off`: tmux's own fence
+        // and nothing else
+        let (caps, residue) = probed(&in_tmux(), TMUX_DA1);
+        assert!(!caps.kitty_graphics && !caps.tmux.answered, "{caps:?}");
+        assert!(residue.is_empty(), "{residue:?}");
+    }
+
+    #[test]
+    fn a_bare_answer_means_no_tmux_between_and_nothing_is_wrapped() {
+        // `TMUX` inherited by a terminal started from a tmux pane: the bare
+        // query is answered, whatever else is
+        let mut reply = b"\x1b_Gi=31;OK\x1b\\".to_vec();
+        reply.extend_from_slice(TMUX_OK);
+        reply.extend_from_slice(b"\x1b[?62c");
+        let (caps, _) = probed(&in_tmux(), &reply);
+        assert!(caps.kitty_graphics && !caps.tmux.answered, "{caps:?}");
+        let known = scan_replies(b"\x1b_Gi=31;OK\x1b\\", true).upgraded(TermCaps::default(), false);
+        let late = scan_replies(TMUX_OK, true).upgraded(known, false);
+        assert!(late.kitty_graphics && !late.tmux.answered, "{late:?}");
+    }
+
+    #[test]
+    fn answers_through_tmux_after_its_own_fence_are_waited_for_only_on_request() {
+        let after_fence =
+            || ScriptedSource::new(vec![Some(TMUX_DA1), Some(TMUX_OK), Some(PLACEHOLDERS_OK)]);
+        let mut source = after_fence();
+        let early = Probe::start(&mut source, &mut Vec::new(), PROBE_DEADLINE, &in_tmux())
+            .unwrap()
+            .finish(PROBE_DEADLINE);
+        assert!(!early.caps.tmux.answered, "{:?}", early.caps);
+        let mut source = after_fence();
+        let late = Probe::start(&mut source, &mut Vec::new(), PROBE_DEADLINE, &in_tmux())
+            .unwrap()
+            .finish_through_tmux(PROBE_HARD_CAP, &mut Vec::new())
+            .unwrap();
+        assert!(
+            late.caps.tmux.answered && late.caps.tmux.placeholders,
+            "{:?}",
+            late.caps
+        );
+        // outside tmux nothing past the fence is waited for
+        let mut source = after_fence();
+        let start = Instant::now();
+        let outside = Probe::start(
+            &mut source,
+            &mut Vec::new(),
+            PROBE_DEADLINE,
+            &EnvHints::default(),
+        )
+        .unwrap()
+        .finish_through_tmux(PROBE_HARD_CAP, &mut Vec::new())
+        .unwrap();
+        assert!(!outside.caps.tmux.answered);
+        assert!(start.elapsed() < view_test_support::host_deadline(Duration::from_millis(50)));
+    }
+
+    const AC: &str = "AC. tmux 3.7c inside P, allow-passthrough on";
+
+    #[test]
+    fn capture_ac_is_the_batch_sent_inside_tmux_and_answers_through_it() {
+        let section: Vec<&str> = CAPTURE_DOC
+            .lines()
+            .skip_while(|line| line.strip_prefix("## ") != Some(AC))
+            .take_while(|line| !line.starts_with("## ") || line.strip_prefix("## ") == Some(AC))
+            .collect();
+        let sent = section
+            .iter()
+            .find_map(|line| line.strip_prefix("sent:"))
+            .expect("capture AC records the batch it sent");
+        let mut batch = Vec::new();
+        let mut source = ScriptedSource::new(vec![]);
+        let _probe = Probe::start(&mut source, &mut batch, PROBE_DEADLINE, &in_tmux()).unwrap();
+        assert_eq!(unescape_capture(sent.trim()), batch);
+        let (caps, _) = probed(&in_tmux(), &captured_reply(AC));
+        assert!(caps.tmux.answered && !caps.tmux.placeholders, "{caps:?}");
+        assert!(!caps.kitty_graphics, "{caps:?}");
     }
 }

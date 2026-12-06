@@ -1,0 +1,7 @@
+3.7c|external|/dev/pts/6|/dev/pts/7|off|0|$0
+/dev/pts/7|xterm-256color|256,bpaste,ccolour,clipboard,hyperlinks,cstyle,extkeys,focus,mouse,overline,progressbar,RGB,strikethrough,title,usstyle|$0|
+Terminal 0: xterm-256color for /dev/pts/7, flags=0x31:
+ 199: RGB: [missing]
+ 210: setrgbf: (string) \033[38;2;%p1%d;%p2%d;%p3%dm
+ 211: Setulc: (string) \033[58:2:%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%d%;m
+ 228: Tc: [missing]

@@ -1070,14 +1070,16 @@ fn connect_beside_an_attached_view_counts_both() {
     view.assert_shows(MARKER);
     let pid = guard.pid().unwrap();
     view.assert_shows("╰ 1:1 ");
-    // a row can be read half drawn, so the screen compared is one that has
-    // stopped changing
+    // a row can be read half drawn, and the startup notice leaves on a timer
+    // of its own, so the screen compared is one that has stopped changing
+    // with the notice gone
     let mut before = view.session.screen();
     let mut rests = 0;
     assert!(
         eventually(|| {
             let now = view.session.screen();
-            rests = if now == before { rests + 1 } else { 0 };
+            let still = now == before && !now.contains("terminal capabilities");
+            rests = if still { rests + 1 } else { 0 };
             before = now;
             rests >= 50
         }),

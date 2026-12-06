@@ -14,11 +14,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
-use view_core::model::DecodedImage;
+use view_core::model::{DecodedImage, TermCaps};
 
 use crate::paint::image::{placement_id, Shown};
 
+mod ask;
 mod live;
+mod passthrough;
+use passthrough::Passthrough;
 
 /// The most base64 bytes one transmission command carries, the protocol's
 /// own limit.
@@ -77,14 +80,16 @@ struct Build<T> {
 }
 
 /// A picture the terminal holds: the cells its copy was fitted to, the live
-/// frame it shows and the picture that frame came from when it is one, and
-/// the areas of cells it is placed at.
+/// frame it shows and the picture that frame came from when it is one, the
+/// areas of cells it is placed at, and whether a command for it went out
+/// while view's window was hidden behind tmux, which may have dropped it.
 #[derive(Debug)]
 struct Held {
     cells: (u16, u16),
     seq: Option<u64>,
     frame: Option<Arc<DecodedImage>>,
     areas: Vec<Rect>,
+    hidden: bool,
 }
 
 /// Where a [`Build`] stands.
@@ -124,7 +129,9 @@ impl<T> Build<T> {
 /// The pictures the terminal holds, by id, the scaled copies of still
 /// pictures being built, the still pictures whose copy for their cells
 /// could not be built, the live pictures' streams, and when the terminal is
-/// next owed a render.
+/// next owed a render, whether each command goes through tmux, whether
+/// view's window is hidden behind it, and the focus gains and held ids
+/// last seen.
 #[derive(Debug)]
 pub(super) struct Transmitted {
     held: HashMap<u32, Held>,
@@ -138,6 +145,36 @@ pub(super) struct Transmitted {
     failure: Option<String>,
     reported: bool,
     spawn: Spawner,
+    passthrough: bool,
+    hidden: bool,
+    focus_gains: u64,
+    /// The held ids [`HELD_DELETES`] was last written for, `None` for a
+    /// copy that writes nothing there.
+    published: Option<Vec<u32>>,
+    /// The graphics queries still owed to the terminal behind tmux.
+    ask: ask::Ask,
+    /// Whether nothing is written to the terminal for now, see
+    /// [`park`](Self::park).
+    parked: bool,
+}
+
+/// The deletes for every picture the terminal holds, through the same
+/// writer the pictures went through, for the teardown a drop, a panic or a
+/// signal runs with no [`Transmitted`] in scope. A crashed view leaves
+/// nothing in the terminal's memory once these are written.
+static HELD_DELETES: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+/// Writes [`HELD_DELETES`] to `out` once. A teardown reached while the
+/// lock is held elsewhere writes none.
+///
+/// # Errors
+///
+/// Returns the error `out` fails a write with.
+pub(super) fn write_held_deletes<W: Write>(out: &mut W) -> std::io::Result<()> {
+    let Ok(mut deletes) = HELD_DELETES.try_lock() else {
+        return Ok(());
+    };
+    out.write_all(&std::mem::take(&mut *deletes))
 }
 
 impl Default for Transmitted {
@@ -154,6 +191,12 @@ impl Default for Transmitted {
             failure: None,
             reported: false,
             spawn: spawn_scaler,
+            passthrough: false,
+            hidden: false,
+            focus_gains: 0,
+            published: None,
+            ask: ask::Ask::default(),
+            parked: false,
         }
     }
 }
@@ -191,6 +234,8 @@ impl Transmitted {
         files: Option<&Path>,
         cell_px: impl Fn() -> Option<(u32, u32)>,
     ) -> std::io::Result<()> {
+        let out = &mut Passthrough::new(out, self.passthrough);
+        let later = &mut Passthrough::new(later, self.passthrough);
         let shown_at = |id: u32, cells: Option<(u16, u16)>| {
             shown.iter().any(|s| {
                 s.id == id && cells.is_none_or(|cells| (s.area.width, s.area.height) == cells)
@@ -238,6 +283,7 @@ impl Transmitted {
                                 seq: None,
                                 frame: None,
                                 areas: Vec::new(),
+                                hidden: self.hidden,
                             };
                             self.held.insert(picture.id, held);
                             self.sent = true;
@@ -259,10 +305,12 @@ impl Transmitted {
                         place(out, picture.id, picture.area)?;
                     }
                     held.areas.push(picture.area);
+                    held.hidden |= self.hidden;
                 }
             }
         }
         self.owed |= held_none && !self.held.is_empty();
+        self.publish();
         Ok(())
     }
 
@@ -375,6 +423,7 @@ impl Transmitted {
     ///
     /// Returns the error `out` fails a write with.
     pub(super) fn release<W: Write>(&mut self, out: &mut W) -> std::io::Result<()> {
+        let out = &mut Passthrough::new(out, self.passthrough);
         self.owed = false;
         self.written_at = None;
         self.building.clear();
@@ -382,6 +431,7 @@ impl Transmitted {
         for id in std::mem::take(&mut self.held).into_keys() {
             delete(out, id, None)?;
         }
+        self.publish();
         Ok(())
     }
 
@@ -411,18 +461,56 @@ impl Transmitted {
 
     /// How long from `now` until [`settle`](Self::settle) has something to
     /// write, or a frame is owed for a scaled copy or a live frame being
-    /// built, or `None` when nothing is owed.
+    /// built, or `None` when nothing is owed or the timers are parked.
     pub(super) fn settle_due(&self, now: Instant) -> Option<Duration> {
+        if self.parked {
+            return None;
+        }
         let settle = self
             .next_nudge()
             .map(|at| at.saturating_duration_since(now));
         let build = (self.building.values().any(|build| build.built.is_none())
             || self.live.running())
         .then_some(BUILD_POLL);
-        match (settle, build) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (only, None) | (None, only) => only,
+        [settle, build, self.ask.due(now)]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Parks every picture timer while `parked`: the terminal is lent to
+    /// another program or paint is held, and nothing is written to it.
+    /// The asks through tmux still owed are counted from `now` once the
+    /// terminal is view's again.
+    pub(super) fn park(&mut self, parked: bool, now: Instant) {
+        if std::mem::replace(&mut self.parked, parked) && !parked {
+            self.ask.resume(now);
         }
+    }
+
+    /// Starts asking the graphics queries again through tmux, for a probe
+    /// that wrote them wrapped and handed the terminal over at `now`.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(super) fn ask_again_through_tmux(&mut self, now: Instant) {
+        self.ask.start(now);
+    }
+
+    /// Starts the spent asks through tmux over after a resize.
+    pub(super) fn resized(&mut self) {
+        self.ask.changed(Instant::now());
+    }
+
+    /// Writes the graphics queries through tmux again once a repeat is due
+    /// at `now`, and nothing while parked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error `out` fails a write with.
+    pub(super) fn ask<W: Write>(&mut self, out: &mut W, now: Instant) -> std::io::Result<()> {
+        if self.parked {
+            return Ok(());
+        }
+        self.ask.write(out, now)
     }
 
     /// Writes the nudge that makes the terminal render again once it is due
@@ -434,10 +522,84 @@ impl Transmitted {
     pub(super) fn settle<W: Write>(&mut self, out: &mut W, now: Instant) -> std::io::Result<()> {
         if self.next_nudge().is_some_and(|at| at <= now) {
             self.nudged += 1;
-            out.write_all(NUDGE)?;
+            Passthrough::new(out, self.passthrough).write_all(NUDGE)?;
             out.flush()?;
         }
         Ok(())
+    }
+
+    /// The copy a terminal's own session holds, which keeps
+    /// [`HELD_DELETES`] current.
+    pub(super) fn for_terminal() -> Self {
+        Self {
+            published: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    /// Follows `caps`, `focus_gains` and `focused` from the model: every
+    /// command goes through tmux where the graphics answer came back
+    /// through it, and a terminal that stopped drawing pixels is told to
+    /// delete what it holds.
+    ///
+    /// A focus gain behind tmux starts the render nudges at once, since the
+    /// terminal draws none of the cells tmux redraws on the way back until
+    /// it renders again, and the frame after the gain may write nothing.
+    /// Under `allow-passthrough on` tmux drops what a hidden pane sends, so
+    /// the still pictures sent while hidden are sent again; under `all`
+    /// nothing was dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error `out` fails a write with.
+    pub(super) fn follow<W: Write>(
+        &mut self,
+        out: &mut W,
+        caps: &TermCaps,
+        focus_gains: u64,
+        focused: bool,
+    ) -> std::io::Result<()> {
+        self.passthrough = caps.tmux.answered;
+        self.ask.follow(caps);
+        if self.focus_gains != focus_gains {
+            self.ask.changed(Instant::now());
+        }
+        let passes_hidden = caps.tmux.clients.is_some_and(|c| c.passes_hidden);
+        self.hidden = self.passthrough && !focused && !passes_hidden;
+        if std::mem::replace(&mut self.focus_gains, focus_gains) != focus_gains && self.passthrough
+        {
+            let before = self.held.len();
+            self.held
+                .retain(|_, held| held.seq.is_some() || !held.hidden);
+            self.owed |= self.held.len() != before;
+            self.written_at = Some(Instant::now());
+            self.nudged = 0;
+        }
+        if !crate::paint::draws_pixels(*caps) && !self.held.is_empty() {
+            self.release(out)?;
+        }
+        Ok(())
+    }
+
+    /// Writes [`HELD_DELETES`] for the ids held now, where they changed.
+    fn publish(&mut self) {
+        let Some(published) = &mut self.published else {
+            return;
+        };
+        let mut ids: Vec<u32> = self.held.keys().copied().collect();
+        ids.sort_unstable();
+        if *published == ids {
+            return;
+        }
+        let mut deletes = Vec::new();
+        let mut wrapped = Passthrough::new(&mut deletes, self.passthrough);
+        for &id in &ids {
+            let _ = delete(&mut wrapped, id, None);
+        }
+        *published = ids;
+        if let Ok(mut held) = HELD_DELETES.lock() {
+            *held = deletes;
+        }
     }
 
     /// How many pictures the terminal holds.
@@ -1001,6 +1163,288 @@ mod tests {
         term.forget_the_screen();
         let back = frame(&mut term, &model);
         assert!(back.contains("a=t,f=32,s=2,v=2,i=3,"), "{back:?}");
+    }
+
+    /// `bytes` with each wrap tmux passes on written as `<G>` and `</G>`
+    /// around the command it carries.
+    fn unwrapped(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes)
+            .replace("\x1bPtmux;\x1b\x1b_G", "<G>")
+            .replace("\x1b\x1b\\\x1b\\", "</G>")
+    }
+
+    /// What tmux says about one kitty, under `allow-passthrough all` when
+    /// `passes_hidden`.
+    fn kitty_client(passes_hidden: bool) -> Option<view_core::model::TmuxClients> {
+        let kitty = view_core::model::TmuxClient {
+            name: view_core::model::ClientName::Draws,
+            foreground: true,
+            underline: true,
+        };
+        Some(view_core::model::TmuxClients::read([kitty], passes_hidden))
+    }
+
+    /// The viewer on picture 3 through a tmux that passes it on.
+    fn through_tmux() -> Model {
+        let mut model = viewer(true, 1, 3);
+        model.caps = TermCaps::default()
+            .with_tmux(true, false)
+            .with_tmux_clients(kitty_client(false));
+        model
+    }
+
+    #[test]
+    fn through_tmux_every_picture_command_reaches_the_terminal_wrapped() {
+        let model = through_tmux();
+        let mut term = Term::frame_probe(model.caps);
+        let bytes = unwrapped(frame(&mut term, &model).as_bytes());
+        assert!(!bytes.contains("\x1b_G"), "a bare command: {bytes:?}");
+        assert!(
+            bytes.contains("<G>a=t,f=32,s=2,v=2,i=3,q=2,m=0;"),
+            "{bytes:?}"
+        );
+        assert!(bytes.contains("<G>a=p,U=1,i=3,"), "{bytes:?}");
+        // the cells that show it are tmux's own text, never wrapped
+        assert!(bytes.contains('\u{10EEEE}'), "{bytes:?}");
+        let mut released = Vec::new();
+        term.release_held_state(&mut released).unwrap();
+        assert_eq!(
+            released,
+            b"\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=3,q=2\x1b\x1b\\\x1b\\"
+        );
+    }
+
+    #[test]
+    fn through_tmux_the_render_nudge_reaches_the_terminal_wrapped() {
+        let model = through_tmux();
+        let mut term = Term::frame_probe(model.caps);
+        let _ = frame(&mut term, &model);
+        let now = Instant::now();
+        term.transmitted.flushed(now);
+        let mut nudged = Vec::new();
+        term.transmitted
+            .settle(&mut nudged, now + SETTLE[0])
+            .unwrap();
+        assert_eq!(
+            nudged,
+            b"\x1bPtmux;\x1b\x1b[?2026h\x1b\\\x1bPtmux;\x1b\x1b[?2026l\x1b\\"
+        );
+    }
+
+    #[test]
+    fn a_focus_gain_resends_only_what_went_out_while_hidden_and_owes_a_render() {
+        let mut model = through_tmux();
+        model.focused = false;
+        let mut term = Term::frame_probe(model.caps);
+        let hidden = unwrapped(frame(&mut term, &model).as_bytes());
+        assert!(hidden.contains("<G>a=t,f=32,s=2,v=2,i=3,"), "{hidden:?}");
+        let now = Instant::now();
+        term.transmitted.flushed(now);
+        for offset in SETTLE {
+            term.transmitted
+                .settle(&mut Vec::new(), now + offset)
+                .unwrap();
+        }
+        let late = now + Duration::from_secs(10);
+        assert_eq!(term.pictures_due(late), None);
+        model.focus_gains += 1;
+        model.focused = true;
+        let back = unwrapped(frame(&mut term, &model).as_bytes());
+        assert!(back.contains("<G>a=t,f=32,s=2,v=2,i=3,"), "{back:?}");
+        assert!(back.contains("<G>a=p,U=1,i=3,"), "{back:?}");
+        term.transmitted.flushed(late);
+        assert!(term.pictures_due(late).is_some());
+        // sent while shown, so the next gain writes no picture bytes and
+        // still nudges the terminal to render
+        for offset in SETTLE {
+            term.transmitted
+                .settle(&mut Vec::new(), late + offset)
+                .unwrap();
+        }
+        model.focus_gains += 1;
+        let again = unwrapped(frame(&mut term, &model).as_bytes());
+        assert!(!again.contains("a=t"), "{again:?}");
+        assert_nudged_after_the_gain(&mut term);
+    }
+
+    /// A terminal whose probe sent the queries wrapped at `start`, and the
+    /// model it draws.
+    fn asking(start: Instant) -> (std::mem::ManuallyDrop<Term>, Model) {
+        let model = Model::with_term_size(30, 12);
+        let mut term = Term::frame_probe(model.caps);
+        term.transmitted.ask_again_through_tmux(start);
+        (term, model)
+    }
+
+    /// What the asks through tmux write at `now`.
+    fn asked(term: &mut Term, now: Instant) -> Vec<u8> {
+        let mut out = Vec::new();
+        term.transmitted.ask(&mut out, now).unwrap();
+        out
+    }
+
+    /// Writes every ask of the run that started at `start`.
+    fn spend_asks(term: &mut Term, start: Instant) -> Instant {
+        let end = start + Duration::from_secs(5);
+        assert!(!asked(term, end).is_empty(), "nothing was owed");
+        assert_eq!(term.pictures_due(end), None, "the asks were not spent");
+        end
+    }
+
+    #[test]
+    fn an_ask_overdue_while_the_terminal_is_lent_is_neither_due_nor_written() {
+        let start = Instant::now();
+        let (mut term, _) = asking(start);
+        let late = start + Duration::from_secs(10);
+        assert_eq!(term.pictures_due(late), Some(Duration::ZERO));
+        term.park_pictures(true, late);
+        assert_eq!(
+            term.pictures_due(late),
+            None,
+            "a timer nothing writes wakes the loop at once, every pass"
+        );
+        assert!(asked(&mut term, late).is_empty(), "asked during a loan");
+        // a render nudge owed over the loan is parked with it
+        term.transmitted.owed = true;
+        term.transmitted.flushed(start);
+        assert_eq!(term.pictures_due(late), None, "the nudge");
+        let back = late + Duration::from_secs(60);
+        term.park_pictures(false, back);
+        assert_eq!(
+            term.pictures_due(back),
+            Some(Duration::ZERO),
+            "the nudge owed since before the loan"
+        );
+        for offset in SETTLE {
+            term.transmitted
+                .settle(&mut Vec::new(), back + offset)
+                .unwrap();
+        }
+        let due = term.pictures_due(back);
+        assert!(
+            due.is_some_and(|due| !due.is_zero()),
+            "the asks are counted from the end of the loan: {due:?}"
+        );
+        assert!(!asked(&mut term, back + Duration::from_secs(5)).is_empty());
+    }
+
+    #[test]
+    fn an_answer_ends_the_asks_through_the_frame_that_follows_it() {
+        let start = Instant::now();
+        let (mut term, mut model) = asking(start);
+        let _ = frame(&mut term, &model);
+        assert!(term.pictures_due(start).is_some(), "ended with no answer");
+        model.caps = model.caps.with_tmux(true, false);
+        let _ = frame(&mut term, &model);
+        let late = start + Duration::from_secs(10);
+        assert!(asked(&mut term, late).is_empty(), "asked after the answer");
+        model.focus_gains += 1;
+        let _ = frame(&mut term, &model);
+        assert!(asked(&mut term, late + Duration::from_secs(10)).is_empty());
+    }
+
+    #[test]
+    fn a_focus_gain_and_a_resize_each_start_the_spent_asks_over() {
+        let start = Instant::now();
+        let (mut term, mut model) = asking(start);
+        let _ = frame(&mut term, &model);
+        spend_asks(&mut term, start);
+        // a frame nothing changed for owes nothing
+        let _ = frame(&mut term, &model);
+        assert_eq!(term.pictures_due(Instant::now()), None);
+        model.focus_gains += 1;
+        let _ = frame(&mut term, &model);
+        let gained = Instant::now();
+        assert!(term.pictures_due(gained).is_some(), "the focus gain");
+        spend_asks(&mut term, gained);
+        model.term_height += 1;
+        let _ = frame(&mut term, &model);
+        let resized = Instant::now();
+        assert!(term.pictures_due(resized).is_some(), "the resize");
+        spend_asks(&mut term, resized);
+    }
+
+    /// Asserts a render nudge is due after a focus gain with no frame
+    /// written since, and that it goes out wrapped.
+    fn assert_nudged_after_the_gain(term: &mut Term) {
+        let now = Instant::now();
+        assert!(term.pictures_due(now).is_some(), "no nudge after the gain");
+        let mut nudged = Vec::new();
+        term.transmitted
+            .settle(&mut nudged, now + SETTLE[0])
+            .unwrap();
+        assert_eq!(
+            nudged,
+            b"\x1bPtmux;\x1b\x1b[?2026h\x1b\\\x1bPtmux;\x1b\x1b[?2026l\x1b\\"
+        );
+    }
+
+    #[test]
+    fn a_focus_gain_with_no_hidden_transmission_only_nudges_a_render() {
+        let mut model = through_tmux();
+        let mut term = Term::frame_probe(model.caps);
+        let _ = frame(&mut term, &model);
+        model.focused = false;
+        let _ = frame(&mut term, &model);
+        model.focus_gains += 1;
+        model.focused = true;
+        let back = unwrapped(frame(&mut term, &model).as_bytes());
+        assert!(!back.contains("a=t"), "{back:?}");
+        assert_nudged_after_the_gain(&mut term);
+    }
+
+    #[test]
+    fn under_passthrough_all_a_focus_gain_only_nudges_a_render() {
+        let mut model = through_tmux();
+        model.caps = model.caps.with_tmux_clients(kitty_client(true));
+        model.focused = false;
+        let mut term = Term::frame_probe(model.caps);
+        let _ = frame(&mut term, &model);
+        model.focus_gains += 1;
+        model.focused = true;
+        let back = unwrapped(frame(&mut term, &model).as_bytes());
+        assert!(!back.contains("a=t"), "{back:?}");
+        assert_nudged_after_the_gain(&mut term);
+    }
+
+    #[test]
+    fn the_teardown_deletes_every_held_picture_through_tmux() {
+        let model = through_tmux();
+        let mut term = Term::frame_probe(model.caps);
+        term.transmitted = Transmitted::for_terminal();
+        let _ = frame(&mut term, &model);
+        let mut teardown = Vec::new();
+        write_held_deletes(&mut teardown).unwrap();
+        assert_eq!(
+            teardown,
+            b"\x1bPtmux;\x1b\x1b_Ga=d,d=I,i=3,q=2\x1b\x1b\\\x1b\\"
+        );
+        let mut again = Vec::new();
+        write_held_deletes(&mut again).unwrap();
+        assert!(again.is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn focus_gained_outside_tmux_sends_nothing_again() {
+        let mut model = viewer(true, 1, 3);
+        let mut term = Term::frame_probe(model.caps);
+        let _ = frame(&mut term, &model);
+        model.focus_gains += 1;
+        assert!(!frame(&mut term, &model).contains("a=t"));
+    }
+
+    #[test]
+    fn pictures_taken_away_delete_what_the_terminal_holds() {
+        let mut model = viewer(true, 1, 3);
+        model.caps = TermCaps::default()
+            .with_tmux(true, false)
+            .with_tmux_clients(kitty_client(false));
+        let mut term = Term::frame_probe(model.caps);
+        let _ = frame(&mut term, &model);
+        model.caps = model.caps.with_tmux_clients(None);
+        let after = unwrapped(frame(&mut term, &model).as_bytes());
+        assert!(after.contains("<G>a=d,d=I,i=3,q=2</G>"), "{after:?}");
+        assert_eq!(term.transmitted.len(), 0);
     }
 
     #[test]

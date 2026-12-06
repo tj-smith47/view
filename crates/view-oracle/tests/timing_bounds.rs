@@ -246,6 +246,13 @@ const DECLARED_ABSOLUTES: &[DeclaredAbsolute] = &[
         grounds: "the same settle inside the same unscaled fixed part, on \
                   the multi-chunk path",
     },
+    DeclaredAbsolute {
+        file: "view-tui/tests/input_answer_through_tmux_among_keys.rs",
+        line: "let in_time = due.is_some_and(|due| due <= std::time::Instant::now() + WAIT);",
+        grounds: "the clock is read after the deadline was set, so it says the \
+                  wait ends no later than one key timeout after the read that \
+                  set it, and a slow host only moves the bound further out",
+    },
 ];
 
 #[test]

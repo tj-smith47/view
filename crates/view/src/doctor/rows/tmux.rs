@@ -7,14 +7,34 @@
 //! passes on to every terminal only with `set-clipboard on`, and the row
 //! reads that setting. Which applies is [`route`]'s answer, the one the
 //! clipboard worker acts on.
+//!
+//! The tmux pictures row reads [`view_core::model::tmux_pictures`], the
+//! rule the editor draws pictures by.
 
-use crate::clipboard::tmux::{route, Route, Why};
+use crate::clipboard::tmux::{in_pane, route, Route, Why};
+
+use view_core::model::{TermCaps, TmuxClients, TmuxPictures};
 
 use super::super::facts::{printable_notice, TmuxAnswer, TmuxClient, TmuxFacts, TMUX_BOUND};
 use super::{row, Row, Seen, Verdict};
 
 /// The line that has tmux pass a copy on to its terminal.
 pub(super) const CLIPBOARD_ON: &str = "tmux set -s set-clipboard on";
+
+/// The line that has tmux pass pictures on to its terminal.
+pub(super) const PASSTHROUGH_ON: &str = "tmux set -g allow-passthrough on";
+
+/// The line that lists the name each terminal showing the session gave.
+const TERMTYPES: &str = "tmux list-clients -F '#{client_termtype}'";
+
+/// The label of the pictures row.
+const PICTURES: &str = "tmux pictures";
+
+/// What the pictures row reads when pictures draw.
+const DRAWN: &str = "pictures draw in this pane";
+
+/// The line that has tmux tell view its window was hidden and shown again.
+pub(super) const FOCUS_ON: &str = "tmux set -g focus-events on";
 
 /// The line that shows tmux's clipboard setting.
 pub(super) const CLIPBOARD_READ: &str = "tmux show -sv set-clipboard";
@@ -71,14 +91,22 @@ pub(super) fn row_for(tmux: &TmuxFacts) -> Row {
             pane_tty,
             receiver,
             clients,
+            session,
+            ..
         } => (
             version.as_str(),
             clipboard.as_str(),
             pane_tty.as_str(),
             receiver.as_str(),
-            clients,
+            // a copy reaches the clients showing view's own session
+            clients
+                .iter()
+                .filter(|c| session.is_empty() || c.session.is_empty() || c.session == *session)
+                .cloned()
+                .collect::<Vec<TmuxClient>>(),
         ),
     };
+    let clients = clients.as_slice();
     let through = format!("a copy goes through tmux {}", printable_notice(version));
     match route(version, tmux.pane_set, pane_tty, tmux.own_tty.as_deref()) {
         Route::Through => return lacking_row(through, clients, Some(receiver)),
@@ -159,27 +187,8 @@ fn lacking_row(value: String, clients: &[TmuxClient], receiver: Option<&str>) ->
         return row(Verdict::Ok, "tmux", value);
     }
     let named: Vec<String> = lacking.iter().map(|name| printable_notice(name)).collect();
-    let named = match named.split_last() {
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-        None => String::new(),
-    };
-    let mut entries: Vec<&str> = Vec::new();
-    for name in &lacking {
-        let entry = if plain_name(name) { name } else { YOUR_TERM };
-        if !entries.contains(&entry) {
-            entries.push(entry);
-        }
-    }
-    let features: String = entries
-        .iter()
-        .map(|name| format!(",{name}:clipboard"))
-        .collect();
-    let fill_in = if entries.contains(&YOUR_TERM) {
-        format!(" Write the terminal's name in place of {YOUR_TERM}.")
-    } else {
-        String::new()
-    };
+    let named = joined(&named);
+    let (command, fill_in) = feature_line(&lacking, "clipboard");
     let which = if receiver.is_some() && named_receiver.is_none() {
         " A copy goes to the terminal typed in last."
     } else {
@@ -191,7 +200,208 @@ fn lacking_row(value: String, clients: &[TmuxClient], receiver: Option<&str>) ->
              at tmux there.{which} Run the line below and attach to tmux again.{fill_in} The \
              same line without tmux in ~/.tmux.conf keeps it that way"
         ))
-        .run(format!("tmux set -as terminal-features '{features}'"))
+        .run(command)
+}
+
+/// The line that adds `feature` to tmux's `terminal-features` for each
+/// terminal in `terminals`, as their `TERM` names them, and the sentence
+/// that asks for the name where one cannot stand in the line as written.
+fn feature_line(terminals: &[&str], feature: &str) -> (String, String) {
+    let mut entries: Vec<&str> = Vec::new();
+    for name in terminals {
+        let entry = if plain_name(name) { name } else { YOUR_TERM };
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    let features: String = entries
+        .iter()
+        .map(|name| format!(",{name}:{feature}"))
+        .collect();
+    let fill_in = if entries.contains(&YOUR_TERM) {
+        format!(" Write the terminal's name in place of {YOUR_TERM}.")
+    } else {
+        String::new()
+    };
+    (
+        format!("tmux set -as terminal-features '{features}'"),
+        fill_in,
+    )
+}
+
+/// What tmux said about every terminal on its server, for a view in its
+/// tmux pane whose tmux answered, as [`view_core::model::tmux_pictures`]
+/// reads it.
+pub(super) fn clients_read(tmux: &TmuxFacts) -> Option<TmuxClients> {
+    let TmuxAnswer::Answered {
+        pane_tty,
+        clients,
+        passthrough,
+        ..
+    } = &tmux.answer
+    else {
+        return None;
+    };
+    (tmux.pane_set && in_pane(pane_tty, tmux.own_tty.as_deref()))
+        .then(|| TmuxClients::read(clients.iter().map(|c| c.pictures), passthrough == "all"))
+}
+
+/// The row `tmux pictures` reads as, for a view in its tmux pane whose tmux
+/// answered: whether pictures draw inside this tmux, and when they do not,
+/// why and the line that changes it. `caps` is what the terminal answered
+/// through tmux, with [`clients_read`] in it.
+pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
+    clients_read(tmux)?;
+    let TmuxAnswer::Answered {
+        clients,
+        passthrough,
+        focus_events,
+        ..
+    } = &tmux.answer
+    else {
+        return None;
+    };
+    let note = |value: &str, hint: String| row(Verdict::Note, PICTURES, value).hinted(hint);
+    match passthrough.as_str() {
+        "on" | "all" => {}
+        "off" => {
+            return Some(
+                note(
+                    "allow-passthrough is off",
+                    format!(
+                        "tmux keeps pictures from the terminal it runs in, so view draws them \
+                         in half blocks. {KEEP}"
+                    ),
+                )
+                .run(PASSTHROUGH_ON),
+            )
+        }
+        "" => {
+            return Some(
+                note(
+                    "this tmux passes no pictures on",
+                    "tmux passes pictures on to its terminal from version 3.3, so view draws \
+                     them in half blocks. The line below shows the version"
+                        .to_owned(),
+                )
+                .run("tmux -V"),
+            )
+        }
+        other => {
+            return Some(
+                note(
+                    &format!(
+                        "allow-passthrough is {}, a value view does not know",
+                        printable_notice(other)
+                    ),
+                    "view draws pictures in half blocks. The line below shows the setting"
+                        .to_owned(),
+                )
+                .run("tmux show -wv allow-passthrough"),
+            )
+        }
+    }
+    let verdict = caps.tmux_pictures();
+    let failing: Vec<&TmuxClient> = clients
+        .iter()
+        .filter(|c| c.pictures.fails(verdict))
+        .collect();
+    let names = |name: &dyn Fn(&TmuxClient) -> &str| {
+        let mut names: Vec<String> = Vec::new();
+        for client in &failing {
+            let printed = printable_notice(name(client));
+            if !names.contains(&printed) {
+                names.push(printed);
+            }
+        }
+        joined(&names)
+    };
+    let terms: Vec<&str> = failing.iter().map(|c| c.terminal.as_str()).collect();
+    let feature = |what: &str, feature: &str| {
+        let (command, fill_in) = feature_line(&terms, feature);
+        note(
+            "half blocks",
+            format!(
+                "tmux {what} {}, so view draws pictures in half blocks. Run the line below and \
+                 attach to tmux again.{fill_in} The same line without tmux in ~/.tmux.conf \
+                 keeps it that way",
+                names(&|c| &c.terminal)
+            ),
+        )
+        .run(command)
+    };
+    Some(match verdict {
+        TmuxPictures::Drawn if focus_events == "on" => row(Verdict::Ok, PICTURES, DRAWN),
+        TmuxPictures::Drawn => note(
+            DRAWN,
+            if passthrough == "all" {
+                "tmux's focus-events is off, so a picture in an idle view stays blank after \
+                 switching back to its window until view next writes to the screen. Nothing \
+                 else view receives says the window is shown again. "
+            } else {
+                "tmux's focus-events is off, so a picture in an idle view stays blank after \
+                 switching back to its window until view next writes to the screen, and a \
+                 picture opened while the window is hidden never draws. Nothing else view \
+                 receives says the window is shown again. "
+            }
+            .to_owned()
+                + KEEP,
+        )
+        .run(FOCUS_ON),
+        TmuxPictures::Unanswered => note(
+            "half blocks",
+            format!(
+                "the terminal behind tmux gave no answer to view's pictures question, so view \
+                 draws them in half blocks. A terminal that draws no pictures, a slow \
+                 link to the terminal, or a window that is not shown each leave it \
+                 unanswered. view doctor asks three times in the {} ms it waits. A running \
+                 view asks five times in its first two seconds, asks again after a focus \
+                 gain or a resize, and draws pictures once an answer comes",
+                view_tui::tiers::PROBE_HARD_CAP.as_millis()
+            ),
+        ),
+        TmuxPictures::NoClient => note(
+            "half blocks",
+            "no terminal is attached to this tmux server, so view draws pictures in half \
+             blocks"
+                .to_owned(),
+        ),
+        TmuxPictures::Refused => note(
+            "half blocks",
+            format!(
+                "{} draws no pictures in place inside tmux, and tmux sends what view draws to \
+                 every terminal attached to it, so view draws them in half blocks. The line \
+                 below names each terminal",
+                names(&|c| &c.termtype)
+            ),
+        )
+        .run(TERMTYPES),
+        TmuxPictures::Unnamed => note(
+            "half blocks",
+            "tmux holds no name for a terminal attached to it, so view cannot tell it draws \
+             pictures in place and draws them in half blocks. The line below names each \
+             terminal"
+                .to_owned(),
+        )
+        .run(TERMTYPES),
+        TmuxPictures::NoForeground => feature(
+            "writes 256 colours where a picture is named by a 24-bit colour, for",
+            "RGB",
+        ),
+        TmuxPictures::NoUnderline => feature(
+            "drops the underline colour a picture is placed by, for",
+            "usstyle",
+        ),
+    })
+}
+
+/// `names` joined the way a sentence lists them.
+fn joined(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 /// Whether `name` can stand in the pasted line as written: inside single
@@ -229,8 +439,14 @@ mod tests {
                     tty: String::new(),
                     terminal: (*terminal).to_owned(),
                     takes_copy: *takes_copy,
+                    termtype: String::new(),
+                    session: String::new(),
+                    pictures: crate::doctor::facts::NO_PICTURES,
                 })
                 .collect(),
+            passthrough: String::new(),
+            focus_events: "on".to_owned(),
+            session: String::new(),
         }
     }
 
@@ -327,6 +543,28 @@ mod tests {
             assert_eq!(row.value, "set-clipboard is on");
             assert_eq!((row.hint, row.command), (None, None));
         }
+        let mut facts = sample();
+        facts.terminal.caps = answered_through();
+        facts.terminal.tmux = Some(facts_for(TmuxAnswer::Answered {
+            version: "3.7c".to_owned(),
+            clipboard: "external".to_owned(),
+            pane_tty: String::new(),
+            receiver: String::new(),
+            clients: vec![TmuxClient {
+                tty: String::new(),
+                terminal: KITTY.0.to_owned(),
+                takes_copy: Some(true),
+                termtype: KITTY.1.to_owned(),
+                session: String::new(),
+                pictures: KITTY.2,
+            }],
+            passthrough: "on".to_owned(),
+            focus_events: "on".to_owned(),
+            session: String::new(),
+        }));
+        let report = report(&facts, None);
+        let pictures = labelled(section(&report, "Terminal"), "pictures and video");
+        assert_eq!(pictures.value, "pixels", "{pictures:?}");
     }
 
     #[test]
@@ -433,8 +671,14 @@ mod tests {
                     tty: (*tty).to_owned(),
                     terminal: (*terminal).to_owned(),
                     takes_copy: *takes_copy,
+                    termtype: String::new(),
+                    session: String::new(),
+                    pictures: crate::doctor::facts::NO_PICTURES,
                 })
                 .collect(),
+            passthrough: String::new(),
+            focus_events: "on".to_owned(),
+            session: String::new(),
         }
     }
 
@@ -565,5 +809,325 @@ mod tests {
             .all(|r| r.label != "tmux"));
         let shell = labelled(section(&report, "Try"), WHAT_TMUX_LEAVES_TO_A_SHELL);
         assert_eq!(shell.command.as_deref(), Some("view doctor terminal"));
+    }
+
+    /// A client by its `TERM`, the name it gave tmux and what tmux says
+    /// about it.
+    type Client = (&'static str, &'static str, view_core::model::TmuxClient);
+
+    const PASSES: view_core::model::TmuxClient = view_core::model::TmuxClient {
+        name: view_core::model::ClientName::Draws,
+        foreground: true,
+        underline: true,
+    };
+
+    const KITTY: Client = ("xterm-kitty", "kitty(0.45.0)", PASSES);
+
+    fn client(client: Client) -> TmuxClient {
+        TmuxClient {
+            tty: String::new(),
+            terminal: client.0.to_owned(),
+            takes_copy: Some(true),
+            termtype: client.1.to_owned(),
+            session: String::new(),
+            pictures: client.2,
+        }
+    }
+
+    /// The facts of a view whose tmux answered with `passthrough`,
+    /// `focus-events` at `focus` and `clients`, under `caps`.
+    fn pictures_facts(
+        passthrough: &str,
+        focus: &str,
+        clients: &[Client],
+        caps: TermCaps,
+    ) -> super::super::super::facts::Facts {
+        let answer = TmuxAnswer::Answered {
+            version: "3.7c".to_owned(),
+            clipboard: "external".to_owned(),
+            pane_tty: String::new(),
+            receiver: String::new(),
+            clients: clients.iter().copied().map(client).collect(),
+            passthrough: passthrough.to_owned(),
+            focus_events: focus.to_owned(),
+            session: String::new(),
+        };
+        let mut facts = sample();
+        facts.terminal.caps = caps;
+        facts.terminal.tmux = Some(facts_for(answer));
+        facts
+    }
+
+    /// The `tmux pictures` row for `passthrough` and `clients`, under
+    /// `caps`, with focus-events on.
+    fn pictures_of(passthrough: &str, clients: &[Client], caps: TermCaps) -> Row {
+        let report = report(&pictures_facts(passthrough, "on", clients, caps), None);
+        labelled(section(&report, "Terminal"), "tmux pictures").clone()
+    }
+
+    fn facts_for(answer: TmuxAnswer) -> TmuxFacts {
+        facts(answer, None, false)
+    }
+
+    /// What the terminal answers through a tmux that lets the query by.
+    fn answered_through() -> TermCaps {
+        TermCaps::default().with_tmux(true, false)
+    }
+
+    #[test]
+    fn pictures_inside_tmux_are_ok_with_no_hint_when_every_client_draws_them() {
+        for passthrough in ["on", "all"] {
+            let row = pictures_of(passthrough, &[KITTY, KITTY], answered_through());
+            assert_eq!(row.verdict, Some(Verdict::Ok), "{row:?}");
+            assert_eq!(row.value, "pictures draw in this pane");
+            assert_eq!((row.hint, row.command), (None, None));
+        }
+        // the terminal's own answer stands in for one terminal's name
+        let wezterm = (
+            "xterm-256color",
+            "WezTerm 20240203",
+            view_core::model::TmuxClient {
+                name: view_core::model::ClientName::Refused,
+                ..PASSES
+            },
+        );
+        let answered = TermCaps::default().with_tmux(true, true);
+        let row = pictures_of("on", &[wezterm], answered);
+        assert_eq!(row.verdict, Some(Verdict::Ok), "{row:?}");
+        // and for no second one
+        let row = pictures_of("on", &[KITTY, wezterm], answered);
+        assert_eq!(row.verdict, Some(Verdict::Note), "{row:?}");
+        assert!(row.hint.unwrap_or_default().contains("WezTerm 20240203"));
+    }
+
+    #[test]
+    fn the_capability_row_says_the_answer_came_through_tmux_and_agrees_with_pixels() {
+        let facts = pictures_facts("on", "on", &[KITTY], answered_through());
+        let shown = report(&facts, None);
+        let terminal = section(&shown, "Terminal");
+        assert_eq!(
+            labelled(terminal, "kitty_graphics").value,
+            "true, answered through tmux"
+        );
+        assert_eq!(labelled(terminal, "pictures and video").value, "pixels");
+        let refused = (
+            "xterm-256color",
+            "WezTerm 20240203",
+            view_core::model::TmuxClient {
+                name: view_core::model::ClientName::Refused,
+                ..PASSES
+            },
+        );
+        let facts = pictures_facts("on", "on", &[refused], answered_through());
+        let shown = report(&facts, None);
+        let terminal = section(&shown, "Terminal");
+        assert_eq!(
+            labelled(terminal, "kitty_graphics").value,
+            "false, answered through tmux"
+        );
+        assert_eq!(
+            labelled(terminal, "pictures and video").value,
+            "half blocks"
+        );
+    }
+
+    #[test]
+    fn focus_events_off_is_a_note_naming_what_it_breaks_and_the_line() {
+        for (passthrough, opened_hidden) in [("on", true), ("all", false)] {
+            let facts = pictures_facts(passthrough, "off", &[KITTY], answered_through());
+            let shown = report(&facts, None);
+            let row = labelled(section(&shown, "Terminal"), "tmux pictures").clone();
+            assert_eq!(row.verdict, Some(Verdict::Note), "{row:?}");
+            assert_eq!(row.value, "pictures draw in this pane");
+            assert_eq!(row.command.as_deref(), Some("tmux set -g focus-events on"));
+            let hint = row.hint.unwrap_or_default();
+            assert!(hint.contains("stays blank"), "{hint}");
+            assert_eq!(hint.contains("never draws"), opened_hidden, "{hint}");
+        }
+    }
+
+    #[test]
+    fn passthrough_off_is_a_note_with_the_line_that_lets_pictures_through() {
+        let row = pictures_of("off", &[KITTY], TermCaps::default());
+        assert_eq!(row.verdict, Some(Verdict::Note), "{row:?}");
+        assert_eq!(row.value, "allow-passthrough is off");
+        assert_eq!(
+            row.command.as_deref(),
+            Some("tmux set -g allow-passthrough on")
+        );
+        let hint = row.hint.unwrap_or_default();
+        assert!(hint.contains("half blocks"), "{hint}");
+        assert!(hint.contains("~/.tmux.conf"), "{hint}");
+    }
+
+    #[test]
+    fn an_unanswered_query_names_the_wait_and_what_leaves_it_unanswered() {
+        let row = pictures_of("on", &[KITTY], TermCaps::default());
+        assert_eq!(row.verdict, Some(Verdict::Note), "{row:?}");
+        let hint = row.hint.unwrap_or_default();
+        assert!(hint.contains("400 ms"), "{hint}");
+        assert!(hint.contains("slow link"), "{hint}");
+        assert!(hint.contains("asks again after a focus gain"), "{hint}");
+    }
+
+    #[test]
+    fn a_terminal_that_draws_no_pictures_in_place_is_a_note_naming_it() {
+        let wezterm = (
+            "xterm-256color",
+            "WezTerm 20240203",
+            view_core::model::TmuxClient {
+                name: view_core::model::ClientName::Refused,
+                ..PASSES
+            },
+        );
+        let row = pictures_of("on", &[KITTY, wezterm], answered_through());
+        assert_eq!(row.verdict, Some(Verdict::Note), "{row:?}");
+        assert_eq!(row.value, "half blocks");
+        let hint = row.hint.unwrap_or_default();
+        assert!(hint.contains("WezTerm 20240203"), "{hint}");
+        assert!(!hint.contains("kitty"), "{hint}");
+        assert_eq!(
+            row.command.as_deref(),
+            Some("tmux list-clients -F '#{client_termtype}'")
+        );
+        // a name tmux does not know is no pass either
+        let unnamed = (
+            "xterm-256color",
+            "",
+            view_core::model::TmuxClient {
+                name: view_core::model::ClientName::Unnamed,
+                ..PASSES
+            },
+        );
+        let row = pictures_of("on", &[unnamed], answered_through());
+        assert_eq!(row.verdict, Some(Verdict::Note), "{row:?}");
+        assert!(row.hint.unwrap_or_default().contains("no name"));
+        let row = pictures_of("on", &[], answered_through());
+        assert!(row
+            .hint
+            .unwrap_or_default()
+            .contains("no terminal is attached"));
+    }
+
+    #[test]
+    fn a_dropped_colour_is_a_note_with_the_feature_line_for_it() {
+        let screen = (
+            "screen-256color",
+            "",
+            view_core::model::TmuxClient {
+                name: view_core::model::ClientName::Draws,
+                foreground: false,
+                underline: false,
+            },
+        );
+        // the foreground names the picture, so it is named first
+        let row = pictures_of("on", &[KITTY, screen], answered_through());
+        assert_eq!(row.verdict, Some(Verdict::Note), "{row:?}");
+        assert_eq!(
+            row.command.as_deref(),
+            Some("tmux set -as terminal-features ',screen-256color:RGB'")
+        );
+        let hint = row.hint.unwrap_or_default();
+        assert!(hint.contains("256 colours"), "{hint}");
+        assert!(hint.contains("attach to tmux again"), "{hint}");
+        let underline = (
+            "xterm-256color",
+            "xterm(390)",
+            view_core::model::TmuxClient {
+                underline: false,
+                ..PASSES
+            },
+        );
+        let row = pictures_of("on", &[underline], answered_through());
+        assert_eq!(
+            row.command.as_deref(),
+            Some("tmux set -as terminal-features ',xterm-256color:usstyle'")
+        );
+        assert!(row.hint.unwrap_or_default().contains("underline colour"));
+        let odd = ("it's", "kitty(0.45.0)", underline.2);
+        let row = pictures_of("on", &[odd], answered_through());
+        assert_eq!(
+            row.command.as_deref(),
+            Some("tmux set -as terminal-features ',<your TERM>:usstyle'")
+        );
+    }
+
+    #[test]
+    fn text_from_tmux_never_reaches_the_printed_report_raw() {
+        let hostile = (
+            "xterm-256color",
+            "WezTerm\x1b]52;c;AAAA\x07",
+            view_core::model::TmuxClient {
+                name: view_core::model::ClientName::Refused,
+                ..PASSES
+            },
+        );
+        for (passthrough, client) in [("on", hostile), ("maybe\x1b[2J", KITTY)] {
+            let facts = pictures_facts(passthrough, "on", &[client], answered_through());
+            let printed = super::super::super::render::text(&report(&facts, None));
+            assert!(printed.contains("tmux pictures"), "{printed}");
+            assert!(
+                !printed.chars().any(|c| c.is_control() && c != '\n'),
+                "{printed:?}"
+            );
+        }
+        let odd = pictures_of("maybe", &[KITTY], TermCaps::default());
+        assert_eq!(
+            odd.command.as_deref(),
+            Some("tmux show -wv allow-passthrough")
+        );
+    }
+
+    #[test]
+    fn the_copy_row_reads_only_the_clients_of_views_own_session() {
+        let mut other = client(("vt100", "", PASSES));
+        other.takes_copy = Some(false);
+        other.session = "$1".to_owned();
+        let row = in_tmux(TmuxAnswer::Answered {
+            version: "3.7c".to_owned(),
+            clipboard: "external".to_owned(),
+            pane_tty: String::new(),
+            receiver: String::new(),
+            clients: vec![other],
+            passthrough: "on".to_owned(),
+            focus_events: "on".to_owned(),
+            session: "$0".to_owned(),
+        });
+        assert_eq!(row.verdict, Some(Verdict::Ok), "{row:?}");
+    }
+
+    #[test]
+    fn a_tmux_that_knows_no_passthrough_is_a_note_with_its_version_line() {
+        let row = pictures_of("", &[KITTY], TermCaps::default());
+        assert_eq!(row.verdict, Some(Verdict::Note), "{row:?}");
+        assert!(row.hint.unwrap_or_default().contains("3.3"));
+        assert_eq!(row.command.as_deref(), Some("tmux -V"));
+    }
+
+    #[test]
+    fn no_pictures_row_outside_the_pane_or_without_an_answer() {
+        let mut facts = sample();
+        let mut other = facts_for(TmuxAnswer::NoAnswer);
+        facts.terminal.tmux = Some(other.clone());
+        let report_rows = report(&facts, None);
+        assert!(section(&report_rows, "Terminal")
+            .iter()
+            .all(|r| r.label != "tmux pictures"));
+        other.answer = TmuxAnswer::Answered {
+            version: "3.7c".to_owned(),
+            clipboard: "external".to_owned(),
+            pane_tty: "/dev/pts/9".to_owned(),
+            receiver: String::new(),
+            clients: Vec::new(),
+            passthrough: "on".to_owned(),
+            focus_events: "on".to_owned(),
+            session: String::new(),
+        };
+        other.own_tty = Some("/dev/pts/3".into());
+        facts.terminal.tmux = Some(other);
+        let report_rows = report(&facts, None);
+        assert!(section(&report_rows, "Terminal")
+            .iter()
+            .all(|r| r.label != "tmux pictures"));
     }
 }

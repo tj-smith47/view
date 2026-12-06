@@ -354,7 +354,7 @@ impl Transmitted {
     /// Returns the error `later` fails a write with.
     pub(super) fn sync_live(
         &mut self,
-        later: &mut Vec<u8>,
+        later: &mut impl Write,
         picture: &Shown,
         seq: u64,
         files: Option<&Path>,
@@ -389,6 +389,7 @@ impl Transmitted {
             seq: Some(seq),
             frame: Some(source),
             areas: Vec::new(),
+            hidden: false,
         };
         self.held.insert(picture.id, held);
         Ok(true)

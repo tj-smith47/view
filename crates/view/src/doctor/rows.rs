@@ -507,7 +507,9 @@ fn profile_row(profile: &KeyRow, inherited: Option<&str>) -> Row {
 /// The level and where it came from, one row per capability the register
 /// lists, how pictures show and the cell size.
 fn terminal(terminal: &TerminalFacts) -> Section {
-    let caps = &terminal.caps;
+    // under tmux the editor's rule decides pictures from tmux's clients too
+    let clients = terminal.tmux.as_ref().and_then(tmux::clients_read);
+    let caps = &terminal.caps.with_tmux_clients(clients);
     let overridden = terminal.source == CapsSource::Override;
     let predicted = !overridden && terminal.asked != Asked::Answered;
     let seen = if predicted {
@@ -548,17 +550,20 @@ fn terminal(terminal: &TerminalFacts) -> Section {
             .map(|(_, variable)| variable.clone())
     };
     rows.extend(view_tui::tiers::register().iter().map(|entry| {
-        let capability = row(
-            Verdict::Ok,
-            entry.capability,
-            (entry.read)(caps).to_string(),
-        )
-        .seen(seen);
+        let mut value = (entry.read)(caps).to_string();
+        if entry.capability == "kitty_graphics" && caps.tmux.answered {
+            value.push_str(", answered through tmux");
+        }
+        let capability = row(Verdict::Ok, entry.capability, value).seen(seen);
         match decided_by(entry.capability).filter(|_| terminal.source == CapsSource::Assumed) {
             Some(variable) => capability.from(variable),
             None => capability,
         }
     }));
+    let tmux_pictures = terminal
+        .tmux
+        .as_ref()
+        .and_then(|tmux| tmux::pictures_row(tmux, caps));
     rows.push(if caps.kitty_graphics || caps.picture_files {
         row(Verdict::Ok, "pictures and video", "pixels").seen(seen)
     } else {
@@ -575,6 +580,7 @@ fn terminal(terminal: &TerminalFacts) -> Section {
     );
     rows.push(row(Verdict::Ok, "cell size", cell).seen(seen));
     rows.extend(terminal.tmux.as_ref().map(tmux::row_for));
+    rows.extend(tmux_pictures);
     Section {
         title: Part::Terminal.title().to_owned(),
         rows,
@@ -1480,7 +1486,13 @@ mod tests {
                         tty: String::new(),
                         terminal: terminal.to_owned(),
                         takes_copy: Some(takes_copy),
+                        termtype: String::new(),
+                        session: String::new(),
+                        pictures: crate::doctor::facts::NO_PICTURES,
                     }],
+                    passthrough: String::new(),
+                    focus_events: "on".to_owned(),
+                    session: String::new(),
                 },
                 display_clipboard: Some(false),
                 over_ssh: false,

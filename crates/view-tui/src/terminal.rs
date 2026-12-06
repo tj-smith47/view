@@ -269,6 +269,12 @@ fn enter_bytes<W: Write>(out: &mut W) -> std::io::Result<()> {
     )
 }
 
+/// Asks the terminal to report focus. The disable is in [`suspend_to`],
+/// written on every exit whether or not this was.
+fn write_focus_reports<W: Write>(out: &mut W) -> std::io::Result<()> {
+    crossterm::execute!(out, crossterm::event::EnableFocusChange)
+}
+
 /// Ends an escape string the borrower left open. A terminal reads every
 /// byte after an unterminated APC, DCS or OSC as part of that string, and
 /// mpv 0.41's kitty output exits with its image delete unterminated. With no
@@ -409,6 +415,7 @@ fn suspend_to<W: Write>(out: &mut W, rows: u16, kitty_kbd_pushed: bool) -> std::
         out,
         crossterm::cursor::Show,
         DisableMouseCapture,
+        crossterm::event::DisableFocusChange,
         crossterm::event::DisableBracketedPaste,
         crossterm::terminal::LeaveAlternateScreen
     )?;
@@ -466,6 +473,9 @@ fn restore(alt_screen: bool) {
     // teardown undoes, and writing it anyway would land those bytes in
     // whatever the flag's stdout is redirected to, ahead of the table.
     let lent = SUSPENDED.load(std::sync::atomic::Ordering::Relaxed);
+    if alt_screen && !lent {
+        let _ = graphics::write_held_deletes(&mut out);
+    }
     let _ = restore_bytes_once_if(&mut out, rows, alt_screen && !lent);
     set_kitty_keyboard_pushed(false);
     let _ = crossterm::terminal::disable_raw_mode();
@@ -832,6 +842,9 @@ pub struct Term {
     /// Where a live picture's pixels are written for the terminal to read,
     /// used once the terminal has said it reads files this machine writes.
     picture_dir: Option<std::path::PathBuf>,
+    /// Whether this session asked the terminal to report focus, which it
+    /// does inside tmux so a window switched back to draws its pictures.
+    focus_reports: bool,
 }
 
 impl Term {
@@ -878,6 +891,12 @@ impl Term {
         if push_keyboard_protocol {
             guard.push_keyboard_protocol(caps.kitty_kbd)?;
         }
+        // tmux tells a pane its window came back only through a focus
+        // report, and only to a pane that asked for them
+        let focus_reports = push_keyboard_protocol && tiers::EnvHints::from_env().tmux;
+        if focus_reports {
+            write_focus_reports(&mut std::io::stdout())?;
+        }
         let frame_buf = Rc::new(RefCell::new(Vec::new()));
         let inner = ratatui::backend::CrosstermBackend::new(FrameBuf(Rc::clone(&frame_buf)));
         Ok(Self {
@@ -901,10 +920,11 @@ impl Term {
             #[cfg(all(unix, feature = "bench-taps"))]
             live_seqs: Vec::new(),
             probe,
-            transmitted: graphics::Transmitted::default(),
+            transmitted: graphics::Transmitted::for_terminal(),
             plain_peak: 0,
             live_buf: Vec::new(),
             picture_dir: Some(std::env::temp_dir()),
+            focus_reports,
         })
     }
 
@@ -965,6 +985,7 @@ impl Term {
                 pictures_refused: false,
                 unprobed: true,
                 fence_from_conpty: false,
+                asked_through_tmux: false,
             });
         };
         // zero, not a budget: every byte the terminal has already sent is
@@ -972,7 +993,30 @@ impl Term {
         // guarded input path's to recognize
         let outcome = probe.finish(std::time::Duration::ZERO);
         self.adopt_caps(outcome.caps)?;
+        // only the unix input path reads an answer once the probe is over
+        #[cfg(unix)]
+        if outcome.asked_through_tmux {
+            self.transmitted
+                .ask_again_through_tmux(std::time::Instant::now());
+        }
         Ok(outcome)
+    }
+
+    /// [`Self::settle_probe`] for a caller that reads the capabilities once:
+    /// inside tmux it waits up to
+    /// [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP) for the answers that
+    /// come back through tmux after tmux's own fence.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::settle_probe`].
+    pub fn settle_probe_through_tmux(&mut self) -> std::io::Result<Option<TermCaps>> {
+        let Some(probe) = self.probe.take() else {
+            return Ok(None);
+        };
+        let outcome = probe.finish_through_tmux(tiers::PROBE_HARD_CAP, &mut std::io::stdout())?;
+        self.adopt_caps(outcome.caps)?;
+        Ok(Some(outcome.caps))
     }
 
     /// Takes `caps` as this terminal's own: the keyboard-protocol push the
@@ -1185,6 +1229,8 @@ impl Term {
             self.adopt_caps(model.caps)?;
         }
         let mut sink = FrameBuf(Rc::clone(&self.frame_buf));
+        self.transmitted
+            .follow(&mut sink, &model.caps, model.focus_gains, model.focused)?;
         if self.last_mouse_reporting != Some(model.engine.mouse_on) {
             if model.engine.mouse_on {
                 crossterm::queue!(sink, EnableMouseCapture)?;
@@ -1230,6 +1276,7 @@ impl Term {
             .native_pane_damage(model, surface, area, &mut overlay_damage);
         let force_full = resized || self.last_offset != Some(offset);
         if resized {
+            self.transmitted.resized();
             // the terminal changed size: its on-screen contents are no longer
             // trustworthy, so clear it and repaint every cell from a blank
             // shadow -- the one place a full clear is warranted
@@ -1567,6 +1614,15 @@ impl Term {
         self.transmitted.settle_due(now)
     }
 
+    /// Parks every picture timer while `parked`, which is while the
+    /// terminal is lent to another program or paint is held: nothing is
+    /// written to it then, so [`pictures_due`](Self::pictures_due) is
+    /// `None`. The asks through tmux still owed are counted from `now` once
+    /// `parked` is false again.
+    pub fn park_pictures(&mut self, parked: bool, now: std::time::Instant) {
+        self.transmitted.park(parked, now);
+    }
+
     /// Marks `model` dirty when a picture's scaled copy or a live picture's
     /// frame has finished building on its own thread, so the next frame
     /// sends it. Each copy marks it once.
@@ -1592,7 +1648,13 @@ impl Term {
     ///
     /// Returns the underlying `std::io::Error` if the write fails.
     pub fn settle_pictures(&mut self, now: std::time::Instant) -> std::io::Result<()> {
-        self.transmitted.settle(&mut std::io::stdout().lock(), now)
+        let mut out = std::io::stdout().lock();
+        // an answer to a query written during a loan is typed into the
+        // program the terminal is lent to
+        if !SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+            self.transmitted.ask(&mut out, now)?;
+        }
+        self.transmitted.settle(&mut out, now)
     }
 
     /// Deletes what the terminal holds for this session beyond the cells on
@@ -1629,7 +1691,13 @@ impl Term {
             }
         };
         let pushed = cfg!(unix) && self.caps.kitty_kbd;
-        let entered = resume_to(&mut std::io::stdout().lock(), pushed);
+        let mut out = std::io::stdout().lock();
+        let entered = resume_to(&mut out, pushed).and_then(|()| {
+            if self.focus_reports {
+                write_focus_reports(&mut out)?;
+            }
+            Ok(())
+        });
         set_kitty_keyboard_pushed(pushed);
         raw.and(entered)
     }
@@ -1695,6 +1763,9 @@ impl Term {
     /// pictures' frame files the terminal left go with it, since the
     /// destructor that removes them never runs.
     pub fn restore_now(&mut self) {
+        // ahead of the teardown, through the same writer as every picture:
+        // behind tmux the terminal keeps a picture until it is told
+        let _ = self.release_held_state(&mut std::io::stdout().lock());
         self.guard.restore_now();
         self.transmitted.end_streams();
     }
@@ -1736,6 +1807,7 @@ impl Term {
             plain_peak: 0,
             live_buf: Vec::new(),
             picture_dir: None,
+            focus_reports: false,
         })
     }
 
@@ -2062,6 +2134,7 @@ pub(crate) mod tests {
             locale: Some("en_US.UTF-8".to_owned()),
             term_program: None,
             picture_dir: None,
+            tmux: false,
         };
         let mut term = Term::frame_probe(TermCaps::default());
         term.probe = Some(
