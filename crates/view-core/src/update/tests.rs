@@ -31854,6 +31854,7 @@ fn new_agent_waits_for_trust_like_the_panel_does() {
 
 mod fleet_end;
 mod fleet_list;
+mod focus;
 mod list_movement;
 
 /// Everything about the agent in front that an event from another agent

@@ -1143,6 +1143,9 @@ mod tests {
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn set_focus(&self, _gained: bool) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn select_tab(&self, _tab: u64) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
@@ -1327,6 +1330,12 @@ mod tests {
             _request_id: u64,
             _paths: &[String],
             _force: bool,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
+        fn checktime_shown(
+            &self,
+            _request_id: u64,
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }

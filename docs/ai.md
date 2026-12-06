@@ -428,6 +428,14 @@ outside the skipped directories. With no session running, view notices the
 change the way nvim always has: when you next write, reload, or switch to
 that buffer.
 
+Coming back to view's window from another one checks every file a window
+shows, with or without a session and wherever the file is. A buffer with
+nothing unsaved is read again. A buffer with unsaved text gets a question
+with two answers: reload the file and discard the text, or keep the text. A
+file that was deleted, or replaced by something that is no file, is left as
+it is and nothing is said. Inside tmux, coming back is noticed while tmux's
+`focus-events` is `on`.
+
 If the watcher cannot cover the whole root, most often because the
 operating system's own limit on watched directories was reached
 (`fs.inotify.max_user_watches` on Linux), view says so:

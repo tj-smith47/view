@@ -2272,6 +2272,15 @@ pub enum RpcCall {
         surface: crate::native::ext::Ext,
         on: bool,
     },
+    /// The terminal said view's window gained or lost focus: nvim fires
+    /// `FocusGained` or `FocusLost` and nothing else. A gain is followed by
+    /// [`RpcCall::ChecktimeShown`], which is how a file changed elsewhere is
+    /// found.
+    ///
+    /// Fire-and-forget: what the autocommands do arrives as redraw traffic.
+    SetFocus {
+        gained: bool,
+    },
     /// `nvim_set_current_tabpage`, for a click on a pill tab.
     ///
     /// It selects by handle: the pill names a handle, while `:tabnext`
@@ -3327,6 +3336,13 @@ pub enum RpcCall {
         request_id: u64,
         paths: Vec<String>,
         force: bool,
+    },
+    /// [`RpcCall::Checktime`]'s unforced probe over every buffer a window
+    /// shows, for a focus gain: nvim names the paths in its answer, a
+    /// [`Msg::CheckTimeReply`] numbered `request_id`, where the watcher's
+    /// probe names them in the call.
+    ChecktimeShown {
+        request_id: u64,
     },
 }
 

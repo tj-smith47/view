@@ -76,7 +76,8 @@ impl Frame {
 /// this snapshot is a frame reused after the thing it draws has changed:
 ///
 /// - not state at all: `dirty`, `running`, `fatal_reason`, `config_was_read`,
-///   `checktime_generation`, `pending_file_gone_probes`, `speculate`,
+///   `checktime_generation`, `pending_file_gone_probes`,
+///   `probes_in_flight`, `focus_check_owed`, `speculate`,
 ///   `submit_hold` (input kept from routing reaches a layer only once it
 ///   is replayed),
 ///   `supervision`, `claimed_keys` (read by the agent panel's hint row,

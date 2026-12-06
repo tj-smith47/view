@@ -632,6 +632,12 @@ fn terminal(terminal: &TerminalFacts) -> Section {
     rows.push(row(Verdict::Ok, "cell size", cell).seen(seen));
     rows.extend(terminal.tmux.as_ref().map(tmux::row_for));
     rows.extend(tmux_pictures);
+    rows.extend(
+        terminal
+            .tmux
+            .as_ref()
+            .and_then(|tmux| tmux::focus_row(tmux, caps)),
+    );
     Section {
         title: Part::Terminal.title().to_owned(),
         rows,

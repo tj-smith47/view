@@ -45,12 +45,34 @@ pub(super) fn on_external_writes_detected(model: &mut Model, paths: Vec<PathBuf>
     if paths.is_empty() {
         return Vec::new();
     }
-    let request_id = model.next_checktime_request_id();
+    let request_id = model.next_probe_request_id();
     vec![Effect::Rpc(RpcCall::Checktime {
         request_id,
         paths: paths.iter().map(|p| super::path_to_wire(p)).collect(),
         force: false,
     })]
+}
+
+/// What a focus gain sends: the autocommand, then the same unforced probe
+/// the watcher drives, over every buffer a window shows. The watcher sees
+/// only the trusted project's unignored paths and runs only beside an
+/// agent, so the gain is what finds a change anywhere else.
+///
+/// One probe in flight at a time. A gain that arrives while one is in
+/// flight sends the autocommand alone, and the probe it is owed leaves when
+/// the last one in flight is answered ([`on_checktime_reply`]).
+pub(super) fn on_focus_gained(model: &mut Model) -> Vec<Effect> {
+    let mut effects = vec![Effect::Rpc(RpcCall::SetFocus { gained: true })];
+    if model.takes_focus_check() {
+        effects.push(shown_probe(model));
+    }
+    effects
+}
+
+fn shown_probe(model: &mut Model) -> Effect {
+    Effect::Rpc(RpcCall::ChecktimeShown {
+        request_id: model.next_probe_request_id(),
+    })
 }
 
 /// Starts the confirming second look at one path, a grace period after its
@@ -62,7 +84,7 @@ pub(super) fn on_external_writes_detected(model: &mut Model, paths: Vec<PathBuf>
 /// specific file, and a probe that carried other paths along would let one
 /// of them be confirmed by a reply nobody asked for on its behalf.
 pub(super) fn on_confirm_external_removal(model: &mut Model, path: PathBuf) -> Vec<Effect> {
-    let request_id = model.next_checktime_request_id();
+    let request_id = model.next_probe_request_id();
     model.expect_file_gone_confirmation(request_id, &path);
     vec![Effect::Rpc(RpcCall::Checktime {
         request_id,
@@ -86,6 +108,9 @@ pub(super) fn on_checktime_reply(
     results: Vec<(PathBuf, CheckTimeOutcome)>,
 ) -> Vec<Effect> {
     let mut effects = Vec::new();
+    if model.note_probe_answered(request_id) {
+        effects.push(shown_probe(model));
+    }
     for (path, outcome) in results {
         // any answer other than `FileGone` ends whatever gone episode the
         // path was in, both halves of it. `Conflict`, `HandledSilently`,

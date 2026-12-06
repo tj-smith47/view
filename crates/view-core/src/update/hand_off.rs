@@ -84,6 +84,7 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         | RpcCall::TryResizeGrid { .. }
         | RpcCall::Paste { .. }
         | RpcCall::SetUiExt { .. }
+        | RpcCall::SetFocus { .. }
         | RpcCall::HoldOption { .. }
         | RpcCall::ReleaseOption { .. }
         | RpcCall::HoldWindowOption { .. }
@@ -140,7 +141,8 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         | RpcCall::ReviewClear { .. }
         | RpcCall::AiFsRead { .. }
         | RpcCall::AiFsWrite { .. }
-        | RpcCall::Checktime { .. } => false,
+        | RpcCall::Checktime { .. }
+        | RpcCall::ChecktimeShown { .. } => false,
     }
 }
 

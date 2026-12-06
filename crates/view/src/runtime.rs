@@ -2697,6 +2697,28 @@ mod tests {
     }
 
     #[test]
+    fn a_focus_change_is_one_call_to_the_engine() {
+        let ops = FakeOps::default();
+        let executor = Executor::new(&ops);
+        for gained in [true, false] {
+            let flow = executor.run(Effect::Rpc(RpcCall::SetFocus { gained }));
+            assert!(matches!(flow, Flow::Continue));
+        }
+        assert_eq!(*ops.calls.borrow(), ["set_focus(true)", "set_focus(false)"]);
+    }
+
+    /// A focus change written to a connection that is gone is the same
+    /// loss a key written there is, resolved by the same path.
+    #[test]
+    fn a_focus_change_the_connection_cannot_take_returns_engine_lost() {
+        let ops = FakeOps::default();
+        *ops.fail_next.borrow_mut() = true;
+        let executor = Executor::new(&ops);
+        let flow = executor.run(Effect::Rpc(RpcCall::SetFocus { gained: true }));
+        assert!(matches!(flow, Flow::EngineLost));
+    }
+
+    #[test]
     fn hold_option_write_failure_returns_engine_lost() {
         let ops = FakeOps::default();
         *ops.fail_next.borrow_mut() = true;
@@ -3140,10 +3162,14 @@ mod tests {
             force: true,
         }));
 
+        let shown = executor.run(Effect::Rpc(RpcCall::ChecktimeShown { request_id: 7 }));
+
         assert!(matches!(probe, Flow::Continue));
         assert!(matches!(forced, Flow::Continue));
+        assert!(matches!(shown, Flow::Continue));
         assert_eq!(ops.calls.borrow()[0], "checktime(5,a.rs|b.rs,false)");
         assert_eq!(ops.calls.borrow()[1], "checktime(6,a.rs,true)");
+        assert_eq!(ops.calls.borrow()[2], "checktime_shown(7)");
     }
 
     /// A write nvim refuses because the buffer moved is not an engine

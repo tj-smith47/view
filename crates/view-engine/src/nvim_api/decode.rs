@@ -241,6 +241,11 @@ pub(super) fn decode_checktime_entry(entry: &Value) -> CheckTimeOutcome {
 /// `path` themselves -- named rather than linked because `Waiter` is private
 /// to that module and an intra-doc link to it resolves from inside it only.
 ///
+/// A reply that names its own `paths` is the answer to
+/// [`EngineHandle::checktime_shown`](super::EngineHandle::checktime_shown),
+/// whose caller names none: those are the paths the entries stand for. An
+/// `error` reply to that call answers no path at all.
+///
 /// An entry the reply does not carry at all (a short array, or an `error`
 /// reply with no array) degrades to [`CheckTimeOutcome::NoBuffer`] for a
 /// probe -- every other async waiter's "safe default over a stuck
@@ -267,8 +272,23 @@ pub(crate) fn decode_checktime_reply(
     } else {
         &[][..]
     };
-    let results = call
-        .paths
+    let named = if *error == Value::Nil {
+        result
+            .as_map()
+            .and_then(|pairs| crate::wire::map_find(pairs, "paths"))
+            .and_then(Value::as_array)
+    } else {
+        None
+    };
+    let paths = match named {
+        Some(named) => named
+            .iter()
+            .filter_map(Value::as_str)
+            .map(std::path::PathBuf::from)
+            .collect(),
+        None => call.paths,
+    };
+    let results = paths
         .into_iter()
         .enumerate()
         .map(|(i, path)| {

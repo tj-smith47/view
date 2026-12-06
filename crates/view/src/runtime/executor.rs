@@ -651,6 +651,7 @@ impl<E: EngineOps> Executor<E> {
                     RpcCall::CloseFloat { win } => self.ops.close_float(win),
                     RpcCall::ScanFloats => self.ops.scan_floats(),
                     RpcCall::SetUiExt { surface, on } => self.ops.set_ui_ext(surface.as_str(), on),
+                    RpcCall::SetFocus { gained } => self.ops.set_focus(gained),
                     RpcCall::SelectTab { tab } => self.ops.select_tab(tab),
                     RpcCall::SelectBuffer { buf } => self.ops.select_buffer(buf),
                     RpcCall::ShowReport { lines } => self.ops.show_report(&lines),
@@ -823,6 +824,7 @@ impl<E: EngineOps> Executor<E> {
                         paths,
                         force,
                     } => self.ops.checktime(request_id, &paths, force),
+                    RpcCall::ChecktimeShown { request_id } => self.ops.checktime_shown(request_id),
                     RpcCall::UiAttach {
                         width,
                         height,

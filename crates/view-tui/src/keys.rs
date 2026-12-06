@@ -558,8 +558,8 @@ fn csi_sequence(run: &[u8], held: KeyModifiers, registered: &[String]) -> Escape
     if final_byte == b'~' && params == PASTE_OPEN_PARAMS {
         return paste(run, len);
     }
-    // the focus reports view asks for inside tmux, the one way it learns its
-    // window was hidden and switched back to
+    // the focus reports view asks for, read ahead of the key table so
+    // neither is taken as an Escape and a letter
     if matches!(final_byte, b'I' | b'O') && params.is_empty() && held.is_empty() {
         let msg = if final_byte == b'I' {
             Msg::FocusGained

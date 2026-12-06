@@ -85,11 +85,9 @@ CHUNK(paths={"case2_unmodified.txt"}, force=false)
 
 `fired = false` but the buffer's own text visibly changed to the new disk
 content: `:checktime` on an unmodified buffer with an external change
-reloads it SILENTLY, without ever invoking `FileChangedShell`; regardless of
-the `'autoread'` option (default off in `--clean`, and left unset anywhere in
-this capture). This is nvim's own unconditional behavior for the unmodified
-case; `'autoread'` gates none of it. Confirms the "silent reload" leg of the
-brief's falsifiable check needs no extra logic beyond calling `:checktime`.
+reloads it SILENTLY, without ever invoking `FileChangedShell`. `'autoread'`
+is left unset anywhere in this capture, and nvim's default for it is on. Case
+13 is the same buffer with `'autoread'` off.
 
 ## 3. Loaded, MODIFIED buffer, an external change; the conflict case
 
@@ -675,20 +673,102 @@ episode at its answer, leaving no record behind: a record that outlived its
 notice would let the next unlink-then-rewrite save be announced on its first
 look, which is the flash this whole sequence exists to prevent.
 
+## 12. `shown = true`: every buffer a window shows, for a focus gain
+
+A focus gain names no path. The third argument has the chunk collect the
+paths itself: every loaded buffer with an empty `'buftype'` that a window
+shows and whose name is a regular file now. It answers them in `paths`, beside
+`results`, and each entry is the unforced probe's own.
+
+```
+buffers: watched.txt (shown, unmodified, changed on disk)
+CHUNK(paths={}, force=false, shown=true)
+  -> { paths = { "<dir>/watched.txt" },
+       results = { { found = true, fired = false, modified = false } } }
+  lines after -> ["changed elsewhere"]
+
+buffers: watched.txt (shown, modified, changed on disk)
+CHUNK(paths={}, force=false, shown=true)
+  -> { paths = { "<dir>/watched.txt" },
+       results = { { found = true, fired = true, modified = true } } }
+  lines after -> ["unsaved"]
+  nvim_get_mode().blocking -> false
+CHUNK(paths={"<dir>/watched.txt"}, force=false)
+  -> { results = { { found = true, fired = false, modified = true } } }
+CHUNK(paths={}, force=false, shown=true)
+  -> { paths = { "<dir>/watched.txt" },
+       results = { { found = true, fired = false, modified = true } } }
+```
+
+The second and third calls of the modified capture are case 7's finding again:
+nvim has dispositioned that change, so a later probe of it, by path or over the
+shown buffers, answers `fired = false`. One change raises one conflict whichever
+of the watcher's probe and the gain's reaches it first. The other order was
+captured too: the path probe answers `fired = true` and the shown probe behind
+it `fired = false`.
+
+What the collection leaves out, captured in one call:
+
+```
+buffers: hidden.txt (in no window, changed on disk)
+         watched.txt (shown, replaced by a FIFO)
+         unwritten.txt (shown, never written)
+         a 'nofile' buffer (shown)
+CHUNK(paths={}, force=false, shown=true)
+  -> { paths = {}, results = {} }
+  hidden.txt lines after -> ["hidden original"]
+```
+
+nvim's own check on a focus gain reads only buffers in a window
+(`check_timestamps` in `fileio.c` skips a buffer whose `b_nwindows` is 0), and
+the collection matches it. A name that is no regular file is left out for two
+reasons. A buffer for a file that was never written would answer `gone` on
+every gain, and `gone` is a notice. A pipe is the hazard of case 10a. The cost
+is that a file deleted or replaced while view was away is not announced by the
+gain's probe.
+
+## 13. `'autoread'` off: `FileChangedShell` fires for an unmodified buffer
+
+```
+vim.o.autoread = false
+buffers: watched.txt (shown, unmodified, changed on disk)
+CHUNK as it stood, fired set at the top of the handler
+  -> { found = true, fired = true, modified = false }
+  lines after -> ["changed elsewhere"]
+CHUNK, fired set in the handler's modified arm
+  -> { found = true, fired = false, modified = false }
+  lines after -> ["changed elsewhere"]
+```
+
+With `'autoread'` off nvim raises `FileChangedShell` where it would otherwise
+show W11. The handler answers `reload` and the buffer is read again in both
+captures. The first answer decoded as a conflict over a buffer that held
+nothing unsaved and had already been reloaded. `fired` is now set only where
+the handler finds the buffer modified, so `fired` and "a conflict" are one
+fact.
+
 ## Production chunk shape
 
 Verbatim `CHECKTIME_CHUNK`:
 
 ```lua
-local paths, force = ...
+local paths, force, shown = ...
 local function canon(p)
   if p == '' then return p end
   return vim.uv.fs_realpath(p) or vim.fn.fnamemodify(p, ':p')
 end
 local loaded = {}
 for _, b in ipairs(vim.api.nvim_list_bufs()) do
-  if vim.api.nvim_buf_is_loaded(b) then
+  if not vim.api.nvim_buf_is_loaded(b) then
+  elseif not shown then
     loaded[canon(vim.api.nvim_buf_get_name(b))] = b
+  elseif vim.bo[b].buftype == '' and #vim.fn.win_findbuf(b) > 0 then
+    local name = canon(vim.api.nvim_buf_get_name(b))
+    local st = name ~= '' and vim.uv.fs_stat(name)
+    if st and st.type == 'file' and loaded[name] == nil then
+      loaded[name] = b
+      paths[#paths + 1] = name
+    end
   end
 end
 local results = {}
@@ -718,8 +798,8 @@ for i, path in ipairs(paths) do
         buffer = bufnr,
         once = true,
         callback = function()
-          fired = true
           if vim.bo[bufnr].modified then
+            fired = true
             vim.v.fcs_choice = ''
           else
             vim.v.fcs_choice = 'reload'
@@ -733,7 +813,7 @@ for i, path in ipairs(paths) do
     end
   end
 end
-return { results = results }
+return { results = results, paths = shown and paths or nil }
 ```
 
 Each `results` entry decodes into one `CheckTimeOutcome`, and the six outcomes

@@ -228,6 +228,10 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
         (**self).set_ui_ext(surface, on)
     }
 
+    fn set_focus(&self, gained: bool) -> Result<(), EngineError> {
+        (**self).set_focus(gained)
+    }
+
     fn select_tab(&self, tab: u64) -> Result<(), EngineError> {
         (**self).select_tab(tab)
     }
@@ -361,6 +365,9 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     }
     fn checktime(&self, request_id: u64, paths: &[String], force: bool) -> Result<(), EngineError> {
         (**self).checktime(request_id, paths, force)
+    }
+    fn checktime_shown(&self, request_id: u64) -> Result<(), EngineError> {
+        (**self).checktime_shown(request_id)
     }
     fn read_current_buffer_text(&self) -> Result<CurrentBufferRead, EngineError> {
         (**self).read_current_buffer_text()

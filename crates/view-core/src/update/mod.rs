@@ -619,6 +619,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         // about the recovery that failed. The reading is gated engine-side
         // and answers "nothing yet" until `VimEnter` has fired
         Msg::EngineAttached => {
+            model.forget_probes();
             let mut effects = vec![
                 Effect::Rpc(RpcCall::ProbeSwapRecovery {
                     generation: model.supervision.begin_swap_probe(),
@@ -730,11 +731,11 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.focus_gains = model.focus_gains.wrapping_add(1);
             model.focused = true;
             model.dirty = true;
-            Vec::new()
+            watch::on_focus_gained(model)
         }
         Msg::FocusLost => {
             model.focused = false;
-            Vec::new()
+            vec![Effect::Rpc(RpcCall::SetFocus { gained: false })]
         }
         Msg::HlProbeReply { generation, fg, bg } => {
             // guards the write, not just the read: without this, a

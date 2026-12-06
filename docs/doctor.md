@@ -124,6 +124,7 @@ error otherwise.
 | `cell size` | the size of one cell in pixels, as the terminal reports it | |
 | `tmux` | inside tmux only: whether tmux passes a copy on to the terminal attached to it | a `warn` or a `note` names the line that fixes it, such as `tmux set -as terminal-features ',vt100:clipboard'` |
 | `tmux pictures` | inside tmux only: whether pictures and video draw in view's pane | a `note` names why they do not and the line that changes it, such as `tmux set -g allow-passthrough on` |
+| `tmux focus` | inside tmux with `focus-events` off only: what view misses when you switch back to its window | the `note` names `tmux set -g focus-events on` |
 
 The terminal is asked whenever the run has one, also when the report itself goes
 to a pipe or a file. A run with no terminal at all, such as a CI job or an ssh
@@ -224,13 +225,19 @@ in tmux.
 
 Inside tmux running in tmux, pictures and video show as half blocks.
 
-Switching back to view's window draws its pictures again when tmux's
-`focus-events` is `on`, a picture opened while the window was hidden included.
-Nothing else tells view the window is shown again. While `focus-events` is off
-the `tmux pictures` row is a `note` that names `tmux set -g focus-events on`,
-and a picture in an idle view stays blank after the switch until view next
-writes to the screen. Under `allow-passthrough on` a picture opened while the
-window is hidden then never draws.
+tmux tells view its window was switched back to when tmux's `focus-events` is
+`on`. view then reads a file changed elsewhere again, fires `FocusGained`, and
+draws its pictures again, a picture opened while the window was hidden
+included. Leaving the window fires `FocusLost`. Nothing else tells view the
+window is shown again.
+
+While `focus-events` is off the `tmux focus` row is a `note` that names
+`tmux set -g focus-events on`. The row is there whether or not pictures draw.
+A file changed elsewhere is not read again on your return, and `FocusGained`
+and `FocusLost` never fire. Where pictures draw, a picture in an idle view
+stays blank after the switch until view next writes to the screen, and under
+`allow-passthrough on` a picture opened while the window is hidden never
+draws.
 
 A terminal attached later is read on view's next focus gain or resize, and
 every second while pictures draw. It is sent the pictures that go out until

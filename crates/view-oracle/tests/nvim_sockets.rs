@@ -436,6 +436,12 @@ const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[
          its own, and the home scratch holds config, state and the edited files",
     ),
     (
+        "view/tests/focus_live.rs",
+        "launch",
+        "the engine's socket is in the runtime directory, a socket scratch of \
+         its own, and the home scratch holds config, state and the focus log",
+    ),
+    (
         "view/tests/theme_switch_live.rs",
         "launch",
         "the engine's socket is in the runtime directory, a socket scratch of \

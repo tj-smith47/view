@@ -249,6 +249,9 @@ pub trait EngineOps {
     /// UI this session already attached; fire-and-forget, no reply (see
     /// `RpcCall::SetUiExt`).
     fn set_ui_ext(&self, surface: &str, on: bool) -> Result<(), EngineError>;
+    /// Tells nvim view's window gained or lost focus; fire-and-forget, no
+    /// reply (see `RpcCall::SetFocus`).
+    fn set_focus(&self, gained: bool) -> Result<(), EngineError>;
     /// Switches nvim to a tabpage, for a click on a pill tab;
     /// fire-and-forget, no reply (see `RpcCall::SelectTab`).
     fn select_tab(&self, tab: u64) -> Result<(), EngineError>;
@@ -437,6 +440,9 @@ pub trait EngineOps {
     /// `view_engine::nvim_api::EngineHandle::checktime`'s own doc for why
     /// the two are not the same request replayed).
     fn checktime(&self, request_id: u64, paths: &[String], force: bool) -> Result<(), EngineError>;
+    /// [`Self::checktime`]'s unforced probe over every buffer a window shows
+    /// (see `RpcCall::ChecktimeShown`).
+    fn checktime_shown(&self, request_id: u64) -> Result<(), EngineError>;
     /// Reads the current buffer's path and nvim-authoritative text (see
     /// `EngineHandle::read_current_buffer_text`). Synchronous and
     /// bounded-timeout, not fire-and-forget -- see this trait's own doc.
@@ -661,6 +667,10 @@ impl EngineOps for EngineHandle {
         self.set_ui_ext(surface, on)
     }
 
+    fn set_focus(&self, gained: bool) -> Result<(), EngineError> {
+        self.set_focus(gained)
+    }
+
     fn select_tab(&self, tab: u64) -> Result<(), EngineError> {
         self.select_tab(tab)
     }
@@ -794,6 +804,9 @@ impl EngineOps for EngineHandle {
     }
     fn checktime(&self, request_id: u64, paths: &[String], force: bool) -> Result<(), EngineError> {
         self.checktime(request_id, paths, force)
+    }
+    fn checktime_shown(&self, request_id: u64) -> Result<(), EngineError> {
+        self.checktime_shown(request_id)
     }
     fn read_current_buffer_text(&self) -> Result<CurrentBufferRead, EngineError> {
         self.read_current_buffer_text()
@@ -1018,6 +1031,10 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
         (**self).set_ui_ext(surface, on)
     }
 
+    fn set_focus(&self, gained: bool) -> Result<(), EngineError> {
+        (**self).set_focus(gained)
+    }
+
     fn select_tab(&self, tab: u64) -> Result<(), EngineError> {
         (**self).select_tab(tab)
     }
@@ -1151,6 +1168,9 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
     }
     fn checktime(&self, request_id: u64, paths: &[String], force: bool) -> Result<(), EngineError> {
         (**self).checktime(request_id, paths, force)
+    }
+    fn checktime_shown(&self, request_id: u64) -> Result<(), EngineError> {
+        (**self).checktime_shown(request_id)
     }
     fn read_current_buffer_text(&self) -> Result<CurrentBufferRead, EngineError> {
         (**self).read_current_buffer_text()
@@ -1446,6 +1466,9 @@ impl EngineOps for FakeOps {
     fn set_ui_ext(&self, surface: &str, on: bool) -> Result<(), EngineError> {
         self.record(format!("set_ui_ext({surface},{on})"))
     }
+    fn set_focus(&self, gained: bool) -> Result<(), EngineError> {
+        self.record(format!("set_focus({gained})"))
+    }
     fn select_tab(&self, tab: u64) -> Result<(), EngineError> {
         self.record(format!("select_tab({tab})"))
     }
@@ -1621,6 +1644,9 @@ impl EngineOps for FakeOps {
             "checktime({request_id},{},{force})",
             paths.join("|")
         ))
+    }
+    fn checktime_shown(&self, request_id: u64) -> Result<(), EngineError> {
+        self.record(format!("checktime_shown({request_id})"))
     }
     fn read_current_buffer_text(&self) -> Result<CurrentBufferRead, EngineError> {
         self.record("read_current_buffer_text()".to_string())
@@ -1873,6 +1899,9 @@ impl EngineOps for SlowOps {
     fn set_ui_ext(&self, _surface: &str, _on: bool) -> Result<(), EngineError> {
         Ok(())
     }
+    fn set_focus(&self, _gained: bool) -> Result<(), EngineError> {
+        Ok(())
+    }
     fn select_tab(&self, _tab: u64) -> Result<(), EngineError> {
         Ok(())
     }
@@ -2019,6 +2048,9 @@ impl EngineOps for SlowOps {
         _paths: &[String],
         _force: bool,
     ) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn checktime_shown(&self, _request_id: u64) -> Result<(), EngineError> {
         Ok(())
     }
     fn read_current_buffer_text(&self) -> Result<CurrentBufferRead, EngineError> {

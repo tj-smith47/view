@@ -19,6 +19,7 @@ pub(crate) mod far_tree;
 mod layout;
 mod bridge;
 mod fit;
+mod focus;
 mod mappings;
 pub(crate) mod native_window;
 mod open_at;
@@ -1647,6 +1648,19 @@ return { applied = true, saved = true,
 /// and the buffer's contents are exactly what that outcome's notice tells
 /// the user to check.
 ///
+/// `fired` is set in the handler's modified arm alone. With `'autoread'`
+/// off nvim raises `FileChangedShell` for a buffer with nothing unsaved
+/// too, the handler reloads it, and that reload is no conflict (capture
+/// doc, case 13).
+///
+/// `shown` asks about no path the caller names: the chunk takes every
+/// buffer a window shows whose name is a regular file now, which is the set
+/// nvim's own check on a focus gain reads (`check_timestamps` skips a buffer
+/// in no window), and answers `paths` beside `results` so the caller learns
+/// which they were. A name that is no regular file is left out, so a buffer
+/// for a file not written yet is never answered `gone`, and a pipe is never
+/// opened (capture doc, case 12).
+///
 /// The probe's own `pcall` catches raises and only raises. It covers the
 /// one shape no stat can see -- a regular file the process may not open,
 /// which `:checktime` answers with `E321` (capture doc, case 10d) -- and
@@ -1661,15 +1675,23 @@ return { applied = true, saved = true,
 /// whose `nvim_get_mode` probe stops being answered along with everything
 /// else on the connection.
 const CHECKTIME_CHUNK: &str = "\
-local paths, force = ...
+local paths, force, shown = ...
 local function canon(p)
   if p == '' then return p end
   return vim.uv.fs_realpath(p) or vim.fn.fnamemodify(p, ':p')
 end
 local loaded = {}
 for _, b in ipairs(vim.api.nvim_list_bufs()) do
-  if vim.api.nvim_buf_is_loaded(b) then
+  if not vim.api.nvim_buf_is_loaded(b) then
+  elseif not shown then
     loaded[canon(vim.api.nvim_buf_get_name(b))] = b
+  elseif vim.bo[b].buftype == '' and #vim.fn.win_findbuf(b) > 0 then
+    local name = canon(vim.api.nvim_buf_get_name(b))
+    local st = name ~= '' and vim.uv.fs_stat(name)
+    if st and st.type == 'file' and loaded[name] == nil then
+      loaded[name] = b
+      paths[#paths + 1] = name
+    end
   end
 end
 local results = {}
@@ -1699,8 +1721,8 @@ for i, path in ipairs(paths) do
         buffer = bufnr,
         once = true,
         callback = function()
-          fired = true
           if vim.bo[bufnr].modified then
+            fired = true
             vim.v.fcs_choice = ''
           else
             vim.v.fcs_choice = 'reload'
@@ -1714,7 +1736,7 @@ for i, path in ipairs(paths) do
     end
   end
 end
-return { results = results }";
+return { results = results, paths = shown and paths or nil }";
 
 /// [`CHECKTIME_CHUNK`] itself, for the live wire-capture tests that drive it
 /// directly rather than through

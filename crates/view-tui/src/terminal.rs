@@ -270,7 +270,7 @@ fn enter_bytes<W: Write>(out: &mut W) -> std::io::Result<()> {
 }
 
 /// Asks the terminal to report focus. The disable is in [`suspend_to`],
-/// written on every exit whether or not this was.
+/// written on every exit and every loan whether or not this was.
 fn write_focus_reports<W: Write>(out: &mut W) -> std::io::Result<()> {
     crossterm::execute!(out, crossterm::event::EnableFocusChange)
 }
@@ -282,12 +282,18 @@ fn write_focus_reports<W: Write>(out: &mut W) -> std::io::Result<()> {
 const STRING_TERMINATOR: &[u8] = b"\x1b\\";
 
 /// Writes what taking the terminal back after [`suspend_to`] owes it: the
-/// end of any string the borrower left open, the entry bytes, then the
-/// keyboard-protocol push when `kitty_kbd` says the terminal speaks it.
-fn resume_to<W: Write>(out: &mut W, kitty_kbd: bool) -> std::io::Result<()> {
+/// end of any string the borrower left open, the entry bytes, the
+/// keyboard-protocol push when `kitty_kbd` says the terminal speaks it,
+/// then the ask for focus reports when `focus_reports` says the session
+/// made it at launch.
+fn resume_to<W: Write>(out: &mut W, kitty_kbd: bool, focus_reports: bool) -> std::io::Result<()> {
     out.write_all(STRING_TERMINATOR)?;
     enter_bytes(out)?;
-    push_kitty_keyboard(out, false, kitty_kbd)
+    push_kitty_keyboard(out, false, kitty_kbd)?;
+    if focus_reports {
+        write_focus_reports(out)?;
+    }
+    Ok(())
 }
 
 /// [`enter_bytes`] when `alt_screen` is set, and nothing at all otherwise --
@@ -842,8 +848,9 @@ pub struct Term {
     /// Where a live picture's pixels are written for the terminal to read,
     /// used once the terminal has said it reads files this machine writes.
     picture_dir: Option<std::path::PathBuf>,
-    /// Whether this session asked the terminal to report focus, which it
-    /// does inside tmux so a window switched back to draws its pictures.
+    /// Whether this session asked the terminal to report focus, which
+    /// every session that reads keys does: nvim is told of each change, and
+    /// a window switched back to draws its pictures.
     focus_reports: bool,
 }
 
@@ -891,9 +898,9 @@ impl Term {
         if push_keyboard_protocol {
             guard.push_keyboard_protocol(caps.kitty_kbd)?;
         }
-        // tmux tells a pane its window came back only through a focus
-        // report, and only to a pane that asked for them
-        let focus_reports = push_keyboard_protocol && tiers::EnvHints::from_env().tmux;
+        // behind the alternate screen and the keyboard push, where nvim's
+        // own terminal UI asks; a caller that reads no key asks for none
+        let focus_reports = push_keyboard_protocol;
         if focus_reports {
             write_focus_reports(&mut std::io::stdout())?;
         }
@@ -1692,12 +1699,7 @@ impl Term {
         };
         let pushed = cfg!(unix) && self.caps.kitty_kbd;
         let mut out = std::io::stdout().lock();
-        let entered = resume_to(&mut out, pushed).and_then(|()| {
-            if self.focus_reports {
-                write_focus_reports(&mut out)?;
-            }
-            Ok(())
-        });
+        let entered = resume_to(&mut out, pushed, self.focus_reports);
         set_kitty_keyboard_pushed(pushed);
         raw.and(entered)
     }
@@ -2489,7 +2491,7 @@ pub(crate) mod tests {
     fn the_teardown_escapes_are_written_once_per_process() {
         for _ in 0..2 {
             suspend_to(&mut Vec::new(), 24, true).unwrap();
-            resume_to(&mut Vec::new(), true).unwrap();
+            resume_to(&mut Vec::new(), true, false).unwrap();
         }
         assert!(
             !RESTORED.load(std::sync::atomic::Ordering::Relaxed),
@@ -2538,7 +2540,7 @@ pub(crate) mod tests {
     #[test]
     fn resume_reenters_and_repushes_kitty_keyboard_when_the_terminal_has_it() {
         let mut with = Vec::new();
-        resume_to(&mut with, true).unwrap();
+        resume_to(&mut with, true, false).unwrap();
         assert!(
             with.starts_with(STRING_TERMINATOR),
             "a string the borrower left open swallows the entry: {with:?}"
@@ -2549,8 +2551,36 @@ pub(crate) mod tests {
         assert!(find_subslice(&with, b"\x1b[?2004h").is_some(), "{with:?}");
 
         let mut without = Vec::new();
-        resume_to(&mut without, false).unwrap();
+        resume_to(&mut without, false, false).unwrap();
         assert!(find_subslice(&without, KITTY_KBD_PUSH).is_none());
+    }
+
+    /// Every way out writes the same bytes: the guard's drop and the panic
+    /// hook through [`restore_bytes`], a loan through [`suspend_to`].
+    #[test]
+    fn every_way_out_stops_focus_reports_before_leaving_the_alternate_screen() {
+        let mut exit = Vec::new();
+        restore_bytes(&mut exit, 24).unwrap();
+        let mut loan = Vec::new();
+        suspend_to(&mut loan, 24, false).unwrap();
+        for buf in [exit, loan] {
+            let off = find_subslice(&buf, b"\x1b[?1004l").expect("focus reports left on");
+            let leave = find_subslice(&buf, b"\x1b[?1049l").expect("the alternate screen");
+            assert!(off < leave, "{buf:?}");
+        }
+    }
+
+    #[test]
+    fn taking_the_terminal_back_asks_for_focus_reports_again() {
+        let mut asked = Vec::new();
+        resume_to(&mut asked, false, true).unwrap();
+        let enter = find_subslice(&asked, b"\x1b[?1049h").expect("the alternate screen");
+        let on = find_subslice(&asked, b"\x1b[?1004h").expect("no ask for focus reports");
+        assert!(enter < on, "nvim asks once it is on the alternate screen");
+
+        let mut bare = Vec::new();
+        resume_to(&mut bare, false, false).unwrap();
+        assert!(find_subslice(&bare, b"\x1b[?1004h").is_none(), "{bare:?}");
     }
 
     /// A writer that takes `room` bytes and refuses the rest.
@@ -2583,14 +2613,14 @@ pub(crate) mod tests {
         let mut whole = Vec::new();
         suspend_to(&mut whole, 24, true).unwrap();
         let mut entry = Vec::new();
-        resume_to(&mut entry, true).unwrap();
+        resume_to(&mut entry, true, false).unwrap();
         for room in 0..whole.len() {
             assert!(
                 suspend_to(&mut Refusing { room }, 24, true).is_err(),
                 "a teardown cut at byte {room} reported success"
             );
             let mut back = Vec::new();
-            resume_to(&mut back, true).unwrap();
+            resume_to(&mut back, true, false).unwrap();
             assert_eq!(back, entry, "cut at byte {room}");
         }
     }

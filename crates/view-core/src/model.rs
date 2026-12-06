@@ -452,6 +452,15 @@ pub struct Model {
     /// inert, until a fresh episode for its path replaces it -- and the
     /// bound is enforced by replace-on-insert rather than asserted here.
     pending_file_gone_probes: Vec<(u64, PathBuf)>,
+    /// The `request_id` of every unforced check sent and not yet answered,
+    /// the watcher's and a focus gain's alike. A gain sends none while this
+    /// holds one. Emptied when an engine attaches, since a check the engine
+    /// before it took is answered by nobody.
+    probes_in_flight: Vec<u64>,
+    /// Whether a focus gain arrived while a check was in flight. The check
+    /// it is owed is sent when the last of those is answered: the one in
+    /// flight may be the watcher's, which names only the paths it watches.
+    focus_check_owed: bool,
 }
 
 impl Model {
@@ -545,6 +554,8 @@ impl Model {
             fleet: crate::native::fleet::Fleet::default(),
             checktime_generation: 0,
             pending_file_gone_probes: Vec::new(),
+            probes_in_flight: Vec::new(),
+            focus_check_owed: false,
         }
     }
 
@@ -745,6 +756,39 @@ impl Model {
     pub fn next_checktime_request_id(&mut self) -> u64 {
         self.checktime_generation += 1;
         self.checktime_generation
+    }
+
+    /// [`Self::next_checktime_request_id`] for an unforced check, recorded
+    /// as in flight until [`Self::note_probe_answered`] is told of its
+    /// reply.
+    pub(crate) fn next_probe_request_id(&mut self) -> u64 {
+        let request_id = self.next_checktime_request_id();
+        self.probes_in_flight.push(request_id);
+        request_id
+    }
+
+    /// Takes the check numbered `request_id` out of the ones in flight and
+    /// answers whether the check a focus gain is owed is due now, which it
+    /// is once none is left in flight. Answering `true` settles the debt.
+    #[must_use]
+    pub(crate) fn note_probe_answered(&mut self, request_id: u64) -> bool {
+        self.probes_in_flight.retain(|id| *id != request_id);
+        self.probes_in_flight.is_empty() && std::mem::take(&mut self.focus_check_owed)
+    }
+
+    /// Whether a focus gain sends its check now. With a check in flight it
+    /// sends none and is owed one.
+    #[must_use]
+    pub(crate) fn takes_focus_check(&mut self) -> bool {
+        self.focus_check_owed = !self.probes_in_flight.is_empty();
+        !self.focus_check_owed
+    }
+
+    /// Forgets every check in flight and any check owed: the engine they
+    /// were sent to is gone.
+    pub(crate) fn forget_probes(&mut self) {
+        self.probes_in_flight.clear();
+        self.focus_check_owed = false;
     }
 
     /// Records that the `RpcCall::Checktime` numbered `request_id` is the

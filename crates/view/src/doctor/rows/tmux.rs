@@ -36,6 +36,13 @@ const DRAWN: &str = "pictures draw in this pane";
 /// The line that has tmux tell view its window was hidden and shown again.
 pub(super) const FOCUS_ON: &str = "tmux set -g focus-events on";
 
+/// The label of the focus row.
+const FOCUS: &str = "tmux focus";
+
+/// What the line under the focus row does.
+const FOCUS_KEEP: &str = "The line below turns the reports on, and the same line without tmux \
+                          in ~/.tmux.conf keeps them on";
+
 /// The line that shows tmux's clipboard setting.
 pub(super) const CLIPBOARD_READ: &str = "tmux show -sv set-clipboard";
 
@@ -246,6 +253,48 @@ pub(super) fn clients_read(tmux: &TmuxFacts) -> Option<TmuxClients> {
         .then(|| TmuxClients::read(clients.iter().map(|c| c.pictures), passthrough == "all"))
 }
 
+/// The `tmux focus` row, for a view in its tmux pane whose tmux answered
+/// that `focus-events` is off: what a view that is never told its window
+/// came back misses, and the line that turns the reports on. The pictures
+/// sentence is there when pictures draw in the pane, which `caps` and the
+/// passthrough setting decide.
+pub(super) fn focus_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
+    clients_read(tmux)?;
+    let TmuxAnswer::Answered {
+        passthrough,
+        focus_events,
+        ..
+    } = &tmux.answer
+    else {
+        return None;
+    };
+    if focus_events != "off" {
+        return None;
+    }
+    let drawn =
+        matches!(passthrough.as_str(), "on" | "all") && caps.tmux_pictures() == TmuxPictures::Drawn;
+    let pictures = match (drawn, passthrough.as_str()) {
+        (false, _) => "",
+        (true, "all") => {
+            " A picture in an idle view stays blank after the switch until view next writes \
+             to the screen."
+        }
+        (true, _) => {
+            " A picture in an idle view stays blank after the switch until view next writes \
+             to the screen, and a picture opened while the window is hidden never draws."
+        }
+    };
+    Some(
+        row(Verdict::Note, FOCUS, "focus-events is off")
+            .hinted(format!(
+                "tmux tells view nothing when you switch back to its window. A file changed \
+                 elsewhere is not read again on your return, and the FocusGained and \
+                 FocusLost autocommands never fire.{pictures} {FOCUS_KEEP}"
+            ))
+            .run(FOCUS_ON),
+    )
+}
+
 /// The row `tmux pictures` reads as, for a view in its tmux pane whose tmux
 /// answered: whether pictures draw inside this tmux, and when they do not,
 /// why and the line that changes it. `caps` is what the terminal answered
@@ -255,7 +304,6 @@ pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
     let TmuxAnswer::Answered {
         clients,
         passthrough,
-        focus_events,
         ..
     } = &tmux.answer
     else {
@@ -331,23 +379,7 @@ pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
         .run(command)
     };
     Some(match verdict {
-        TmuxPictures::Drawn if focus_events == "on" => row(Verdict::Ok, PICTURES, DRAWN),
-        TmuxPictures::Drawn => note(
-            DRAWN,
-            if passthrough == "all" {
-                "tmux's focus-events is off, so a picture in an idle view stays blank after \
-                 switching back to its window until view next writes to the screen. Nothing \
-                 else view receives says the window is shown again. "
-            } else {
-                "tmux's focus-events is off, so a picture in an idle view stays blank after \
-                 switching back to its window until view next writes to the screen, and a \
-                 picture opened while the window is hidden never draws. Nothing else view \
-                 receives says the window is shown again. "
-            }
-            .to_owned()
-                + KEEP,
-        )
-        .run(FOCUS_ON),
+        TmuxPictures::Drawn => row(Verdict::Ok, PICTURES, DRAWN),
         TmuxPictures::Unanswered => note(
             "half blocks",
             format!(
@@ -931,18 +963,58 @@ mod tests {
         );
     }
 
+    /// The `tmux focus` row of the report for `facts`.
+    fn focus_of(facts: &super::super::super::facts::Facts) -> Row {
+        let shown = report(facts, None);
+        labelled(section(&shown, "Terminal"), "tmux focus").clone()
+    }
+
     #[test]
     fn focus_events_off_is_a_note_naming_what_it_breaks_and_the_line() {
         for (passthrough, opened_hidden) in [("on", true), ("all", false)] {
             let facts = pictures_facts(passthrough, "off", &[KITTY], answered_through());
-            let shown = report(&facts, None);
-            let row = labelled(section(&shown, "Terminal"), "tmux pictures").clone();
+            let row = focus_of(&facts);
             assert_eq!(row.verdict, Some(Verdict::Note), "{row:?}");
-            assert_eq!(row.value, "pictures draw in this pane");
+            assert_eq!(row.value, "focus-events is off");
             assert_eq!(row.command.as_deref(), Some("tmux set -g focus-events on"));
             let hint = row.hint.unwrap_or_default();
+            assert!(hint.contains("file changed elsewhere"), "{hint}");
+            assert!(hint.contains("FocusGained and FocusLost"), "{hint}");
             assert!(hint.contains("stays blank"), "{hint}");
             assert_eq!(hint.contains("never draws"), opened_hidden, "{hint}");
+            let shown = report(&facts, None);
+            let pictures = labelled(section(&shown, "Terminal"), "tmux pictures");
+            assert_eq!(pictures.verdict, Some(Verdict::Ok), "{pictures:?}");
+        }
+    }
+
+    /// The note does not wait for pictures: with them kept from the
+    /// terminal it names the files and the autocommands and no picture.
+    #[test]
+    fn focus_events_off_is_noted_where_no_picture_draws() {
+        for (passthrough, caps) in [("off", answered_through()), ("on", TermCaps::default())] {
+            let facts = pictures_facts(passthrough, "off", &[KITTY], caps);
+            let row = focus_of(&facts);
+            assert_eq!(row.command.as_deref(), Some("tmux set -g focus-events on"));
+            let hint = row.hint.unwrap_or_default();
+            assert!(hint.contains("file changed elsewhere"), "{hint}");
+            assert!(hint.contains("FocusGained and FocusLost"), "{hint}");
+            assert!(!hint.contains("picture"), "{passthrough}: {hint}");
+        }
+    }
+
+    /// tmux's own words never reach the row: any value but `off` leaves
+    /// the row out, and nothing tmux said is printed.
+    #[test]
+    fn the_focus_row_is_there_for_off_alone() {
+        for focus in ["on", "", "\u{1b}]52;c;AAAA\u{7}"] {
+            let facts = pictures_facts("on", focus, &[KITTY], answered_through());
+            let shown = report(&facts, None);
+            let rows = section(&shown, "Terminal");
+            assert!(
+                rows.iter().all(|row| row.label != "tmux focus"),
+                "{focus:?}"
+            );
         }
     }
 
