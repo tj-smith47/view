@@ -13,7 +13,7 @@ mod startup_file;
 
 /// The most UTF-16 units Windows takes for one process's whole command
 /// line, the NUL that ends it included.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(super) const WINDOWS_LINE_MAX: usize = 32_767;
 
 /// What the loader writes to the editor's standard error, ahead of the
@@ -410,10 +410,9 @@ fn chunk(width: &str, height: &str, wait: &str) -> String {
 
 /// The text a startup file holds: the chunk [`late_attach_cmd`] documents,
 /// reading its size and its wait from the locals `width`, `height` and
-/// `wait_ms`, which [`loader`] declares ahead of it. One text for every
+/// `wait_ms`, which `loader` declares ahead of it. One text for every
 /// launch of a build.
-#[cfg(any(windows, test))]
-fn file_body() -> String {
+pub(super) fn file_body() -> String {
     chunk(
         "width",
         "height",
@@ -437,17 +436,48 @@ fn loader(path: &str, width: u16, height: u16, wait: Option<Duration>) -> String
     while path.contains(&format!("]{level}]")) {
         level.push('=');
     }
+    let path = format!("[{level}[{path}]{level}]");
+    read_and_run(&path, "", "", width, height, wait)
+}
+
+/// The `--cmd` argument a remote spawn carries where its startup chunk
+/// travels over standard input: `loader` over the file the far-side
+/// reader names in `VIEW_STARTUP_FILE`. The argument unsets the variable,
+/// so nothing the editor starts inherits it, and removes the file and its
+/// directory once it has read them.
+pub(super) fn far_loader(width: u16, height: u16, wait: Option<Duration>) -> String {
+    read_and_run(
+        "os.getenv('VIEW_STARTUP_FILE') or ''",
+        "vim.env.VIEW_STARTUP_FILE = nil ",
+        "os.remove(path) os.remove(path:match('^(.*)/') or '') ",
+        width,
+        height,
+        wait,
+    )
+}
+
+/// The text of `loader` with `path` as the Lua expression naming the
+/// file, `forget` run once that path is read and `cleanup` once the file
+/// has been read.
+fn read_and_run(
+    path: &str,
+    forget: &str,
+    cleanup: &str,
+    width: u16,
+    height: u16,
+    wait: Option<Duration>,
+) -> String {
     let wait = wait.map_or_else(|| "nil".into(), |wait| wait.as_millis().to_string());
     format!(
-        "lua local path = [{level}[{path}]{level}] \
-         local fd, err = vim.uv.fs_open(path, 'r', 0) \
+        "lua local path = {path} \
+         {forget}local fd, err = vim.uv.fs_open(path, 'r', 0) \
          local body \
          if fd then \
          local stat = vim.uv.fs_fstat(fd) \
          body, err = vim.uv.fs_read(fd, stat and stat.size or 0, 0) \
          vim.uv.fs_close(fd) \
          end \
-         if not body or body == '' then \
+         {cleanup}if not body or body == '' then \
          io.stderr:write('{STARTUP_FILE_UNREAD} ' .. path .. ': ' .. \
          tostring(err or 'the file is empty') .. '\\n') \
          os.exit(1) \
@@ -458,9 +488,9 @@ fn loader(path: &str, width: u16, height: u16, wait: Option<Duration>) -> String
 }
 
 /// The `--cmd` argument a local late-attaching spawn of `cfg` carries on
-/// Windows: [`loader`] over this build's startup file, which holds the
+/// Windows: `loader` over this build's startup file, which holds the
 /// chunk [`late_attach_cmd`] would have put on the command line. That chunk
-/// alone is longer than [`WINDOWS_LINE_MAX`].
+/// alone is longer than the whole command line Windows takes.
 ///
 /// # Errors
 ///
@@ -491,7 +521,7 @@ pub(super) fn late_attach_arg(
 /// is empty or holds a space or a tab, backslashes doubled ahead of a quote
 /// and a quote escaped, all joined on single spaces, as the standard
 /// library builds it.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(super) fn windows_line_len(command: &std::process::Command) -> usize {
     let quoted = |arg: &std::ffi::OsStr, always: bool| {
         let arg = arg.to_string_lossy();
@@ -518,25 +548,6 @@ pub(super) fn windows_line_len(command: &std::process::Command) -> usize {
             .sum::<usize>()
 }
 
-/// Why the remote launch `command` runs cannot be started from Windows, or
-/// `None` where its command line fits.
-///
-/// A remote launch hands `ssh` the whole startup chunk as one argument,
-/// since the far host has no startup file, and that is longer than the
-/// command line Windows gives any process.
-#[cfg(any(windows, test))]
-pub(super) fn remote_refusal_on_windows(command: &std::process::Command) -> Option<String> {
-    let len = windows_line_len(command);
-    (len >= WINDOWS_LINE_MAX).then(|| {
-        format!(
-            "remote sessions cannot yet be started from Windows: view hands \
-             ssh a command line of {len} characters, and Windows takes at \
-             most {}",
-            WINDOWS_LINE_MAX - 1
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -544,8 +555,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        file_body, late_attach_cmd, loader, remote_refusal_on_windows, windows_line_len,
-        STARTUP_FILE_UNREAD, WINDOWS_LINE_MAX,
+        file_body, late_attach_cmd, loader, windows_line_len, STARTUP_FILE_UNREAD, WINDOWS_LINE_MAX,
     };
     use crate::nvim_api::native_window::tests::run_lua;
     #[cfg(unix)]
@@ -828,35 +838,25 @@ mod tests {
         }
     }
 
-    /// A remote editor's `ssh` command line is longer than Windows takes,
-    /// with the socket script and without it, so a launch from there is
-    /// refused by name before any process is started. The day the line
-    /// fits, this fails and the refusal has nothing left to refuse.
+    /// A remote editor's `ssh` command line from Windows, with the socket
+    /// script and without it, carries no startup chunk and stays under a
+    /// quarter of what Windows takes, on every host.
     #[test]
-    fn a_remote_launch_from_windows_is_refused_by_name() {
-        let remote = RemoteSpec::new("host");
+    fn a_remote_launch_from_windows_fits_its_command_line_with_room() {
+        let remote = RemoteSpec::new("host").with_startup_over_stdin(true);
         let cfg = EngineConfig::isolated()
             .with_remote(remote.clone())
             .with_late_attach(500, 200);
         for place in [true, false] {
-            let mut command = Command::new(&remote.ssh_bin);
-            command
-                .args(remote.connection_args())
-                .arg(remote_command_line(&remote, &cfg, place).unwrap());
-            let refusal = remote_refusal_on_windows(&command)
-                .expect("the line fits: a remote launch from Windows can be let through");
+            let command = crate::process::remote::remote_command(&remote, &cfg, place).unwrap();
+            let len = windows_line_len(&command);
             assert!(
-                refusal.starts_with("remote sessions cannot yet be started from Windows: "),
-                "{refusal}"
+                len <= WINDOWS_LINE_MAX / 4,
+                "place {place}: a command line of {len} UTF-16 units, against Windows' {WINDOWS_LINE_MAX}"
             );
-            let built = crate::process::remote::remote_command(&remote, &cfg, place);
-            #[cfg(windows)]
-            assert_eq!(built.unwrap_err().to_string(), refusal);
-            #[cfg(not(windows))]
-            assert!(built.is_ok(), "a launch from this host was refused");
+            let line = command.get_args().last().unwrap().to_string_lossy();
+            assert!(!line.contains("vim.o.columns"), "the chunk rode the line");
         }
-        let short = Command::new("ssh");
-        assert_eq!(remote_refusal_on_windows(&short), None);
     }
 
     /// Runs the startup chunk with `g:view_channels` at `{ 1, 2 }` and fires

@@ -6,6 +6,7 @@
 //! (`nvim.<pid>.0` in the runtime directory), every killed editor leaves one
 //! socket behind, and a runtime directory is a tmpfs with a fixed inode count.
 
+use super::remote::far_startup::FAR_START_REFUSED;
 use super::startup_cmd::STARTUP_FILE_UNREAD;
 use super::EngineConfig;
 use crate::handle::EngineError;
@@ -454,8 +455,8 @@ const LISTEN_REFUSED: &[u8] = b"Failed to --listen";
 const KEPT_STDERR: usize = 4096;
 
 /// How long a child whose handshake failed is given to exit and finish its
-/// standard error before it is read for `LISTEN_REFUSED` and
-/// `STARTUP_FILE_UNREAD`.
+/// standard error before it is read for `LISTEN_REFUSED`,
+/// `STARTUP_FILE_UNREAD` and `FAR_START_REFUSED`.
 pub const REFUSAL_WAIT: Duration = Duration::from_millis(500);
 
 /// The latest bytes of a child's standard error, read on a thread of its
@@ -504,8 +505,9 @@ impl EarlyStderr {
 
     /// Why `child` exited at its start, as an error carrying the line it
     /// wrote, and whether a launch on the editor's own address can get past
-    /// it: nvim could not bind its `--listen` address, which one can, or
-    /// the loader could not read view's startup file, which none can. The
+    /// it: nvim could not bind its `--listen` address, which one can, the
+    /// loader could not read view's startup file, or a remote spawn's
+    /// far-side reader stopped before the editor started, which none can. The
     /// child exits within [`REFUSAL_WAIT`] and its standard error says so
     /// by the end of that wait.
     pub(super) fn exited_at_start(&self, child: &mut Child) -> Option<(EngineError, bool)> {
@@ -519,7 +521,8 @@ impl EarlyStderr {
             let find = |marker: &[u8]| state.bytes.windows(marker.len()).position(|w| w == marker);
             let said = find(LISTEN_REFUSED)
                 .map(|at| (at, true))
-                .or_else(|| find(STARTUP_FILE_UNREAD.as_bytes()).map(|at| (at, false)));
+                .or_else(|| find(STARTUP_FILE_UNREAD.as_bytes()).map(|at| (at, false)))
+                .or_else(|| find(FAR_START_REFUSED.as_bytes()).map(|at| (at, false)));
             let left = deadline.saturating_duration_since(Instant::now());
             if said.is_some() || state.closed || left.is_zero() {
                 return said.map(|(at, retry)| (refusal(&state.bytes, at), retry));

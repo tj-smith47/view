@@ -234,3 +234,45 @@ fn a_windows_client_that_closes_after_the_first_answer_names_what_it_relayed() {
         "{err:?}"
     );
 }
+
+/// The startup chunk sent over the connection's standard input, run by the
+/// far account's own `sh`, `mktemp`, `dd` and `wc`: the editor starts at
+/// the size the spawn named with the whole chunk run, keeps neither the
+/// reader's variable nor its file, and writes a far file with what is typed
+/// into it.
+#[test]
+#[ignore = "needs a host answering ssh; run by scripts/acceptance/remote-socket.sh"]
+fn a_far_side_editor_runs_a_startup_chunk_sent_over_standard_input() {
+    let spec = RemoteSpec::new(var("VIEW_REMOTE_HOST"))
+        .with_remote_nvim_bin(var("VIEW_REMOTE_NVIM"))
+        .with_startup_over_stdin(true);
+    let engine = Engine::spawn(
+        EngineConfig::default()
+            .with_arg("--clean")
+            .with_remote(spec)
+            .with_late_attach(97, 31)
+            .with_handshake_timeout(view_test_support::host_deadline(Duration::from_secs(15))),
+    )
+    .expect("a remote spawn");
+    let read = |expr: &str| engine.handle.eval_str(expr).unwrap();
+    assert_eq!(
+        read("join([g:view, &columns, &lines, exists(':View')], ' ')"),
+        "1 97 31 2",
+        "the chunk did not run whole"
+    );
+    assert_eq!(read("string(getenv('VIEW_STARTUP_FILE'))"), "v:null");
+    let left = read(
+        "join(glob(fnamemodify(empty($TMPDIR) ? '/tmp' : $TMPDIR, ':p') \
+         .. 'view-startup.*', 0, 1), ',')",
+    );
+    assert_eq!(left, "", "the reader's directory was kept");
+    let file = read("tempname() .. '.txt'");
+    engine.handle.command(&format!("tabedit {file}")).unwrap();
+    engine
+        .handle
+        .command(r#"call feedkeys("ityped from the near side\<Esc>:wq\r", 'xt')"#)
+        .unwrap();
+    let typed = read(&format!("join(readfile('{file}'), '|')"));
+    eprintln!("the far file {file} held: {typed}");
+    assert_eq!(typed, "typed from the near side");
+}

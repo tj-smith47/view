@@ -1249,6 +1249,7 @@ impl Engine {
         let our_stdin = {
             let (theirs, ours) = crate::winpipe::child_stdin_pipe()?;
             command.stdin(Stdio::from(theirs));
+            remote::far_startup::send_through(cfg, &ours)?;
             ours
         };
         let spawned_at = Instant::now();
@@ -1285,10 +1286,7 @@ impl Engine {
             None => SpawnAttempt::Fatal(err),
         };
         #[cfg(not(windows))]
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| EngineError::Io(std::io::Error::other("stdin pipe not captured")))?;
+        let stdin = remote::far_startup::take_stdin(cfg, child)?;
         // built before EngineHandle::start_pumped so the reader thread can
         // fold and stage from its very first message, before start_pump is
         // ever called
@@ -2347,8 +2345,8 @@ fn swap_recovery_cmd(cfg: &EngineConfig) -> std::borrow::Cow<'static, str> {
 /// # Errors
 ///
 /// The remote branch fails over a token it cannot forward without altering
-/// it (see `remote::token_bytes`), and on Windows over a command line
-/// longer than the host takes. The local branch fails where the bundled
+/// it (see `remote::token_bytes`), and on Windows unless the startup chunk
+/// travels over standard input. The local branch fails where the bundled
 /// runtime sits in a folder the editor cannot read, and on Windows where
 /// the startup file cannot be kept (see [`local_command`]).
 fn build_command(
@@ -3551,7 +3549,9 @@ mod config_tests {
 
     /// The remote command line carries the same startup shape the local
     /// spawn does, `--headless` included, and drops it on exactly the
-    /// shapes that keep nvim's attach barrier.
+    /// shapes that keep nvim's attach barrier. The geometry rides the
+    /// chunk on the line, or the loader of the chunk sent over standard
+    /// input.
     ///
     /// Read off the joined line rather than off `attaches_late()`: the
     /// predicate answering `true` proves nothing about a token nobody
@@ -3559,20 +3559,25 @@ mod config_tests {
     #[test]
     fn a_late_attaching_remote_line_runs_the_editor_headless() {
         let remote = RemoteSpec::new("host");
-        let cfg = EngineConfig::default()
-            .with_remote(remote.clone())
-            .with_late_attach(120, 40);
-        let line = remote_line(&cfg);
-        let headless = line
-            .find("'--headless'")
-            .expect("a late-attaching remote editor must not wait for a UI");
-        let geometry = line
-            .find("vim.o.columns = 120")
-            .expect("the geometry --cmd must ride the remote command line");
-        assert!(
-            headless < geometry,
-            "nvim reads its own options before the --cmd chunks; line {line}"
-        );
+        for (over_stdin, geometry) in [
+            (false, "vim.o.columns = 120"),
+            (true, "wait_ms = 120, 40, nil"),
+        ] {
+            let cfg = EngineConfig::default()
+                .with_remote(remote.clone().with_startup_over_stdin(over_stdin))
+                .with_late_attach(120, 40);
+            let line = remote_line(&cfg);
+            let headless = line
+                .find("'--headless'")
+                .expect("a late-attaching remote editor must not wait for a UI");
+            let geometry = line
+                .find(geometry)
+                .expect("the geometry --cmd must ride the remote command line");
+            assert!(
+                headless < geometry,
+                "nvim reads its own options before the --cmd chunks; line {line}"
+            );
+        }
 
         let recovering = EngineConfig::default()
             .with_remote(remote)

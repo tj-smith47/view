@@ -1,0 +1,5 @@
+#!/bin/sh
+# The stand-in client over a connection that ends after the first 1000 bytes
+# of its standard input, the shape of a link that drops partway through a
+# startup chunk.
+head -c 1000 | "$(dirname "$0")/fake-ssh" "$@"

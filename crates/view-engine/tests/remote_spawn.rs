@@ -1050,3 +1050,71 @@ fn a_check_killed_before_the_sweep_is_out_of_time_ends_the_checking() {
         "a check killed before the bound was spent did not end the checking"
     );
 }
+
+/// A spawn whose startup chunk travels over the connection's standard input
+/// starts the far editor at the size the spawn named with the whole chunk
+/// run, serves requests over the stream behind the chunk, and leaves
+/// neither the reader's file nor its variable behind.
+#[test]
+fn a_startup_chunk_sent_over_standard_input_runs_and_leaves_nothing_behind() {
+    let far_tmp = scratch("startup-stdin");
+    let engine = Engine::spawn(
+        remote_clean()
+            .with_remote(stub_spec().with_startup_over_stdin(true))
+            .with_late_attach(97, 31)
+            .with_env("TMPDIR", far_tmp.path()),
+    )
+    .expect("a remote spawn must handshake");
+    assert_eq!(
+        engine
+            .handle
+            .eval_str("join([g:view, &columns, &lines, exists(':View')], ' ')")
+            .unwrap(),
+        "1 97 31 2",
+        "the chunk did not run whole"
+    );
+    assert_eq!(
+        engine
+            .handle
+            .eval_str("string(getenv('VIEW_STARTUP_FILE'))")
+            .unwrap(),
+        "v:null",
+        "the editor kept the reader's variable"
+    );
+    let left: Vec<_> = std::fs::read_dir(far_tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(left.is_empty(), "the reader's directory was kept: {left:?}");
+}
+
+/// A connection that ends partway through a startup chunk sent over
+/// standard input fails the spawn with the far side's own line saying how
+/// much of the chunk arrived, and leaves no directory behind.
+#[test]
+fn a_startup_chunk_cut_short_fails_the_spawn_in_the_far_sides_words() {
+    let far_tmp = scratch("startup-stdin-short");
+    let spec = RemoteSpec::new("view-test-host")
+        .with_ssh_bin(fixture("fake-ssh-short-input"))
+        .with_startup_over_stdin(true);
+    let refused = Engine::spawn(
+        remote_clean()
+            .with_remote(spec)
+            .with_late_attach(97, 31)
+            .with_env("TMPDIR", far_tmp.path()),
+    );
+    let message = match refused {
+        Ok(_) => String::from("the spawn was accepted"),
+        Err(err) => err.to_string(),
+    };
+    assert!(
+        message.contains("view: the far side cannot start: 1000 of the ")
+            && message.ends_with(" bytes of its startup chunk arrived"),
+        "{message}"
+    );
+    let left: Vec<_> = std::fs::read_dir(far_tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(left.is_empty(), "the reader's directory was kept: {left:?}");
+}

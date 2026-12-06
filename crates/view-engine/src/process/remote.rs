@@ -1,6 +1,7 @@
 //! The one string a remote spawn hands `ssh`: the far side's shell re-parses
 //! it into the same `nvim --embed` invocation a local spawn runs directly.
 
+use super::startup_cmd::far_loader;
 use super::{late_attach_cmd, swap_recovery_cmd, EngineConfig};
 use crate::handle::EngineError;
 use std::ffi::{OsStr, OsString};
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 #[cfg(unix)]
 pub(crate) mod far_sessions;
+pub(super) mod far_startup;
 #[cfg(unix)]
 pub(crate) mod forward;
 #[cfg(unix)]
@@ -75,6 +77,9 @@ pub struct RemoteSpec {
     /// pinning one build of the client, and a test double standing in for
     /// it, both go here.
     pub ssh_bin: PathBuf,
+    /// Whether the startup chunk travels over the connection's standard
+    /// input (see [`with_startup_over_stdin`](Self::with_startup_over_stdin)).
+    startup_over_stdin: bool,
 }
 
 impl RemoteSpec {
@@ -88,7 +93,20 @@ impl RemoteSpec {
             port: None,
             extra_ssh_opts: vec![],
             ssh_bin: PathBuf::from("ssh"),
+            startup_over_stdin: false,
         }
+    }
+
+    /// Sends the startup chunk over the connection's standard input when
+    /// `on`, ahead of the RPC stream, where a far-side reader keeps it in a
+    /// private file the editor reads and removes; on the remote command line
+    /// otherwise, which is the default. A launch from Windows that carries
+    /// the chunk is refused unless it is on, since the chunk is longer than
+    /// the command line Windows takes.
+    #[must_use]
+    pub fn with_startup_over_stdin(mut self, on: bool) -> Self {
+        self.startup_over_stdin = on;
+        self
     }
 
     /// The `nvim` binary to run on the far side, replacing the remote
@@ -227,6 +245,11 @@ impl RemoteSpec {
 /// `place` false leaves out the far side's socket script, which starts the
 /// editor on its own default address.
 ///
+/// Where the startup chunk travels over standard input
+/// ([`RemoteSpec::with_startup_over_stdin`]), the line starts with the
+/// reader [`far_startup::FAR_STARTUP_SCRIPT`] and its `--cmd` is the loader
+/// that reads the reader's file.
+///
 /// # Errors
 ///
 /// Off Unix, a token that is not valid Unicode has no byte view to forward
@@ -239,6 +262,15 @@ pub(super) fn remote_command_line(
     place: bool,
 ) -> Result<OsString, EngineError> {
     let mut tokens = env_tokens(cfg)?;
+    let over_stdin = far_startup::chunk(cfg).map(|chunk| chunk.len());
+    // `$0`, the chunk's length and then the rest of this line, which the
+    // reader runs once the chunk is in its file
+    if let Some(len) = over_stdin {
+        for token in ["sh", "-c", far_startup::FAR_STARTUP_SCRIPT, "sh"] {
+            tokens.push(token.as_bytes().to_vec());
+        }
+        tokens.push(len.to_string().into_bytes());
+    }
     // `$0` and then the editor: the script places the socket on the far side
     // and runs the editor with the rest of this line as its arguments
     if place && !super::socket::listens_by_caller(cfg) {
@@ -260,7 +292,11 @@ pub(super) fn remote_command_line(
             tokens.push(b"--headless".to_vec());
         }
         tokens.push(b"--cmd".to_vec());
-        tokens.push(late_attach_cmd(width, height, None).into_bytes());
+        let cmd = match over_stdin {
+            Some(_) => far_loader(width, height, None),
+            None => late_attach_cmd(width, height, None),
+        };
+        tokens.push(cmd.into_bytes());
     }
     for arg in &cfg.extra_args {
         tokens.push(token_bytes(arg)?);
@@ -538,9 +574,7 @@ pub(super) fn refuse_incoherent_remote(cfg: &EngineConfig) -> Result<(), EngineE
 /// # Errors
 ///
 /// [`remote_command_line`]'s. On Windows, an `InvalidInput` saying remote
-/// sessions cannot yet be started from there, whenever the command line is
-/// longer than the host takes for one process: the startup chunk rides it
-/// whole, and that alone is over the limit.
+/// sessions cannot yet be started from there (see `refusal_on_windows`).
 pub(super) fn remote_command(
     remote: &RemoteSpec,
     cfg: &EngineConfig,
@@ -551,16 +585,32 @@ pub(super) fn remote_command(
     // the destination ends the client's own arguments; the single command
     // string the far side's shell re-parses follows it
     command.arg(remote_command_line(remote, cfg, place)?);
-    // refused here by name: started, the host answers only that a file
-    // name is too long
     #[cfg(windows)]
-    if let Some(refusal) = super::startup_cmd::remote_refusal_on_windows(&command) {
+    if let Some(refusal) = refusal_on_windows(remote, cfg) {
         return Err(EngineError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             refusal,
         )));
     }
     Ok(command)
+}
+
+/// Why a remote launch of `cfg` through `remote` cannot be started from
+/// Windows, or `None` where it carries no startup chunk or sends the chunk
+/// over standard input.
+///
+/// On the command line the startup chunk is longer than Windows takes.
+/// Over standard input the command line fits, and the chunk reaches the
+/// client through a pipe, which the Windows ssh client was seen forwarding
+/// nothing of.
+#[cfg(any(windows, test))]
+pub(super) fn refusal_on_windows(remote: &RemoteSpec, cfg: &EngineConfig) -> Option<&'static str> {
+    (far_startup::carries(cfg) && !remote.startup_over_stdin).then_some(
+        "remote sessions cannot yet be started from Windows: view's ssh \
+         command line fits, but the Windows ssh client was seen forwarding \
+         nothing it read from a pipe, so a session from Windows is not yet \
+         confirmed to start",
+    )
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -605,6 +655,100 @@ mod tests {
             spec.editor_words(&["--version"]),
             ["env", "--", "/opt/my nvim/it's", "--version"]
         );
+    }
+
+    /// A unix client's remote line carries the startup chunk as its last
+    /// word, as it always has, and sends nothing ahead of the RPC stream. A
+    /// line whose chunk travels over standard input starts the reader with
+    /// the chunk's length and ends with the loader of the reader's file.
+    #[test]
+    fn the_chunk_rides_a_unix_line_and_the_reader_takes_it_otherwise() {
+        use super::super::startup_cmd::{far_loader, file_body};
+        use super::super::{late_attach_cmd, EngineConfig};
+        use super::{far_startup, remote_command_line, shell_quote, RemoteSpec};
+        let line = |remote: RemoteSpec| {
+            let cfg = EngineConfig::default()
+                .with_remote(remote.clone())
+                .with_late_attach(500, 200);
+            let line = remote_command_line(&remote, &cfg, true).unwrap();
+            let sent = far_startup::chunk(&cfg);
+            (line.to_string_lossy().into_owned(), sent)
+        };
+        let quoted = |text: &str| String::from_utf8(shell_quote(text.as_bytes())).unwrap();
+        let (inline, sent) = line(RemoteSpec::new("host").with_startup_over_stdin(false));
+        assert_eq!(sent, None);
+        assert!(inline.ends_with(&format!(" {}", quoted(&late_attach_cmd(500, 200, None)))));
+        assert!(!inline.contains("VIEW_STARTUP_FILE"));
+        assert_eq!(line(RemoteSpec::new("host")).0, inline);
+        let (read, sent) = line(RemoteSpec::new("host").with_startup_over_stdin(true));
+        let body = file_body();
+        assert_eq!(sent.as_deref(), Some(body.as_str()));
+        let reader = format!(
+            "{} {} {} {} {}",
+            quoted("sh"),
+            quoted("-c"),
+            quoted(far_startup::FAR_STARTUP_SCRIPT),
+            quoted("sh"),
+            quoted(&body.len().to_string())
+        );
+        assert!(read.starts_with(&format!("'env' '--' {reader} 'sh' '-c' ")));
+        assert!(read.ends_with(&format!(" {}", quoted(&far_loader(500, 200, None)))));
+    }
+
+    /// The default remote line, placed and unplaced, is byte for byte the
+    /// one built before the startup chunk could travel over standard input:
+    /// the two lines, each ended by a newline, keep the length and FNV-1a
+    /// hash they had then.
+    #[test]
+    fn the_default_remote_line_is_the_one_built_before() {
+        use super::super::EngineConfig;
+        use super::{remote_command_line, RemoteSpec};
+        let remote = RemoteSpec::new("host");
+        let cfg = EngineConfig::default()
+            .with_remote(remote.clone())
+            .with_late_attach(500, 200);
+        let mut text = Vec::new();
+        for place in [true, false] {
+            let line = remote_command_line(&remote, &cfg, place).unwrap();
+            text.extend_from_slice(line.as_encoded_bytes());
+            text.push(b'\n');
+        }
+        let hash = view_core::hash::fnv1a(&text);
+        assert_eq!((text.len(), hash), (83_188, 0xe2bc_5c12_c48a_bc8e));
+    }
+
+    /// A remote launch from Windows that carries a startup chunk is refused
+    /// by name unless the chunk travels over standard input, and a launch
+    /// from any other host is let through either way.
+    #[test]
+    fn a_remote_launch_from_windows_is_refused_unless_its_chunk_goes_over_stdin() {
+        use super::super::EngineConfig;
+        use super::{refusal_on_windows, remote_command, RemoteSpec};
+        let cfg = |remote: &RemoteSpec| {
+            EngineConfig::default()
+                .with_remote(remote.clone())
+                .with_late_attach(500, 200)
+        };
+        let inline = RemoteSpec::new("host");
+        let refusal =
+            refusal_on_windows(&inline, &cfg(&inline)).expect("a launch from Windows let through");
+        assert_eq!(
+            refusal,
+            "remote sessions cannot yet be started from Windows: view's \
+             ssh command line fits, but the Windows ssh client was seen \
+             forwarding nothing it read from a pipe, so a session from \
+             Windows is not yet confirmed to start"
+        );
+        let over_stdin = RemoteSpec::new("host").with_startup_over_stdin(true);
+        assert_eq!(refusal_on_windows(&over_stdin, &cfg(&over_stdin)), None);
+        let chunkless = EngineConfig::default().with_remote(inline.clone());
+        assert_eq!(refusal_on_windows(&inline, &chunkless), None);
+        let built = remote_command(&inline, &cfg(&inline), true);
+        #[cfg(windows)]
+        assert_eq!(built.unwrap_err().to_string(), refusal);
+        #[cfg(not(windows))]
+        assert!(built.is_ok(), "a launch from this host was refused");
+        assert!(remote_command(&over_stdin, &cfg(&over_stdin), true).is_ok());
     }
 
     /// A bare client name is named by the image Windows started, which the
