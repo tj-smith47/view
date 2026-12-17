@@ -186,6 +186,14 @@ pub(crate) struct DamageBuffer {
     /// One per invocation routed and not yet delivered, oldest first (see
     /// the module docs' invocation barrier).
     barriers: VecDeque<Barrier>,
+    /// The number the reader gave the batch that staged the `Flush` at
+    /// `flush_index`.
+    #[cfg(all(unix, feature = "bench-taps"))]
+    flushed_batch: u64,
+    /// The batch number of the last `Flush` a drain that took anything
+    /// carried.
+    #[cfg(all(unix, feature = "bench-taps"))]
+    drained_batch: u64,
 }
 
 /// Where an invocation was routed among the staged events.
@@ -195,6 +203,9 @@ struct Barrier {
     end: usize,
     /// When the fold that staged the `Flush` ending that prefix ran.
     flushed_at: Option<Instant>,
+    /// The number the reader gave the batch that staged that `Flush`.
+    #[cfg(all(unix, feature = "bench-taps"))]
+    flushed_batch: u64,
 }
 
 impl DamageBuffer {
@@ -325,6 +336,10 @@ impl DamageBuffer {
         if is_flush {
             self.flush_index = Some(self.staged.len() - 1);
             self.flushed_at = Some(folded_at);
+            #[cfg(all(unix, feature = "bench-taps"))]
+            {
+                self.flushed_batch = crate::tap::parsed_batch();
+            }
         }
     }
 
@@ -342,6 +357,10 @@ impl DamageBuffer {
             return Vec::new();
         };
         let flushed_at = self.flushed_at;
+        #[cfg(all(unix, feature = "bench-taps"))]
+        {
+            self.drained_batch = self.flushed_batch;
+        }
         self.drain_to(flush_idx + 1, flushed_at)
     }
 
@@ -358,6 +377,10 @@ impl DamageBuffer {
         };
         self.pending = true;
         self.drained_at = None;
+        #[cfg(all(unix, feature = "bench-taps"))]
+        if barrier.end > 0 {
+            self.drained_batch = barrier.flushed_batch;
+        }
         self.drain_to(barrier.end, barrier.flushed_at)
     }
 
@@ -366,6 +389,8 @@ impl DamageBuffer {
         self.barriers.push_back(Barrier {
             end: self.compaction_start(),
             flushed_at: self.flushed_at,
+            #[cfg(all(unix, feature = "bench-taps"))]
+            flushed_batch: self.flushed_batch,
         });
     }
 
@@ -377,6 +402,10 @@ impl DamageBuffer {
         let Some(barrier) = self.barriers.pop_front() else {
             return Vec::new();
         };
+        #[cfg(all(unix, feature = "bench-taps"))]
+        if barrier.end > 0 {
+            self.drained_batch = barrier.flushed_batch;
+        }
         self.drain_to(barrier.end, barrier.flushed_at)
     }
 
@@ -698,6 +727,10 @@ pub(crate) struct PumpShared {
     damage: Mutex<DamageBuffer>,
     route: Mutex<Route>,
     generation: u64,
+    /// The buffer's last drained batch number, copied out at each drain so
+    /// the loop can tap it without taking the lock the reader folds under.
+    #[cfg(all(unix, feature = "bench-taps"))]
+    drained_batch: AtomicU64,
 }
 
 /// Hands every pump -- and so every connection, since a pump is built once
@@ -711,6 +744,8 @@ impl PumpShared {
             damage: Mutex::new(DamageBuffer::default()),
             route: Mutex::new(Route::default()),
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            #[cfg(all(unix, feature = "bench-taps"))]
+            drained_batch: AtomicU64::new(0),
         })
     }
 
@@ -1238,6 +1273,9 @@ impl PumpShared {
         let mut buf = self.damage.lock().unwrap_or_else(PoisonError::into_inner);
         let events = drain(&mut buf);
         let drained_at = buf.drained_at();
+        #[cfg(all(unix, feature = "bench-taps"))]
+        self.drained_batch
+            .store(buf.drained_batch, Ordering::Relaxed);
         // the reader thread folds into this buffer, so a log write made
         // under its lock would hold the fold behind the log
         drop(buf);
@@ -1294,6 +1332,14 @@ impl Admitted {
 }
 
 impl DamagePump {
+    /// The number of the last parsed redraw batch whose `Flush` the most
+    /// recent drain that took anything carried; zero before one did.
+    #[cfg(all(unix, feature = "bench-taps"))]
+    #[must_use]
+    pub fn drained_batch(&self) -> u64 {
+        self.shared.drained_batch.load(Ordering::Relaxed)
+    }
+
     /// Clears the pending flag and drains every compacted event staged up
     /// to the last `Flush`, in one lock acquisition. Non-blocking: this
     /// never waits on the reader thread. Drains past a routed invocation,
@@ -2139,6 +2185,46 @@ mod tests {
             pump.take_damage_folded().0,
             vec![line(1, 0, 3), UiEvent::Flush]
         );
+    }
+
+    /// A drain names the last parsed batch whose `Flush` it carried, so a
+    /// reader of the taps can tell an application of older damage from the
+    /// one that carries a batch parsed before it. A batch still waiting for
+    /// its `Flush` is not named, and a drain stopped at an invocation's
+    /// barrier names the batch the barrier stands behind.
+    #[cfg(all(unix, feature = "bench-taps"))]
+    #[test]
+    fn a_drain_names_the_last_batch_whose_flush_it_carried() {
+        let shared = PumpShared::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(8);
+        let (pump, _cutover) = shared.attach_sink(tx);
+        crate::tap::tap_redraw_parsed();
+        let first = crate::tap::parsed_batch();
+        shared.fold_redraw(vec![line(0, 0, 1), UiEvent::Flush]);
+        crate::tap::tap_redraw_parsed();
+        let unflushed = crate::tap::parsed_batch();
+        assert!(unflushed > first);
+        shared.fold_redraw(vec![line(1, 0, 1)]);
+        assert_eq!(pump.take_damage_folded().0.len(), 2);
+        assert_eq!(pump.drained_batch(), first);
+
+        crate::tap::tap_redraw_parsed();
+        let behind = crate::tap::parsed_batch();
+        shared.fold_redraw(vec![UiEvent::Flush]);
+        route_invoke(&shared);
+        crate::tap::tap_redraw_parsed();
+        let after = crate::tap::parsed_batch();
+        shared.fold_redraw(vec![line(2, 0, 1), UiEvent::Flush]);
+        assert_eq!(pump.take_damage_folded().0.len(), 2);
+        assert_eq!(pump.drained_batch(), behind);
+        assert!(pump.take_damage_folded().0.is_empty());
+        let invocation = rx
+            .try_iter()
+            .find(|msg| matches!(msg, Msg::FeatureInvoke { .. }))
+            .expect("an invocation is queued");
+        assert!(admitted_before(&pump, invocation).is_empty());
+        assert_eq!(pump.take_damage_folded().0.len(), 2);
+        assert_eq!(pump.drained_batch(), after);
     }
 
     /// A drain that ignores barriers keeps each paired with its own

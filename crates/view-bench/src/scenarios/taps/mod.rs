@@ -37,7 +37,7 @@ pub use ai::{
     run_ai_streaming,
 };
 pub use frame::{answered_by_prediction, classify_paints_before_redraw, PaintSplit};
-use frame::{closes_the_frame_after, measured_frame, paired_write_announced};
+use frame::{closes_the_frame_after, measured_frame, paired_write_announced, redraw_wake};
 pub use live::{run_live_tile_input, run_live_tile_output};
 
 /// One parsed tap record.
@@ -46,25 +46,38 @@ pub struct TapRecord {
     pub tag: u8,
     pub seq: u64,
     pub nanos: i64,
+    /// The redraw batch a parsed-redraw or applied-redraw record names:
+    /// the number the engine gave the batch when it parsed it, or the
+    /// highest one the loop's drain carried. `None` on every other tag.
+    pub batch: Option<u64>,
 }
 
-/// Parses one `<tag> <seq> <nanos>` line.
+/// Parses one `<tag> <seq> <nanos>` line, or `<tag> <seq> <nanos> <batch>`.
 #[must_use]
 pub fn parse_record(line: &str) -> Option<TapRecord> {
     let mut parts = line.split_ascii_whitespace();
     let tag = *parts.next()?.as_bytes().first()?;
     let seq = parts.next()?.parse().ok()?;
     let nanos = parts.next()?.parse().ok()?;
+    let batch = match parts.next() {
+        Some(batch) => Some(batch.parse().ok()?),
+        None => None,
+    };
     if parts.next().is_some() {
         return None;
     }
-    Some(TapRecord { tag, seq, nanos })
+    Some(TapRecord {
+        tag,
+        seq,
+        nanos,
+        batch,
+    })
 }
 
 /// Every tap tag, grouped by the crate whose sequence counter numbers it.
 /// A tag missing from this table is a tag whose loss no drop check can
 /// see, so the chain walkers below assert their own tags against it.
-const TAG_ORIGINS: [(&str, &[u8]); 2] = [("view-engine", b"WRS"), ("view-tui", b"TKUBFPGCDALI")];
+const TAG_ORIGINS: [(&str, &[u8]); 2] = [("view-engine", b"WRS"), ("view-tui", b"TKUBFPGCDALIY")];
 
 /// Verifies each crate's tap sequence stream is contiguous. The engine's
 /// two tags share one counter and the tui's tags share their own, so the
@@ -394,12 +407,11 @@ pub struct TapsOutcome {
     /// feature working, and would leave the count that catches view
     /// answering keystrokes from its own chrome unable to see anything.
     pub paints: PaintSplit,
-    /// Samples the output rows took no reading from, because the write
-    /// their redraw was paired with had been announced as the agent panel's
-    /// or a live picture's: that write belongs to the panel or the picture,
-    /// and the redraw's own frame came after it. Zero for a row whose
-    /// boundary cannot produce them. Counted so a row that skips too many
-    /// refuses itself.
+    /// Samples the output rows took no reading from, because the write their
+    /// redraw was paired with had been announced as the agent panel's or a
+    /// live picture's: the redraw's own frame changed no cell outside them.
+    /// Zero for a row whose boundary cannot produce them. Counted so a row
+    /// that skips too many refuses itself.
     pub skipped: usize,
 }
 
@@ -710,16 +722,13 @@ fn sample_output_path(
                 });
             };
             if pipe
-                .wait_for(
-                    protocol.sample_timeout,
-                    closes_the_frame_after(seen_parsed.nanos),
-                )
+                .wait_for(protocol.sample_timeout, closes_the_frame_after(seen_parsed))
                 .is_none()
             {
                 return Err(BenchError::Desync {
                     context: format!(
-                        "a redraw was parsed but no terminal write followed within {:?}; \
-                         screen:\n{}",
+                        "a redraw was parsed but within {:?} view either did not take it in or \
+                         drew no frame that wrote to the terminal after taking it in; screen:\n{}",
                         protocol.sample_timeout,
                         session.screen_text()
                     ),
@@ -741,7 +750,7 @@ fn sample_output_path(
             paints.agent += split.agent;
             paints.live += split.live;
             paints.unexplained += split.unexplained;
-            let announced = paired_write_announced(&all_records, parsed.nanos, paint.nanos);
+            let announced = paired_write_announced(&all_records, parsed, paint.nanos);
             if announced {
                 skipped += 1;
             } else {
@@ -755,7 +764,11 @@ fn sample_output_path(
                     .filter(|r| r.nanos >= start && r.nanos <= paint.nanos)
                     .copied()
                     .collect();
-                if let Some(chain) = tag_chain(&in_window, b"UBF", start) {
+                // walked from the wake that applied the redraw, since a
+                // wake for another message can come between the parse and it
+                let chain = redraw_wake(&in_window, parsed)
+                    .and_then(|wake| tag_chain(&in_window, b"UBF", wake));
+                if let Some(chain) = chain {
                     let mut prev = start;
                     for (pool, hit) in pools.iter_mut().zip(&chain) {
                         pool.push(delta_us(prev, hit.nanos));
@@ -1642,16 +1655,36 @@ mod tests {
             Some(TapRecord {
                 tag: b'W',
                 seq: 42,
-                nanos: 123_456_789
+                nanos: 123_456_789,
+                batch: None
             })
+        );
+        assert_eq!(
+            parse_record("R 7 123456789 31"),
+            Some(batched(b'R', 7, 123_456_789, 31))
         );
         assert_eq!(parse_record("W 42"), None);
         assert_eq!(parse_record("W 42 9 extra"), None);
+        assert_eq!(parse_record("R 42 9 31 extra"), None);
         assert_eq!(parse_record(""), None);
     }
 
     fn tap(tag: u8, seq: u64, nanos: i64) -> TapRecord {
-        TapRecord { tag, seq, nanos }
+        TapRecord {
+            tag,
+            seq,
+            nanos,
+            batch: None,
+        }
+    }
+
+    fn batched(tag: u8, seq: u64, nanos: i64, batch: u64) -> TapRecord {
+        TapRecord {
+            tag,
+            seq,
+            nanos,
+            batch: Some(batch),
+        }
     }
 
     #[test]
@@ -1659,6 +1692,7 @@ mod tests {
         let records = [
             tap(b'R', 1, 110),
             tap(b'R', 2, 130),
+            tap(b'Y', 1, 135),
             tap(b'B', 1, 140),
             tap(b'T', 1, 150),
         ];
@@ -1668,38 +1702,60 @@ mod tests {
         );
     }
 
-    /// A redraw paired with a write the painter announced as a live
-    /// picture's or the agent panel's is a sample the output rows skip: that
-    /// frame started after the parse and before the loop applied it. One
-    /// paired with the redraw's own frame is kept, a picture's write after
-    /// its cells included, and so is one behind a frame that started before
-    /// the parse and announced after it.
+    /// A sample whose redraw's own frame wrote nothing but a write the
+    /// painter announced as a live picture's or the agent panel's is skipped:
+    /// the redraw is paired with that write. One whose redraw waited behind
+    /// such a frame drawn before the loop applied it is kept, and so is one
+    /// whose own frame wrote its cells before a picture's pixels, and one
+    /// behind a frame that started before the parse and announced after it.
     #[test]
-    fn a_sample_paired_with_an_announced_write_is_skipped() {
+    fn a_sample_whose_own_frame_wrote_only_an_announced_write_is_skipped() {
         let paired = |records: &[TapRecord]| {
             let (parsed, paint) = measured_frame(records, 100).unwrap().unwrap();
-            (
-                paint,
-                paired_write_announced(records, parsed.nanos, paint.nanos),
-            )
+            (paint, paired_write_announced(records, parsed, paint.nanos))
         };
         let picture_first = [
             tap(b'R', 1, 110),
             tap(b'B', 1, 112),
             tap(b'L', 2, 113),
             tap(b'T', 3, 114),
+            tap(b'Y', 4, 115),
+            tap(b'B', 5, 116),
+            tap(b'F', 6, 117),
+            tap(b'T', 7, 118),
         ];
-        assert_eq!(paired(&picture_first), (tap(b'T', 3, 114), true));
+        assert_eq!(paired(&picture_first), (tap(b'T', 7, 118), false));
         let panel_first = [
             tap(b'R', 1, 110),
             tap(b'B', 1, 112),
             tap(b'A', 2, 113),
             tap(b'F', 3, 114),
             tap(b'T', 4, 115),
+            tap(b'Y', 5, 116),
+            tap(b'B', 6, 117),
+            tap(b'T', 7, 118),
         ];
-        assert_eq!(paired(&panel_first), (tap(b'T', 4, 115), true));
+        assert_eq!(paired(&panel_first), (tap(b'T', 7, 118), false));
+        let own_pixels_only = [
+            tap(b'R', 1, 110),
+            tap(b'Y', 1, 111),
+            tap(b'B', 1, 112),
+            tap(b'L', 2, 113),
+            tap(b'T', 3, 114),
+        ];
+        assert_eq!(paired(&own_pixels_only), (tap(b'T', 3, 114), true));
+        let own_panel_only = [
+            tap(b'R', 1, 110),
+            tap(b'Y', 1, 111),
+            tap(b'B', 1, 112),
+            tap(b'A', 2, 113),
+            tap(b'F', 3, 114),
+            tap(b'T', 4, 115),
+        ];
+        assert_eq!(paired(&own_panel_only), (tap(b'T', 4, 115), true));
         let own_then_picture = [
             tap(b'R', 1, 110),
+            tap(b'Y', 1, 111),
             tap(b'B', 1, 112),
             tap(b'F', 2, 113),
             tap(b'T', 3, 114),
@@ -1712,6 +1768,7 @@ mod tests {
             tap(b'R', 1, 110),
             tap(b'L', 2, 111),
             tap(b'T', 3, 112),
+            tap(b'Y', 4, 119),
             tap(b'B', 4, 120),
             tap(b'F', 5, 121),
             tap(b'T', 6, 122),
@@ -1727,6 +1784,7 @@ mod tests {
         let records = [
             tap(b'R', 1, 110),
             tap(b'U', 1, 111),
+            tap(b'Y', 1, 111),
             tap(b'B', 1, 112),
             tap(b'P', 1, 113),
             tap(b'G', 1, 114),
@@ -1746,6 +1804,7 @@ mod tests {
         let one_frame = [
             tap(b'R', 1, 110),
             tap(b'U', 1, 111),
+            tap(b'Y', 1, 111),
             tap(b'B', 1, 112),
             tap(b'F', 1, 113),
             tap(b'T', 1, 114),
@@ -1764,6 +1823,7 @@ mod tests {
             tap(b'B', 1, 105),
             tap(b'R', 1, 110),
             tap(b'T', 1, 115),
+            tap(b'Y', 2, 118),
             tap(b'B', 2, 120),
             tap(b'T', 2, 130),
         ];
@@ -1784,6 +1844,7 @@ mod tests {
             tap(b'B', 1, 115),
             tap(b'T', 1, 120),
             tap(b'R', 2, 180),
+            tap(b'Y', 2, 185),
             tap(b'B', 2, 190),
             tap(b'T', 2, 200),
         ];
@@ -1811,6 +1872,7 @@ mod tests {
             tap(b'B', 1, 50),
             tap(b'T', 1, 120),
             tap(b'R', 2, 180),
+            tap(b'Y', 2, 185),
             tap(b'B', 2, 190),
             tap(b'T', 2, 200),
         ];
@@ -1824,9 +1886,22 @@ mod tests {
     fn measured_frame_is_none_until_both_halves_have_arrived() {
         assert_eq!(measured_frame(&[tap(b'T', 1, 120)], 100).unwrap(), None);
         assert_eq!(measured_frame(&[tap(b'R', 1, 110)], 100).unwrap(), None);
+        // a frame the loop drew before applying the redraw carries nothing
+        assert_eq!(
+            measured_frame(
+                &[tap(b'R', 1, 110), tap(b'B', 1, 115), tap(b'T', 1, 120)],
+                100
+            )
+            .unwrap(),
+            None
+        );
         // a frame that has started but not yet written closes nothing
         assert_eq!(
-            measured_frame(&[tap(b'R', 1, 110), tap(b'B', 1, 115)], 100).unwrap(),
+            measured_frame(
+                &[tap(b'R', 1, 110), tap(b'Y', 1, 112), tap(b'B', 1, 115)],
+                100
+            )
+            .unwrap(),
             None
         );
         // a paint that predates the redraw does not close the frame
@@ -1841,7 +1916,7 @@ mod tests {
     /// after `t0`, then the closing write of the frame after it.
     fn wait_closes_on(arrived: &[TapRecord], t0: i64) -> Option<TapRecord> {
         let seen = arrived.iter().find(|r| r.tag == b'R' && r.nanos >= t0)?;
-        let mut closes = closes_the_frame_after(seen.nanos);
+        let mut closes = closes_the_frame_after(*seen);
         arrived.iter().find(|r| closes(r)).copied()
     }
 
@@ -1851,6 +1926,7 @@ mod tests {
             tap(b'B', 1, 105),
             tap(b'R', 1, 110),
             tap(b'T', 1, 115),
+            tap(b'Y', 2, 118),
             tap(b'B', 2, 120),
             tap(b'F', 1, 125),
             tap(b'T', 2, 130),
@@ -1868,6 +1944,7 @@ mod tests {
     fn the_wait_closes_where_measured_frame_refuses_a_frame_that_wrote_nothing() {
         let arrived = [
             tap(b'R', 1, 110),
+            tap(b'Y', 1, 112),
             tap(b'B', 1, 115),
             tap(b'B', 2, 120),
             tap(b'F', 1, 125),
@@ -1887,9 +1964,11 @@ mod tests {
     #[test]
     fn the_wait_closes_on_a_later_frame_when_an_earlier_redraw_arrives_late() {
         let arrived = [
+            tap(b'Y', 1, 112),
             tap(b'B', 1, 115),
             tap(b'T', 1, 120),
             tap(b'R', 2, 130),
+            tap(b'Y', 2, 132),
             tap(b'B', 2, 135),
             tap(b'T', 2, 140),
             tap(b'R', 1, 110),
@@ -1905,11 +1984,118 @@ mod tests {
     /// it carries the redraw.
     #[test]
     fn a_frame_starting_at_the_redraws_stamp_carries_it() {
-        let records = [tap(b'R', 1, 110), tap(b'B', 1, 110), tap(b'T', 1, 120)];
+        let records = [
+            tap(b'R', 1, 110),
+            tap(b'Y', 1, 110),
+            tap(b'B', 1, 110),
+            tap(b'T', 1, 120),
+        ];
         assert_eq!(wait_closes_on(&records, 100), Some(tap(b'T', 1, 120)));
         assert_eq!(
             measured_frame(&records, 100).unwrap(),
             Some((tap(b'R', 1, 110), tap(b'T', 1, 120)))
+        );
+    }
+
+    /// A playing tile's frame reached the loop just as the redraw was
+    /// parsed: the pass it drew composed nothing and wrote nothing, and the
+    /// loop applied the redraw on its next wake. The sample is the redraw's
+    /// own frame, which waited behind that pass.
+    #[test]
+    fn a_frame_drawn_before_the_loop_applied_the_redraw_carries_none_of_it() {
+        let arrived = [
+            tap(b'R', 1, 444),
+            tap(b'U', 1, 446),
+            tap(b'B', 2, 454),
+            tap(b'P', 3, 455),
+            tap(b'G', 4, 455),
+            tap(b'C', 5, 602),
+            tap(b'U', 6, 737),
+            tap(b'Y', 7, 738),
+            tap(b'B', 8, 746),
+            tap(b'P', 9, 746),
+            tap(b'G', 10, 746),
+            tap(b'C', 11, 842),
+            tap(b'F', 12, 904),
+            tap(b'T', 13, 910),
+        ];
+        assert_eq!(wait_closes_on(&arrived, 0), Some(tap(b'T', 13, 910)));
+        assert_eq!(
+            measured_frame(&arrived, 0).unwrap(),
+            Some((tap(b'R', 1, 444), tap(b'T', 13, 910)))
+        );
+        assert_eq!(redraw_wake(&arrived, tap(b'R', 1, 444)), Some(737));
+        // the loop applied a redraw drained behind another message's
+        // dispatch, so no wake of its own came between the parse and it
+        let drained = [
+            tap(b'U', 1, 100),
+            tap(b'R', 1, 105),
+            tap(b'Y', 2, 108),
+            tap(b'B', 3, 110),
+            tap(b'T', 4, 120),
+        ];
+        assert_eq!(redraw_wake(&drained, tap(b'R', 1, 105)), None);
+    }
+
+    /// A frame the loop drew before applying the redraw and that wrote
+    /// something nobody announced is not the redraw's frame either: the
+    /// sample closes on the write of the frame after the application.
+    #[test]
+    fn the_write_of_a_frame_drawn_before_the_redraw_was_applied_closes_nothing() {
+        let arrived = [
+            tap(b'R', 1, 110),
+            tap(b'B', 1, 112),
+            tap(b'F', 2, 113),
+            tap(b'T', 3, 114),
+            tap(b'Y', 4, 116),
+            tap(b'B', 5, 118),
+            tap(b'F', 6, 119),
+            tap(b'T', 7, 120),
+        ];
+        assert_eq!(wait_closes_on(&arrived, 100), Some(tap(b'T', 7, 120)));
+        assert_eq!(
+            measured_frame(&arrived, 100).unwrap(),
+            Some((tap(b'R', 1, 110), tap(b'T', 7, 120)))
+        );
+    }
+
+    /// The engine numbers a batch when it parses it and folds it after: a
+    /// loop pass that drains older staged damage in between applies a batch
+    /// without it, and the frame behind that pass carries none of it. The
+    /// sample pairs the redraw with the first application whose drain
+    /// reached its number.
+    #[test]
+    fn an_application_of_older_damage_carries_none_of_the_redraw() {
+        let arrived = [
+            batched(b'R', 1, 110, 5),
+            tap(b'U', 1, 111),
+            batched(b'Y', 2, 112, 4),
+            tap(b'B', 3, 113),
+            tap(b'F', 4, 114),
+            tap(b'T', 5, 115),
+            tap(b'U', 6, 118),
+            batched(b'Y', 7, 119, 5),
+            tap(b'B', 8, 120),
+            tap(b'F', 9, 121),
+            tap(b'T', 10, 122),
+        ];
+        let parsed = batched(b'R', 1, 110, 5);
+        assert_eq!(wait_closes_on(&arrived, 100), Some(tap(b'T', 10, 122)));
+        assert_eq!(
+            measured_frame(&arrived, 100).unwrap(),
+            Some((parsed, tap(b'T', 10, 122)))
+        );
+        assert_eq!(redraw_wake(&arrived, parsed), Some(118));
+        // a drain that reached past the batch carries it as well
+        let later = [
+            batched(b'R', 1, 110, 5),
+            batched(b'Y', 2, 112, 6),
+            tap(b'B', 3, 113),
+            tap(b'T', 4, 115),
+        ];
+        assert_eq!(
+            measured_frame(&later, 100).unwrap(),
+            Some((parsed, tap(b'T', 4, 115)))
         );
     }
 
@@ -1920,6 +2106,7 @@ mod tests {
     fn a_frame_starting_at_the_writes_stamp_counts_as_a_second_frame() {
         let records = [
             tap(b'R', 1, 110),
+            tap(b'Y', 1, 112),
             tap(b'B', 1, 115),
             tap(b'B', 2, 120),
             tap(b'T', 1, 120),
@@ -2098,26 +2285,31 @@ mod tests {
                 tag: b'W',
                 seq: 0,
                 nanos: 1,
+                batch: None,
             },
             TapRecord {
                 tag: b'R',
                 seq: 1,
                 nanos: 2,
+                batch: None,
             },
             TapRecord {
                 tag: b'T',
                 seq: 0,
                 nanos: 3,
+                batch: None,
             },
             TapRecord {
                 tag: b'W',
                 seq: 2,
                 nanos: 4,
+                batch: None,
             },
             TapRecord {
                 tag: b'T',
                 seq: 1,
                 nanos: 5,
+                batch: None,
             },
         ];
         assert!(verify_no_drops(&records).is_ok());
@@ -2130,11 +2322,13 @@ mod tests {
                 tag: b'W',
                 seq: 0,
                 nanos: 1,
+                batch: None,
             },
             TapRecord {
                 tag: b'W',
                 seq: 2,
                 nanos: 2,
+                batch: None,
             },
         ];
         let err = verify_no_drops(&records).unwrap_err();
@@ -2148,16 +2342,19 @@ mod tests {
                 tag: b'U',
                 seq: 0,
                 nanos: 50,
+                batch: None,
             },
             TapRecord {
                 tag: b'K',
                 seq: 1,
                 nanos: 20,
+                batch: None,
             },
             TapRecord {
                 tag: b'S',
                 seq: 2,
                 nanos: 70,
+                batch: None,
             },
         ];
         let chain = tag_chain(&records, b"KUS", 10).unwrap();
@@ -2173,6 +2370,7 @@ mod tests {
             tag: b'K',
             seq: 0,
             nanos: 20,
+            batch: None,
         }];
         assert!(tag_chain(&records, b"KU", 10).is_none());
     }
@@ -2184,11 +2382,13 @@ mod tests {
                 tag: b'K',
                 seq: 0,
                 nanos: 5,
+                batch: None,
             },
             TapRecord {
                 tag: b'K',
                 seq: 1,
                 nanos: 30,
+                batch: None,
             },
         ];
         let chain = tag_chain(&records, b"K", 10).unwrap();
@@ -2205,6 +2405,7 @@ mod tests {
                 tag: *tag,
                 seq: seq as u64,
                 nanos: *nanos,
+                batch: None,
             })
             .collect()
     }

@@ -871,16 +871,19 @@ mod tests {
                     tag: b'D',
                     seq: 0,
                     nanos: base + 10,
+                    batch: None,
                 },
                 TapRecord {
                     tag: b'T',
                     seq: 0,
                     nanos: base + 20,
+                    batch: None,
                 },
                 TapRecord {
                     tag: b'R',
                     seq: 0,
                     nanos: base + 600,
+                    batch: None,
                 },
             ];
             let one = taps::classify_paints_before_redraw(&sample, base, base + 600);
@@ -902,21 +905,25 @@ mod tests {
                 tag: b'D',
                 seq: 0,
                 nanos: 10,
+                batch: None,
             },
             TapRecord {
                 tag: b'T',
                 seq: 0,
                 nanos: 20,
+                batch: None,
             },
             TapRecord {
                 tag: b'T',
                 seq: 0,
                 nanos: 30,
+                batch: None,
             },
             TapRecord {
                 tag: b'R',
                 seq: 0,
                 nanos: 600,
+                batch: None,
             },
         ];
         let one = taps::classify_paints_before_redraw(&chrome, 0, 600);

@@ -82,7 +82,8 @@ fixtures = ["minimal"]
 #
 # First recorded on controlled-linux 2026-08-21 in a quiet window:
 # ai_session_active 70.865 us against the 100 us bar, ai_streaming 0.4306 ms
-# against the 1 ms bar. The ratchet is the tighter instrument on both today
+# against the 1 ms bar. ai_streaming was re-recorded 2026-12-17 at 0.3961 ms
+# once the sampler paired each redraw with the frame that carries it. The ratchet is the tighter instrument on both today
 # (the x1.5 absolute default over those values, this class having published
 # no measured spread yet), which is the relationship the first-paint row
 # calls intended: the budget states where the number must be, the ratchet

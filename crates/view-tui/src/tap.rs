@@ -5,7 +5,8 @@
 //! build carries none at all because the channel below is a unix
 //! mechanism.
 //!
-//! Records are one ASCII line each, `<tag> <seq> <nanos>\n`, written to
+//! Records are one ASCII line each, `<tag> <seq> <nanos>\n`, with a
+//! fourth `<batch>` field on an applied redraw, written to
 //! the file descriptor named by `VIEW_BENCH_TAP_FD`. The descriptor is
 //! reached by opening `/dev/fd/<N>` with `O_NONBLOCK` rather than
 //! adopting the raw fd: adoption requires `unsafe`, which the workspace
@@ -64,6 +65,14 @@ pub const TAG_BYTES_READ: u8 = b'I';
 /// crate's loop through this module so the loop-wakeup boundary shares
 /// the paint tag's sequence counter.
 pub const TAG_LOOP_WAKE: u8 = b'U';
+/// The runtime loop is applying a redraw batch it drained from the engine
+/// to the model; emitted by the bin crate's loop through [`tap_batch`], as
+/// [`TAG_LOOP_WAKE`] is through [`tap`], carrying the number of the last
+/// parsed batch the drain reached. The first [`TAG_DRAW_START`] after it is
+/// the frame that can carry every batch up to that number: one drawn
+/// between a batch's parse and this tag drew a model that did not hold it
+/// yet.
+pub const TAG_REDRAW_APPLIED: u8 = b'Y';
 /// A frame draw is starting (before compositing and the backend diff);
 /// with [`TAG_TERM_WRITTEN`] this brackets the paint's own CPU cost.
 pub const TAG_DRAW_START: u8 = b'B';
@@ -142,6 +151,17 @@ fn open_sink() -> Option<File> {
 /// Writes one tap record; a no-op when `VIEW_BENCH_TAP_FD` is unset or
 /// unopenable, and lossy-not-blocking when the pipe is full.
 pub fn tap(tag: u8) {
+    write(tag, None);
+}
+
+/// Writes one tap record carrying `batch` as a fourth field, as [`tap`]
+/// writes one.
+pub fn tap_batch(tag: u8, batch: u64) {
+    write(tag, Some(batch));
+}
+
+/// Writes one record, with `batch` as its fourth field when there is one.
+fn write(tag: u8, batch: Option<u64>) {
     let Some(sink) = SINK.get_or_init(open_sink).as_ref() else {
         return;
     };
@@ -152,16 +172,26 @@ pub fn tap(tag: u8) {
         .saturating_add(now.tv_nsec);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut buf = [0_u8; 64];
-    let mut at = buf.len();
-    push_byte(&mut buf, &mut at, b'\n');
-    push_decimal(&mut buf, &mut at, u64::try_from(nanos).unwrap_or(0));
-    push_byte(&mut buf, &mut at, b' ');
-    push_decimal(&mut buf, &mut at, seq);
-    push_byte(&mut buf, &mut at, b' ');
-    push_byte(&mut buf, &mut at, tag);
+    let at = record(&mut buf, tag, seq, u64::try_from(nanos).unwrap_or(0), batch);
     // one write syscall per record: pipe writes below PIPE_BUF are
     // atomic, so records from different threads never interleave
     let _ = (&mut &*sink).write(&buf[at..]);
+}
+
+/// Builds one record at the end of `buf` and returns where it starts.
+fn record(buf: &mut [u8; 64], tag: u8, seq: u64, nanos: u64, batch: Option<u64>) -> usize {
+    let mut at = buf.len();
+    push_byte(buf, &mut at, b'\n');
+    if let Some(batch) = batch {
+        push_decimal(buf, &mut at, batch);
+        push_byte(buf, &mut at, b' ');
+    }
+    push_decimal(buf, &mut at, nanos);
+    push_byte(buf, &mut at, b' ');
+    push_decimal(buf, &mut at, seq);
+    push_byte(buf, &mut at, b' ');
+    push_byte(buf, &mut at, tag);
+    at
 }
 
 /// Prepends one byte to the record being built backwards in `buf`.
@@ -183,5 +213,21 @@ fn push_decimal(buf: &mut [u8; 64], at: &mut usize, n: u64) {
         if n == 0 {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::record;
+
+    /// A record is `<tag> <seq> <nanos>`, with the batch as a fourth field
+    /// when it carries one.
+    #[test]
+    fn a_record_carries_its_batch_as_a_fourth_field() {
+        let mut buf = [0_u8; 64];
+        let at = record(&mut buf, b'T', 7, 123, None);
+        assert_eq!(&buf[at..], b"T 7 123\n");
+        let at = record(&mut buf, b'Y', 8, 456, Some(31));
+        assert_eq!(&buf[at..], b"Y 8 456 31\n");
     }
 }

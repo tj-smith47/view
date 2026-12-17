@@ -685,7 +685,7 @@ impl EngineHandle {
                             if method == "redraw" {
                                 let events = decode_redraw(&params);
                                 #[cfg(all(unix, feature = "bench-taps"))]
-                                crate::tap::tap(crate::tap::TAG_REDRAW_PARSED);
+                                crate::tap::tap_redraw_parsed();
                                 crate::redraw_log::batch(&events);
                                 pump.fold_redraw(events);
                             } else if method == "view_invoke" {

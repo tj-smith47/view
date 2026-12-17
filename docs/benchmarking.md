@@ -334,9 +334,16 @@ the tile is missing, when its stream sends fewer than two frames before the
 first sample, or when no frame arrives within two seconds of the last one. On
 the output cell a write the painter announces as the picture's or the agent
 panel's is counted apart, and a sample whose redraw was paired with such a write
-is skipped and counted, held to the share the unexplained paints are. Both cells
-run on `controlled-linux` alone. They are not yet recorded, and the baseline
-there commits each one empty with a `[withdrawn.<scenario>.minimal]` reason.
+is skipped and counted, held to the share the unexplained paints are. A sample
+closes on the first write after view takes the redraw in. A frame view drew
+before that, empty or carrying the tile or the panel, is part of the reading.
+Both cells run on `controlled-linux` alone.
+
+On controlled-linux `live_tile_input.key_to_rpc_p99_us` reads 57.131 us p99 on
+the `minimal` fixture, inside its 100 us bar.
+
+On controlled-linux `live_tile_output.p99_ms` reads 0.562 ms p99 on the
+`minimal` fixture, inside its 1 ms bar.
 
 Recording them is one quiet-host session per class:
 

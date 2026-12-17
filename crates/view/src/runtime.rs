@@ -1825,6 +1825,10 @@ pub fn run(
             // things that dirty the screen this dispatch was is what
             // decides whether the next frame answered a pending key
             let dispatched = crate::vlog::Dispatch::of(&msg);
+            #[cfg(all(unix, feature = "bench-taps"))]
+            if matches!(&msg, Msg::Redraw(events) if !events.is_empty()) {
+                view_tui::tap::tap_batch(view_tui::tap::TAG_REDRAW_APPLIED, pump.drained_batch());
+            }
             if let Some(code) = step(
                 &mut model,
                 &executor,
@@ -2102,6 +2106,44 @@ mod tests {
             !returned.contains(".forgive(") && !touches_the_fold(returned),
             "the player's exit forgives a stall the loop watched through playback, or \
              resets the supervision episode"
+        );
+    }
+
+    /// The bench build taps each redraw batch the loop applies, once, as the
+    /// queue hands it over and before the fold takes it, and only for a
+    /// batch that holds anything. The output rows pair a parsed redraw with
+    /// the first frame after that tap, so a tap after the fold, outside the
+    /// queue or on an empty batch pairs the wrong frame and nothing fails.
+    /// `run()` needs a real terminal, so the walk is over the source.
+    #[test]
+    fn the_loop_taps_each_applied_redraw_batch_before_its_fold() {
+        let source = include_str!("runtime.rs");
+        let (_, rest) = source
+            .split_once("pub fn run(")
+            .expect("the loop this walk is about");
+        let (body, _) = rest.split_once("\n}").expect("the loop's own end");
+        let tap =
+            "view_tui::tap::tap_batch(view_tui::tap::TAG_REDRAW_APPLIED, pump.drained_batch());";
+        assert_eq!(
+            body.matches("TAG_REDRAW_APPLIED").count(),
+            1,
+            "the applied-redraw tap is written once in the loop"
+        );
+        let (_, queued) = body
+            .split_once("while let Some(msg) = queue.pop() {")
+            .expect("the dispatch queue");
+        let (before_step, _) = queued
+            .split_once("if let Some(code) = step(")
+            .expect("the fold");
+        let guarded = format!(
+            "#[cfg(all(unix, feature = \"bench-taps\"))]\n            \
+             if matches!(&msg, Msg::Redraw(events) if !events.is_empty()) {{\n                \
+             {tap}\n            }}"
+        );
+        assert!(
+            before_step.contains(&guarded),
+            "the applied-redraw tap stands outside the queue, after the fold, without \
+             the non-empty guard, or outside the bench build"
         );
     }
 

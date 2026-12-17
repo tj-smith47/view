@@ -10,7 +10,7 @@ use crate::BenchError;
 
 /// The frame a keypress at `t0` produced: the earliest parsed redraw at or
 /// after the keypress, paired with the terminal write of the first frame
-/// to start at or after that redraw.
+/// to start after the loop applied that redraw.
 ///
 /// Anchored on the redraw, because a paint can land before the measured
 /// frame has begun. view repaints for reasons
@@ -23,7 +23,10 @@ use crate::BenchError;
 /// never be at or after it.
 ///
 /// A frame already drawing when the redraw was parsed cannot carry it, so
-/// its write closes nothing.
+/// its write closes nothing. Neither can a frame the loop drew before it
+/// applied the redraw, which [`applied`] names: a playing tile's or a
+/// streaming panel's message can wake the loop first, and a pass can apply
+/// older staged damage between the parse and the engine folding the batch.
 ///
 /// Returns `Ok(None)` while either half is still missing, which is what
 /// the sample timeout is measured against: no redraw at all after a
@@ -32,9 +35,9 @@ use crate::BenchError;
 /// # Errors
 ///
 /// Returns [`BenchError::Desync`] when a second frame starts between the
-/// redraw and the write: the redraw's own frame wrote nothing, so the
-/// write belongs to a later frame and the interval would time that frame's
-/// cause instead.
+/// loop applying the redraw and the write: the redraw's own frame wrote
+/// nothing, so the write belongs to a later frame and the interval would
+/// time that frame's cause instead.
 pub(super) fn measured_frame(
     records: &[TapRecord],
     t0: i64,
@@ -42,53 +45,70 @@ pub(super) fn measured_frame(
     // earliest by timestamp, since `R` is stamped by the engine and
     // `B`/`T` by the tui, so two records can reach the pipe in the
     // opposite order from the one their clocks record
-    let earliest = |tag: u8, from: i64| {
-        records
-            .iter()
-            .filter(|r| r.tag == tag && r.nanos >= from)
-            .min_by_key(|r| r.nanos)
-            .copied()
-    };
-    let Some(parsed) = earliest(b'R', t0) else {
+    let Some(parsed) = earliest(records, b'R', t0) else {
         return Ok(None);
     };
-    let Some(frame) = earliest(b'B', parsed.nanos) else {
-        return Ok(None);
-    };
-    let Some(paint) = earliest(b'T', frame.nanos) else {
+    let Some((frame, paint)) = own_frame(records, parsed) else {
         return Ok(None);
     };
     let draws = records
         .iter()
-        .filter(|r| r.tag == b'B' && r.nanos >= parsed.nanos && r.nanos <= paint.nanos)
+        .filter(|r| r.tag == b'B' && r.nanos >= frame && r.nanos <= paint.nanos)
         .count();
     if draws != 1 {
         return Err(BenchError::Desync {
             context: format!(
-                "{draws} frames started between the parsed redraw and the first terminal write \
-                 after it: the redraw's own frame wrote nothing, so that write belongs to a later \
-                 frame"
+                "{draws} frames started between the loop applying the parsed redraw and the first \
+                 terminal write after it: the redraw's own frame wrote nothing, so that write \
+                 belongs to a later frame"
             ),
         });
     }
     Ok(Some((parsed, paint)))
 }
 
-/// Whether the write [`measured_frame`] paired the redraw parsed at
-/// `parsed` with, at `paint`, was announced as the agent panel's or a live
-/// picture's: an `A` or `L` stamped inside the frame that wrote it.
-///
-/// Such a frame started after the redraw was parsed and before the loop
-/// applied it, so its write carries the panel's or the picture's change and
-/// the redraw's own frame comes after it. Timing the redraw to that write
-/// would time something else, so the sample is skipped and counted.
-pub(super) fn paired_write_announced(records: &[TapRecord], parsed: i64, paint: i64) -> bool {
-    let Some(frame) = records
+/// The earliest `tag` record stamped at or after `from`.
+fn earliest(records: &[TapRecord], tag: u8, from: i64) -> Option<TapRecord> {
+    records
         .iter()
-        .filter(|r| r.tag == b'B' && r.nanos >= parsed && r.nanos <= paint)
+        .filter(|r| r.tag == tag && r.nanos >= from)
+        .min_by_key(|r| r.nanos)
+        .copied()
+}
+
+/// Whether `r` is the loop applying a batch that carries the redraw
+/// `parsed`: a `Y` stamped at or after the parse whose drain reached the
+/// batch number the engine gave it.
+fn applies(r: &TapRecord, parsed: TapRecord) -> bool {
+    r.tag == b'Y' && r.nanos >= parsed.nanos && r.batch >= parsed.batch
+}
+
+/// The loop applying the redraw `parsed`: the earliest `Y` that
+/// [`applies`] it.
+fn applied(records: &[TapRecord], parsed: TapRecord) -> Option<i64> {
+    records
+        .iter()
+        .filter(|r| applies(r, parsed))
         .map(|r| r.nanos)
         .min()
-    else {
+}
+
+/// The redraw's own frame: the start of the first frame after the loop
+/// applied it, and the first write stamped at or after that start.
+fn own_frame(records: &[TapRecord], parsed: TapRecord) -> Option<(i64, TapRecord)> {
+    let frame = earliest(records, b'B', applied(records, parsed)?)?;
+    let paint = earliest(records, b'T', frame.nanos)?;
+    Some((frame.nanos, paint))
+}
+
+/// Whether the redraw parsed at `parsed` is paired with a write the painter
+/// announced as the agent panel's or a live picture's: an `A` or `L`
+/// stamped between the start of the redraw's own frame and `paint`.
+///
+/// That frame composed no cell of its own, so its only write is the panel's
+/// or the picture's. The sample is skipped and counted.
+pub(super) fn paired_write_announced(records: &[TapRecord], parsed: TapRecord, paint: i64) -> bool {
+    let Some((frame, _)) = own_frame(records, parsed) else {
         return false;
     };
     records
@@ -97,21 +117,43 @@ pub(super) fn paired_write_announced(records: &[TapRecord], parsed: i64, paint: 
 }
 
 /// The wait that ends an output-path sample: true on the first `T`, in
-/// arrival order, after the first `B` stamped at or after `parsed`.
+/// arrival order, after the first `B` behind the first `Y` that applies
+/// the redraw `parsed`.
 ///
 /// When `parsed` is the earliest redraw by stamp this closes on the frame
 /// [`measured_frame`] pairs it with. An earlier-stamped `R` can still be
 /// crossing the pipe when the wait arms, and then the wait closes on that
 /// frame or a later one. The pairing itself is always `measured_frame`'s,
 /// read over the records drained once the wait returns.
-pub(super) fn closes_the_frame_after(parsed: i64) -> impl FnMut(&TapRecord) -> bool {
+pub(super) fn closes_the_frame_after(parsed: TapRecord) -> impl FnMut(&TapRecord) -> bool {
+    let mut applied = None;
     let mut frame_start = None;
     move |r| {
-        if frame_start.is_none() && r.tag == b'B' && r.nanos >= parsed {
+        if applied.is_none() && applies(r, parsed) {
+            applied = Some(r.nanos);
+        }
+        if frame_start.is_none()
+            && r.tag == b'B'
+            && applied.is_some_and(|applied| r.nanos >= applied)
+        {
             frame_start = Some(r.nanos);
         }
         frame_start.is_some_and(|start| r.tag == b'T' && r.nanos >= start)
     }
+}
+
+/// The loop wake that applied the redraw `parsed`: the last `U` between the
+/// parse and the `Y` that [`applies`] it.
+///
+/// `None` when no wake came between them, which is a redraw the loop
+/// drained behind another message's dispatch.
+pub(super) fn redraw_wake(records: &[TapRecord], parsed: TapRecord) -> Option<i64> {
+    let applied = applied(records, parsed)?;
+    records
+        .iter()
+        .filter(|r| r.tag == b'U' && r.nanos >= parsed.nanos && r.nanos <= applied)
+        .map(|r| r.nanos)
+        .max()
 }
 
 /// The terminal writes that landed after a keypress but before the redraw
