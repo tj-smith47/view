@@ -160,6 +160,12 @@ tasks:
       - bash scripts/qa-respawn-loop-cases.sh
       - bash scripts/record-gif-cases.sh
 
+  advisories:
+    desc: Fail on any open RustSec advisory, unsound or yanked crate in Cargo.lock (needs cargo-audit and the network)
+    # out of `ci`: it reads the advisory database from the network, and an
+    # advisory published overnight would fail a gate whose change is sound
+    cmd: cargo audit --deny warnings
+
   drift:sweep:
     desc: Perturb every recorded figure on the pages and in the shortfall ledger and require the drift check to catch each one
     # out of `ci`: it re-runs the whole drift check once per figure, which is

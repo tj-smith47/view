@@ -169,6 +169,33 @@ jobs:
         if: runner.os == 'Linux'
         run: task drift:sweep
 
+  # Its own job: an advisory published since the last push fails here and
+  # leaves the test legs readable.
+  advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up task runner
+        uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Check Cargo.lock against the advisory database
+        run: task advisories
+
   # crates/view-oracle/tests/clipboard_roundtrip.rs skips itself on any host
   # with no live display -- true of every other job in this workflow, whose
   # pty spawns strip DISPLAY on purpose (see that test's module doc). This
