@@ -82,6 +82,8 @@ pub struct SurfaceState {
     /// since a zoom fills its tabpage. Every record is read at each layout
     /// nvim reports, and a record for another tabpage is left as it is.
     pub(crate) zooms: Vec<ZoomRecord>,
+    /// [`Self::zoom_windows`] as the last frame's damage read it.
+    painted_zooms: Vec<u64>,
     /// The last layout nvim reported, which the next one is read against
     /// for a size the person gave a surface in nvim.
     pub(crate) last_report: Option<LayoutReport>,
@@ -210,6 +212,7 @@ impl Default for SurfaceState {
             layout_generation: 0,
             reported: 0,
             zooms: Vec::new(),
+            painted_zooms: Vec::new(),
             last_report: None,
             reshare: Vec::new(),
         }
@@ -383,6 +386,33 @@ impl SurfaceState {
             .filter(|record| record.stage == Zoom::Shown)
             .map(|record| record.win.0)
             .collect()
+    }
+
+    /// The window of each zoom the `window zoom` verb asked for, from the
+    /// press until nvim puts the layout back or answers with no zoom.
+    #[must_use]
+    pub fn zoom_windows(&self) -> Vec<u64> {
+        self.zooms.iter().map(|record| record.win.0).collect()
+    }
+
+    /// Whether [`Self::zoom_windows`] changed since the last frame's damage
+    /// was read. The frame painter draws a window too narrow for a frame
+    /// differently inside a zoom, and a zoom can start or end with no
+    /// window moving.
+    pub(crate) fn zoom_changed(&self) -> bool {
+        self.zooms
+            .iter()
+            .map(|record| record.win.0)
+            .ne(self.painted_zooms.iter().copied())
+    }
+
+    /// [`Self::zoom_changed`], and records the zooms as painted.
+    pub(crate) fn take_zoom_change(&mut self) -> bool {
+        let changed = self.zoom_changed();
+        if changed {
+            self.painted_zooms = self.zoom_windows();
+        }
+        changed
     }
 
     /// The generation `surface`'s last window-open carried.

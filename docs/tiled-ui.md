@@ -219,7 +219,15 @@ Three properties of that request shape the geometry:
   `win_viewport_margins`, and the height request carries it as a term.
 
 A slot narrower than 3 columns or shorter than 3 rows has no room to spare,
-so view leaves its grid at the slot size and draws the tile bare.
+so view leaves its grid at the slot size and draws no frame there. The slot,
+the separator column past it and the status row under it show the
+background. The window the cursor is in keeps its text. Every other such
+window shows as one line in the colour of an inactive frame: down the
+slot's first column, or along its first row when the slot is only too
+short. While `<Space>wz` has a window zoomed, the windows it squeezed show
+nothing at all. A zoom, `<C-w>|`, `<C-w>_`, a sidebar left narrower than 3
+columns and a small terminal all make such slots. The window's text shows
+again once the cursor moves into it or the windows are evened out.
 
 Gapless tiles need no room at all. The one cell between two windows is the
 cell nvim already paints its separator column and status row into, and view

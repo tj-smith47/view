@@ -1237,6 +1237,355 @@ fn the_status_row_on_the_grids_last_row_is_cleared() {
     );
 }
 
+/// One layout that leaves a gapped tile's slot too small for a frame, on
+/// the 80x24 fixture terminal.
+struct SubMinimum {
+    name: &'static str,
+    slots: Vec<Slot>,
+    /// The slot the cursor is in.
+    active: usize,
+    /// Whether the agent panel is docked right over the last slot.
+    docked: bool,
+}
+
+/// The layouts that leave a gapped tile's slot too small for a frame.
+fn sub_minimum_layouts() -> Vec<SubMinimum> {
+    let (width, height) = outer_grid(true, TILED_HEIGHT);
+    let rows = height - 1;
+    let gutter = agent_gutter((TILED_WIDTH, TILED_HEIGHT));
+    let layout = |name, slots, active, docked| SubMinimum {
+        name,
+        slots,
+        active,
+        docked,
+    };
+    vec![
+        // a zoom or `<C-w>|`: a sidebar and a neighbour squeezed to one
+        // column on either side of the window that fills the screen
+        layout(
+            "zoomed",
+            vec![
+                (0, 0, 1, rows),
+                (0, 2, width - 4, rows),
+                (0, width - 1, 1, rows),
+            ],
+            1,
+            false,
+        ),
+        // `<C-w>_`: the window above squeezed to one row
+        layout(
+            "squeezed-rows",
+            vec![(0, 0, width, 1), (2, 0, width, rows - 2)],
+            1,
+            false,
+        ),
+        // a sidebar left two columns wide beside a window evened out
+        layout(
+            "narrow-sidebar",
+            vec![(0, 0, 2, rows), (0, 3, width - 3, rows)],
+            1,
+            false,
+        ),
+        // a terminal so small no slot fits a frame: the cursor's own
+        // window keeps its text
+        layout("tiny", vec![(0, 0, 2, rows), (0, 3, 2, rows)], 0, false),
+        // the agent panel docked right leaves the last tile one or two
+        // columns short of its gutter: a slot wide enough for a frame,
+        // closed too narrow for one
+        layout(
+            "docked-one",
+            vec![
+                (0, 0, gutter - 2, rows),
+                (0, gutter - 1, width - gutter + 1, rows),
+            ],
+            0,
+            true,
+        ),
+        layout(
+            "docked-two",
+            vec![
+                (0, 0, gutter - 3, rows),
+                (0, gutter - 2, width - gutter + 2, rows),
+            ],
+            0,
+            true,
+        ),
+    ]
+}
+
+/// Whether slot `index` of a [`tiled_model`] has a frame drawn around it:
+/// a slot big enough for one, which no docked float closes too narrow.
+fn boxed(model: &Model, slots: &[Slot], index: usize) -> bool {
+    let (_, _, width, height) = slots[index];
+    model.look.frames((width, height), 0)
+        && model
+            .engine
+            .painted_grids()
+            .panes_in_z_order()
+            .into_iter()
+            .find(|pane| pane.id == GridId(LEFT + index as u64))
+            .is_some_and(|pane| model.tile_box(&pane).is_some())
+}
+
+/// The cells, as `(col, row)` on the screen, of the quiet line a slot
+/// with no frame and no cursor draws outside a zoom: down its first column
+/// where it is too narrow for a frame, along its first row where it is
+/// only too short.
+fn sliver_line(model: &Model, slot: Slot) -> Vec<(u16, u16)> {
+    let (row, col, width, height) = slot;
+    let offset = model.look.grid_offset();
+    if width < view_core::model::MIN_FRAMED_SLOT.0 || model.look.frames((width, height), 0) {
+        (row..row + height)
+            .map(|r| (col + offset, r + offset))
+            .collect()
+    } else {
+        (col..col + width)
+            .map(|c| (c + offset, row + offset))
+            .collect()
+    }
+}
+
+/// `layout`'s model with nvim's own cells drawn where view must cover
+/// them: a `~` fill in every window with no frame, its separator column
+/// right of every slot and a `<` status row under it.
+fn sub_minimum_model(layout: &SubMinimum) -> Model {
+    let slots = &layout.slots;
+    let mut model = tiled_model(true, TILED_HEIGHT, slots);
+    if layout.docked {
+        open_surface(
+            &mut model,
+            view_core::native::geometry::NativeSurface::Agent,
+            view_core::native::geometry::SurfacePlacement::Overlay,
+            view_core::native::geometry::Anchor::Right,
+            None,
+        );
+    }
+    let (grid_width, grid_height) = outer_grid(true, TILED_HEIGHT);
+    let mut events = Vec::new();
+    for (index, &(row, col, width, height)) in slots.iter().enumerate() {
+        let grid = LEFT + index as u64;
+        if !boxed(&model, slots, index) {
+            let inner = model.look.inner_request((width, height), 0);
+            let (fill_width, fill_height) = if inner == (0, 0) {
+                (width, height)
+            } else {
+                inner
+            };
+            for r in 0..fill_height {
+                events.push(line(grid, u64::from(r), &"~".repeat(fill_width.into()), 0));
+            }
+        }
+        if col + width < grid_width {
+            for r in row..row + height {
+                events.push(UiEvent::GridLine {
+                    grid: 1,
+                    row: u64::from(r),
+                    col_start: u64::from(col + width),
+                    cells: vec![GridCell {
+                        text: "│".to_string(),
+                        hl_id: ENGINE_SEPARATOR_HL,
+                        repeat: 1,
+                    }],
+                });
+            }
+        }
+        if row + height < grid_height {
+            events.push(UiEvent::GridLine {
+                grid: 1,
+                row: u64::from(row + height),
+                col_start: u64::from(col),
+                cells: vec![GridCell {
+                    text: "<".to_string(),
+                    hl_id: ENGINE_SEPARATOR_HL,
+                    repeat: u64::from(width),
+                }],
+            });
+        }
+    }
+    events.push(UiEvent::GridCursorGoto {
+        grid: LEFT + layout.active as u64,
+        row: 0,
+        col: 0,
+    });
+    events.push(UiEvent::Flush);
+    drive(&mut model, events);
+    model
+}
+
+/// Fails naming the first of nvim's cells that reached the screen outside
+/// every frame, and checks the quiet line of each slot with no frame and
+/// no cursor: drawn in the frame colour when `lined`, absent when not.
+fn assert_sub_minimum_screen(model: &Model, layout: &SubMinimum, lined: bool, what: &str) {
+    let (name, slots, active) = (layout.name, &layout.slots, layout.active);
+    let buf = tiled_frame(model);
+    let offset = model.look.grid_offset();
+    let inside = |index: usize, x: u16, y: u16| {
+        let (row, col, width, height) = slots[index];
+        (col + offset..col + offset + width).contains(&x)
+            && (row + offset..row + offset + height).contains(&y)
+    };
+    let lines: Vec<(u16, u16)> = (0..slots.len())
+        .filter(|&index| index != active && !boxed(model, slots, index))
+        .flat_map(|index| sliver_line(model, slots[index]))
+        .collect();
+    // the docked panel's own cells, its border among them, from its gutter
+    // to the screen's right edge
+    let float_from = model
+        .overlays()
+        .last()
+        .filter(|_| layout.docked)
+        .and_then(|open| model.overlay_gutter(open))
+        .map_or(buf.area.width, |gutter| gutter.col);
+    for y in 0..buf.area.height {
+        for x in 0..float_from {
+            let symbol = buf[(x, y)].symbol();
+            let framed_tile =
+                (0..slots.len()).any(|index| boxed(model, slots, index) && inside(index, x, y));
+            let active_text = symbol == "~" && inside(active, x, y);
+            let quiet_line = lined && lines.contains(&(x, y));
+            assert!(
+                framed_tile || active_text || quiet_line || !["~", "<", "│"].contains(&symbol),
+                "{name} {what}: nvim's {symbol:?} reached ({x}, {y}) outside every frame"
+            );
+        }
+    }
+    for &(x, y) in &lines {
+        let cell = &buf[(x, y)];
+        if lined {
+            assert!(
+                ["│", "─"].contains(&cell.symbol()) && cell.style().fg == rgb(VIEW_SEPARATOR_FG),
+                "{name} {what}: no quiet line at ({x}, {y}): {cell:?}"
+            );
+        } else {
+            assert_eq!(
+                cell.symbol(),
+                " ",
+                "{name} {what}: a line at ({x}, {y}) beside a zoom"
+            );
+        }
+    }
+    let (row, col, width, height) = slots[active];
+    if !boxed(model, slots, active) {
+        assert_eq!(
+            buf[(col + offset, row + offset)].symbol(),
+            "~",
+            "{name} {what}: the cursor's own window keeps its text"
+        );
+    } else if !layout.docked {
+        let origin = view_surface::grid_origin(model);
+        let pane = model
+            .engine
+            .painted_grids()
+            .panes_in_z_order()
+            .into_iter()
+            .find(|pane| pane.id == GridId(LEFT + active as u64))
+            .expect("the framed tile is placed");
+        let text = TILE_TEXT[active.min(TILE_TEXT.len() - 1)];
+        assert_eq!(
+            buf[(origin.1 + pane.origin.1, origin.0 + pane.origin.0)].symbol(),
+            &text[..1],
+            "{name} {what}: the framed tile's text at {width}x{height}"
+        );
+    }
+}
+
+/// A slot too small to frame shows none of nvim's own cells: its window
+/// text, the separator column beside it and the status row under it are
+/// all the background the tiles sit on. The window the cursor is in keeps
+/// its text, so what is typed there stays visible, and every other such
+/// window shows as a quiet line in the frame colour, so no window is open
+/// and unseen. It shipped showing the squeezed windows bare: a `~` column,
+/// nvim's separator and a `<` statusline mark in each bottom corner of a
+/// zoomed screen.
+#[test]
+fn a_slot_too_small_to_frame_shows_none_of_nvims_cells() {
+    for layout in sub_minimum_layouts() {
+        let model = sub_minimum_model(&layout);
+        assert_sub_minimum_screen(&model, &layout, true, "outside a zoom");
+    }
+}
+
+/// From the press of the `window zoom` verb until nvim puts the layout
+/// back, the windows too narrow for a frame show nothing at all, and the
+/// zoom starting or ending repaints the whole frame, since no window need
+/// move with it. A layout nvim answers with no zoom kept shows each
+/// one's quiet line again.
+#[test]
+fn the_windows_a_zoom_squeezes_show_no_line_while_it_stands() {
+    use view_core::msg::{Effect, RpcCall};
+    use view_core::native::placement::{LayoutReport, WindowReport};
+    let layouts = sub_minimum_layouts();
+    let layout = layouts
+        .iter()
+        .find(|layout| layout.name == "zoomed")
+        .expect("the zoomed layout");
+    let mut model = sub_minimum_model(layout);
+    let press = |model: &mut Model| {
+        let effects = update(
+            model,
+            Msg::FeatureInvoke {
+                generation: None,
+                feature: "window".to_string(),
+                verb: "zoom".to_string(),
+            },
+        );
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Rpc(RpcCall::ZoomWindow { generation, .. }) => Some(*generation),
+                _ => None,
+            })
+            .expect("the press asks nvim for a zoom")
+    };
+    let report = |generation: u64, zoom: u64| LayoutReport {
+        tab: 1,
+        generation,
+        zoom,
+        current: 1001,
+        focus: (20, 1),
+        windows: layout
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(index, &(row, col, width, height))| WindowReport {
+                win: 1000 + index as u64,
+                width,
+                height,
+                row,
+                col,
+                narrowest: width <= 1,
+                shortest: height <= 1,
+                frame: None,
+            })
+            .collect(),
+    };
+    let _ = model.take_paint_damage();
+    let generation = press(&mut model);
+    assert!(
+        model.take_paint_damage().full,
+        "the press repaints the whole frame"
+    );
+    assert_sub_minimum_screen(&model, layout, false, "asked");
+    let _ = update(&mut model, Msg::LayoutReported(report(generation, 1001)));
+    assert_eq!(model.surfaces.zoom_windows(), [1001], "the zoom stands");
+    assert_sub_minimum_screen(&model, layout, false, "zoomed");
+    let generation = press(&mut model);
+    assert_sub_minimum_screen(&model, layout, false, "asked back");
+    let _ = model.take_paint_damage();
+    model.dirty = false;
+    let _ = update(&mut model, Msg::LayoutReported(report(generation, 0)));
+    assert!(
+        model.dirty,
+        "a zoom ending on a report no flush follows asks for a frame"
+    );
+    assert!(
+        model.take_paint_damage().full,
+        "a zoom ending with no window moved repaints the whole frame"
+    );
+    assert!(model.surfaces.zoom_windows().is_empty(), "the zoom ended");
+    assert_sub_minimum_screen(&model, layout, true, "put back");
+}
+
 /// The grid a float's own text arrives in, and the box it draws around
 /// itself: an LSP hover or a completion menu wider than the window it
 /// opened from paints its border into its own grid.
@@ -4910,7 +5259,9 @@ fn agent_gutter(size: (u16, u16)) -> u16 {
 }
 
 /// A tile the agent panel leaves one or two columns of, too few for a
-/// frame, is drawn with none: no corner and no border beside the gutter.
+/// frame, is drawn with none: no corner and no border beside the gutter,
+/// only the quiet line down its first column that marks a window too
+/// narrow for a frame.
 #[test]
 fn a_tile_the_docked_float_leaves_too_narrow_draws_no_frame() {
     let size = (80, 24);
@@ -4947,8 +5298,13 @@ fn a_tile_the_docked_float_leaves_too_narrow_draws_no_frame() {
         for c in col..gutter {
             for r in origin_row..origin_row + grid_height - 1 {
                 let symbol = buf[(origin_col + c, r)].symbol().to_string();
+                let glyphs = if c == col {
+                    "╭╮╰╯─"
+                } else {
+                    "╭╮╰╯│─"
+                };
                 assert!(
-                    !"╭╮╰╯│─".contains(symbol.as_str()),
+                    !glyphs.contains(symbol.as_str()),
                     "{kept} columns kept: a frame glyph {symbol:?} at ({c}, {r})"
                 );
             }

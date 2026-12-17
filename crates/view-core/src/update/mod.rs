@@ -272,6 +272,11 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
     effects.extend(browser::resize(model));
     effects.extend(browser::follow_scheme(model));
     effects.extend(browser::settle_hints(model));
+    // nvim answers a press typed on the command line after its redraw, so
+    // a zoom can start or end on a message no flush follows
+    if model.surfaces.zoom_changed() {
+        model.dirty = true;
+    }
     effects
 }
 

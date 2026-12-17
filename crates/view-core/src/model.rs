@@ -1451,21 +1451,24 @@ impl Model {
     /// sees every input a composite reads: every visible pane's own changed
     /// rows (`crate::grid::registry::GridRegistry::take_damage`), the
     /// highlight table behind every cell's resolved style, and the
-    /// statusline segments. A highlight change has no rows of its own -- it
-    /// can restyle the whole screen at once -- so it collapses to
-    /// whole-frame damage. A segment change has rows under tiles, where
-    /// every frame's own edge carries the segments, and none under
-    /// `panes = "nvim"`, where the bar is a layer of its own. Draining a
+    /// statusline segments, and the zooms the `window zoom` verb asked for.
+    /// A highlight change has no rows of its own -- it can restyle the
+    /// whole screen at once -- so it collapses to whole-frame damage, and
+    /// so does a zoom starting or ending, which changes how every window
+    /// too narrow for a frame is drawn. A segment change has rows under
+    /// tiles, where every frame's own edge carries the segments, and none
+    /// under `panes = "nvim"`, where the bar is a layer of its own. Draining a
     /// paint input anywhere else would clip a frame against a subset of
     /// what it paints from, which is why `crate::grid::Grid::take_dirty`
     /// is crate-private.
     #[must_use]
     pub fn take_paint_damage(&mut self) -> crate::grid::GridDamage {
-        // all three drained unconditionally: a change left in any tracker
+        // all four drained unconditionally: a change left in any tracker
         // would resurface as damage on some later frame that no longer
         // needs it
         let hl_changed = self.engine.hl.take_dirty();
         let segments_changed = self.engine.statusline.take_dirty();
+        let zoom_changed = self.surfaces.take_zoom_change();
         let edges = if segments_changed && self.look.panes == Panes::Tiles {
             self.engine.grids.window_edge_rows(self.look)
         } else {
@@ -1480,7 +1483,7 @@ impl Model {
         if !grid.full {
             grid.rows.extend(edges);
         }
-        if hl_changed {
+        if hl_changed || zoom_changed {
             crate::grid::GridDamage::full()
         } else {
             grid

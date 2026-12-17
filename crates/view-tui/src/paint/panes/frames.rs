@@ -15,7 +15,7 @@ use ratatui::style::Style;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use view_core::grid::registry::{GridId, Pane, GLOBAL_GRID};
-use view_core::model::{Look, Model, Panes, TileKind, WindowStatus};
+use view_core::model::{Look, Model, Panes, TileKind, WindowStatus, MIN_FRAMED_SLOT};
 use view_core::native::geometry::{Anchor, NativeSurface};
 use view_core::native::statusline::StatuslineState;
 use view_core::native::surfaces::{view_draws, Surface};
@@ -91,6 +91,9 @@ pub(crate) fn paint_frames(
     if look.gaps {
         let tiles = panes.iter().filter(|pane| is_tile(pane) && framed(pane));
         clear_bare(tiles, gap, area, foot, damage, buf);
+        clear_unframed(
+            model, panes, look, active, borders, quiet, gap, area, foot, damage, buf,
+        );
         paint_gapped(
             model, panes, look, active, borders, quiet, accent, area, damage, buf,
         );
@@ -592,6 +595,106 @@ fn clear_bare<'a>(
             buf,
         );
     }
+}
+
+/// Clears every gapped tile whose slot is too small for a frame to the
+/// background the tiles sit on: the slot itself, the separator column past
+/// it and the status row under it. The tile the cursor is in keeps its
+/// text, so what is typed there stays visible. Outside a zoom the
+/// `window zoom` verb asked for, every other such tile draws a line in
+/// the inactive frame colour down its first column, or along its first
+/// row where it is only too short, so no window is open and unseen.
+///
+/// A slot reaches this however nvim made it small: a zoom, `<C-w>|` or
+/// `<C-w>_`, a sidebar left narrower than a frame, a docked float closing a
+/// tile short, or a terminal too small for any frame. nvim draws such a
+/// window as it would without view, and its `~` fill, separator and
+/// truncated statusline are no part of a tile.
+#[allow(clippy::too_many_arguments)]
+fn clear_unframed(
+    model: &Model,
+    panes: &[Pane],
+    look: Look,
+    active: Option<GridId>,
+    borders: BorderSet,
+    quiet: Style,
+    gap: Style,
+    area: Rect,
+    foot: u16,
+    damage: &Damage,
+    buf: &mut Buffer,
+) {
+    // the complement of the tiles `paint_gapped` draws a frame around, so
+    // every tile is either framed or cleared
+    let unframed =
+        |pane: &&Pane| is_tile(pane) && !(framed(pane) && gapped_box(model, look, pane).is_some());
+    let mut zoomed = None;
+    for pane in panes.iter().filter(unframed) {
+        let (row, col, width, height) = pane.slot;
+        let under = u16::from(row.saturating_add(height) < foot);
+        let end = col.saturating_add(width);
+        if active == Some(pane.id) {
+            clear(
+                row,
+                end,
+                1,
+                height.saturating_add(under),
+                gap,
+                area,
+                damage,
+                buf,
+            );
+            clear(
+                row.saturating_add(height),
+                col,
+                width,
+                under,
+                gap,
+                area,
+                damage,
+                buf,
+            );
+            continue;
+        }
+        let rows = height.saturating_add(under);
+        clear(
+            row,
+            col,
+            width.saturating_add(1),
+            rows,
+            gap,
+            area,
+            damage,
+            buf,
+        );
+        if *zoomed.get_or_insert_with(|| zoom_on_screen(model, panes)) {
+            continue;
+        }
+        // a docked float closes a tile's filled box short of the slot, so
+        // the narrower of the two is the width that shows
+        if width.min(pane.filled.2) < MIN_FRAMED_SLOT.0 {
+            for r in row..row.saturating_add(height) {
+                put(r, col, borders.vertical, quiet, area, damage, buf);
+            }
+        } else {
+            for c in col..end {
+                put(row, c, borders.horizontal, quiet, area, damage, buf);
+            }
+        }
+    }
+}
+
+/// Whether a zoom the `window zoom` verb asked for stands on screen: its
+/// window is one of the tiles in `panes`.
+fn zoom_on_screen(model: &Model, panes: &[Pane]) -> bool {
+    let zoomed = model.surfaces.zoom_windows();
+    let grids = model.engine.painted_grids();
+    !zoomed.is_empty()
+        && panes.iter().filter(|pane| is_tile(pane)).any(|pane| {
+            grids
+                .window_handle(pane.id)
+                .is_some_and(|win| zoomed.contains(&win.0))
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
