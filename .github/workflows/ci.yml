@@ -71,7 +71,8 @@ jobs:
           ENGINE_PIN=$(cat .engine-pin)
           TEMP_DIR=$(cygpath -u "$RUNNER_TEMP")
           curl -fsSL --retry 5 -o "$TEMP_DIR/nvim-win64.zip" "https://github.com/neovim/neovim/releases/download/${ENGINE_PIN}/nvim-win64.zip"
-          unzip -q "$TEMP_DIR/nvim-win64.zip" -d "$TEMP_DIR"
+          # Windows' own tar reads a zip; the runner's Git Bash ships no unzip.
+          "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$TEMP_DIR/nvim-win64.zip" -C "$TEMP_DIR"
           # cygpath back to a Windows path: this step runs under Git Bash,
           # whose paths (/d/a/...) only other bash steps can resolve.
           # CreateProcessW cannot, so a test that spawns nvim through the
@@ -106,7 +107,9 @@ jobs:
           }
           echo "$sum  $asset" | sha256 -c -
           case "$asset" in
-            (*.zip) unzip -q -d "shellcheck-${SHELLCHECK_PIN}" "$asset" ;;
+            (*.zip)
+              mkdir -p "shellcheck-${SHELLCHECK_PIN}"
+              "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$asset" -C "shellcheck-${SHELLCHECK_PIN}" ;;
             (*) tar xJf "$asset" ;;
           esac
           "$PWD/shellcheck-${SHELLCHECK_PIN}/shellcheck" --version | tr -d '\r' | grep -Fx "version: ${SHELLCHECK_PIN#v}"

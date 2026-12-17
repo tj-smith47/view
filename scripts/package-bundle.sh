@@ -59,7 +59,9 @@ engine_prefix() {
   mkdir -p "$workdir"
   curl -fsSL --retry 5 -o "$workdir/$asset" "$url"
   case "$asset" in
-    (*.zip) unzip -q "$workdir/$asset" -d "$workdir" ;;
+    # The zip asset is the Windows engine, unpacked on a Windows host whose
+    # Git Bash ships no unzip; Windows' own tar reads the container.
+    (*.zip) "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$workdir/$asset" -C "$workdir" ;;
     (*) tar xzf "$workdir/$asset" -C "$workdir" ;;
   esac
   # A glob rather than `find | head`: closing the pipe on the first match
