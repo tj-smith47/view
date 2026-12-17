@@ -2867,6 +2867,24 @@ mod tests {
         assert_eq!(added, vec!["new.rs +1 -0", "+x"]);
     }
 
+    /// The stat beside a proposed file is moved whole by the panel's word
+    /// wrap at every width, and never leaves a `-` at the end of a row with
+    /// its count on the next.
+    #[test]
+    fn a_diff_stat_is_never_split_by_the_panels_wrap() {
+        let rows = diff_preview("view-ai-stub-diff.txt", Some("a\n"), "b\n");
+        assert_eq!(rows[0], "view-ai-stub-diff.txt +1 -1");
+        for width in 5..=40 {
+            let wrapped = view_core::native::text::wrap_line(&rows[0], width);
+            assert!(
+                wrapped
+                    .iter()
+                    .all(|row| row.contains("+1") == row.contains("-1")),
+                "at {width}: {wrapped:?}"
+            );
+        }
+    }
+
     /// The panel is titled with the agent's `agentInfo.title`, else its
     /// `agentInfo.name`, and with nothing from the agent when it sends
     /// neither.

@@ -861,7 +861,14 @@ impl AiPanelState {
                     self.display_path(&queued.path)
                 ))]);
             }
-            view = view.with_review(rows);
+            // the overlay gives header rows priority over the transcript, so
+            // a wrapped summary costs transcript rows and loses no words
+            let room = header_width(panel_width).max(1);
+            view = view.with_review(
+                rows.iter()
+                    .flat_map(|row| crate::native::text::wrap_spans(row, room))
+                    .collect(),
+            );
         }
         if let Some(message) = &self.local_error {
             let hint = if has_keyboard {
@@ -3354,5 +3361,46 @@ mod tests {
         assert_eq!(back, was_back);
         assert_eq!(*front.row_starts.borrow(), vec![3]);
         assert_eq!(front.row_width.get(), 7);
+    }
+
+    /// The review's rows wrap at the panel's width with every word whole:
+    /// a narrow panel shows the whole summary and the whole queued line.
+    #[test]
+    fn the_review_rows_wrap_between_words_on_a_narrow_panel() {
+        let mut panel = AiPanelState::new();
+        panel.set_workspace(PathBuf::from("/w"), None);
+        panel.pending_diff = Some(DiffReviewState::new(
+            1,
+            PathBuf::from("/w/view-ai-stub-diff.txt"),
+            1,
+            Vec::new(),
+        ));
+        panel.pending_diff_next = Some(DiffReviewState::new(
+            2,
+            PathBuf::from("/w/view-ai-stub-diff.txt"),
+            2,
+            Vec::new(),
+        ));
+        let texts = |view: &AiPanelView| -> Vec<String> {
+            view.review
+                .iter()
+                .map(|row| row.iter().map(|span| span.text.as_str()).collect())
+                .collect()
+        };
+        let whole = texts(&panel.view(40, 400, true)).join(" ");
+        assert!(
+            whole.contains("view-ai-stub-diff.txt is queued and opens when this review ends"),
+            "{whole}"
+        );
+        for panel_width in [30_usize, 36, 50] {
+            let rows = texts(&panel.view(40, panel_width, true));
+            let room = header_width(panel_width);
+            assert!(
+                rows.iter()
+                    .all(|row| usize::from(crate::native::text::text_width(row)) <= room),
+                "at {panel_width}: {rows:?}"
+            );
+            assert_eq!(rows.join(" "), whole, "at {panel_width}");
+        }
     }
 }

@@ -450,16 +450,20 @@ pub fn agent_word(panel: &AiPanelState, enabled: bool, trusted: bool) -> &'stati
     }
 }
 
-/// The agent word with every agent session counted: [`agent_word`] while
-/// one runs, else the word of the most urgent of them.
+/// The agent word with every agent session counted: the word of the most
+/// urgent of them, at any number of agents, or empty with the agent turned
+/// off.
+///
+/// The word is [`crate::native::fleet::attention`]'s, the one the agent
+/// list draws, so the pill and the list never name one agent two ways.
 #[must_use]
 pub fn fleet_word(model: &Model) -> &'static str {
-    let fleet = model.fleet();
     let panel = model.ai_panel();
-    if fleet.count() == 1 || !model.ai_enabled {
-        return agent_word(panel, model.ai_enabled, model.ai_trusted);
+    if !model.ai_enabled {
+        return agent_word(panel, false, model.ai_trusted);
     }
-    fleet
+    model
+        .fleet()
         .most_urgent(panel, &|agent| model.review_path_of(agent).is_some())
         .word()
 }
@@ -1109,32 +1113,82 @@ mod tests {
         assert_eq!(shown_agent(&model), AGENT_WAITING);
     }
 
+    /// The agent turned off draws no word, at one agent and at two.
     #[test]
-    fn the_pill_with_one_agent_reads_as_before() {
+    fn the_agent_turned_off_draws_no_word() {
         let mut model = Model::with_term_size(80, 24);
         model.ai_trusted = true;
-        for (turn, session) in [(false, None), (true, Some("s"))] {
-            model.ai_panel_mut().turn_in_flight = turn;
-            model.ai_panel_mut().session_id = session.map(str::to_string);
-            for enabled in [false, true] {
-                model.ai_enabled = enabled;
-                assert_eq!(
-                    fleet_word(&model),
-                    agent_word(model.ai_panel(), model.ai_enabled, model.ai_trusted)
-                );
-            }
-        }
-        model.ai_enabled = true;
-        model.ai_panel_mut().unread_turn = true;
-        assert_eq!(
-            fleet_word(&model),
-            agent_word(model.ai_panel(), true, true),
-            "one agent never reads done"
-        );
         model.ai_enabled = false;
+        model.ai_panel_mut().turn_in_flight = true;
+        model.ai_panel_mut().unread_turn = true;
+        assert_eq!(fleet_word(&model), "");
         let _ = model
             .fleet_mut()
             .add(crate::native::ai_panel::AiPanelState::new());
         assert_eq!(fleet_word(&model), "", "the agent turned off draws no word");
+    }
+
+    /// The one agent left reads waiting while its change is under review,
+    /// as its row in the agent list does: the pill and the list share one
+    /// definition of waiting.
+    #[test]
+    fn the_pill_reads_waiting_while_the_one_agents_change_is_reviewed() {
+        let mut model = Model::with_term_size(80, 24);
+        model.ai_trusted = true;
+        model.ai_enabled = true;
+        model.ai_panel_mut().session_id = Some("s".to_string());
+        assert_eq!(shown_agent(&model), "");
+        let agent = model.fleet().focused();
+        model.ai_panel_mut().pending_diff = Some(
+            crate::native::ai_panel::DiffReviewState::new(
+                1,
+                std::path::PathBuf::from("/w/a.rs"),
+                1,
+                Vec::new(),
+            )
+            .with_agent(agent),
+        );
+        assert_eq!(fleet_word(&model), AGENT_WAITING);
+        assert_eq!(shown_agent(&model), AGENT_WAITING);
+        let row = &model.agent_rows()[0];
+        assert_eq!(row.attention.word(), shown_agent(&model), "{row:?}");
+    }
+
+    /// With one agent the pill names every attention state the way that
+    /// agent's row in the list does, idle drawn as nothing.
+    #[test]
+    fn one_agent_reads_the_same_on_the_pill_and_in_the_list() {
+        use crate::native::fleet::AgentAttention;
+        type Set = fn(&mut AiPanelState);
+        let states: [(AgentAttention, Set); 5] = [
+            (AgentAttention::Blocked, |panel| {
+                panel.pending_permission = Some(crate::native::ai_panel::PermissionPrompt::new(
+                    1,
+                    "call-1",
+                    None,
+                    None,
+                    Vec::new(),
+                ));
+            }),
+            (AgentAttention::Crashed, |panel| {
+                panel.local_error = Some("gone".to_string());
+            }),
+            (AgentAttention::Done, |panel| panel.unread_turn = true),
+            (AgentAttention::Working, |panel| panel.turn_in_flight = true),
+            (AgentAttention::Idle, |_| {}),
+        ];
+        for (attention, set) in states {
+            let mut model = Model::with_term_size(80, 24);
+            model.ai_trusted = true;
+            model.ai_enabled = true;
+            set(model.ai_panel_mut());
+            let row = &model.agent_rows()[0];
+            assert_eq!(row.attention, attention, "{row:?}");
+            let listed = match row.attention.word() {
+                AGENT_IDLE => "",
+                word => word,
+            };
+            assert_eq!(shown_agent(&model), listed, "{attention:?}");
+        }
     }
 }

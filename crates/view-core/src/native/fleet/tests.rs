@@ -890,14 +890,56 @@ fn a_file_past_the_rows_width_keeps_its_end() {
         line(12 + 26 + 6),
         "2  waiting  src/deep/nested/wire.rs:42  Edit"
     );
-    assert_eq!(
-        line(12 + 26),
-        "2  waiting  src/deep/nested/wire.rs:42  Edit"
-    );
-    assert_eq!(line(12 + 25), "2  waiting  …c/deep/nested/wire.rs:42  Edit");
-    assert_eq!(line(12 + 14), "2  waiting  …ed/wire.rs:42  Edit");
-    assert_eq!(line(12), "2  waiting    Edit");
-    assert_eq!(line(0), "2  waiting    Edit");
+    // past the row's width the question gives way, so the edge never cuts
+    // into the file
+    assert_eq!(line(12 + 26 + 3), "2  waiting  src/deep/nested/wire.rs:42");
+    assert_eq!(line(12 + 26), "2  waiting  src/deep/nested/wire.rs:42");
+    assert_eq!(line(12 + 25), "2  waiting  …c/deep/nested/wire.rs:42");
+    assert_eq!(line(12 + 14), "2  waiting  …ed/wire.rs:42");
+    assert_eq!(line(12), "2  waiting  ");
+    assert_eq!(line(0), "2  waiting  ");
+}
+
+/// A question is shown only where its first word and the mark after it
+/// fit beside the file; a shorter fragment is left out.
+#[test]
+fn a_question_shorter_than_its_first_word_is_left_out() {
+    let row = AgentRow {
+        id: AgentId(1),
+        attention: AgentAttention::Blocked,
+        place: "src/deep/nested/wire.rs:42".to_owned(),
+        detail: "Permission requested".to_owned(),
+        edge: 0,
+    };
+    let line = |width| -> String {
+        row_spans(&row, width)
+            .into_iter()
+            .map(|span| span.text)
+            .collect()
+    };
+    let bare = "2  waiting  src/deep/nested/wire.rs:42";
+    for extra in 0..14 {
+        assert_eq!(line(12 + 26 + extra), bare, "at +{extra}");
+    }
+    assert_eq!(line(12 + 26 + 14), format!("{bare}  Permission requested"));
+}
+
+/// A file kept from its end keeps its whole name wherever the room holds
+/// it, and a name wider than the room keeps its start.
+#[test]
+fn a_kept_file_keeps_its_name() {
+    let place = "~/proj/view-ai-stub-diff.txt";
+    assert_eq!(keep_tail(place, 40), place);
+    assert_eq!(keep_tail(place, 23), "…/view-ai-stub-diff.txt");
+    assert_eq!(keep_tail(place, 22), "…view-ai-stub-diff.txt");
+    assert_eq!(keep_tail(place, 21), "view-ai-stub-diff.txt");
+    assert_eq!(keep_tail(place, 16), "view-ai-stub-di…");
+    assert_eq!(keep_tail(place, 4), "vie…");
+    assert_eq!(keep_tail(place, 1), "");
+    for room in 0..=40_u16 {
+        let kept = keep_tail(place, room);
+        assert!(text_width(&kept) <= room, "at {room}: {kept:?}");
+    }
 }
 
 #[test]

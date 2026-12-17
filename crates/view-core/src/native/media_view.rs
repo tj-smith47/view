@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::model::LiveFrame;
-use crate::native::text::{cut_before_mark, text_width, TRUNCATION_MARK};
+use crate::native::text::{cut_with_mark, text_width};
 use crate::native::views::{Span, StyleRole};
 
 /// Process-wide, so an answer for a run a closed tile started never matches
@@ -221,14 +221,15 @@ impl MediaViewState {
 }
 
 /// `text` whole when it fits in `budget` cells, else cut with
-/// [`TRUNCATION_MARK`] to fit, or `None` when not one cell of it fits.
+/// [`TRUNCATION_MARK`](super::text::TRUNCATION_MARK) to fit, or `None` when
+/// not one cell of it fits.
 fn fit(text: &str, budget: u16) -> Option<String> {
     let cells = text_width(text);
     if cells <= budget {
         return (cells > 0).then(|| text.to_owned());
     }
-    let (kept, kept_cells) = cut_before_mark(text, cells, budget);
-    (kept_cells > 0).then(|| format!("{kept}{TRUNCATION_MARK}"))
+    let kept = cut_with_mark(text, budget);
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// `ms` as a clock reads it: minutes and seconds, with the hours in front

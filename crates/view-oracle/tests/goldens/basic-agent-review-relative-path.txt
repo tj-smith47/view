@@ -2,7 +2,7 @@
   + Stub ------------------------------------+
   | Review src/main.rs: hunk 1/1, 1 open     |
   | ~/.cache/scratch.txt is queued and opens |
-  |                                          |
+  | when this review ends                    |
   |                                          |
   | ---------------------------------------- |
   | >                                        |

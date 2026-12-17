@@ -1105,10 +1105,13 @@ pub struct PromptFit {
 
 /// `row` with [`TRUNCATION_MARK`](super::text::TRUNCATION_MARK) as its
 /// last cell, dropping as much of its end as the mark needs to stay within
-/// `width` cells.
+/// `width` cells, as [`super::text::cut_with_mark`] places it.
 fn ending_in_mark(row: &str, width: u16) -> String {
-    let (kept, _) = super::text::cut_before_mark(row, super::text::text_width(row), width.max(1));
-    format!("{kept}{}", super::text::TRUNCATION_MARK)
+    let kept = super::text::cut_with_mark(row, width.max(1));
+    if kept.is_empty() {
+        return super::text::TRUNCATION_MARK.to_string();
+    }
+    kept
 }
 
 /// One command in a [`PaletteView`]: what it is called and the keys that
@@ -1414,7 +1417,7 @@ mod tests {
             (3, inline, false, &["one two t…"]),
             (4, inline, true, &["one two t…"]),
             (5, inline, true, &["one two", "three fou…"]),
-            (6, inline, true, &["one two", "three four", "five six…"]),
+            (6, inline, true, &["one two", "three four", "five six …"]),
             (
                 7,
                 inline,
@@ -1467,8 +1470,8 @@ mod tests {
         assert_eq!(view.rows_at(20), 7);
         let inline = PromptChoices::Inline;
         let expected: [(u16, PromptChoices, bool, &[&str]); 5] = [
-            (3, inline, false, &["one two three four…"]),
-            (4, inline, true, &["one two three four…"]),
+            (3, inline, false, &["one two three four …"]),
+            (4, inline, true, &["one two three four …"]),
             (5, inline, true, &["one two three four", "five six seven"]),
             (6, inline, true, &["one two three four", "five six seven"]),
             (
@@ -1573,7 +1576,7 @@ mod tests {
             assert_eq!(fit.message.len(), room.min(4), "height {height}");
             assert_eq!(fit.rule, room > 4, "height {height}");
             if room == 1 {
-                assert_eq!(fit.message, ["one two…"], "height {height}");
+                assert_eq!(fit.message, ["one two …"], "height {height}");
             }
         }
     }

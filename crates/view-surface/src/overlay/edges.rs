@@ -1,7 +1,7 @@
 //! The frame's top and bottom rows, and the names set into them.
 
 use unicode_width::UnicodeWidthChar;
-use view_core::native::text::{cut_before_mark, text_width, TRUNCATION_MARK};
+use view_core::native::text::{cut_with_mark, text_width};
 use view_core::native::views::{Span, StyleRole};
 
 use super::{cells, clip_spans, push_run, sanitize_spans, sanitized, take_cells, BorderSet};
@@ -66,9 +66,10 @@ pub const fn title_cells(width: u16) -> (u16, u16) {
 ///
 /// Degrades in steps rather than in one drop to nothing: the whole title
 /// while it fits, otherwise the longest prefix of it that leaves room for
-/// [`TRUNCATION_MARK`], and where not one glyph of the title survives that
-/// cut, its first word alone -- whole, so it reads as a name rather than as
-/// a word broken off mid-syllable. Empty, and only then, when no form of
+/// the truncation mark (a space clear of a word kept whole), and where not
+/// one glyph of the title survives that cut, its first word alone -- whole,
+/// so it reads as a name rather than as a word broken off mid-syllable.
+/// Empty, and only then, when no form of
 /// the title fits at all, which is the one case the caller draws an
 /// anonymous edge for.
 ///
@@ -84,10 +85,9 @@ pub const fn title_cells(width: u16) -> (u16, u16) {
 /// nothing but zero-width marks is no name, and the two blank columns are
 /// not worth spending on it.
 ///
-/// One forward pass over the title, whichever tier answers: the cut walks
-/// back off the end of the prefix the first pass already measured rather
-/// than measuring the title again, and the label is measured once more,
-/// at most `budget + 2` cells. This is on the layout pass every framed
+/// A whole title is measured in one forward pass; a cut one takes at most
+/// two more over the prefix that fits, and the label is measured once
+/// more, at most `budget + 2` cells. This is on the layout pass every framed
 /// overlay takes every frame, and the panel's own share of a common
 /// terminal is in the cut tier.
 pub(super) fn title_label(title: &str, budget: u16) -> (String, u16) {
@@ -97,15 +97,15 @@ pub(super) fn title_label(title: &str, budget: u16) -> (String, u16) {
     if title.chars().all(|ch| ch.width() == Some(0)) {
         return (String::new(), 0);
     }
-    let (kept, kept_cells) = take_cells(title, budget);
+    let (kept, _) = take_cells(title, budget);
     // what came back is a prefix, so equal byte lengths mean nothing was
     // cut -- the whole title fit
     if kept.len() == title.len() {
         return measured(format!(" {title} "));
     }
-    let (kept, kept_cells) = cut_before_mark(&kept, kept_cells, budget);
-    if kept_cells > 0 {
-        return measured(format!(" {kept}{TRUNCATION_MARK} "));
+    let marked = cut_with_mark(title, budget);
+    if !marked.is_empty() {
+        return measured(format!(" {marked} "));
     }
     match title.split_whitespace().next().map(|w| (w, cells(w))) {
         // a word can measure a cell wide and still be only a mark (the same

@@ -8,7 +8,7 @@
 //! that goes wrong.
 
 use unicode_segmentation::{Graphemes, UnicodeSegmentation};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use super::views::Span;
 
@@ -111,56 +111,156 @@ pub fn group_width(group: &[Span]) -> u16 {
 /// The glyph a cut text ends with, so a shortened one reads as cut.
 pub const TRUNCATION_MARK: char = '…';
 
-/// The longest prefix of `text` that leaves room for [`TRUNCATION_MARK`]
-/// within `budget` cells and ends in no whitespace, and the cells that
-/// prefix takes.
-///
-/// `cells` is `text`'s [`text_width`]: the cut subtracts each cluster it
-/// drops by [`cluster_width`], so a count taken any other way describes a
-/// prefix other than the one returned.
-#[must_use]
-pub fn cut_before_mark(text: &str, cells: u16, budget: u16) -> (&str, u16) {
-    let mark_cells = u16::try_from(TRUNCATION_MARK.width().unwrap_or(1)).unwrap_or(1);
-    let mut end = text.len();
-    let mut cells = cells;
-    let mut back = clusters(text);
-    while let Some(last) = back.next_back() {
-        // a space before the mark reads as a gap in the text
-        if cells.saturating_add(mark_cells) <= budget && !last.trim().is_empty() {
+/// The longest prefix of `text` that fits in `room` cells.
+fn prefix(text: &str, room: u16) -> &str {
+    let mut end = 0_usize;
+    let mut used = 0_u16;
+    for cluster in clusters(text) {
+        used = used.saturating_add(cluster_width(cluster));
+        if used > room {
             break;
         }
-        end = end.saturating_sub(last.len());
-        cells = cells.saturating_sub(cluster_width(last));
+        end = end.saturating_add(cluster.len());
     }
-    (text.get(..end).unwrap_or_default(), cells)
+    text.get(..end).unwrap_or_default()
+}
+
+/// `text` cut to end in [`TRUNCATION_MARK`] within `budget` cells, for a
+/// text that runs on past what is shown. The mark follows a word cut short
+/// directly and stands a space clear of a word kept whole, so it never sits
+/// against text that is whole. Empty when no visible cell fits.
+#[must_use]
+pub fn cut_with_mark(text: &str, budget: u16) -> String {
+    let room = budget.saturating_sub(text_width(&TRUNCATION_MARK.to_string()));
+    for room in [room, room.saturating_sub(1)] {
+        let head = prefix(text, room);
+        let kept = head.trim_end();
+        if kept.is_empty() {
+            continue;
+        }
+        let rest = text.get(head.len()..).unwrap_or_default();
+        let whole = kept.len() < head.len() || rest.chars().next().is_none_or(char::is_whitespace);
+        if !whole {
+            return format!("{kept}{TRUNCATION_MARK}");
+        }
+        if text_width(kept).saturating_add(2) <= budget {
+            return format!("{kept} {TRUNCATION_MARK}");
+        }
+    }
+    String::new()
+}
+
+/// The end of `text` that fits in `room` cells, led by [`TRUNCATION_MARK`]
+/// when it is cut, or empty when not even the mark fits. The mark stands a
+/// space clear of a first word kept whole, as [`cut_with_mark`] places it.
+#[must_use]
+pub fn keep_end(text: &str, room: u16) -> String {
+    if text_width(text) <= room {
+        return text.to_owned();
+    }
+    let mut cells = text_width(&TRUNCATION_MARK.to_string());
+    let mut start = text.len();
+    for cluster in clusters(text).rev() {
+        let next = cells.saturating_add(cluster_width(cluster));
+        if next > room {
+            break;
+        }
+        cells = next;
+        start = start.saturating_sub(cluster.len());
+    }
+    if cells > room {
+        return String::new();
+    }
+    let tail = text.get(start..).unwrap_or_default();
+    let before = text.get(..start).unwrap_or_default();
+    if !before.ends_with(char::is_whitespace) && !tail.starts_with(char::is_whitespace) {
+        return format!("{TRUNCATION_MARK}{tail}");
+    }
+    let tail = tail.trim_start();
+    if text_width(tail).saturating_add(2) <= room {
+        return format!("{TRUNCATION_MARK} {tail}");
+    }
+    // no room for the space: the tail gives up its first cell, which cuts
+    // that word, or leaves the next one whole with room for the space
+    let rest = clusters(tail)
+        .next()
+        .and_then(|first| tail.get(first.len()..))
+        .unwrap_or_default();
+    if rest.starts_with(char::is_whitespace) {
+        format!("{TRUNCATION_MARK} {}", rest.trim_start())
+    } else {
+        format!("{TRUNCATION_MARK}{rest}")
+    }
+}
+
+/// Whether the space at byte `at` of `line` joins a diff stat's two counts,
+/// `+N -M`, which a wrap moves as one word.
+fn joins_stat(line: &str, at: usize) -> bool {
+    let counts = |token: Option<&str>| {
+        token.is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let before = line.get(..at).and_then(|s| s.rsplit(' ').next());
+    let after = line
+        .get(at.saturating_add(1)..)
+        .and_then(|s| s.split(' ').next());
+    counts(before.and_then(|t| t.strip_prefix('+')))
+        && counts(after.and_then(|t| t.strip_prefix('-')))
 }
 
 /// One line broken into rows of at most `width` cells: at the last space
-/// that fits, and at the cell where a word is wider than the row. A line
-/// keeps at least one row, so an empty line stays a row.
+/// that fits, and at the cell where a word is wider than the row. A diff
+/// stat (`+1 -1`) counts as one word. A line keeps at least one row, so an
+/// empty line stays a row.
 #[must_use]
 pub fn wrap_line(line: &str, width: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     let mut used = 0_usize;
+    // where the last row starts in `line`: every row is the run of `line`
+    // from here to the cluster being placed
+    let mut row_start = 0_usize;
+    let mut at = 0_usize;
     for cluster in clusters(line) {
         let cells = usize::from(cluster_width(cluster));
+        let here = at;
+        at = at.saturating_add(cluster.len());
         if used > 0 && used.saturating_add(cells) > width {
-            if cluster == " " {
+            if cluster == " " && !joins_stat(line, here) {
                 rows.push(String::new());
+                row_start = at;
                 used = 0;
                 continue;
             }
             // the unfinished word moves down with the break, and the space
             // before it goes, since a row ending in one reads as nothing
             let carried = rows.last_mut().and_then(|row| {
-                let space = row.rfind(' ').filter(|&at| at > 0)?;
+                let space = row
+                    .rmatch_indices(' ')
+                    .map(|(space, _)| space)
+                    .find(|&space| {
+                        space > 0 && !joins_stat(line, row_start.saturating_add(space))
+                    })?;
                 let word = row.split_off(space.saturating_add(1));
                 row.truncate(space);
-                Some(word)
+                Some((space, word))
             });
-            let word = carried.unwrap_or_default();
-            used = usize::from(text_width(&word));
-            rows.push(word);
+            match carried {
+                Some((space, word)) => {
+                    row_start = row_start.saturating_add(space).saturating_add(1);
+                    used = usize::from(text_width(&word));
+                    rows.push(word);
+                }
+                None if cluster == " " => {
+                    rows.push(String::new());
+                    row_start = at;
+                    used = 0;
+                    continue;
+                }
+                None => {
+                    rows.push(String::new());
+                    row_start = here;
+                    used = 0;
+                }
+            }
         }
         if let Some(row) = rows.last_mut() {
             row.push_str(cluster);
@@ -168,6 +268,39 @@ pub fn wrap_line(line: &str, width: usize) -> Vec<String> {
         used = used.saturating_add(cells);
     }
     rows
+}
+
+/// `spans` broken into rows the way [`wrap_line`] breaks their joined text,
+/// each piece keeping the role of the span it came from.
+#[must_use]
+pub fn wrap_spans(spans: &[Span], width: usize) -> Vec<Vec<Span>> {
+    let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+    let mut from = 0_usize;
+    wrap_line(&text, width)
+        .iter()
+        .map(|row| {
+            // a row is a run of the text, past the spaces the wrap dropped
+            let start = text
+                .get(from..)
+                .and_then(|rest| rest.find(row.as_str()))
+                .map_or(from, |offset| from.saturating_add(offset));
+            let end = start.saturating_add(row.len());
+            from = end;
+            let mut piece = Vec::new();
+            let mut span_at = 0_usize;
+            for span in spans {
+                let (lo, hi) = (span_at, span_at.saturating_add(span.text.len()));
+                span_at = hi;
+                let cut = span
+                    .text
+                    .get(start.max(lo).saturating_sub(lo)..end.min(hi).saturating_sub(lo));
+                if let Some(cut) = cut.filter(|cut| !cut.is_empty() && lo < end && hi > start) {
+                    piece.push(Span::new(cut, span.role));
+                }
+            }
+            piece
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -206,24 +339,71 @@ mod tests {
         }
     }
 
-    /// The cut counts a dropped cluster the way [`text_width`] counted it,
-    /// so an emoji carrying a variation selector or a ZWJ sequence leaves
-    /// the returned width equal to the returned prefix's.
+    /// The mark follows a word cut short and stands a space clear of a
+    /// word kept whole, at the end and at the start alike.
     #[test]
-    fn a_cut_returns_the_width_of_the_prefix_it_keeps() {
-        for (text, budget, kept) in [
-            ("x❤\u{fe0f}yz", 4, "x❤\u{fe0f}"),
-            ("x❤\u{fe0f}yz", 3, "x"),
-            ("a👨\u{200d}👩\u{200d}👧bc", 4, "a👨\u{200d}👩\u{200d}👧"),
-            ("a👨\u{200d}👩\u{200d}👧bc", 3, "a"),
-            ("ab cd", 4, "ab"),
+    fn the_mark_never_sits_against_a_whole_word() {
+        for (text, budget, cut) in [
+            ("x\u{2764}\u{fe0f}yz", 4, "x\u{2764}\u{fe0f}\u{2026}"),
+            ("x\u{2764}\u{fe0f}yz", 3, "x\u{2026}"),
+            ("ab cd", 4, "ab \u{2026}"),
+            ("ab cd", 3, "a\u{2026}"),
+            ("abc de", 5, "abc \u{2026}"),
+            ("abc de", 4, "ab\u{2026}"),
+            ("the change renames", 20, "the change renames \u{2026}"),
+            ("the change renames", 19, "the change rename\u{2026}"),
+            ("abc", 1, ""),
         ] {
-            let (prefix, cells) = cut_before_mark(text, text_width(text), budget);
-            assert_eq!(
-                (prefix, cells),
-                (kept, text_width(kept)),
-                "{text:?} at {budget}"
-            );
+            assert_eq!(cut_with_mark(text, budget), cut, "{text:?} at {budget}");
+            assert!(text_width(&cut_with_mark(text, budget)) <= budget);
         }
+        assert_eq!(keep_end("abc de", 4), "\u{2026} de");
+        assert_eq!(keep_end("abc de", 3), "\u{2026}e");
+        assert_eq!(keep_end("ab cd/ef", 6), "\u{2026}d/ef");
+        assert_eq!(keep_end("a bc def", 6), "\u{2026}c def");
+        assert_eq!(keep_end("a bc def", 5), "\u{2026} def");
+    }
+
+    /// A diff stat moves to the next row whole at every width it fits in,
+    /// and every other space still breaks.
+    #[test]
+    fn a_diff_stat_wraps_as_one_word() {
+        let line = "view-ai-stub-diff.txt +12 -3 and more";
+        for width in 6..=40 {
+            let rows = wrap_line(line, width);
+            assert!(
+                rows.iter()
+                    .all(|row| row.contains("+12") == row.contains("-3")),
+                "at {width}: {rows:?}"
+            );
+            if width >= 21 {
+                assert_eq!(rows.join(" "), line, "at {width}: {rows:?}");
+            }
+        }
+        assert_eq!(wrap_line("a +1 -2", 5), ["a", "+1 -2"]);
+        assert_eq!(wrap_line("a +1 b", 4), ["a +1", "b"]);
+        assert_eq!(wrap_line("a 1 -2", 4), ["a 1", "-2"]);
+    }
+
+    /// Each wrapped piece keeps the style of the span it was cut from.
+    #[test]
+    fn wrapped_spans_keep_their_roles() {
+        use super::super::views::StyleRole;
+        let spans = [
+            Span::new("Review ", StyleRole::Plain),
+            Span::new("src/a.rs", StyleRole::File),
+            Span::new(": hunk 1/2", StyleRole::Plain),
+        ];
+        assert_eq!(
+            wrap_spans(&spans, 12),
+            vec![
+                vec![Span::new("Review", StyleRole::Plain)],
+                vec![
+                    Span::new("src/a.rs", StyleRole::File),
+                    Span::new(":", StyleRole::Plain),
+                ],
+                vec![Span::new("hunk 1/2", StyleRole::Plain)],
+            ]
+        );
     }
 }

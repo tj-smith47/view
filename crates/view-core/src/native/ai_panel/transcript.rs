@@ -923,20 +923,19 @@ thread_local! {
 fn render_entry(entry: &TranscriptEntry, spinner: Option<usize>, width: usize) -> Vec<Vec<Span>> {
     #[cfg(test)]
     RENDER_ENTRY_CALLS.with(|calls| calls.set(calls.get() + 1));
-    // Prose the user did not type reads as prose: a word-aware break costs
-    // nothing the design protects, because only the echoed prompt owes the
-    // composer a matching break (see [`super::wrap`]). Titles, result
-    // lines and plan tasks stay on the cell break -- they are as often a
-    // path or a command as a sentence, and a break moved off the cell in
-    // one of those is a break in the middle of a token that has to be read
-    // exactly.
+    // Only the echoed prompt owes the composer a matching cell break (see
+    // [`super::wrap`]). Everything else breaks between words, so a path, a
+    // command or a diff stat moves to the next row whole and is cut at a
+    // cell only when it is wider than the row.
     let breaks = match &entry.kind {
         TranscriptEntryKind::Message {
             role: TranscriptRole::User,
             ..
         } => Break::Cell,
-        TranscriptEntryKind::Message { .. } | TranscriptEntryKind::Review => Break::Word,
-        TranscriptEntryKind::ToolCall { .. } | TranscriptEntryKind::Plan { .. } => Break::Cell,
+        TranscriptEntryKind::Message { .. }
+        | TranscriptEntryKind::Review
+        | TranscriptEntryKind::ToolCall { .. }
+        | TranscriptEntryKind::Plan { .. } => Break::Word,
     };
     let mut paint = EntryRows::new(width, breaks);
     match &entry.kind {
@@ -2540,6 +2539,29 @@ mod tests {
         assert_eq!(
             texts(&transcript.rows_from(TranscriptAnchor::default(), ROOM, WIDE)),
             vec!["\u{276f} first", "\u{276f} second"]
+        );
+    }
+
+    /// A tool call's result line breaks between words, so a path and the
+    /// stat beside it each stay whole on a narrow panel.
+    #[test]
+    fn a_tool_calls_result_line_breaks_between_words() {
+        let mut transcript = Transcript::new();
+        transcript.upsert_tool_call(
+            "call_1".to_string(),
+            "Edit view-ai-stub-diff.txt".to_string(),
+            ToolCallStatus::Completed,
+            Some(vec!["view-ai-stub-diff.txt +1 -1".to_string()]),
+        );
+        let rows = texts(&transcript.rows_from(TranscriptAnchor::default(), ROOM, 28));
+        assert_eq!(
+            rows,
+            vec![
+                "\u{2713} Edit view-ai-stub-diff.txt",
+                "  view-ai-stub-diff.txt",
+                "  +1 -1",
+            ],
+            "{rows:?}"
         );
     }
 }

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::model::{fit_pixels, LiveFrame, ASSUMED_CELL_PX};
-use crate::native::text::{cluster_width, clusters, cut_before_mark, text_width, TRUNCATION_MARK};
+use crate::native::text::{cluster_width, clusters, cut_with_mark, text_width, TRUNCATION_MARK};
 use crate::native::views::{Span, StyleRole};
 
 mod hints;
@@ -794,8 +794,8 @@ fn fit(text: &str, budget: u16) -> Option<String> {
     if cells <= budget {
         return (cells > 0).then(|| text.to_owned());
     }
-    let (kept, kept_cells) = cut_before_mark(text, cells, budget);
-    (kept_cells > 0).then(|| format!("{kept}{TRUNCATION_MARK}"))
+    let kept = cut_with_mark(text, budget);
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// The end of `text` whole when it fits in `budget` cells, else marked

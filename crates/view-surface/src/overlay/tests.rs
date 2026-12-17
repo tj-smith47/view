@@ -2152,19 +2152,57 @@ fn a_control_character_in_a_title_is_blanked_never_set_into_the_edge() {
 
 /// A cut landing inside a span's own text keeps that span's role on
 /// whatever text survives the cut -- the span is not dropped just because
-/// it did not fit in full.
+/// it did not fit in full -- and the row ends in the truncation mark.
 #[test]
 fn clip_spans_landing_mid_span_keeps_the_role_on_the_surviving_text() {
     let spans = vec![
         Span::new("AB", StyleRole::Mode),
-        Span::new("CD", StyleRole::File),
+        Span::new("CDE", StyleRole::File),
     ];
-    let out = clip_spans(&spans, 3);
+    let out = clip_spans(&spans, 4);
     assert_eq!(
         out,
         vec![
             Span::new("AB", StyleRole::Mode),
             Span::new("C", StyleRole::File),
+            Span::new("\u{2026}", StyleRole::File),
+        ]
+    );
+}
+
+/// The mark follows a word cut short directly and stands a space clear of
+/// a word kept whole.
+#[test]
+fn clip_spans_never_marks_a_whole_word_as_cut() {
+    assert_eq!(
+        line_text(&clip_spans(&[Span::plain("ab cd")], 4)),
+        "ab \u{2026}"
+    );
+    assert_eq!(
+        line_text(&clip_spans(&[Span::plain("ab cd")], 3)),
+        "a\u{2026} "
+    );
+    assert_eq!(
+        line_text(&clip_spans(&[Span::plain("abc de")], 5)),
+        "abc \u{2026}"
+    );
+    assert_eq!(
+        line_text(&clip_spans(&[Span::plain("abc de")], 4)),
+        "ab\u{2026} "
+    );
+}
+
+/// A styled span keeps its padding through a cut, and the mark after it
+/// takes its style: a badge keeps its own background to its last cell.
+#[test]
+fn clip_spans_keeps_a_styled_spans_padding() {
+    let spans = vec![Span::new(" NORMAL ", StyleRole::Mode), Span::plain(" main")];
+    assert_eq!(
+        clip_spans(&spans, 10),
+        vec![
+            Span::new(" NORMAL ", StyleRole::Mode),
+            Span::new("\u{2026}", StyleRole::Mode),
+            Span::plain(" "),
         ]
     );
 }
@@ -2178,8 +2216,14 @@ fn clip_spans_drops_a_span_entirely_once_the_width_is_already_used() {
         Span::new("CD", StyleRole::File),
         Span::new("EF", StyleRole::GitBranch),
     ];
-    let out = clip_spans(&spans, 2);
-    assert_eq!(out, vec![Span::new("AB", StyleRole::Mode)]);
+    let out = clip_spans(&spans, 3);
+    assert_eq!(
+        out,
+        vec![
+            Span::new("AB", StyleRole::Mode),
+            Span::new("\u{2026}", StyleRole::Mode)
+        ]
+    );
 }
 
 /// Spans that all fit keep their own role and relative order untouched --

@@ -20,7 +20,7 @@
 use view_core::model::TermCaps;
 use view_core::native::devicons::{self, TreeIcons};
 use view_core::native::geometry::LIST_MARKER_COLS;
-use view_core::native::text::{cluster_width, clusters, text_width_by};
+use view_core::native::text::{cluster_width, clusters, keep_end, text_width_by};
 use view_core::native::views::{
     AiPanelView, GitMark, PaletteRow, PaletteView, PickerView, PromptChoices, PromptView, Span,
     StatuslineView, StyleRole, TreeRow, TreeView, INLINE_CHOICE_GAP,
@@ -439,9 +439,9 @@ fn picker_split_rows(
             .enumerate()
             .map(|(i, text)| {
                 if marked == Some(i) {
-                    Line::Text(vec![Span::new(text.clone(), StyleRole::Match)])
+                    Line::Raw(vec![Span::new(text.clone(), StyleRole::Match)])
                 } else {
-                    Line::Text(plain_spans(text.clone()))
+                    Line::Raw(plain_spans(text.clone()))
                 }
             })
             .collect(),
@@ -527,6 +527,9 @@ fn push_run(out: &mut String, glyph: char, n: u16) {
 enum Line {
     /// One column, flush with the row's left edge.
     Text(Vec<Span>),
+    /// One column of file content, cut at the row's edge with no mark: the
+    /// mark could be a character of the file itself.
+    Raw(Vec<Span>),
     /// Two columns: the first flush left, the second against the right
     /// edge.
     Split(Vec<Span>, Vec<Span>),
@@ -812,7 +815,7 @@ fn kept_tail<'a>(run: &'a [Line], fit: &RunFit) -> impl Iterator<Item = &'a Line
 /// producing a framed layer with nothing in it.
 fn body(kind: &LayerKind, text_width: u16, height: u16) -> Option<Body> {
     match kind {
-        LayerKind::Picker(view) => Some(picker_body(view)),
+        LayerKind::Picker(view) => Some(picker_body(view, text_width)),
         LayerKind::Tree(view) => Some(tree_body(view)),
         LayerKind::Statusline(view) => Some(statusline_body(view)),
         LayerKind::Prompt(view) => Some(prompt_body(view, text_width, height)),
@@ -833,16 +836,33 @@ fn body(kind: &LayerKind, text_width: u16, height: u16) -> Option<Body> {
     }
 }
 
+/// The cells a picker's results list takes of a `width`-cell interior: all
+/// of it, or the list's column beside a preview.
+#[must_use]
+pub(crate) fn picker_list_width(view: &PickerView, width: u16) -> u16 {
+    if view.preview.is_empty() && view.picture.is_none() {
+        return width;
+    }
+    picker_preview_columns(width).map_or(width, |(at, _)| at.saturating_sub(1))
+}
+
+/// `query` as the picker's prompt row shows it in a list `room` cells wide:
+/// whole where it fits with a cell left for the caret, else its end led by
+/// the mark, so the newest typed characters and the caret stay in view.
+#[must_use]
+pub(crate) fn shown_query(query: &str, room: u16) -> String {
+    let prompt = cells(&format!("{PROMPT_MARK} "));
+    keep_end(query, room.saturating_sub(prompt).saturating_sub(1))
+}
+
 /// The rows above `view.top` are left out, so [`lay_out`] scrolls the rest
 /// only when the selection would leave the window.
-fn picker_body(view: &PickerView) -> Body {
+fn picker_body(view: &PickerView, width: u16) -> Body {
     let top = view.selected.map_or(0, |selected| view.top.min(selected));
+    let query = shown_query(&view.query, picker_list_width(view, width));
     Body {
         title: view.title.clone(),
-        header: vec![Line::Text(plain_spans(format!(
-            "{PROMPT_MARK} {}",
-            view.query
-        )))],
+        header: vec![Line::Text(plain_spans(format!("{PROMPT_MARK} {query}")))],
         items: view
             .rows
             .iter()
@@ -1352,6 +1372,7 @@ fn plain_spans(text: String) -> Vec<Span> {
 fn marked(line: &Line, marker: &str) -> Line {
     match line {
         Line::Text(spans) => Line::Text(prefixed(spans, marker)),
+        Line::Raw(spans) => Line::Raw(prefixed(spans, marker)),
         Line::Split(left, right) => Line::Split(prefixed(left, marker), right.clone()),
         Line::Spread(left, center, right) => {
             Line::Spread(prefixed(left, marker), center.clone(), right.clone())
@@ -1390,21 +1411,17 @@ fn prefixed(spans: &[Span], marker: &str) -> Vec<Span> {
 ///
 /// A centered column is centered on the row itself rather than on the
 /// space left between its neighbours, so a long left column does not drag
-/// it off centre. Columns wider than the row keep a single separating
-/// space and let the clip below truncate, rather than producing a negative
-/// gap.
+/// it off centre. Columns wider than the row give way as [`columns`] lays
+/// out: the right column is kept whole while it fits, and the center is cut
+/// with the left.
 fn fit(line: &Line, width: u16, borders: BorderSet) -> Vec<Span> {
     match line {
         Line::Text(spans) => sanitize_spans(&clip_spans(spans, width)),
-        Line::Split(left, right) => {
-            let (left, right) = (sanitize_spans(left), sanitize_spans(right));
-            let (left_cells, right_cells) = (span_cells(&left), span_cells(&right));
-            let gap = gap_before_right(left_cells, right_cells, width);
-            let mut combined = left;
-            combined.push(Span::plain(" ".repeat(usize::from(gap))));
-            combined.extend(right);
-            clip_spans(&combined, width)
+        Line::Raw(spans) => {
+            let (kept, used, _) = take_spans(spans, width);
+            sanitize_spans(&padded(kept, used, width))
         }
+        Line::Split(left, right) => columns(&sanitize_spans(left), &sanitize_spans(right), width),
         Line::Spread(left, center, right) => {
             let (left, center, right) = (
                 sanitize_spans(left),
@@ -1417,12 +1434,18 @@ fn fit(line: &Line, width: u16, borders: BorderSet) -> Vec<Span> {
             let lead = min_gap(start.saturating_sub(left_cells), center_cells == 0);
             let placed = left_cells.saturating_add(lead).saturating_add(center_cells);
             let gap = gap_before_right(placed, right_cells, width);
-            let mut combined = left;
-            combined.push(Span::plain(" ".repeat(usize::from(lead))));
-            combined.extend(center);
-            combined.push(Span::plain(" ".repeat(usize::from(gap))));
-            combined.extend(right);
-            clip_spans(&combined, width)
+            // past the row the right column outranks the center, which is
+            // cut as part of the left; a right column too wide to keep
+            // leaves the left and the center to share the row as two
+            if placed.saturating_add(gap).saturating_add(right_cells) > width
+                && (right_cells == 0 || right_cells.saturating_add(2) > width)
+            {
+                return columns(&left, &center, width);
+            }
+            let mut block = left;
+            block.push(Span::plain(" ".repeat(usize::from(lead))));
+            block.extend(center);
+            columns(&block, &right, width)
         }
         Line::Rule => {
             let mut rule = String::new();
@@ -1452,34 +1475,6 @@ fn sanitized(text: &str) -> String {
         .collect()
 }
 
-/// `spans` truncated or space-padded to exactly `width` display cells,
-/// preserving span (and therefore role) boundaries: a span that survives
-/// the cut keeps its role, a span cut mid-glyph is dropped from the point
-/// of the cut, and any span past the cut is dropped entirely. Padding past
-/// the last span's content is always a trailing plain span, never merged
-/// into whatever role the row's last real content span carries.
-fn clip_spans(spans: &[Span], width: u16) -> Vec<Span> {
-    let mut out: Vec<Span> = Vec::new();
-    let mut used = 0_u16;
-    for span in spans {
-        if used >= width {
-            break;
-        }
-        // a span whose own room is exhausted adds nothing, but carries no
-        // meaning that would make a later one unreachable, so the walk goes
-        // on rather than stopping at the first span that does not fit
-        let (text, took) = take_cells(&span.text, width - used);
-        used = used.saturating_add(took);
-        if !text.is_empty() {
-            out.push(Span::new(text, span.role));
-        }
-    }
-    if used < width {
-        out.push(Span::plain(" ".repeat(usize::from(width - used))));
-    }
-    out
-}
-
 /// `spans`' text, concatenated in order with no separator: the plain-text
 /// view of a row for a caller that needs its content or width but not its
 /// per-span style, e.g. sizing a layer or a golden that pins text only.
@@ -1494,26 +1489,6 @@ fn span_cells(spans: &[Span]) -> u16 {
         .iter()
         .map(|s| cells(&s.text))
         .fold(0_u16, |acc, c| acc.saturating_add(c))
-}
-
-/// The run of spaces that pushes a `right`-wide column flush against the
-/// far edge of a `width`-wide row already carrying `placed` cells.
-fn gap_before_right(placed: u16, right: u16, width: u16) -> u16 {
-    min_gap(
-        width.saturating_sub(right).saturating_sub(placed),
-        right == 0,
-    )
-}
-
-/// `gap`, or one cell when the row has no room left and the column that
-/// follows has content: two columns running together read as one word, and
-/// a single space keeps them apart for the truncation that follows.
-fn min_gap(gap: u16, next_is_empty: bool) -> u16 {
-    if next_is_empty {
-        gap
-    } else {
-        gap.max(1)
-    }
 }
 
 /// `text`'s width in terminal display cells, saturating rather than
@@ -1535,5 +1510,10 @@ fn cluster_cells(cluster: &str) -> u16 {
     cluster_width(cluster)
 }
 
+mod clip;
+use clip::{clip_spans, columns, gap_before_right, min_gap, padded, take_spans};
+
+#[cfg(test)]
+mod fit_tests;
 #[cfg(test)]
 mod tests;

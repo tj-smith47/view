@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::ai_event::{AgentId, AgentLocation};
 use super::ai_panel::AiPanelState;
 use super::diff::Hunk;
-use super::text::{cluster_width, clusters, text_width, TRUNCATION_MARK};
+use super::text::{cut_with_mark, keep_end, text_width, TRUNCATION_MARK};
 use super::views::{Span, StyleRole};
 
 /// The most agent sessions one editor runs at once, the one in front
@@ -72,12 +72,17 @@ impl AgentAttention {
     }
 }
 
-/// One line of the attention list, `width` cells wide at most: the agent's
-/// number, its word, the file it is about, and its question or error.
+/// What separates a row's file from its question.
+const DETAIL_GAP: &str = "  ";
+
+/// One line of the attention list: the agent's number, its word, the file
+/// it is about, and its question or error. The file fits in `width` cells
+/// as [`keep_tail`] keeps it. The question is the one part that can run
+/// past `width`, for the panel's edge to cut.
 ///
-/// The file is what `<CR>` opens, so it comes before the question, which is
-/// what the panel's edge cuts. A file longer than the room left keeps its
-/// end, the file's name and as much of its directory as fits.
+/// The file is what `<CR>` opens, so it comes before the question. A
+/// question with no room for its first word and a cut mark is left out,
+/// since a fragment shorter than one word reads as noise.
 #[must_use]
 pub fn row_spans(row: &AgentRow, width: u16) -> Vec<Span> {
     let word = row.attention.word();
@@ -95,37 +100,42 @@ pub fn row_spans(row: &AgentRow, width: u16) -> Vec<Span> {
         spans.push(Span::plain(row.detail.clone()));
         return spans;
     }
-    spans.push(Span::plain(keep_tail(
-        &row.place,
-        width.saturating_sub(used),
-    )));
-    if !row.detail.is_empty() {
-        spans.push(Span::plain(format!("  {}", row.detail)));
+    let place = keep_tail(&row.place, width.saturating_sub(used));
+    used = used.saturating_add(text_width(&place));
+    spans.push(Span::plain(place));
+    // a cut after the first word costs the space and the mark beside it
+    let first = row.detail.split(' ').next().unwrap_or_default();
+    let shortest = if first.len() == row.detail.len() {
+        text_width(first)
+    } else {
+        text_width(first).saturating_add(2)
+    };
+    if !row.detail.is_empty()
+        && width.saturating_sub(used) >= text_width(DETAIL_GAP).saturating_add(shortest)
+    {
+        spans.push(Span::plain(format!("{DETAIL_GAP}{}", row.detail)));
     }
     spans
 }
 
-/// The end of `text` that fits in `room` cells, led by
-/// [`TRUNCATION_MARK`] when it is cut.
+/// The end of the file `place` that fits in `room` cells: its file name and
+/// as much of its directory as fits, led by [`TRUNCATION_MARK`] when the
+/// directory is cut. A name too wide for `room` with the mark keeps its
+/// start and ends in the mark instead, since the start of a name is the
+/// part a person recognises and its end is mostly an extension other files
+/// share.
 #[must_use]
-pub fn keep_tail(text: &str, room: u16) -> String {
-    if text_width(text) <= room {
-        return text.to_owned();
+pub fn keep_tail(place: &str, room: u16) -> String {
+    let name = place.rsplit(['/', '\\']).next().unwrap_or(place);
+    let name_cells = text_width(name);
+    let mark_cells = text_width(&TRUNCATION_MARK.to_string());
+    if text_width(place) <= room || name_cells.saturating_add(mark_cells) <= room {
+        return keep_end(place, room);
     }
-    let mut cells = text_width(&TRUNCATION_MARK.to_string());
-    let mut start = text.len();
-    for cluster in clusters(text).rev() {
-        let next = cells.saturating_add(cluster_width(cluster));
-        if next > room {
-            break;
-        }
-        cells = next;
-        start = start.saturating_sub(cluster.len());
+    if name_cells <= room {
+        return name.to_owned();
     }
-    if cells > room {
-        return String::new();
-    }
-    format!("{TRUNCATION_MARK}{}", text.get(start..).unwrap_or_default())
+    cut_with_mark(name, room)
 }
 
 /// Where `panel`'s session stands. `held` is the file of the oldest

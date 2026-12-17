@@ -1,6 +1,6 @@
                                 
   ╭ AI Agent ──────────────────╮
-  │ Error: the agent exited (s │
+  │ Error: the agent exited (… │
   │                            │
   │                            │
   │ ────────────────────────── │

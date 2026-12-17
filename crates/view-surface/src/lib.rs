@@ -1200,7 +1200,13 @@ pub fn agent_panel_view(model: &Model, height: u16, width: u16, has_keyboard: bo
     if fleet.count() > 1 {
         view.title = format!("Agent {} · {}", fleet.focused().shown(), view.title);
         if has_keyboard {
-            view = view.with_hint(vec![vec![Span::plain(list_hint(model))]]);
+            let room = view_core::native::geometry::interior_text_width(width).max(1);
+            view = view.with_hint(
+                view_core::native::text::wrap_line(list_hint(model), usize::from(room))
+                    .into_iter()
+                    .map(|row| vec![Span::plain(row)])
+                    .collect(),
+            );
         }
     }
     view
@@ -1612,7 +1618,11 @@ fn overlay_cursor(model: &Model, layers: &[Layer]) -> Option<CursorSpec> {
             })
         }
         OverlayKind::Picker(state) => {
-            let (row, col) = query_cursor(model.overlay_rect(overlay), state.query());
+            let view = layers.iter().find_map(|layer| match &layer.kind {
+                LayerKind::Picker(view) => Some(view),
+                _ => None,
+            });
+            let (row, col) = query_cursor(model.overlay_rect(overlay), state.query(), view);
             Some(CursorSpec {
                 row,
                 col,
@@ -1631,17 +1641,23 @@ fn overlay_cursor(model: &Model, layers: &[Layer]) -> Option<CursorSpec> {
 /// The picker is not a selection-only surface: its query is a text field
 /// that grows and backspaces on every key, and a caret left on the buffer
 /// while it does is the same defect the panel's composer had.
-fn query_cursor(rect: OverlayRect, query: &str) -> (u16, u16) {
+///
+/// A query too long for the row shows its end, and the caret stays on the
+/// row's last cell: the list's own, beside a preview.
+fn query_cursor(rect: OverlayRect, query: &str, view: Option<&PickerView>) -> (u16, u16) {
     let (row_off, col_off) = overlay::interior_origin(rect.width, rect.height);
+    let (text_width, _) = overlay::interior_size(rect.width, rect.height);
+    let room = view.map_or(text_width, |view| {
+        overlay::picker_list_width(view, text_width)
+    });
     let prefix_cols =
         u16::try_from(format!("{} ", overlay::PROMPT_MARK).chars().count()).unwrap_or(2);
-    let typed = u16::try_from(query.width()).unwrap_or(u16::MAX);
-    let col = rect
-        .col
-        .saturating_add(col_off)
+    let typed = u16::try_from(overlay::shown_query(query, room).width()).unwrap_or(u16::MAX);
+    let first = rect.col.saturating_add(col_off);
+    let col = first
         .saturating_add(prefix_cols)
         .saturating_add(typed)
-        .min(rect.col.saturating_add(rect.width).saturating_sub(1));
+        .min(first.saturating_add(room.saturating_sub(1)));
     (rect.row.saturating_add(row_off), col)
 }
 
@@ -3882,14 +3898,60 @@ mod tests {
         let text = agent_layer_text(&render(&model));
 
         assert!(text[0].contains("Agents"), "{text:?}");
-        assert!(text[1].contains("> 2  waiting  Permis"), "{text:?}");
+        assert!(text[1].contains("> 2  waiting  Permi\u{2026}"), "{text:?}");
         let first = &agent_panel_view(&model, 24, 60, true).fleet[0];
         assert_eq!(
             overlay::line_text(&view_core::native::fleet::row_spans(first, 60)),
             "2  waiting  Permission requested for Edit src/wire.rs"
         );
         assert!(text[2].contains("  1  idle"), "{text:?}");
-        assert!(text[3].contains("   <CR> open  x end"), "{text:?}");
+        assert!(text[3].contains("   <CR> open  q back"), "{text:?}");
+    }
+
+    /// The row naming the way to the agent list wraps between words on a
+    /// narrow panel, so the whole hint shows.
+    #[test]
+    fn the_list_hint_wraps_between_words_on_a_narrow_panel() {
+        let model = panel_with_two_agents(false);
+        for width in [30_u16, 36, 50] {
+            let view = agent_panel_view(&model, 24, width, true);
+            let rows: Vec<String> = view
+                .hint
+                .iter()
+                .map(|row| overlay::line_text(row))
+                .collect();
+            let room = view_core::native::geometry::interior_text_width(width);
+            assert!(
+                rows.iter()
+                    .all(|row| view_core::native::text::text_width(row) <= room),
+                "at {width}: {rows:?}"
+            );
+            assert_eq!(rows.join(" "), list_hint(&model), "at {width}");
+        }
+    }
+
+    /// The keys under the agent list drop whole entries on a narrow panel
+    /// and always keep the way out.
+    #[test]
+    fn the_list_keys_keep_the_way_out_on_a_narrow_panel() {
+        let mut model = panel_with_two_agents(true);
+        let top = model.agent_rows()[0].id;
+        model.fleet_mut().list_open(top);
+        for width in [24_u16, 30, 36, 50, 80] {
+            let rows = overlay::rows(
+                width,
+                12,
+                &LayerKind::Ai(agent_panel_view(&model, 12, width, true)),
+                overlay::BorderSet::ROUNDED,
+            );
+            let text: Vec<String> = rows.lines.iter().map(|l| overlay::line_text(l)).collect();
+            let keys = text
+                .iter()
+                .find(|row| row.contains("<CR> open") || row.contains("q back"))
+                .expect("the list draws its keys row");
+            assert!(keys.contains("q back"), "at {width}: {keys:?}");
+            assert!(!keys.contains('\u{2026}'), "at {width}: {keys:?}");
+        }
     }
 
     /// The row `<CR>` opens from shows the file's name and as much of its
@@ -3978,7 +4040,7 @@ mod tests {
 
         for (placement, text, row) in [("floating", &floating, 1), ("tile", &tile, 0)] {
             assert!(
-                text[row].contains("> 2  waiting  …"),
+                text[row].contains("> 2  waiting  open_"),
                 "{placement}: {text:?}"
             );
             assert!(text[row + 1].contains("  1  idle"), "{placement}: {text:?}");
@@ -4095,7 +4157,8 @@ mod tests {
         let (_, caret_row) = caret_row_text(&surface);
         assert!(caret_row.contains("hello"), "{caret_row:?}");
         let text = agent_layer_text(&surface);
-        assert!(text[1].contains("Esc, then <leader>aa"), "{text:?}");
+        assert!(text[1].contains("Esc, then"), "{text:?}");
+        assert!(text[2].contains("<leader>aa"), "{text:?}");
     }
 
     #[test]
@@ -4406,6 +4469,51 @@ mod tests {
             CursorShape::Vertical(25),
             "a typed query is an insertion point, so it wears the bar"
         );
+    }
+
+    /// A query longer than its row shows its end, the newest characters
+    /// typed, and the caret stays on the row's last interior cell.
+    #[test]
+    fn a_long_query_keeps_its_end_and_the_caret_inside_the_box() {
+        use view_core::native::picker::{PickerState, Source};
+
+        let mut model = model_with_grid(80, 24);
+        model.term_width = 80;
+        model.term_height = 24;
+        model.engine.mode.cursor_style_enabled = true;
+        let mut picker = PickerState::open(Source::Buffers);
+        for ch in "crates/view-surface/src/overlay/fleet/a/very/long/query/end".chars() {
+            picker.edit_query(&ch.to_string());
+        }
+        model.push_overlay(OverlayBox::new(30, 40), OverlayKind::Picker(picker));
+
+        let surface = render(&model);
+        let cursor = surface.cursor.expect("the picker must place a caret");
+        let layer = surface
+            .layers
+            .iter()
+            .find(|l| matches!(l.kind, LayerKind::Picker(_)))
+            .expect("the picker overlay is open");
+        let rows = overlay::rows(
+            layer.rect.width,
+            layer.rect.height,
+            &layer.kind,
+            layer.borders.expect("a native overlay carries a charset"),
+        );
+        let row = overlay::line_text(&rows.lines[usize::from(cursor.row - layer.rect.row)]);
+        let col = usize::from(cursor.col - layer.rect.col);
+        let (origin_row, origin_col) =
+            overlay::interior_origin(layer.rect.width, layer.rect.height);
+        let (text_width, _) = overlay::interior_size(layer.rect.width, layer.rect.height);
+        assert_eq!(cursor.row - layer.rect.row, origin_row);
+        assert_eq!(
+            col,
+            usize::from(origin_col + text_width - 1),
+            "the caret stands on the last interior cell: {row:?}"
+        );
+        let before: String = row.chars().take(col).collect();
+        assert!(before.ends_with("query/end"), "{row:?}");
+        assert!(before.contains("> \u{2026}"), "{row:?}");
     }
 
     /// A review's keys are buffer-local nvim mappings on the file under
