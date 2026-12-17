@@ -1,0 +1,455 @@
+      58 G i=31,s=1,v=1,a=q,t=d,f=24 payload=4B
+      93 G i=32,s=1,v=1,a=q,t=t,f=24 path=/tmp/view-tty-graphics-protocol-3185701-probe
+     212 sync begin
+    2652 sync end
+    2700 sync begin
+   15329 sync end
+   15337 sync begin
+   27231 sync end
+   27239 sync begin
+   27346 sync end
+   27354 sync begin
+   27776 sync end
+   27784 sync begin
+   29374 sync end
+   29382 sync begin
+   46033 sync end
+   46041 sync begin
+   51069 sync end
+   51077 sync begin
+   51193 sync end
+   51201 sync begin
+   70488 sync end
+   70496 sync begin
+   75220 sync end
+   75228 sync begin
+   76039 sync end
+   76047 sync begin
+   81044 sync end
+   81052 sync begin
+   81127 sync end
+   81135 sync begin
+   81273 sync end
+   81281 sync begin
+   91194 sync end
+   91202 sync begin
+  116863 sync end
+  116871 sync begin
+    .. 4998 placeholder cells written
+  157345 sync end
+  157353 sync begin
+  157361 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-1
+  157459 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  157497 sync end
+  157505 sync begin
+  157513 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-2
+  157611 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  157649 sync end
+  157657 sync begin
+  157665 sync end
+  157673 sync begin
+  157681 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-3
+  157779 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  157817 sync end
+  157825 sync begin
+  157833 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-4
+  157931 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  157969 sync end
+  157977 sync begin
+  157985 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-5
+  158083 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  158121 sync end
+  158129 sync begin
+  158137 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-6
+  158235 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  158273 sync end
+  158281 sync begin
+  158289 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-7
+  158387 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  158425 sync end
+  158433 sync begin
+  158441 sync end
+  158449 sync begin
+  158457 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-8
+  158555 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  158593 sync end
+  158601 sync begin
+  158609 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-9
+  158707 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  158745 sync end
+  158753 sync begin
+  158761 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-10
+  158859 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  158897 sync end
+  158905 sync begin
+  158913 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-11
+  159011 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  159049 sync end
+  159057 sync begin
+  159065 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-12
+  159163 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  159201 sync end
+  159209 sync begin
+  159217 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-13
+  159315 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  159353 sync end
+  159361 sync begin
+  159369 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-14
+  159467 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  159505 sync end
+  159513 sync begin
+  159521 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-15
+  159619 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  159657 sync end
+  159665 sync begin
+  159673 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-16
+  159771 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  159809 sync end
+  159817 sync begin
+  161335 sync end
+  161343 sync begin
+  162825 sync end
+  162833 sync begin
+  162841 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-17
+  162939 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  162977 sync end
+  162985 sync begin
+  164476 sync end
+  164484 sync begin
+  165939 sync end
+  165947 sync begin
+  165955 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-18
+  166053 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  166091 sync end
+  166099 sync begin
+  167380 sync end
+  167388 sync begin
+  167396 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-19
+  167494 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  167532 sync end
+  167540 sync begin
+  168003 sync end
+  168011 sync begin
+  168019 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-20
+  168117 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  168155 sync end
+  168163 sync begin
+  168171 sync end
+  168179 sync begin
+  168187 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-21
+  168285 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  168323 sync end
+  168331 sync begin
+  168339 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-22
+  168437 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  168475 sync end
+  168483 sync begin
+  168491 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-23
+  168589 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  168627 sync end
+  168635 sync begin
+  168643 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-24
+  168741 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  168779 sync end
+  168787 sync begin
+  168795 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-25
+  168893 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  168931 sync end
+  168939 sync begin
+  168947 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-26
+  169045 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  169083 sync end
+  169091 sync begin
+  169099 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-27
+  169197 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  169235 sync end
+  169243 sync begin
+  169251 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-28
+  169349 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  169387 sync end
+  169395 sync begin
+  169403 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-29
+  169501 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  169539 sync end
+  169547 sync begin
+  169555 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-30
+  169653 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  169691 sync end
+  169699 sync begin
+  169707 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-31
+  169805 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  169843 sync end
+  169851 sync begin
+  169859 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-32
+  169957 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  169995 sync end
+  170003 sync begin
+  170011 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-33
+  170109 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  170147 sync end
+  170155 sync begin
+  170163 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-34
+  170261 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  170299 sync end
+  170307 sync begin
+  170315 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-35
+  170413 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  170451 sync end
+  170459 sync begin
+  170467 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-36
+  170565 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  170603 sync end
+  170611 sync begin
+  170619 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-37
+  170717 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  170755 sync end
+  170763 sync begin
+  170771 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-38
+  170869 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  170907 sync end
+  170915 sync begin
+  170923 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-39
+  171021 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  171059 sync end
+  171067 sync begin
+  171075 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-40
+  171173 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  171211 sync end
+  171219 sync begin
+  171227 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-41
+  171325 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  171363 sync end
+  171371 sync begin
+  171379 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-42
+  171477 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  171515 sync end
+  171523 sync begin
+  171531 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-43
+  171629 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  171667 sync end
+  171675 sync begin
+  171683 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-44
+  171781 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  171819 sync end
+  171827 sync begin
+  171835 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-45
+  171933 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  171971 sync end
+  171979 sync begin
+  171987 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-46
+  172085 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  172123 sync end
+  172131 sync begin
+  172139 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-47
+  172237 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  172275 sync end
+  172283 sync begin
+  172291 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-48
+  172389 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  172427 sync end
+  172435 sync begin
+  172443 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-49
+  172541 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  172579 sync end
+  172587 sync begin
+  172595 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-50
+  172693 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  172731 sync end
+  172739 sync begin
+  172747 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-51
+  172845 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  172883 sync end
+  172891 sync begin
+  172899 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-52
+  172997 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  173035 sync end
+  173043 sync begin
+  173051 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-53
+  173149 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  173187 sync end
+  173195 sync begin
+  173203 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-54
+  173301 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  173339 sync end
+  173347 sync begin
+  173355 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-55
+  173453 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  173491 sync end
+  173499 sync begin
+  173507 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-56
+  173605 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  173643 sync end
+  173651 sync begin
+  173659 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-57
+  173757 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  173795 sync end
+  173803 sync begin
+  173811 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-58
+  173909 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  173947 sync end
+  173955 sync begin
+  173963 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-59
+  174061 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  174099 sync end
+  174107 sync begin
+  174115 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-60
+  174213 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  174251 sync end
+  174259 sync begin
+  174267 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-61
+  174365 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  174403 sync end
+  174411 sync begin
+  174419 sync end
+  174427 sync begin
+  174435 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-62
+  174533 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  174571 sync end
+  174579 sync begin
+  174587 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-63
+  174685 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  174723 sync end
+  174731 sync begin
+  174739 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-64
+  174837 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  174875 sync end
+  174883 sync begin
+  174891 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-65
+  174989 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  175027 sync end
+  175035 sync begin
+  175043 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-66
+  175141 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  175179 sync end
+  175187 sync begin
+  175195 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-67
+  175293 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  175331 sync end
+  175339 sync begin
+  175347 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-68
+  175445 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  175483 sync end
+  175491 sync begin
+  175499 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-69
+  175597 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  175635 sync end
+  175643 sync begin
+  175651 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-70
+  175749 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  175787 sync end
+  175795 sync begin
+  175803 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-71
+  175901 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  175939 sync end
+  175947 sync begin
+  175955 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-72
+  176053 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  176091 sync end
+  176099 sync begin
+  176107 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-73
+  176205 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  176243 sync end
+  176251 sync begin
+  176259 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-74
+  176357 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  176395 sync end
+  176403 sync begin
+  176411 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-75
+  176509 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  176547 sync end
+  176555 sync begin
+  176563 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-76
+  176661 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  176699 sync end
+  176707 sync begin
+  176715 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-77
+  176813 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  176851 sync end
+  176859 sync begin
+  176867 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-78
+  176965 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  177003 sync end
+  177011 sync begin
+  177019 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-79
+  177117 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  177155 sync end
+  177163 sync begin
+  177171 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-80
+  177269 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  177307 sync end
+  177315 sync begin
+  177323 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-81
+  177421 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  177459 sync end
+  177467 sync begin
+  177475 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-82
+  177573 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  177611 sync end
+  177619 sync begin
+  177627 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-83
+  177725 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  177763 sync end
+  177771 sync begin
+  177779 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-84
+  177877 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  177915 sync end
+  177923 sync begin
+  177931 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-85
+  178029 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  178067 sync end
+  178075 sync begin
+  178083 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-86
+  178181 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  178219 sync end
+  178227 sync begin
+  178235 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-87
+  178333 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  178371 sync end
+  178379 sync begin
+  178387 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-88
+  178485 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  178523 sync end
+  178531 sync begin
+  178539 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-89
+  178637 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  178675 sync end
+  178683 sync begin
+  178691 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-90
+  178789 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  178827 sync end
+  178835 sync begin
+  178843 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-91
+  178941 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  178979 sync end
+  178987 sync begin
+  178995 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-92
+  179093 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  179131 sync end
+  179139 sync begin
+  179147 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-93
+  179245 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  179283 sync end
+  179291 sync begin
+  179299 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-94
+  179397 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  179435 sync end
+  179443 sync begin
+  179451 G a=t,f=32,s=918,v=980,i=1,t=t,q=2 path=/tmp/view-tty-graphics-protocol-3185701-1-95
+  179549 G a=p,U=1,i=1,p=8300,c=102,r=49,q=2
+  179587 sync end
+  179595 sync begin
+  179603 G a=d,d=I,i=1,q=2
+  185268 sync end
+  185276 sync begin
+  190039 sync end
+  190047 sync begin
+  193753 sync end
+  193761 sync begin
+  198776 sync end
+  198784 sync begin
+  198859 sync end
+  198867 sync begin
+  198958 sync end
+  198966 sync begin
+  202933 sync end
+  202941 sync end

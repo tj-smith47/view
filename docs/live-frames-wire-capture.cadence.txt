@@ -1,0 +1,6 @@
+transmissions 95 placements 95
+first 4.015s last 7.148s span 3.133s
+gap p50 33.5 ms p90 34.8 ms max 40.3 ms
+rate 30.0 per second
+delete at 7.152s a=d,d=I,i=1,q=2
+chunks 167 bytes 203047 file 203113
