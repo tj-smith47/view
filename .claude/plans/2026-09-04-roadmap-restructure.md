@@ -454,6 +454,16 @@ code change).
   oldest owed line's with or without a hold (J3), and give the answer the
   never-drop slot `ReplayFlushed` uses (J4).
 
+**Frame reuse beside a windowed tile or playing media** (whole-branch review
+2026-12-17, input-paint finding 4; 0 h spent).
+
+- *State.* The frame cache reuses nothing while a windowed tile or playing
+  media is on screen: `crates/view-surface/src/cache.rs` (the reuse test and
+  the clones taken for the key) and `crates/view-surface/src/lib.rs` (the
+  build path). Every frame in that state is built from scratch.
+- *Next lever.* Measure a frame with one tile open against one without, then
+  key the cache on the tile and media state the painters read.
+
 ## Execution discipline (binding from S1 on)
 
 - **One streak per session.** The harness list carries only the active
