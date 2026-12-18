@@ -98,3 +98,51 @@ fn the_agent_is_refused_in_a_remote_session_with_a_notice() {
     ai(&mut local, "open");
     assert!(local.ai_panel_overlay_open());
 }
+
+/// A usage line names the word a form takes after its verb, and doctor's
+/// names its sections.
+#[test]
+fn a_usage_line_names_the_words_each_form_takes() {
+    use crate::native::mappings::feature_usage;
+    let browser = feature_usage("browser");
+    assert!(browser.contains("open ADDRESS"), "{browser}");
+    let dvr = feature_usage("dvr");
+    assert!(
+        dvr.contains("export [PATH]") && dvr.contains("play PATH"),
+        "{dvr}"
+    );
+    let doctor = feature_usage("doctor");
+    assert!(
+        doctor.contains(
+            "open, config, engine, terminal, features, ai, media, browser, remote, variables"
+        ),
+        "{doctor}"
+    );
+}
+
+/// Every tabpage number reaches the move, past the nine a key reaches.
+#[test]
+fn a_tabpage_past_the_ninth_is_a_form_window_takes() {
+    let mut m = Model::new();
+    let _ = update(
+        &mut m,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "window".to_string(),
+            verb: "to_tabpage_10".to_string(),
+        },
+    );
+    let texts: Vec<String> = m
+        .engine
+        .messages
+        .entries
+        .iter()
+        .map(|entry| entry.content().iter().map(|(_, t)| t.as_str()).collect())
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .all(|text| !text.contains(":View window takes")),
+        "{texts:?}"
+    );
+}

@@ -9,39 +9,39 @@ The table below is generated from `default_maps()` in
 `crates/view-core/src/native/mappings.rs`.
 
 <!-- generated from default_maps() -->
-| key | feature | command |
-| --- | --- | --- |
-| `<leader>ff` | `picker` | `:View picker files` |
-| `<leader>fb` | `picker` | `:View picker buffers` |
-| `<leader>fg` | `picker` | `:View picker grep` |
-| `<leader>e` | `tree` | `:View tree toggle` |
-| `<leader>fm` | `notifications` | `:View notifications history` |
-| `<leader>fp` | `notifications` | `:View notifications pause` |
-| `<leader>ai` | `ai` | `:View ai toggle` |
-| `<leader>an` | `ai` | `:View ai new` |
-| `<leader>aa` | `ai` | `:View ai agents` |
-| `<leader>ax` | `ai` | `:View ai end` |
-| `<leader><leader>` | `palette` | `:View palette open` |
-| `<leader>ug` | `ui` | `:View ui gaps` |
-| `<leader>uw` | `ui` | `:View ui cycle_surfaces` |
-| `<leader>wn` | `window` | `:View window new` |
-| `<leader>wz` | `window` | `:View window zoom` |
-| `<leader>wf` | `window` | `:View window fit` |
-| `<leader>ws` | `window` | `:View window flip` |
-| `<leader>uf` | `window` | `:View window float` |
-| `<C-w>m` | `window` | `:View window resize_mode` |
-| `<leader>fd` | `notifications` | `:View notifications dismiss` |
-| `<leader>w1` | `window` | `:View window to_tabpage_1` |
-| `<leader>w2` | `window` | `:View window to_tabpage_2` |
-| `<leader>w3` | `window` | `:View window to_tabpage_3` |
-| `<leader>w4` | `window` | `:View window to_tabpage_4` |
-| `<leader>w5` | `window` | `:View window to_tabpage_5` |
-| `<leader>w6` | `window` | `:View window to_tabpage_6` |
-| `<leader>w7` | `window` | `:View window to_tabpage_7` |
-| `<leader>w8` | `window` | `:View window to_tabpage_8` |
-| `<leader>w9` | `window` | `:View window to_tabpage_9` |
-| `<leader>fk` | `keys` | `:View keys log` |
-| `<leader>fv` | `dvr` | `:View dvr scrub` |
+| key | feature | command | `[keys]` id |
+| --- | --- | --- | --- |
+| `<leader>ff` | `picker` | `:View picker files` | `picker_files` |
+| `<leader>fb` | `picker` | `:View picker buffers` | `picker_buffers` |
+| `<leader>fg` | `picker` | `:View picker grep` | `picker_grep` |
+| `<leader>e` | `tree` | `:View tree toggle` | `tree_toggle` |
+| `<leader>fm` | `notifications` | `:View notifications history` | `notifications_history` |
+| `<leader>fp` | `notifications` | `:View notifications pause` | `notifications_pause` |
+| `<leader>ai` | `ai` | `:View ai toggle` | `ai_toggle` |
+| `<leader>an` | `ai` | `:View ai new` | `ai_new` |
+| `<leader>aa` | `ai` | `:View ai agents` | `ai_agents` |
+| `<leader>ax` | `ai` | `:View ai end` | `ai_end` |
+| `<leader><leader>` | `palette` | `:View palette open` | `palette_open` |
+| `<leader>ug` | `ui` | `:View ui gaps` | `ui_gaps` |
+| `<leader>uw` | `ui` | `:View ui cycle_surfaces` | `ui_cycle_surfaces` |
+| `<leader>wn` | `window` | `:View window new` | `window_new` |
+| `<leader>wz` | `window` | `:View window zoom` | `window_zoom` |
+| `<leader>wf` | `window` | `:View window fit` | `window_fit` |
+| `<leader>ws` | `window` | `:View window flip` | `window_flip` |
+| `<leader>uf` | `window` | `:View window float` | `window_float` |
+| `<C-w>m` | `window` | `:View window resize_mode` | `window_resize_mode` |
+| `<leader>fd` | `notifications` | `:View notifications dismiss` | `notifications_dismiss` |
+| `<leader>w1` | `window` | `:View window to_tabpage_1` | `window_to_tabpage_1` |
+| `<leader>w2` | `window` | `:View window to_tabpage_2` | `window_to_tabpage_2` |
+| `<leader>w3` | `window` | `:View window to_tabpage_3` | `window_to_tabpage_3` |
+| `<leader>w4` | `window` | `:View window to_tabpage_4` | `window_to_tabpage_4` |
+| `<leader>w5` | `window` | `:View window to_tabpage_5` | `window_to_tabpage_5` |
+| `<leader>w6` | `window` | `:View window to_tabpage_6` | `window_to_tabpage_6` |
+| `<leader>w7` | `window` | `:View window to_tabpage_7` | `window_to_tabpage_7` |
+| `<leader>w8` | `window` | `:View window to_tabpage_8` | `window_to_tabpage_8` |
+| `<leader>w9` | `window` | `:View window to_tabpage_9` | `window_to_tabpage_9` |
+| `<leader>fk` | `keys` | `:View keys log` | `keys_log` |
+| `<leader>fv` | `dvr` | `:View dvr scrub` | `dvr_scrub` |
 
 `<leader>fp` holds the notices on screen: none leaves on its own until you
 press it again, and the top notice carries a mark while they are held. New
@@ -339,8 +339,8 @@ desktop_modifier = "auto"   # "auto" | "super" | "alt"
 
 | marker | value |
 | --- | --- |
-| `SSH_CONNECTION` set | `desktop` |
-| `SSH_TTY` set | `desktop` |
+| `SSH_CONNECTION` set | `desktop` once the terminal reports the kitty keyboard protocol, `editor` until then |
+| `SSH_TTY` set | `desktop` once the terminal reports the kitty keyboard protocol, `editor` until then |
 | `WAYLAND_DISPLAY` set | `editor` |
 | `DISPLAY` set | `editor` |
 | macOS, no ssh marker | `editor` |
@@ -372,53 +372,53 @@ the same result under the editor profile, and stays bound under both:
 <!-- generated from desktop_chords() -->
 | omarchy chord | `[keys.desktop]` row | super | alt | reaches | twin |
 | --- | --- | --- | --- | --- | --- |
-| `SUPER + LEFT` | `focus_left` | `<D-Left>` | `<M-Left>` | `<C-w>h` | `<C-w>h` |
-| `SUPER + RIGHT` | `focus_right` | `<D-Right>` | `<M-Right>` | `<C-w>l` | `<C-w>l` |
-| `SUPER + UP` | `focus_up` | `<D-Up>` | `<M-Up>` | `<C-w>k` | `<C-w>k` |
-| `SUPER + DOWN` | `focus_down` | `<D-Down>` | `<M-Down>` | `<C-w>j` | `<C-w>j` |
-| `SUPER + SHIFT + LEFT` | `move_left` | `<S-D-Left>` | `<S-M-Left>` | `<C-w>H` | `<C-w>H` |
-| `SUPER + SHIFT + RIGHT` | `move_right` | `<S-D-Right>` | `<S-M-Right>` | `<C-w>L` | `<C-w>L` |
-| `SUPER + SHIFT + UP` | `move_up` | `<S-D-Up>` | `<S-M-Up>` | `<C-w>K` | `<C-w>K` |
-| `SUPER + SHIFT + DOWN` | `move_down` | `<S-D-Down>` | `<S-M-Down>` | `<C-w>J` | `<C-w>J` |
-| `SUPER + W` | `close` | `<D-w>` | `<M-w>` | `<C-w>c` | `<C-w>c` |
-| `SUPER + Q` | `close_alt` | `<D-q>` | `<M-q>` | `<C-w>c` | `<C-w>c` |
-| `SUPER + RETURN` | `new_tile` | `<D-CR>` | `<M-CR>` | `:View window new` | `<leader>wn` |
-| `SUPER + F` | `zoom` | `<D-f>` | `<M-f>` | `:View window zoom` | `<leader>wz` |
-| `SUPER + ALT + F` | `full_width` | `<M-D-f>` | `<C-M-f>` | `<C-w>|` | `<C-w>|` |
-| `SUPER + Home` | `fit` | `<D-Home>` | `<M-Home>` | `:View window fit` | `<leader>wf` |
-| `SUPER + J` | `flip_split` | `<D-j>` | `<M-j>` | `:View window flip` | `<leader>ws` |
-| `SUPER + T` | `float` | `<D-t>` | `<M-t>` | `:View window float` | `<leader>uf` |
-| `SUPER + SPACE` | `palette` | `<D-Space>` | `<M-Space>` | `:View palette open` | `<leader><leader>` |
-| `SUPER + ALT + SPACE` | `files` | `<M-D-Space>` | `<C-M-Space>` | `:View picker files` | `<leader>ff` |
-| `SUPER + SHIFT + F` | `tree` | `<S-D-f>` | `<M-F>` | `:View tree toggle` | `<leader>e` |
-| `SUPER + 1` | `tabpage_1` | `<D-1>` | `<M-1>` | `1gt` | `1gt` |
-| `SUPER + 2` | `tabpage_2` | `<D-2>` | `<M-2>` | `2gt` | `2gt` |
-| `SUPER + 3` | `tabpage_3` | `<D-3>` | `<M-3>` | `3gt` | `3gt` |
-| `SUPER + 4` | `tabpage_4` | `<D-4>` | `<M-4>` | `4gt` | `4gt` |
-| `SUPER + 5` | `tabpage_5` | `<D-5>` | `<M-5>` | `5gt` | `5gt` |
-| `SUPER + 6` | `tabpage_6` | `<D-6>` | `<M-6>` | `6gt` | `6gt` |
-| `SUPER + 7` | `tabpage_7` | `<D-7>` | `<M-7>` | `7gt` | `7gt` |
-| `SUPER + 8` | `tabpage_8` | `<D-8>` | `<M-8>` | `8gt` | `8gt` |
-| `SUPER + 9` | `tabpage_9` | `<D-9>` | `<M-9>` | `9gt` | `9gt` |
-| `SUPER + SHIFT + 1` | `to_tabpage_1` | `<S-D-1>` | `<M-!>` | `:View window to_tabpage_1` | `<leader>w1` |
-| `SUPER + SHIFT + 2` | `to_tabpage_2` | `<S-D-2>` | `<M-@>` | `:View window to_tabpage_2` | `<leader>w2` |
-| `SUPER + SHIFT + 3` | `to_tabpage_3` | `<S-D-3>` | `<M-#>` | `:View window to_tabpage_3` | `<leader>w3` |
-| `SUPER + SHIFT + 4` | `to_tabpage_4` | `<S-D-4>` | `<M-$>` | `:View window to_tabpage_4` | `<leader>w4` |
-| `SUPER + SHIFT + 5` | `to_tabpage_5` | `<S-D-5>` | `<M-%>` | `:View window to_tabpage_5` | `<leader>w5` |
-| `SUPER + SHIFT + 6` | `to_tabpage_6` | `<S-D-6>` | `<M-^>` | `:View window to_tabpage_6` | `<leader>w6` |
-| `SUPER + SHIFT + 7` | `to_tabpage_7` | `<S-D-7>` | `<M-&>` | `:View window to_tabpage_7` | `<leader>w7` |
-| `SUPER + SHIFT + 8` | `to_tabpage_8` | `<S-D-8>` | `<M-*>` | `:View window to_tabpage_8` | `<leader>w8` |
-| `SUPER + SHIFT + 9` | `to_tabpage_9` | `<S-D-9>` | `<M-(>` | `:View window to_tabpage_9` | `<leader>w9` |
-| `SUPER + TAB` | `tabpage_next` | `<D-Tab>` | `<M-Tab>` | `gt` | `gt` |
-| `SUPER + SHIFT + TAB` | `tabpage_prev` | `<S-D-Tab>` | `<S-M-Tab>` | `gT` | `gT` |
-| `SUPER + code:20` | `narrower` | `<D-->` | `<M-->` | `<C-w><lt>` | `<C-w><` |
-| `SUPER + code:21` | `wider` | `<D-=>` | `<M-=>` | `<C-w>>` | `<C-w>>` |
-| `SUPER + SHIFT + code:20` | `shorter` | `<S-D-->` | `<M-_>` | `<C-w>-` | `<C-w>-` |
-| `SUPER + SHIFT + code:21` | `taller` | `<S-D-=>` | `<M-+>` | `<C-w>+` | `<C-w>+` |
-| `SUPER + SHIFT + BACKSPACE` | `gaps` | `<S-D-BS>` | `<C-M-g>` | `:View ui gaps` | `<leader>ug` |
-| `SUPER + SHIFT + ALT + comma` | `messages` | `<S-M-D-,>` | `<C-M-n>` | `:View notifications history` | `<leader>fm` |
-| `SUPER + comma` | `dismiss` | `<D-,>` | `<M-,>` | `:View notifications dismiss` | `<leader>fd` |
-| `SUPER + SHIFT + CTRL + A` | `agent` | `<C-S-D-a>` | `<C-M-a>` | `:View ai toggle` | `<leader>ai` |
+| `SUPER + LEFT` | `window_focus_left` | `<D-Left>` | `<M-Left>` | `<C-w>h` | `<C-w>h` |
+| `SUPER + RIGHT` | `window_focus_right` | `<D-Right>` | `<M-Right>` | `<C-w>l` | `<C-w>l` |
+| `SUPER + UP` | `window_focus_up` | `<D-Up>` | `<M-Up>` | `<C-w>k` | `<C-w>k` |
+| `SUPER + DOWN` | `window_focus_down` | `<D-Down>` | `<M-Down>` | `<C-w>j` | `<C-w>j` |
+| `SUPER + SHIFT + LEFT` | `window_move_left` | `<S-D-Left>` | `<S-M-Left>` | `<C-w>H` | `<C-w>H` |
+| `SUPER + SHIFT + RIGHT` | `window_move_right` | `<S-D-Right>` | `<S-M-Right>` | `<C-w>L` | `<C-w>L` |
+| `SUPER + SHIFT + UP` | `window_move_up` | `<S-D-Up>` | `<S-M-Up>` | `<C-w>K` | `<C-w>K` |
+| `SUPER + SHIFT + DOWN` | `window_move_down` | `<S-D-Down>` | `<S-M-Down>` | `<C-w>J` | `<C-w>J` |
+| `SUPER + W` | `window_close` | `<D-w>` | `<M-w>` | `<C-w>c` | `<C-w>c` |
+| `SUPER + Q` | `window_close_alt` | `<D-q>` | `<M-q>` | `<C-w>c` | `<C-w>c` |
+| `SUPER + RETURN` | `window_new` | `<D-CR>` | `<M-CR>` | `:View window new` | `<leader>wn` |
+| `SUPER + F` | `window_zoom` | `<D-f>` | `<M-f>` | `:View window zoom` | `<leader>wz` |
+| `SUPER + ALT + F` | `window_full_width` | `<M-D-f>` | `<C-M-f>` | `<C-w>|` | `<C-w>|` |
+| `SUPER + Home` | `window_fit` | `<D-Home>` | `<M-Home>` | `:View window fit` | `<leader>wf` |
+| `SUPER + J` | `window_flip` | `<D-j>` | `<M-j>` | `:View window flip` | `<leader>ws` |
+| `SUPER + T` | `window_float` | `<D-t>` | `<M-t>` | `:View window float` | `<leader>uf` |
+| `SUPER + SPACE` | `palette_open` | `<D-Space>` | `<M-Space>` | `:View palette open` | `<leader><leader>` |
+| `SUPER + ALT + SPACE` | `picker_files` | `<M-D-Space>` | `<C-M-Space>` | `:View picker files` | `<leader>ff` |
+| `SUPER + SHIFT + F` | `tree_toggle` | `<S-D-f>` | `<M-F>` | `:View tree toggle` | `<leader>e` |
+| `SUPER + 1` | `window_tabpage_1` | `<D-1>` | `<M-1>` | `1gt` | `1gt` |
+| `SUPER + 2` | `window_tabpage_2` | `<D-2>` | `<M-2>` | `2gt` | `2gt` |
+| `SUPER + 3` | `window_tabpage_3` | `<D-3>` | `<M-3>` | `3gt` | `3gt` |
+| `SUPER + 4` | `window_tabpage_4` | `<D-4>` | `<M-4>` | `4gt` | `4gt` |
+| `SUPER + 5` | `window_tabpage_5` | `<D-5>` | `<M-5>` | `5gt` | `5gt` |
+| `SUPER + 6` | `window_tabpage_6` | `<D-6>` | `<M-6>` | `6gt` | `6gt` |
+| `SUPER + 7` | `window_tabpage_7` | `<D-7>` | `<M-7>` | `7gt` | `7gt` |
+| `SUPER + 8` | `window_tabpage_8` | `<D-8>` | `<M-8>` | `8gt` | `8gt` |
+| `SUPER + 9` | `window_tabpage_9` | `<D-9>` | `<M-9>` | `9gt` | `9gt` |
+| `SUPER + SHIFT + 1` | `window_to_tabpage_1` | `<S-D-1>` | `<M-!>` | `:View window to_tabpage_1` | `<leader>w1` |
+| `SUPER + SHIFT + 2` | `window_to_tabpage_2` | `<S-D-2>` | `<M-@>` | `:View window to_tabpage_2` | `<leader>w2` |
+| `SUPER + SHIFT + 3` | `window_to_tabpage_3` | `<S-D-3>` | `<M-#>` | `:View window to_tabpage_3` | `<leader>w3` |
+| `SUPER + SHIFT + 4` | `window_to_tabpage_4` | `<S-D-4>` | `<M-$>` | `:View window to_tabpage_4` | `<leader>w4` |
+| `SUPER + SHIFT + 5` | `window_to_tabpage_5` | `<S-D-5>` | `<M-%>` | `:View window to_tabpage_5` | `<leader>w5` |
+| `SUPER + SHIFT + 6` | `window_to_tabpage_6` | `<S-D-6>` | `<M-^>` | `:View window to_tabpage_6` | `<leader>w6` |
+| `SUPER + SHIFT + 7` | `window_to_tabpage_7` | `<S-D-7>` | `<M-&>` | `:View window to_tabpage_7` | `<leader>w7` |
+| `SUPER + SHIFT + 8` | `window_to_tabpage_8` | `<S-D-8>` | `<M-*>` | `:View window to_tabpage_8` | `<leader>w8` |
+| `SUPER + SHIFT + 9` | `window_to_tabpage_9` | `<S-D-9>` | `<M-(>` | `:View window to_tabpage_9` | `<leader>w9` |
+| `SUPER + TAB` | `window_tabpage_next` | `<D-Tab>` | `<M-Tab>` | `gt` | `gt` |
+| `SUPER + SHIFT + TAB` | `window_tabpage_prev` | `<S-D-Tab>` | `<S-M-Tab>` | `gT` | `gT` |
+| `SUPER + code:20` | `window_narrower` | `<D-->` | `<M-->` | `<C-w><lt>` | `<C-w><` |
+| `SUPER + code:21` | `window_wider` | `<D-=>` | `<M-=>` | `<C-w>>` | `<C-w>>` |
+| `SUPER + SHIFT + code:20` | `window_shorter` | `<S-D-->` | `<M-_>` | `<C-w>-` | `<C-w>-` |
+| `SUPER + SHIFT + code:21` | `window_taller` | `<S-D-=>` | `<M-+>` | `<C-w>+` | `<C-w>+` |
+| `SUPER + SHIFT + BACKSPACE` | `ui_gaps` | `<S-D-BS>` | `<C-M-g>` | `:View ui gaps` | `<leader>ug` |
+| `SUPER + SHIFT + ALT + comma` | `notifications_history` | `<S-M-D-,>` | `<C-M-n>` | `:View notifications history` | `<leader>fm` |
+| `SUPER + comma` | `notifications_dismiss` | `<D-,>` | `<M-,>` | `:View notifications dismiss` | `<leader>fd` |
+| `SUPER + SHIFT + CTRL + A` | `ai_toggle` | `<C-S-D-a>` | `<C-M-a>` | `:View ai toggle` | `<leader>ai` |
 
 ### Chords with no editor meaning
 
@@ -623,7 +623,7 @@ with an empty value:
 
 ```toml
 [keys.desktop]
-close_alt = ""
+window_close_alt = ""
 ```
 
 ## Moving a view key onto another
@@ -637,10 +637,10 @@ dvr_scrub = "<leader>ug"
 ```
 
 ```text
-view: [keys] dvr_scrub = "<leader>ug" is the key `ui gaps` already holds. `dvr scrub` stays on <leader>fv this run
+The key <leader>ug that [keys] dvr_scrub names is already held by `ui gaps`, so `dvr scrub` stays on <leader>fv this session. Set [keys] dvr_scrub to another key.
 ```
 
-`view --print-caps` shows that entry at its default, with the same line
+`view doctor config` shows that entry at its default, with the same line
 under the rows.
 
 A feature that is off holds no key, so its keys are free to take. The
@@ -654,7 +654,11 @@ on its default, and view names both.
 `<C-S-a>` and `<C-a>` are two keys. A key typed in a buffer and a key typed
 on one of view's own panels can share a spelling.
 
-`view --print-caps` runs before your nvim config sets the leader, so it
+An entry that moves a key onto the first keys of another one view holds, such
+as `<leader>f` beside `<leader>ff` or `<leader>` alone, keeps the key, and view
+names both. Pressing that key waits for the next one.
+
+`view doctor config` runs before your nvim config sets the leader, so it
 compares a key written with `<leader>` only against other keys written with
 `<leader>`. The session checks it against your leader.
 
@@ -685,15 +689,15 @@ current hunk, in the buffer, where you decide it. The agent panel names the
 file and the hunk you are on and prints no keys.
 
 <!-- generated from review_keys() -->
-| key | does | command |
-| --- | --- | --- |
-| `<leader>ha` | accept the hunk under the cursor | `:View review accept` |
-| `<leader>hA` | accept every hunk still fresh, as one write | `:View review accept_all` |
-| `<leader>hx` | reject the hunk under the cursor | `:View review reject` |
-| `<leader>hR` | re-anchor a hunk your own edit moved under | `:View review rediff` |
-| `<leader>hq` | leave the review, deciding nothing further | `:View review leave` |
-| `]c` | the next hunk still awaiting a decision | `:View review next` |
-| `[c` | the previous hunk still awaiting a decision | `:View review prev` |
+| key | does | command | `[keys]` id |
+| --- | --- | --- | --- |
+| `<leader>ha` | accept the hunk under the cursor | `:View review accept` | `review_accept` |
+| `<leader>hA` | accept every hunk still fresh, as one write | `:View review accept_all` | `review_accept_all` |
+| `<leader>hx` | reject the hunk under the cursor | `:View review reject` | `review_reject` |
+| `<leader>hR` | re-anchor a hunk your own edit moved under | `:View review rediff` | `review_rediff` |
+| `<leader>hq` | leave the review, deciding nothing further | `:View review leave` | `review_leave` |
+| `]c` | the next hunk still awaiting a decision | `:View review next` | `review_next` |
+| `[c` | the previous hunk still awaiting a decision | `:View review prev` | `review_prev` |
 
 `:View review reject_all` rejects the whole proposal at once and is the one
 verb with no key, so it is asked for by name.
@@ -937,7 +941,7 @@ Rebind the entry key under `[keys]`:
 
 ```toml
 [keys]
-resize_mode = "<C-w>m"
+window_resize_mode = "<C-w>m"
 ```
 
 Dragging the border between two windows, or a sidebar's edge, with the
@@ -970,8 +974,8 @@ Rebind either one under `[keys]` with a single notation:
 
 ```toml
 [keys]
-toggle_gaps = "<leader>ug"     # the default
-cycle_surfaces = "<leader>uw"  # the default
+ui_gaps = "<leader>ug"            # the default
+ui_cycle_surfaces = "<leader>uw"  # the default
 ```
 
 ## When the editor stops answering
@@ -1115,7 +1119,7 @@ key:
 
 ```toml
 [keys]
-key_log = "<leader>fk"   # the default
+keys_log = "<leader>fk"   # the default
 ```
 
 ## Rewinding the screen

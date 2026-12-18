@@ -65,8 +65,9 @@ pub(super) fn on_vim_enter(model: &mut Model, token: ReplyToken) -> Vec<Effect> 
 pub(super) fn on_colorscheme_missing(model: &mut Model, name: &str) -> Vec<Effect> {
     model.engine.record_native_notice(
         format!(
-            "view: [ui] theme = {name} is a colorscheme nvim cannot find. view's chrome \
-             is derived from the colorscheme your own config ends on this run"
+            "The editor cannot find the colorscheme {name} that [ui] theme names, so view's \
+             chrome follows the colorscheme your own config ends on this session. Set [ui] \
+             theme to an installed colorscheme."
         ),
         false,
     )
@@ -389,6 +390,13 @@ mod tests {
             .map(|spans| spans.into_iter().map(|s| s.text).collect::<String>())
             .collect();
         assert_eq!(notices.len(), 1, "exactly one notice, got {notices:?}");
+        assert!(
+            notices[0].starts_with("The editor ")
+                && notices[0]
+                    .trim_end()
+                    .ends_with("Set [ui] theme to an installed colorscheme."),
+            "{notices:?}"
+        );
         for fact in ["nonexistent-scheme", "[ui] theme"] {
             assert!(
                 notices[0].contains(fact),

@@ -58,6 +58,23 @@ fn model() -> Model {
     Model::new()
 }
 
+/// The whole text of every message entry, unwrapped.
+fn notice_lines(model: &Model) -> Vec<String> {
+    model
+        .engine
+        .messages
+        .entries
+        .iter()
+        .map(|entry| {
+            entry
+                .content()
+                .iter()
+                .map(|(_, text)| text.as_str())
+                .collect()
+        })
+        .collect()
+}
+
 /// A model past its startup window, which is where all but the tests about
 /// that window itself belong: a session parks foreign messages until the
 /// claimant probe answers or the first key arrives (see
@@ -5493,7 +5510,7 @@ fn a_registered_verb_with_no_handler_yet_would_name_what_was_invoked() {
     // registry gap; it stands ready for the next feature that lands a
     // registry row before its own update() handler
     let text = feature_invoke_notice("tree", "open", true);
-    assert_eq!(text, "view: no handler for tree open in this build");
+    assert_eq!(text, "No handler for tree open in this build.");
 }
 
 #[test]
@@ -5962,7 +5979,7 @@ fn answering_yes_on_the_trust_prompt_emits_ai_trust_set_true_and_closes_it() {
         Msg::FeatureInvoke {
             generation: None,
             feature: "ai".to_string(),
-            verb: "panel".to_string(),
+            verb: "open".to_string(),
         },
     );
     m.note_frame_painted();
@@ -5980,7 +5997,7 @@ fn answering_yes_on_the_trust_prompt_emits_ai_trust_set_true_and_closes_it() {
         }] => {
             assert_eq!(project_root, &m.cwd);
             assert_eq!(
-                verb, "panel",
+                verb, "open",
                 "the pending FeatureInvoke's verb must carry through unopened"
             );
         }
@@ -8353,7 +8370,7 @@ const QUESTIONS: [Question; 5] = [
                 Msg::FeatureInvoke {
                     generation: None,
                     feature: "ai".to_string(),
-                    verb: "panel".to_string(),
+                    verb: "open".to_string(),
                 },
             );
         },
@@ -12433,7 +12450,7 @@ fn a_verb_this_build_does_not_answer_is_told_the_ones_it_does() {
     let entry = m.engine.messages.entries.last().expect("a notice");
     let text: String = entry.content().iter().map(|(_, t)| t.as_str()).collect();
     assert!(
-        text.contains("picker files"),
+        text == ":View picker takes files, buffers, grep.",
         "an unanswerable verb must be told the forms that work, got {text:?}"
     );
 }
@@ -12457,6 +12474,33 @@ fn claimed_keys_are_recorded_for_the_handover_report() {
         claimed.as_slice(),
         "the report has no other source for what the keys took"
     );
+}
+
+/// A hint names the key this session registered for an action, the key a
+/// `[keys]` entry moved it to included, and the `:View` form while no key
+/// of view's own reaches it.
+#[test]
+fn a_hint_names_the_registered_key_or_the_view_form() {
+    use crate::native::mappings::MappingClaim;
+    let mut m = model();
+    assert_eq!(
+        m.reach("notifications", "history"),
+        ":View notifications history"
+    );
+    let claimed = vec![
+        MappingClaim::new("notifications", "<leader>xm", false).with_verb("history"),
+        MappingClaim::new("ai", "<leader>ai", true).with_verb("toggle"),
+    ];
+    let _ = update(
+        &mut m,
+        Msg::MappingsClaimed {
+            claimed,
+            colon_mapped: false,
+            generation: 0,
+        },
+    );
+    assert_eq!(m.reach("notifications", "history"), "<leader>xm");
+    assert_eq!(m.reach("ai", "toggle"), ":View ai toggle");
 }
 
 #[test]
@@ -17267,7 +17311,10 @@ fn rejecting_through_the_key_path_writes_nothing_and_closes_the_review() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear { buf: REVIEW_BUF },
+            RpcCall::ReviewClear {
+                buf: REVIEW_BUF,
+                keys: crate::native::mappings::default_review_lhs(),
+            },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: REVIEW_FILE.to_string()
@@ -17661,7 +17708,10 @@ fn closing_the_review_detaches_the_buffer_it_attached() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear { buf: REVIEW_BUF },
+            RpcCall::ReviewClear {
+                buf: REVIEW_BUF,
+                keys: crate::native::mappings::default_review_lhs(),
+            },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: REVIEW_FILE.to_string(),
@@ -17995,7 +18045,10 @@ fn rejecting_them_all_writes_nothing_and_ends_the_review_in_one_verb() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear { buf: REVIEW_BUF },
+            RpcCall::ReviewClear {
+                buf: REVIEW_BUF,
+                keys: crate::native::mappings::default_review_lhs(),
+            },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: REVIEW_FILE.to_string()
@@ -18028,7 +18081,7 @@ fn a_verb_the_review_does_not_know_says_so_and_changes_nothing() {
 
     let texts = visible_texts(&m);
     assert!(
-        texts.iter().any(|line| line.contains("no such verb")),
+        texts.iter().any(|line| line.contains(":View review takes")),
         "an unknown verb is answered rather than swallowed: {texts:?}"
     );
     assert!(
@@ -18063,7 +18116,7 @@ fn an_unknown_verb_is_answered_even_with_nothing_under_review() {
 
     let texts = visible_texts(&m);
     assert!(
-        texts.iter().any(|line| line.contains("no such verb")),
+        texts.iter().any(|line| line.contains(":View review takes")),
         "{texts:?}"
     );
 }
@@ -18344,7 +18397,10 @@ fn a_refusal_notice_never_swallows_the_detach_the_same_key_produced() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear { buf: REVIEW_BUF },
+            RpcCall::ReviewClear {
+                buf: REVIEW_BUF,
+                keys: crate::native::mappings::default_review_lhs(),
+            },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: "/tmp/empty.rs".to_string(),
@@ -23141,6 +23197,70 @@ fn every_registered_feature_invoke_has_a_dispatch_handler() {
              no-handler notice"
         );
     }
+}
+
+/// Every feature `:View` offers answers a verb it does not take with the
+/// one usage line built from its own forms, and a form whose last word is
+/// wrong gets the same line.
+#[test]
+fn every_feature_answers_a_misspelled_verb_with_its_own_forms() {
+    use crate::native::mappings::{feature_usage, invocations};
+    use std::collections::BTreeSet;
+    let features: BTreeSet<String> = invocations()
+        .iter()
+        .filter_map(|form| form.split_once(' ').map(|(feature, _)| feature.to_owned()))
+        .collect();
+    let mut cases: Vec<(String, String)> = features
+        .iter()
+        .map(|feature| (feature.clone(), "zqx".to_owned()))
+        .collect();
+    cases.push(("ui".to_owned(), "panes tils".to_owned()));
+    cases.push(("keys".to_owned(), "profile deskop".to_owned()));
+    cases.push(("keys".to_owned(), "lgo".to_owned()));
+    for (feature, verb) in cases {
+        let mut m = model();
+        m.ai_enabled = true;
+        m.browser.enabled = true;
+        let _ = update(
+            &mut m,
+            Msg::FeatureInvoke {
+                generation: None,
+                feature: feature.clone(),
+                verb: verb.clone(),
+            },
+        );
+        let want = feature_usage(&feature);
+        assert!(
+            want.starts_with(&format!(":View {feature} takes ")),
+            "{want}"
+        );
+        let texts = notice_lines(&m);
+        assert!(
+            texts.iter().any(|line| line == &want),
+            ":View {feature} {verb} answered {texts:?}, not {want:?}"
+        );
+    }
+}
+
+/// A review verb typed while no review is open says so.
+#[test]
+fn a_review_verb_with_no_review_open_says_so() {
+    let mut m = model();
+    let _ = update(
+        &mut m,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "review".to_owned(),
+            verb: "accept".to_owned(),
+        },
+    );
+    assert!(
+        notice_lines(&m)
+            .iter()
+            .any(|line| line == "No review is open."),
+        "{:?}",
+        notice_lines(&m)
+    );
 }
 
 /// The quoted words that follow each `after` in `text`.

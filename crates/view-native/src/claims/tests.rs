@@ -10,7 +10,7 @@ use view_core::native::mappings::FLEET_VERBS;
 #[derive(Clone)]
 struct Fixture {
     cfg: NativeConfig,
-    ui_lhs: [String; UI_KEYS.len()],
+    ui_lhs: Vec<String>,
     desktop: [Resolved<String>; DESKTOP_CHORD_COUNT],
     bindings: KeyBindings,
     profile: KeyProfile,
@@ -26,7 +26,7 @@ impl Fixture {
     fn new(profile: KeyProfile, modifier: DesktopModifier) -> Self {
         Self {
             cfg: NativeConfig::all_enabled(),
-            ui_lhs: KeysConfig::default().ui_lhs().clone(),
+            ui_lhs: KeysConfig::default().ui_lhs().to_vec(),
             desktop: std::array::from_fn(|_| Resolved::new(String::new(), Source::Derived)),
             bindings: KeyBindings::default(),
             profile,
@@ -68,7 +68,7 @@ impl Fixture {
             self.desktop[at] = Resolved::new(key.into(), Source::File);
             return true;
         }
-        if let Some(at) = UI_KEYS.iter().position(|ui| ui.key == row.1) {
+        if let Some(at) = ui_keys().iter().position(|ui| ui.id == row.1) {
             self.ui_lhs[at] = key.into();
             return true;
         }
@@ -172,6 +172,7 @@ fn every_view_key_moved_onto_another_keeps_its_default_and_says_so() {
     let defaults = held(&baseline);
     let claimants = base.claimants();
     let (mut pairs, mut variants, mut aliases, mut apart) = (0, 0, 0, 0);
+    let mut reached = std::collections::BTreeSet::new();
     for (m, moved) in claimants.iter().enumerate() {
         let Some(row) = moved.row else { continue };
         let own: Vec<_> = moved.defaults.iter().map(|d| lhs_keys(d, None)).collect();
@@ -219,16 +220,17 @@ fn every_view_key_moved_onto_another_keeps_its_default_and_says_so() {
                     assert_eq!(settled.notices.len(), 1, "{name}: {:?}", settled.notices);
                     let notice = &settled.notices[0];
                     assert!(
-                        notice.contains(&format!("= \"{spelled}\"")),
+                        notice.contains(&format!("The key {spelled} that ")),
                         "{name}: {notice}"
                     );
                     let stays = format!("`{}` stays", moved.name);
                     assert!(notice.contains(&stays), "{name}: {notice}");
                     if sharing == [h] {
-                        let named = format!("`{}` already", holder.name);
+                        let named = format!("held by `{}`", holder.name);
                         assert!(notice.contains(&named), "{name}: {notice}");
                     }
                     pairs += 1;
+                    reached.insert(row);
                     if spelled != *key {
                         variants += 1;
                     }
@@ -239,6 +241,12 @@ fn every_view_key_moved_onto_another_keeps_its_default_and_says_so() {
             }
         }
     }
+    let rows: std::collections::BTreeSet<_> = claimants.iter().filter_map(|c| c.row).collect();
+    let skipped: Vec<_> = rows.difference(&reached).collect();
+    assert!(
+        skipped.is_empty(),
+        "rows never moved onto a held key: {skipped:?}"
+    );
     assert!(pairs > 40 * claimants.len(), "{pairs} pairs reached");
     assert!(
         variants > 20 * claimants.len(),
@@ -279,7 +287,7 @@ fn two_rows_moved_onto_one_key_leave_it_to_its_holder_or_the_first() {
             let rows: Vec<_> = settled.put_back.iter().map(|p| (p.table, p.key)).collect();
             assert_eq!(rows, [second_row], "{name}");
             assert_eq!(settled.notices.len(), 1, "{name}: {:?}", settled.notices);
-            let named = format!("`{}` already", first.name);
+            let named = format!("held by `{}`", first.name);
             assert!(settled.notices[0].contains(&named), "{name}");
             pairs += 1;
 
@@ -303,7 +311,7 @@ fn two_rows_moved_onto_one_key_leave_it_to_its_holder_or_the_first() {
             let settled = case.settle();
             assert_eq!(settled.put_back.len(), 2, "{name}: {:?}", settled.put_back);
             assert_eq!(settled.notices.len(), 2, "{name}: {:?}", settled.notices);
-            let named = format!("`{}` already", holder.name);
+            let named = format!("held by `{}`", holder.name);
             for notice in &settled.notices {
                 assert!(notice.contains(&named), "{name}: {notice}");
             }
@@ -326,7 +334,7 @@ fn the_sidebar_keys_are_held_exactly_while_a_surface_answers_them() {
         let toml = format!("[native]\ntree = {tree}\nnotifications = {notifications}\n");
         case.cfg = NativeConfig::from_toml_str(&toml).unwrap();
         case.ai = ai;
-        assert!(case.move_row(("keys", "resize_mode"), "<S-Right>"));
+        assert!(case.move_row(("keys", "window_resize_mode"), "<S-Right>"));
         let settled = case.settle();
         let name = format!("tree {tree}, notifications {notifications}, ai {ai}");
         assert_eq!(
@@ -364,10 +372,10 @@ fn the_fleet_keys_are_held_only_while_the_agent_panel_and_the_fleet_are_on() {
 
 #[test]
 fn swapped_keys_a_disabled_feature_s_key_and_a_chain_settle_as_written() {
-    let at = |key: &str| UI_KEYS.iter().position(|ui| ui.key == key).unwrap();
-    let defaults = KeysConfig::default().ui_lhs().clone();
+    let at = |key: &str| ui_keys().iter().position(|ui| ui.id == key).unwrap();
+    let defaults = KeysConfig::default().ui_lhs().to_vec();
     let (gaps, scrub) = (
-        defaults[at("toggle_gaps")].clone(),
+        defaults[at("ui_gaps")].clone(),
         defaults[at("dvr_scrub")].clone(),
     );
     let lhs = |settled: &Settled, verb: &str| {
@@ -380,7 +388,7 @@ fn swapped_keys_a_disabled_feature_s_key_and_a_chain_settle_as_written() {
     };
 
     let mut case = desktop_alt();
-    assert!(case.move_row(("keys", "toggle_gaps"), &scrub));
+    assert!(case.move_row(("keys", "ui_gaps"), &scrub));
     assert!(case.move_row(("keys", "dvr_scrub"), &gaps));
     let settled = case.settle();
     assert!(settled.notices.is_empty(), "{:?}", settled.notices);
@@ -395,7 +403,7 @@ fn swapped_keys_a_disabled_feature_s_key_and_a_chain_settle_as_written() {
 
     // a default put back is the key another row was moved onto
     let mut case = desktop_alt();
-    assert!(case.move_row(("keys", "toggle_gaps"), &scrub));
+    assert!(case.move_row(("keys", "ui_gaps"), &scrub));
     assert!(case.move_row(("keys", "dvr_scrub"), "<leader>ff"));
     let settled = case.settle();
     assert_eq!(settled.notices.len(), 2, "{:?}", settled.notices);
@@ -404,8 +412,8 @@ fn swapped_keys_a_disabled_feature_s_key_and_a_chain_settle_as_written() {
 
     // a buffer key and a key the mode answers everywhere share the buffer
     let mut case = desktop_alt();
-    assert!(case.move_row(("keys", "key_log"), "<c-g>"));
-    assert!(case.move_row(("keys", "resize_mode"), "<C-g>"));
+    assert!(case.move_row(("keys", "keys_log"), "<c-g>"));
+    assert!(case.move_row(("keys", "window_resize_mode"), "<C-g>"));
     let settled = case.settle();
     assert_eq!(settled.notices.len(), 1, "{:?}", settled.notices);
 }
@@ -424,7 +432,7 @@ fn every_row_a_run_puts_back_prints_its_default_with_the_notice_under_it() {
     let defaults = resolved(ON);
     let printed = |config: &ResolvedConfig, row: (&str, &str)| {
         config
-            .held_rows(DesktopModifier::Alt, true, true, None)
+            .held_rows(None, true, true, None)
             .0
             .into_iter()
             .find(|(key, _, _)| (key.table, key.key) == row)
@@ -444,9 +452,7 @@ fn every_row_a_run_puts_back_prints_its_default_with_the_notice_under_it() {
             .find_map(|key| {
                 let toml = format!("{ON}{}.{} = {key:?}\n", row.0, row.1);
                 let config = resolved(&toml);
-                let put_back = config
-                    .held_keys(DesktopModifier::Alt, true, true, None)
-                    .put_back;
+                let put_back = config.held_keys(None, true, true, None).put_back;
                 put_back
                     .iter()
                     .any(|back| (back.table, back.key) == row)
@@ -455,7 +461,7 @@ fn every_row_a_run_puts_back_prints_its_default_with_the_notice_under_it() {
         let Some((key, config)) = held else {
             panic!("[{}] {} takes no key another feature holds", row.0, row.1);
         };
-        let notices = config.held_rows(DesktopModifier::Alt, true, true, None).1;
+        let notices = config.held_rows(None, true, true, None).1;
         assert_eq!(
             printed(&config, row),
             Some((moved.defaults.join(", "), Source::Derived)),
@@ -470,7 +476,7 @@ fn every_row_a_run_puts_back_prints_its_default_with_the_notice_under_it() {
             row.0,
             row.1
         );
-        let entry = format!("[{}] {} = {key:?}", row.0, row.1);
+        let entry = format!("The key {key} that [{}] {} names", row.0, row.1);
         assert!(
             notices.iter().any(|n| n.contains(&entry)),
             "{entry}: {notices:?}"
@@ -484,7 +490,7 @@ fn every_row_a_run_puts_back_prints_its_default_with_the_notice_under_it() {
 #[test]
 fn dvr_scrub_on_the_gaps_key_prints_its_own_default() {
     let config = resolved("[dvr]\nenabled = true\n[keys]\ndvr_scrub = \"<leader>ug\"\n");
-    let (rows, notices) = config.held_rows(DesktopModifier::Alt, true, true, None);
+    let (rows, notices) = config.held_rows(None, true, true, None);
     let row = rows
         .iter()
         .find(|(key, _, _)| (key.table, key.key) == ("keys", "dvr_scrub"))
@@ -518,7 +524,7 @@ fn two_defaults_on_one_key_leave_it_to_the_first_and_say_so() {
     let (notices, put_back) = settle_claimants(&mut claimants);
     assert_eq!(
         notices,
-        ["view: `first` and `second` both hold <c-x> by default. `first` keeps it this run"]
+        ["Both `first` and `second` hold <c-x> by default, so `first` keeps it this session."]
     );
     assert!(put_back.is_empty());
     assert_eq!(claimants[1].keys, ["<c-x>"], "another scope keeps its key");
@@ -532,12 +538,12 @@ fn a_row_on_one_of_its_own_defaults_keeps_it_against_a_row_moved_onto_it() {
     let config = resolved(
         "[keys]\nsidebar_wider = \"<C-w><lt>\"\nsidebar_narrower = [\"<C-w><lt>\", \"<M-.>\"]\n",
     );
-    let settled = config.held_keys(DesktopModifier::Alt, true, true, None);
+    let settled = config.held_keys(None, true, true, None);
     let rows: Vec<_> = settled.put_back.iter().map(|p| (p.table, p.key)).collect();
     assert_eq!(rows, [("keys", "sidebar_wider")], "{:?}", settled.notices);
     assert_eq!(settled.notices.len(), 1, "{:?}", settled.notices);
     assert!(
-        settled.notices[0].contains("`sidebar narrower` already"),
+        settled.notices[0].contains("held by `sidebar narrower`"),
         "{}",
         settled.notices[0]
     );
@@ -554,16 +560,16 @@ fn a_row_on_one_of_its_own_defaults_keeps_it_against_a_row_moved_onto_it() {
 #[test]
 fn a_key_spelled_with_the_leader_s_own_key_is_the_leader_key() {
     let mut case = desktop_alt();
-    assert!(case.move_row(("keys", "toggle_gaps"), "<Space>fv"));
+    assert!(case.move_row(("keys", "ui_gaps"), "<Space>fv"));
     let settled = case.settle();
     assert!(settled.notices.is_empty(), "{:?}", settled.notices);
     case.leader = Some(" ".into());
     let settled = case.settle();
     let rows: Vec<_> = settled.put_back.iter().map(|p| (p.table, p.key)).collect();
-    assert_eq!(rows, [("keys", "toggle_gaps")], "{:?}", settled.notices);
+    assert_eq!(rows, [("keys", "ui_gaps")], "{:?}", settled.notices);
     assert_eq!(settled.notices.len(), 1, "{:?}", settled.notices);
     assert!(
-        settled.notices[0].contains("`dvr scrub` already"),
+        settled.notices[0].contains("held by `dvr scrub`"),
         "{}",
         settled.notices[0]
     );
@@ -580,7 +586,7 @@ fn a_key_nvim_stores_once_collides_and_two_it_stores_apart_do_not() {
         (DesktopModifier::Alt, "<C-M-S-a>", false),
     ] {
         let mut case = Fixture::new(KeyProfile::Desktop, modifier);
-        assert!(case.move_row(("keys", "toggle_gaps"), key));
+        assert!(case.move_row(("keys", "ui_gaps"), key));
         let settled = case.settle();
         assert_eq!(
             settled.notices.len(),
@@ -590,7 +596,7 @@ fn a_key_nvim_stores_once_collides_and_two_it_stores_apart_do_not() {
         );
     }
     let mut case = Fixture::new(KeyProfile::Desktop, DesktopModifier::Super);
-    assert!(case.move_row(("keys", "key_log"), "<S-D-BackSpace>"));
+    assert!(case.move_row(("keys", "keys_log"), "<S-D-BackSpace>"));
     assert_eq!(case.settle().notices.len(), 1);
 }
 
@@ -599,11 +605,12 @@ fn a_key_nvim_stores_once_collides_and_two_it_stores_apart_do_not() {
 #[test]
 fn a_listing_spells_every_unmoved_chord_with_the_modifier_the_run_holds() {
     for modifier in [DesktopModifier::Alt, DesktopModifier::Super] {
-        let chord = desktop_chord("focus_right").unwrap().lhs(modifier);
+        let chord = desktop_chord("window_focus_right").unwrap().lhs(modifier);
         let config = resolved(&format!(
-            "[keys]\nprofile = \"desktop\"\ntoggle_gaps = {chord:?}\n"
+            "[keys]\nprofile = \"desktop\"\nui_gaps = {chord:?}\n"
         ));
-        let (rows, notices) = config.held_rows(modifier, true, true, None);
+        let (rows, notices) =
+            config.held_rows(Some(modifier == DesktopModifier::Super), true, true, None);
         assert_eq!(notices.len(), 1, "{modifier:?}: {notices:?}");
         let mut chords = 0;
         for (key, value, source) in rows
@@ -630,7 +637,7 @@ fn a_keys_value_the_resolver_refused_prints_as_the_default_it_is() {
     let defaults = resolved("");
     let row = |config: &ResolvedConfig, key: &str| {
         config
-            .held_rows(DesktopModifier::Alt, true, true, None)
+            .held_rows(None, true, true, None)
             .0
             .into_iter()
             .find(|(row, _, _)| (row.table, row.key) == ("keys", key))
@@ -639,17 +646,108 @@ fn a_keys_value_the_resolver_refused_prints_as_the_default_it_is() {
     let keys: Vec<&str> = KEY_ACTIONS
         .iter()
         .map(|(key, _)| *key)
-        .chain(UI_KEYS.iter().map(|ui| ui.key))
+        .chain(ui_keys().iter().map(|ui| ui.id))
         .collect();
     for key in &keys {
         let config = resolved(&format!("[keys]\n{key} = 42\n"));
         let (value, _) = row(&defaults, key).unwrap();
         assert_eq!(row(&config, key), Some((value, Source::Derived)), "{key}");
     }
-    let config = resolved("[keys]\nresize_mode = \"<leader>ff\"\n");
+    let config = resolved("[keys]\nwindow_resize_mode = \"<leader>ff\"\n");
     assert_eq!(
-        row(&config, "resize_mode").map(|(_, source)| source),
+        row(&config, "window_resize_mode").map(|(_, source)| source),
         Some(Source::Derived)
     );
-    assert_eq!(keys.len(), KEY_ACTIONS.len() + UI_KEYS.len());
+    assert_eq!(keys.len(), KEY_ACTIONS.len() + ui_keys().len());
+}
+
+/// Over ssh, the desktop profile `"auto"` derives holds its chords only on
+/// a terminal that reports the kitty keyboard protocol, and the profile row
+/// says so on one that does not.
+#[test]
+fn an_ssh_login_holds_the_chords_only_once_the_terminal_reports_the_protocol() {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        return;
+    }
+    let file = crate::config::ViewConfig::from_toml_str("").unwrap();
+    let env = |name: &str| (name == "SSH_CONNECTION").then(|| "10.0.0.1 22".to_string());
+    let config = crate::config::resolve_with(&file, &crate::config::Overrides::default(), &env);
+    assert_eq!(config.profile.value, KeyProfile::Desktop);
+    assert!(!config.held_keys(Some(false), true, true, None).chords);
+    assert!(config.held_keys(Some(true), true, true, None).chords);
+    let profile_row = |kitty| {
+        config
+            .held_rows(kitty, true, true, None)
+            .0
+            .into_iter()
+            .find(|(key, _, _)| (key.table, key.key) == ("keys", "profile"))
+            .map(|(_, value, _)| value)
+            .unwrap()
+    };
+    assert_eq!(
+        profile_row(Some(false)),
+        "editor (SSH_CONNECTION) until the terminal reports the kitty keyboard protocol"
+    );
+    assert_eq!(profile_row(Some(true)), "desktop (SSH_CONNECTION)");
+}
+
+/// A review key moved onto a key a default map holds, or onto another
+/// review key's, goes back on its default with the notice a collision owes,
+/// and the review is set on the keys that are left.
+#[test]
+fn a_review_key_moved_onto_a_held_key_goes_back_on_its_default() {
+    let mut case = Fixture::new(KeyProfile::Editor, DesktopModifier::Alt);
+    assert!(case.move_row(("keys", "review_accept"), "<leader>ff"));
+    assert!(case.move_row(("keys", "review_next"), "[c"));
+    assert!(case.move_row(("keys", "review_reject"), "<F5>"));
+    let settled = case.settle();
+    assert_eq!(
+        settled.notices,
+        [
+            "The key <leader>ff that [keys] review_accept names is already held by \
+             `picker files`, so `review accept` stays on <leader>ha this session. Set \
+             [keys] review_accept to another key.",
+            "The key [c that [keys] review_next names is already held by `review prev`, \
+             so `review next` stays on ]c this session. Set [keys] review_next to another \
+             key.",
+        ]
+    );
+    assert_eq!(
+        settled.review_keys,
+        [
+            "<leader>ha",
+            "<leader>hA",
+            "<F5>",
+            "<leader>hR",
+            "<leader>hq",
+            "]c",
+            "[c"
+        ]
+    );
+}
+
+/// A key moved onto the first keys of another one view holds, `<leader>`
+/// alone among them, makes that key wait for the next one, and is reported.
+#[test]
+fn a_key_moved_onto_the_start_of_another_is_reported() {
+    let mut case = Fixture::new(KeyProfile::Editor, DesktopModifier::Alt);
+    assert!(case.move_row(("keys", "picker_grep"), "<leader>f"));
+    assert!(case.move_row(("keys", "ui_gaps"), "<leader>"));
+    let settled = case.settle();
+    assert_eq!(
+        settled.notices,
+        [
+            "The key <leader>f that [keys] picker_grep names starts the key <leader>ff \
+             that `picker files` holds, so pressing <leader>f waits for the next key \
+             this session. Set [keys] picker_grep to a key that starts no other.",
+            "The key <leader> that [keys] ui_gaps names starts the key <leader>ff that \
+             `picker files` holds, so pressing <leader> waits for the next key this \
+             session. Set [keys] ui_gaps to a key that starts no other.",
+        ]
+    );
+    let held: Vec<&str> = settled.specs.iter().map(|spec| spec.lhs.as_ref()).collect();
+    assert!(
+        held.contains(&"<leader>f") && held.contains(&"<leader>"),
+        "{held:?}"
+    );
 }

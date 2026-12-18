@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::ai_event::AgentId;
 use super::super::diff::{rebase, BufTextChangedEvent, Hunk, HunkStatus};
+use super::super::mappings::review_keys;
 use super::super::text::{cut_with_mark, fitting, legend, text_width, LEGEND_GAP};
 use super::super::views::Span;
 use crate::msg::{
@@ -114,11 +115,6 @@ pub enum Refusal {
     /// re-diff would need with them (see [`Hunk::anchor_intact`]), so it
     /// can never be made writable again.
     AnchorLost,
-    /// The verb itself is not one of the review's. The one refusal no hunk
-    /// and no review state produces -- the dispatch raises it, and it lives
-    /// here so that every sentence a review answers a verb with is worded
-    /// in one place.
-    UnknownVerb,
 }
 
 /// One agent proposal under review.
@@ -211,6 +207,34 @@ pub struct DiffReviewState {
     unconfirmed: Option<InFlight>,
     /// The accepted hunks the last bind found missing from the buffer.
     lost: Vec<usize>,
+    /// The key each of [`review_keys`] is set on, in its order.
+    keys: Vec<String>,
+}
+
+/// `text` with each default review key in it written as the key `keys`
+/// sets in its place, one key per [`review_keys`] row in its order, or as
+/// the row's `:View review` form where `keys` leaves it unbound.
+#[must_use]
+pub fn respell_review_keys(text: &str, keys: &[String]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'scan: while let Some(c) = rest.chars().next() {
+        for (key, lhs) in review_keys().iter().zip(keys) {
+            if let Some(after) = rest.strip_prefix(key.lhs) {
+                if lhs.is_empty() {
+                    out.push_str(":View review ");
+                    out.push_str(key.verb);
+                } else {
+                    out.push_str(lhs);
+                }
+                rest = after;
+                continue 'scan;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 /// One issued [`RpcCall::BufSetText`]'s undo state, kept until nvim either
@@ -354,6 +378,19 @@ impl DiffReviewState {
             moved_unseen: false,
             unconfirmed: None,
             lost: Vec::new(),
+            keys: super::super::mappings::default_review_lhs(),
+        }
+    }
+
+    /// This review, with its keys set on `keys`, one per
+    /// [`review_keys`] row in its order. A list of another length is left
+    /// unused.
+    #[must_use]
+    pub fn with_keys(self, keys: Vec<String>) -> Self {
+        if keys.len() == review_keys().len() {
+            Self { keys, ..self }
+        } else {
+            self
         }
     }
 
@@ -672,7 +709,10 @@ impl DiffReviewState {
         // namespace on it very much alive), and marks left behind would
         // offer keys no review answers.
         if let Some(buf) = self.buffer {
-            effects.push(Effect::Rpc(RpcCall::ReviewClear { buf }));
+            effects.push(Effect::Rpc(RpcCall::ReviewClear {
+                buf,
+                keys: self.keys.clone(),
+            }));
         }
         if let Some(buf) = detach {
             effects.push(Effect::Rpc(RpcCall::BufDetach { buf }));
@@ -1164,7 +1204,12 @@ impl DiffReviewState {
     fn header(&self, index: usize) -> Vec<LegendFit> {
         let position = format!("hunk {}/{}", index + 1, self.hunks.len());
         if let Some(notice) = self.sync.notice() {
-            return legend_fits(&position, Status::Notice(notice), "", LEAVE_HINT);
+            return legend_fits(
+                &position,
+                Status::Notice(notice),
+                "",
+                &self.respelled(LEAVE_HINT),
+            );
         }
         let hunk = self.hunks.get(index);
         let stale = hunk.is_some_and(|hunk| hunk.status == HunkStatus::Stale);
@@ -1182,7 +1227,18 @@ impl DiffReviewState {
             (true, true) => (Status::Label(STALE_LABEL), STALE_KEY_HINT),
             (true, false) => (Status::Label(UNANCHORED_LABEL), UNANCHORED_KEY_HINT),
         };
-        legend_fits(&position, status, keys, NAV_HINT)
+        legend_fits(
+            &position,
+            status,
+            &self.respelled(keys),
+            &self.respelled(NAV_HINT),
+        )
+    }
+
+    /// `hint` with each default review key in it written as the key this
+    /// review sets in its place.
+    fn respelled(&self, hint: &str) -> String {
+        respell_review_keys(hint, &self.keys)
     }
 
     /// The call that draws this review in its buffer, or `None` for a
@@ -1202,6 +1258,7 @@ impl DiffReviewState {
                 .map_or(0, |hunk| hunk.old_range.0),
             focus,
             open_target,
+            keys: self.keys.clone(),
         }))
     }
 
@@ -1489,6 +1546,23 @@ mod tests {
     use super::*;
     use crate::native::diff::hunk;
 
+    /// A review key set to `""` is unbound, and a hint names the `:View`
+    /// form that still reaches its action.
+    #[test]
+    fn an_unbound_review_key_is_named_by_its_view_form() {
+        let mut keys = super::super::super::mappings::default_review_lhs();
+        keys[0] = String::new();
+        keys[5] = "<F7>".to_owned();
+        assert_eq!(
+            respell_review_keys(KEY_HINT, &keys),
+            ":View review accept accept  <leader>hx reject  <leader>hA accept all"
+        );
+        assert_eq!(
+            respell_review_keys(NAV_HINT, &keys),
+            "<F7> next  [c prev  <leader>hq leave"
+        );
+    }
+
     /// `Effect` carries no `PartialEq` (see its own doc), so an effect
     /// assertion goes through the `RpcCall` inside it, which does.
     fn rpc(effect: &Effect) -> &RpcCall {
@@ -1496,6 +1570,32 @@ mod tests {
             Effect::Rpc(call) => call,
             other => panic!("expected an Rpc effect, got {other:?}"),
         }
+    }
+
+    /// A review set on keys `[keys]` moved installs those keys and names
+    /// them in its header in place of the defaults.
+    #[test]
+    fn a_moved_review_key_is_set_and_named_in_the_header() {
+        let mut keys = crate::native::mappings::default_review_lhs();
+        keys[0] = "<F7>".to_owned();
+        keys[4] = "<F8>".to_owned();
+        let state = review().with_keys(keys.clone());
+        let effect = state
+            .show_effect(true, ReviewOpenTarget::Split)
+            .expect("a bound review draws");
+        let RpcCall::ReviewShow {
+            keys: set, marks, ..
+        } = rpc(&effect)
+        else {
+            panic!("show_effect emits only ReviewShow")
+        };
+        assert_eq!(set, &keys);
+        let rows = widest(&marks[0]).join("\n");
+        assert!(rows.contains("<F7>") && rows.contains("<F8>"), "{rows}");
+        assert!(
+            !rows.contains("<leader>ha") && !rows.contains("<leader>hq"),
+            "{rows}"
+        );
     }
 
     /// The rows a window wide enough for every entry shows.
@@ -2081,6 +2181,7 @@ mod tests {
             rpc(&effects[0]),
             &RpcCall::ReviewClear {
                 buf: BufferHandle(9),
+                keys: crate::native::mappings::default_review_lhs(),
             },
             "the decoration outlives the subscription and is still this \
              review's to take back off the buffer"
@@ -2104,6 +2205,7 @@ mod tests {
             rpc(&effects[0]),
             &RpcCall::ReviewClear {
                 buf: BufferHandle(9),
+                keys: crate::native::mappings::default_review_lhs(),
             }
         );
         assert_eq!(
@@ -2585,6 +2687,7 @@ mod tests {
             cursor_row,
             focus,
             open_target,
+            ..
         } = rpc(&effect)
         else {
             panic!("show_effect emits only ReviewShow")

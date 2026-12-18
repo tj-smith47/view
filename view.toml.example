@@ -7,11 +7,8 @@
 # own plugins. Turning one off is reversible and touches nothing else: view
 # never edits your config, and your plugins keep loading either way.
 #
-# tree_width and tabline_shows are the two keys here that are not switches:
-# the share of the terminal width the file tree opens at, and what the top
-# pill names. The resize keys under [keys] step
-# the focused tree by 5% for the session; this is where a width that should
-# outlive the session goes.
+# tabline_shows is the one key here that is not a switch: what the top pill
+# names. The width the file tree opens at is [ui.surfaces.tree] size.
 
 [native]
 picker = true
@@ -39,13 +36,6 @@ tabline_shows = "tabs"     # default: tabs -- what the pill names while one
                            # instead; a second tabpage is named as tabpages
                            # either way, since a tabpage you made is the thing
                            # the row would otherwise hide
-# tree_width = 30         # default: 30 -- the same value as
-                           # [ui.surfaces.tree] size, written there below.
-                           # Percent of the terminal width,
-                           # clamped to 15..70: any whole number outside that
-                           # range opens at the nearest end, and anything that
-                           # is not a whole number opens at 30 with a notice.
-                           # A width is never a reason view refuses the file
 
 # [keys] rebinds view's own keys: the two that resize whichever sidebar -- the
 # file tree or the AI panel -- has the keyboard, the one that breaks a line in
@@ -74,20 +64,56 @@ tabline_shows = "tabs"     # default: tabs -- what the pill names while one
 # receives is still simply inert. Alt is written M-, the way view's own
 # encoder emits it; A- is read as the same modifier.
 #
-# toggle_gaps, cycle_surfaces, key_log and dvr_scrub each take a single
-# notation, and a leader chord like the defaults below works fine there.
+# Every other key below takes a single notation, and a leader chord like
+# its default works there. Each is named by its :View form's two words
+# joined by _, the same id the chord for that action has under
+# [keys.desktop]. An empty value unbinds the key.
 
 [keys]
 sidebar_wider = ["<S-Right>", "<C-w>>"]
 sidebar_narrower = ["<S-Left>", "<C-w><"]
-composer_newline = ["<S-CR>", "<M-CR>"]   # <M-CR> is also new_tile's alt
+composer_newline = ["<S-CR>", "<M-CR>"]   # <M-CR> is also window_new's alt
                                            # spelling below; a press reaches
                                            # whichever of the two is focused
-resize_mode = "<C-w>m"   # h/l/j/k step the focused window or sidebar
-toggle_gaps = "<leader>ug"
-cycle_surfaces = "<leader>uw"
-key_log = "<leader>fk"   # opens and closes the key log
-dvr_scrub = "<leader>fv" # rewinds the screen while [dvr] is on
+window_resize_mode = "<C-w>m"   # h/l/j/k step the focused window or sidebar
+picker_files = "<leader>ff"           # :View picker files
+picker_buffers = "<leader>fb"         # :View picker buffers
+picker_grep = "<leader>fg"            # :View picker grep
+tree_toggle = "<leader>e"             # :View tree toggle
+notifications_history = "<leader>fm"  # :View notifications history
+notifications_pause = "<leader>fp"    # :View notifications pause
+ai_toggle = "<leader>ai"              # :View ai toggle
+ai_new = "<leader>an"                 # :View ai new
+ai_agents = "<leader>aa"              # :View ai agents
+ai_end = "<leader>ax"                 # :View ai end
+palette_open = "<leader><leader>"     # :View palette open
+ui_gaps = "<leader>ug"                # :View ui gaps
+ui_cycle_surfaces = "<leader>uw"      # :View ui cycle_surfaces
+window_new = "<leader>wn"             # :View window new
+window_zoom = "<leader>wz"            # :View window zoom
+window_fit = "<leader>wf"             # :View window fit
+window_flip = "<leader>ws"            # :View window flip
+window_float = "<leader>uf"           # :View window float
+notifications_dismiss = "<leader>fd"  # :View notifications dismiss
+window_to_tabpage_1 = "<leader>w1"    # :View window to_tabpage_1
+window_to_tabpage_2 = "<leader>w2"    # :View window to_tabpage_2
+window_to_tabpage_3 = "<leader>w3"    # :View window to_tabpage_3
+window_to_tabpage_4 = "<leader>w4"    # :View window to_tabpage_4
+window_to_tabpage_5 = "<leader>w5"    # :View window to_tabpage_5
+window_to_tabpage_6 = "<leader>w6"    # :View window to_tabpage_6
+window_to_tabpage_7 = "<leader>w7"    # :View window to_tabpage_7
+window_to_tabpage_8 = "<leader>w8"    # :View window to_tabpage_8
+window_to_tabpage_9 = "<leader>w9"    # :View window to_tabpage_9
+keys_log = "<leader>fk"               # :View keys log
+dvr_scrub = "<leader>fv"              # :View dvr scrub
+# the review keys, set on a buffer while a proposed change is open
+review_accept = "<leader>ha"          # :View review accept
+review_accept_all = "<leader>hA"      # :View review accept_all
+review_reject = "<leader>hx"          # :View review reject
+review_rediff = "<leader>hR"          # :View review rediff
+review_leave = "<leader>hq"           # :View review leave
+review_next = "]c"                    # :View review next
+review_prev = "[c"                    # :View review prev
 
 # view's keys are omarchy's keys on a machine with no desktop of its own,
 # and nvim's leader keys on a machine that has one. "auto" derives desktop
@@ -103,58 +129,58 @@ desktop_modifier = "auto"   # "auto" | "super" | "alt"
 # exactly as written, on any desktop_modifier, so uncommenting one without
 # also changing its spelling opts that chord out of the alt respelling.
 # Each is a registry key like any other, so each takes an
-# environment layer too: VIEW_KEYS_DESKTOP_FOCUS_LEFT and 46 siblings. An
+# environment layer too: VIEW_KEYS_DESKTOP_WINDOW_FOCUS_LEFT and 46 siblings. An
 # empty value unbinds the chord.
 [keys.desktop]
-# focus_left   = "<D-Left>"
-# focus_right  = "<D-Right>"
-# focus_up     = "<D-Up>"
-# focus_down   = "<D-Down>"
-# move_left    = "<S-D-Left>"
-# move_right   = "<S-D-Right>"
-# move_up      = "<S-D-Up>"
-# move_down    = "<S-D-Down>"
-# close        = "<D-w>"
-# close_alt    = "<D-q>"
-# new_tile     = "<D-CR>"    # <M-CR> is also composer_newline's second
-                             # default above; a press reaches whichever of
-                             # the two is focused
-# zoom         = "<D-f>"
-# full_width   = "<M-D-f>"
-# fit          = "<D-Home>"
-# flip_split   = "<D-j>"
-# float        = "<D-t>"
-# palette      = "<D-Space>"
-# files        = "<M-D-Space>"
-# tree         = "<S-D-f>"
-# tabpage_1    = "<D-1>"
-# tabpage_2    = "<D-2>"
-# tabpage_3    = "<D-3>"
-# tabpage_4    = "<D-4>"
-# tabpage_5    = "<D-5>"
-# tabpage_6    = "<D-6>"
-# tabpage_7    = "<D-7>"
-# tabpage_8    = "<D-8>"
-# tabpage_9    = "<D-9>"
-# to_tabpage_1 = "<S-D-1>"
-# to_tabpage_2 = "<S-D-2>"
-# to_tabpage_3 = "<S-D-3>"
-# to_tabpage_4 = "<S-D-4>"
-# to_tabpage_5 = "<S-D-5>"
-# to_tabpage_6 = "<S-D-6>"
-# to_tabpage_7 = "<S-D-7>"
-# to_tabpage_8 = "<S-D-8>"
-# to_tabpage_9 = "<S-D-9>"
-# tabpage_next = "<D-Tab>"
-# tabpage_prev = "<S-D-Tab>"
-# narrower     = "<D-->"
-# wider        = "<D-=>"
-# shorter      = "<S-D-->"
-# taller       = "<S-D-=>"
-# gaps         = "<S-D-BS>"
-# messages     = "<S-M-D-,>"
-# dismiss      = "<D-,>"
-# agent        = "<C-S-D-a>"
+# window_focus_left   = "<D-Left>"
+# window_focus_right  = "<D-Right>"
+# window_focus_up     = "<D-Up>"
+# window_focus_down   = "<D-Down>"
+# window_move_left    = "<S-D-Left>"
+# window_move_right   = "<S-D-Right>"
+# window_move_up      = "<S-D-Up>"
+# window_move_down    = "<S-D-Down>"
+# window_close        = "<D-w>"
+# window_close_alt    = "<D-q>"
+# window_new          = "<D-CR>"    # <M-CR> is also composer_newline's
+                                      # second default above; a press reaches
+                                      # whichever of the two is focused
+# window_zoom         = "<D-f>"
+# window_full_width   = "<M-D-f>"
+# window_fit          = "<D-Home>"
+# window_flip         = "<D-j>"
+# window_float        = "<D-t>"
+# palette_open        = "<D-Space>"
+# picker_files        = "<M-D-Space>"
+# tree_toggle         = "<S-D-f>"
+# window_tabpage_1    = "<D-1>"
+# window_tabpage_2    = "<D-2>"
+# window_tabpage_3    = "<D-3>"
+# window_tabpage_4    = "<D-4>"
+# window_tabpage_5    = "<D-5>"
+# window_tabpage_6    = "<D-6>"
+# window_tabpage_7    = "<D-7>"
+# window_tabpage_8    = "<D-8>"
+# window_tabpage_9    = "<D-9>"
+# window_to_tabpage_1 = "<S-D-1>"
+# window_to_tabpage_2 = "<S-D-2>"
+# window_to_tabpage_3 = "<S-D-3>"
+# window_to_tabpage_4 = "<S-D-4>"
+# window_to_tabpage_5 = "<S-D-5>"
+# window_to_tabpage_6 = "<S-D-6>"
+# window_to_tabpage_7 = "<S-D-7>"
+# window_to_tabpage_8 = "<S-D-8>"
+# window_to_tabpage_9 = "<S-D-9>"
+# window_tabpage_next = "<D-Tab>"
+# window_tabpage_prev = "<S-D-Tab>"
+# window_narrower     = "<D-->"
+# window_wider        = "<D-=>"
+# window_shorter      = "<S-D-->"
+# window_taller       = "<S-D-=>"
+# ui_gaps             = "<S-D-BS>"
+# notifications_history= "<S-M-D-,>"
+# notifications_dismiss= "<D-,>"
+# ai_toggle           = "<C-S-D-a>"
 
 # [supervision] decides how far view goes on its own when the engine fails.
 # Detection is always on: a wedged or dead engine raises a notice and, past
@@ -266,9 +292,9 @@ detachable = false         # default: false -- the editor ends with view.
 # tier is the summary of the startup capability probe -- synchronized
 # output, truecolor, the kitty keyboard protocol -- and naming one here
 # forces it for terminals the probe reads wrong (a multiplexer that answers
-# for itself rather than for the terminal behind it). `view --print-caps`
-# prints the capabilities and where they came from, so a forced tier is a
-# last resort rather than a first guess.
+# for itself rather than for the terminal behind it). `view doctor
+# terminal` prints the capabilities and where they came from, so a forced
+# tier is a last resort rather than a first guess.
 #
 # theme names a colorscheme for nvim to run. view holds no palette of its
 # own: nvim applies the scheme with its own :colorscheme and view derives
@@ -323,7 +349,7 @@ detachable = false         # default: false -- the editor ends with view.
 tier = "auto"              # default: "auto" -- the probed terminal
                            # capability set. full | standard | basic force a
                            # tier when a probe is wrong; `view
-                           # --print-caps` prints what was probed
+                           # doctor terminal` prints what was probed
 theme = "auto"             # default: "auto" -- view derives its chrome from
                            # whatever colorscheme your config ends on. A
                            # name runs nvim's own :colorscheme and derives
@@ -353,8 +379,9 @@ accent = "auto"            # default: "auto" -- the active tile's frame
 # "overlay" floats it over your buffer; "windowed" gives it a window of its
 # own in nvim's layout, so your buffers make room for it and every window
 # command reaches it. anchor is the edge it opens at, and size is its share
-# of the terminal. [native] tree_width is [ui.surfaces.tree] size under its
-# older name; write either one.
+# of the terminal. The resize keys under [keys] step a focused sidebar by 5%
+# for the session; size is where a width that should outlive the session
+# goes.
 
 [ui.surfaces]
 
@@ -364,8 +391,9 @@ placement = "overlay"      # default: "overlay" -- a float over your buffer.
 anchor = "left"            # default: "left" -- the edge it opens at, the
                            # same both placements. left | right
 size = 30                  # default: 30 -- percent of the terminal width,
-                           # on the same clamp-never-refuse terms as
-                           # [native] tree_width, whose value this shares
+                           # clamped to 15..70: any whole number outside that
+                           # range opens at the nearest end, and anything that
+                           # is not a whole number opens at 30 with a notice
 hover_preview_ms = 300     # default: 300 -- how long the selection rests on
                            # a picture before it is previewed beside the
                            # tree. 0 turns the preview off
@@ -379,10 +407,9 @@ placement = "overlay"      # default: "overlay" -- a float over your buffer.
                            # "windowed" opens it as a window of its own
 anchor = "right"           # default: "right" -- the edge it opens at, the
                            # same both placements. left | right
-# size = 30                # default: 30 -- percent of the terminal width,
-                           # overlay or windowed. [ai] panel_width, spelled
-                           # below, is this key's older name; write either
-                           # one, never both -- they size the one panel
+size = 30                  # default: 30 -- percent of the terminal width,
+                           # overlay or windowed, on the same terms as the
+                           # tree's size
 
 [ui.surfaces.palette]
 placement = "overlay"      # default: "overlay" -- a float over your buffer.
@@ -454,11 +481,6 @@ agent = "claude-code"      # default: "claude-code" -- the one adapter this
                            # build knows how to auto-provision.
                            # Override with a command list:
                            # agent = ["mycli", "--acp"]
-panel_width = 30           # default: 30 -- percent of the terminal width the
-                           # panel opens at, on the same clamp-never-refuse
-                           # terms as [native] tree_width, and resized for the
-                           # session with the same keys, see [keys]. Its own
-                           # newer name is [ui.surfaces.agent] size
 fleet = true               # default: true -- false: one agent per view, no
                            # agent list
 

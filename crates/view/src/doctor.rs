@@ -9,7 +9,7 @@ pub(crate) mod rows;
 
 #[cfg(test)]
 pub(crate) use cli::{parse, part};
-pub(crate) use cli::{report_on, take_word};
+pub(crate) use cli::{print_caps, report_on, take_word};
 
 /// A section the report can be narrowed to with one word after `doctor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +211,14 @@ mod tests {
                 "{part:?} has no heading"
             );
         }
+    }
+
+    #[test]
+    fn the_editor_command_answers_every_section_the_shell_command_takes() {
+        assert_eq!(
+            view_core::native::mappings::DOCTOR_SECTIONS,
+            Part::ALL.map(Part::word)
+        );
     }
 
     #[test]

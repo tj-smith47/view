@@ -153,7 +153,8 @@ impl Frame {
 ///   screen)
 /// - a setting no layer's geometry follows on its own:
 ///   `ai_panel_width_pct`,
-///   `ai_review_open_target`, `tree_width_pct`, `ext_surfaces`,
+///   `ai_review_open_target`, `review_keys` (the editor draws the review
+///   header from them), `tree_width_pct`, `ext_surfaces`,
 ///   `statusline_enabled`, `tree_icons` -- each one only reaches a layer
 ///   through an open overlay, and an open overlay rebuilds
 /// - read through a field already here, second list: `ai_panel`,

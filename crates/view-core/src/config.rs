@@ -98,8 +98,8 @@ pub const OPEN_TARGET_EXPECTED: &str = "\"current\" or \"split\"";
 #[must_use]
 pub fn discarded_env(name: &str, value: &str, expected: &str, table: &str, key: &str) -> String {
     format!(
-        "view: {name}={value} is not {expected}. [{table}] {key} answers from the \
-         layer below it this run"
+        "The value {value} of {name} is not {expected}, so [{table}] {key} answers from the \
+         layer below it this session. Unset {name} or set it to {expected}."
     )
 }
 
@@ -107,31 +107,16 @@ pub fn discarded_env(name: &str, value: &str, expected: &str, table: &str, key: 
 /// read wrote, what it had to be, and which key answers from somewhere else
 /// because of it.
 ///
-/// The environment name is what the two sentences cannot share -- a file
-/// value has none -- so the key's own `[table] key` opens the line instead
-/// of trailing it. Everything after that is word for word the environment's,
-/// for the reason [`discarded_env`] states: two format strings drift the
-/// moment either is reworded.
+/// The environment name is what the two sentences cannot share, since a
+/// file value has none, so the key's own `[table] key` stands in its place.
+/// The clause after it is word for word the environment's, for the reason
+/// [`discarded_env`] states: two format strings drift the moment either is
+/// reworded.
 #[must_use]
 pub fn discarded_file(value: &str, expected: &str, table: &str, key: &str) -> String {
     format!(
-        "view: [{table}] {key} = {value} is not {expected}. It answers from the \
-         layer below it this run"
-    )
-}
-
-/// What a key that gained a newer name owes the user who still writes the
-/// older one: which key it became, spelled once whether or not the newer
-/// key also answered this run.
-///
-/// One copy shared by both resolvers, for [`discarded_env`]'s own
-/// reason: `[native] tree_width` and `[ai] panel_width` are both aliases
-/// for a `[ui.surfaces.<id>] size` key, read by `view-native` and `view-ai`
-/// respectively, and those two crates may not depend on each other.
-#[must_use]
-pub fn alias_notice(old_table: &str, old_key: &str, new_table: &str, new_key: &str) -> String {
-    format!(
-        "view: [{old_table}] {old_key} is now [{new_table}] {new_key}; both read the same value"
+        "The value {value} of [{table}] {key} is not {expected}, so the key answers from the \
+         layer below it this session. Set [{table}] {key} to {expected}."
     )
 }
 
@@ -213,8 +198,8 @@ mod tests {
     }
 
     /// The file's own line carries the same three facts it can carry, and
-    /// closes the same way: a user who mistyped one key in two places must
-    /// not have to learn two sentences to read what happened.
+    /// states the cost in the same clause: a user who mistyped one key in two
+    /// places must not have to learn two sentences to read what happened.
     #[test]
     fn a_discarded_file_value_reads_like_its_environment_twin() {
         let file = discarded_file("turbo", TIER_EXPECTED, "ui", "tier");
@@ -222,10 +207,14 @@ mod tests {
             assert!(file.contains(fact), "{fact} is missing from {file:?}");
         }
         let env = discarded_env("VIEW_UI_TIER", "turbo", TIER_EXPECTED, "ui", "tier");
-        let tail = "answers from the layer below it this run";
+        let cost = " answers from the layer below it this session. ";
         assert!(
-            file.ends_with(tail) && env.ends_with(tail),
-            "both notices must close on the same clause: {file:?} / {env:?}"
+            file.contains(cost) && env.contains(cost),
+            "both notices must state the cost in the same clause: {file:?} / {env:?}"
+        );
+        assert!(file.ends_with("Set [ui] tier to one of auto, full, standard or basic."));
+        assert!(
+            env.ends_with("Unset VIEW_UI_TIER or set it to one of auto, full, standard or basic.")
         );
     }
 }

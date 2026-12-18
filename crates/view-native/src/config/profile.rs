@@ -55,6 +55,24 @@ pub fn detect_profile(env: &dyn Fn(&str) -> Option<String>) -> (KeyProfile, Opti
     (KeyProfile::Desktop, None)
 }
 
+/// The profile a session runs under once the terminal has answered:
+/// `derived`, except that a desktop profile `"auto"` chose for an ssh login
+/// waits for the kitty keyboard protocol. Without it the chords answer Alt,
+/// and the Alt keys are the ones a person's own config is most likely to map.
+#[must_use]
+pub fn settled_profile(
+    derived: KeyProfile,
+    marker: Option<&'static str>,
+    kitty_kbd: bool,
+) -> KeyProfile {
+    let ssh = matches!(marker, Some(SSH_CONNECTION | SSH_TTY));
+    if derived == KeyProfile::Desktop && ssh && !kitty_kbd {
+        KeyProfile::Editor
+    } else {
+        derived
+    }
+}
+
 /// The variable that says this process runs in an ssh login, read through
 /// `env`, or `None` outside one.
 #[must_use]
@@ -66,11 +84,12 @@ pub fn over_ssh(env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
 }
 
 /// `[keys] desktop_modifier = "super"` written with no kitty keyboard
-/// protocol in force: the chords answer Alt this run, and the session owes
+/// protocol in force: the chords answer Alt this session, and the session owes
 /// a startup notice saying so.
 const SUPER_WITHOUT_PROTOCOL_NOTICE: &str =
-    "view: [keys] desktop_modifier = super needs the kitty keyboard protocol, which this \
-     terminal did not answer; the chords answer Alt this run";
+    "The chords answer Alt this session, because this terminal did not report the kitty \
+     keyboard protocol that [keys] desktop_modifier = \"super\" needs. Set [keys] \
+     desktop_modifier to \"alt\" or \"auto\".";
 
 /// The modifier this session's chords are spelled with, the marker the
 /// `keys.desktop_modifier` report row prints, and the notice an
@@ -217,6 +236,28 @@ mod tests {
     }
 
     #[test]
+    fn an_ssh_login_takes_the_desktop_chords_only_with_the_kitty_protocol() {
+        let desktop = KeyProfile::Desktop;
+        assert_eq!(
+            settled_profile(desktop, Some(SSH_CONNECTION), false),
+            KeyProfile::Editor
+        );
+        assert_eq!(
+            settled_profile(desktop, Some(SSH_TTY), false),
+            KeyProfile::Editor
+        );
+        assert_eq!(
+            settled_profile(desktop, Some(SSH_CONNECTION), true),
+            desktop
+        );
+        assert_eq!(settled_profile(desktop, None, false), desktop);
+        assert_eq!(
+            settled_profile(KeyProfile::Editor, Some(DISPLAY), false),
+            KeyProfile::Editor
+        );
+    }
+
+    #[test]
     fn an_ssh_marker_outranks_a_display_marker() {
         let (profile, marker) = detect_profile(&env_of(&[
             (SSH_CONNECTION, "10.0.0.1 1 2 22"),
@@ -286,6 +327,10 @@ mod tests {
             "alt ([keys] desktop_modifier, no kitty keyboard protocol)"
         );
         assert_eq!(notice, Some(SUPER_WITHOUT_PROTOCOL_NOTICE));
+        assert!(
+            super::super::tests::is_notice_shaped(SUPER_WITHOUT_PROTOCOL_NOTICE),
+            "{SUPER_WITHOUT_PROTOCOL_NOTICE}"
+        );
     }
 
     #[test]
@@ -377,8 +422,8 @@ mod tests {
         );
         let chord = desktop_chords()
             .iter()
-            .find(|c| c.id == "focus_left")
-            .expect("focus_left is a shipped chord");
+            .find(|c| c.id == "window_focus_left")
+            .expect("window_focus_left is a shipped chord");
         assert_eq!(
             super_plan
                 .iter()
@@ -400,8 +445,8 @@ mod tests {
         let mut desktop = derived_desktop();
         let focus_left = desktop_chords()
             .iter()
-            .position(|c| c.id == "focus_left")
-            .expect("focus_left is a shipped chord");
+            .position(|c| c.id == "window_focus_left")
+            .expect("window_focus_left is a shipped chord");
         desktop[focus_left] = Resolved {
             value: String::new(),
             source: super::super::resolve::Source::File,

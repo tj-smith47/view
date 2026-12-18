@@ -3233,6 +3233,9 @@ pub enum RpcCall {
         cursor_row: u32,
         focus: bool,
         open_target: ReviewOpenTarget,
+        /// The key each of [`crate::native::mappings::review_keys`] is
+        /// set on, in its order, `[keys]` overrides applied.
+        keys: Vec<String>,
     },
     /// Takes the review's decoration and its buffer-local keys back off
     /// `buf`, whichever way the review ended. Paired with
@@ -3241,6 +3244,8 @@ pub enum RpcCall {
     /// review is gone would offer keys that answer nothing.
     ReviewClear {
         buf: BufferHandle,
+        /// The keys [`RpcCall::ReviewShow`] set, to take back off.
+        keys: Vec<String>,
     },
     /// Draws the key legend [`RpcCall::ReviewShow`] last sent for `buf`
     /// again, fitted to the width each window showing it has now. Sent

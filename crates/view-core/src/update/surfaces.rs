@@ -163,8 +163,8 @@ pub(crate) fn cycle_placements(model: &mut Model) -> Vec<Effect> {
 /// through the same [`retile_open_surface`] a ring step drives, on
 /// [`SurfaceState::toggle_placement`](crate::native::placement::SurfaceState::toggle_placement)'s
 /// own terms, and leaves [`cycle_placements`]'s shared ring alone: this
-/// verb names one surface, and moving the ring for it would carry the other
-/// three along with a press that never named them.
+/// verb names one surface, and moving the ring for it would carry every
+/// other surface along with a press that never named them.
 pub(crate) fn window_float(model: &mut Model) -> Vec<Effect> {
     let Some(surface) = model.engine.grids().native_pane_focus() else {
         return super::window_verbs::no_target_notice(model, "float");
@@ -236,7 +236,7 @@ fn retile_open_surface(
     // `view_surface::render` reads `palette_windowed_active()` straight off
     // the model on the next paint, so a ring step that changes its
     // placement needs no `OpenNativeWindow`/`CloseNativeWindow` pair to
-    // move it, unlike the other three surfaces.
+    // move it, unlike every other surface.
     if surface == NativeSurface::Palette {
         return Vec::new();
     }

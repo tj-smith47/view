@@ -63,10 +63,9 @@ pub struct DesktopChord {
     /// path has to be able to deliver.
     pub with_alt: &'static str,
     pub feature: &'static str,
-    /// The verb `:View` answers with, and the `id` of this row for a
-    /// [`Rhs::Keys`] chord, which [`super::mappings::is_spellable`] vets as
-    /// a token and the registration chunk writes into
-    /// `desc = 'view: <feature> <verb>'`.
+    /// The verb `:View` answers with, which
+    /// [`super::mappings::is_spellable`] vets as a token and the
+    /// registration chunk writes into `desc = 'view: <feature> <verb>'`.
     pub verb: &'static str,
     pub rhs: Rhs,
     /// The key bound under both profiles that does the same thing.
@@ -91,9 +90,33 @@ pub const DESKTOP_CHORD_COUNT: usize = 47;
 // Ordered to match the design's own table (spec section 9): tile focus and
 // move, tile lifecycle, palette/picker/tree, tabpages, resize, then the
 // four chords with no tile-shaped twin.
+/// One [`DESKTOP_CHORDS`] row, its `[keys.desktop]` id generated from its
+/// `:View` form the way [`super::key_ids`] generates a `[keys]` id.
+macro_rules! desktop_chord {
+    {
+        omarchy: $omarchy:literal,
+        with_super: $with_super:literal,
+        with_alt: $with_alt:literal,
+        feature: $feature:literal,
+        verb: $verb:literal,
+        rhs: $rhs:expr,
+        twin: $twin:literal $(,)?
+    } => {
+        DesktopChord {
+            id: super::key_ids::feature_verb!($feature, $verb),
+            omarchy: $omarchy,
+            with_super: $with_super,
+            with_alt: $with_alt,
+            feature: $feature,
+            verb: $verb,
+            rhs: $rhs,
+            twin: $twin,
+        }
+    };
+}
+
 static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
-    DesktopChord {
-        id: "focus_left",
+    desktop_chord! {
         omarchy: "SUPER + LEFT",
         with_super: "<D-Left>",
         with_alt: "<M-Left>",
@@ -102,8 +125,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>h"),
         twin: "<C-w>h",
     },
-    DesktopChord {
-        id: "focus_right",
+    desktop_chord! {
         omarchy: "SUPER + RIGHT",
         with_super: "<D-Right>",
         with_alt: "<M-Right>",
@@ -112,8 +134,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>l"),
         twin: "<C-w>l",
     },
-    DesktopChord {
-        id: "focus_up",
+    desktop_chord! {
         omarchy: "SUPER + UP",
         with_super: "<D-Up>",
         with_alt: "<M-Up>",
@@ -122,8 +143,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>k"),
         twin: "<C-w>k",
     },
-    DesktopChord {
-        id: "focus_down",
+    desktop_chord! {
         omarchy: "SUPER + DOWN",
         with_super: "<D-Down>",
         with_alt: "<M-Down>",
@@ -132,8 +152,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>j"),
         twin: "<C-w>j",
     },
-    DesktopChord {
-        id: "move_left",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + LEFT",
         with_super: "<S-D-Left>",
         with_alt: "<S-M-Left>",
@@ -142,8 +161,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>H"),
         twin: "<C-w>H",
     },
-    DesktopChord {
-        id: "move_right",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + RIGHT",
         with_super: "<S-D-Right>",
         with_alt: "<S-M-Right>",
@@ -152,8 +170,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>L"),
         twin: "<C-w>L",
     },
-    DesktopChord {
-        id: "move_up",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + UP",
         with_super: "<S-D-Up>",
         with_alt: "<S-M-Up>",
@@ -162,8 +179,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>K"),
         twin: "<C-w>K",
     },
-    DesktopChord {
-        id: "move_down",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + DOWN",
         with_super: "<S-D-Down>",
         with_alt: "<S-M-Down>",
@@ -172,8 +188,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>J"),
         twin: "<C-w>J",
     },
-    DesktopChord {
-        id: "close",
+    desktop_chord! {
         omarchy: "SUPER + W",
         with_super: "<D-w>",
         with_alt: "<M-w>",
@@ -182,8 +197,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>c"),
         twin: "<C-w>c",
     },
-    DesktopChord {
-        id: "close_alt",
+    desktop_chord! {
         omarchy: "SUPER + Q",
         with_super: "<D-q>",
         with_alt: "<M-q>",
@@ -192,8 +206,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>c"),
         twin: "<C-w>c",
     },
-    DesktopChord {
-        id: "new_tile",
+    desktop_chord! {
         omarchy: "SUPER + RETURN",
         with_super: "<D-CR>",
         with_alt: "<M-CR>",
@@ -202,8 +215,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>wn",
     },
-    DesktopChord {
-        id: "zoom",
+    desktop_chord! {
         omarchy: "SUPER + F",
         with_super: "<D-f>",
         with_alt: "<M-f>",
@@ -212,8 +224,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>wz",
     },
-    DesktopChord {
-        id: "full_width",
+    desktop_chord! {
         omarchy: "SUPER + ALT + F",
         with_super: "<M-D-f>",
         with_alt: "<C-M-f>",
@@ -222,8 +233,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>|"),
         twin: "<C-w>|",
     },
-    DesktopChord {
-        id: "fit",
+    desktop_chord! {
         omarchy: "SUPER + Home",
         with_super: "<D-Home>",
         with_alt: "<M-Home>",
@@ -232,8 +242,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>wf",
     },
-    DesktopChord {
-        id: "flip_split",
+    desktop_chord! {
         omarchy: "SUPER + J",
         with_super: "<D-j>",
         with_alt: "<M-j>",
@@ -242,8 +251,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>ws",
     },
-    DesktopChord {
-        id: "float",
+    desktop_chord! {
         omarchy: "SUPER + T",
         with_super: "<D-t>",
         with_alt: "<M-t>",
@@ -252,8 +260,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>uf",
     },
-    DesktopChord {
-        id: "palette",
+    desktop_chord! {
         omarchy: "SUPER + SPACE",
         with_super: "<D-Space>",
         with_alt: "<M-Space>",
@@ -262,8 +269,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader><leader>",
     },
-    DesktopChord {
-        id: "files",
+    desktop_chord! {
         omarchy: "SUPER + ALT + SPACE",
         with_super: "<M-D-Space>",
         with_alt: "<C-M-Space>",
@@ -272,8 +278,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>ff",
     },
-    DesktopChord {
-        id: "tree",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + F",
         with_super: "<S-D-f>",
         with_alt: "<M-F>",
@@ -282,8 +287,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>e",
     },
-    DesktopChord {
-        id: "tabpage_1",
+    desktop_chord! {
         omarchy: "SUPER + 1",
         with_super: "<D-1>",
         with_alt: "<M-1>",
@@ -292,8 +296,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("1gt"),
         twin: "1gt",
     },
-    DesktopChord {
-        id: "tabpage_2",
+    desktop_chord! {
         omarchy: "SUPER + 2",
         with_super: "<D-2>",
         with_alt: "<M-2>",
@@ -302,8 +305,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("2gt"),
         twin: "2gt",
     },
-    DesktopChord {
-        id: "tabpage_3",
+    desktop_chord! {
         omarchy: "SUPER + 3",
         with_super: "<D-3>",
         with_alt: "<M-3>",
@@ -312,8 +314,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("3gt"),
         twin: "3gt",
     },
-    DesktopChord {
-        id: "tabpage_4",
+    desktop_chord! {
         omarchy: "SUPER + 4",
         with_super: "<D-4>",
         with_alt: "<M-4>",
@@ -322,8 +323,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("4gt"),
         twin: "4gt",
     },
-    DesktopChord {
-        id: "tabpage_5",
+    desktop_chord! {
         omarchy: "SUPER + 5",
         with_super: "<D-5>",
         with_alt: "<M-5>",
@@ -332,8 +332,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("5gt"),
         twin: "5gt",
     },
-    DesktopChord {
-        id: "tabpage_6",
+    desktop_chord! {
         omarchy: "SUPER + 6",
         with_super: "<D-6>",
         with_alt: "<M-6>",
@@ -342,8 +341,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("6gt"),
         twin: "6gt",
     },
-    DesktopChord {
-        id: "tabpage_7",
+    desktop_chord! {
         omarchy: "SUPER + 7",
         with_super: "<D-7>",
         with_alt: "<M-7>",
@@ -352,8 +350,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("7gt"),
         twin: "7gt",
     },
-    DesktopChord {
-        id: "tabpage_8",
+    desktop_chord! {
         omarchy: "SUPER + 8",
         with_super: "<D-8>",
         with_alt: "<M-8>",
@@ -362,8 +359,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("8gt"),
         twin: "8gt",
     },
-    DesktopChord {
-        id: "tabpage_9",
+    desktop_chord! {
         omarchy: "SUPER + 9",
         with_super: "<D-9>",
         with_alt: "<M-9>",
@@ -372,8 +368,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("9gt"),
         twin: "9gt",
     },
-    DesktopChord {
-        id: "to_tabpage_1",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + 1",
         with_super: "<S-D-1>",
         with_alt: "<M-!>",
@@ -382,8 +377,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>w1",
     },
-    DesktopChord {
-        id: "to_tabpage_2",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + 2",
         with_super: "<S-D-2>",
         with_alt: "<M-@>",
@@ -392,8 +386,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>w2",
     },
-    DesktopChord {
-        id: "to_tabpage_3",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + 3",
         with_super: "<S-D-3>",
         with_alt: "<M-#>",
@@ -402,8 +395,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>w3",
     },
-    DesktopChord {
-        id: "to_tabpage_4",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + 4",
         with_super: "<S-D-4>",
         with_alt: "<M-$>",
@@ -412,8 +404,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>w4",
     },
-    DesktopChord {
-        id: "to_tabpage_5",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + 5",
         with_super: "<S-D-5>",
         with_alt: "<M-%>",
@@ -422,8 +413,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>w5",
     },
-    DesktopChord {
-        id: "to_tabpage_6",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + 6",
         with_super: "<S-D-6>",
         with_alt: "<M-^>",
@@ -432,8 +422,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>w6",
     },
-    DesktopChord {
-        id: "to_tabpage_7",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + 7",
         with_super: "<S-D-7>",
         with_alt: "<M-&>",
@@ -442,8 +431,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>w7",
     },
-    DesktopChord {
-        id: "to_tabpage_8",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + 8",
         with_super: "<S-D-8>",
         with_alt: "<M-*>",
@@ -452,8 +440,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>w8",
     },
-    DesktopChord {
-        id: "to_tabpage_9",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + 9",
         with_super: "<S-D-9>",
         with_alt: "<M-(>",
@@ -462,8 +449,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>w9",
     },
-    DesktopChord {
-        id: "tabpage_next",
+    desktop_chord! {
         omarchy: "SUPER + TAB",
         with_super: "<D-Tab>",
         with_alt: "<M-Tab>",
@@ -472,8 +458,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("gt"),
         twin: "gt",
     },
-    DesktopChord {
-        id: "tabpage_prev",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + TAB",
         with_super: "<S-D-Tab>",
         with_alt: "<S-M-Tab>",
@@ -482,8 +467,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("gT"),
         twin: "gT",
     },
-    DesktopChord {
-        id: "narrower",
+    desktop_chord! {
         omarchy: "SUPER + code:20",
         with_super: "<D-->",
         with_alt: "<M-->",
@@ -492,8 +476,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w><lt>"),
         twin: "<C-w><",
     },
-    DesktopChord {
-        id: "wider",
+    desktop_chord! {
         omarchy: "SUPER + code:21",
         with_super: "<D-=>",
         with_alt: "<M-=>",
@@ -502,8 +485,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>>"),
         twin: "<C-w>>",
     },
-    DesktopChord {
-        id: "shorter",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + code:20",
         with_super: "<S-D-->",
         with_alt: "<M-_>",
@@ -512,8 +494,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>-"),
         twin: "<C-w>-",
     },
-    DesktopChord {
-        id: "taller",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + code:21",
         with_super: "<S-D-=>",
         with_alt: "<M-+>",
@@ -522,8 +503,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Keys("<C-w>+"),
         twin: "<C-w>+",
     },
-    DesktopChord {
-        id: "gaps",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + BACKSPACE",
         with_super: "<S-D-BS>",
         with_alt: "<C-M-g>",
@@ -532,8 +512,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>ug",
     },
-    DesktopChord {
-        id: "messages",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + ALT + comma",
         with_super: "<S-M-D-,>",
         with_alt: "<C-M-n>",
@@ -542,8 +521,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>fm",
     },
-    DesktopChord {
-        id: "dismiss",
+    desktop_chord! {
         omarchy: "SUPER + comma",
         with_super: "<D-,>",
         with_alt: "<M-,>",
@@ -552,8 +530,7 @@ static DESKTOP_CHORDS: [DesktopChord; DESKTOP_CHORD_COUNT] = [
         rhs: Rhs::Invoke,
         twin: "<leader>fd",
     },
-    DesktopChord {
-        id: "agent",
+    desktop_chord! {
         omarchy: "SUPER + SHIFT + CTRL + A",
         with_super: "<C-S-D-a>",
         with_alt: "<C-M-a>",
@@ -1004,14 +981,14 @@ mod tests {
 
     #[test]
     fn lhs_answers_the_modifier_it_is_asked_for() {
-        let chord = desktop_chord("focus_left").expect("focus_left is a row");
+        let chord = desktop_chord("window_focus_left").expect("window_focus_left is a row");
         assert_eq!(chord.lhs(DesktopModifier::Super), "<D-Left>");
         assert_eq!(chord.lhs(DesktopModifier::Alt), "<M-Left>");
     }
 
     #[test]
     fn desktop_chord_finds_a_row_by_id_and_nothing_by_a_stranger() {
-        assert!(desktop_chord("focus_left").is_some());
+        assert!(desktop_chord("window_focus_left").is_some());
         assert!(desktop_chord("does-not-exist").is_none());
     }
 

@@ -120,6 +120,7 @@ view: starting session on devbox
 | `view --remote devbox:~/src --session work` | starts the session `work` on devbox |
 | `view --remote devbox:~/src --detachable` | starts a session named after the directory on devbox, here `src` |
 | `view --connect devbox:work` | comes back to it |
+| `view --connect devbox:` | comes back to the only session on devbox |
 | `view --list devbox` | lists the sessions on devbox, with the same columns, `~` being your home there |
 | `view --kill devbox:work` | stops one, with the same refusals and the same `--force` |
 
@@ -254,11 +255,13 @@ This covers launches with `--remote` as well.
 
 ## Exit codes and refusals
 
+Status 2 means the command line is wrong, and 1 means view refused to run it.
+
 | exit | when |
 | --- | --- |
 | `0` | a detach, a quit, a `--list`, a `--kill` that stopped the session |
 | `1` | a refusal from the list below |
-| `2` | `--ssh-port` or `--ssh-opt` with no host named |
+| `2` | a wrong command line, such as `--ssh-port` or `--ssh-opt` with no host named, or `--clean` with `--config` |
 | other | the status a `:cq` named |
 
 Each refusal starts with one line naming the problem.
@@ -268,6 +271,8 @@ Each refusal starts with one line naming the problem.
 | `view: no sessions are running. Start one with view --detachable.` | start one with `view --detachable` |
 | `view: 2 sessions are running; name one:` followed by the `--list` table | run `view --connect NAME` with a name from the table |
 | `view: no session 'notes' is running` | check the name with `view --list`. A leftover socket and pid file for that name are removed. |
+| `view: no session 'notes.md' is running, and notes.md is a file here. Open it with view notes.md` | open the file with `view notes.md` |
+| `view: on devbox: 2 sessions are running; name one:` followed by the table | run `view --connect devbox:NAME` with a name from the table |
 | `view: no session 'devbox:work' is running` | check the name with `view --list devbox` |
 | `view: no editor listens on /tmp/nvim.sock` | check the path, or start that editor with `nvim --listen /tmp/nvim.sock` |
 | `view: session 'notes' does not answer` | the editor is stuck. Stop it with `view --kill notes --force`. |
@@ -278,9 +283,9 @@ Each refusal starts with one line naming the problem.
 | `view: session 'notes' does not answer and has no pid file to kill it by.` | find the process yourself with `ps` and end it |
 | `view: session 'devbox:work' does not answer, and devbox cannot confirm which process serves it, so nothing was killed.` | log in to devbox and end the process yourself |
 | `view: devbox has no nvim to run` | install nvim on devbox, or name it with `--nvim-bin` |
-| `view: "devbox:" is no session: name one, a socket path, or HOST:NAME` | write both halves, as in `devbox:work` |
+| `view: ":work" is no session: give a session name, a socket path, HOST:NAME, or HOST: for the only session on HOST` | write the host, as in `devbox:work` |
 | `view: "a b" is not a session name: use letters, digits, '.', '_' and '-'` | pick a name from those characters |
-| ``view: `--remote devbox;x` names a destination ssh refuses: OpenSSH takes no ';' in a host name given on its command line. ...`` | write the host as ssh knows it, or name it in `~/.ssh/config` and pass that name |
+| `error: --remote devbox;x names a destination ssh refuses: ssh takes no ';' in a host name on its command line. ...` | write the host as ssh knows it, or name it in `~/.ssh/config` and pass that name |
 | `error: --ssh-port and --ssh-opt need a host: --remote HOST, --connect HOST:NAME, --list HOST or --kill HOST:NAME` | add the host, as in `view --list devbox --ssh-port 2222` |
 | `view: Detachable sessions arrive with Windows support.` | run sessions on Linux or macOS. On Windows, start view without session flags. |
 

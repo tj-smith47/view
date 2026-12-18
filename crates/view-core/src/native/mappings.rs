@@ -391,7 +391,7 @@ pub const FLEET_VERBS: [&str; 2] = ["new", "agents"];
 
 /// The section words `view doctor` takes in a shell. `:View doctor` shows
 /// the whole report, and answers one of these with the shell command.
-pub const DOCTOR_SECTIONS: [&str; 8] = [
+pub const DOCTOR_SECTIONS: [&str; 9] = [
     "config",
     "engine",
     "terminal",
@@ -399,6 +399,7 @@ pub const DOCTOR_SECTIONS: [&str; 8] = [
     "ai",
     "media",
     "browser",
+    "remote",
     "variables",
 ];
 
@@ -637,6 +638,13 @@ pub fn review_keys() -> &'static [ReviewKey] {
     &REVIEW_KEYS
 }
 
+/// The key each of [`review_keys`] is set on when `view.toml` moves none,
+/// in its order.
+#[must_use]
+pub fn default_review_lhs() -> Vec<String> {
+    REVIEW_KEYS.iter().map(|key| key.lhs.to_owned()).collect()
+}
+
 /// Whether `spec`'s tokens can be spelled verbatim inside the mapping the
 /// registration chunk generates for it.
 ///
@@ -690,15 +698,43 @@ pub fn is_token(s: &str) -> bool {
 /// keys, and a form with no key has no row to occupy there.
 #[must_use]
 pub fn invocations() -> Vec<String> {
+    forms()
+        .map(|(feature, verb)| format!("{feature} {verb}"))
+        .collect()
+}
+
+/// Every `:View` form as its feature and verb, in [`invocations`] order,
+/// read off the static tables without allocating.
+pub fn forms() -> impl Iterator<Item = (&'static str, &'static str)> {
     default_maps()
         .iter()
-        .map(|spec| format!("{} {}", spec.feature, spec.verb))
+        .map(|spec| (spec.feature, spec.verb))
         .chain(
             command_only_forms()
                 .iter()
-                .map(|form| format!("{} {}", form.feature, form.verb)),
+                .map(|form| (form.feature, form.verb)),
         )
-        .collect()
+}
+
+/// What a usage line writes after the verb of a form that takes text no
+/// list of words covers, bracketed where the text may be left out.
+static FORM_PLACEHOLDERS: [(&str, &str, &str); 3] = [
+    ("browser", "open", "ADDRESS"),
+    ("dvr", "export", "[PATH]"),
+    ("dvr", "play", "PATH"),
+];
+
+/// `form` with the words it takes after its verb, as a usage line lists it.
+fn with_arguments(form: &str) -> String {
+    let (feature, verb) = form.split_once(' ').unwrap_or((form, ""));
+    let placeholder = FORM_PLACEHOLDERS
+        .iter()
+        .find(|(f, v, _)| *f == feature && *v == verb);
+    match (form_arguments(feature, verb), placeholder) {
+        (_, Some((_, _, text))) => format!("{form} {text}"),
+        ([], None) => form.to_owned(),
+        (words, None) => format!("{form} [{}]", words.join("|")),
+    }
 }
 
 /// The one-line usage for `:View`, naming the command's shape and every
@@ -706,30 +742,56 @@ pub fn invocations() -> Vec<String> {
 #[must_use]
 pub fn render_usage() -> String {
     let forms: Vec<String> = invocations()
-        .into_iter()
-        .map(|form| {
-            let (feature, verb) = form.split_once(' ').unwrap_or((&form, ""));
-            match form_arguments(feature, verb) {
-                [] => form.clone(),
-                words => format!("{form} [{}]", words.join("|")),
-            }
-        })
+        .iter()
+        .map(|form| with_arguments(form))
         .collect();
     format!(
-        ":{COMMAND} needs a feature and a verb. Try: {}",
+        ":{COMMAND} needs a feature and a verb. Try: {}.",
         forms.join(", ")
     )
+}
+
+/// What `:View` answers a form of `feature` it cannot run: every verb the
+/// feature takes, with the words each takes after it, and for `doctor` the
+/// sections it names. A feature `:View` does not offer is answered with
+/// [`render_usage`].
+#[must_use]
+pub fn feature_usage(feature: &str) -> String {
+    let sections = DOCTOR_SECTIONS
+        .iter()
+        .filter(|_| feature == "doctor")
+        .map(|section| (*section).to_owned());
+    let verbs: Vec<String> = invocations()
+        .iter()
+        .filter_map(|form| {
+            let (owner, verb) = form.split_once(' ')?;
+            (owner == feature)
+                .then(|| with_arguments(form).split_off(owner.len() + 1).to_owned())
+                .filter(|_| !verb.is_empty())
+        })
+        .chain(sections)
+        .collect();
+    if verbs.is_empty() {
+        return render_usage();
+    }
+    format!(":{COMMAND} {feature} takes {}.", verbs.join(", "))
 }
 
 /// The default map set as a markdown table, so the docs and the registered
 /// keys cannot disagree: both read [`default_maps`].
 #[must_use]
 pub fn render_table() -> String {
-    let mut out = String::from("| key | feature | command |\n| --- | --- | --- |\n");
+    let mut out =
+        String::from("| key | feature | command | `[keys]` id |\n| --- | --- | --- | --- |\n");
     for spec in default_maps() {
         out.push_str(&format!(
-            "| `{}` | `{}` | `:{} {} {}` |\n",
-            spec.lhs, spec.feature, COMMAND, spec.feature, spec.verb
+            "| `{}` | `{}` | `:{} {} {}` | `{}` |\n",
+            spec.lhs,
+            spec.feature,
+            COMMAND,
+            spec.feature,
+            spec.verb,
+            super::key_ids::key_id(spec.feature, spec.verb).unwrap_or_default()
         ));
     }
     out
@@ -747,11 +809,15 @@ pub fn render_table() -> String {
 /// the test below is the only thing that needs to render it again.
 #[cfg(test)]
 fn render_review_table() -> String {
-    let mut out = String::from("| key | does | command |\n| --- | --- | --- |\n");
+    let mut out =
+        String::from("| key | does | command | `[keys]` id |\n| --- | --- | --- | --- |\n");
     for key in review_keys() {
         out.push_str(&format!(
-            "| `{}` | {} | `:{COMMAND} review {}` |\n",
-            key.lhs, key.does, key.verb
+            "| `{}` | {} | `:{COMMAND} review {}` | `{}` |\n",
+            key.lhs,
+            key.does,
+            key.verb,
+            super::key_ids::key_id("review", key.verb).unwrap_or_default()
         ));
     }
     out

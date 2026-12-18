@@ -25,6 +25,8 @@ use super::{
 pub(crate) struct Launch {
     /// The config file the session read.
     pub(crate) file: ConfigFile,
+    /// Every name that file wrote that view does not read.
+    pub(crate) unknown: Vec<String>,
     /// Every key, as the session resolved it.
     pub(crate) resolved: ResolvedConfig,
     /// `[ai]`, or why it could not be read.
@@ -141,6 +143,7 @@ pub(crate) fn live(
         // the same file, so its own error already says why
         config.ai_error = None;
     }
+    config.unknown.clone_from(&launch.unknown);
     follow_the_session(&mut config.keys, model, profile);
     let agent = Named::of(&crate::ai_agent(&launch.ai)).shown();
     let agents = model
@@ -249,6 +252,7 @@ pub(crate) fn sample_launch() -> Launch {
         crate::resolve_session_config(&cli, &view_native::config::ViewConfig::defaults());
     Launch {
         file: ConfigFile::Clean,
+        unknown: Vec::new(),
         resolved,
         ai: Ok(view_ai::AiConfig::default()),
         caps_source: CapsSource::Probed,

@@ -358,7 +358,8 @@ pub(super) fn propose(
         .with_resolved(resolved.into_path_buf())
         .with_agent(agent)
         .with_outside(outside)
-        .with_tool_call(tool_call_id);
+        .with_tool_call(tool_call_id)
+        .with_keys(model.review_keys.clone());
     model.dirty = true;
     // A review the user is part way through is never replaced out from
     // under them: the arriving proposal waits in the queued slot and opens

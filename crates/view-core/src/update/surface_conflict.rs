@@ -180,9 +180,20 @@ fn box_speaks(model: &Model) -> bool {
         model.surface_conflicts.told(),
         model.surface_conflicts.taken(),
         true,
-        false,
+        None,
     )
     .is_some()
+}
+
+/// What reaches the message history: the key or `:View` form of view's own
+/// history while view draws the messages, and nvim's `:messages` while the
+/// notifications feature is off.
+fn history_reach(model: &Model) -> String {
+    if model.owns(crate::native::ext::Ext::Messages) {
+        model.reach("notifications", "history")
+    } else {
+        ":messages".to_owned()
+    }
 }
 
 /// Raises or re-words the launch's one box from everything it names so far,
@@ -204,7 +215,11 @@ fn raise_launch_box(model: &mut Model, spoke: bool, mut news: Vec<String>) -> Ve
         model.surface_conflicts.told(),
         model.surface_conflicts.taken(),
         model.config_was_read(),
-        model.surface_conflicts.startup_window_open(),
+        model
+            .surface_conflicts
+            .startup_window_open()
+            .then(|| history_reach(model))
+            .as_deref(),
     ) else {
         return Vec::new();
     };
@@ -258,15 +273,15 @@ fn history_line(channel: &str, holder: &str, held: Holder) -> String {
 ///
 /// A surface is named by its label with the channels that reported it, so
 /// the user reads both the surface they see and the option they wrote. The
-/// keys stand in one sentence, each with what it does now. The last line
-/// names the key that shows this launch's own messages, which are in the
-/// history on every launch; a box raised after the user has acted is not
-/// about a launch and leaves it out.
+/// keys stand in one sentence, each with what it does now. `startup` is
+/// what reaches the message history, which holds this launch's own
+/// messages, and the last line names it; a box raised after the user has
+/// acted is not about a launch and passes `None`.
 fn launch_notice(
     told: &[(Surface, Vec<String>)],
     taken: &[Taken],
     config_was_read: bool,
-    startup: bool,
+    startup: Option<&str>,
 ) -> Option<(&'static str, String)> {
     let rows: Vec<_> = told
         .iter()
@@ -341,11 +356,7 @@ fn launch_notice(
         rows.len() + drawing.len() + keys.len(),
         config_was_read,
     );
-    let account = if startup {
-        "\nStartup messages: <leader>fm"
-    } else {
-        ""
-    };
+    let account = startup.map_or_else(String::new, |key| format!("\nStartup messages: {key}"));
     let body: Vec<String> = lines
         .iter()
         .enumerate()
@@ -955,6 +966,20 @@ mod tests {
                 width: 100,
                 height: 29,
             }]),
+        );
+        // the launch box names the key registered for the message history
+        let _ = update(
+            &mut model,
+            Msg::MappingsClaimed {
+                claimed: vec![crate::native::mappings::MappingClaim::new(
+                    "notifications",
+                    "<leader>fm",
+                    false,
+                )
+                .with_verb("history")],
+                colon_mapped: false,
+                generation: 0,
+            },
         );
         model
     }
@@ -1717,6 +1742,47 @@ mod tests {
                 want.push("Startup messages: <leader>fm");
             }
             assert_eq!(lines, want, "acted={acted}");
+        }
+    }
+
+    /// The box names the key the message history is registered under, a
+    /// moved key included, and its `:View` form once no key holds it.
+    #[test]
+    fn the_launch_box_names_the_moved_or_unbound_messages_key() {
+        for (claimed, reach) in [
+            (Some("<F9>"), "Startup messages: <F9>"),
+            (None, "Startup messages: :View notifications history"),
+        ] {
+            let mut model = captured_session();
+            let claims = claimed
+                .map(|lhs| {
+                    crate::native::mappings::MappingClaim::new("notifications", lhs, false)
+                        .with_verb("history")
+                })
+                .into_iter()
+                .collect();
+            let _ = update(
+                &mut model,
+                Msg::MappingsClaimed {
+                    claimed: claims,
+                    colon_mapped: false,
+                    generation: 0,
+                },
+            );
+            let _ = update(
+                &mut model,
+                Msg::ChannelHeld {
+                    channel: "vim.notify".to_string(),
+                    holder: "function <a.renderer>".to_string(),
+                },
+            );
+            let standing = notices(&model);
+            assert_eq!(standing.len(), 1, "{standing:?}");
+            assert_eq!(
+                standing[0].split('\n').next_back(),
+                Some(reach),
+                "{standing:?}"
+            );
         }
     }
 
@@ -3684,7 +3750,7 @@ mod tests {
         for told in [&told[..], &[]] {
             for taken in [&taken[..], &taken[..1], &taken[taken.len() - 1..], &[]] {
                 for read in [true, false] {
-                    for startup in [true, false] {
+                    for startup in [Some("<leader>fm"), None] {
                         let launch = super::launch_notice(told, taken, read, startup);
                         let Some((family, text)) = launch else {
                             assert!(
@@ -3885,6 +3951,21 @@ mod tests {
         named.push(super::announced_key("statusline"));
         named.sort();
         assert_eq!(first, named);
+    }
+
+    /// With the notifications feature off the launch box points at nvim's
+    /// own message history, since view registers no key for its own.
+    #[test]
+    fn the_launch_box_points_at_messages_while_notifications_are_off() {
+        let mut model = captured_session();
+        model.attach_surfaces(vec![crate::native::ext::Ext::Tabline]);
+        let _ = held(&mut model, "tabline", "%!v:lua.a()");
+        let standing = notices(&model);
+        assert_eq!(standing.len(), 1, "{standing:?}");
+        assert!(
+            standing[0].ends_with("\nStartup messages: :messages"),
+            "{standing:?}"
+        );
     }
 
     /// The features view draws stand beside a held channel in the box's

@@ -1,6 +1,7 @@
 //! What the view binary prints when it refuses to start, and when it ends
 //! because the editor could not run: one line `view: <sentence>` on stderr,
-//! with any cause joined on, and status 1.
+//! with any cause joined on, and status 1. A wrong command line is clap's
+//! usage error instead, with status 2.
 //!
 //! Unix only: the cases build their environments and their non-UTF-8
 //! arguments the Unix way.
@@ -42,78 +43,84 @@ fn assert_refused(label: &str, args: &[&str], line: &str) {
     assert_lines(&refused_with(&home, None, &args), 1, &[line]);
 }
 
+/// `view args` with no terminal is a usage error: status 2, and clap's
+/// `error: <line>` with the usage under it.
+fn assert_usage(label: &str, args: &[&OsStr], line: &str) {
+    let home = ScratchDir::for_sockets(&format!("refusals-{label}")).unwrap();
+    let out = refused_with(&home, None, args);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {err}");
+    assert!(err.starts_with(&format!("error: {line}\n")), "{err}");
+    assert!(err.contains("\nUsage: view"), "{err}");
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+}
+
+fn usage(label: &str, args: &[&str], line: &str) {
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    assert_usage(label, &args, line);
+}
+
 #[test]
-fn an_empty_remote_destination_is_one_view_line() {
-    assert_refused(
+fn an_empty_remote_destination_is_a_usage_error() {
+    usage(
         "empty",
         &["--remote="],
-        "`--remote` was given an empty destination, so there is no host to start the \
-         editor on. Name one as `[user@]host[:path]`.",
+        "--remote was given an empty destination: name the host as --remote \
+         [USER@]HOST[:PATH]",
     );
 }
 
 #[test]
-fn a_dashed_remote_destination_is_one_view_line() {
-    assert_refused(
+fn a_dashed_remote_destination_is_a_usage_error() {
+    usage(
         "dashed",
         &["--remote=-x"],
-        "`--remote -x` names no host: a destination beginning with a dash is read by the \
-         ssh client as one of its own options, so it would configure the connection \
-         instead of naming its far end. Give the destination as `[user@]host[:path]`, and \
-         pass client options through --ssh-opt.",
+        "--remote -x names no host: ssh reads a destination starting with a dash as one \
+         of its options. Name the host as --remote [USER@]HOST[:PATH], and pass ssh \
+         options with --ssh-opt",
     );
 }
 
 #[test]
-fn a_reserved_ssh_option_is_one_view_line() {
-    assert_refused(
+fn a_reserved_ssh_option_is_a_usage_error() {
+    usage(
         "batchmode",
         &["--remote", "h", "--ssh-opt", "BatchMode=no"],
-        "`--ssh-opt BatchMode=no` cannot take effect, and is refused rather than accepted \
-         and discarded: view sets `BatchMode=yes` so a connection that needs a password or \
-         a host-key answer fails fast: an embedded editor owns the terminal and has none to \
-         spare for a prompt. Arrange the credential the connection needs, whether an agent, \
-         a key or a known_hosts entry, rather than re-arming a prompt nothing can answer.",
+        "--ssh-opt BatchMode=no cannot take effect: view sets BatchMode=yes, so a \
+         connection that would ask for a password or a host key fails at once. Set up an \
+         ssh agent, a key or a known_hosts entry for the host, and leave this option out",
     );
-    assert_refused(
+    usage(
         "requesttty",
         &["--remote", "h", "--ssh-opt", "RequestTTY=yes"],
-        "`--ssh-opt RequestTTY=yes` cannot take effect, and is refused rather than accepted \
-         and discarded: view runs the client with `-T`, and the remote command's own \
-         standard input and output are the RPC channel this session talks to the editor \
-         over: a pty placed between them would rewrite those bytes in flight.",
+        "--ssh-opt RequestTTY=yes cannot take effect: view runs ssh with -T, because the \
+         session travels over the remote command's input and output. Leave this option out",
     );
 }
 
 #[test]
-fn two_ports_are_one_view_line() {
-    assert_refused(
+fn two_ports_are_a_usage_error() {
+    usage(
         "port",
         &["--remote", "h", "--ssh-port", "2", "--ssh-opt", "Port=3"],
-        "`--ssh-opt Port=3` and `--ssh-port 2` both set the port, and view's own `-p` \
-         leads the ssh command line, so the client would keep 2 and discard this entry. \
-         Set the port once, through either flag.",
+        "--ssh-opt Port=3 and --ssh-port 2 both set the port. Keep one of the two",
     );
 }
 
 #[test]
-fn a_remote_with_piped_stdin_is_one_view_line() {
-    assert_refused(
+fn a_remote_with_piped_stdin_is_a_usage_error() {
+    usage(
         "dash",
         &["--remote", "h", "-"],
-        "`--remote h` and `-` (read piped stdin into the first buffer) cannot be combined: \
-         the ssh client's own standard input is already the RPC channel this session talks \
-         to the remote editor over, so there is no descriptor left to carry the piped \
-         content to the far side. Pipe into a local session (`... | view -`), or send the \
-         content over first (`... | ssh h 'cat > /tmp/piped'`) and open it with `view \
-         --remote h:/tmp/piped`.",
+        "--remote h cannot read standard input (-): ssh's own input carries the session. \
+         Copy the input to the host first and open the copy: ... | ssh h 'cat > \
+         piped.txt' && view --remote h:piped.txt",
     );
 }
 
 #[test]
-fn a_remote_with_a_non_utf8_editor_name_is_one_view_line() {
+fn a_remote_with_a_non_utf8_editor_name_is_a_usage_error() {
     use std::os::unix::ffi::OsStringExt;
-    let home = ScratchDir::for_sockets("refusals-utf8").unwrap();
     let bin = OsString::from_vec(b"/view/\xffv".to_vec());
     let args = [
         OsStr::new("--remote"),
@@ -121,15 +128,22 @@ fn a_remote_with_a_non_utf8_editor_name_is_one_view_line() {
         OsStr::new("--nvim-bin"),
         &bin,
     ];
-    assert_lines(
-        &refused_with(&home, None, &args),
-        1,
-        &[
-            "`--nvim-bin /view/\u{fffd}v` is not valid UTF-8, and `--remote h` sends the \
-           editor's name to the far side as text: an ssh command line carries no encoding \
-           a byte sequence like this survives. Name the remote editor with a UTF-8 path, \
-           or drop --nvim-bin to run the `nvim` on the remote PATH.",
-        ],
+    assert_usage(
+        "utf8",
+        &args,
+        "--nvim-bin /view/\u{fffd}v is not valid UTF-8, and --remote h sends the editor's \
+         name to the remote host as text. Name the remote editor with a UTF-8 path, or \
+         leave --nvim-bin out to run nvim from the remote PATH",
+    );
+}
+
+#[test]
+fn a_config_flag_naming_no_file_is_one_view_line() {
+    assert_refused(
+        "config",
+        &["--config", "/view/no-such-dir/view.toml"],
+        "no config file at /view/no-such-dir/view.toml; create it, or name a file that exists \
+         with --config",
     );
 }
 

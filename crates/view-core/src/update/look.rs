@@ -172,7 +172,7 @@ fn look_keyed_holds(model: &Model, before: Look) -> Vec<Effect> {
 pub(crate) fn invoke(model: &mut Model, verb: &str) -> Vec<Effect> {
     let mut words = verb.split_whitespace();
     if words.next() != Some("panes") {
-        return unknown(model, verb);
+        return super::invoke::usage(model, "ui");
     }
     let Some(word) = words.next() else {
         let notice = report(model);
@@ -183,10 +183,10 @@ pub(crate) fn invoke(model: &mut Model, verb: &str) -> Vec<Effect> {
         "tiles" => Some(Panes::Tiles),
         "nvim" => Some(Panes::Nvim),
         "auto" => model.detected_look.panes,
-        _ => return unknown(model, verb),
+        _ => return super::invoke::usage(model, "ui"),
     };
     let Some(panes) = panes else {
-        return unknown(model, verb);
+        return super::invoke::usage(model, "ui");
     };
     let mut effects = set_look(model, Look::new(panes, model.look.gaps));
     let notice = report(model);
@@ -215,11 +215,4 @@ fn report(model: &Model) -> String {
         Some(marker) => format!("ui.panes = {mode} ({marker}), {row}"),
         None => format!("ui.panes = {mode}, {row}"),
     }
-}
-
-fn unknown(model: &mut Model, verb: &str) -> Vec<Effect> {
-    model.dirty = true;
-    model
-        .engine
-        .record_native_notice(format!("view: no such form: ui {verb}"), false)
 }

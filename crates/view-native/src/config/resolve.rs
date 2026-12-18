@@ -23,7 +23,7 @@ use view_core::native::chords::{
 use view_core::native::devicons::TreeIcons;
 use view_core::native::geometry;
 use view_core::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
-use view_core::native::keys::{well_formed, Action, Direction, KeyBindings};
+use view_core::native::keys::{well_formed, KeyBindings};
 use view_core::native::mappings;
 use view_core::native::pill::{PillCaps, TablineShows};
 use view_core::native::registry;
@@ -33,7 +33,7 @@ use super::profile;
 use super::{
     parse_color, parse_nvim_bin, parse_panes, parse_pill_caps, parse_theme, parse_tier,
     parse_tile_titles, parse_tree_icons, read_key, render_tile_titles, KeysConfig, NativeConfig,
-    SupervisionConfig, UiTokens, ViewConfig, AUTO, BUNDLED, UI_KEYS,
+    SupervisionConfig, UiTokens, ViewConfig, AUTO, BUNDLED, KEY_ACTIONS,
 };
 
 /// One resolved answer and the reason it is that answer.
@@ -213,18 +213,16 @@ pub struct ResolvedConfig {
     /// Where each surface's `placement`, `anchor` and `size` came from, in
     /// that order, indexed by [`NativeSurface::index`].
     surfaces_source: [[Source; 3]; NativeSurface::COUNT],
-    /// Where `[native] tree_width` came from.
-    tree_width: Source,
     /// Where `[native] tabline_shows` came from.
     tabline_shows: Source,
     /// Where each `[keys]` action's bindings came from, in [`KEY_ACTIONS`]
     /// order.
     keys: [Source; KEY_ACTIONS.len()],
-    /// Where each of [`UI_KEYS`] came from, in its order. Not
+    /// Where each of [`super::ui_keys`] came from, in its order. Not
     /// [`KEY_ACTIONS`] rows: that table drives `KeyBindings::rebind`, and
     /// these keys register a real nvim mapping (see
     /// [`super::resolve_ui_lhs`]).
-    ui_keys: [Source; UI_KEYS.len()],
+    ui_keys: Vec<Source>,
     /// Where `[supervision] auto_restart` came from.
     supervision: Source,
     /// Where `[dvr] enabled` and `[dvr] max_mb` came from, in that order.
@@ -262,15 +260,6 @@ const DEFAULT_APPNAME: &str = "nvim";
 /// means the child inherits, and a report that printed nothing there would
 /// leave a user to go find out what it inherited.
 const INHERITED_APPNAME_ENV: &str = "NVIM_APPNAME";
-
-/// The `[keys]` actions, each beside the key that names it, in the order
-/// the registry lists them.
-const KEY_ACTIONS: [(&str, Action); 4] = [
-    ("sidebar_wider", Action::Resize(Direction::Wider)),
-    ("sidebar_narrower", Action::Resize(Direction::Narrower)),
-    ("composer_newline", Action::ComposerNewline),
-    ("resize_mode", Action::ResizeMode),
-];
 
 /// Resolves every key against the process environment.
 #[must_use]
@@ -489,7 +478,7 @@ pub fn resolve_with(
     };
     // the file layer's own notices, which an environment value above them
     // neither answers for nor silences: a mistyped tier is still a mistyped
-    // tier, the same terms `[native] tree_width`'s notice is carried on
+    // tier
     notices.extend(file.ui.notices.iter().cloned());
     let mut disabled = Vec::new();
     let mut native = Vec::with_capacity(registry::features().len());
@@ -520,20 +509,6 @@ pub fn resolve_with(
         }
         native.push(switch.source);
     }
-    let tree_width = layer(
-        None,
-        env_read(
-            env,
-            "native",
-            "tree_width",
-            WIDTH_EXPECTED,
-            parse_width,
-            &mut notices,
-        ),
-        file.spells("native", "tree_width")
-            .then_some(file.native.tree_width),
-        geometry::DEFAULT_PANEL_WIDTH_PCT,
-    );
     let tabline_shows = layer(
         None,
         env_read(
@@ -549,15 +524,12 @@ pub fn resolve_with(
         TablineShows::default(),
     );
     let file_surfaces = super::surfaces(file, &mut notices);
-    let (surfaces, surfaces_source) =
-        resolve_surfaces(file, file_surfaces, &tree_width, env, &mut notices);
+    let (surfaces, surfaces_source) = resolve_surfaces(file, file_surfaces, env, &mut notices);
     let (bindings, key_sources) = resolve_keys(file, env, &mut notices);
-    let mut ui_lhs: [String; UI_KEYS.len()] = Default::default();
-    let mut ui_keys = [Source::Derived; UI_KEYS.len()];
-    for ((lhs, source), ui) in ui_lhs.iter_mut().zip(&mut ui_keys).zip(UI_KEYS) {
-        (*lhs, *source) =
-            resolve_ui_lhs_env(file, env, ui.key, file.keys.lhs(ui.key), &mut notices);
-    }
+    let (ui_lhs, ui_keys): (Vec<String>, Vec<Source>) = super::ui_keys()
+        .iter()
+        .map(|ui| resolve_ui_lhs_env(file, env, ui.id, file.keys.lhs(ui.id), &mut notices))
+        .unzip();
     let auto_restart = layer(
         None,
         env_read(
@@ -610,11 +582,6 @@ pub fn resolve_with(
         tables: ViewConfig {
             native: NativeConfig {
                 disabled,
-                tree_width: tree_width.value,
-                // the file layer's own notice, which an environment value
-                // above it neither answers for nor silences: a mistyped
-                // `tree_width` is still a mistyped `tree_width`
-                tree_width_notice: file.native.tree_width_notice,
                 tabline_shows: tabline_shows.value,
                 tabline_shows_notice: file.native.tabline_shows_notice,
             },
@@ -638,10 +605,10 @@ pub fn resolve_with(
             engine: file.engine.clone(),
             ui: file.ui.clone(),
             spelled: file.spelled.clone(),
+            unknown: file.unknown.clone(),
         },
         notices,
         native,
-        tree_width: tree_width.source,
         tabline_shows: tabline_shows.source,
         keys: key_sources,
         ui_keys,
@@ -688,12 +655,11 @@ fn resolve_keys(
     (bindings, sources)
 }
 
-/// One `[keys]` single-notation action -- `toggle_gaps`/`cycle_surfaces` --
-/// through the same file/env/derived chain [`resolve_keys`] runs the
-/// rebindable table through. `file_lhs` is the file layer's own answer
-/// (already resolved against `lhs_is_spellable`, one crate up), so this
-/// only has to place it against `file.spells` and check the environment
-/// above it.
+/// One `[keys]` single-notation action through the same file/env/derived
+/// chain [`resolve_keys`] runs the rebindable table through. `file_lhs` is
+/// the file layer's own answer (already resolved against
+/// `lhs_is_spellable`, one crate up), so this only has to place it against
+/// `file.spells` and check the environment above it.
 fn resolve_ui_lhs_env(
     file: &ViewConfig,
     env: &dyn Fn(&str) -> Option<String>,
@@ -707,8 +673,8 @@ fn resolve_ui_lhs_env(
     } else {
         Source::Derived
     };
-    if let Some(raw) = env_value(env, "keys", key) {
-        if view_core::native::mappings::lhs_is_spellable(&raw) {
+    if let Some(raw) = env_value_or_empty(env, "keys", key) {
+        if raw.is_empty() || view_core::native::mappings::lhs_is_spellable(&raw) {
             lhs = raw;
             source = Source::Env;
         } else {
@@ -754,8 +720,9 @@ const SINGLE_GRID_MARKER: &str = "[engine] single_grid";
 
 /// What a session that asked for tiles without multigrid owes the user.
 const SINGLE_GRID_NOTICE: &str =
-    "view: [engine] single_grid leaves nvim addressing one grid, so there are no window \
-     placements to draw tiles from. [ui] panes answers nvim this run";
+    "Tiles need window placements, and [engine] single_grid leaves the editor addressing \
+     one grid, so [ui] panes answers nvim this session. Set [engine] single_grid = false \
+     to draw tiles.";
 
 /// The look `"auto"` resolves to, with the marker that decided it.
 ///
@@ -836,7 +803,7 @@ fn resolve_desktop_row(
             ));
         }
     }
-    if let Some(raw) = env_value_desktop(env, chord.id) {
+    if let Some(raw) = env_value_or_empty(env, "keys.desktop", chord.id) {
         if raw.is_empty() || (mappings::lhs_is_spellable(&raw) && well_formed(&raw)) {
             resolved = Resolved {
                 value: raw,
@@ -854,27 +821,13 @@ fn resolve_desktop_row(
     resolved
 }
 
-/// What a `[keys.desktop]` id naming no chord this build knows is answered
-/// with: the id is ignored, and any chord it might have meant to override
-/// answers as if the file had said nothing.
-fn desktop_unknown_notice(id: &str, value: &str) -> String {
-    format!(
-        "view: [keys.desktop] {id} = {value} names no chord this build knows; the id is ignored"
-    )
-}
-
-/// Every `[keys.desktop]` row, in [`chords::desktop_chords`] order, with a
-/// notice for every id the file wrote that names no chord row.
+/// Every `[keys.desktop]` row, in [`chords::desktop_chords`] order. An id
+/// naming no chord is reported by the walk over the whole document.
 fn resolve_desktop(
     file: &ViewConfig,
     env: &dyn Fn(&str) -> Option<String>,
     notices: &mut Vec<String>,
 ) -> [Resolved<String>; DESKTOP_CHORD_COUNT] {
-    for (id, raw) in file.keys.desktop() {
-        if chords::desktop_chord(id).is_none() {
-            notices.push(desktop_unknown_notice(id, raw));
-        }
-    }
     let mut rows = chords::desktop_chords().iter();
     std::array::from_fn(|_| {
         rows.next().map_or_else(
@@ -1002,16 +955,9 @@ pub(super) fn layer<T>(
 
 /// Every surface's own table with the environment layered over the file's
 /// answer.
-///
-/// `[native] tree_width` is the tree's `size` under its older name, so the
-/// older key's environment value answers the newer key too. Without that
-/// the alias would hold at the file layer and break at the one above it.
-/// No other surface carries an older name, so only the tree's `size` reads
-/// a second key.
 fn resolve_surfaces(
     file: &ViewConfig,
     file_surfaces: [SurfaceLayout; NativeSurface::COUNT],
-    tree_width: &Resolved<u16>,
     env: &dyn Fn(&str) -> Option<String>,
     notices: &mut Vec<String>,
 ) -> (
@@ -1052,14 +998,10 @@ fn resolve_surfaces(
             spelled("anchor").then_some(from_file.anchor),
             super::surfaces::default_anchor(surface, placement.value),
         );
-        let tree_width_env = (surface == NativeSurface::Tree && tree_width.source == Source::Env)
-            .then_some(tree_width.value);
         let size = layer(
             None,
-            env_read(env, table, "size", WIDTH_EXPECTED, parse_width, notices).or(tree_width_env),
-            (spelled("size")
-                || (surface == NativeSurface::Tree && file.spells("native", "tree_width")))
-            .then_some(from_file.size),
+            env_read(env, table, "size", WIDTH_EXPECTED, parse_width, notices),
+            spelled("size").then_some(from_file.size),
             super::surfaces::default_size(surface, placement.value),
         );
         if let Some(layout) = surfaces.get_mut(index) {
@@ -1087,7 +1029,7 @@ fn parse_anchor(allowed: &[Anchor], value: &str) -> Option<Anchor> {
 /// value `parse` would not have.
 ///
 /// A value view cannot read never fails the session -- an environment is as
-/// easy to mistype as a `tree_width`, and neither is a reason to refuse to
+/// easy to mistype as a file, and neither is a reason to refuse to
 /// open a file -- but it never falls through in silence either: the layer
 /// below answering while a user watches their own `VIEW_*` do nothing is
 /// the shape a notice exists for.
@@ -1106,12 +1048,6 @@ pub(super) fn env_read<T>(
     }
     parsed
 }
-
-/// [`view_core::config::alias_notice`], re-exported at this path so every
-/// call site in this crate keeps reading `super::resolve::alias_notice`.
-/// The function itself lives in `view-core` because `view-ai` needs the
-/// same wording for `[ai] panel_width` and may not depend on this crate.
-pub(super) use view_core::config::alias_notice;
 
 /// One key's discarded-value notice, with the environment name taken from
 /// the key's own registry row rather than restated.
@@ -1147,14 +1083,18 @@ fn env_value(env: &dyn Fn(&str) -> Option<String>, table: &str, key: &str) -> Op
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// [`env_value`] for one `[keys.desktop]` row, with empty kept as a value
-/// of its own: a `[keys.desktop]` value that is empty is a real answer
-/// (leave the chord unbound, [`resolve_desktop_row`]'s own doc comment).
-/// `env_value` reads an empty value as "no value" for every other key.
-fn env_value_desktop(env: &dyn Fn(&str) -> Option<String>, chord_id: &str) -> Option<String> {
+/// [`env_value`] for one key row whose empty value is a real answer: a
+/// `[keys]` action or a `[keys.desktop]` chord, which `""` leaves unbound
+/// ([`resolve_desktop_row`]'s own doc comment). `env_value` reads an empty
+/// value as "no value" for every other key.
+fn env_value_or_empty(
+    env: &dyn Fn(&str) -> Option<String>,
+    table: &str,
+    key: &str,
+) -> Option<String> {
     let row = keys()
         .iter()
-        .find(|row| row.table == "keys.desktop" && row.key == chord_id)?;
+        .find(|row| row.table == table && row.key == key)?;
     env(&env_name(row)).map(|value| value.trim().to_string())
 }
 
@@ -1251,14 +1191,13 @@ mod tests {
             ("ui.tokens", "accent") => "#89b4fa",
             ("engine", "nvim_bin") => "/opt/nvim/bin/nvim",
             ("engine", "appname") => "work",
-            ("native", "tree_width") => "40",
             ("native", "tabline_shows") => "buffers",
             ("keys", "profile") => "desktop",
             ("keys", "desktop_modifier") => "super",
             ("keys.desktop", _) => "<M-x>",
-            ("keys", "toggle_gaps") => "<leader>x1",
-            ("keys", "cycle_surfaces") => "<leader>x2",
-            ("keys", "key_log") => "<leader>x3",
+            ("keys", "gaps") => "<leader>x1",
+            ("keys", "ui_cycle_surfaces") => "<leader>x2",
+            ("keys", "keys_log") => "<leader>x3",
             ("keys", _) => "<C-w>>",
             ("dvr", "max_mb") => "128",
             ("media", "mode") => "handoff",
@@ -1639,7 +1578,7 @@ mod tests {
     }
 
     /// Falling through is only half the answer a discarded value owes. The
-    /// file layer already says so when it has to discard a `tree_width`,
+    /// file layer already says so when it has to discard a value,
     /// and an environment that silently stopped applying leaves a user
     /// staring at a variable they can see is set and cannot see doing
     /// anything.
@@ -1647,7 +1586,7 @@ mod tests {
     fn a_value_the_environment_cannot_be_read_as_says_so() {
         let env = |name: &str| match name {
             "VIEW_UI_TIER" => Some("turbo".to_string()),
-            "VIEW_NATIVE_TREE_WIDTH" => Some("40%".to_string()),
+            "VIEW_UI_SURFACES_TREE_SIZE" => Some("40%".to_string()),
             "VIEW_KEYS_SIDEBAR_WIDER" => Some("<Nope-Right>".to_string()),
             _ => None,
         };
@@ -1655,7 +1594,7 @@ mod tests {
         let notices = resolved.notices().join("\n");
         for (name, value) in [
             ("VIEW_UI_TIER", "turbo"),
-            ("VIEW_NATIVE_TREE_WIDTH", "40%"),
+            ("VIEW_UI_SURFACES_TREE_SIZE", "40%"),
             ("VIEW_KEYS_SIDEBAR_WIDER", "<Nope-Right>"),
         ] {
             assert!(
@@ -2292,18 +2231,19 @@ mod tests {
 
     #[test]
     fn a_desktop_row_takes_its_env_and_file_layers() {
-        let file = ViewConfig::from_toml_str("[keys.desktop]\nfocus_left = \"<M-h>\"\n")
+        let file = ViewConfig::from_toml_str("[keys.desktop]\nwindow_focus_left = \"<M-h>\"\n")
             .expect("the fixture must parse");
         let resolved = resolve_with(&file, &Overrides::default(), &no_env);
         assert_eq!(
-            row(&resolved, "keys.desktop", "focus_left"),
+            row(&resolved, "keys.desktop", "window_focus_left"),
             ("<M-h>".to_string(), Source::File)
         );
-        let env =
-            |name: &str| (name == "VIEW_KEYS_DESKTOP_FOCUS_LEFT").then(|| "<M-y>".to_string());
+        let env = |name: &str| {
+            (name == "VIEW_KEYS_DESKTOP_WINDOW_FOCUS_LEFT").then(|| "<M-y>".to_string())
+        };
         let resolved = resolve_with(&file, &Overrides::default(), &env);
         assert_eq!(
-            row(&resolved, "keys.desktop", "focus_left"),
+            row(&resolved, "keys.desktop", "window_focus_left"),
             ("<M-y>".to_string(), Source::Env),
             "the environment outranks the file for a desktop row exactly as it does elsewhere"
         );
@@ -2311,32 +2251,32 @@ mod tests {
 
     #[test]
     fn a_desktop_override_that_is_not_a_key_notices_and_keeps_the_default() {
-        let file = ViewConfig::from_toml_str("[keys.desktop]\nfocus_left = 'has \" a quote'\n")
-            .expect("the fixture must parse");
+        let file =
+            ViewConfig::from_toml_str("[keys.desktop]\nwindow_focus_left = 'has \" a quote'\n")
+                .expect("the fixture must parse");
         let resolved = resolve_with(&file, &Overrides::default(), &no_env);
         assert_eq!(
-            row(&resolved, "keys.desktop", "focus_left"),
+            row(&resolved, "keys.desktop", "window_focus_left"),
             ("<D-Left>".to_string(), Source::Derived),
             "an unspellable override falls through to the chord's own with_super spelling"
         );
         let notices = resolved.notices().join("\n");
-        for fact in ["a quote", "keys.desktop", "focus_left"] {
+        for fact in ["a quote", "keys.desktop", "window_focus_left"] {
             assert!(notices.contains(fact), "{fact} is missing from {notices:?}");
         }
     }
 
     #[test]
-    fn a_desktop_row_naming_no_chord_notices_and_is_ignored() {
+    fn a_desktop_row_naming_no_chord_is_skipped_by_name() {
         let file = ViewConfig::from_toml_str("[keys.desktop]\nnot_a_real_chord = \"<M-z>\"\n")
             .expect("the fixture must parse");
-        let resolved = resolve_with(&file, &Overrides::default(), &no_env);
-        let notices = resolved.notices().join("\n");
-        assert!(
-            notices.contains("not_a_real_chord"),
-            "the unknown id is missing from {notices:?}"
-        );
         assert_eq!(
-            row(&resolved, "keys.desktop", "focus_left"),
+            file.unknown_names()[0].name,
+            "[keys.desktop] not_a_real_chord"
+        );
+        let resolved = resolve_with(&file, &Overrides::default(), &no_env);
+        assert_eq!(
+            row(&resolved, "keys.desktop", "window_focus_left"),
             ("<D-Left>".to_string(), Source::Derived),
             "a sibling row this file never named is untouched by the unknown id"
         );
@@ -2344,11 +2284,11 @@ mod tests {
 
     #[test]
     fn an_empty_desktop_row_binds_nothing() {
-        let file = ViewConfig::from_toml_str("[keys.desktop]\nfocus_left = \"\"\n")
+        let file = ViewConfig::from_toml_str("[keys.desktop]\nwindow_focus_left = \"\"\n")
             .expect("the fixture must parse");
         let resolved = resolve_with(&file, &Overrides::default(), &no_env);
         assert_eq!(
-            row(&resolved, "keys.desktop", "focus_left"),
+            row(&resolved, "keys.desktop", "window_focus_left"),
             (String::new(), Source::File),
             "an empty file row is the way to leave a chord unbound, not an invalid value"
         );
@@ -2361,28 +2301,28 @@ mod tests {
 
     #[test]
     fn a_malformed_desktop_override_notices_and_keeps_the_default() {
-        let file = ViewConfig::from_toml_str("[keys.desktop]\nfocus_left = \"<D-left>\"\n")
+        let file = ViewConfig::from_toml_str("[keys.desktop]\nwindow_focus_left = \"<D-left>\"\n")
             .expect("the fixture must parse");
         let resolved = resolve_with(&file, &Overrides::default(), &no_env);
         assert_eq!(
-            row(&resolved, "keys.desktop", "focus_left"),
+            row(&resolved, "keys.desktop", "window_focus_left"),
             ("<D-Left>".to_string(), Source::Derived),
             "<D-left> is not a key nvim will ever send; the chord's own spelling stands"
         );
         let notices = resolved.notices().join("\n");
-        for fact in ["keys.desktop", "focus_left"] {
+        for fact in ["keys.desktop", "window_focus_left"] {
             assert!(notices.contains(fact), "{fact} is missing from {notices:?}");
         }
     }
 
     #[test]
     fn an_empty_env_desktop_row_binds_nothing_over_a_bound_file_row() {
-        let file = ViewConfig::from_toml_str("[keys.desktop]\nfocus_left = \"<M-h>\"\n")
+        let file = ViewConfig::from_toml_str("[keys.desktop]\nwindow_focus_left = \"<M-h>\"\n")
             .expect("the fixture must parse");
-        let env = |name: &str| (name == "VIEW_KEYS_DESKTOP_FOCUS_LEFT").then(String::new);
+        let env = |name: &str| (name == "VIEW_KEYS_DESKTOP_WINDOW_FOCUS_LEFT").then(String::new);
         let resolved = resolve_with(&file, &Overrides::default(), &env);
         assert_eq!(
-            row(&resolved, "keys.desktop", "focus_left"),
+            row(&resolved, "keys.desktop", "window_focus_left"),
             (String::new(), Source::Env),
             "an empty env row unbinds the chord the same way an empty file row does, \
              outranking the file's own bound value"

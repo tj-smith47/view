@@ -24,6 +24,7 @@ mod dvr;
 mod image;
 mod keys;
 mod media;
+mod names;
 pub mod profile;
 mod resolve;
 mod surfaces;
@@ -38,6 +39,7 @@ pub use dvr::{DvrConfig, DvrTable};
 pub use image::ImageTable;
 pub use keys::{env_name, keys, ConfigKey};
 pub use media::{MediaConfig, MediaTable};
+pub use names::{edits, unknown_names_notice, UnknownName};
 pub use resolve::{
     profile_report_value, resolve, resolve_with, Overrides, Resolved, ResolvedConfig,
     ResolvedEngine, ResolvedUi, Source, TierChoice,
@@ -48,8 +50,8 @@ use view_core::model::{Panes, TileTitles};
 use view_core::native::chords;
 use view_core::native::devicons::TreeIcons;
 use view_core::native::ext::{self, Ext};
-use view_core::native::geometry;
 use view_core::native::geometry::NativeSurface;
+use view_core::native::key_ids::{self, KeyId};
 use view_core::native::keys::{Action, Direction, KeyBindings};
 use view_core::native::mappings;
 use view_core::native::pill::{PillCaps, TablineShows};
@@ -60,8 +62,6 @@ use view_core::native::registry;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeConfig {
     disabled: Vec<&'static str>,
-    tree_width: u16,
-    tree_width_notice: Option<&'static str>,
     tabline_shows: TablineShows,
     tabline_shows_notice: Option<&'static str>,
 }
@@ -113,8 +113,8 @@ struct ViewFile {
 
 /// The `[ui]` table's wire shape: which rendering tier a session paints at,
 /// which colorscheme it runs, how window layout is drawn, and the colours a
-/// user names for themselves. Unknown keys are refused, for the reason
-/// `[supervision]`'s own check states.
+/// user names for themselves. A name it does not read is skipped here and
+/// reported by the name walk.
 ///
 /// `tier`, `theme` and `panes` stay `String`-typed here, for the reason
 /// [`EngineTable`]'s own do: each vocabulary includes a word that means *no
@@ -122,7 +122,6 @@ struct ViewFile {
 /// read the same way when it arrives through the environment or a flag.
 /// `gaps` has no such word: it is the boolean it looks like.
 #[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct UiTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tier: Option<String>,
@@ -138,8 +137,8 @@ struct UiTable {
     pill_caps: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tree_icons: Option<String>,
-    // a `toml::Value` for `[native] tree_width`'s reason: a map written in
-    // the wrong shape is a notice, and the rest of the file still loads
+    // a `toml::Value` so a map written in the wrong shape is a notice and
+    // the rest of the file still loads
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tile_titles: Option<toml::Value>,
     #[serde(default)]
@@ -157,7 +156,6 @@ struct UiTable {
 /// [`SurfacesTable::get`] so a new surface fails to compile here before
 /// it can go unread anywhere else.
 #[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 struct SurfacesTable {
     #[serde(default)]
     tree: tree_hover::TreeSurfaceTable,
@@ -206,12 +204,11 @@ impl SurfacesTable {
 /// `placement` and `anchor` stay `String`-typed for the reason
 /// [`UiTable`]'s own words do: the vocabulary is view's, a word outside it
 /// is a notice and the file still loads, and the same word has to read
-/// the same way wherever it was written. `size` is a `toml::Value` for
-/// `[native] tree_width`'s reason: a percentage written as `30.0` names a
-/// width a person meant, and refusing the document over it would revert
-/// every other key in the file for the run.
+/// the same way wherever it was written. `size` is a `toml::Value` because a
+/// percentage written as `30.0` names a width a person meant, and refusing
+/// the document over it would revert every other key in the file for the
+/// run.
 #[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 struct SurfaceTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     placement: Option<String>,
@@ -224,9 +221,8 @@ struct SurfaceTable {
 /// A `size` as the file wrote it: the whole number of percent it names, or
 /// the text it wrote instead, which owes a notice.
 ///
-/// Read off a `toml::Value` for `[native] tree_width`'s reason: refusing
-/// the document over a width written `30.0` would revert every other key in
-/// the file for the run.
+/// Read off a `toml::Value` because refusing the document over a width
+/// written `30.0` would revert every other key in the file for the session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 enum SurfaceSize {
@@ -255,7 +251,6 @@ impl<'de> Deserialize<'de> for SurfaceSize {
 /// fields are: a table this loader reads has to render through
 /// `loaded_tables` for the example pin to see it.
 #[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct UiTokensTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accent: Option<String>,
@@ -302,9 +297,8 @@ struct UiFile {
     /// the words are read by [`surfaces::surfaces`], whose notices reach
     /// the user through the session that asks for the layouts.
     surfaces: SurfacesTable,
-    /// What each value this build could not read owes the user, on the same
-    /// terms `[native] tree_width` answers under: never a reason to refuse
-    /// the file, never a silent fall-through either.
+    /// What each value this build could not read owes the user: never a
+    /// reason to refuse the file, never a silent fall-through either.
     notices: Vec<String>,
 }
 
@@ -528,8 +522,7 @@ fn read_key<T>(
 
 /// The `[engine]` table's wire shape: which editor a session spawns, which
 /// profile it runs under, and whether it attaches without `ext_multigrid`.
-/// Unknown keys are refused rather than ignored, for the reason
-/// `[supervision]`'s own check states.
+/// A name it does not read is skipped here and reported by the name walk.
 ///
 /// The first two fields stay `String`-typed here rather than parsed by
 /// serde. The vocabulary each accepts includes a word that means *no
@@ -538,7 +531,6 @@ fn read_key<T>(
 /// when it arrives through the environment instead. `single_grid` has no
 /// such word: it is the boolean it looks like.
 #[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct EngineTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     nvim_bin: Option<String>,
@@ -606,26 +598,13 @@ fn parse_appname(value: &str) -> Option<String> {
 /// leaving a user to bisect their own file. Reading the map key by key
 /// hands each value straight to `toml`'s own deserializer, which spans it.
 ///
-/// `deny_unknown_fields` has no equivalent here and needs none: a key that
-/// spells no feature is refused by [`NativeConfig::from_parsed`]'s registry
-/// check (bool-valued) or by the visitor below (anything else), and both
-/// name the key.
+/// A key that spells no feature is skipped here: the walk over the whole
+/// document ([`ViewConfig::unknown_names`]) names it to the user.
 #[derive(Debug, Default, Serialize)]
 struct NativeTable {
     /// Optional rather than defaulted, for the reason
-    /// [`SupervisionTable`]'s own field states: a document that spelled the
-    /// default and one that left the key out resolve to the same width, and
-    /// only one of them is the *file's* answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tree_width: Option<u16>,
-    /// Never part of the file's own shape -- a resolution detail this
-    /// struct carries to its reader -- so it stays out of the rendered
-    /// TOML the example's drift guard reads.
-    #[serde(skip_serializing)]
-    tree_width_notice: Option<&'static str>,
-    /// Optional for [`NativeTable::tree_width`]'s reason, and never
-    /// serialized because the type it holds is this crate's reading of the
-    /// word.
+    /// [`SupervisionTable`]'s own field states, and never serialized because
+    /// the type it holds is this crate's reading of the word.
     #[serde(skip_serializing)]
     tabline_shows: Option<TablineShows>,
     #[serde(skip_serializing)]
@@ -634,41 +613,19 @@ struct NativeTable {
     features: BTreeMap<String, bool>,
 }
 
-/// The `[native]` keys that are not feature switches.
-const TREE_WIDTH_KEY: &str = "tree_width";
+/// The `[native]` key that is not a feature switch.
 const TABLINE_SHOWS_KEY: &str = "tabline_shows";
 
 /// What a `tabline_shows` naming neither thing is answered with.
 const TABLINE_SHOWS_NOTICE: &str =
-    "view: [native] tabline_shows must be \"tabs\" or \"buffers\". The pill names your \
-     tabpages this run";
-
-/// What a `tree_width` that is not a whole number is answered with.
-const TREE_WIDTH_NOTICE: &str = "view: [native] tree_width must be a whole number of percent. \
-     The file tree opens at its default width this run";
-
-/// The width the tree opens at, and the notice a value that is not a whole
-/// number owes the user.
-///
-/// A width never fails the table, for the reason `[ai] panel_width`'s own
-/// resolution states: a broken `[native]` reverts every feature switch in
-/// the file to its default for the run, which is far more than a mistyped
-/// percentage asked for. An integer resolves clamped however far outside
-/// the range it is written; anything else opens at the default and says
-/// so.
-fn resolve_tree_width(value: &toml::Value) -> (u16, Option<&'static str>) {
-    match value.as_integer() {
-        Some(pct) => (geometry::clamp_panel_width(pct), None),
-        None => (geometry::DEFAULT_PANEL_WIDTH_PCT, Some(TREE_WIDTH_NOTICE)),
-    }
-}
+    "The pill names your tabpages this session, because [native] tabline_shows is neither \
+     \"tabs\" nor \"buffers\". Set [native] tabline_shows to \"tabs\" or \"buffers\".";
 
 /// What the pill names, and the notice a word neither answer spells owes
 /// the user.
 ///
-/// A word never fails the table, for the reason [`resolve_tree_width`]
-/// states: one mistyped value in `[native]` would otherwise revert every
-/// feature switch in the file for the run.
+/// A word never fails the table: one mistyped value in `[native]` would
+/// otherwise revert every feature switch in the file for the run.
 fn resolve_tabline_shows(value: &toml::Value) -> (TablineShows, Option<&'static str>) {
     match value.as_str().and_then(TablineShows::parse) {
         Some(shows) => (shows, None),
@@ -691,10 +648,7 @@ impl<'de> serde::de::Visitor<'de> for NativeTableVisitor {
     type Value = NativeTable;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "a table of feature switches, each a boolean, optionally with tree_width and \
-             tabline_shows",
-        )
+        f.write_str("a table of feature switches, each a boolean, optionally with tabline_shows")
     }
 
     fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
@@ -703,55 +657,34 @@ impl<'de> serde::de::Visitor<'de> for NativeTableVisitor {
     {
         let mut table = NativeTable::default();
         while let Some(key) = map.next_key::<String>()? {
-            if key == TREE_WIDTH_KEY {
-                let (width, notice) = resolve_tree_width(&map.next_value::<toml::Value>()?);
-                table.tree_width = Some(width);
-                table.tree_width_notice = notice;
-                continue;
-            }
             if key == TABLINE_SHOWS_KEY {
                 let (shows, notice) = resolve_tabline_shows(&map.next_value::<toml::Value>()?);
                 table.tabline_shows = Some(shows);
                 table.tabline_shows_notice = notice;
                 continue;
             }
-            match map.next_value::<bool>() {
-                Ok(on) => {
-                    table.features.insert(key, on);
-                }
-                // A registry name given something other than a switch keeps
-                // serde's own error, spanned to the offending value.
-                Err(e) if registry::is_feature(&key) => return Err(e),
-                // A name the registry never heard of is a spelling mistake,
-                // not a type mistake, and its value's span points at the
-                // half the user did not get wrong -- so this one names the
-                // key instead, the way the bool-valued case already does
-                // through `from_parsed`. `tree_widht = 30` is the shape
-                // this exists for.
-                Err(_) => {
-                    return Err(serde::de::Error::custom(format!(
-                        "[native] {key} names no feature and is neither {TREE_WIDTH_KEY} \
-                         nor {TABLINE_SHOWS_KEY}; expected a boolean for one of: {}",
-                        known_ids()
-                    )))
-                }
+            // a name the registry does not know is found and reported by
+            // the walk over the whole document, so it is skipped here
+            if !registry::is_feature(&key) {
+                map.next_value::<serde::de::IgnoredAny>()?;
+                continue;
             }
+            table.features.insert(key, map.next_value::<bool>()?);
         }
         Ok(table)
     }
 }
 
-/// The `[supervision]` table's wire shape. Unknown keys are refused rather
-/// than ignored, for the reason `[native]`'s key check states: a misspelled
-/// switch that parses as "leave the default alone" reads to a user exactly
-/// like a switch that worked.
+/// The `[supervision]` table's wire shape. A name it does not read is
+/// skipped here and reported by the name walk, since a misspelled switch
+/// that left the default alone would read to a user exactly like a switch
+/// that worked.
 ///
 /// The one field is optional rather than defaulted, so a document that
 /// spelled the default and one that left the key out stay distinguishable
 /// past the parse: they resolve to the same answer, and only one of them
 /// is the *file's* answer (see [`ViewConfig::spells`]).
 #[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct SupervisionTable {
     // `skip_serializing_if` is not cosmetic here: `toml`'s serializer
     // refuses a `None`, and `loaded_tables` renders this struct to take
@@ -789,14 +722,12 @@ impl Default for SupervisionConfig {
 }
 
 /// The `[keys]` table's wire shape: one entry per rebindable action, each
-/// either a key notation or a list of them. Unknown keys are refused rather
-/// than ignored, for the reason `[supervision]`'s own check states.
+/// either a key notation or a list of them.
 ///
 /// The values stay untyped because a spelling this build cannot match must
 /// not fail the table (see [`resolve_key_bindings`]), and a typed field
 /// would make one a parse error instead.
 #[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct KeysTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar_wider: Option<toml::Value>,
@@ -805,141 +736,117 @@ struct KeysTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     composer_newline: Option<toml::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    resize_mode: Option<toml::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    toggle_gaps: Option<toml::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cycle_surfaces: Option<toml::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    key_log: Option<toml::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dvr_scrub: Option<toml::Value>,
+    window_resize_mode: Option<toml::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     desktop_modifier: Option<String>,
     /// One entry per `[keys.desktop]` row the file spells, keyed by
-    /// [`view_core::native::chords::DesktopChord::id`]. Untyped for the
-    /// reason the other four fields stay `toml::Value`: a serde map cannot
-    /// refuse a key it has never heard of, so an id naming no chord reaches
-    /// [`resolve::resolve_with`] as data and the table still loads.
+    /// [`view_core::native::chords::DesktopChord::id`]. An id naming no
+    /// chord is skipped here, whatever its value, and reported by the name
+    /// walk.
     ///
     /// Non-`Option`, unlike its five siblings above: `[keys.desktop]` is its
     /// own table header, and only a field that always renders
     /// (`UiTokensTable`'s own pattern) reaches `loaded_tables`'s reflection
     /// walk, which is how the example pin knows this table is read.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "desktop_rows")]
     desktop: BTreeMap<String, String>,
+    /// Every other name the table writes, the one-key actions of
+    /// [`ui_keys`] among them. A name no action has is reported by the
+    /// name walk.
+    #[serde(flatten)]
+    actions: BTreeMap<String, toml::Value>,
+}
+
+/// The `[keys.desktop]` rows naming a chord, each read as the string it
+/// has to be.
+fn desktop_rows<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Rows;
+    impl<'de> serde::de::Visitor<'de> for Rows {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a table of desktop chords, each a key notation")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut rows = BTreeMap::new();
+            while let Some(id) = map.next_key::<String>()? {
+                if chords::desktop_chord(&id).is_some() {
+                    rows.insert(id, map.next_value::<String>()?);
+                } else {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(rows)
+        }
+    }
+    deserializer.deserialize_map(Rows)
 }
 
 /// What a `sidebar_wider` naming no key this build can match is answered
 /// with; `sidebar_narrower` has its own so the notice names the action the
 /// user has to go fix.
 const SIDEBAR_WIDER_NOTICE: &str =
-    "view: [keys] sidebar_wider must be key notations spelled as nvim spells them, case \
+    "[keys] sidebar_wider must be key notations spelled as nvim spells them, case \
      included (\"<C-w>>\", \"<S-Right>\"), at most two keys each. The sidebars widen \
-     on their default keys this run";
+     on their default keys this session.";
 
 /// The narrowing half of [`SIDEBAR_WIDER_NOTICE`].
 const SIDEBAR_NARROWER_NOTICE: &str =
-    "view: [keys] sidebar_narrower must be key notations spelled as nvim spells them, case \
+    "[keys] sidebar_narrower must be key notations spelled as nvim spells them, case \
      included (\"<C-w><\", \"<S-Left>\"), at most two keys each. The sidebars narrow \
-     on their default keys this run";
+     on their default keys this session.";
 
 /// The composer's own, on the same terms as [`SIDEBAR_WIDER_NOTICE`].
 const COMPOSER_NEWLINE_NOTICE: &str =
-    "view: [keys] composer_newline must be key notations spelled as nvim spells them, case \
+    "[keys] composer_newline must be key notations spelled as nvim spells them, case \
      included (\"<S-CR>\", \"<M-CR>\"), at most two keys each. The composer breaks a \
-     line on its default keys this run";
+     line on its default keys this session.";
 
 /// The resize mode's own, on the same terms as [`SIDEBAR_WIDER_NOTICE`].
 const RESIZE_MODE_NOTICE: &str =
-    "view: [keys] resize_mode must be key notations spelled as nvim spells them, case \
+    "[keys] window_resize_mode must be key notations spelled as nvim spells them, case \
      included (\"<C-w>m\"), at most two keys each. The resize mode opens on its \
-     default key this run";
+     default key this session.";
 
-/// What `[keys] toggle_gaps` naming no key this build can register is
-/// answered with: unlike the raw intercept the other three actions still
-/// resolve through, this key is a real nvim mapping (the claimed-mapping
-/// path, `Msg::FeatureInvoke { feature: "ui", verb: "gaps" }`), so its
-/// value is one notation, and any nvim left-hand side view can
-/// register is well-formed here -- there is no two-raw-keystroke ceiling
-/// to fail against.
-const TOGGLE_GAPS_NOTICE: &str =
-    "view: [keys] toggle_gaps must be one key notation, spelled as nvim spells it \
-     (\"<leader>ug\"), with no quote or newline in it. Gaps toggle on the default key \
-     this run";
-
-/// The placement cycle's own, on the same terms as [`TOGGLE_GAPS_NOTICE`].
-const CYCLE_SURFACES_NOTICE: &str =
-    "view: [keys] cycle_surfaces must be one key notation, spelled as nvim spells it \
-     (\"<leader>uw\"), with no quote or newline in it. The placement cycle answers on \
-     the default key this run";
-
-/// The key log's own, on the same terms as [`TOGGLE_GAPS_NOTICE`].
-const KEY_LOG_NOTICE: &str =
-    "view: [keys] key_log must be one key notation, spelled as nvim spells it \
-     (\"<leader>fk\"), with no quote or newline in it. The key log opens on the default \
-     key this run";
-
-/// The DVR scrub's own, on the same terms as [`TOGGLE_GAPS_NOTICE`].
-const DVR_SCRUB_NOTICE: &str =
-    "view: [keys] dvr_scrub must be one key notation, spelled as nvim spells it \
-     (\"<leader>fv\"), with no quote or newline in it. The DVR scrub opens on the \
-     default key this run";
-
-/// A `[keys]` action that names one nvim left-hand side: the key the file
-/// spells it under, the feature and verb its mapping invokes, and what a
-/// value that is no key is answered with.
-#[derive(Debug, Clone, Copy)]
-pub struct UiKey {
-    /// The key under `[keys]`.
-    pub key: &'static str,
-    /// The feature the mapping invokes.
-    pub feature: &'static str,
-    /// The verb the mapping invokes.
-    pub verb: &'static str,
-    notice: &'static str,
+/// What a one-key `[keys]` entry naming no key is answered with.
+fn ui_key_notice(id: &KeyId) -> String {
+    let default = key_ids::default_key(id);
+    format!(
+        "The key for `:View {} {}` stays {default} this session, because [keys] {} is not \
+         one key notation spelled as nvim spells it, such as \"{default}\". Set [keys] {} \
+         to a key notation, or to \"\" to unbind it.",
+        id.feature, id.verb, id.id, id.id
+    )
 }
 
-/// Every single-notation `[keys]` action, in the order
-/// `KeysTable::ui_values` and [`KeysConfig::lhs`] hold them.
-pub const UI_KEYS: [UiKey; 4] = [
-    UiKey {
-        key: "toggle_gaps",
-        feature: "ui",
-        verb: "gaps",
-        notice: TOGGLE_GAPS_NOTICE,
-    },
-    UiKey {
-        key: "cycle_surfaces",
-        feature: "ui",
-        verb: "cycle_surfaces",
-        notice: CYCLE_SURFACES_NOTICE,
-    },
-    UiKey {
-        key: "key_log",
-        feature: "keys",
-        verb: "log",
-        notice: KEY_LOG_NOTICE,
-    },
-    UiKey {
-        key: "dvr_scrub",
-        feature: "dvr",
-        verb: "scrub",
-        notice: DVR_SCRUB_NOTICE,
-    },
-];
+/// Every `[keys]` action that names one nvim left-hand side, in the order
+/// [`KeysConfig::ui_lhs`] holds them: each [`key_ids`] row
+/// [`KEY_ACTIONS`] does not rebind.
+#[must_use]
+pub fn ui_keys() -> &'static [KeyId] {
+    static UI_KEYS: std::sync::LazyLock<Vec<KeyId>> = std::sync::LazyLock::new(|| {
+        key_ids::key_ids()
+            .iter()
+            .filter(|id| KEY_ACTIONS.iter().all(|(key, _)| *key != id.id))
+            .copied()
+            .collect()
+    });
+    &UI_KEYS
+}
 
 impl KeysTable {
-    /// The file's value for each of [`UI_KEYS`], in its order.
-    fn ui_values(&self) -> [&Option<toml::Value>; UI_KEYS.len()] {
-        [
-            &self.toggle_gaps,
-            &self.cycle_surfaces,
-            &self.key_log,
-            &self.dvr_scrub,
-        ]
+    /// The file's value for each of [`ui_keys`], in its order.
+    fn ui_values(&self) -> Vec<Option<&toml::Value>> {
+        ui_keys().iter().map(|id| self.actions.get(id.id)).collect()
     }
 }
 
@@ -949,16 +856,16 @@ pub const KEY_ACTIONS: [(&str, Action); 4] = [
     ("sidebar_wider", Action::Resize(Direction::Wider)),
     ("sidebar_narrower", Action::Resize(Direction::Narrower)),
     ("composer_newline", Action::ComposerNewline),
-    ("resize_mode", Action::ResizeMode),
+    ("window_resize_mode", Action::ResizeMode),
 ];
 
 /// The bindings every rebindable action answers to, and the notice each
 /// action whose value could not be read owes the user.
 ///
-/// A key never fails the table, for the reason `[native] tree_width`'s own
-/// resolution states, and each action falls back on its own: a mistyped
+/// A key never fails the table, since one mistyped key would otherwise
+/// revert every other key in the file, and each action falls back on its own: a mistyped
 /// `sidebar_wider` leaves a good `sidebar_narrower` as the user wrote it.
-fn resolve_key_bindings(table: &KeysTable) -> (KeyBindings, Vec<&'static str>, Vec<&'static str>) {
+fn resolve_key_bindings(table: &KeysTable) -> (KeyBindings, Vec<String>, Vec<&'static str>) {
     let mut keys = KeyBindings::default();
     let mut notices = Vec::new();
     let mut refused = Vec::new();
@@ -966,7 +873,7 @@ fn resolve_key_bindings(table: &KeysTable) -> (KeyBindings, Vec<&'static str>, V
         (&table.sidebar_wider, SIDEBAR_WIDER_NOTICE),
         (&table.sidebar_narrower, SIDEBAR_NARROWER_NOTICE),
         (&table.composer_newline, COMPOSER_NEWLINE_NOTICE),
-        (&table.resize_mode, RESIZE_MODE_NOTICE),
+        (&table.window_resize_mode, RESIZE_MODE_NOTICE),
     ];
     for ((value, notice), (key, action)) in entries.into_iter().zip(KEY_ACTIONS) {
         let Some(value) = value.as_ref() else {
@@ -981,39 +888,28 @@ fn resolve_key_bindings(table: &KeysTable) -> (KeyBindings, Vec<&'static str>, V
             _ => None,
         };
         if !spellings.is_some_and(|spellings| keys.rebind(action, &spellings)) {
-            notices.push(notice);
+            notices.push(notice.to_owned());
             refused.push(key);
         }
     }
     (keys, notices, refused)
 }
 
-/// `[keys] toggle_gaps`/`cycle_surfaces`: the lhs replaces the default
-/// map's lhs for that feature and verb (`ui gaps`, `ui cycle_surfaces`).
+/// A one-key `[keys]` entry: the lhs replaces the default key for its
+/// feature and verb.
 ///
 /// The key is an nvim mapping, so it may carry any number of keystrokes,
 /// and [`view_core::native::mappings::lhs_is_spellable`] is the whole of
-/// what a value must pass.
-fn resolve_ui_lhs(
-    value: &Option<toml::Value>,
-    default: &'static str,
-    notice: &'static str,
-) -> (String, Option<&'static str>) {
+/// what a value must pass. `""` unbinds the action.
+fn resolve_ui_lhs(value: Option<&toml::Value>, id: &KeyId) -> (String, Option<String>) {
+    let default = key_ids::default_key(id);
     match value {
         None => (default.to_string(), None),
-        Some(toml::Value::String(lhs)) if mappings::lhs_is_spellable(lhs) => (lhs.clone(), None),
-        Some(_) => (default.to_string(), Some(notice)),
+        Some(toml::Value::String(lhs)) if lhs.is_empty() || mappings::lhs_is_spellable(lhs) => {
+            (lhs.clone(), None)
+        }
+        Some(_) => (default.to_string(), Some(ui_key_notice(id))),
     }
-}
-
-/// The `[keys] toggle_gaps`/`cycle_surfaces`/`key_log` value the file named
-/// no override for: `default_maps()`'s own row for that feature and verb,
-/// read back so the two can never drift apart.
-fn default_lhs(feature: &str, verb: &str) -> &'static str {
-    view_core::native::mappings::default_maps()
-        .iter()
-        .find(|spec| spec.feature == feature && spec.verb == verb)
-        .map_or("", |spec| spec.lhs.as_ref())
 }
 
 /// Which keys perform which action.
@@ -1021,13 +917,13 @@ fn default_lhs(feature: &str, verb: &str) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeysConfig {
     bindings: KeyBindings,
-    notices: Vec<&'static str>,
+    notices: Vec<String>,
     /// Each `[keys]` key whose value the file layer refused, which holds
     /// its default.
     refused: Vec<&'static str>,
-    /// The left-hand side each of [`UI_KEYS`] registers under, in its
+    /// The left-hand side each of [`ui_keys`] registers under, in its
     /// order.
-    ui_lhs: [String; UI_KEYS.len()],
+    ui_lhs: Vec<String>,
     /// `[keys] profile`'s raw file answer, carried for
     /// [`resolve::resolve_with`] to layer an environment value and a
     /// derivation over. Its vocabulary (`auto`/`desktop`/`editor`) is
@@ -1049,7 +945,10 @@ impl Default for KeysConfig {
             bindings: KeyBindings::default(),
             notices: Vec::new(),
             refused: Vec::new(),
-            ui_lhs: UI_KEYS.map(|ui| default_lhs(ui.feature, ui.verb).to_string()),
+            ui_lhs: ui_keys()
+                .iter()
+                .map(|id| key_ids::default_key(id).to_string())
+                .collect(),
             profile: None,
             desktop_modifier: None,
             desktop: BTreeMap::new(),
@@ -1069,7 +968,7 @@ impl KeysConfig {
     /// table was absent or usable. See `resolve_key_bindings` for why such
     /// a value is a notice rather than the parse error it looks like.
     #[must_use]
-    pub fn notices(&self) -> &[&'static str] {
+    pub fn notices(&self) -> &[String] {
         &self.notices
     }
 
@@ -1079,45 +978,20 @@ impl KeysConfig {
         self.refused.contains(&key)
     }
 
-    /// The left-hand side `ui gaps` registers under: `[keys] toggle_gaps`'s
-    /// override, or `default_maps()`'s own row.
-    #[must_use]
-    pub fn gaps_lhs(&self) -> &str {
-        self.lhs("toggle_gaps")
-    }
-
-    /// [`Self::gaps_lhs`]'s own for `ui cycle_surfaces`.
-    #[must_use]
-    pub fn cycle_lhs(&self) -> &str {
-        self.lhs("cycle_surfaces")
-    }
-
-    /// [`Self::gaps_lhs`]'s own for `keys log`.
-    #[must_use]
-    pub fn key_log_lhs(&self) -> &str {
-        self.lhs("key_log")
-    }
-
-    /// [`Self::gaps_lhs`]'s own for `dvr scrub`.
-    #[must_use]
-    pub fn dvr_lhs(&self) -> &str {
-        self.lhs("dvr_scrub")
-    }
-
-    /// The left-hand side each of [`UI_KEYS`] registers under, in its
+    /// The left-hand side each of [`ui_keys`] registers under, in its
     /// order.
     #[must_use]
-    pub fn ui_lhs(&self) -> &[String; UI_KEYS.len()] {
+    pub fn ui_lhs(&self) -> &[String] {
         &self.ui_lhs
     }
 
-    /// The left-hand side the [`UI_KEYS`] row spelled `key` registers
-    /// under, or an empty string for a key no row names.
+    /// The left-hand side the [`ui_keys`] row `id` registers under, or an
+    /// empty string for an id no row names.
     #[must_use]
-    pub fn lhs(&self, key: &str) -> &str {
-        UI_KEYS
+    pub fn lhs(&self, id: &str) -> &str {
+        ui_keys()
             .iter()
-            .position(|ui| ui.key == key)
+            .position(|ui| ui.id == id)
             .and_then(|at| self.ui_lhs.get(at))
             .map_or("", String::as_str)
     }
@@ -1186,6 +1060,8 @@ pub struct ViewConfig {
     /// and only one of the two is the file's own answer -- which is the
     /// difference between "your config turned this off" and "view did".
     spelled: Vec<(&'static str, &'static str)>,
+    /// Every name the document wrote that this build does not read.
+    unknown: Vec<UnknownName>,
 }
 
 impl ViewConfig {
@@ -1204,7 +1080,15 @@ impl ViewConfig {
             engine: EngineFile::default(),
             ui: UiFile::default(),
             spelled: Vec::new(),
+            unknown: Vec::new(),
         }
+    }
+
+    /// Every name the document wrote that no table or key of this build
+    /// reads: skipped, with the rest of the file applied around them.
+    #[must_use]
+    pub fn unknown_names(&self) -> &[UnknownName] {
+        &self.unknown
     }
 
     /// Whether the document spelled `table.key` at all, as opposed to
@@ -1221,23 +1105,28 @@ impl ViewConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`NativeConfigError`] on invalid TOML, a `[native]` key that
-    /// names no feature, or an unknown key inside `[supervision]`.
+    /// Returns [`NativeConfigError`] on invalid TOML or a value of the wrong
+    /// type. A name this build does not read is no error: it is recorded in
+    /// [`Self::unknown_names`] and skipped.
     pub fn from_toml_str(s: &str) -> Result<Self, NativeConfigError> {
         // boxed: `toml::de::Error` is 128+ bytes on the msvc ABI, which
         // makes every `Result<_, NativeConfigError>` in this module a
         // large-error return there (`clippy::result_large_err`)
-        let file: ViewFile = toml::from_str(s).map_err(|e| NativeConfigError::Toml(Box::new(e)))?;
+        let toml_error = |e| NativeConfigError::Toml(Box::new(e));
+        let document: toml::Table = toml::from_str(s).map_err(toml_error)?;
+        // the typed parse reads the text again, so a value error keeps the
+        // line and column of the value
+        let file: ViewFile = toml::from_str(s).map_err(toml_error)?;
         let (bindings, mut notices, mut refused) = resolve_key_bindings(&file.keys);
-        let mut ui_lhs: [String; UI_KEYS.len()] = Default::default();
-        for ((slot, ui), value) in ui_lhs.iter_mut().zip(UI_KEYS).zip(file.keys.ui_values()) {
-            let (lhs, notice) = resolve_ui_lhs(value, default_lhs(ui.feature, ui.verb), ui.notice);
-            *slot = lhs;
-            refused.extend(notice.map(|_| ui.key));
+        let mut ui_lhs = Vec::with_capacity(ui_keys().len());
+        for (id, value) in ui_keys().iter().zip(file.keys.ui_values()) {
+            let (lhs, notice) = resolve_ui_lhs(value, id);
+            ui_lhs.push(lhs);
+            refused.extend(notice.as_ref().map(|_| id.id));
             notices.extend(notice);
         }
         Ok(Self {
-            native: NativeConfig::from_parsed(&file)?,
+            native: NativeConfig::from_parsed(&file),
             supervision: SupervisionConfig {
                 auto_restart: file
                     .supervision
@@ -1266,6 +1155,7 @@ impl ViewConfig {
             },
             ui: resolve_ui(&file.ui),
             spelled: spelled_keys(&file),
+            unknown: names::unknown_names(&document),
         })
     }
 
@@ -1313,8 +1203,6 @@ impl NativeConfig {
     pub fn all_enabled() -> Self {
         Self {
             disabled: Vec::new(),
-            tree_width: geometry::DEFAULT_PANEL_WIDTH_PCT,
-            tree_width_notice: None,
             tabline_shows: TablineShows::default(),
             tabline_shows_notice: None,
         }
@@ -1329,39 +1217,24 @@ impl NativeConfig {
                 .filter(|f| !f.default_on)
                 .map(|f| f.id)
                 .collect(),
-            tree_width: geometry::DEFAULT_PANEL_WIDTH_PCT,
-            tree_width_notice: None,
             tabline_shows: TablineShows::default(),
             tabline_shows_notice: None,
         }
     }
 
-    /// Parses a `[native]` table. Unknown keys are an error, not a no-op.
+    /// Parses a `[native]` table. A key that names no feature is skipped
+    /// and reported by [`ViewConfig::unknown_names`].
     ///
     /// # Errors
     ///
-    /// Returns [`NativeConfigError`] on invalid TOML or a key that names no
-    /// feature in the registry.
+    /// Returns [`NativeConfigError`] on invalid TOML or a value of the wrong
+    /// type.
     pub fn from_toml_str(s: &str) -> Result<Self, NativeConfigError> {
         ViewConfig::from_toml_str(s).map(|cfg| cfg.native)
     }
 
     /// The `[native]` half of an already-parsed document.
-    fn from_parsed(file: &ViewFile) -> Result<Self, NativeConfigError> {
-        // serde's `deny_unknown_fields` cannot express this key set: the
-        // legal keys are the registry's rows, and a struct field per
-        // feature would be a second copy of the table free to drift from
-        // it. Cross-checking the parsed keys against the registry keeps one
-        // source of truth and still refuses a typo instead of reading it as
-        // "that feature stays on".
-        for key in file.native.features.keys() {
-            if !registry::is_feature(key) {
-                return Err(NativeConfigError::UnknownFeature {
-                    key: key.clone(),
-                    known: known_ids(),
-                });
-            }
-        }
+    fn from_parsed(file: &ViewFile) -> Self {
         // resolution walks the registry, not the file, so an absent key
         // resolves to that feature's own default by construction
         let disabled = registry::features()
@@ -1376,18 +1249,11 @@ impl NativeConfig {
             })
             .map(|f| f.id)
             .collect();
-        Ok(Self {
+        Self {
             disabled,
-            // already resolved and clamped where the value was read, so the
-            // number here is the number the tree opens at
-            tree_width: file
-                .native
-                .tree_width
-                .unwrap_or(geometry::DEFAULT_PANEL_WIDTH_PCT),
-            tree_width_notice: file.native.tree_width_notice,
             tabline_shows: file.native.tabline_shows.unwrap_or_default(),
             tabline_shows_notice: file.native.tabline_shows_notice,
-        })
+        }
     }
 
     /// Reads `view.toml` from `config_path`, or [`NativeConfig::defaults`]
@@ -1421,25 +1287,6 @@ impl NativeConfig {
     #[must_use]
     pub fn enabled(&self, id: &str) -> bool {
         view_core::native::mappings::is_reachable_feature(id) && !self.disabled.contains(&id)
-    }
-
-    /// The share of the terminal width the tree sidebar opens at, in
-    /// percent, already clamped to the range the resize keys work in
-    /// ([`geometry::clamp_panel_width`]) -- a `view.toml` asking for 5, 95
-    /// or -5 opens at the nearest end rather than refusing to start the
-    /// editor.
-    #[must_use]
-    pub fn tree_width(&self) -> u16 {
-        self.tree_width
-    }
-
-    /// What a `tree_width` that is not a whole number owes the user, or
-    /// `None` when the key was absent or usable. See `resolve_tree_width`
-    /// for why such a value is a notice rather than the parse error it
-    /// looks like.
-    #[must_use]
-    pub fn tree_width_notice(&self) -> Option<&'static str> {
-        self.tree_width_notice
     }
 
     /// What the pill names while one tabpage is open. A second tabpage is
@@ -1505,20 +1352,17 @@ fn spelled_keys(file: &ViewFile) -> Vec<(&'static str, &'static str)> {
         .filter(|feature| file.native.features.contains_key(feature.id))
         .map(|feature| ("native", feature.id))
         .collect();
-    if file.native.tree_width.is_some() {
-        spelled.push(("native", TREE_WIDTH_KEY));
-    }
     if file.native.tabline_shows.is_some() {
         spelled.push(("native", TABLINE_SHOWS_KEY));
     }
     for (key, value) in [
-        ("sidebar_wider", &file.keys.sidebar_wider),
-        ("sidebar_narrower", &file.keys.sidebar_narrower),
-        ("composer_newline", &file.keys.composer_newline),
-        ("resize_mode", &file.keys.resize_mode),
+        ("sidebar_wider", file.keys.sidebar_wider.as_ref()),
+        ("sidebar_narrower", file.keys.sidebar_narrower.as_ref()),
+        ("composer_newline", file.keys.composer_newline.as_ref()),
+        ("window_resize_mode", file.keys.window_resize_mode.as_ref()),
     ]
     .into_iter()
-    .chain(UI_KEYS.iter().map(|ui| ui.key).zip(file.keys.ui_values()))
+    .chain(ui_keys().iter().map(|ui| ui.id).zip(file.keys.ui_values()))
     {
         if value.is_some() {
             spelled.push(("keys", key));
@@ -1605,16 +1449,6 @@ fn spelled_keys(file: &ViewFile) -> Vec<(&'static str, &'static str)> {
     spelled
 }
 
-/// Every registry id, comma separated, for an error message that shows a
-/// user what they could have written instead.
-fn known_ids() -> String {
-    registry::features()
-        .iter()
-        .map(|f| f.id)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// Everything that can go wrong resolving the `[native]` table.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -1640,14 +1474,6 @@ pub enum NativeConfigError {
     /// in it is not a boolean. No path: there is no file behind it.
     #[error(transparent)]
     Toml(#[from] Box<toml::de::Error>),
-    /// A key inside `[native]` names no feature in the registry.
-    #[error("unknown key `{key}` in [native]: no such native feature (known: {known})")]
-    UnknownFeature {
-        /// The key as the user spelled it.
-        key: String,
-        /// Every id the registry does know, comma separated.
-        known: String,
-    },
 }
 
 /// Every `Result` in this module carries `NativeConfigError` by value, so a
@@ -1673,6 +1499,97 @@ mod tests {
     fn resolved(toml: &str) -> ResolvedConfig {
         let file = ViewConfig::from_toml_str(toml).unwrap();
         resolve_with(&file, &Overrides::default(), &|_| None)
+    }
+
+    #[test]
+    fn an_empty_key_unbinds_its_action_from_the_file_and_the_environment() {
+        let at = ui_keys()
+            .iter()
+            .position(|id| id.id == "picker_files")
+            .unwrap();
+        let file = ViewConfig::from_toml_str("[keys]\npicker_files = \"\"\n").unwrap();
+        assert_eq!(file.keys.notices(), Vec::<String>::new());
+        assert_eq!(file.keys.ui_lhs()[at], "");
+        let env = |name: &str| (name == "VIEW_KEYS_PICKER_FILES").then(String::new);
+        let resolved = resolve_with(&ViewConfig::defaults(), &Overrides::default(), &env);
+        assert_eq!(resolved.notices(), Vec::<String>::new());
+        assert_eq!(resolved.tables.keys.ui_lhs()[at], "");
+        let held = resolved.held_keys(None, true, true, None);
+        assert!(
+            !held
+                .specs
+                .iter()
+                .any(|spec| (spec.feature, spec.verb) == ("picker", "files")
+                    && spec.lhs.starts_with("<leader>")),
+            "{:?}",
+            held.specs
+        );
+        assert!(held.specs.iter().all(|spec| !spec.lhs.is_empty()));
+    }
+
+    /// Whether `text` has the shape of a notice shown in the editor: a
+    /// capitalised sentence ending with a full stop, with no `view: ` of a
+    /// shell line before it.
+    pub(super) fn is_notice_shaped(text: &str) -> bool {
+        text.chars().next().is_some_and(char::is_uppercase)
+            && text.ends_with('.')
+            && !text.starts_with("view:")
+    }
+
+    /// The notices a file's own values raise are shaped as notices shown in
+    /// the editor and close on the edit that clears them.
+    #[test]
+    fn the_notices_a_value_raises_are_editor_sentences_ending_in_their_remedy() {
+        let file = ViewConfig::from_toml_str(
+            "[native]\ntabline_shows = \"pages\"\n[keys]\nui_gaps = 3\n\
+             [ui]\npanes = \"tiles\"\n[engine]\nsingle_grid = true\n",
+        )
+        .unwrap();
+        let resolved = resolve_with(&file, &Overrides::default(), &|_| None);
+        let notices: Vec<&str> = resolved
+            .notices()
+            .iter()
+            .chain(file.keys.notices())
+            .map(String::as_str)
+            .chain(file.native.tabline_shows_notice())
+            .collect();
+        assert_eq!(notices.len(), 3, "{notices:?}");
+        for notice in notices {
+            assert!(is_notice_shaped(notice), "{notice}");
+            let remedy = notice.rsplit(". ").next().unwrap_or_default();
+            assert!(remedy.starts_with("Set ["), "{notice}");
+        }
+    }
+
+    /// A `[keys]` value that is no key notation names the `:View` form
+    /// whose key stays on its default.
+    #[test]
+    fn a_key_value_that_is_no_key_notation_names_the_view_form() {
+        let file = ViewConfig::from_toml_str("[keys]\nui_gaps = 3\n").unwrap();
+        assert_eq!(
+            file.keys.notices(),
+            [
+                "The key for `:View ui gaps` stays <leader>ug this session, because [keys] \
+              ui_gaps is not one key notation spelled as nvim spells it, such as \
+              \"<leader>ug\". Set [keys] ui_gaps to a key notation, or to \"\" to unbind it."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wrong_name_in_any_table_is_reported_and_the_file_still_loads() {
+        let tables: BTreeSet<&str> = keys().iter().map(|row| row.table).collect();
+        for table in tables {
+            let text = format!("[{table}]\nzzz = 1\n");
+            let file = ViewConfig::from_toml_str(&text)
+                .unwrap_or_else(|e| panic!("[{table}] zzz set the file aside: {e}"));
+            let names: Vec<&str> = file
+                .unknown_names()
+                .iter()
+                .map(|name| name.name.as_str())
+                .collect();
+            assert_eq!(names, [format!("[{table}] zzz")], "[{table}]");
+        }
     }
 
     #[test]
@@ -2098,9 +2015,11 @@ mod tests {
             let value = match key {
                 "placement" => "\"windowed\"",
                 "anchor" => {
-                    let word =
-                        super::surfaces::anchors(surface, geometry::SurfacePlacement::Overlay)[0]
-                            .label();
+                    let word = super::surfaces::anchors(
+                        surface,
+                        view_core::native::geometry::SurfacePlacement::Overlay,
+                    )[0]
+                    .label();
                     return format!("[{table}]\n{key} = \"{word}\"\n");
                 }
                 "size" | "hover_preview_size" => "25",
@@ -2110,7 +2029,6 @@ mod tests {
             return format!("[{table}]\n{key} = {value}\n");
         }
         let value = match (table, key) {
-            ("native", TREE_WIDTH_KEY) => "25",
             ("native", _) => "false",
             ("keys", _) => "[\"<C-w>>\"]",
             ("keys.desktop", _) => "\"<M-x>\"",
@@ -2246,7 +2164,7 @@ mod tests {
     }
 
     #[test]
-    fn appending_the_dotted_form_under_the_example_table_is_refused() {
+    fn appending_the_dotted_form_under_the_example_table_is_skipped_by_name() {
         // the shape the README must never recommend: appended inside the
         // example's `[native]` block itself, the dotted key nests as
         // `native.native.picker`, whose value is a table where the loader
@@ -2269,19 +2187,11 @@ mod tests {
         let appended =
             EXAMPLE_TOML.replacen(anchor, &format!("{anchor}\nnative.picker = false"), 1);
         assert_ne!(appended, EXAMPLE_TOML, "the dotted key must be spliced in");
-        let err = NativeConfig::from_toml_str(&appended)
-            .expect_err("a nested [native] table is not a feature switch");
+        let (cfg, names) = skipped(&appended);
+        assert_eq!(names, ["[native.native]"]);
         assert!(
-            matches!(err, NativeConfigError::Toml(_)),
-            "expected a TOML type error, got: {err:?}"
-        );
-        // `matches!` alone cannot tell this error from any other TOML
-        // error, which is exactly how this test's predecessor passed for
-        // the wrong reason: pin the message so a future reordering that
-        // changes which table the trailing key lands in cannot go unnoticed
-        assert!(
-            err.to_string().contains("expected a boolean"),
-            "the refusal must be the nested-table type error, got: {err}"
+            cfg.native.enabled("picker"),
+            "the dotted key switched nothing"
         );
     }
 
@@ -2326,8 +2236,7 @@ mod tests {
 
     #[test]
     fn a_tier_this_build_cannot_read_is_a_notice_not_a_refusal() {
-        // the same rule `[native] tree_width` resolves under: a value view
-        // cannot read is never a reason to refuse to open a file, and never
+        // a value view cannot read is never a reason to refuse to open a file, and never
         // falls through in silence either
         let cfg = ViewConfig::from_toml_str("[ui]\ntier = \"turbo\"\n")
             .expect("a tier this build cannot read must not fail the file");
@@ -2355,16 +2264,57 @@ mod tests {
         assert_eq!(cfg.ui.theme, Some(None));
     }
 
+    /// The names `doc` wrote that view skipped, as the notice spells them.
+    fn skipped(doc: &str) -> (ViewConfig, Vec<String>) {
+        let cfg = ViewConfig::from_toml_str(doc).expect("a wrong name never fails the file");
+        let names = cfg
+            .unknown_names()
+            .iter()
+            .map(UnknownName::phrase)
+            .collect();
+        (cfg, names)
+    }
+
+    /// A wrong name anywhere in the file is skipped by name, and every key
+    /// beside it still applies.
     #[test]
-    fn unknown_ui_key_is_an_error_not_a_no_op() {
-        // the transposed spelling of a key that is real, which is the shape a
-        // silent default would be indistinguishable from
-        let err = ViewConfig::from_toml_str("[ui]\nthme = \"gruvbox\"\n")
-            .expect_err("a misspelled [ui] key must be an error, not a silent default");
-        assert!(
-            err.to_string().contains("thme"),
-            "the error must name the offending key, got: {err}"
-        );
+    fn a_wrong_name_is_skipped_by_name_and_the_rest_applies() {
+        for (doc, named) in [
+            (
+                "[ui]\nthme = \"gruvbox\"\n",
+                "[ui] thme (did you mean [ui] theme?)",
+            ),
+            (
+                "[engine]\nnvim_bim = \"x\"\n",
+                "[engine] nvim_bim (did you mean [engine] nvim_bin?)",
+            ),
+            (
+                "[native]\npickr = false\n",
+                "[native] pickr (did you mean [native] picker?)",
+            ),
+            ("[native]\ntree_widht = 30\n", "[native] tree_widht"),
+            (
+                "[keys]\nsidebar_widr = \"<C-w>>\"\n",
+                "[keys] sidebar_widr (did you mean [keys] sidebar_wider?)",
+            ),
+            (
+                "[supervision]\nauto_restrat = false\n",
+                "[supervision] auto_restrat (did you mean [supervision] auto_restart?)",
+            ),
+            (
+                "[natve]\npicker = false\n",
+                "[natve] (did you mean [native]?)",
+            ),
+            ("colour = 1\n", "colour"),
+        ] {
+            let (cfg, names) = skipped(&format!("{doc}[dvr]\nenabled = true\n"));
+            assert_eq!(names, [named], "{doc}");
+            assert_ne!(
+                cfg.dvr,
+                DvrConfig::default(),
+                "{doc}: the rest of the file was dropped"
+            );
+        }
     }
 
     #[test]
@@ -2421,18 +2371,6 @@ mod tests {
         assert!(
             cfg.spells("engine", "appname"),
             "the file still spelled the key, whatever it resolved to"
-        );
-    }
-
-    #[test]
-    fn unknown_engine_key_is_an_error_not_a_no_op() {
-        // the transposed spelling of a key that is real, which is the shape
-        // a silent default would be indistinguishable from
-        let err = ViewConfig::from_toml_str("[engine]\nnvim_bim = \"x\"\n")
-            .expect_err("a misspelled [engine] key must be an error, not a silent default");
-        assert!(
-            err.to_string().contains("nvim_bim"),
-            "the error must name the offending key, got: {err}"
         );
     }
 
@@ -2498,26 +2436,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_key_is_rejected_naming_it() {
-        let err = NativeConfig::from_toml_str("[native]\npickr = false\n")
-            .expect_err("a misspelled feature key must be an error, not a silent no-op");
-        assert!(
-            format!("{err}").contains("pickr"),
-            "the error must name the offending key, got: {err}"
-        );
-    }
-
-    #[test]
-    fn unknown_key_error_lists_what_a_user_could_have_written() {
-        let err = NativeConfig::from_toml_str("[native]\npickr = false\n")
-            .expect_err("a misspelled feature key must be an error");
-        let msg = format!("{err}");
-        for f in registry::features() {
-            assert!(msg.contains(f.id), "{} missing from the error: {msg}", f.id);
-        }
-    }
-
-    #[test]
     fn disabling_one_feature_leaves_the_others_at_their_defaults() {
         let cfg = NativeConfig::from_toml_str("[native]\nstatusline = false\n")
             .expect("a known key must parse");
@@ -2556,66 +2474,6 @@ mod tests {
         assert!(cfg.enabled("tree"));
     }
 
-    #[test]
-    fn tree_width_round_trips_beside_the_feature_switches() {
-        let cfg = NativeConfig::from_toml_str("[native]\npicker = false\ntree_width = 45\n")
-            .expect("a width and a switch must share the table");
-        assert_eq!(cfg.tree_width(), 45);
-        assert!(!cfg.enabled("picker"), "the switch beside it still works");
-        assert!(cfg.enabled("tree"));
-        assert_eq!(
-            NativeConfig::from_toml_str("[native]\ntree = true\n")
-                .expect("a table with no width must parse")
-                .tree_width(),
-            geometry::DEFAULT_PANEL_WIDTH_PCT
-        );
-    }
-
-    #[test]
-    fn a_tree_width_outside_the_range_is_clamped_rather_than_refused() {
-        for (written, resolved) in [
-            (0, geometry::MIN_PANEL_WIDTH_PCT),
-            (5, geometry::MIN_PANEL_WIDTH_PCT),
-            (95, geometry::MAX_PANEL_WIDTH_PCT),
-            (65535, geometry::MAX_PANEL_WIDTH_PCT),
-            // the two a `u16` field refused at the deserializer, before any
-            // clamp could run
-            (-5, geometry::MIN_PANEL_WIDTH_PCT),
-            (-1_000_000, geometry::MIN_PANEL_WIDTH_PCT),
-            (1_000_000, geometry::MAX_PANEL_WIDTH_PCT),
-        ] {
-            let cfg = NativeConfig::from_toml_str(&format!("[native]\ntree_width = {written}\n"))
-                .expect("an out-of-range width must not keep the editor from starting");
-            assert_eq!(cfg.tree_width(), resolved, "tree_width = {written}");
-            assert_eq!(cfg.tree_width_notice(), None, "tree_width = {written}");
-        }
-    }
-
-    /// A width that cannot be read as a number must not revert every
-    /// feature switch in the file to its default for the run, which is what
-    /// failing the table does.
-    #[test]
-    fn a_tree_width_that_is_not_a_number_keeps_the_table_and_says_so() {
-        for written in ["\"wide\"", "3.5", "true", "[30]", "{ pct = 30 }"] {
-            let cfg = NativeConfig::from_toml_str(&format!(
-                "[native]\npicker = false\ntree_width = {written}\n"
-            ))
-            .unwrap_or_else(|e| panic!("tree_width = {written} must not fail the table: {e}"));
-            assert!(
-                !cfg.enabled("picker"),
-                "tree_width = {written} must not revert the switches beside it"
-            );
-            assert_eq!(cfg.tree_width(), geometry::DEFAULT_PANEL_WIDTH_PCT);
-            let notice = cfg
-                .tree_width_notice()
-                .unwrap_or_else(|| panic!("tree_width = {written} owes the user a notice"));
-            assert!(
-                notice.contains("tree_width"),
-                "the notice must name the key: {notice}"
-            );
-        }
-    }
-
     /// The span a user needs to find the mistake in a forty-line file. The
     /// switches are read key by key rather than through `#[serde(flatten)]`
     /// precisely so this points at the value and not at the table header.
@@ -2629,23 +2487,6 @@ mod tests {
             "the error must point at the value, not at [native]: {msg}"
         );
         assert!(msg.contains("expected a boolean"), "{msg}");
-    }
-
-    /// A misspelled `tree_width` reads as a feature switch given a number,
-    /// so the message names the key rather than leaving the reader with a
-    /// type error about a boolean they never mentioned.
-    #[test]
-    fn a_misspelled_width_key_is_refused_by_name() {
-        let err = NativeConfig::from_toml_str("[native]\ntree_widht = 30\n")
-            .expect_err("a key that is neither a feature nor tree_width must be refused");
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("tree_widht"),
-            "the error must name the key: {msg}"
-        );
-        for f in registry::features() {
-            assert!(msg.contains(f.id), "{} missing from the error: {msg}", f.id);
-        }
     }
 
     #[test]
@@ -2800,32 +2641,30 @@ mod tests {
     }
 
     /// Every action `[keys]` carries, and the default key each one answers
-    /// to. Walked by the tests below rather than named one at a time, so an
-    /// action added to [`KeysTable`] without a row here fails the
-    /// crosscheck instead of shipping untested.
-    const KEYS_ACTIONS: [(&str, &str); 8] = [
-        ("sidebar_wider", "<S-Right>"),
-        ("sidebar_narrower", "<S-Left>"),
-        ("composer_newline", "<M-CR>"),
-        ("toggle_gaps", "<leader>ug"),
-        ("cycle_surfaces", "<leader>uw"),
-        ("key_log", "<leader>fk"),
-        ("dvr_scrub", "<leader>fv"),
-        ("resize_mode", "<C-w>m"),
-    ];
+    /// to, walked by the tests below so an action added to [`KeysTable`] or
+    /// [`ui_keys`] is tested with the rest.
+    fn keys_actions() -> Vec<(&'static str, &'static str)> {
+        [
+            ("sidebar_wider", "<S-Right>"),
+            ("sidebar_narrower", "<S-Left>"),
+            ("composer_newline", "<M-CR>"),
+            ("window_resize_mode", "<C-w>m"),
+        ]
+        .into_iter()
+        .chain(ui_keys().iter().map(|id| (id.id, key_ids::default_key(id))))
+        .collect()
+    }
 
     /// Whether `field` answers `default_key` under `cfg`: the shared chord
-    /// table for the chord actions, `[keys]`'s own dedicated
-    /// `gaps_lhs`/`cycle_lhs` for the two single-notation ones -- they left
-    /// [`KeyBindings`] entirely once a leader chord needed representing.
+    /// table for the actions [`KEY_ACTIONS`] rebinds, [`KeysConfig::lhs`]
+    /// for the one-key ones.
     fn resolves_to(cfg: &ViewConfig, field: &str, default_key: &str) -> bool {
+        if ui_keys().iter().any(|id| id.id == field) {
+            return cfg.keys.lhs(field) == default_key;
+        }
         match field {
-            "toggle_gaps" => cfg.keys.gaps_lhs() == default_key,
-            "cycle_surfaces" => cfg.keys.cycle_lhs() == default_key,
-            "key_log" => cfg.keys.key_log_lhs() == default_key,
-            "dvr_scrub" => cfg.keys.dvr_lhs() == default_key,
             // a chord, which `resolve` takes one key at a time
-            "resize_mode" => cfg
+            "window_resize_mode" => cfg
                 .keys
                 .bindings()
                 .spellings(Action::ResizeMode)
@@ -2835,73 +2674,48 @@ mod tests {
         }
     }
 
-    /// Every single-notation `[keys]` action reaches the three places a
-    /// person reads it: the example config, the default-key table of
-    /// `docs/keymaps.md`, and the rows `--print-caps` prints, each with the
-    /// default `default_maps()` registers.
+    /// Every one-key `[keys]` action reaches the three places a person reads
+    /// it: the example config, the key tables of `docs/keymaps.md`, and the
+    /// rows `view doctor config` prints, each with its default key.
     #[test]
-    fn every_ui_key_reaches_the_example_the_docs_and_print_caps() {
+    fn every_ui_key_reaches_the_example_the_docs_and_the_report() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let read = |page: &str| std::fs::read_to_string(root.join(page)).expect(page);
         let (example, docs) = (read("view.toml.example"), read("docs/keymaps.md"));
         let rows = resolve_with(&ViewConfig::defaults(), &Overrides::default(), &|_| None).rows();
-        for ui in UI_KEYS {
-            let lhs = default_lhs(ui.feature, ui.verb);
-            assert!(!lhs.is_empty(), "{} has no default_maps row", ui.key);
-            let spelled = format!("{} = \"{lhs}\"", ui.key);
+        for ui in ui_keys() {
+            let lhs = key_ids::default_key(ui);
+            assert!(!lhs.is_empty(), "{} has no default key", ui.id);
+            let spelled = format!("{} = \"{lhs}\"", ui.id);
             assert!(
                 example.lines().any(|line| line.starts_with(&spelled)),
                 "view.toml.example must carry `{spelled}`"
             );
-            let (feature, verb) = (ui.feature, ui.verb);
-            let row = format!("| `{lhs}` | `{feature}` | `:View {feature} {verb}` |");
+            let (feature, verb, id) = (ui.feature, ui.verb, ui.id);
+            let row = format!("`:View {feature} {verb}` | `{id}` |");
             assert!(docs.contains(&row), "docs/keymaps.md must carry {row}");
             assert!(
                 rows.iter()
                     .any(|(key, value, _)| (key.table, key.key, value.as_str())
-                        == ("keys", ui.key, lhs)),
-                "--print-caps must print keys.{} as {lhs}",
-                ui.key
+                        == ("keys", ui.id, lhs)),
+                "view doctor config must print keys.{} as {lhs}",
+                ui.id
             );
         }
     }
 
-    /// The population the walk above has to cover: every field of the
-    /// `[keys]` table, read off the serialized shape rather than restated.
+    /// The population the walk above has to cover is every action the
+    /// `[keys]` table reads, and the example shows each of them.
     #[test]
     fn the_walked_actions_are_exactly_the_keys_table() {
-        // the profile derivation's own three fields, which bind no action
-        // and so stand outside the population this walk covers
         const NON_ACTION: [&str; 3] = ["profile", "desktop_modifier", "desktop"];
-        let all = toml::Value::try_from(KeysTable {
-            sidebar_wider: Some("<S-Right>".into()),
-            sidebar_narrower: Some("<S-Left>".into()),
-            composer_newline: Some("<M-CR>".into()),
-            toggle_gaps: Some("<leader>ug".into()),
-            cycle_surfaces: Some("<leader>uw".into()),
-            key_log: Some("<leader>fk".into()),
-            dvr_scrub: Some("<leader>fv".into()),
-            resize_mode: Some("<C-w>m".into()),
-            profile: None,
-            desktop_modifier: None,
-            desktop: BTreeMap::new(),
-        })
-        .expect("the keys table serializes");
-        let fields: BTreeSet<&str> = all
-            .as_table()
-            .map(|t| {
-                t.keys()
-                    .map(String::as_str)
-                    .filter(|key| !NON_ACTION.contains(key))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let walked: BTreeSet<&str> = KEYS_ACTIONS.iter().map(|(field, _)| *field).collect();
-        assert_eq!(
-            fields, walked,
-            "every [keys] action must be walked by the tests below"
-        );
-
+        let walked: BTreeSet<&str> = keys_actions().iter().map(|(field, _)| *field).collect();
+        let read: BTreeSet<&str> = KEY_ACTIONS
+            .iter()
+            .map(|(key, _)| *key)
+            .chain(ui_keys().iter().map(|id| id.id))
+            .collect();
+        assert_eq!(read, walked);
         let example: ViewFile = toml::from_str(EXAMPLE_TOML).expect("the example parses");
         let shown = toml::Value::try_from(example.keys).expect("the keys table serializes");
         let shown: BTreeSet<&str> = shown
@@ -2925,7 +2739,7 @@ mod tests {
     /// action's.
     #[test]
     fn a_key_this_build_cannot_match_keeps_the_table_and_says_so() {
-        for (field, _) in KEYS_ACTIONS {
+        for (field, _) in keys_actions() {
             for written in [
                 "30",
                 "true",
@@ -2945,7 +2759,7 @@ mod tests {
                     !cfg.native.enabled("picker"),
                     "{field} = {written} must not revert the switches beside it"
                 );
-                for (other, default_key) in KEYS_ACTIONS {
+                for (other, default_key) in keys_actions() {
                     assert!(
                         resolves_to(&cfg, other, default_key),
                         "{field} = {written} left {other} without its default {default_key}"
@@ -2966,7 +2780,7 @@ mod tests {
     /// its own entry names and leaves every other action alone.
     #[test]
     fn every_action_rebinds_on_its_own() {
-        for (field, _) in KEYS_ACTIONS {
+        for (field, _) in keys_actions() {
             let cfg = ViewConfig::from_toml_str(&format!("[keys]\n{field} = \"<M-.>\"\n"))
                 .unwrap_or_else(|e| panic!("{field} = \"<M-.>\" must parse: {e}"));
             assert!(
@@ -2978,7 +2792,7 @@ mod tests {
                 resolves_to(&cfg, field, "<M-.>"),
                 "{field} does not answer the key it was given"
             );
-            for (other, default_key) in KEYS_ACTIONS {
+            for (other, default_key) in keys_actions() {
                 assert_eq!(
                     resolves_to(&cfg, other, default_key),
                     other != field,
@@ -2986,16 +2800,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_misspelled_keys_entry_is_refused_by_name() {
-        let err = ViewConfig::from_toml_str("[keys]\nsidebar_widr = \"<C-w>>\"\n")
-            .expect_err("a key that names no action must be refused");
-        assert!(
-            format!("{err}").contains("sidebar_widr"),
-            "the error must name the offending key, got: {err}"
-        );
     }
 
     #[test]
@@ -3007,16 +2811,6 @@ mod tests {
             cfg.native,
             NativeConfig::defaults(),
             "turning off automatic recovery must not touch any native feature"
-        );
-    }
-
-    #[test]
-    fn a_misspelled_supervision_key_is_refused_rather_than_ignored() {
-        let err = ViewConfig::from_toml_str("[supervision]\nauto_restrat = false\n")
-            .expect_err("a typo that silently keeps the default is unreadable to a user");
-        assert!(
-            format!("{err}").contains("auto_restrat"),
-            "the error must name the offending key, got: {err}"
         );
     }
 

@@ -6,9 +6,9 @@ that in its place.
 
 Each leader key is also a `:View` command, shown beside it. `:View` followed by
 Tab lists the commands. `:map <Space>` lists the keys view registered.
-`<Space>fk` opens a log of each mapping you fire. `view --print-caps`
-prints what view found out about your terminal and every setting it resolved,
-then exits.
+`<Space>fk` opens a log of each mapping you fire. `view doctor terminal`
+prints what view found out about your terminal, and `view doctor config`
+every setting it resolved.
 
 | Command | What it does |
 | --- | --- |
@@ -27,14 +27,14 @@ then exits.
 | `--theme NAME` | Starts with this colorscheme. |
 | `--panes tiles`, `nvim` or `auto` | Picks the window look for this session. |
 | `--single-grid` | Lets the editor draw the whole window layout itself. Use it to compare a layout view draws differently. |
-| `--print-caps` | Prints your terminal's features and every setting view resolved, then exits. |
+| `--print-caps` | Prints `view doctor terminal` and `view doctor config`, then exits. |
 | `--clean` | Starts with no `view.toml`, no `VIEW_*` variable and no `init.lua`. Every feature uses its default. |
 | `--appname NAME` | Reads your editor config from `~/.config/NAME`. |
 | `--config PATH` | Reads this `view.toml`. |
 | `--version` | Prints the version. |
 | `--detachable` | Starts a session that keeps running when view closes, named after the directory. |
 | `--session NAME` | Starts the session `NAME`. |
-| `--connect [TARGET]` | Comes back to a session. Takes a name, `HOST:NAME` or a socket path. |
+| `--connect [TARGET]` | Comes back to a session. Takes a name, `HOST:NAME`, `HOST:` or a socket path. |
 | `--list [HOST]` | Lists the sessions running here or on `HOST`, then exits. |
 | `--kill NAME` | Stops a session, or `HOST:NAME` on another machine. Add `--force` to discard unsaved changes. |
 

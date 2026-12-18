@@ -13,11 +13,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use view_core::config::{
-    discarded_env, parse_bool, Source, BOOL_EXPECTED, OPEN_TARGET_EXPECTED, WIDTH_EXPECTED,
-};
+use view_core::config::{discarded_env, parse_bool, Source, BOOL_EXPECTED, OPEN_TARGET_EXPECTED};
 use view_core::msg::ReviewOpenTarget;
-use view_core::native::geometry;
 
 /// Which agent an `[ai]` table names: a known adapter by id, or an
 /// arbitrary command line for one this build has no adapter for.
@@ -61,9 +58,7 @@ impl AgentSpec {
 pub struct AiConfig {
     enabled: bool,
     agent: AgentSpec,
-    panel_width: u16,
     fleet: bool,
-    panel_width_notice: Option<&'static str>,
     review_open_target: ReviewOpenTarget,
     review_open_target_notice: Option<&'static str>,
     /// Where each key's answer came from, in [`AI_KEYS`] order.
@@ -77,10 +72,9 @@ pub struct AiConfig {
 /// The keys of this table, as the key registry spells their paths, in the
 /// order that registry lists them. The registry lives a crate away and may
 /// not be named from here, so the bin holds the two lists to each other.
-pub const AI_KEYS: [(&str, &str); 5] = [
+pub const AI_KEYS: [(&str, &str); 4] = [
     ("ai", "enabled"),
     ("ai", "agent"),
-    ("ai", "panel_width"),
     ("ai", "fleet"),
     ("ai.review", "open_target"),
 ];
@@ -96,9 +90,7 @@ impl AiConfig {
         Self {
             enabled: true,
             agent: AgentSpec::Id(DEFAULT_AGENT_ID.to_string()),
-            panel_width: geometry::DEFAULT_PANEL_WIDTH_PCT,
             fleet: true,
-            panel_width_notice: None,
             review_open_target: ReviewOpenTarget::Current,
             review_open_target_notice: None,
             sources: [Source::Derived; AI_KEYS.len()],
@@ -123,36 +115,12 @@ impl AiConfig {
         // a key left out and a key written at its own default resolve to
         // the same answer, and only one of them is the file's -- the same
         // distinction `view-native`'s own loader draws, for the same reason
-        let panel_width_spelled = file.ai.panel_width.is_some();
-        let surface_size_spelled = file.ui.surfaces.agent.size.is_some();
         let spelled = [
             file.ai.enabled.is_some(),
             file.ai.agent.is_some(),
-            panel_width_spelled || surface_size_spelled,
             file.ai.fleet.is_some(),
             file.ai.review.open_target.is_some(),
         ];
-        let (panel_width, panel_width_notice) = resolve_panel_width(file.ai.panel_width);
-        let (surface_size, surface_size_notice) =
-            resolve_surface_agent_size(file.ui.surfaces.agent.size);
-        let mut notices = Vec::new();
-        if let Some(notice) = surface_size_notice {
-            notices.push(notice.to_string());
-        }
-        // one notice whenever the older key is spelled at all, whether or
-        // not the surfaces table also names it -- the same rule
-        // `view-native`'s own tree alias holds itself to (`config::
-        // surfaces::alias`), so `[native] tree_width` and `[ai]
-        // panel_width` tell a user the same thing under the same
-        // condition, whether both keys are written or the older key alone
-        if panel_width_spelled {
-            notices.push(view_core::config::alias_notice(
-                "ai",
-                "panel_width",
-                "ui.surfaces.agent",
-                "size",
-            ));
-        }
         let (review_open_target, review_open_target_notice) =
             resolve_open_target(file.ai.review.open_target);
         Ok(Self {
@@ -161,9 +129,7 @@ impl AiConfig {
                 Some(wire) => resolve_agent(wire)?,
                 None => AgentSpec::Id(DEFAULT_AGENT_ID.to_string()),
             },
-            panel_width: surface_size.unwrap_or(panel_width),
             fleet: file.ai.fleet.unwrap_or(true),
-            panel_width_notice,
             review_open_target,
             review_open_target_notice,
             sources: spelled.map(|written| {
@@ -173,7 +139,7 @@ impl AiConfig {
                     Source::Derived
                 }
             }),
-            notices,
+            notices: Vec::new(),
         })
     }
 
@@ -234,7 +200,7 @@ impl AiConfig {
     ///
     /// Returns [`AiConfigError`] for anything [`AiConfig::load`] does; an
     /// environment value this crate cannot read is never an error, for the
-    /// reason `resolve_panel_width` states about a mistyped width.
+    /// reason `resolve_open_target` states about a mistyped target.
     pub fn resolve(config_path: Option<&Path>, clean: bool) -> Result<Self, AiConfigError> {
         Self::resolve_with(config_path, clean, &|name| std::env::var(name).ok())
     }
@@ -266,14 +232,8 @@ impl AiConfig {
                 cfg.agent = AgentSpec::Id(id);
             });
         }
-        if let Some(value) = env_value(env, PANEL_WIDTH_ENV) {
-            let width = value.parse::<i64>().ok().map(geometry::clamp_panel_width);
-            resolved.apply_env(2, width, &value, WIDTH_EXPECTED, |cfg, pct| {
-                cfg.panel_width = pct;
-            });
-        }
         if let Some(value) = env_value(env, FLEET_ENV) {
-            resolved.apply_env(3, parse_bool(&value), &value, BOOL_EXPECTED, |cfg, on| {
+            resolved.apply_env(2, parse_bool(&value), &value, BOOL_EXPECTED, |cfg, on| {
                 cfg.fleet = on;
             });
         }
@@ -284,7 +244,7 @@ impl AiConfig {
             // file's own answer standing, which is what every other
             // discarded environment value in this build does
             resolved.apply_env(
-                4,
+                3,
                 parse_open_target(&value),
                 &value,
                 OPEN_TARGET_EXPECTED,
@@ -342,8 +302,7 @@ impl AiConfig {
                         AgentSpec::Id(id) => id.clone(),
                         AgentSpec::Command(words) => words.join(" "),
                     },
-                    2 => self.panel_width.to_string(),
-                    3 => self.fleet.to_string(),
+                    2 => self.fleet.to_string(),
                     _ => match self.review_open_target {
                         ReviewOpenTarget::Current => "current".to_string(),
                         ReviewOpenTarget::Split => "split".to_string(),
@@ -379,25 +338,6 @@ impl AiConfig {
         &self.agent
     }
 
-    /// The share of the terminal width the panel opens at, in percent,
-    /// already clamped to the range the resize keys work in
-    /// ([`view_core::native::geometry::clamp_panel_width`]) -- a `view.toml`
-    /// asking for 5, 95 or -5 opens at the nearest end rather than refusing
-    /// to start the editor.
-    #[must_use]
-    pub fn panel_width(&self) -> u16 {
-        self.panel_width
-    }
-
-    /// What a `panel_width` that is not a whole number owes the user, or
-    /// `None` when the key was absent or usable. See
-    /// `resolve_panel_width` for why such a value is a notice rather than
-    /// the parse error it looks like.
-    #[must_use]
-    pub fn panel_width_notice(&self) -> Option<&'static str> {
-        self.panel_width_notice
-    }
-
     /// Where a review shows a file no window already has open. See
     /// [`ReviewOpenTarget`] for why the default is the current window.
     #[must_use]
@@ -407,7 +347,7 @@ impl AiConfig {
 
     /// What an `[ai.review] open_target` naming neither target owes the
     /// user, or `None` when the key was absent or usable -- a notice
-    /// rather than a parse error, for the reason `resolve_panel_width`
+    /// rather than a parse error, for the reason `resolve_open_target`
     /// states.
     #[must_use]
     pub fn review_open_target_notice(&self) -> Option<&'static str> {
@@ -435,9 +375,6 @@ const ENABLED_ENV: &str = "VIEW_AI_ENABLED";
 /// crate could read one from without inventing a quoting rule.
 const AGENT_ENV: &str = "VIEW_AI_AGENT";
 
-/// The environment name for `[ai] panel_width`.
-const PANEL_WIDTH_ENV: &str = "VIEW_AI_PANEL_WIDTH";
-
 /// The environment name for `[ai] fleet`.
 const FLEET_ENV: &str = "VIEW_AI_FLEET";
 
@@ -447,13 +384,7 @@ const FLEET_ENV: &str = "VIEW_AI_FLEET";
 const OPEN_TARGET_ENV: &str = "VIEW_AI_REVIEW_OPEN_TARGET";
 
 /// Every name above, in [`AI_KEYS`] order.
-const ENV_NAMES: [&str; AI_KEYS.len()] = [
-    ENABLED_ENV,
-    AGENT_ENV,
-    PANEL_WIDTH_ENV,
-    FLEET_ENV,
-    OPEN_TARGET_ENV,
-];
+const ENV_NAMES: [&str; AI_KEYS.len()] = [ENABLED_ENV, AGENT_ENV, FLEET_ENV, OPEN_TARGET_ENV];
 
 /// The one adapter this build knows how to auto-provision, and what an
 /// absent `agent` resolves to.
@@ -469,53 +400,17 @@ fn env_value(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String>
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// What a `panel_width` that is not a whole number is answered with.
-const PANEL_WIDTH_NOTICE: &str = "view: [ai] panel_width must be a whole number of percent. \
-     The agent panel opens at its default width this run";
-
-/// The width the panel opens at, and the notice a value that is not a
-/// whole number owes the user.
-///
-/// A width never fails the table, whatever is written for it. `[ai]`'s own
-/// error path is fail-closed by design -- a table that cannot be read
-/// turns the agent off for the whole run (see `seed_ai_enabled` in the bin
-/// crate) -- and a mistyped percentage must not be the thing that disables
-/// the panel. An integer resolves clamped however far outside the range it
-/// is written; anything else (a float, a string, `40%`) opens at the
-/// default and says so.
-fn resolve_panel_width(value: Option<toml::Value>) -> (u16, Option<&'static str>) {
-    match value {
-        None => (geometry::DEFAULT_PANEL_WIDTH_PCT, None),
-        Some(toml::Value::Integer(pct)) => (geometry::clamp_panel_width(pct), None),
-        Some(_) => (geometry::DEFAULT_PANEL_WIDTH_PCT, Some(PANEL_WIDTH_NOTICE)),
-    }
-}
-
-/// What a `[ui.surfaces.agent] size` that is not a whole number of percent
-/// is answered with.
-const SURFACE_AGENT_SIZE_NOTICE: &str = "view: [ui.surfaces.agent] size must be a whole number \
-     of percent. The agent panel opens at its default width this run";
-
-/// `[ui.surfaces.agent] size`, the newer key `panel_width` has become: read
-/// the same way [`resolve_panel_width`] reads the older one, and answered
-/// with `None` when it is absent, with no default, so the caller can
-/// tell "not written" from "written at the shared default" and fall back to
-/// the older key.
-fn resolve_surface_agent_size(value: Option<toml::Value>) -> (Option<u16>, Option<&'static str>) {
-    match value {
-        None => (None, None),
-        Some(toml::Value::Integer(pct)) => (Some(geometry::clamp_panel_width(pct)), None),
-        Some(_) => (None, Some(SURFACE_AGENT_SIZE_NOTICE)),
-    }
-}
-
 /// What an `open_target` naming neither target is answered with.
-const OPEN_TARGET_NOTICE: &str = "view: [ai.review] open_target must be \"current\" or \"split\". \
-     A review opens an unopened file in the current window this run";
+const OPEN_TARGET_NOTICE: &str = "A review opens an unopened file in the current window this \
+     session, because [ai.review] open_target is neither \"current\" nor \"split\". Set \
+     [ai.review] open_target to \"current\" or \"split\".";
 
 /// Where a review opens a file no window has, and the notice an
-/// unrecognized value owes the user. Never fails the table, for the reason
-/// [`resolve_panel_width`] states.
+/// unrecognized value owes the user.
+///
+/// Never fails the table. `[ai]`'s own error path is fail-closed -- a table
+/// that cannot be read turns the agent off for the whole run -- and a
+/// mistyped review setting must not be the thing that disables the panel.
 fn resolve_open_target(value: Option<toml::Value>) -> (ReviewOpenTarget, Option<&'static str>) {
     match value.as_ref().and_then(toml::Value::as_str) {
         None if value.is_none() => (ReviewOpenTarget::Current, None),
@@ -573,44 +468,13 @@ fn resolve_agent(wire: WireAgentSpec) -> Result<AgentSpec, AiConfigError> {
     }
 }
 
-/// The shape of `view.toml` this loader reads: `[ai]` in full, plus the one
-/// field `[ui.surfaces.agent]` shares with it (`size`, `panel_width`'s newer
-/// name) -- every other `[ui]` key, and every other top-level table, is
-/// ignored the same way `view-native`'s own `ViewFile` ignores `[ai]`. Not
-/// `deny_unknown_fields` anywhere in this shape: this crate does not own
-/// `[ui]`, so a key `view-native` reads there is not this parser's to
-/// refuse.
+/// The shape of `view.toml` this loader reads: `[ai]` in full. Every other
+/// top-level table is `view-native`'s, and `view-native`'s loader reports
+/// every name the document writes that neither loader reads.
 #[derive(Debug, Deserialize)]
 struct ConfigFile {
     #[serde(default)]
     ai: WireAiTable,
-    #[serde(default)]
-    ui: WireUiTable,
-}
-
-/// The `[ui]` table's wire shape, as far as this crate reads it.
-#[derive(Debug, Default, Deserialize)]
-struct WireUiTable {
-    #[serde(default)]
-    surfaces: WireUiSurfacesTable,
-}
-
-/// The `[ui.surfaces]` table's wire shape, as far as this crate reads it:
-/// the agent panel's own sub-table, and nothing of any sibling surface's.
-#[derive(Debug, Default, Deserialize)]
-struct WireUiSurfacesTable {
-    #[serde(default)]
-    agent: WireUiSurfaceSizeTable,
-}
-
-/// One surface's table, as far as this crate reads it: `size` alone,
-/// mirroring `[ai] panel_width`'s own untyped `toml::Value` for the reason
-/// [`resolve_panel_width`] gives -- a percentage written `30.0` must not
-/// refuse the whole document.
-#[derive(Debug, Default, Deserialize)]
-struct WireUiSurfaceSizeTable {
-    #[serde(default)]
-    size: Option<toml::Value>,
 }
 
 /// The `[ai.review]` sub-table's wire shape: how a review presents itself.
@@ -618,36 +482,26 @@ struct WireUiSurfaceSizeTable {
 /// review's later settings have a place to land that is already the shape
 /// a reader expects.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct WireReviewTable {
     /// Left as whatever was written, for the reason
-    /// [`resolve_panel_width`] gives: a review setting must never be the
-    /// thing that turns the agent off for a run.
+    /// [`resolve_open_target`] gives.
     #[serde(default)]
     open_target: Option<toml::Value>,
 }
 
-/// The `[ai]` table's wire shape. Unknown keys are refused rather than
-/// ignored, for the reason `[native]`'s key check states: a misspelled
-/// switch that parses as "leave the default alone" reads to a user exactly
-/// like a switch that worked.
+/// The `[ai]` table's wire shape. A name it does not hold is skipped, and
+/// `view-native`'s loader reports it.
 ///
 /// Every field is optional rather than defaulted, so a document that
 /// spelled a key at its own default and one that left it out stay
 /// distinguishable past the parse: they resolve to the same answer, and
 /// only one of them is the *file's* answer.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct WireAiTable {
     #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
     agent: Option<WireAgentSpec>,
-    /// Left as whatever was written, not typed as a number here: see
-    /// [`resolve_panel_width`] for why a width is never allowed to fail
-    /// this table.
-    #[serde(default)]
-    panel_width: Option<toml::Value>,
     #[serde(default)]
     fleet: Option<bool>,
     #[serde(default)]
@@ -792,6 +646,19 @@ mod tests {
     use super::*;
     use view_test_support::ScratchDir;
 
+    /// The notice for an `open_target` neither answer spells is a sentence
+    /// shown in the editor that ends on the edit clearing it.
+    #[test]
+    fn an_unknown_open_target_notice_ends_on_its_remedy() {
+        let cfg = AiConfig::from_toml_str("[ai.review]\nopen_target = \"tab\"\n").unwrap();
+        let notice = cfg.review_open_target_notice().unwrap();
+        assert!(notice.starts_with("A review "), "{notice}");
+        assert!(
+            notice.ends_with("Set [ai.review] open_target to \"current\" or \"split\"."),
+            "{notice}"
+        );
+    }
+
     #[test]
     fn from_toml_str_reads_the_enabled_and_agent_id_keys() {
         let cfg = AiConfig::from_toml_str(
@@ -840,127 +707,10 @@ agent = "claude-code"
     }
 
     #[test]
-    fn panel_width_round_trips_and_defaults_to_the_shared_sidebar_width() {
-        let cfg = AiConfig::from_toml_str("[ai]\npanel_width = 45\n")
-            .expect("a panel_width must parse beside the other keys");
-        assert_eq!(cfg.panel_width(), 45);
-        assert!(cfg.enabled(), "one key written leaves the rest defaulted");
-        assert_eq!(
-            AiConfig::from_toml_str("[ai]\nenabled = true\n")
-                .expect("an [ai] table with no width must parse")
-                .panel_width(),
-            geometry::DEFAULT_PANEL_WIDTH_PCT
-        );
-    }
-
-    #[test]
-    fn the_panel_width_alias_is_read_from_the_surfaces_table() {
-        // the newer key alone: nothing to warn about, since the older key
-        // was never spelled
-        let cfg = AiConfig::from_toml_str("[ui.surfaces.agent]\nsize = 45\n")
-            .expect("[ui.surfaces.agent] must parse beside [ai]");
-        assert_eq!(
-            cfg.panel_width(),
-            45,
-            "panel_width must read the surfaces table's own size"
-        );
-        assert!(cfg.notices().is_empty(), "{:?}", cfg.notices());
-
-        // both keys: the surfaces table wins, and the user is told why the
-        // older key's own 20 did not answer
-        let cfg =
-            AiConfig::from_toml_str("[ai]\npanel_width = 20\n\n[ui.surfaces.agent]\nsize = 45\n")
-                .expect("both keys must parse together");
-        assert_eq!(
-            cfg.panel_width(),
-            45,
-            "the surfaces table outranks the alias"
-        );
-        assert_eq!(
-            cfg.notices(),
-            [view_core::config::alias_notice(
-                "ai",
-                "panel_width",
-                "ui.surfaces.agent",
-                "size"
-            )],
-            "the user was not told which key answered"
-        );
-    }
-
-    /// `[native] tree_width` alone tells the user it now has a
-    /// newer name (`config::surfaces::alias` in `view-native`), and `[ai]
-    /// panel_width` owes the same notice under the same condition --
-    /// spelled at all, with or without the surfaces table beside it.
-    #[test]
-    fn the_panel_width_alias_notices_even_when_spelled_alone() {
-        let cfg = AiConfig::from_toml_str("[ai]\npanel_width = 20\n")
-            .expect("[ai] panel_width alone must parse");
-        assert_eq!(cfg.panel_width(), 20, "the older key still answers alone");
-        assert_eq!(
-            cfg.notices(),
-            [view_core::config::alias_notice(
-                "ai",
-                "panel_width",
-                "ui.surfaces.agent",
-                "size"
-            )],
-            "the older key's own name change owes a notice the moment it is \
-             spelled, the same rule [native] tree_width holds itself to"
-        );
-    }
-
-    #[test]
-    fn a_panel_width_outside_the_range_is_clamped_rather_than_refused() {
-        for (written, resolved) in [
-            (0, geometry::MIN_PANEL_WIDTH_PCT),
-            (5, geometry::MIN_PANEL_WIDTH_PCT),
-            (95, geometry::MAX_PANEL_WIDTH_PCT),
-            (65535, geometry::MAX_PANEL_WIDTH_PCT),
-            // the two a `u16` field refused at the deserializer, before any
-            // clamp could run
-            (-5, geometry::MIN_PANEL_WIDTH_PCT),
-            (-1_000_000, geometry::MIN_PANEL_WIDTH_PCT),
-            (1_000_000, geometry::MAX_PANEL_WIDTH_PCT),
-        ] {
-            let cfg = AiConfig::from_toml_str(&format!("[ai]\npanel_width = {written}\n"))
-                .expect("an out-of-range width must not keep the editor from starting");
-            assert_eq!(cfg.panel_width(), resolved, "panel_width = {written}");
-            assert_eq!(cfg.panel_width_notice(), None, "panel_width = {written}");
-        }
-    }
-
-    /// The failure this exists to prevent: `[ai]`'s error path turns the
-    /// agent off for the whole run, so a width that cannot be read as a
-    /// number must resolve, not fail.
-    #[test]
-    fn a_panel_width_that_is_not_a_number_keeps_the_panel_and_says_so() {
-        for written in ["\"wide\"", "3.5", "true", "[30]", "{ pct = 30 }"] {
-            let cfg = AiConfig::from_toml_str(&format!("[ai]\npanel_width = {written}\n"))
-                .unwrap_or_else(|e| panic!("panel_width = {written} must not fail the table: {e}"));
-            assert!(
-                cfg.enabled(),
-                "panel_width = {written} must never disable the agent panel"
-            );
-            assert_eq!(cfg.panel_width(), geometry::DEFAULT_PANEL_WIDTH_PCT);
-            let notice = cfg
-                .panel_width_notice()
-                .unwrap_or_else(|| panic!("panel_width = {written} owes the user a notice"));
-            assert!(
-                notice.contains("panel_width"),
-                "the notice must name the key: {notice}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_unknown_key_in_ai_is_an_error() {
-        let err = AiConfig::from_toml_str("[ai]\nauth = true\n")
-            .expect_err("only enabled and agent are legal keys");
-        assert!(
-            matches!(err, AiConfigError::Toml(_)),
-            "expected a TOML type error, got: {err}"
-        );
+    fn an_unknown_key_in_ai_is_skipped_and_the_rest_applies() {
+        let cfg = AiConfig::from_toml_str("[ai]\nauth = true\nenabled = false\n")
+            .expect("a wrong name never fails the table");
+        assert!(!cfg.enabled());
     }
 
     #[test]
@@ -1085,33 +835,25 @@ agent = "claude-code"
         );
     }
 
-    /// A key no wire table will ever accept, used to make one refuse and
-    /// list what it does accept.
-    const PROBE_KEY: &str = "zzz_not_a_key";
-
-    /// Every field the wire table at `path` accepts, read out of serde's
-    /// own `deny_unknown_fields` refusal rather than copied: the structs
-    /// are the only list of these there is, and a second hand-written one
-    /// is what goes stale the day a field is added.
+    /// Every field the table at `path` holds, from [`AI_KEYS`], with each
+    /// table nested in it.
     fn wire_fields(path: &str) -> Vec<String> {
-        let refusal = toml::from_str::<ConfigFile>(&format!("[{path}]\n{PROBE_KEY} = 0\n"))
-            .err()
-            .map_or_else(
-                || panic!("[{path}] must refuse an unknown key, and no longer does"),
-                |err| err.to_string(),
-            );
-        // "expected one of `a`, `b`" for a table with several fields,
-        // "expected `a`" for one with a single field -- both start here
-        let listed = refusal.split_once("expected ").map_or_else(
-            || panic!("serde's refusal no longer lists the fields it accepts: {refusal}"),
-            |(_, listed)| listed.to_string(),
-        );
-        listed
-            .split('`')
-            .skip(1)
-            .step_by(2)
-            .map(str::to_owned)
-            .collect()
+        let mut fields: Vec<String> = AI_KEYS
+            .iter()
+            .filter_map(|(table, key)| {
+                if *table == path {
+                    Some((*key).to_owned())
+                } else {
+                    table
+                        .strip_prefix(path)
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        .and_then(|rest| rest.split('.').next())
+                        .map(str::to_owned)
+                }
+            })
+            .collect();
+        fields.dedup();
+        fields
     }
 
     /// Asserts `doc` sets every field the table at `path` accepts, and
@@ -1150,15 +892,7 @@ agent = "claude-code"
         // destructured rather than field-accessed: a second table this
         // loader learns to read stops this test compiling until the walk
         // below is told to cover it
-        // `ui` is not walked below the way `ai` is: `[ui]` is not this
-        // crate's table (`view-native` owns its shape and its own example
-        // walk). The one field this loader borrows from it,
-        // `[ui.surfaces.agent] size`, is real but left commented out in the
-        // shipped example: `[ai] panel_width` is the field this walk forces
-        // live, spelled the same way the example spells `[native]
-        // tree_width` beside `[ui.surfaces.tree] size`, so the alias
-        // notice below is expected
-        let ConfigFile { ai: _, ui: _ } =
+        let ConfigFile { ai: _ } =
             toml::from_str(EXAMPLE_TOML).expect("the shipped example must parse as the wire shape");
         assert_example_sets_every_field(&doc, "ai");
         let cfg = AiConfig::from_toml_str(EXAMPLE_TOML)
@@ -1182,19 +916,7 @@ agent = "claude-code"
                 "the example spells [{table}] {key}, so the file answered it"
             );
         }
-        assert_eq!(
-            cfg.notices(),
-            [view_core::config::alias_notice(
-                "ai",
-                "panel_width",
-                "ui.surfaces.agent",
-                "size"
-            )],
-            "the shipped example spells the older key, which owes its own \
-             alias notice on every start, the same as [native] tree_width \
-             does: {:?}",
-            cfg.notices()
-        );
+        assert!(cfg.notices().is_empty(), "{:?}", cfg.notices());
     }
 
     /// An environment naming every key this crate reads, so a test about a
@@ -1204,7 +926,6 @@ agent = "claude-code"
         match name {
             ENABLED_ENV => Some("false".to_string()),
             AGENT_ENV => Some("mycli".to_string()),
-            PANEL_WIDTH_ENV => Some("45".to_string()),
             FLEET_ENV => Some("false".to_string()),
             OPEN_TARGET_ENV => Some("split".to_string()),
             _ => None,
@@ -1218,7 +939,6 @@ agent = "claude-code"
         std::fs::write(
             &path,
             "[ai]\nenabled = true\nagent = \"claude-code\"\n\n\
-             [ui.surfaces.agent]\nsize = 20\n\n\
              [ai.review]\nopen_target = \"current\"\n",
         )
         .expect("the fixture must be written");
@@ -1232,11 +952,6 @@ agent = "claude-code"
             resolved.agent_spec(),
             &AgentSpec::Id("mycli".into()),
             "VIEW_AI_AGENT names the adapter"
-        );
-        assert_eq!(
-            resolved.panel_width(),
-            45,
-            "VIEW_AI_PANEL_WIDTH outranks 20"
         );
         assert_eq!(
             resolved.review_open_target(),
@@ -1266,11 +981,9 @@ agent = "claude-code"
     fn an_environment_value_this_crate_cannot_read_is_noticed_not_swallowed() {
         let dir = view_test_support::ScratchDir::new("ai-env-notice").expect("a scratch dir");
         let path = dir.join("view.toml");
-        std::fs::write(&path, "[ai]\nenabled = false\npanel_width = 20\n")
-            .expect("the fixture must be written");
+        std::fs::write(&path, "[ai]\nenabled = false\n").expect("the fixture must be written");
         let env = |name: &str| match name {
             ENABLED_ENV => Some("off".to_string()),
-            PANEL_WIDTH_ENV => Some("40%".to_string()),
             FLEET_ENV => Some("off".to_string()),
             OPEN_TARGET_ENV => Some("floating".to_string()),
             _ => None,
@@ -1278,7 +991,6 @@ agent = "claude-code"
         let resolved =
             AiConfig::resolve_with(Some(&path), false, &env).expect("the fixture must resolve");
         assert!(!resolved.enabled(), "the file's answer still stands");
-        assert_eq!(resolved.panel_width(), 20, "and so does the file's width");
         assert_eq!(
             resolved.review_open_target(),
             ReviewOpenTarget::Current,
@@ -1289,15 +1001,14 @@ agent = "claude-code"
             "and the derived fleet, which no layer named"
         );
         let notices = resolved.notices().join("\n");
-        for name in [ENABLED_ENV, PANEL_WIDTH_ENV, FLEET_ENV, OPEN_TARGET_ENV] {
+        for name in [ENABLED_ENV, FLEET_ENV, OPEN_TARGET_ENV] {
             assert!(notices.contains(name), "{name} was discarded in silence");
         }
-        // enabled and panel_width the file's, agent, fleet and open_target
-        // view's own: a discarded environment value must not read as an answer
+        // enabled the file's, agent, fleet and open_target view's own: a
+        // discarded environment value must not read as an answer
         let owed = [
             Source::File,
             Source::Derived,
-            Source::File,
             Source::Derived,
             Source::Derived,
         ];

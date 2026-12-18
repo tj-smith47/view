@@ -15,16 +15,16 @@ const WINDOWS_REFUSAL: &str = "Detachable sessions arrive with Windows support."
 /// view's flags for detachable sessions.
 #[derive(clap::Args, Default)]
 pub(crate) struct SessionArgs {
-    /// Runs the editor as a session that keeps running when view detaches
-    /// from it or loses its terminal, named after the working directory.
+    /// Run the editor as a session, named after the working folder, that
+    /// keeps running when view detaches from it or loses its terminal.
     #[arg(long)]
     pub(crate) detachable: bool,
-    /// Runs the editor as the detachable session `NAME`.
+    /// Run the editor as the detachable session NAME.
     #[arg(long, value_name = "NAME")]
     pub(crate) session: Option<String>,
-    /// Attaches to a running session: the only one when `TARGET` is left
-    /// out, the session named `TARGET`, or the editor listening on the
-    /// socket `TARGET` when it holds a `/`.
+    /// Attach to a running session: the only one when TARGET is left out,
+    /// the session NAME, the editor on the socket PATH, the session NAME on
+    /// HOST as `HOST:NAME`, or the only session on HOST as `HOST:`.
     #[arg(
         long,
         value_name = "TARGET",
@@ -32,8 +32,8 @@ pub(crate) struct SessionArgs {
         conflicts_with_all = ["detachable", "session", "list", "kill"]
     )]
     pub(crate) connect: Option<Option<String>>,
-    /// Lists the sessions running on this host, or on `HOST` through ssh,
-    /// and exits.
+    /// List the sessions running on this host, or on HOST over ssh, and
+    /// exit.
     #[arg(
         long,
         value_name = "HOST",
@@ -41,16 +41,17 @@ pub(crate) struct SessionArgs {
         conflicts_with_all = ["kill", "detachable", "session"]
     )]
     pub(crate) list: Option<Option<String>>,
-    /// Stops the session `NAME`, or `HOST:NAME` on another host, and exits.
-    /// Refused while it holds unsaved changes.
+    /// Stop the session NAME, or `HOST:NAME` on another host, and exit.
+    ///
+    /// Refused while the session holds unsaved changes.
     #[arg(
         long,
         value_name = "NAME",
         conflicts_with_all = ["detachable", "session"]
     )]
     pub(crate) kill: Option<String>,
-    /// With `--kill`: discards unsaved changes, and kills a server that does
-    /// not answer.
+    /// Discard unsaved changes and kill a server that does not answer, with
+    /// --kill.
     #[arg(long, requires = "kill")]
     force: bool,
 }
@@ -82,7 +83,10 @@ impl SessionArgs {
     /// names, `None` for a session of this host.
     pub(crate) fn far_host(&self) -> Option<&str> {
         match (&self.connect, &self.list, &self.kill) {
-            (Some(Some(value)), _, _) | (_, _, Some(value)) => far(value).map(|(host, _)| host),
+            (Some(Some(value)), _, _) => {
+                far(value).map(|(host, _)| host).or_else(|| far_only(value))
+            }
+            (_, _, Some(value)) => far(value).map(|(host, _)| host),
             (_, Some(Some(host)), _) => Some(host),
             _ => None,
         }
@@ -95,6 +99,14 @@ impl SessionArgs {
 fn far(value: &str) -> Option<(&str, &str)> {
     let (host, name) = value.rsplit_once(':')?;
     (!value.contains('/') && !host.is_empty() && !name.is_empty()).then_some((host, name))
+}
+
+/// The host of a `--connect HOST:` value, which names the only session
+/// running there.
+fn far_only(value: &str) -> Option<&str> {
+    value
+        .strip_suffix(':')
+        .filter(|host| !host.is_empty() && !value.contains('/'))
 }
 
 /// Runs `--list` or `--kill`, ahead of any engine and of the terminal, and
@@ -229,12 +241,44 @@ fn not_running(name: &str) -> String {
     format!("no session '{name}' is running")
 }
 
+/// The slot of the session `name`, or the refusal naming how to open `name`
+/// when it is a file here and no session can carry that name.
+#[cfg(unix)]
+fn no_such_session(
+    name: &str,
+    is_file: impl Fn(&str) -> bool,
+) -> Result<view_engine::sessions::SessionSlot, String> {
+    view_engine::sessions::find(name).map_err(|err| {
+        if is_file(name) {
+            not_a_session(name, true)
+        } else {
+            err.to_string()
+        }
+    })
+}
+
+/// The refusal for a `--connect NAME` no session answers to, naming the
+/// command that opens `name` when it is a file here.
+#[cfg(unix)]
+fn not_a_session(name: &str, is_file: bool) -> String {
+    if !is_file {
+        return not_running(name);
+    }
+    format!(
+        "{}, and {name} is a file here. Open it with view {}",
+        not_running(name),
+        crate::remote_target::local_word(name)
+    )
+}
+
 /// What `--connect` was given.
 #[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 enum Target<'a> {
     /// No value: the only session running.
     Only,
+    /// `HOST:`: the only session running on another host.
+    RemoteOnly(&'a str),
     /// A session of this host, by name.
     Name(&'a str),
     /// The socket of any editor.
@@ -259,11 +303,15 @@ fn target(value: Option<&str>) -> Result<Target<'_>, String> {
     if value.contains('/') {
         return Ok(Target::Path(value));
     }
+    if let Some(host) = far_only(value) {
+        return Ok(Target::RemoteOnly(host));
+    }
     match far(value) {
         Some((host, name)) => Ok(Target::Remote { host, name }),
         None if !value.contains(':') => Ok(Target::Name(value)),
         None => Err(format!(
-            "{value:?} is no session: name one, a socket path, or HOST:NAME"
+            "{value:?} is no session: give a session name, a socket path, HOST:NAME, \
+             or HOST: for the only session on HOST"
         )),
     }
 }
@@ -272,8 +320,24 @@ fn target(value: Option<&str>) -> Result<Target<'_>, String> {
 /// the refusal that lists them or says none runs.
 #[cfg(unix)]
 fn only(rows: &[Vec<String>]) -> Result<String, String> {
+    only_started_by(rows, "view --detachable")
+}
+
+/// [`only`] for the sessions on `host`, each refusal naming that host.
+#[cfg(unix)]
+fn only_on(host: &str, rows: &[Vec<String>]) -> Result<String, String> {
+    let start = format!(
+        "view --remote {} --detachable",
+        crate::remote_target::local_word(host)
+    );
+    only_started_by(rows, &start).map_err(|refusal| format!("on {host}: {refusal}"))
+}
+
+/// [`only`] with `start` as the command a refusal of no session names.
+#[cfg(unix)]
+fn only_started_by(rows: &[Vec<String>], start: &str) -> Result<String, String> {
     match rows {
-        [] => Err("no sessions are running. Start one with view --detachable.".to_owned()),
+        [] => Err(format!("no sessions are running. Start one with {start}.")),
         [one] => Ok(one.first().cloned().unwrap_or_default()),
         many => Err(format!(
             "{} sessions are running; name one:\n{}",
@@ -484,15 +548,15 @@ impl Session {
                     },
                 ));
             }
-            Target::Remote { name, .. } => {
-                return Self::connect_far(cfg, value.unwrap_or(name), name)
-            }
+            Target::Remote { host, name } => return Self::connect_far(cfg, host, Some(name)),
+            Target::RemoteOnly(host) => return Self::connect_far(cfg, host, None),
         };
-        let slot = view_engine::sessions::find(&name).map_err(|err| err.to_string())?;
+        let is_file = |name: &str| std::path::Path::new(name).is_file();
+        let slot = no_such_session(&name, is_file)?;
         match slot.probe(PROBE_WAIT) {
             None => {
                 slot.sweep();
-                return Err(not_running(&name));
+                return Err(not_a_session(&name, is_file(&name)));
             }
             Some(Status::Answers(_)) => {}
             Some(Status::Silent { .. }) => return Err(format!("session '{name}' does not answer")),
@@ -508,21 +572,28 @@ impl Session {
         ))
     }
 
-    /// `cfg` attached to the session `name` on the host `cfg`'s remote spec
-    /// names, found by the far list and reached through a forward of its
-    /// socket; `label` is the `HOST:NAME` the refusals name.
+    /// `cfg` attached to the session `name` on `host`, the host `cfg`'s
+    /// remote spec names, or to the only session there when `name` is
+    /// `None`. The session is found by the far list and reached through a
+    /// forward of its socket.
     #[cfg(unix)]
     fn connect_far(
         cfg: EngineConfig,
-        label: &str,
-        name: &str,
+        host: &str,
+        name: Option<&str>,
     ) -> Result<(EngineConfig, Self), String> {
         use view_engine::process::{AttachTarget, EngineAddr};
         use view_engine::sessions::{Status, PROBE_WAIT};
         if let Some(remote) = cfg.remote() {
             progress(&format!("reaching {}", remote.target));
         }
-        let (_, listed, _) = view_engine::sessions::list_remote(&cfg, PROBE_WAIT)?;
+        let (home, listed, _) = view_engine::sessions::list_remote(&cfg, PROBE_WAIT)?;
+        let name = match name {
+            Some(name) => name.to_owned(),
+            None => only_on(host, &rows(&listed, Some(std::path::Path::new(&home))))?,
+        };
+        let label = format!("{host}:{name}");
+        let label = label.as_str();
         let Some(one) = listed.iter().find(|one| one.name() == name) else {
             return Err(not_running(label));
         };
@@ -904,9 +975,77 @@ mod tests {
                 name: "work"
             })
         );
-        for half in ["devbox:", ":notes", ":"] {
+        for half in [":notes", ":"] {
             assert!(target(Some(half)).is_err(), "{half} was accepted");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn connect_value_host_colon_is_the_only_session_there() {
+        assert_eq!(target(Some("devbox:")), Ok(Target::RemoteOnly("devbox")));
+        assert_eq!(target(Some("[::1]:")), Ok(Target::RemoteOnly("[::1]")));
+        let mut args = SessionArgs {
+            connect: Some(Some("devbox:".to_owned())),
+            ..SessionArgs::default()
+        };
+        assert_eq!(args.far_host(), Some("devbox"));
+        args.connect = None;
+        args.kill = Some("devbox:".to_owned());
+        assert_eq!(args.far_host(), None, "a kill names its session");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_connect_name_that_is_a_file_here_says_how_to_open_it() {
+        assert_eq!(not_a_session("notes.md", false), not_running("notes.md"));
+        assert_eq!(
+            not_a_session("notes.md", true),
+            format!(
+                "no session 'notes.md' is running, and notes.md is a file here. \
+                 Open it with view {}",
+                crate::remote_target::local_word("notes.md")
+            )
+        );
+    }
+
+    /// A file whose name no session can carry, a space in it, gets the same
+    /// hint, ahead of the refusal of the name.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_no_session_can_carry_says_how_to_open_it() {
+        let refused = no_such_session("my notes.md", |_| true).unwrap_err();
+        assert_eq!(refused, not_a_session("my notes.md", true));
+        let refused = no_such_session("my notes.md", |_| false).unwrap_err();
+        assert!(refused.contains("my notes.md"), "{refused}");
+        assert!(!refused.contains("is a file here"), "{refused}");
+    }
+
+    /// `--connect HOST:` names the command that starts a session there when
+    /// none runs, and lists the ones running when there are several.
+    #[cfg(unix)]
+    #[test]
+    fn connect_to_the_only_session_on_a_host_names_that_host() {
+        assert_eq!(
+            only_on("devbox", &[]),
+            Err("on devbox: no sessions are running. Start one with \
+                 view --remote devbox --detachable."
+                .to_owned())
+        );
+        let two = [
+            answering("notes", 41233, "~/notes", 1, 0),
+            answering("work", 41510, "~/src", 0, 1),
+        ];
+        let refused = only_on("devbox", &two).unwrap_err();
+        assert!(
+            refused.starts_with("on devbox: 2 sessions are running; name one:\n"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("notes") && refused.contains("work"),
+            "{refused}"
+        );
+        assert_eq!(only_on("devbox", &two[..1]), Ok("notes".to_owned()));
     }
 
     #[cfg(unix)]
@@ -1093,8 +1232,11 @@ mod tests {
             Some("view: no editor listens on /view/no-such-dir/g.sock")
         );
         assert_eq!(
-            refused("devbox:").as_deref(),
-            Some("view: \"devbox:\" is no session: name one, a socket path, or HOST:NAME")
+            refused(":notes").as_deref(),
+            Some(
+                "view: \":notes\" is no session: give a session name, a socket path, \
+                 HOST:NAME, or HOST: for the only session on HOST"
+            )
         );
     }
 

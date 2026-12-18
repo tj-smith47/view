@@ -21,7 +21,8 @@ mod tiles;
 mod tmux;
 mod variables;
 
-/// What a notice's row says to do about it, after the notice itself.
+/// What the row of a notice that names no remedy says to do about it,
+/// after the notice itself.
 const NOTICE_HINT: &str = "Change or remove the setting it names";
 
 /// What the level row says to do when the level may be wrong.
@@ -312,6 +313,10 @@ fn config(facts: &Facts, every: bool) -> Section {
     if let Some(error) = &config.ai_error {
         rows.push(row(Verdict::Problem, "[ai]", "could not be read").hinted(error.clone()));
     }
+    rows.extend(config.unknown.iter().map(|name| {
+        row(Verdict::Problem, "unknown name", name.clone())
+            .hinted("view skips this name and uses the rest of view.toml: correct or remove it")
+    }));
     let listed: Vec<&KeyRow> = config
         .keys
         .iter()
@@ -329,9 +334,12 @@ fn config(facts: &Facts, every: bool) -> Section {
         }
     }));
     rows.extend(config.notices.iter().map(|notice| {
-        let sentence = notice.strip_prefix("view: ").unwrap_or(notice);
-        row(Verdict::Warn, "notice", "")
-            .hinted(format!("{}. {NOTICE_HINT}", sentence.trim_end_matches('.')))
+        // a notice in the shell-line shape carries no remedy of its own
+        let hint = match notice.strip_prefix("view: ") {
+            Some(sentence) => format!("{}. {NOTICE_HINT}", sentence.trim_end_matches('.')),
+            None => notice.trim_end_matches('.').to_owned(),
+        };
+        row(Verdict::Warn, "notice", "").hinted(hint)
     }));
     let folded = config.keys.len() - listed.len();
     let note = (folded > 0).then(|| {
@@ -371,6 +379,13 @@ fn file_row(file: &ConfigFile, home: Option<&Path>) -> Row {
             "file",
             format!("{} (not there)", tilde(path, home)),
         ),
+        ConfigFile::Missing(path) => row(
+            Verdict::Problem,
+            "file",
+            format!("{} (not there)", tilde(path, home)),
+        )
+        .from("--config")
+        .hinted("a session refuses to start on a --config file that is not there: name a file that exists, or leave --config out"),
         ConfigFile::Read(path) => row(Verdict::Ok, "file", tilde(path, home)),
         ConfigFile::Unreadable {
             path,
@@ -823,7 +838,7 @@ fn try_section(facts: &Facts) -> Section {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use std::path::PathBuf;
@@ -876,7 +891,7 @@ mod tests {
     /// A machine with a release bundle under the home directory, a config
     /// file setting one key and a variable setting another, in a terminal
     /// that answered and shows no pixels.
-    pub(super) fn sample() -> Facts {
+    pub(crate) fn sample() -> Facts {
         use Source::{Derived, Env, File};
         let bundled = under_home(".local/view/libexec/view/nvim");
         Facts {
@@ -913,6 +928,7 @@ mod tests {
                 ],
                 notices: Vec::new(),
                 ai_error: None,
+                unknown: Vec::new(),
                 keyboard_known: true,
             },
             engine: Some(EngineFacts {
@@ -1560,7 +1576,7 @@ mod tests {
         let mut facts = sample();
         facts.config.notices = vec![
             "view: [media] mode = loud is not auto, pane or window. It answers from the \
-             layer below it this run"
+             layer below it this session"
                 .to_owned(),
         ];
         let report = report(&facts, None);
@@ -1570,8 +1586,26 @@ mod tests {
             row.hint.as_deref(),
             Some(
                 "[media] mode = loud is not auto, pane or window. It answers from the layer \
-                 below it this run. Change or remove the setting it names"
+                 below it this session. Change or remove the setting it names"
             )
+        );
+        let mut remedied = sample();
+        remedied.config.notices = vec![
+            "The pill names your tabpages this session, because [native] tabline_shows is \
+             neither \"tabs\" nor \"buffers\". Set [native] tabline_shows to \"tabs\" or \
+             \"buffers\"."
+                .to_owned(),
+        ];
+        let remedied = super::report(&remedied, None);
+        let row = labelled(section(&remedied, "Config"), "notice");
+        assert_eq!(
+            row.hint.as_deref(),
+            Some(
+                "The pill names your tabpages this session, because [native] tabline_shows is \
+                 neither \"tabs\" nor \"buffers\". Set [native] tabline_shows to \"tabs\" or \
+                 \"buffers\""
+            ),
+            "a notice that ends on its own remedy is given no second one"
         );
         let printed = text(&report);
         let hint_lines: Vec<&str> = printed
@@ -1718,6 +1752,34 @@ mod tests {
         assert_eq!(row.value, "~/.config/view/view.toml (not there)");
         assert_eq!(row.source, None, "{row:?}");
         assert_eq!(row.hint, None, "{row:?}");
+    }
+
+    #[test]
+    fn a_config_file_the_flag_names_and_is_not_there_is_a_problem() {
+        let mut facts = sample();
+        facts.config.file = ConfigFile::Missing(under_home("veiw.toml"));
+        let report = report(&facts, None);
+        let row = labelled(section(&report, "Config"), "file");
+        assert_eq!(row.value, "~/veiw.toml (not there)");
+        assert_eq!(row.verdict, Some(Verdict::Problem));
+        assert_eq!(row.source.as_deref(), Some("--config"));
+    }
+
+    #[test]
+    fn every_name_view_skips_is_a_problem_row_of_its_own() {
+        let mut facts = sample();
+        facts.config.unknown = vec![
+            "[natve] (did you mean [native]?)".to_owned(),
+            "colour".to_owned(),
+        ];
+        let report = report(&facts, Some(Part::Config));
+        let rows: Vec<&Row> = section(&report, "Config")
+            .iter()
+            .filter(|row| row.label == "unknown name")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].value, "[natve] (did you mean [native]?)");
+        assert!(rows.iter().all(|row| row.verdict == Some(Verdict::Problem)));
     }
 
     #[test]

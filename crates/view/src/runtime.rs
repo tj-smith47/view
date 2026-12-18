@@ -2908,6 +2908,7 @@ mod tests {
             cursor_row: 1,
             focus: true,
             open_target: view_core::msg::ReviewOpenTarget::Split,
+            keys: view_core::native::mappings::default_review_lhs(),
         }));
         assert!(matches!(flow, Flow::Continue));
         assert_eq!(ops.calls.borrow()[0], "review_show(3,1,1,true,Split)");
@@ -2932,6 +2933,7 @@ mod tests {
         let executor = Executor::new(&ops);
         let flow = executor.run(Effect::Rpc(RpcCall::ReviewClear {
             buf: BufferHandle(3),
+            keys: view_core::native::mappings::default_review_lhs(),
         }));
         assert!(matches!(flow, Flow::Continue));
         assert_eq!(ops.calls.borrow()[0], "review_clear(3)");
@@ -2951,6 +2953,7 @@ mod tests {
             cursor_row: 0,
             focus: false,
             open_target: ReviewOpenTarget::Current,
+            keys: view_core::native::mappings::default_review_lhs(),
         }));
         assert!(matches!(flow, Flow::EngineLost));
     }

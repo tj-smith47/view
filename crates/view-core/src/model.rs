@@ -343,7 +343,7 @@ pub struct Model {
     /// feature's enabled bit holds.
     pub ai_enabled: bool,
     /// The agent panel's share of the terminal width, in percent: seeded
-    /// once at startup from `[ai] panel_width` and stepped by the panel's
+    /// once at startup from `[ui.surfaces.agent] size` and stepped by the panel's
     /// own resize keys for the rest of the session.
     ///
     /// Held here rather than only on the open overlay's own
@@ -362,9 +362,12 @@ pub struct Model {
     /// Set from an engine's replacement until the replacement's `VimEnter`:
     /// no review binds to an engine that has not started.
     pub reviews_wait_for_engine: bool,
+    /// The key each of [`crate::native::mappings::review_keys`] is set on
+    /// while a review is open, in its order, `[keys]` overrides applied.
+    pub review_keys: Vec<String>,
     /// The tree sidebar's share of the terminal width, in percent, on the
     /// same terms as [`Model::ai_panel_width_pct`]: seeded from
-    /// `[native] tree_width` and stepped by the sidebar's resize keys.
+    /// `[ui.surfaces.tree] size` and stepped by the sidebar's resize keys.
     pub tree_width_pct: u16,
     /// Where each of view's own surfaces sits, seeded from
     /// `[ui.surfaces]` and re-read when a user changes one mid-session.
@@ -544,6 +547,7 @@ impl Model {
             ai_enabled: true,
             ai_panel_width_pct: geometry::DEFAULT_PANEL_WIDTH_PCT,
             ai_review_open_target: crate::msg::ReviewOpenTarget::default(),
+            review_keys: crate::native::mappings::default_review_lhs(),
             reviews_wait_for_engine: false,
             tree_width_pct: geometry::DEFAULT_PANEL_WIDTH_PCT,
             surfaces: crate::native::placement::SurfaceState::default(),
@@ -978,41 +982,6 @@ impl Model {
         self.look = look;
         self.engine.grids_mut().set_look(look);
         self
-    }
-
-    /// The default keys this session registered; see
-    /// [`Model::record_claimed_keys`].
-    #[must_use]
-    pub fn claimed_keys(&self) -> &[MappingClaim] {
-        &self.claimed_keys
-    }
-
-    /// Records the engine's answer to one mapping registration, replacing
-    /// any earlier answer rather than appending to it.
-    ///
-    /// Registration happens once per session, so a second answer is a
-    /// re-registration and describes the same keys; appending would make the
-    /// claim report grow a duplicate row per key.
-    pub fn record_claimed_keys(&mut self, claimed: Vec<MappingClaim>) {
-        self.claimed_keys = claimed;
-    }
-
-    /// Whether the user's config maps `:` in normal or visual mode; see
-    /// [`Model::record_colon_mapped`].
-    #[must_use]
-    pub fn colon_mapped(&self) -> bool {
-        self.colon_mapped
-    }
-
-    /// Records the engine's reading of whether `:` is mapped, replacing the
-    /// earlier one.
-    ///
-    /// Read twice at least: once with the mapping registration, and again
-    /// whenever a plugin loads after it. The later reading is the true one,
-    /// which is why this replaces rather than latching -- a plugin that maps
-    /// `:` and is then unloaded leaves the key free again.
-    pub fn record_colon_mapped(&mut self, mapped: bool) {
-        self.colon_mapped = mapped;
     }
 
     /// Who owns input this frame: the topmost focus-taking overlay, or the
@@ -2287,6 +2256,7 @@ impl CmdlineState {
 mod agents;
 mod buffers;
 mod caps;
+mod claims;
 mod focus;
 pub(crate) mod held;
 mod image;

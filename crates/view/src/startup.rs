@@ -1982,7 +1982,7 @@ mod tests {
             view_core::native::chords::ModifierChoice::Auto,
             model.caps.kitty_kbd,
         );
-        let chord = view_core::native::chords::desktop_chord("zoom")
+        let chord = view_core::native::chords::desktop_chord("window_zoom")
             .expect("the zoom chord is a shipped row")
             .lhs(modifier);
 
@@ -2068,7 +2068,7 @@ mod tests {
             view_core::native::chords::ModifierChoice::Auto,
             model.caps.kitty_kbd,
         );
-        let chord = view_core::native::chords::desktop_chord("zoom")
+        let chord = view_core::native::chords::desktop_chord("window_zoom")
             .expect("the zoom chord is a shipped row")
             .lhs(modifier);
 
@@ -2197,7 +2197,7 @@ mod tests {
             view_core::native::chords::ModifierChoice::Auto,
             model.caps.kitty_kbd,
         );
-        let chord = view_core::native::chords::desktop_chord("zoom")
+        let chord = view_core::native::chords::desktop_chord("window_zoom")
             .expect("the zoom chord is a shipped row")
             .lhs(modifier);
 

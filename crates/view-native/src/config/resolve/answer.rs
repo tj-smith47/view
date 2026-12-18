@@ -66,7 +66,9 @@ impl ResolvedConfig {
     /// One key's rendered value and layer, or `None` for a key another
     /// crate answers.
     fn answer(&self, key: &ConfigKey) -> Option<(String, Source)> {
-        let ui = UI_KEYS.iter().position(|ui| ui.key == key.key);
+        let ui = super::super::ui_keys()
+            .iter()
+            .position(|ui| ui.id == key.key);
         if let Some(&source) = ui.and_then(|at| self.ui_keys.get(at)) {
             if key.table == "keys" {
                 return Some((self.tables.keys.lhs(key.key).to_string(), source));
@@ -173,9 +175,6 @@ impl ResolvedConfig {
                     "anchor" => (layout.anchor.label().to_string(), source[1]),
                     _ => (layout.size.to_string(), source[2]),
                 }
-            }
-            ("native", "tree_width") => {
-                (self.tables.native.tree_width.to_string(), self.tree_width)
             }
             ("native", "tabline_shows") => (
                 self.tables.native.tabline_shows().label().to_string(),

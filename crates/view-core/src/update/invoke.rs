@@ -28,6 +28,9 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
         verb
     };
     model.log_invocation(&feature, &verb);
+    if !takes(&feature, &verb) {
+        return usage(model, &feature);
+    }
     // a replayed key or line may invoke any of them again, and its
     // source cannot be told from a person's
     if model.dvr.draining() && (feature == "review" || feature == "dvr") {
@@ -68,8 +71,8 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
             model.dirty = true;
             return model.engine.record_native_notice(
                 format!(
-                    "view: the AI agent works on this machine's files, and this session's \
-                     files are on {host}; it is off in a remote session"
+                    "The agent works on this machine's files, and this session's files \
+                     are on {host}, so it is off in a remote session."
                 ),
                 false,
             );
@@ -161,10 +164,7 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
             "float" => return surfaces::window_float(model),
             "resize_mode" => return resize::enter(model),
             _ => {
-                if let Some(destination) = verb
-                    .strip_prefix("to_tabpage_")
-                    .and_then(|n| n.parse().ok())
-                {
+                if let Some(destination) = tabpage_number(&verb) {
                     return surfaces::window_to_tabpage(
                         model,
                         crate::msg::TabpageDestination::Tabpage(destination),
@@ -217,8 +217,8 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
             model.dirty = true;
             return model.engine.record_native_notice(
                 format!(
-                    "view: :View doctor shows the whole report. For one section, run \
-                     view doctor {verb} in a shell"
+                    ":View doctor shows the whole report. For one section, run \
+                     view doctor {verb} in a shell."
                 ),
                 false,
             );
@@ -266,16 +266,15 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
 /// and is where the actual restore-and-reissue happens. A bare
 /// `:View keys profile` sets [`Model::key_profile_report_requested`]
 /// alone, since it asks what is live and changes nothing, and
-/// `NativeSession` is what knows the profile and modifier to report. An
-/// unrecognized name changes nothing, the same "typo does nothing" answer
-/// `look::invoke` gives an unrecognized `ui panes` argument.
+/// `NativeSession` is what knows the profile and modifier to report. A word
+/// it does not take changes nothing and is answered with [`usage`].
 fn keys_invoke(model: &mut Model, verb: &str) -> Vec<Effect> {
     let mut words = verb.split_whitespace();
     match words.next() {
         Some("log") | None => return key_log::toggle(model),
         Some("focus") => return key_log::focus(model),
         Some("profile") => {}
-        Some(_) => return Vec::new(),
+        Some(_) => return usage(model, "keys"),
     }
     let profile = match words.next() {
         Some("desktop") => Some(crate::native::chords::KeyProfile::Desktop),
@@ -285,7 +284,7 @@ fn keys_invoke(model: &mut Model, verb: &str) -> Vec<Effect> {
             model.key_profile_report_requested = true;
             return Vec::new();
         }
-        _ => return Vec::new(),
+        _ => return usage(model, "keys"),
     };
     model.key_profile_override = profile;
     Vec::new()
@@ -293,19 +292,47 @@ fn keys_invoke(model: &mut Model, verb: &str) -> Vec<Effect> {
 
 /// The notice text for a `Msg::FeatureInvoke` this build has nothing behind:
 /// `known` distinguishes a registered entry point with no handler yet
-/// (echoes back exactly what was invoked) from one the registry has never
-/// heard of (offers the forms that do work instead of naming a typo).
-///
-/// Only the first carries a `view: ` prefix. The usage line opens with the
-/// ex-command's own name, so prefixing it stutters the product's name into
-/// `view: :View needs ...`, and a line that starts `:View` already says
-/// which tool is speaking.
+/// (echoes back exactly what was invoked) from a form `:View` does not take
+/// (the forms `feature` does take, from
+/// [`crate::native::mappings::feature_usage`]).
 pub(super) fn feature_invoke_notice(feature: &str, verb: &str, known: bool) -> String {
     if known {
-        format!("view: no handler for {feature} {verb} in this build")
+        format!("No handler for {feature} {verb} in this build.")
     } else {
-        crate::native::mappings::render_usage()
+        crate::native::mappings::feature_usage(feature)
     }
+}
+
+/// Whether `:View` runs a form whose first word after `feature` is `verb`'s
+/// own: always for a feature it does not offer, which the dispatch answers,
+/// for a section word after `doctor`, which has a notice of its own, and
+/// for a tabpage past the ninth. Reads the static form tables and
+/// allocates nothing, since every key view holds passes through it.
+fn takes(feature: &str, verb: &str) -> bool {
+    let first = verb.split_whitespace().next().unwrap_or_default();
+    let mut verbs = crate::native::mappings::forms()
+        .filter(|(owner, _)| *owner == feature)
+        .peekable();
+    verbs.peek().is_none()
+        || first.is_empty()
+        || verbs.any(|(_, verb)| verb == first)
+        || (feature == "doctor" && crate::native::mappings::DOCTOR_SECTIONS.contains(&first))
+        || (feature == "window" && tabpage_number(first).is_some())
+}
+
+/// The tabpage a `to_tabpage_<N>` verb moves the window to, for every `N`
+/// past the nine a key reaches as well.
+fn tabpage_number(verb: &str) -> Option<u32> {
+    verb.strip_prefix("to_tabpage_")?.parse().ok()
+}
+
+/// Answers a form of `feature` that `:View` cannot run with the forms
+/// `feature` takes.
+pub(super) fn usage(model: &mut Model, feature: &str) -> Vec<Effect> {
+    model.dirty = true;
+    model
+        .engine
+        .record_native_notice(crate::native::mappings::feature_usage(feature), false)
 }
 
 /// Opens the agent panel and gives it the keyboard, or enters its window

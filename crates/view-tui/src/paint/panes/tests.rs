@@ -6381,6 +6381,19 @@ fn launch_notice_once() -> Tiles {
             "keys.profile = \"editor\"",
         ),
     ];
+    let _ = view_core::update::update(
+        &mut tiles.model,
+        view_core::msg::Msg::MappingsClaimed {
+            claimed: vec![view_core::native::mappings::MappingClaim::new(
+                "notifications",
+                "<leader>fm",
+                false,
+            )
+            .with_verb("history")],
+            colon_mapped: false,
+            generation: 0,
+        },
+    );
     let _ = view_core::update::tell_taken_over(&mut tiles.model, taken);
     for (channel, holder) in [
         (

@@ -201,12 +201,6 @@ pub fn keys() -> &'static [ConfigKey] {
         rows.extend([
             ConfigKey {
                 table: "native",
-                key: "tree_width",
-                flag: None,
-                derived: Some("30"),
-            },
-            ConfigKey {
-                table: "native",
                 key: "tabline_shows",
                 flag: None,
                 derived: Some("tabs"),
@@ -231,36 +225,6 @@ pub fn keys() -> &'static [ConfigKey] {
             },
             ConfigKey {
                 table: "keys",
-                key: "resize_mode",
-                flag: None,
-                derived: Some("<C-w>m"),
-            },
-            ConfigKey {
-                table: "keys",
-                key: "toggle_gaps",
-                flag: None,
-                derived: Some("<leader>ug"),
-            },
-            ConfigKey {
-                table: "keys",
-                key: "cycle_surfaces",
-                flag: None,
-                derived: Some("<leader>uw"),
-            },
-            ConfigKey {
-                table: "keys",
-                key: "key_log",
-                flag: None,
-                derived: Some("<leader>fk"),
-            },
-            ConfigKey {
-                table: "keys",
-                key: "dvr_scrub",
-                flag: None,
-                derived: Some("<leader>fv"),
-            },
-            ConfigKey {
-                table: "keys",
                 key: "profile",
                 flag: None,
                 // the pill's switch follows `[ui] panes`, for the same
@@ -275,6 +239,17 @@ pub fn keys() -> &'static [ConfigKey] {
                 derived: None,
             },
         ]);
+        // one `[keys]` row per action a default key or a review key reaches
+        rows.extend(
+            view_core::native::key_ids::key_ids()
+                .iter()
+                .map(|id| ConfigKey {
+                    table: "keys",
+                    key: id.id,
+                    flag: None,
+                    derived: Some(view_core::native::key_ids::default_key(id)),
+                }),
+        );
         // the 47 `[keys.desktop]` rows, walked from `desktop_chords()` the
         // way `[native]`'s rows are walked from the feature registry: a
         // chord this build ships is a config key by construction, and the
@@ -372,12 +347,6 @@ pub fn keys() -> &'static [ConfigKey] {
                 key: "agent",
                 flag: None,
                 derived: Some("claude-code"),
-            },
-            ConfigKey {
-                table: "ai",
-                key: "panel_width",
-                flag: None,
-                derived: Some("30"),
             },
             ConfigKey {
                 table: "ai",
@@ -649,8 +618,8 @@ mod tests {
     /// rows, which another crate resolves, are compared to the registry's
     /// stated default.
     ///
-    /// The example ships `native.tabline`, `native.tree_width`,
-    /// `browser.binary`, `engine.appname`, the `size` of the agent,
+    /// The example ships `native.tabline`,
+    /// `browser.binary`, `engine.appname`, the `size` of the
     /// notifications, image, media and browser surfaces and all 47
     /// `[keys.desktop]` chords as commented lines. The test says nothing
     /// about those.
@@ -670,7 +639,6 @@ mod tests {
             "the example holds a key view reports: {:?}",
             shipped.tables.keys.notices()
         );
-        assert_eq!(shipped.tables.native.tree_width_notice(), None);
         assert_eq!(shipped.tables.native.tabline_shows_notice(), None);
         let derived = empty.rows();
         for (key, value, _) in shipped.rows() {
@@ -758,7 +726,7 @@ mod tests {
         // config key by construction, and nothing else can slip in beside
         // them unnoticed
         let mut expected: Vec<&str> = registry::features().iter().map(|f| f.id).collect();
-        expected.extend(["tree_width", "tabline_shows"]);
+        expected.push("tabline_shows");
         assert_eq!(
             registered, expected,
             "a feature this build ships is a config key, in the registry's own order"
@@ -795,10 +763,8 @@ mod tests {
         for expected in [
             "VIEW_UI_TIER",
             "VIEW_NATIVE_PICKER",
-            "VIEW_NATIVE_TREE_WIDTH",
             "VIEW_KEYS_SIDEBAR_WIDER",
             "VIEW_SUPERVISION_AUTO_RESTART",
-            "VIEW_AI_PANEL_WIDTH",
             "VIEW_AI_REVIEW_OPEN_TARGET",
         ] {
             assert!(

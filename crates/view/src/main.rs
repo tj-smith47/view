@@ -8,6 +8,7 @@ mod ai_worker;
 mod bridge;
 mod browser;
 mod clipboard;
+mod config_file;
 mod doctor;
 mod dvr;
 mod engine_ops;
@@ -39,7 +40,7 @@ use std::sync::mpsc;
 use std::time::Instant;
 use view_core::model::{Look, Model, Panes, TermCaps, Tier};
 use view_core::msg::Effect;
-use view_core::native::geometry::{NativeSurface, SurfaceLayout};
+use view_core::native::geometry::NativeSurface;
 use view_core::theme::Theme;
 use view_engine::process::{stdin_operands, BundledEngine, EngineConfig};
 use view_native::config::{
@@ -149,127 +150,106 @@ impl From<&Cli> for Overrides {
     version = VERSION,
     disable_version_flag = true,
     about = "A modern terminal editor powered by Neovim",
-    after_help = "view's own flags (--tier, --theme, --panes, --single-grid, --detachable, \
-                  --session, --clean, --appname, \
-                  --config, --nvim-bin, --remote, ...) \
-                  must appear before the first argument meant for nvim: once a token does \
-                  not match one of view's flags, every remaining token, a later \
-                  view flag included, is forwarded to nvim verbatim.\n\n\
+    after_help = "Commands come first: a command is the first word after view, before any \
+                  flag.\n\n\
                   view doctor [config|engine|terminal|features|ai|media|browser|remote|variables] \
                   reports what view finds on this machine: the config, the editor, the \
                   terminal, the features in use, the agent, the media player, the browser, \
                   ssh and the environment variables view reads, each problem with the line \
-                  that fixes it. With --remote HOST it checks the editor on HOST. It exits 1 when there is \
-                  a problem, and `view doctor config` lists every key. The word doctor \
-                  comes first, and view's flags follow it, before or after the section \
-                  word. A file named doctor opens with view ./doctor or view -- doctor."
+                  that fixes it. With --remote HOST it checks the editor on HOST, and \
+                  view doctor config lists every key. The word doctor comes first, and \
+                  view's flags follow it, before or after the section word. A file named \
+                  doctor opens with view ./doctor or view -- doctor.\n\n\
+                  view's own flags (--tier, --theme, --panes, --single-grid, --detachable, \
+                  --session, --clean, --appname, --config, --nvim-bin, --remote, ...) \
+                  come before the first argument meant for nvim: from that argument on, \
+                  every word, a view flag included, is passed to the editor as typed.\n\n\
+                  Exit status: 2 when the command line is wrong, 1 when view refuses to \
+                  start or when view doctor or --print-caps finds a problem."
 )]
 struct Cli {
-    /// Path to the nvim binary (defaults to PATH lookup)
+    /// Run PATH as the editor, in place of the editor bundled with view or
+    /// `nvim` on PATH.
     ///
-    /// With `--remote`, this names the editor on the far side instead, and
-    /// is resolved against the remote user's own `PATH` rather than this
-    /// host's: a remote session runs no local nvim at all, so a value read
-    /// here as a local path would name a binary nothing ever executes. It
-    /// must be valid UTF-8 in that case, since the remote command line
-    /// crosses to the far side as text.
-    #[arg(long)]
+    /// With --remote, this names the editor program on the remote host,
+    /// looked up on that host's PATH, and has to be valid UTF-8.
+    #[arg(long, value_name = "PATH")]
     nvim_bin: Option<std::path::PathBuf>,
-    /// `[user@]host[:path]`, ssh's own syntax. Spawns the engine on `host`
-    /// over SSH instead of locally; `path` opens the same way a bare `view
-    /// path` would locally, defaulting to the remote `$HOME` when omitted --
-    /// matching plain `ssh host` + `nvim` with no arguments.
+    /// Run the editor on HOST over ssh and open PATH there, or the remote
+    /// home folder when PATH is left out.
     ///
-    /// The destination reaches the ssh client unparsed, so an alias from the
-    /// user's own `~/.ssh/config` resolves exactly as it does on their
-    /// command line. Only the first colon that follows the destination
-    /// separates it from the path, and colons inside a bracketed address
-    /// literal (`[2001:db8::1]:notes.md`) belong to the address.
+    /// HOST is passed to ssh as typed, so a name from your `~/.ssh/config`
+    /// works the way it does with ssh. The first colon after HOST starts
+    /// PATH, and colons inside brackets belong to an address
+    /// (`[2001:db8::1]:notes.md`). PATH is read on the remote host: a
+    /// relative path starts at the remote home folder.
     ///
-    /// `path` is passed to the remote editor exactly as typed, with no local
-    /// resolution: a relative path is relative to the remote login
-    /// directory, which is the only host where the question has an answer.
-    /// The file tree and the file picker list the folder `path` names, or
-    /// the folder holding the file it names, and the remote login directory
-    /// when no path is given. They stay there whatever `:cd` runs later,
-    /// and a later `--connect` to a session started this way lists the same
-    /// folder.
-    /// Every other file argument is opened there too -- a remote session
-    /// runs one editor, on the far side, and it can reach no file of this
-    /// host's. `--remote host:first.md second.md` opens both on `host`, with
-    /// `first.md` current.
+    /// The file tree and the file picker list the folder PATH names, or the
+    /// folder holding the file it names, and stay there whatever `:cd` runs
+    /// later. Every other file argument opens on the remote host too:
+    /// `--remote host:first.md second.md` opens both there, with `first.md`
+    /// current.
     ///
-    /// A connection that drops is reconnected on a doubling backoff, with the
-    /// attempt view is on named on screen while it waits, and the unsaved
-    /// work recovered from the remote editor's own swap file. After the last
-    /// attempt the session is handed back with the choice a dead engine has
-    /// always offered: restart, or quit.
+    /// A connection that drops is tried again, waiting longer each time,
+    /// with the attempt shown on screen and unsaved work recovered from the
+    /// editor's swap file. After the last attempt view offers a restart or
+    /// a quit.
     #[arg(
         long,
         value_name = "[USER@]HOST[:PATH]",
         conflicts_with_all = ["connect", "list", "kill"]
     )]
     remote: Option<String>,
-    /// Overrides the port `~/.ssh/config` would otherwise resolve for the
-    /// host `--remote`, `--connect HOST:NAME`, `--list HOST` or
-    /// `--kill HOST:NAME` names.
+    /// Connect to PORT on the host --remote, --connect HOST:NAME, --list HOST
+    /// or --kill HOST:NAME names, in place of the port `~/.ssh/config` gives.
     ///
-    /// Refused where no host is named.
+    /// Needs one of those flags to name a host.
     #[arg(long, value_name = "PORT")]
     ssh_port: Option<u16>,
-    /// `-o KEY=VALUE`, forwarded verbatim to the underlying `ssh`
-    /// invocation. Repeatable. The generic escape hatch for any SSH option
-    /// this flag set does not name directly -- `ProxyJump`, `IdentityFile`,
-    /// `ConnectTimeout`, and anything future.
+    /// Pass `-o KEY=VALUE` to ssh, such as `ProxyJump=bastion`, once for each
+    /// time the flag is given.
     ///
-    /// Refused where no host is named, as `--ssh-port` is. An entry naming
-    /// an option view sets for itself (`BatchMode`, `RequestTTY`, and `Port`
-    /// alongside `--ssh-port`) is refused rather than silently discarded:
-    /// view's own value leads on the command line and a client keeps the
-    /// first it obtains, so such an entry could never have taken effect.
+    /// Needs a host, as --ssh-port does. `BatchMode` and `RequestTTY` are
+    /// refused because view sets them itself, and so is `Port` beside
+    /// --ssh-port.
     #[arg(long, value_name = "KEY=VALUE")]
     ssh_opt: Vec<String>,
-    /// Override auto-detected terminal capabilities instead of probing
+    /// Draw at the capability level full, standard or basic, in place of
+    /// asking the terminal.
     #[arg(long)]
     tier: Option<TierArg>,
-    /// The colorscheme this session runs, as `:colorscheme` names it.
-    /// Absent derives view's own chrome from whatever the user's config
-    /// ended on, which is also what `auto` asks for.
+    /// Run the colorscheme NAME as `:colorscheme` names it, or `auto`, the
+    /// default, to follow the colorscheme your config sets.
     #[arg(long, value_name = "NAME")]
     theme: Option<String>,
-    /// How window layout is drawn for this session: `tiles` gives every
-    /// window a frame of view's own, `nvim` leaves the picture nvim paints
-    /// for itself, and `auto` reads the session the way an absent key does.
+    /// Draw windows as `tiles`, with a frame around each, as `nvim`, with the
+    /// editor's own borders, or as `auto`, the default, picked for this
+    /// terminal.
     #[arg(long, value_name = "MODE")]
     panes: Option<PanesArg>,
-    /// Attaches without `ext_multigrid`, so nvim composites its own window
-    /// layout into one grid. The triage flag for a layout view draws
-    /// differently than nvim would.
+    /// Draw every window into one grid, the way the editor draws them on its
+    /// own, to check whether a layout problem comes from view.
     #[arg(long)]
     single_grid: bool,
     #[command(flatten)]
     sessions: sessions::SessionArgs,
-    /// Reports the terminal capabilities this session resolved and where
-    /// they came from, the whole config registry and the desktop chord
-    /// modifier row, to stdout, and exits without opening a session.
-    /// `--tier` alone (without this flag) shows the one-line capability
-    /// notice inside the session it changed.
+    /// Print the reports `view doctor terminal` and `view doctor config`
+    /// print and exit, with status 1 when either finds a problem.
     #[arg(long)]
     print_caps: bool,
-    /// Spawns the bundled engine with no user config at all: `view.toml`,
-    /// every `VIEW_*` variable and `init.lua` are skipped, and every native
-    /// feature resolves to its own shipped default.
-    /// This is view's own triage tool, and asks for something different from
-    /// `nvim --clean`.
-    #[arg(long)]
+    /// Start with none of your config, skipping `view.toml`, `init.lua` and
+    /// every `VIEW_` variable but `VIEW_LOG` and `VIEW_REDRAW_LOG`.
+    ///
+    /// Cannot be combined with --config.
+    #[arg(long, conflicts_with = "config")]
     clean: bool,
-    /// Sets `NVIM_APPNAME` in the spawned engine's own environment, so it
-    /// reads `$XDG_CONFIG_HOME/<name>` instead of `$XDG_CONFIG_HOME/nvim`.
-    #[arg(long)]
+    /// Read the editor config in `$XDG_CONFIG_HOME/NAME` in place of
+    /// `$XDG_CONFIG_HOME/nvim`, by setting `NVIM_APPNAME` for the editor.
+    #[arg(long, value_name = "NAME")]
     appname: Option<String>,
-    /// An explicit `view.toml` path, replacing the one view would otherwise
-    /// resolve for this platform.
-    #[arg(long)]
+    /// Read the `view.toml` at PATH in place of the one in your config
+    /// folder, and refuse to start when nothing is there.
+    #[arg(long, value_name = "PATH")]
     config: Option<std::path::PathBuf>,
     /// Prints the system clipboard's current text for `register` ('+' or
     /// '*') to stdout and exits, bypassing the editor entirely. Exists for
@@ -286,22 +266,19 @@ struct Cli {
     /// is rendered to a user typing `--help`.
     #[arg(long, hide = true, conflicts_with = "remote")]
     print_clipboard: Option<char>,
-    /// Print version. Long form only: `-V` starts a verbose engine session,
-    /// the way it does for nvim itself.
+    /// Print the version. Long form only: `-V` is the editor's own verbose
+    /// flag.
     // declared by hand because that is the only way to drop the short form
     // clap's own generated version flag always carries: a bare `view -V`
     // must reach the engine as its `-V[N][file]`, not print a version string
     #[arg(long, action = clap::ArgAction::Version)]
     version: Option<bool>,
-    /// Everything not claimed by a flag above, forwarded to the engine
-    /// exactly as typed: `+42`, `-c 'set nu'`, `-R`, `-d`, `-O`, `-u NONE`,
-    /// file paths, `-` for stdin. Every nvim argument is accepted, including
-    /// ones this build has never heard of.
+    /// Open these files and pass these arguments to the editor as typed, such
+    /// as `+42`, `-c 'set nu'`, `-R`, `-d`, `-O`, `-u NONE`, or `-` to read
+    /// standard input.
     ///
-    /// Because this is a trailing var-arg, view's own long flags above must
-    /// appear before the first passthrough token on the command line --
-    /// once this field starts matching, it swallows every remaining token,
-    /// `--tier`/`--clean` included.
+    /// view's own flags come before the first of these: every word from
+    /// there on goes to the editor, `--tier` and `--clean` included.
     // `allow_hyphen_values` is what lets an nvim short flag like `-c` start
     // this catch-all instead of erroring as an unrecognized argument naming
     // view itself. Enumerating each nvim flag as an argument of view's own
@@ -350,17 +327,14 @@ fn print_clipboard(register: char) -> Result<()> {
 const RESERVED_SSH_OPTS: [(&str, &str); 2] = [
     (
         "BatchMode",
-        "view sets `BatchMode=yes` so a connection that needs a password or a \
-         host-key answer fails fast: an embedded editor owns the terminal and \
-         has none to spare for a prompt. Arrange the credential the connection \
-         needs, whether an agent, a key or a known_hosts entry, rather than re-arming \
-         a prompt nothing can answer",
+        "view sets BatchMode=yes, so a connection that would ask for a password \
+         or a host key fails at once. Set up an ssh agent, a key or a \
+         known_hosts entry for the host, and leave this option out",
     ),
     (
         "RequestTTY",
-        "view runs the client with `-T`, and the remote command's own standard \
-         input and output are the RPC channel this session talks to the editor \
-         over: a pty placed between them would rewrite those bytes in flight",
+        "view runs ssh with -T, because the session travels over the remote \
+         command's input and output. Leave this option out",
     ),
 ];
 
@@ -387,18 +361,13 @@ fn deny_inert_ssh_opts(cli: &Cli) -> Result<()> {
             .iter()
             .find(|(name, _)| key.eq_ignore_ascii_case(name))
         {
-            anyhow::bail!(
-                "`--ssh-opt {opt}` cannot take effect, and is refused \
-                 rather than accepted and discarded: {reason}."
-            );
+            anyhow::bail!("--ssh-opt {opt} cannot take effect: {reason}");
         }
         if key.eq_ignore_ascii_case("Port") {
             if let Some(port) = cli.ssh_port {
                 anyhow::bail!(
-                    "`--ssh-opt {opt}` and `--ssh-port {port}` both set \
-                     the port, and view's own `-p` leads the ssh command line, \
-                     so the client would keep {port} and discard this entry. \
-                     Set the port once, through either flag."
+                    "--ssh-opt {opt} and --ssh-port {port} both set the port. \
+                     Keep one of the two"
                 );
             }
         }
@@ -408,23 +377,29 @@ fn deny_inert_ssh_opts(cli: &Cli) -> Result<()> {
 
 /// Sets `--remote` to the host `--connect HOST:NAME`, `--list HOST` or
 /// `--kill HOST:NAME` names, so the session there is reached with the
-/// remote spec a launch on that host builds.
+/// remote spec a launch on that host builds, and refuses a command line that
+/// cannot run.
 ///
 /// # Errors
 ///
-/// `--ssh-port` or `--ssh-opt` where no host is named.
-fn name_far_host(cli: &mut Cli) -> Result<(), clap::Error> {
+/// The usage error, which exits 2: `--ssh-port` or `--ssh-opt` where no host
+/// is named, or a `--remote` combination [`deny_incoherent_remote`] refuses.
+fn check_command_line(cli: &mut Cli) -> Result<(), clap::Error> {
     if let Some(host) = cli.sessions.far_host() {
         cli.remote = Some(host.to_owned());
     }
+    let usage =
+        |kind, message: String| <Cli as clap::CommandFactory>::command().error(kind, message);
     if cli.remote.is_none() && (cli.ssh_port.is_some() || !cli.ssh_opt.is_empty()) {
-        return Err(<Cli as clap::CommandFactory>::command().error(
+        return Err(usage(
             clap::error::ErrorKind::MissingRequiredArgument,
             "--ssh-port and --ssh-opt need a host: --remote HOST, --connect HOST:NAME, \
-             --list HOST or --kill HOST:NAME",
+             --list HOST or --kill HOST:NAME"
+                .to_owned(),
         ));
     }
-    Ok(())
+    deny_incoherent_remote(cli)
+        .map_err(|err| usage(clap::error::ErrorKind::ArgumentConflict, format!("{err:#}")))
 }
 
 /// Refuses the `--remote` combinations that cannot be honoured, ahead of the
@@ -445,16 +420,12 @@ fn deny_incoherent_remote(cli: &Cli) -> Result<()> {
     deny_inert_ssh_opts(cli)?;
     if !stdin_operands(&cli.passthrough).is_empty() {
         anyhow::bail!(
-            "`--remote {remote}` and `-` (read piped stdin into the \
-             first buffer) cannot be combined: the ssh client's own standard \
-             input is already the RPC channel this session talks to the \
-             remote editor over, so there is no descriptor left to carry the \
-             piped content to the far side. Pipe into a local session \
-             (`... | view -`), or send the content over first (`... | ssh \
-             {} 'cat > /tmp/piped'`) and open it with `view --remote {}`.",
+            "--remote {remote} cannot read standard input (-): ssh's own input \
+             carries the session. Copy the input to the host first and open the \
+             copy: ... | ssh {} 'cat > piped.txt' && view --remote {}",
             local_word(split_remote_target(remote).destination),
             local_word(&format!(
-                "{}:/tmp/piped",
+                "{}:piped.txt",
                 split_remote_target(remote).destination
             ))
         );
@@ -462,12 +433,10 @@ fn deny_incoherent_remote(cli: &Cli) -> Result<()> {
     if let Some(bin) = &cli.nvim_bin {
         if bin.to_str().is_none() {
             anyhow::bail!(
-                "`--nvim-bin {}` is not valid UTF-8, and `--remote \
-                 {remote}` sends the editor's name to the far side as text: \
-                 an ssh command line carries no encoding a byte sequence \
-                 like this survives. Name the remote editor with a UTF-8 \
-                 path, or drop --nvim-bin to run the `nvim` on the remote \
-                 PATH.",
+                "--nvim-bin {} is not valid UTF-8, and --remote {remote} sends \
+                 the editor's name to the remote host as text. Name the remote \
+                 editor with a UTF-8 path, or leave --nvim-bin out to run nvim \
+                 from the remote PATH",
                 bin.display()
             );
         }
@@ -681,13 +650,8 @@ fn deny_piped_stdin_relay(passthrough: &[std::ffi::OsString], piped: bool) -> Re
     let wants_stdin = !stdin_operands(passthrough).is_empty();
     if wants_stdin && piped {
         anyhow::bail!(
-            "`-` (read piped stdin into the first buffer) is not \
-             supported on this platform yet: nvim's own fd 0 here is \
-             already the --embed RPC channel this process spawns it over, \
-             and there is no relay mechanism to give nvim a separate \
-             descriptor for the caller's own piped content the way the \
-             Unix build does. Redirect the piped content to a file and \
-             open that instead."
+            "- (read standard input) cannot read piped input on this \
+             platform. Write the input to a file and open the file"
         );
     }
     Ok(())
@@ -736,34 +700,24 @@ fn resolve_session_config(cli: &Cli, file: &ViewConfig) -> ResolvedConfig {
     view_native::config::resolve(file, &flags)
 }
 
-/// Reads every table `view-native` owns out of `config_path`, once, ahead
-/// of the spawn whose own editor is one of the answers the file is a layer
-/// of, and ahead of the attach that the `[native]` answers decide the
-/// `ext_*` set for.
+/// Reads `config_path` for both of its loaders through
+/// [`config_file::load`], once, ahead of the spawn whose own editor is one
+/// of the answers the file is a layer of, and ahead of the attach that the
+/// `[native]` answers decide the `ext_*` set for.
 ///
-/// A config that cannot be read or parsed falls back to every default and
-/// hands the error back rather than reporting it: this runs before the
-/// terminal, the model and the effect executor exist, and the user is told
-/// by [`note_unread_config`] once they do. Falling back rather than
-/// refusing to start matches the loader's own contract that an absent file
-/// is the full experience -- an editor does not decline to open a file over
-/// a typo in an optional table -- but the user is told, because a silently
-/// ignored `picker = false` is a feature they turned off still taking their
-/// keys.
+/// A file that cannot be read, or that holds a value of the wrong type, is
+/// set aside whole: every table falls back to its default and the error is
+/// handed back, since this runs before the terminal, the model and the
+/// effect executor exist, and [`note_unread_config`] tells the user once
+/// they do. A name no loader reads is skipped and reported, and the rest of
+/// the file applies.
 ///
-/// The fallback is deliberately the *full* set of surfaces, not the safest
-/// one: a mistyped table must not also cost the user the palette and the
-/// message overlay, which is what a fail-closed answer here would do.
+/// The fallback is the full set of surfaces, so a mistyped value does not
+/// also cost the user the palette and the message overlay.
 fn load_view_config(
     config_path: Option<&std::path::Path>,
-) -> (
-    view_native::config::ViewConfig,
-    Option<view_native::config::NativeConfigError>,
-) {
-    match view_native::config::ViewConfig::load(config_path) {
-        Ok(file) => (file, None),
-        Err(err) => (view_native::config::ViewConfig::defaults(), Some(err)),
-    }
+) -> (view_native::config::ViewConfig, Option<config_file::Unused>) {
+    config_file::load(config_path)
 }
 
 /// What a `view.toml` that could not be read owes the user, raised the
@@ -772,22 +726,15 @@ fn load_view_config(
 /// A notice rather than a stderr write: by the time this runs the terminal
 /// is in raw mode behind the alternate screen, where a bare stderr line is
 /// invisible at best (see `TerminalGuard`'s doc comment).
-fn note_unread_config(
-    err: &view_native::config::NativeConfigError,
-    model: &mut Model,
-    notices: &mut Vec<Effect>,
-) {
-    vlog::log_with("native", || format!("config unreadable: {err}"));
+fn note_unread_config(err: &config_file::Unused, model: &mut Model, notices: &mut Vec<Effect>) {
+    vlog::log_with("native", || format!("config unreadable: {}", err.error));
     model.dirty = true;
     // the surfaces attached below are the fail-open default, not an answer
     // to what this user wrote, so nothing may later tell them to write a
     // `[native]` line they may already have written -- see
     // `Model::config_was_read`
     model.note_config_unread();
-    notices.extend(model.engine.record_native_notice(
-        format!("view: {err}; every native feature stays at its default this session"),
-        false,
-    ));
+    notices.extend(model.engine.record_native_notice(err.notice(), false));
 }
 
 /// The agent `ai`, `[ai]` as [`seed_ai_enabled`] resolved it, names, or
@@ -799,8 +746,8 @@ pub(crate) fn ai_agent(ai: &Result<view_ai::AiConfig, String>) -> view_ai::Agent
     )
 }
 
-/// Resolves `[ai]` from `view.toml` into `model.ai_enabled` and the width
-/// the panel opens at (`model.ai_panel_width_pct`). Returns the notices a
+/// Resolves `[ai]` from `view.toml` into `model.ai_enabled`, and copies
+/// the agent surface's resolved size to `model.ai_panel_width_pct`. Returns the notices a
 /// broken config owes the user, and `[ai]` as it resolved or why it could
 /// not be read, on one line. `ai_worker::AiWorker` and `:View doctor` are
 /// both built from this one resolution, so the two read the same
@@ -829,29 +776,11 @@ fn seed_ai_enabled(
         Ok(cfg) => {
             model.ai_enabled = cfg.enabled();
             model.fleet_mut().set_enabled(cfg.fleet());
-            model.ai_panel_width_pct = cfg.panel_width();
-            // `view-native` cannot fold `[ai] panel_width` into the
-            // agent's own `SurfaceLayout` -- `[ai]` is `view-ai`'s table,
-            // and the two crates never name each other -- so the one place
-            // both numbers can agree is here, where both are already in
-            // hand. Without this the overlay draws `cfg.panel_width()` and
-            // a windowed open still asks for whatever `[ui.surfaces.agent]
-            // size` alone resolved to.
-            let agent_layout = model.surfaces.layout(NativeSurface::Agent);
-            model.surfaces.set_layout(
-                NativeSurface::Agent,
-                SurfaceLayout::new(
-                    agent_layout.placement,
-                    agent_layout.anchor,
-                    cfg.panel_width(),
-                ),
-            );
+            // the overlay draw reads its own width, and the resolved
+            // `[ui.surfaces.agent] size` is the one answer both placements use
+            model.ai_panel_width_pct = model.surfaces.layout(NativeSurface::Agent).size;
             model.ai_review_open_target = cfg.review_open_target();
-            // a width or an open target that could not be read never fails
-            // the table (see `resolve_panel_width`): failing it here would
-            // answer a mistyped percentage by turning the agent off for
-            // the run
-            let effects = [cfg.panel_width_notice(), cfg.review_open_target_notice()]
+            let effects = [cfg.review_open_target_notice()]
                 .into_iter()
                 .flatten()
                 .map(str::to_string)
@@ -866,9 +795,15 @@ fn seed_ai_enabled(
         Err(err) => {
             model.ai_enabled = false;
             let effects = model.engine.record_native_notice(
-                format!(
-                    "view: could not read [ai] from view.toml ({err}); the AI agent panel is disabled this run"
-                ),
+                {
+                    let file = config_path
+                        .map_or_else(|| "view.toml".to_owned(), |path| path.display().to_string());
+                    format!(
+                        "The agent panel is off this session, because [ai] in {file} could not \
+                         be read: {}. Correct the value it names under [ai] in {file}.",
+                        doctor::facts::ai_error_line(&err)
+                    )
+                },
                 false,
             );
             (effects, Err(doctor::facts::ai_error_line(&err)))
@@ -876,96 +811,32 @@ fn seed_ai_enabled(
     }
 }
 
-/// The capability line for a session that asked to see it, or `None` for
-/// one that did not.
-///
-/// The same facts the `"startup"` `VIEW_LOG` line carries, phrased for a
-/// user rather than a log reader: a session is normally silent about its
-/// own capabilities, and asks for this either outright (`--print-caps`) or
-/// by overriding them, whose whole point is to change what this would have
-/// said. The override is the *resolved* `[ui] tier` rather than the flag,
-/// so a session that named its tier in the environment is shown what it
-/// got exactly like one that named it on the command line -- and is told
-/// which of the three layers named it, which is the half a user needs to
-/// go and change it.
-///
-/// `--print-caps` owes more than the tier override does: every key this
-/// build resolves, from [`ResolvedConfig::held_rows`], plus the one row
-/// `held_rows` cannot answer on its own -- `keys.desktop_modifier`, whose real
-/// value needs the terminal's own kitty keyboard protocol probe this
-/// function is the first caller to hold. A key the run puts back on its
-/// default prints that default, and the notice saying why follows the
-/// rows. `ai` is whether the agent panel is on, whose keys a collision
-/// counts, and `fleet` whether its fleet keys are held beside them.
-fn caps_notice(
-    cli: &Cli,
-    resolved: &ResolvedConfig,
-    caps: TermCaps,
-    source: CapsSource,
-    ai: bool,
-    fleet: bool,
-) -> Option<String> {
+/// The capability line for a session whose `[ui] tier` a flag, a variable
+/// or the file set, naming which of the three set it, or `None` for one
+/// whose terminal was asked. `--print-caps` prints the doctor's report
+/// instead.
+fn caps_notice(resolved: &ResolvedConfig, caps: TermCaps, source: CapsSource) -> Option<String> {
     let tier = &resolved.ui.tier;
-    (cli.print_caps || tier.value.is_some()).then(|| {
-        // rendered from the capability register, so the line a user reads
-        // and the table the build enforces are one thing: a capability that
-        // gains a row is printed here with no edit, and one printed here
-        // without a row cannot exist
-        let capability_line = format!(
-            "view: terminal capabilities: tier={:?} {} ({})",
+    tier.value.is_some().then(|| {
+        format!(
+            "Terminal capabilities: tier={:?} {} ({}).",
             caps.tier,
             view_tui::tiers::resolved(&caps),
             caps_source_label(source, tier.source)
-        );
-        if !cli.print_caps {
-            return capability_line;
-        }
-        let (held, notices) = doctor::facts::held_rows(resolved, caps.kitty_kbd, ai, fleet);
-        let rows: Vec<(String, String, &'static str)> = held
-            .into_iter()
-            .map(|row| (row.name, row.value, row.source.label()))
-            .collect();
-        let key_width = rows.iter().map(|(key, _, _)| key.len()).max().unwrap_or(0);
-        let value_width = rows
-            .iter()
-            .map(|(_, value, _)| value.len())
-            .max()
-            .unwrap_or(0);
-        let mut lines = vec![capability_line];
-        for (key, value, label) in rows {
-            lines.push(format!("{key:key_width$} {value:value_width$} {label}"));
-        }
-        lines.extend(notices);
-        lines.join("\n")
+        )
     })
 }
 
-/// `--print-caps`: resolves the terminal's own capabilities and exits,
-/// touching nothing an editing session needs -- no engine spawn, no shell
-/// frame, no alternate screen, nothing painted before the table itself
-/// reaches stdout. The report reads the terminal alone through
-/// [`Term::init_bare`] and [`Term::settle_probe`], the capability-detection
-/// half of the two calls the ordinary startup path makes through
-/// [`Term::init`], called here on their own.
+/// `--print-caps`: the doctor's terminal and config reports, then the
+/// process exits with their status. Nothing an editing session needs runs:
+/// no engine spawn, no alternate screen.
 fn print_caps_and_exit(
     cli: &Cli,
     resolved: &ResolvedConfig,
-    config_path: &Option<std::path::PathBuf>,
-) -> Result<()> {
-    // `[ai]` is resolved by the crate that owns it, the same way a session
-    // seeds it, so the report counts the agent panel's keys exactly when
-    // the session would
-    let (ai, fleet) = view_ai::AiConfig::resolve(config_path.as_deref(), cli.clean)
-        .map_or((false, false), |cfg| (cfg.enabled(), cfg.fleet()));
-    let (caps, source) = doctor::facts::probe_terminal(resolved.ui.tier.value.map(Tier::from))?;
-    // `caps_notice` answers `None` only when neither `cli.print_caps` nor a
-    // tier override is set, and `cli.print_caps` is this function's own
-    // reason for running -- the fallback line covers the branch the type
-    // still requires without asserting the one this call site never sees.
-    let report = caps_notice(cli, resolved, caps, source, ai, fleet)
-        .unwrap_or_else(|| String::from("view: terminal capabilities: unavailable"));
-    println!("{}", view_core::printable::clean_lines(&report));
-    std::process::exit(0);
+    config_path: Option<&std::path::Path>,
+    config_error: Option<&config_file::Unused>,
+) -> ! {
+    std::process::exit(doctor::print_caps(cli, resolved, config_path, config_error))
 }
 
 /// Where the capabilities came from, with an override named down to the
@@ -1070,11 +941,10 @@ fn start() -> Result<()> {
     }
     let mut cli = Cli::parse_from(args);
     cli.sessions.return_dashed_values(&mut cli.passthrough);
-    name_far_host(&mut cli).unwrap_or_else(|err| err.exit());
+    check_command_line(&mut cli).unwrap_or_else(|err| err.exit());
     if let Some(register) = cli.print_clipboard {
         return print_clipboard(register);
     }
-    deny_incoherent_remote(&cli)?;
     // read and resolved ahead of the spawn, not after it: the editor the
     // child runs is one of the keys the chain answers, so every layer has
     // to be in hand before there is a child. One file read of a few
@@ -1082,6 +952,12 @@ fn start() -> Result<()> {
     // for it, both far below the first-paint budget the spawn itself
     // dominates
     let config_path = resolve_config_path(&cli);
+    if let Some(path) = config_file::named_and_missing(&cli) {
+        anyhow::bail!(
+            "no config file at {}; create it, or name a file that exists with --config",
+            path.display()
+        );
+    }
     let (file, config_error) = load_view_config(config_path.as_deref());
     let resolved = resolve_session_config(&cli, &file);
     // the one value the operand split and the model both read, so a path
@@ -1090,13 +966,20 @@ fn start() -> Result<()> {
     // out of the passthrough before anything reads it, so neither the spawn
     // nor a restart's replay hands nvim a file view opens itself
     let opens = open_args::take_opens(&mut cli.passthrough, cli.remote.is_some(), &open);
+    // a refusal at run time, exit 1: whether `-` can be read depends on what
+    // standard input is, which no command line decides
     deny_unsupported_stdin_relay(&cli.passthrough)?;
     // ahead of every step below that exists to run an editing session: the
     // report reads the terminal alone, and running the engine spawn and the
     // shell frame around it only to throw both away was the flash and the
     // spawn a diagnostic flag never asked for.
     if cli.print_caps {
-        return print_caps_and_exit(&cli, &resolved, &config_path);
+        print_caps_and_exit(
+            &cli,
+            &resolved,
+            config_path.as_deref(),
+            config_error.as_ref(),
+        );
     }
     let cfg = engine_config(&cli, &resolved.engine);
     if let Some(code) = sessions::run_command(&cli.sessions, &cfg) {
@@ -1351,6 +1234,12 @@ fn start() -> Result<()> {
     if let Some(err) = &config_error {
         note_unread_config(err, &mut model, &mut pre_executor_effects);
     }
+    let read = config_path
+        .as_deref()
+        .map_or_else(String::new, |path| path.display().to_string());
+    if let Some(notice) = view_native::config::unknown_names_notice(file.unknown_names(), &read) {
+        pre_executor_effects.extend(model.engine.record_native_notice(notice, false));
+    }
     // same point, same reason, one layer up: a `VIEW_*` view could not read
     // was resolved past before the terminal existed, and this is the first
     // place there is a model to say so on
@@ -1404,8 +1293,9 @@ fn start() -> Result<()> {
         Err(err) => {
             pre_executor_effects.extend(model.engine.record_native_notice(
                 format!(
-                    "view: could not read the AI trust store ({err}); this project will be \
-                     asked to trust AI agent access again this run"
+                    "This project is asked again this session whether to trust AI agents, \
+                     because the trust store could not be read: {err}. Make that file \
+                     readable."
                 ),
                 false,
             ));
@@ -1416,8 +1306,9 @@ fn start() -> Result<()> {
     // choice, so cold start can already paint last session's colors --
     // last session under *this* colorscheme's -- before nvim answers
     // `ui_attach` with its own `default_colors_set`
+    // a file one loader could not use is used by neither
     let (ai_seed_effects, ai) = seed_ai_enabled(
-        config_path.as_deref(),
+        config_path.as_deref().filter(|_| config_error.is_none()),
         cli.clean,
         &|name| std::env::var(name).ok(),
         &mut model,
@@ -1461,10 +1352,15 @@ fn start() -> Result<()> {
         // is nothing to warn about
         None if cli.clean => {}
         None => {
-            pre_executor_effects.extend(model.engine.record_native_notice(
-                "view: cannot resolve a config path (no XDG_CONFIG_HOME, HOME, or APPDATA set); theme cache disabled this run".to_string(),
-                false,
-            ));
+            pre_executor_effects.extend(
+                model.engine.record_native_notice(
+                    "The theme cache is off this session, because none of XDG_CONFIG_HOME, HOME \
+                 and APPDATA is set to put it under. Set HOME, or name a config file with \
+                 --config."
+                        .to_string(),
+                    false,
+                ),
+            );
         }
     }
 
@@ -1503,20 +1399,8 @@ fn start() -> Result<()> {
         )
     });
     // a message, not a write: this runs with the alternate screen up, where
-    // a bare stderr line is invisible until teardown scrolls it back --
-    // which is where the unconditional capability line used to surface,
-    // long after the session it described. `cli.print_caps` is always false
-    // here: that flag's own report is printed and the process exits before
-    // any of this runs (see `print_caps_and_exit`), so `caps_notice` only
-    // ever answers its other case, the one-line `--tier` override notice.
-    if let Some(notice) = caps_notice(
-        &cli,
-        &resolved,
-        model.caps,
-        term.caps_source(),
-        model.ai_enabled,
-        model.fleet().is_enabled(),
-    ) {
+    // a bare stderr line is invisible until teardown scrolls it back
+    if let Some(notice) = caps_notice(&resolved, model.caps, term.caps_source()) {
         pre_executor_effects.extend(model.engine.record_native_notice(notice, false));
     }
 
@@ -1881,8 +1765,7 @@ mod tests {
     fn held_rows(
         resolved: &ResolvedConfig,
     ) -> Vec<(&'static view_native::config::ConfigKey, String, Source)> {
-        let alt = view_core::native::chords::DesktopModifier::Alt;
-        resolved.held_rows(alt, true, true, None).0
+        resolved.held_rows(None, true, true, None).0
     }
 
     /// [`super::engine_config`] for a command line alone, resolved the
@@ -2367,9 +2250,9 @@ mod tests {
     /// with its status, so a launch passes it by.
     ///
     /// `print_caps_and_exit` is the eighth, and it is the one entry here
-    /// that is never followed by a spawn at all: `--print-caps` answers
-    /// from the terminal alone and exits the process before `engine_config`
-    /// even runs, so there is no startup for it to be ahead of.
+    /// that is never followed by a spawn at all: `--print-caps` prints the
+    /// doctor's report and exits the process before `engine_config` even
+    /// runs, so there is no startup for it to be ahead of.
     ///
     /// `panic_report::install` stands beside `vlog::init` and costs one
     /// environment read and a hook: a panic on any thread from here on is
@@ -2417,13 +2300,17 @@ mod tests {
                 "return_dashed_values",
                 // a host `--connect`, `--list` or `--kill` names is the
                 // `--remote` the spec below is built from
-                "name_far_host",
+                "check_command_line",
                 "unwrap_or_else",
                 "exit",
                 "Some",
                 "print_clipboard",
-                "deny_incoherent_remote",
                 "resolve_config_path",
+                // a `--config` path that is not there is refused here, one
+                // metadata read before the file read below
+                "Some",
+                "config_file::named_and_missing",
+                "display",
                 "load_view_config",
                 "as_deref",
                 "resolve_session_config",
@@ -2432,6 +2319,8 @@ mod tests {
                 "is_some",
                 "deny_unsupported_stdin_relay",
                 "print_caps_and_exit",
+                "as_deref",
+                "as_ref",
                 "engine_config",
                 // `--list` and `--kill` run no engine, and return at once
                 // without either
@@ -2862,138 +2751,15 @@ mod tests {
     }
 
     #[test]
-    fn print_caps_flag_emits_exactly_one_notice() {
-        let mut model = Model::new();
-        let cli = Cli::parse_from(["view", "--print-caps"]);
-        let notice = caps_notice(
-            &cli,
-            &resolved_for(&cli),
-            model.caps,
-            CapsSource::Probed,
-            true,
-            true,
-        )
-        .expect("--print-caps asks for the capability line");
-        assert!(
-            notice.contains("tier=") && notice.contains("(probed)"),
-            "the notice must carry the tier and where it came from, got {notice:?}"
-        );
-        model.engine.record_native_notice(notice, false);
-        assert_eq!(
-            model.engine.messages.entries.len(),
-            1,
-            "a session that asked for the capability line gets it once, got {:?}",
-            model.engine.messages.entries
-        );
-
-        // the second way to ask: `--tier` changes what this line would have
-        // said, so the session that overrides is shown what it got on this
-        // one line; `--print-caps` prints the full table
+    fn a_tier_override_emits_one_line_naming_the_layer() {
+        let model = Model::new();
         let cli = Cli::parse_from(["view", "--tier", "basic"]);
-        let overridden = caps_notice(
-            &cli,
-            &resolved_for(&cli),
-            model.caps,
-            CapsSource::Override,
-            true,
-            true,
-        )
-        .expect("--tier implies the capability line");
+        let overridden = caps_notice(&resolved_for(&cli), model.caps, CapsSource::Override)
+            .expect("--tier implies the capability line");
         assert!(
-            overridden.contains("(--tier flag)"),
-            "an overridden session is told which layer overrode it, got {overridden:?}"
+            overridden.contains("(--tier flag)") && !overridden.contains('\n'),
+            "{overridden:?}"
         );
-        assert!(
-            !overridden.contains('\n'),
-            "the tier-override notice is one message line, got {overridden:?}"
-        );
-    }
-
-    /// `--print-caps` owes the whole registry beyond the one tier line: every
-    /// row [`ResolvedConfig::held_rows`] answers, plus the `keys.desktop_modifier`
-    /// row that needs this session's own kitty keyboard protocol probe to
-    /// answer at all.
-    #[test]
-    fn print_caps_prints_every_resolved_row_and_the_modifier_row() {
-        let cli = Cli::parse_from(["view", "--print-caps"]);
-        let resolved = resolved_for(&cli);
-        let mut caps = Model::new().caps;
-        caps.kitty_kbd = true;
-        let notice = caps_notice(&cli, &resolved, caps, CapsSource::Probed, true, true)
-            .expect("--print-caps asks for the capability line");
-        for (key, _, _) in held_rows(&resolved) {
-            let needle = format!("{}.{}", key.table, key.key);
-            assert!(
-                notice.contains(&needle),
-                "{needle} is missing from the printed table:\n{notice}"
-            );
-        }
-        assert!(
-            notice.contains("keys.desktop_modifier"),
-            "the modifier row, which rows() cannot answer on its own, is missing:\n{notice}"
-        );
-        assert!(
-            notice.contains("super (kitty keyboard protocol)"),
-            "the modifier row's own answer, from this session's probe, is missing:\n{notice}"
-        );
-    }
-
-    /// A `[keys]` row the run puts back on its default prints that default,
-    /// with the collision's notice under the rows.
-    #[test]
-    fn print_caps_shows_a_key_put_back_as_the_default_the_run_holds() {
-        let cli = Cli::parse_from(["view", "--print-caps"]);
-        let file = ViewConfig::from_toml_str(
-            "[dvr]\nenabled = true\n\n[keys]\ndvr_scrub = \"<leader>ug\"\n",
-        )
-        .expect("the fixture must parse");
-        let resolved = view_native::config::resolve_with(&file, &Overrides::from(&cli), &|_| None);
-        let notice = caps_notice(
-            &cli,
-            &resolved,
-            Model::new().caps,
-            CapsSource::Probed,
-            true,
-            true,
-        )
-        .expect("--print-caps asks for the capability line");
-        let row = notice
-            .lines()
-            .find(|line| line.starts_with("keys.dvr_scrub "))
-            .expect("the row is printed");
-        assert!(row.contains("<leader>fv"), "{notice}");
-        assert!(row.ends_with(Source::Derived.label()), "{notice}");
-        let last = notice.lines().last().unwrap_or_default();
-        assert!(
-            last.contains("dvr_scrub = \"<leader>ug\" is the key `ui gaps` already holds"),
-            "{notice}"
-        );
-    }
-
-    /// The fleet's key collides only while the fleet is on, so the report
-    /// puts a row moved onto it back exactly when the session would.
-    #[test]
-    fn print_caps_counts_the_fleet_key_only_while_the_fleet_is_on() {
-        let cli = Cli::parse_from(["view", "--print-caps"]);
-        let file = ViewConfig::from_toml_str("[keys]\ntoggle_gaps = \"<leader>an\"\n")
-            .expect("the fixture must parse");
-        let resolved = view_native::config::resolve_with(&file, &Overrides::from(&cli), &|_| None);
-        for (fleet, held) in [(true, "<leader>ug"), (false, "<leader>an")] {
-            let notice = caps_notice(
-                &cli,
-                &resolved,
-                Model::new().caps,
-                CapsSource::Probed,
-                true,
-                fleet,
-            )
-            .expect("--print-caps asks for the capability line");
-            let row = notice
-                .lines()
-                .find(|line| line.starts_with("keys.toggle_gaps "))
-                .expect("the row is printed");
-            assert!(row.contains(held), "fleet {fleet}: {notice}");
-        }
     }
 
     /// A tier override names the layer that set it, not the fact that one
@@ -3009,34 +2775,11 @@ mod tests {
             &Overrides::from(&cli),
             &|name| (name == "VIEW_UI_TIER").then(|| "basic".to_string()),
         );
-        let notice = caps_notice(
-            &cli,
-            &from_env,
-            model.caps,
-            view_tui::tiers::CapsSource::Override,
-            true,
-            true,
-        )
-        .expect("a resolved tier implies the capability line");
+        let notice = caps_notice(&from_env, model.caps, CapsSource::Override)
+            .expect("a resolved tier implies the capability line");
         assert!(
             notice.contains("(VIEW_UI_TIER)"),
             "an environment override must name the variable, got {notice:?}"
-        );
-
-        // and a probed session says what it always said: the layer only
-        // stands in for the word `override`, never for `probed`
-        let probed = caps_notice(
-            &Cli::parse_from(["view", "--print-caps"]),
-            &from_env,
-            model.caps,
-            view_tui::tiers::CapsSource::Probed,
-            true,
-            true,
-        )
-        .expect("--print-caps asks for the capability line");
-        assert!(
-            probed.contains("(probed)"),
-            "capabilities that were probed are still probed, got {probed:?}"
         );
     }
 
@@ -3092,17 +2835,9 @@ mod tests {
 
     #[test]
     fn flags_after_the_word_doctor_are_views_own() {
-        let (cli, part) = doctor_line(&[
-            "--nvim-bin",
-            "/nope",
-            "--clean",
-            "--config",
-            "/c/view.toml",
-            "engine",
-        ])
-        .unwrap();
+        let (cli, part) =
+            doctor_line(&["--nvim-bin", "/nope", "--config", "/c/view.toml", "engine"]).unwrap();
         assert_eq!(cli.nvim_bin, Some(std::path::PathBuf::from("/nope")));
-        assert!(cli.clean);
         assert_eq!(cli.config, Some(std::path::PathBuf::from("/c/view.toml")));
         assert_eq!(part, Some(doctor::Part::Engine));
         assert!(cli.passthrough.is_empty(), "{:?}", cli.passthrough);
@@ -3209,24 +2944,84 @@ mod tests {
             "{help}"
         );
         assert!(help.contains("view ./doctor or view -- doctor."), "{help}");
+        assert!(
+            help.contains("Commands come first: a command is the first word after view"),
+            "{help}"
+        );
+        assert!(
+            help.contains(
+                "Exit status: 2 when the command line is wrong, 1 when view refuses to start \
+                 or when view doctor or --print-caps finds a problem."
+            ),
+            "{help}"
+        );
+    }
+
+    /// Every flag's help opens with the imperative verb of what it does, and
+    /// --connect names each target it takes.
+    #[test]
+    fn every_flag_help_opens_with_an_imperative_verb() {
+        const VERBS: [&str; 11] = [
+            "Run", "Connect", "Pass", "Draw", "Print", "Start", "Read", "Attach", "List", "Stop",
+            "Discard",
+        ];
+        let command = <Cli as clap::CommandFactory>::command();
+        for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+            let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
+            let first = help.split_whitespace().next().unwrap_or_default();
+            if arg.get_id() == "passthrough" {
+                assert_eq!(first, "Open", "{help}");
+                continue;
+            }
+            assert!(VERBS.contains(&first), "--{}: {help}", arg.get_id());
+        }
+        let connect = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "connect")
+            .and_then(|arg| {
+                arg.get_long_help()
+                    .or(arg.get_help())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_default();
+        assert!(
+            connect.contains("`HOST:NAME`") && connect.contains("`HOST:`"),
+            "{connect}"
+        );
+    }
+
+    /// A wrong command line is a usage error with status 2, whichever check
+    /// finds it; a refusal at run time is status 1.
+    #[test]
+    fn every_wrong_command_line_is_a_usage_error() {
+        for args in [
+            &["view", "--ssh-port", "22"][..],
+            &["view", "--remote", "h", "--ssh-opt", "BatchMode=no"],
+            &["view", "--remote", ""],
+            &["view", "--remote", "-oProxyCommand=x"],
+            &["view", "--remote", "h", "-"],
+            &[
+                "view",
+                "--remote",
+                "h",
+                "--ssh-opt",
+                "Port=2",
+                "--ssh-port",
+                "3",
+            ],
+        ] {
+            let mut cli = Cli::parse_from(args);
+            let err = check_command_line(&mut cli).map(|_| ()).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{args:?}: {err}");
+            assert!(err.to_string().starts_with("error: "), "{args:?}: {err}");
+        }
     }
 
     #[test]
-    fn print_caps_is_silent_without_the_flag() {
-        let model = Model::new();
+    fn an_asked_terminal_raises_no_capability_line() {
         let cli = Cli::parse_from(["view", "notes.md"]);
-        let notice = caps_notice(
-            &cli,
-            &resolved_for(&cli),
-            model.caps,
-            CapsSource::Probed,
-            true,
-            true,
-        );
-        assert!(
-            notice.is_none(),
-            "an ordinary session says nothing about its own capabilities, got {notice:?}"
-        );
+        let notice = caps_notice(&resolved_for(&cli), Model::new().caps, CapsSource::Probed);
+        assert!(notice.is_none(), "{notice:?}");
     }
 
     #[test]
@@ -3307,7 +3102,7 @@ mod tests {
         );
         let shown = format!("{:?}", model.engine.messages.entries);
         assert!(
-            shown.contains("every native feature stays at its default this session"),
+            shown.contains("Every key in it is at its default this session, and flags and VIEW_ variables still apply."),
             "and told what that cost them: {shown}"
         );
         assert!(
@@ -3320,13 +3115,12 @@ mod tests {
     }
 
     #[test]
-    fn clean_forces_no_config_path_even_when_config_is_also_given() {
-        let cli = Cli::parse_from(["view", "--clean", "--config", "./off.toml"]);
-        assert_eq!(
-            resolve_config_path(&cli),
-            None,
-            "--clean means no user config at all, overriding --config"
-        );
+    fn clean_and_config_together_are_a_usage_error() {
+        let err = Cli::try_parse_from(["view", "--clean", "--config", "./off.toml"])
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(err.exit_code(), 2, "{err}");
+        assert!(err.to_string().contains("--config"), "{err}");
     }
 
     #[test]
@@ -3525,12 +3319,12 @@ mod tests {
     #[test]
     fn a_reattach_to_a_far_session_is_a_remote_session_rooted_at_its_editor() {
         let mut cli = Cli::try_parse_from(["view", "--connect", "devbox:work"]).unwrap();
-        name_far_host(&mut cli).unwrap();
+        check_command_line(&mut cli).unwrap();
         assert_eq!(pill_host(cli.remote.as_deref()).as_deref(), Some("devbox"));
         assert_eq!(remote_root(cli.remote.as_deref()), None);
 
         let mut local = Cli::try_parse_from(["view", "--connect", "work"]).unwrap();
-        name_far_host(&mut local).unwrap();
+        check_command_line(&mut local).unwrap();
         assert_eq!(pill_host(local.remote.as_deref()), None);
     }
 
@@ -3720,7 +3514,7 @@ mod tests {
             &["view", "--ssh-port", "2222", "--session", "work"],
         ] {
             let mut cli = Cli::try_parse_from(argv.iter().copied()).unwrap();
-            let err = name_far_host(&mut cli)
+            let err = check_command_line(&mut cli)
                 .err()
                 .ok_or_else(|| format!("{argv:?} was accepted with no host to apply it to"))
                 .unwrap();
@@ -3755,7 +3549,7 @@ mod tests {
             argv.extend_from_slice(flags);
             argv.extend(["--ssh-port", "2222", "--ssh-opt", "ProxyJump=bastion"]);
             let mut cli = Cli::try_parse_from(&argv).unwrap();
-            name_far_host(&mut cli).unwrap();
+            check_command_line(&mut cli).unwrap();
             assert_eq!(engine_config(&cli).remote(), Some(&launched), "{argv:?}");
         }
         for argv in [
@@ -4004,7 +3798,12 @@ mod tests {
         let err = deny_incoherent_remote(&cli)
             .expect_err("a remote session has no descriptor to carry piped content");
         let text = err.to_string();
-        for expected in ["--remote", "prod-box", "`-`", "| view -"] {
+        for expected in [
+            "--remote",
+            "prod-box",
+            "(-)",
+            "view --remote prod-box:piped.txt",
+        ] {
             assert!(
                 text.contains(expected),
                 "the refusal must name {expected}, got: {text}"
@@ -4022,9 +3821,9 @@ mod tests {
             .expect_err("a remote session has no descriptor to carry piped content")
             .to_string();
         let (host, target) = if cfg!(windows) {
-            ("ssh 'a,b' 'cat", "view --remote 'a,b:/tmp/piped'")
+            ("ssh 'a,b' 'cat", "view --remote 'a,b:piped.txt'")
         } else {
-            ("ssh a,b 'cat", "view --remote a,b:/tmp/piped")
+            ("ssh a,b 'cat", "view --remote a,b:piped.txt")
         };
         for expected in [host, target] {
             assert!(text.contains(expected), "expected {expected}, got: {text}");
@@ -4253,8 +4052,8 @@ mod tests {
             // every file argument is a far-side path, and the ssh flags are
             // refused where no host is named: both are surprises a user must
             // not have to hit
-            "Every other file argument is opened there too",
-            "Refused where no host is named",
+            "Every other file argument opens on the remote host too",
+            "Needs one of those flags to name a host",
         ] {
             assert!(
                 help.contains(expected),
@@ -4334,42 +4133,32 @@ mod tests {
             shown.contains(&path.display().to_string()),
             "the toast must name the file that failed to parse: {shown}"
         );
+        assert!(
+            shown.starts_with("The agent panel is off this session"),
+            "{shown}"
+        );
+        assert!(
+            shown.ends_with(&format!(
+                "Correct the value it names under [ai] in {}.",
+                path.display()
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains("not a bool"), "{shown}");
     }
 
-    /// `[ai] panel_width` alone used to size the overlay draw
-    /// (`model.ai_panel_width_pct`) without ever reaching the windowed
-    /// open's own number (`model.surfaces.layout(Agent).size`), so the two
-    /// diverged the moment a user wrote only the older key. One config
-    /// value, one number in both placements.
+    /// The overlay draw and a windowed open size the agent from one number,
+    /// `[ui.surfaces.agent] size` as the session resolved it.
     #[test]
-    fn panel_width_seeds_both_the_overlay_draw_and_the_windowed_layout() {
-        let dir = view_test_support::ScratchDir::new("seed-ai-panel-width-one-number").unwrap();
-        let path = dir.join("view.toml");
-        std::fs::write(&path, "[ai]\npanel_width = 45\n").unwrap();
+    fn the_agent_size_seeds_the_overlay_draw() {
         let mut model = Model::with_term_size(80, 24);
-        let (_effects, _agent) = seed_ai_enabled(Some(&path), false, &no_env, &mut model);
-        assert_eq!(
-            model.ai_panel_width_pct, 45,
-            "the overlay draw's own number"
+        let agent = model.surfaces.layout(NativeSurface::Agent);
+        model.surfaces.set_layout(
+            NativeSurface::Agent,
+            view_core::native::geometry::SurfaceLayout::new(agent.placement, agent.anchor, 55),
         );
-        assert_eq!(
-            model.surfaces.layout(NativeSurface::Agent).size,
-            45,
-            "the windowed open's own number must agree with the overlay's"
-        );
-    }
-
-    /// The same claim from the surfaces table's own key, so the sync holds
-    /// whichever of the two names a config actually writes.
-    #[test]
-    fn surfaces_agent_size_seeds_both_the_overlay_draw_and_the_windowed_layout() {
-        let dir = view_test_support::ScratchDir::new("seed-ai-surfaces-size-one-number").unwrap();
-        let path = dir.join("view.toml");
-        std::fs::write(&path, "[ui.surfaces.agent]\nsize = 55\n").unwrap();
-        let mut model = Model::with_term_size(80, 24);
-        let (_effects, _agent) = seed_ai_enabled(Some(&path), false, &no_env, &mut model);
+        let (_effects, _agent) = seed_ai_enabled(None, false, &no_env, &mut model);
         assert_eq!(model.ai_panel_width_pct, 55);
-        assert_eq!(model.surfaces.layout(NativeSurface::Agent).size, 55);
     }
 
     #[test]

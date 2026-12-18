@@ -128,7 +128,7 @@ impl Anchor {
 }
 
 /// The share of the terminal a sidebar takes when nothing says otherwise:
-/// `[ai] panel_width` and `[native] tree_width` both resolve to this with
+/// `[ui.surfaces.agent] size` and `[ui.surfaces.tree] size` resolve to this with
 /// no key written, so an absent config is the width view has always drawn.
 pub const DEFAULT_PANEL_WIDTH_PCT: u16 = 30;
 

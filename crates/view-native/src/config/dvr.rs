@@ -15,13 +15,12 @@ const MAX_MB_RANGE: std::ops::RangeInclusive<u32> = 1..=4096;
 /// What a `[dvr] max_mb` value has to be.
 const MAX_MB_EXPECTED: &str = "a whole number of MiB from 1 to 4096";
 
-/// The `[dvr]` table's wire shape. Unknown keys are refused, for the
-/// reason `[supervision]`'s own check states, and each key is optional so
-/// a document that spelled the default stays distinguishable from one
+/// The `[dvr]` table's wire shape. A name it does not read is skipped
+/// here and reported by the name walk, and each key is optional so a
+/// document that spelled the default stays distinguishable from one
 /// that left the key out.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct DvrTable {
     /// Whether the session is recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,13 +166,17 @@ mod tests {
         let (file, notices) = rows("[dvr]\nmax_mb = 0\n", &[]);
         assert_eq!(file[1], row("max_mb", "64", Source::Derived));
         assert!(
-            notices.iter().any(|n| n.contains("[dvr] max_mb = 0")),
+            notices
+                .iter()
+                .any(|n| n.contains("The value 0 of [dvr] max_mb")),
             "{notices:?}"
         );
         let (env, notices) = rows("", &[("VIEW_DVR_MAX_MB", "5000")]);
         assert_eq!(env[1], row("max_mb", "64", Source::Derived));
         assert!(
-            notices.iter().any(|n| n.contains("VIEW_DVR_MAX_MB=5000")),
+            notices
+                .iter()
+                .any(|n| n.contains("The value 5000 of VIEW_DVR_MAX_MB")),
             "{notices:?}"
         );
         let (edges, notices) = rows("[dvr]\nmax_mb = 4096\n", &[("VIEW_DVR_MAX_MB", "1")]);

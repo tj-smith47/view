@@ -123,10 +123,7 @@ pub(super) fn invoke(model: &mut Model, verb: &str) -> Vec<Effect> {
         }
         "open" => open(model, rest),
         "close" => close_browser(model),
-        _ => notice(
-            model,
-            "view: :View browser takes open <address>, focus or close".to_owned(),
-        ),
+        _ => super::invoke::usage(model, "browser"),
     }
 }
 

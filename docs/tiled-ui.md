@@ -355,10 +355,6 @@ size = 70                    # percent of the terminal. Default: 70 overlay,
                               # 50 windowed
 ```
 
-`[native] tree_width` is `[ui.surfaces.tree] size` under its older name,
-and `[ai] panel_width` is `[ui.surfaces.agent] size` under its. Write
-either one; the newer key wins when a config writes both.
-
 A completion menu your config opens while `:` is open is drawn in the
 palette's rows. A second window the same config opens beside it, such as a
 documentation window, is not shown while the palette is open.
@@ -466,7 +462,7 @@ the stack starts past it.
 
 ## The placement ring
 
-`<leader>uw` (`cycle_surfaces`) steps the tree, the agent panel, the
+`<leader>uw` (`[keys] ui_cycle_surfaces`) steps the tree, the agent panel, the
 palette, the notifications, the picture viewer, the player and the browser
 together through one shared, three-position ring:
 

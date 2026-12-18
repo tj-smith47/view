@@ -551,7 +551,10 @@ fn a_replaced_engine_is_asked_to_let_go_of_the_review() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear { buf: REVIEW_BUF },
+            RpcCall::ReviewClear {
+                buf: REVIEW_BUF,
+                keys: crate::native::mappings::default_review_lhs(),
+            },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: REVIEW_FILE.to_string()

@@ -3853,7 +3853,8 @@ impl EngineHandle {
 
     /// Draws the whole open review inside `buf` via `REVIEW_SHOW_CHUNK`:
     /// the rows each hunk replaces, the lines it proposes, and the review's
-    /// own buffer-local keys, plus the cursor when `focus` asks for it.
+    /// own buffer-local keys (each of `keys` but an empty one, which leaves
+    /// its action unbound), plus the cursor when `focus` asks for it.
     ///
     /// A notify, not a request: nothing view holds depends on the answer.
     /// The marks are presentation over text nvim owns and this call writes
@@ -3875,13 +3876,16 @@ impl EngineHandle {
         cursor_row: u32,
         focus: bool,
         open_target: ReviewOpenTarget,
+        keys: &[String],
     ) -> Result<(), EngineError> {
         let marks = review_marks::marks_value(marks);
         let keys = review_keys()
             .iter()
-            .map(|key| {
+            .zip(keys)
+            .filter(|(_, lhs)| !lhs.is_empty())
+            .map(|(key, lhs)| {
                 Value::Map(vec![
-                    (Value::from("lhs"), Value::from(key.lhs)),
+                    (Value::from("lhs"), Value::from(lhs.as_str())),
                     (Value::from("verb"), Value::from(key.verb)),
                 ])
             })
@@ -3914,10 +3918,11 @@ impl EngineHandle {
     ///
     /// Returns `EngineError::Closed` if the connection's writer thread has
     /// already exited.
-    pub fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
-        let keys = review_keys()
+    pub fn review_clear(&self, buf: BufferHandle, keys: &[String]) -> Result<(), EngineError> {
+        let keys = keys
             .iter()
-            .map(|key| Value::Map(vec![(Value::from("lhs"), Value::from(key.lhs))]))
+            .filter(|lhs| !lhs.is_empty())
+            .map(|lhs| Value::Map(vec![(Value::from("lhs"), Value::from(lhs.as_str()))]))
             .collect();
         self.notify(
             "nvim_exec_lua",
@@ -4326,8 +4331,15 @@ mod tests {
                 header: Vec::new(),
             },
         ];
-        h.review_show(BufferHandle(4), &marks, 1, true, ReviewOpenTarget::Split)
-            .unwrap();
+        h.review_show(
+            BufferHandle(4),
+            &marks,
+            1,
+            true,
+            ReviewOpenTarget::Split,
+            &view_core::native::mappings::default_review_lhs(),
+        )
+        .unwrap();
         let (method, params) = cap_rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(2)))
             .unwrap();
@@ -4391,13 +4403,42 @@ mod tests {
         );
     }
 
+    /// A review key set to `""` is unbound: neither the show nor the clear
+    /// names it.
+    #[test]
+    fn an_unbound_review_key_is_neither_set_nor_cleared() {
+        let mut keys = view_core::native::mappings::default_review_lhs();
+        keys[2] = String::new();
+        let (h, cap_rx) = fake_peer_replying_with(Value::Nil);
+        h.review_clear(BufferHandle(4), &keys).unwrap();
+        h.review_show(
+            BufferHandle(4),
+            &[],
+            0,
+            false,
+            ReviewOpenTarget::Current,
+            &keys,
+        )
+        .unwrap();
+        let deadline = view_test_support::host_deadline(Duration::from_secs(2));
+        let (_, clear) = cap_rx.recv_timeout(deadline).unwrap();
+        let (_, show) = cap_rx.recv_timeout(deadline).unwrap();
+        let cleared = clear[1].as_array().unwrap()[1].as_array().unwrap().len();
+        let shown = show[1].as_array().unwrap()[6].as_array().unwrap().len();
+        assert_eq!((cleared, shown), (keys.len() - 1, keys.len() - 1));
+    }
+
     /// The clear names the same namespace the show sets in, and takes the
     /// same keys back off: a buffer left holding either would answer for a
     /// review that is gone.
     #[test]
     fn review_clear_sends_the_namespace_and_every_key_the_show_installed() {
         let (h, cap_rx) = fake_peer_replying_with(Value::Nil);
-        h.review_clear(BufferHandle(4)).unwrap();
+        h.review_clear(
+            BufferHandle(4),
+            &view_core::native::mappings::default_review_lhs(),
+        )
+        .unwrap();
         let (method, params) = cap_rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(2)))
             .unwrap();

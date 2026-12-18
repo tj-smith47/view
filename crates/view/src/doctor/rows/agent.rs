@@ -12,19 +12,53 @@ use super::super::facts::{
 use super::super::{Part, Row, Section, Seen, Verdict};
 use super::{answered, key, remote_host, row, tilde};
 
-/// What the adapter row says while the adapter is not yet on the machine.
-const FETCHED_ON_FIRST_USE: &str = "the first time the agent panel opens (<leader>ai or :View \
-     ai toggle), view downloads the adapter and installs its packages with npm";
+/// What the adapter row says while the adapter is not yet on the machine,
+/// `opens` being what opens the agent panel.
+fn fetched_on_first_use(opens: &str) -> String {
+    format!(
+        "the first time the agent panel opens ({opens}), view downloads the adapter and \
+         installs its packages with npm"
+    )
+}
 
 /// What the adapter row says while the tarball is on the machine and its
 /// packages are not yet installed.
-const PACKAGES_ON_FIRST_USE: &str = "view installs its packages with npm the first time the \
-     agent panel opens (<leader>ai or :View ai toggle), which needs the npm registry";
+fn packages_on_first_use(opens: &str) -> String {
+    format!(
+        "view installs its packages with npm the first time the agent panel opens \
+         ({opens}), which needs the npm registry"
+    )
+}
 
 /// What the adapter row says while the adapter is installed and its tarball
 /// is no longer in the cache.
-const TARBALL_GONE: &str = "its tarball is no longer in the cache, so view downloads it again \
-     the next time the agent panel opens (<leader>ai or :View ai toggle)";
+fn tarball_gone(opens: &str) -> String {
+    format!(
+        "its tarball is no longer in the cache, so view downloads it again the next time \
+         the agent panel opens ({opens})"
+    )
+}
+
+/// What opens the agent panel: the key `[keys] ai_toggle` resolves to,
+/// then the `:View` form, which always works.
+fn opens(facts: &Facts) -> String {
+    let id = view_core::native::key_ids::key_ids()
+        .iter()
+        .find(|id| (id.feature, id.verb) == ("ai", "toggle"));
+    let row = id.and_then(|id| key(facts, &format!("keys.{}", id.id)));
+    let lhs = row.map_or_else(
+        || {
+            id.map_or("", view_core::native::key_ids::default_key)
+                .to_owned()
+        },
+        |row| row.value.clone(),
+    );
+    if lhs.is_empty() {
+        ":View ai toggle".to_owned()
+    } else {
+        format!("{lhs} or :View ai toggle")
+    }
+}
 
 /// What a row says to a person who does not use the agent, before the line
 /// that turns it off.
@@ -68,7 +102,7 @@ pub(super) fn section(facts: &Facts, agent: &AgentFacts) -> Section {
                 source,
             }) = &agent.adapter
             {
-                rows.push(adapter_row(package, version, *ready, source));
+                rows.push(adapter_row(package, version, *ready, source, &opens(facts)));
                 rows.extend(runtime_rows(agent, *ready, home));
             }
         }
@@ -196,6 +230,7 @@ fn adapter_row(
     version: &str,
     ready: bool,
     source: &Result<AdapterSource, SourceFailure>,
+    opens: &str,
 ) -> Row {
     let named = format!("{package} {version}");
     let from = match source {
@@ -203,7 +238,7 @@ fn adapter_row(
         Ok(AdapterSource::Cache) => "already fetched",
         Ok(_) if ready => {
             return row(Verdict::Note, "adapter", format!("{named}, installed"))
-                .hinted(TARBALL_GONE)
+                .hinted(tarball_gone(opens))
         }
         Ok(_) => {
             return row(
@@ -211,7 +246,7 @@ fn adapter_row(
                 "adapter",
                 format!("{named}, fetched on first use"),
             )
-            .hinted(FETCHED_ON_FIRST_USE)
+            .hinted(fetched_on_first_use(opens))
         }
         Err(failure) => return failure_row(&named, failure),
     };
@@ -222,7 +257,8 @@ fn adapter_row(
             format!("{named}, {from}, installed"),
         )
     } else {
-        row(Verdict::Note, "adapter", format!("{named}, {from}")).hinted(PACKAGES_ON_FIRST_USE)
+        row(Verdict::Note, "adapter", format!("{named}, {from}"))
+            .hinted(packages_on_first_use(opens))
     }
 }
 
@@ -369,6 +405,32 @@ mod tests {
             )
         );
         assert_eq!(labelled(&installed, "npm").verdict, Some(Verdict::Ok));
+    }
+
+    /// The adapter row names the key that opens the agent panel as
+    /// `[keys] ai_toggle` resolved it, and the `:View` form beside it.
+    #[test]
+    fn the_adapter_hint_names_the_key_the_config_moved() {
+        let hint = |facts: &super::Facts| {
+            labelled(section(&report(facts, Some(Part::Ai)), "AI"), "adapter")
+                .hint
+                .clone()
+                .unwrap()
+        };
+        let mut facts = sample();
+        facts.agent = Some(pinned(false, true, true));
+        assert!(hint(&facts).contains("(<leader>ai or :View ai toggle)"));
+        facts.config.keys.push(super::super::super::facts::KeyRow {
+            name: "keys.ai_toggle".to_owned(),
+            value: "<F9>".to_owned(),
+            source: Source::File,
+            session: false,
+        });
+        assert!(
+            hint(&facts).contains("(<F9> or :View ai toggle)"),
+            "{}",
+            hint(&facts)
+        );
     }
 
     fn adapter_with(ready: bool, source: Result<AdapterSource, SourceFailure>) -> super::Row {

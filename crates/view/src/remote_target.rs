@@ -161,17 +161,15 @@ pub(crate) fn deny_unusable_destination(remote: &str) -> anyhow::Result<()> {
     // full alternate-screen enter and exit
     if remote.is_empty() {
         anyhow::bail!(
-            "`--remote` was given an empty destination, so there is no \
-             host to start the editor on. Name one as `[user@]host[:path]`."
+            "--remote was given an empty destination: name the host as \
+             --remote [USER@]HOST[:PATH]"
         );
     }
     if remote.starts_with('-') {
         anyhow::bail!(
-            "`--remote {}` names no host: a destination beginning \
-             with a dash is read by the ssh client as one of its own options, \
-             so it would configure the connection instead of naming its far \
-             end. Give the destination as `[user@]host[:path]`, and pass \
-             client options through --ssh-opt.",
+            "--remote {} names no host: ssh reads a destination starting \
+             with a dash as one of its options. Name the host as \
+             --remote [USER@]HOST[:PATH], and pass ssh options with --ssh-opt",
             remote.escape_debug()
         );
     }
@@ -187,10 +185,10 @@ pub(crate) fn deny_unusable_destination(remote: &str) -> anyhow::Result<()> {
     });
     if let Some((c, part)) = refused {
         anyhow::bail!(
-            "`--remote {}` names a destination ssh refuses: OpenSSH takes no \
-             {c:?} in a {part} name given on its command line. Give the \
-             destination as `[user@]host[:path]`, or name the host in \
-             ~/.ssh/config and pass that name.",
+            "--remote {} names a destination ssh refuses: ssh takes no \
+             {c:?} in a {part} name on its command line. Name the host as \
+             --remote [USER@]HOST[:PATH], or give it a name in ~/.ssh/config \
+             and pass that name",
             remote.escape_debug()
         );
     }

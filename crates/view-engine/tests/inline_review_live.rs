@@ -194,7 +194,14 @@ return out",
     fn show(&self, buf: BufferHandle, marks: &[HunkMark], cursor_row: u32, focus: bool) {
         self.engine
             .handle
-            .review_show(buf, marks, cursor_row, focus, ReviewOpenTarget::Current)
+            .review_show(
+                buf,
+                marks,
+                cursor_row,
+                focus,
+                ReviewOpenTarget::Current,
+                &view_core::native::mappings::default_review_lhs(),
+            )
             .unwrap();
         self.barrier();
     }
@@ -490,7 +497,10 @@ fn a_wiped_buffer_is_neither_drawn_nor_an_error() {
     );
 
     s.show(buf, &[replacement(1, &["TWO"], &["hunk 1/1"])], 1, true);
-    s.engine.handle.review_clear(buf).unwrap();
+    s.engine
+        .handle
+        .review_clear(buf, &view_core::native::mappings::default_review_lhs())
+        .unwrap();
     s.barrier();
 
     let live = s.buffer();
@@ -675,7 +685,10 @@ fn the_review_keys_are_buffer_local_and_leave_with_the_review() {
         "a review decorates one buffer and claims keys in no other"
     );
 
-    s.engine.handle.review_clear(buf).unwrap();
+    s.engine
+        .handle
+        .review_clear(buf, &view_core::native::mappings::default_review_lhs())
+        .unwrap();
     s.barrier();
 
     assert!(s.buffer_keys(buf).is_empty(), "{:?}", s.buffer_keys(buf));
@@ -720,7 +733,10 @@ vim.keymap.set('n', '\\\\hR', function() vim.g.view_test_hit = 'user' end,
         "while the review is open its own verb answers: {during:?}"
     );
 
-    s.engine.handle.review_clear(buf).unwrap();
+    s.engine
+        .handle
+        .review_clear(buf, &view_core::native::mappings::default_review_lhs())
+        .unwrap();
     s.barrier();
 
     let after = s.buffer_keys(buf);
@@ -762,7 +778,13 @@ fn a_second_show_replaces_the_first_and_a_clear_without_one_is_harmless() {
     );
 
     let untouched = s.buffer();
-    s.engine.handle.review_clear(untouched).unwrap();
+    s.engine
+        .handle
+        .review_clear(
+            untouched,
+            &view_core::native::mappings::default_review_lhs(),
+        )
+        .unwrap();
     s.barrier();
     assert!(s.buffer_keys(untouched).is_empty());
 }
@@ -856,6 +878,7 @@ fn open_target_split_leaves_the_users_own_file_beside_the_proposal() {
             1,
             true,
             ReviewOpenTarget::Split,
+            &view_core::native::mappings::default_review_lhs(),
         )
         .unwrap();
     s.barrier();
@@ -901,6 +924,7 @@ fn a_file_a_window_already_shows_is_never_moved_or_split() {
             1,
             true,
             ReviewOpenTarget::Split,
+            &view_core::native::mappings::default_review_lhs(),
         )
         .unwrap();
     s.barrier();
@@ -1479,7 +1503,10 @@ fn a_cleared_review_releases_the_derivation_it_installed() {
         "a shown review derives behind the flag"
     );
 
-    s.engine.handle.review_clear(buf).unwrap();
+    s.engine
+        .handle
+        .review_clear(buf, &view_core::native::mappings::default_review_lhs())
+        .unwrap();
     s.barrier();
 
     assert_eq!(

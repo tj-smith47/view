@@ -1,5 +1,6 @@
 //! The Variables section: the environment variables view reads, with the
-//! value of each one that carries no credential.
+//! value of each one that carries no credential, and each `VIEW_` name set
+//! that nothing reads.
 
 use std::path::Path;
 
@@ -20,6 +21,14 @@ pub(super) fn section(facts: &Facts, every: bool, named: &dyn Fn(&str) -> bool) 
     let separator = if cfg!(windows) { ";" } else { ":" };
     let mut rows = Vec::new();
     for variable in &facts.variables {
+        if let State::Unread(nearest) = &variable.state {
+            let hint = match nearest {
+                Some(name) => format!("Rename it to {name}, or unset it"),
+                None => "Unset it".to_owned(),
+            };
+            rows.push(row(Verdict::Warn, variable.name.clone(), "read by nothing").hinted(hint));
+            continue;
+        }
         let set = variable.state != State::Unset;
         let internal = variable.shows == Shows::Internal;
         let everyday = variable.everyday && !named(&variable.name);
@@ -37,6 +46,7 @@ pub(super) fn section(facts: &Facts, every: bool, named: &dyn Fn(&str) -> bool) 
                 .map(|dir| tilde(Path::new(dir), home))
                 .collect::<Vec<_>>()
                 .join(separator),
+            State::Unread(_) => continue,
         };
         rows.push(if internal {
             row(Verdict::Note, variable.name.clone(), value).hinted(INTERNAL_HINT)
@@ -172,6 +182,39 @@ mod tests {
         );
         assert_eq!(labelled(rows, "TERM").value, "not set");
         assert_eq!(report.sections[0].note, None);
+    }
+
+    /// A `VIEW_` name nothing reads is a warning in the short report and the
+    /// long one, naming the real name nearest to it.
+    #[test]
+    fn a_view_variable_nothing_reads_is_a_warning_with_the_nearest_name() {
+        let mut facts = with_variables();
+        facts.variables.push(variable(
+            "VIEW_KEYS_DESKTOP_FOCUS_LEFT",
+            Shows::SetOnly,
+            false,
+            State::Unread(Some("VIEW_KEYS_DESKTOP_WINDOW_FOCUS_LEFT".to_owned())),
+        ));
+        facts.variables.push(variable(
+            "VIEW_ZZZ",
+            Shows::SetOnly,
+            false,
+            State::Unread(None),
+        ));
+        for part in [None, Some(Part::Variables)] {
+            let report = report(&facts, part);
+            let rows = section(&report, "Variables");
+            let moved = labelled(rows, "VIEW_KEYS_DESKTOP_FOCUS_LEFT");
+            assert_eq!(moved.verdict, Some(Verdict::Warn));
+            assert_eq!(moved.value, "read by nothing");
+            assert_eq!(
+                moved.hint.as_deref(),
+                Some("Rename it to VIEW_KEYS_DESKTOP_WINDOW_FOCUS_LEFT, or unset it")
+            );
+            let unknown = labelled(rows, "VIEW_ZZZ");
+            assert_eq!(unknown.verdict, Some(Verdict::Warn));
+            assert_eq!(unknown.hint.as_deref(), Some("Unset it"));
+        }
     }
 
     #[test]

@@ -159,7 +159,14 @@ return buf",
     let show = |marks: &[HunkMark]| {
         engine
             .handle
-            .review_show(buf, marks, 1, true, ReviewOpenTarget::Current)
+            .review_show(
+                buf,
+                marks,
+                1,
+                true,
+                ReviewOpenTarget::Current,
+                &view_core::native::mappings::default_review_lhs(),
+            )
             .expect("a show");
         barrier();
     };

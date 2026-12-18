@@ -1153,32 +1153,17 @@ fn native_layers(model: &Model, open: &Overlay) -> impl Iterator<Item = Layer> {
     gutter.into_iter().chain(framed).chain(picture).chain(hints)
 }
 
-/// What the agent panel says about reaching the attention list while a
-/// second agent runs and the panel holds the keyboard with no question
-/// waiting: every key typed in it goes to the composer.
-const LIST_HINT: &str = "Esc, then <leader>aa: the agent list";
-
-/// [`LIST_HINT`] where `<leader>aa` is not the default key view
-/// registered, or was a mapping of the person's own.
-const LIST_HINT_VERB: &str = "Esc, then :View ai agents: the agent list";
-
 /// The hint while a question waits in front, whose answers are digits.
 const LIST_HINT_QUESTION: &str = "a: the agent list";
 
-/// The hint the agent panel draws for reaching the attention list.
-fn list_hint(model: &Model) -> &'static str {
+/// The hint the agent panel draws for reaching the attention list. With no
+/// question waiting every key typed in the panel goes to the composer, so
+/// the hint starts with Esc.
+fn list_hint(model: &Model) -> String {
     if model.ai_panel().pending_permission.is_some() {
-        return LIST_HINT_QUESTION;
+        return LIST_HINT_QUESTION.to_owned();
     }
-    let registered = model
-        .claimed_keys()
-        .iter()
-        .any(|claim| claim.feature == "ai" && claim.verb == "agents" && !claim.had_user_mapping);
-    if registered {
-        LIST_HINT
-    } else {
-        LIST_HINT_VERB
-    }
+    format!("Esc, then {}: the agent list", model.reach("ai", "agents"))
 }
 
 /// The agent panel's view at `height` x `width`: the attention list while
@@ -1202,7 +1187,7 @@ pub fn agent_panel_view(model: &Model, height: u16, width: u16, has_keyboard: bo
         if has_keyboard {
             let room = view_core::native::geometry::interior_text_width(width).max(1);
             view = view.with_hint(
-                view_core::native::text::wrap_line(list_hint(model), usize::from(room))
+                view_core::native::text::wrap_line(&list_hint(model), usize::from(room))
                     .into_iter()
                     .map(|row| vec![Span::plain(row)])
                     .collect(),

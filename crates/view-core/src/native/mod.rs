@@ -19,6 +19,7 @@ pub mod fleet;
 pub mod geometry;
 pub mod git_guard;
 pub mod image_view;
+pub mod key_ids;
 pub mod key_log;
 pub mod keys;
 pub mod mappings;

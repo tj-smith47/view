@@ -70,6 +70,9 @@ carry them.
 
 ## Exit status
 
+Status 2 means the command line is wrong, and 1 means the report found a
+problem. `view --print-caps` exits the same way.
+
 | Status | When |
 |---|---|
 | `0` | no row is a problem |
@@ -81,9 +84,11 @@ carry them.
 | Row | What it means | What to do |
 |---|---|---|
 | `file` | the `view.toml` this run reads, `(not there)` when there is none, or `none` under `--clean` | a `PROBLEM` names the line and column the file cannot be read at, and view ignores the whole file until that line is fixed |
+| `file` from `--config` | the file `--config` names is not there, and a session refuses to start | name a file that exists, or leave `--config` out |
+| `unknown name` | a table or key `view.toml` writes that view does not read, with the closest name view reads when one is close | correct or remove it. view skips it and uses the rest of the file |
 | a key | a key a flag, a `VIEW_*` variable or the file set, with that layer after it | |
 | `keys.desktop_modifier` | the modifier the desktop keys use, decided by the terminal's keyboard support | |
-| `notice` | a value view set aside this run, in its own words | change or remove the setting it names |
+| `notice` | a value view set aside this session, in its own words, ending on the edit that clears it | |
 
 The keys still at their defaults are counted under the rows.
 `view doctor config` lists every key, and its report opens like this:
@@ -434,6 +439,7 @@ What a row prints:
 | a config key's variable | `set`. The key's row in the Config section shows the value |
 | one that can hold a list, a command line, a web address or a password | `set` |
 | one that only view's own tests and benchmarks read | listed when it is set, as a `note` |
+| a `VIEW_` name nothing reads | `read by nothing`, as a `warn` in both reports, with the line that renames it to the nearest name view reads or unsets it |
 | a value holding a control character | `set` |
 
 The same rules hold in every section. A value from your config or your

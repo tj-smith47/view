@@ -344,15 +344,15 @@ of the single-letter space, buffer-locally, for as long as the review is
 open:
 
 <!-- generated from review_keys() -->
-| key | does | command |
-| --- | --- | --- |
-| `<leader>ha` | accept the hunk under the cursor | `:View review accept` |
-| `<leader>hA` | accept every hunk still fresh, as one write | `:View review accept_all` |
-| `<leader>hx` | reject the hunk under the cursor | `:View review reject` |
-| `<leader>hR` | re-anchor a hunk your own edit moved under | `:View review rediff` |
-| `<leader>hq` | leave the review, deciding nothing further | `:View review leave` |
-| `]c` | the next hunk still awaiting a decision | `:View review next` |
-| `[c` | the previous hunk still awaiting a decision | `:View review prev` |
+| key | does | command | `[keys]` id |
+| --- | --- | --- | --- |
+| `<leader>ha` | accept the hunk under the cursor | `:View review accept` | `review_accept` |
+| `<leader>hA` | accept every hunk still fresh, as one write | `:View review accept_all` | `review_accept_all` |
+| `<leader>hx` | reject the hunk under the cursor | `:View review reject` | `review_reject` |
+| `<leader>hR` | re-anchor a hunk your own edit moved under | `:View review rediff` | `review_rediff` |
+| `<leader>hq` | leave the review, deciding nothing further | `:View review leave` | `review_leave` |
+| `]c` | the next hunk still awaiting a decision | `:View review next` | `review_next` |
+| `[c` | the previous hunk still awaiting a decision | `:View review prev` | `review_prev` |
 
 `:View <Tab>` completes those command forms, feature then verb, and they are
 what to reach for if `<leader>h` is already yours. One verb is command-only:

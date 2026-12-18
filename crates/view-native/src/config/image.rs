@@ -5,12 +5,12 @@ use view_core::config::{Source, BOOL_EXPECTED};
 
 use super::resolve::{env_read, layer, parse_bool};
 
-/// The `[image]` table's wire shape. Unknown keys are refused, and the key
-/// is optional so a document that spelled the default stays
-/// distinguishable from one that left it out.
+/// The `[image]` table's wire shape. A name it does not read is skipped
+/// here and reported by the name walk, and the key is optional so a document
+/// that spelled the default stays distinguishable from one that left
+/// it out.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImageTable {
     /// Whether pictures open in the viewer.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -13,6 +13,7 @@ use view_tui::terminal::Term;
 use view_tui::tiers::{CapsSource, Fallback};
 
 use super::Part;
+use crate::config_file::Unused;
 
 mod live;
 mod remote;
@@ -80,6 +81,8 @@ pub(crate) enum ConfigFile {
     Unnamed,
     /// The file view looks for is not there.
     Absent(PathBuf),
+    /// The file `--config` names is not there.
+    Missing(PathBuf),
     /// The file was read.
     Read(PathBuf),
     /// The file is there and could not be read or parsed.
@@ -118,6 +121,9 @@ pub(crate) struct ConfigFacts {
     pub(crate) notices: Vec<String>,
     /// Why `[ai]` could not be read, where the rest of the file could.
     pub(crate) ai_error: Option<String>,
+    /// Every name the file wrote that view does not read, each with the
+    /// closest known name where there is one.
+    pub(crate) unknown: Vec<String>,
     /// Whether the terminal's keyboard support, which decides
     /// `keys.desktop_modifier`, is known: the terminal answered, or a tier
     /// override set it.
@@ -233,17 +239,25 @@ pub(crate) fn standalone(
     cli: &crate::Cli,
     resolved: &ResolvedConfig,
     config_path: Option<&Path>,
-    config_error: Option<&NativeConfigError>,
+    config_error: Option<&Unused>,
     part: Option<Part>,
 ) -> Facts {
     let wanted = |section: Part| part.is_none_or(|named| named == section);
     let mut terminal = terminal(resolved);
-    let file = config_file(cli.clean, config_path, config_error);
-    let ai = view_ai::AiConfig::resolve(config_path, cli.clean).map_err(|err| ai_error_line(&err));
+    let file = config_file(cli, config_path, config_error);
+    // the agent section names an `[ai]` it could not read, and a file one
+    // loader could not use is used by neither
+    let read =
+        view_ai::AiConfig::resolve(config_path, cli.clean).map_err(|err| ai_error_line(&err));
+    let unreadable = read.as_ref().err().cloned();
+    let ai = match config_error {
+        Some(_) => view_ai::AiConfig::resolve(None, cli.clean).map_err(|err| ai_error_line(&err)),
+        None => read,
+    };
     let agent_config = ai.clone().unwrap_or_default();
-    let unreadable = ai.as_ref().err().cloned();
     let kitty_kbd = (terminal.source != CapsSource::Assumed).then_some(terminal.caps.kitty_kbd);
     let mut config = config_facts(file, resolved, kitty_kbd, ai);
+    config.unknown = unknown_names(cli, config_path, config_error);
     if config_error.is_some() {
         // the same file, so its own error already says why
         config.ai_error = None;
@@ -275,7 +289,7 @@ pub(crate) fn standalone(
         media: (wanted(Part::Media) && !far)
             .then(|| tiles::media(&machine, resolved, Libmpv::on_this_host())),
         browser: wanted(Part::Browser).then(|| tiles::browser(&machine, resolved)),
-        variables: variables::variables(&var),
+        variables: variables::of_this_process(),
         // every section of a report for another machine names it, and only
         // these two need its answer
         remote: (wanted(Part::Remote) || far)
@@ -284,24 +298,48 @@ pub(crate) fn standalone(
     }
 }
 
-/// The config file a run with `clean`, looking at `config_path`, read, and
+/// The config file a run with `cli`, looking at `config_path`, read, and
 /// `config_error` why it could not.
 fn config_file(
-    clean: bool,
+    cli: &crate::Cli,
     config_path: Option<&Path>,
-    config_error: Option<&NativeConfigError>,
+    config_error: Option<&Unused>,
 ) -> ConfigFile {
-    match (clean, config_path, config_error) {
+    if let Some(path) = crate::config_file::named_and_missing(cli) {
+        return ConfigFile::Missing(path.to_path_buf());
+    }
+    match (cli.clean, config_path, config_error) {
         (true, _, _) => ConfigFile::Clean,
         (false, None, _) => ConfigFile::Unnamed,
         (false, Some(path), Some(err)) => ConfigFile::Unreadable {
             path: path.to_path_buf(),
-            error: config_error_line(err),
-            syntax: matches!(err, NativeConfigError::ParseFile { .. }),
+            error: err.error.clone(),
+            syntax: err.syntax,
         },
         (false, Some(path), None) if path.exists() => ConfigFile::Read(path.to_path_buf()),
         (false, Some(path), None) => ConfigFile::Absent(path.to_path_buf()),
     }
+}
+
+/// Every name the config file at `config_path` writes that view does not
+/// read, or none where the file was not read or not used.
+fn unknown_names(
+    cli: &crate::Cli,
+    config_path: Option<&Path>,
+    config_error: Option<&Unused>,
+) -> Vec<String> {
+    if cli.clean || config_error.is_some() {
+        return Vec::new();
+    }
+    view_native::config::ViewConfig::load(config_path).map_or_else(
+        |_| Vec::new(),
+        |file| {
+            file.unknown_names()
+                .iter()
+                .map(view_native::config::UnknownName::phrase)
+                .collect()
+        },
+    )
 }
 
 /// What a session launched with `cli` and `resolved` keeps for
@@ -314,7 +352,7 @@ fn config_file(
 pub(crate) fn launch(
     cli: &crate::Cli,
     resolved: &ResolvedConfig,
-    config: (Option<&Path>, Option<&NativeConfigError>),
+    config: (Option<&Path>, Option<&Unused>),
     ai: Result<view_ai::AiConfig, String>,
     caps_source: CapsSource,
     engine: (PathBuf, Option<PathBuf>, &view_engine::ApiInfo),
@@ -328,7 +366,8 @@ pub(crate) fn launch(
     };
     let var = |name: &str| std::env::var_os(name);
     Launch {
-        file: config_file(cli.clean, config_path, config_error),
+        file: config_file(cli, config_path, config_error),
+        unknown: unknown_names(cli, config_path, config_error),
         resolved: resolved.clone(),
         ai,
         caps_source,
@@ -340,7 +379,7 @@ pub(crate) fn launch(
         version: engine_version(api),
         inherited_appname: resolved.inherited_appname().map(str::to_owned),
         home: std::env::home_dir(),
-        variables: variables::variables(&var),
+        variables: variables::of_this_process(),
     }
 }
 
@@ -373,12 +412,8 @@ pub(crate) fn config_facts(
         Ok(cfg) => (cfg, None),
         Err(err) => (view_ai::AiConfig::default(), Some(err)),
     };
-    let (mut keys, held_notices, modifier_notice) = held_rows_apart(
-        resolved,
-        kitty_kbd.unwrap_or(false),
-        ai_config.enabled(),
-        ai_config.fleet(),
-    );
+    let (mut keys, held_notices, modifier_notice) =
+        held_rows_apart(resolved, kitty_kbd, ai_config.enabled(), ai_config.fleet());
     let agent = Named::of(ai_config.agent_spec()).shown();
     keys.extend(
         ai_config
@@ -422,39 +457,30 @@ pub(crate) fn config_facts(
         keys,
         notices,
         ai_error,
+        unknown: Vec::new(),
         keyboard_known: kitty_kbd.is_some(),
     }
 }
 
 /// Every key `resolved` holds once collisions are settled, under the
-/// desktop modifier `kitty_kbd` decides, with the agent panel's keys
-/// counted when `ai` is on and its fleet keys when `fleet` is:
-/// [`ResolvedConfig::held_rows`], then the `keys.desktop_modifier` row it
-/// cannot answer without the terminal. Then the notice each collision owes,
-/// and the one a `super` modifier the terminal cannot carry owes.
-pub(crate) fn held_rows(
-    resolved: &ResolvedConfig,
-    kitty_kbd: bool,
-    ai: bool,
-    fleet: bool,
-) -> (Vec<KeyRow>, Vec<String>) {
-    let (rows, mut notices, modifier_notice) = held_rows_apart(resolved, kitty_kbd, ai, fleet);
-    notices.extend(modifier_notice);
-    (rows, notices)
-}
-
-/// [`held_rows`] with the modifier's notice apart from the collisions'.
+/// profile and desktop modifier `kitty_kbd` decides (`None` where the
+/// terminal's answer is not known), with the agent panel's keys counted
+/// when `ai` is on and its fleet keys when `fleet` is, then the notice each
+/// collision owes, and apart from them the one a `super` modifier the
+/// terminal cannot carry owes.
 fn held_rows_apart(
     resolved: &ResolvedConfig,
-    kitty_kbd: bool,
+    kitty_kbd: Option<bool>,
     ai: bool,
     fleet: bool,
 ) -> (Vec<KeyRow>, Vec<String>, Option<String>) {
-    let (modifier, modifier_row, modifier_notice) =
-        view_native::config::profile::modifier_for(resolved.desktop_modifier.value, kitty_kbd);
+    let (_, modifier_row, modifier_notice) = view_native::config::profile::modifier_for(
+        resolved.desktop_modifier.value,
+        kitty_kbd.unwrap_or(false),
+    );
     // `mapleader` is the nvim config's, which runs only in the engine, so a
     // key written with `<leader>` is compared as written
-    let (held, notices) = resolved.held_rows(modifier, ai, fleet, None);
+    let (held, notices) = resolved.held_rows(kitty_kbd, ai, fleet, None);
     let mut rows: Vec<KeyRow> = held
         .into_iter()
         .map(|(key, value, source)| KeyRow {
@@ -475,7 +501,7 @@ fn held_rows_apart(
 
 /// `err` on one line: a parse error's position and message, any other
 /// error as it prints.
-fn config_error_line(err: &NativeConfigError) -> String {
+pub(crate) fn config_error_line(err: &NativeConfigError) -> String {
     match err {
         NativeConfigError::ParseFile { source, .. } => {
             parse_error_line(&source.to_string(), source.message())
@@ -497,9 +523,10 @@ pub(crate) fn ai_error_line(err: &view_ai::AiConfigError) -> String {
 }
 
 /// A TOML parse error printed as `full`, with `message` its own words, on
-/// one line: the position from the first line of `full`, then the message.
+/// one line: the position from the first line of `full`, the key the line
+/// it quotes sets, then the message with any value it quotes taken out.
 /// The lines after the first quote the file and point at the column, and
-/// a quoted line can hold a credential.
+/// a quoted line or value can hold a credential.
 fn parse_error_line(full: &str, message: &str) -> String {
     let position = full.lines().next().unwrap_or_default();
     let message: Vec<&str> = message
@@ -507,7 +534,46 @@ fn parse_error_line(full: &str, message: &str) -> String {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    format!("{position}: {}", message.join(", "))
+    let message = without_values(&message.join(", "));
+    match quoted_key(full) {
+        Some(key) => format!("{position}: {key}: {message}"),
+        None => format!("{position}: {message}"),
+    }
+}
+
+/// The key the line a TOML parse error quotes (`2 | key = value`) sets.
+fn quoted_key(full: &str) -> Option<&str> {
+    full.lines().skip(1).find_map(|line| {
+        let (number, text) = line.split_once(" | ")?;
+        if number.trim().is_empty() || !number.trim().bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let key = text.split_once('=')?.0.trim();
+        (!key.is_empty()).then_some(key)
+    })
+}
+
+/// A serde message with the value it quotes taken out, keeping the kind of
+/// value and what was expected: `invalid type: string, expected a boolean`.
+fn without_values(message: &str) -> String {
+    let Some(expected) = message.rfind(", expected") else {
+        return message.to_owned();
+    };
+    let head = &message[..expected];
+    let kept = ["invalid type: ", "invalid value: "]
+        .iter()
+        .find_map(|prefix| {
+            let kind = head.strip_prefix(prefix)?.split(' ').next()?;
+            Some(format!("{prefix}{kind}"))
+        })
+        .or_else(|| {
+            head.starts_with("unknown variant")
+                .then(|| "unknown variant".to_owned())
+        });
+    match kept {
+        Some(kept) => format!("{kept}{}", &message[expected..]),
+        None => message.to_owned(),
+    }
 }
 
 /// The terminal's capabilities: asked the way `--print-caps` asks wherever
@@ -660,6 +726,41 @@ mod tests {
         let line = config_error_line(&err);
         assert!(line.contains("line 2"), "{line}");
         assert!(!line.contains('\n'), "{line}");
+    }
+
+    /// A value of the wrong type is named by its key and the type expected,
+    /// and the value itself is never printed, since a key can hold a
+    /// credential.
+    #[test]
+    fn a_wrong_type_names_the_key_and_the_type_and_never_the_value() {
+        let dir = ScratchDir::new("doctor-wrong-type").unwrap();
+        let path = dir.join("view.toml");
+        for (text, kind) in [
+            ("[native]\npicker = \"hunter2\"\n", "string"),
+            ("[native]\npicker = 4711\n", "integer"),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let err = view_native::config::ViewConfig::load(Some(&path)).unwrap_err();
+            let line = config_error_line(&err);
+            assert!(line.contains("picker"), "{line}");
+            assert!(
+                line.contains(&format!("invalid type: {kind}, expected")),
+                "{line}"
+            );
+            assert!(
+                !line.contains("hunter2") && !line.contains("4711"),
+                "{line}"
+            );
+            assert!(!line.contains('\n'), "{line}");
+        }
+        assert_eq!(
+            without_values("unknown variant `hunter2`, expected one of `a`, `b`"),
+            "unknown variant, expected one of `a`, `b`"
+        );
+        assert_eq!(
+            without_values("invalid value: integer `-3`, expected u16"),
+            "invalid value: integer, expected u16"
+        );
     }
 
     #[test]

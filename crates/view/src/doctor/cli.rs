@@ -4,7 +4,9 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use view_native::config::{NativeConfigError, ResolvedConfig};
+use view_native::config::ResolvedConfig;
+
+use crate::config_file::Unused;
 
 use super::{exit_code, facts, render, rows, Part};
 
@@ -151,13 +153,47 @@ fn run(
     cli: &crate::Cli,
     resolved: &ResolvedConfig,
     config_path: Option<&Path>,
-    config_error: Option<&NativeConfigError>,
+    config_error: Option<&Unused>,
     part: Option<Part>,
 ) -> i32 {
     let facts = facts::standalone(cli, resolved, config_path, config_error, part);
     let report = rows::report(&facts, part);
     print!("{}", render::text(&report));
     exit_code(&report)
+}
+
+/// The sections `--print-caps` prints, in its order.
+const CAPS_PARTS: [Part; 2] = [Part::Terminal, Part::Config];
+
+/// `view --print-caps`: the report `view doctor terminal` prints followed by
+/// the one `view doctor config` prints, from one look at the terminal, and
+/// the status the worse of the two exits with.
+pub(crate) fn print_caps(
+    cli: &crate::Cli,
+    resolved: &ResolvedConfig,
+    config_path: Option<&Path>,
+    config_error: Option<&Unused>,
+) -> i32 {
+    let facts = facts::standalone(
+        cli,
+        resolved,
+        config_path,
+        config_error,
+        Some(Part::Terminal),
+    );
+    let (text, code) = caps_reports(&facts);
+    print!("{text}");
+    code
+}
+
+/// The text and status of [`print_caps`] for `facts`.
+fn caps_reports(facts: &facts::Facts) -> (String, i32) {
+    CAPS_PARTS
+        .map(|part| rows::report(facts, Some(part)))
+        .iter()
+        .fold((String::new(), 0), |(text, code), report| {
+            (text + &render::text(report), code.max(exit_code(report)))
+        })
 }
 
 #[cfg(test)]
@@ -177,6 +213,16 @@ mod tests {
         let mut cli = parse(line)?;
         let part = part(&mut cli, section)?;
         Ok((cli, part))
+    }
+
+    #[test]
+    fn print_caps_is_the_terminal_report_then_the_config_report() {
+        let facts = rows::tests::sample();
+        let (text, code) = caps_reports(&facts);
+        let terminal = render::text(&rows::report(&facts, Some(Part::Terminal)));
+        let config = render::text(&rows::report(&facts, Some(Part::Config)));
+        assert_eq!(text, terminal + &config);
+        assert_eq!(code, exit_code(&rows::report(&facts, Some(Part::Config))));
     }
 
     #[test]

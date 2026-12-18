@@ -1174,9 +1174,10 @@ fn session_refusals_are_one_view_line_with_status_1() {
         "\"a b\" is not a session name: use letters, digits, '.', '_' and '-'",
     );
     refused(
-        &["--connect", "devbox:"],
+        &["--connect", ":work"],
         &state,
-        "\"devbox:\" is no session: name one, a socket path, or HOST:NAME",
+        "\":work\" is no session: give a session name, a socket path, HOST:NAME, or \
+         HOST: for the only session on HOST",
     );
     refused(
         &["--connect", "/view/no-such-dir/g.sock"],

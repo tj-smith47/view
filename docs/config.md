@@ -3,10 +3,9 @@
 Every key view reads, with its flag, its variable and the value view uses
 when the key is left out. No key is required: an empty or missing file gives
 the defaults below. [`view.toml.example`](../view.toml.example) writes most
-keys at their default. It writes `native.tabline`, `native.tree_width`,
-`browser.binary`, `engine.appname`, the `size` of the agent, notifications,
-image, media and browser surfaces and every `[keys.desktop]` chord as
-commented lines.
+keys at their default. It writes `native.tabline`, `browser.binary`,
+`engine.appname`, the `size` of the notifications, image, media and browser
+surfaces and every `[keys.desktop]` chord as commented lines.
 
 ## Where the file lives
 
@@ -44,18 +43,24 @@ A value of the right kind that view cannot use, such as `anchor = "up"` on
 the tree, is reported when view starts. That key answers from the layer
 below it and every other key of the file still applies.
 
-A file that is not valid TOML, names a key view does not have, or gives a
-true/false key another kind of value is ignored whole. Every key takes its
-default, view reports the file when it starts and `view doctor config` says
-view ignores the whole file. A file that is not valid TOML also turns the
-agent panel off for that run.
+A table or key view does not read, such as `[natve]` or `pickr = false`, is
+skipped. view names it when it starts, with the closest name it reads, and
+`view doctor config` lists it as a problem. Every other key still applies.
+Past three such names, view names the first three and counts the rest.
+
+A file that is not valid TOML, or gives a key a value of the wrong kind, is
+not used at all. Every key of the file takes its default, `[ai]` included, and
+view says so when it starts. Flags and `VIEW_*` variables still apply.
+`view doctor config` reports the line and the key to fix.
+
+A `--config` path with no file at it is refused: view does not start.
 
 ## Ranges
 
-- Every `size`, `native.tree_width`, `ai.panel_width` and
-  `ui.surfaces.tree.hover_preview_size` is a whole percent, kept within 15
-  to 70. A number outside the range moves to the nearest end. A value that
-  is not a whole number is reported and the layer below answers.
+- Every `size` and `ui.surfaces.tree.hover_preview_size` is a whole
+  percent, kept within 15 to 70. A number outside the range moves to the
+  nearest end. A value that is not a whole number is reported and the layer
+  below answers.
 - `ui.surfaces.tree.hover_preview_ms` is a whole number of milliseconds, 0
   or more.
 - `dvr.max_mb` is a whole number from 1 to 4096. A value outside it is
@@ -157,22 +162,58 @@ agent panel off for that run.
 | `notifications` | none | `VIEW_NATIVE_NOTIFICATIONS` | `true` | view draws messages and toasts. `false` hands the message area back to nvim and your plugins. |
 | `palette` | none | `VIEW_NATIVE_PALETTE` | `true` | view draws the command line and its completion popup. `false` hands the `:` line back to nvim. |
 | `tabline` | none | `VIEW_NATIVE_TABLINE` | on under tiles panes, off under nvim panes; follows `ui.panes` | view draws the top pill when panes are tiles. A value written here wins under either panes setting. |
-| `tree_width` | none | `VIEW_NATIVE_TREE_WIDTH` | `30` | The tree opens at 30 percent of the terminal width. A whole percent, kept within 15 to 70. Alias of `ui.surfaces.tree` `size`. |
 | `tabline_shows` | none | `VIEW_NATIVE_TABLINE_SHOWS` | `tabs` | The pill names your tabpages. `buffers` names your open files while one tabpage is open. |
 
 ## [keys]
+
+A key that runs a `:View` form is named by the form's two words joined by
+`_`. An empty value unbinds the key, and the `:View` form still runs the
+action.
 
 | Key | Flag | Variable | Default | Left out |
 |---|---|---|---|---|
 | `sidebar_wider` | none | `VIEW_KEYS_SIDEBAR_WIDER` | `<S-Right>, <C-w>>` | Two keys widen the focused sidebar. Takes one key or a list. |
 | `sidebar_narrower` | none | `VIEW_KEYS_SIDEBAR_NARROWER` | `<S-Left>, <C-w><lt>` | Two keys narrow the focused sidebar. Takes one key or a list. |
 | `composer_newline` | none | `VIEW_KEYS_COMPOSER_NEWLINE` | `<S-CR>, <M-CR>` | Two keys break a line in the agent composer. `<M-CR>` works everywhere, `<S-CR>` under the kitty keyboard protocol. |
-| `resize_mode` | none | `VIEW_KEYS_RESIZE_MODE` | `<C-w>m` | The key that enters resize mode. |
-| `toggle_gaps` | none | `VIEW_KEYS_TOGGLE_GAPS` | `<leader>ug` | The key that toggles the gaps between tiles. |
-| `cycle_surfaces` | none | `VIEW_KEYS_CYCLE_SURFACES` | `<leader>uw` | The key that steps every surface through the placement ring. |
-| `key_log` | none | `VIEW_KEYS_KEY_LOG` | `<leader>fk` | The key that opens and closes the key log. |
-| `dvr_scrub` | none | `VIEW_KEYS_DVR_SCRUB` | `<leader>fv` | The key that rewinds the screen while `dvr.enabled` is on. |
-| `profile` | none | `VIEW_KEYS_PROFILE` | desktop over ssh or on a bare tty, editor on a GUI desktop, macOS or Windows; read from the environment | view picks the desktop or editor key set from the session. Values: `auto`, `desktop`, `editor`. |
+| `window_resize_mode` | none | `VIEW_KEYS_WINDOW_RESIZE_MODE` | `<C-w>m` | The key that enters resize mode. Takes one key or a list. |
+| `picker_files` | none | `VIEW_KEYS_PICKER_FILES` | `<leader>ff` | Runs `:View picker files`. |
+| `picker_buffers` | none | `VIEW_KEYS_PICKER_BUFFERS` | `<leader>fb` | Runs `:View picker buffers`. |
+| `picker_grep` | none | `VIEW_KEYS_PICKER_GREP` | `<leader>fg` | Runs `:View picker grep`. |
+| `tree_toggle` | none | `VIEW_KEYS_TREE_TOGGLE` | `<leader>e` | Runs `:View tree toggle`. |
+| `notifications_history` | none | `VIEW_KEYS_NOTIFICATIONS_HISTORY` | `<leader>fm` | Runs `:View notifications history`. |
+| `notifications_pause` | none | `VIEW_KEYS_NOTIFICATIONS_PAUSE` | `<leader>fp` | Runs `:View notifications pause`. |
+| `ai_toggle` | none | `VIEW_KEYS_AI_TOGGLE` | `<leader>ai` | Runs `:View ai toggle`. |
+| `ai_new` | none | `VIEW_KEYS_AI_NEW` | `<leader>an` | Runs `:View ai new`. |
+| `ai_agents` | none | `VIEW_KEYS_AI_AGENTS` | `<leader>aa` | Runs `:View ai agents`. |
+| `ai_end` | none | `VIEW_KEYS_AI_END` | `<leader>ax` | Runs `:View ai end`. |
+| `palette_open` | none | `VIEW_KEYS_PALETTE_OPEN` | `<leader><leader>` | Runs `:View palette open`. |
+| `ui_gaps` | none | `VIEW_KEYS_UI_GAPS` | `<leader>ug` | Runs `:View ui gaps`. |
+| `ui_cycle_surfaces` | none | `VIEW_KEYS_UI_CYCLE_SURFACES` | `<leader>uw` | Runs `:View ui cycle_surfaces`. |
+| `window_new` | none | `VIEW_KEYS_WINDOW_NEW` | `<leader>wn` | Runs `:View window new`. |
+| `window_zoom` | none | `VIEW_KEYS_WINDOW_ZOOM` | `<leader>wz` | Runs `:View window zoom`. |
+| `window_fit` | none | `VIEW_KEYS_WINDOW_FIT` | `<leader>wf` | Runs `:View window fit`. |
+| `window_flip` | none | `VIEW_KEYS_WINDOW_FLIP` | `<leader>ws` | Runs `:View window flip`. |
+| `window_float` | none | `VIEW_KEYS_WINDOW_FLOAT` | `<leader>uf` | Runs `:View window float`. |
+| `notifications_dismiss` | none | `VIEW_KEYS_NOTIFICATIONS_DISMISS` | `<leader>fd` | Runs `:View notifications dismiss`. |
+| `window_to_tabpage_1` | none | `VIEW_KEYS_WINDOW_TO_TABPAGE_1` | `<leader>w1` | Runs `:View window to_tabpage_1`. |
+| `window_to_tabpage_2` | none | `VIEW_KEYS_WINDOW_TO_TABPAGE_2` | `<leader>w2` | Runs `:View window to_tabpage_2`. |
+| `window_to_tabpage_3` | none | `VIEW_KEYS_WINDOW_TO_TABPAGE_3` | `<leader>w3` | Runs `:View window to_tabpage_3`. |
+| `window_to_tabpage_4` | none | `VIEW_KEYS_WINDOW_TO_TABPAGE_4` | `<leader>w4` | Runs `:View window to_tabpage_4`. |
+| `window_to_tabpage_5` | none | `VIEW_KEYS_WINDOW_TO_TABPAGE_5` | `<leader>w5` | Runs `:View window to_tabpage_5`. |
+| `window_to_tabpage_6` | none | `VIEW_KEYS_WINDOW_TO_TABPAGE_6` | `<leader>w6` | Runs `:View window to_tabpage_6`. |
+| `window_to_tabpage_7` | none | `VIEW_KEYS_WINDOW_TO_TABPAGE_7` | `<leader>w7` | Runs `:View window to_tabpage_7`. |
+| `window_to_tabpage_8` | none | `VIEW_KEYS_WINDOW_TO_TABPAGE_8` | `<leader>w8` | Runs `:View window to_tabpage_8`. |
+| `window_to_tabpage_9` | none | `VIEW_KEYS_WINDOW_TO_TABPAGE_9` | `<leader>w9` | Runs `:View window to_tabpage_9`. |
+| `keys_log` | none | `VIEW_KEYS_KEYS_LOG` | `<leader>fk` | Runs `:View keys log`. |
+| `dvr_scrub` | none | `VIEW_KEYS_DVR_SCRUB` | `<leader>fv` | Runs `:View dvr scrub`. Works while `dvr.enabled` is on. |
+| `review_accept` | none | `VIEW_KEYS_REVIEW_ACCEPT` | `<leader>ha` | Runs `:View review accept` on a buffer showing a proposed change. |
+| `review_accept_all` | none | `VIEW_KEYS_REVIEW_ACCEPT_ALL` | `<leader>hA` | Runs `:View review accept_all` on a buffer showing a proposed change. |
+| `review_reject` | none | `VIEW_KEYS_REVIEW_REJECT` | `<leader>hx` | Runs `:View review reject` on a buffer showing a proposed change. |
+| `review_rediff` | none | `VIEW_KEYS_REVIEW_REDIFF` | `<leader>hR` | Runs `:View review rediff` on a buffer showing a proposed change. |
+| `review_leave` | none | `VIEW_KEYS_REVIEW_LEAVE` | `<leader>hq` | Runs `:View review leave` on a buffer showing a proposed change. |
+| `review_next` | none | `VIEW_KEYS_REVIEW_NEXT` | `]c` | Runs `:View review next` on a buffer showing a proposed change. |
+| `review_prev` | none | `VIEW_KEYS_REVIEW_PREV` | `[c` | Runs `:View review prev` on a buffer showing a proposed change. |
+| `profile` | none | `VIEW_KEYS_PROFILE` | desktop on a bare tty, desktop over ssh once the terminal reports the kitty keyboard protocol, editor on a GUI desktop, macOS or Windows; read from the environment | view picks the desktop or editor key set from the session. Values: `auto`, `desktop`, `editor`. |
 | `desktop_modifier` | none | `VIEW_KEYS_DESKTOP_MODIFIER` | super where the terminal speaks the kitty keyboard protocol, alt elsewhere; read from the terminal's answer | view picks super or alt from the terminal's keyboard support. Values: `auto`, `super`, `alt`. |
 
 ## [keys.desktop]
@@ -184,53 +225,53 @@ unbinds the chord.
 
 | Key | Flag | Variable | Default | Left out |
 |---|---|---|---|---|
-| `focus_left` | none | `VIEW_KEYS_DESKTOP_FOCUS_LEFT` | `<D-Left>` with super, `<M-Left>` with alt | Sends `<C-w>h` to nvim. |
-| `focus_right` | none | `VIEW_KEYS_DESKTOP_FOCUS_RIGHT` | `<D-Right>` with super, `<M-Right>` with alt | Sends `<C-w>l` to nvim. |
-| `focus_up` | none | `VIEW_KEYS_DESKTOP_FOCUS_UP` | `<D-Up>` with super, `<M-Up>` with alt | Sends `<C-w>k` to nvim. |
-| `focus_down` | none | `VIEW_KEYS_DESKTOP_FOCUS_DOWN` | `<D-Down>` with super, `<M-Down>` with alt | Sends `<C-w>j` to nvim. |
-| `move_left` | none | `VIEW_KEYS_DESKTOP_MOVE_LEFT` | `<S-D-Left>` with super, `<S-M-Left>` with alt | Sends `<C-w>H` to nvim. |
-| `move_right` | none | `VIEW_KEYS_DESKTOP_MOVE_RIGHT` | `<S-D-Right>` with super, `<S-M-Right>` with alt | Sends `<C-w>L` to nvim. |
-| `move_up` | none | `VIEW_KEYS_DESKTOP_MOVE_UP` | `<S-D-Up>` with super, `<S-M-Up>` with alt | Sends `<C-w>K` to nvim. |
-| `move_down` | none | `VIEW_KEYS_DESKTOP_MOVE_DOWN` | `<S-D-Down>` with super, `<S-M-Down>` with alt | Sends `<C-w>J` to nvim. |
-| `close` | none | `VIEW_KEYS_DESKTOP_CLOSE` | `<D-w>` with super, `<M-w>` with alt | Sends `<C-w>c` to nvim. |
-| `close_alt` | none | `VIEW_KEYS_DESKTOP_CLOSE_ALT` | `<D-q>` with super, `<M-q>` with alt | Sends `<C-w>c` to nvim. |
-| `new_tile` | none | `VIEW_KEYS_DESKTOP_NEW_TILE` | `<D-CR>` with super, `<M-CR>` with alt | Runs `:View window new`. |
-| `zoom` | none | `VIEW_KEYS_DESKTOP_ZOOM` | `<D-f>` with super, `<M-f>` with alt | Runs `:View window zoom`. |
-| `full_width` | none | `VIEW_KEYS_DESKTOP_FULL_WIDTH` | `<M-D-f>` with super, `<C-M-f>` with alt | Sends `<C-w>\|` to nvim. |
-| `fit` | none | `VIEW_KEYS_DESKTOP_FIT` | `<D-Home>` with super, `<M-Home>` with alt | Runs `:View window fit`. |
-| `flip_split` | none | `VIEW_KEYS_DESKTOP_FLIP_SPLIT` | `<D-j>` with super, `<M-j>` with alt | Runs `:View window flip`. |
-| `float` | none | `VIEW_KEYS_DESKTOP_FLOAT` | `<D-t>` with super, `<M-t>` with alt | Runs `:View window float`. |
-| `palette` | none | `VIEW_KEYS_DESKTOP_PALETTE` | `<D-Space>` with super, `<M-Space>` with alt | Runs `:View palette open`. |
-| `files` | none | `VIEW_KEYS_DESKTOP_FILES` | `<M-D-Space>` with super, `<C-M-Space>` with alt | Runs `:View picker files`. |
-| `tree` | none | `VIEW_KEYS_DESKTOP_TREE` | `<S-D-f>` with super, `<M-F>` with alt | Runs `:View tree toggle`. |
-| `tabpage_1` | none | `VIEW_KEYS_DESKTOP_TABPAGE_1` | `<D-1>` with super, `<M-1>` with alt | Sends `1gt` to nvim. |
-| `tabpage_2` | none | `VIEW_KEYS_DESKTOP_TABPAGE_2` | `<D-2>` with super, `<M-2>` with alt | Sends `2gt` to nvim. |
-| `tabpage_3` | none | `VIEW_KEYS_DESKTOP_TABPAGE_3` | `<D-3>` with super, `<M-3>` with alt | Sends `3gt` to nvim. |
-| `tabpage_4` | none | `VIEW_KEYS_DESKTOP_TABPAGE_4` | `<D-4>` with super, `<M-4>` with alt | Sends `4gt` to nvim. |
-| `tabpage_5` | none | `VIEW_KEYS_DESKTOP_TABPAGE_5` | `<D-5>` with super, `<M-5>` with alt | Sends `5gt` to nvim. |
-| `tabpage_6` | none | `VIEW_KEYS_DESKTOP_TABPAGE_6` | `<D-6>` with super, `<M-6>` with alt | Sends `6gt` to nvim. |
-| `tabpage_7` | none | `VIEW_KEYS_DESKTOP_TABPAGE_7` | `<D-7>` with super, `<M-7>` with alt | Sends `7gt` to nvim. |
-| `tabpage_8` | none | `VIEW_KEYS_DESKTOP_TABPAGE_8` | `<D-8>` with super, `<M-8>` with alt | Sends `8gt` to nvim. |
-| `tabpage_9` | none | `VIEW_KEYS_DESKTOP_TABPAGE_9` | `<D-9>` with super, `<M-9>` with alt | Sends `9gt` to nvim. |
-| `to_tabpage_1` | none | `VIEW_KEYS_DESKTOP_TO_TABPAGE_1` | `<S-D-1>` with super, `<M-!>` with alt | Runs `:View window to_tabpage_1`. |
-| `to_tabpage_2` | none | `VIEW_KEYS_DESKTOP_TO_TABPAGE_2` | `<S-D-2>` with super, `<M-@>` with alt | Runs `:View window to_tabpage_2`. |
-| `to_tabpage_3` | none | `VIEW_KEYS_DESKTOP_TO_TABPAGE_3` | `<S-D-3>` with super, `<M-#>` with alt | Runs `:View window to_tabpage_3`. |
-| `to_tabpage_4` | none | `VIEW_KEYS_DESKTOP_TO_TABPAGE_4` | `<S-D-4>` with super, `<M-$>` with alt | Runs `:View window to_tabpage_4`. |
-| `to_tabpage_5` | none | `VIEW_KEYS_DESKTOP_TO_TABPAGE_5` | `<S-D-5>` with super, `<M-%>` with alt | Runs `:View window to_tabpage_5`. |
-| `to_tabpage_6` | none | `VIEW_KEYS_DESKTOP_TO_TABPAGE_6` | `<S-D-6>` with super, `<M-^>` with alt | Runs `:View window to_tabpage_6`. |
-| `to_tabpage_7` | none | `VIEW_KEYS_DESKTOP_TO_TABPAGE_7` | `<S-D-7>` with super, `<M-&>` with alt | Runs `:View window to_tabpage_7`. |
-| `to_tabpage_8` | none | `VIEW_KEYS_DESKTOP_TO_TABPAGE_8` | `<S-D-8>` with super, `<M-*>` with alt | Runs `:View window to_tabpage_8`. |
-| `to_tabpage_9` | none | `VIEW_KEYS_DESKTOP_TO_TABPAGE_9` | `<S-D-9>` with super, `<M-(>` with alt | Runs `:View window to_tabpage_9`. |
-| `tabpage_next` | none | `VIEW_KEYS_DESKTOP_TABPAGE_NEXT` | `<D-Tab>` with super, `<M-Tab>` with alt | Sends `gt` to nvim. |
-| `tabpage_prev` | none | `VIEW_KEYS_DESKTOP_TABPAGE_PREV` | `<S-D-Tab>` with super, `<S-M-Tab>` with alt | Sends `gT` to nvim. |
-| `narrower` | none | `VIEW_KEYS_DESKTOP_NARROWER` | `<D-->` with super, `<M-->` with alt | Sends `<C-w><lt>` to nvim. |
-| `wider` | none | `VIEW_KEYS_DESKTOP_WIDER` | `<D-=>` with super, `<M-=>` with alt | Sends `<C-w>>` to nvim. |
-| `shorter` | none | `VIEW_KEYS_DESKTOP_SHORTER` | `<S-D-->` with super, `<M-_>` with alt | Sends `<C-w>-` to nvim. |
-| `taller` | none | `VIEW_KEYS_DESKTOP_TALLER` | `<S-D-=>` with super, `<M-+>` with alt | Sends `<C-w>+` to nvim. |
-| `gaps` | none | `VIEW_KEYS_DESKTOP_GAPS` | `<S-D-BS>` with super, `<C-M-g>` with alt | Runs `:View ui gaps`. |
-| `messages` | none | `VIEW_KEYS_DESKTOP_MESSAGES` | `<S-M-D-,>` with super, `<C-M-n>` with alt | Runs `:View notifications history`. |
-| `dismiss` | none | `VIEW_KEYS_DESKTOP_DISMISS` | `<D-,>` with super, `<M-,>` with alt | Runs `:View notifications dismiss`. |
-| `agent` | none | `VIEW_KEYS_DESKTOP_AGENT` | `<C-S-D-a>` with super, `<C-M-a>` with alt | Runs `:View ai toggle`. |
+| `window_focus_left` | none | `VIEW_KEYS_DESKTOP_WINDOW_FOCUS_LEFT` | `<D-Left>` with super, `<M-Left>` with alt | Sends `<C-w>h` to nvim. |
+| `window_focus_right` | none | `VIEW_KEYS_DESKTOP_WINDOW_FOCUS_RIGHT` | `<D-Right>` with super, `<M-Right>` with alt | Sends `<C-w>l` to nvim. |
+| `window_focus_up` | none | `VIEW_KEYS_DESKTOP_WINDOW_FOCUS_UP` | `<D-Up>` with super, `<M-Up>` with alt | Sends `<C-w>k` to nvim. |
+| `window_focus_down` | none | `VIEW_KEYS_DESKTOP_WINDOW_FOCUS_DOWN` | `<D-Down>` with super, `<M-Down>` with alt | Sends `<C-w>j` to nvim. |
+| `window_move_left` | none | `VIEW_KEYS_DESKTOP_WINDOW_MOVE_LEFT` | `<S-D-Left>` with super, `<S-M-Left>` with alt | Sends `<C-w>H` to nvim. |
+| `window_move_right` | none | `VIEW_KEYS_DESKTOP_WINDOW_MOVE_RIGHT` | `<S-D-Right>` with super, `<S-M-Right>` with alt | Sends `<C-w>L` to nvim. |
+| `window_move_up` | none | `VIEW_KEYS_DESKTOP_WINDOW_MOVE_UP` | `<S-D-Up>` with super, `<S-M-Up>` with alt | Sends `<C-w>K` to nvim. |
+| `window_move_down` | none | `VIEW_KEYS_DESKTOP_WINDOW_MOVE_DOWN` | `<S-D-Down>` with super, `<S-M-Down>` with alt | Sends `<C-w>J` to nvim. |
+| `window_close` | none | `VIEW_KEYS_DESKTOP_WINDOW_CLOSE` | `<D-w>` with super, `<M-w>` with alt | Sends `<C-w>c` to nvim. |
+| `window_close_alt` | none | `VIEW_KEYS_DESKTOP_WINDOW_CLOSE_ALT` | `<D-q>` with super, `<M-q>` with alt | Sends `<C-w>c` to nvim. |
+| `window_new` | none | `VIEW_KEYS_DESKTOP_WINDOW_NEW` | `<D-CR>` with super, `<M-CR>` with alt | Runs `:View window new`. |
+| `window_zoom` | none | `VIEW_KEYS_DESKTOP_WINDOW_ZOOM` | `<D-f>` with super, `<M-f>` with alt | Runs `:View window zoom`. |
+| `window_full_width` | none | `VIEW_KEYS_DESKTOP_WINDOW_FULL_WIDTH` | `<M-D-f>` with super, `<C-M-f>` with alt | Sends `<C-w>\|` to nvim. |
+| `window_fit` | none | `VIEW_KEYS_DESKTOP_WINDOW_FIT` | `<D-Home>` with super, `<M-Home>` with alt | Runs `:View window fit`. |
+| `window_flip` | none | `VIEW_KEYS_DESKTOP_WINDOW_FLIP` | `<D-j>` with super, `<M-j>` with alt | Runs `:View window flip`. |
+| `window_float` | none | `VIEW_KEYS_DESKTOP_WINDOW_FLOAT` | `<D-t>` with super, `<M-t>` with alt | Runs `:View window float`. |
+| `palette_open` | none | `VIEW_KEYS_DESKTOP_PALETTE_OPEN` | `<D-Space>` with super, `<M-Space>` with alt | Runs `:View palette open`. |
+| `picker_files` | none | `VIEW_KEYS_DESKTOP_PICKER_FILES` | `<M-D-Space>` with super, `<C-M-Space>` with alt | Runs `:View picker files`. |
+| `tree_toggle` | none | `VIEW_KEYS_DESKTOP_TREE_TOGGLE` | `<S-D-f>` with super, `<M-F>` with alt | Runs `:View tree toggle`. |
+| `window_tabpage_1` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_1` | `<D-1>` with super, `<M-1>` with alt | Sends `1gt` to nvim. |
+| `window_tabpage_2` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_2` | `<D-2>` with super, `<M-2>` with alt | Sends `2gt` to nvim. |
+| `window_tabpage_3` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_3` | `<D-3>` with super, `<M-3>` with alt | Sends `3gt` to nvim. |
+| `window_tabpage_4` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_4` | `<D-4>` with super, `<M-4>` with alt | Sends `4gt` to nvim. |
+| `window_tabpage_5` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_5` | `<D-5>` with super, `<M-5>` with alt | Sends `5gt` to nvim. |
+| `window_tabpage_6` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_6` | `<D-6>` with super, `<M-6>` with alt | Sends `6gt` to nvim. |
+| `window_tabpage_7` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_7` | `<D-7>` with super, `<M-7>` with alt | Sends `7gt` to nvim. |
+| `window_tabpage_8` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_8` | `<D-8>` with super, `<M-8>` with alt | Sends `8gt` to nvim. |
+| `window_tabpage_9` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_9` | `<D-9>` with super, `<M-9>` with alt | Sends `9gt` to nvim. |
+| `window_to_tabpage_1` | none | `VIEW_KEYS_DESKTOP_WINDOW_TO_TABPAGE_1` | `<S-D-1>` with super, `<M-!>` with alt | Runs `:View window to_tabpage_1`. |
+| `window_to_tabpage_2` | none | `VIEW_KEYS_DESKTOP_WINDOW_TO_TABPAGE_2` | `<S-D-2>` with super, `<M-@>` with alt | Runs `:View window to_tabpage_2`. |
+| `window_to_tabpage_3` | none | `VIEW_KEYS_DESKTOP_WINDOW_TO_TABPAGE_3` | `<S-D-3>` with super, `<M-#>` with alt | Runs `:View window to_tabpage_3`. |
+| `window_to_tabpage_4` | none | `VIEW_KEYS_DESKTOP_WINDOW_TO_TABPAGE_4` | `<S-D-4>` with super, `<M-$>` with alt | Runs `:View window to_tabpage_4`. |
+| `window_to_tabpage_5` | none | `VIEW_KEYS_DESKTOP_WINDOW_TO_TABPAGE_5` | `<S-D-5>` with super, `<M-%>` with alt | Runs `:View window to_tabpage_5`. |
+| `window_to_tabpage_6` | none | `VIEW_KEYS_DESKTOP_WINDOW_TO_TABPAGE_6` | `<S-D-6>` with super, `<M-^>` with alt | Runs `:View window to_tabpage_6`. |
+| `window_to_tabpage_7` | none | `VIEW_KEYS_DESKTOP_WINDOW_TO_TABPAGE_7` | `<S-D-7>` with super, `<M-&>` with alt | Runs `:View window to_tabpage_7`. |
+| `window_to_tabpage_8` | none | `VIEW_KEYS_DESKTOP_WINDOW_TO_TABPAGE_8` | `<S-D-8>` with super, `<M-*>` with alt | Runs `:View window to_tabpage_8`. |
+| `window_to_tabpage_9` | none | `VIEW_KEYS_DESKTOP_WINDOW_TO_TABPAGE_9` | `<S-D-9>` with super, `<M-(>` with alt | Runs `:View window to_tabpage_9`. |
+| `window_tabpage_next` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_NEXT` | `<D-Tab>` with super, `<M-Tab>` with alt | Sends `gt` to nvim. |
+| `window_tabpage_prev` | none | `VIEW_KEYS_DESKTOP_WINDOW_TABPAGE_PREV` | `<S-D-Tab>` with super, `<S-M-Tab>` with alt | Sends `gT` to nvim. |
+| `window_narrower` | none | `VIEW_KEYS_DESKTOP_WINDOW_NARROWER` | `<D-->` with super, `<M-->` with alt | Sends `<C-w><lt>` to nvim. |
+| `window_wider` | none | `VIEW_KEYS_DESKTOP_WINDOW_WIDER` | `<D-=>` with super, `<M-=>` with alt | Sends `<C-w>>` to nvim. |
+| `window_shorter` | none | `VIEW_KEYS_DESKTOP_WINDOW_SHORTER` | `<S-D-->` with super, `<M-_>` with alt | Sends `<C-w>-` to nvim. |
+| `window_taller` | none | `VIEW_KEYS_DESKTOP_WINDOW_TALLER` | `<S-D-=>` with super, `<M-+>` with alt | Sends `<C-w>+` to nvim. |
+| `ui_gaps` | none | `VIEW_KEYS_DESKTOP_UI_GAPS` | `<S-D-BS>` with super, `<C-M-g>` with alt | Runs `:View ui gaps`. |
+| `notifications_history` | none | `VIEW_KEYS_DESKTOP_NOTIFICATIONS_HISTORY` | `<S-M-D-,>` with super, `<C-M-n>` with alt | Runs `:View notifications history`. |
+| `notifications_dismiss` | none | `VIEW_KEYS_DESKTOP_NOTIFICATIONS_DISMISS` | `<D-,>` with super, `<M-,>` with alt | Runs `:View notifications dismiss`. |
+| `ai_toggle` | none | `VIEW_KEYS_DESKTOP_AI_TOGGLE` | `<C-S-D-a>` with super, `<C-M-a>` with alt | Runs `:View ai toggle`. |
 
 ## [supervision]
 
@@ -275,7 +316,6 @@ unbinds the chord.
 |---|---|---|---|---|
 | `enabled` | none | `VIEW_AI_ENABLED` | `true` | The agent panel and its client are on. `false` turns them off. |
 | `agent` | none | `VIEW_AI_AGENT` | `claude-code` | view speaks to `claude-code`. A command list such as `["mycli", "--acp"]` runs that agent. |
-| `panel_width` | none | `VIEW_AI_PANEL_WIDTH` | `30` | The panel opens at 30 percent of the terminal width. A whole percent, kept within 15 to 70. Alias of `ui.surfaces.agent` `size`; write one of the two. |
 | `fleet` | none | `VIEW_AI_FLEET` | `true` | The agent list and several agents per view are on. `false` runs one agent per view. |
 
 ## [ai.review]

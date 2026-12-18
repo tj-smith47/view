@@ -233,7 +233,11 @@ mod tests {
     /// what decides its status and shape.
     const EXITS: [(&str, &str, &str); 14] = [
         ("refusal.rs", "std::process::exit(code)", "the printer"),
-        ("main.rs", "std::process::exit(0);", "--print-caps printed"),
+        (
+            "main.rs",
+            "std::process::exit(doctor::print_caps(cli, resolved, config_path, config_error))",
+            "--print-caps printed its report",
+        ),
         (
             "doctor/cli.rs",
             "let mut cli = parse(args).unwrap_or_else(|err| err.exit());",
@@ -271,7 +275,7 @@ mod tests {
         ),
         (
             "main.rs",
-            "name_far_host(&mut cli).unwrap_or_else(|err| err.exit());",
+            "check_command_line(&mut cli).unwrap_or_else(|err| err.exit());",
             "a usage error, in clap's shape with status 2 as every other one",
         ),
         (

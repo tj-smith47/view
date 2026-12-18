@@ -725,7 +725,7 @@ mod tests {
 
     #[test]
     fn a_disabled_dvr_refuses_every_verb_in_one_notice() {
-        for verb in ["scrub", "close", "rewind"] {
+        for verb in ["scrub", "close", "play"] {
             let mut m = Model::with_term_size(80, 24);
             let _ = update(&mut m, invoke_msg(verb));
             let raised = format!("{:?}", m.engine.messages.entries);

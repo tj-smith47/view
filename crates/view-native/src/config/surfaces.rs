@@ -2,11 +2,10 @@
 //! window in nvim's own layout.
 //!
 //! The words are read here, after parse time, because the answer a
-//! surface needs is a whole [`SurfaceLayout`], which three keys and one
-//! older key between two tables decide together. A value view cannot read
-//! never refuses the document: one mistyped anchor would otherwise revert
-//! every other key in the file for the run, which is the term `[native]
-//! tree_width` already answers on.
+//! surface needs is a whole [`SurfaceLayout`], which three keys decide
+//! together. A value view cannot read never refuses the document: one
+//! mistyped anchor would otherwise revert every other key in the file for
+//! the run.
 
 use view_core::config::discarded_file;
 use view_core::native::geometry::{
@@ -16,8 +15,7 @@ use SurfacePlacement::{Overlay, Windowed};
 
 use view_core::config::placement_only_notice;
 
-use super::resolve::alias_notice;
-use super::{SurfaceSize, SurfaceTable, ViewConfig, TREE_WIDTH_KEY};
+use super::{SurfaceSize, SurfaceTable, ViewConfig};
 
 /// What a `placement` outside the vocabulary is answered with.
 const PLACEMENT_EXPECTED: &str = "overlay or windowed";
@@ -69,11 +67,6 @@ pub(super) const fn default_size(surface: NativeSurface, placement: SurfacePlace
 
 /// Every surface's placement, anchor and size, with a line for each value
 /// this build could not read appended to `notices`.
-///
-/// `[native] tree_width` is `[ui.surfaces.tree] size` under its older name.
-/// A file spelling both is answered by the newer key, and a file spelling
-/// only the older one is answered by it. Either way the user is told, once,
-/// which key the two share.
 #[must_use]
 pub fn surfaces(
     file: &ViewConfig,
@@ -87,7 +80,6 @@ pub fn surfaces(
         };
         *layout = read(surface, &table, notices);
     }
-    alias(file, &mut layouts, notices);
     layouts
 }
 
@@ -145,28 +137,6 @@ fn read(surface: NativeSurface, table: &SurfaceTable, notices: &mut Vec<String>)
     SurfaceLayout::new(placement, anchor, size)
 }
 
-/// `[native] tree_width` folded into the tree's size, and the line that
-/// tells the user the two keys are one.
-fn alias(
-    file: &ViewConfig,
-    layouts: &mut [SurfaceLayout; NativeSurface::COUNT],
-    notices: &mut Vec<String>,
-) {
-    if !file.spells("native", TREE_WIDTH_KEY) {
-        return;
-    }
-    let Some(tree) = layouts.get_mut(NativeSurface::Tree.index()) else {
-        return;
-    };
-    let notice = alias_notice("native", "tree_width", "ui.surfaces.tree", "size");
-    if file.spells("ui.surfaces.tree", "size") {
-        notices.push(notice);
-        return;
-    }
-    tree.size = file.native.tree_width();
-    notices.push(notice);
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -201,48 +171,6 @@ mod tests {
                 && notices[0].contains("left or right"),
             "the notice must name the key and the set it accepts: {}",
             notices[0]
-        );
-    }
-
-    #[test]
-    fn the_tree_width_alias_is_read_when_the_surfaces_table_is_silent() {
-        let (layout, notices) = tree("[native]\ntree_width = 45\n");
-        assert_eq!(layout.size, 45, "the older key was not read");
-        assert_eq!(
-            notices,
-            vec![alias_notice(
-                "native",
-                "tree_width",
-                "ui.surfaces.tree",
-                "size"
-            )],
-            "the user was not told which key the two share"
-        );
-    }
-
-    #[test]
-    fn the_surfaces_table_beats_the_alias_with_a_notice() {
-        let (layout, notices) =
-            tree("[native]\ntree_width = 45\n\n[ui.surfaces.tree]\nsize = 22\n");
-        assert_eq!(layout.size, 22, "the older key won over the newer one");
-        assert_eq!(
-            notices,
-            vec![alias_notice(
-                "native",
-                "tree_width",
-                "ui.surfaces.tree",
-                "size"
-            )],
-            "the user was not told which key answered"
-        );
-    }
-
-    #[test]
-    fn the_alias_notice_names_both_keys() {
-        let notice = alias_notice("native", "tree_width", "ui.surfaces.tree", "size");
-        assert!(
-            notice.contains("[native] tree_width") && notice.contains("[ui.surfaces.tree] size"),
-            "the notice must name both keys the pair shares: {notice}"
         );
     }
 

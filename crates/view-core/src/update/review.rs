@@ -545,9 +545,15 @@ fn decide(model: &mut Model, verb: &str) -> Vec<Effect> {
         model.dirty = true;
         return model
             .engine
-            .record_native_notice(refusal_notice(Refusal::UnknownVerb), false);
+            .record_native_notice(crate::native::mappings::feature_usage("review"), false);
     }
     let target = model.ai_review_open_target;
+    if model.ai_panel().pending_diff.is_none() {
+        model.dirty = true;
+        return model
+            .engine
+            .record_native_notice("No review is open.".to_owned(), false);
+    }
     let panel = model.ai_panel_mut();
     let Some(review) = panel.pending_diff.as_mut() else {
         return Vec::new();
@@ -636,11 +642,9 @@ fn decide(model: &mut Model, verb: &str) -> Vec<Effect> {
     // left to decide, and dropping it here would leave nvim reporting
     // every keystroke in that buffer to a review that is gone.
     if let Some(why) = refusal {
-        effects.extend(
-            model
-                .engine
-                .record_native_notice(refusal_notice(why), false),
-        );
+        let notice =
+            crate::native::ai_panel::respell_review_keys(&refusal_notice(why), &model.review_keys);
+        effects.extend(model.engine.record_native_notice(notice, false));
     }
     effects
 }
@@ -704,22 +708,19 @@ fn promote_queued(model: &mut Model) -> Vec<Effect> {
 /// if they were the same fact is how a user comes to press a key twice.
 fn refusal_notice(why: Refusal) -> String {
     match why {
-        Refusal::NotLive => "This review's buffer can no longer be written. Re-open the review",
+        Refusal::NotLive => "This review's buffer can no longer be written. Re-open the review.",
         Refusal::NotFresh => {
-            "That hunk is not fresh. Re-diff it (<leader>hR) or reject it (<leader>hx) first"
+            "That hunk is not fresh. Re-diff it (<leader>hR) or reject it (<leader>hx) first."
         }
         Refusal::NothingFresh => {
             "No hunk here is fresh. Re-diff (<leader>hR) or reject (<leader>hx) what the \
-             buffer moved under"
+             buffer moved under."
         }
-        Refusal::NotOpen => "That hunk is decided already. ]c moves to the next one still open",
-        Refusal::NotStale => "That hunk is not stale, so there is nothing to re-diff",
+        Refusal::NotOpen => "That hunk is decided already. ]c moves to the next one still open.",
+        Refusal::NotStale => "That hunk is not stale, so there is nothing to re-diff.",
         Refusal::AnchorLost => {
             "Your own edits took this hunk's anchor with them. Reject it (<leader>hx) or \
-             leave the review (<leader>hq)"
-        }
-        Refusal::UnknownVerb => {
-            "The review has no such verb. :View review <Tab> offers the ones it answers"
+             leave the review (<leader>hq)."
         }
     }
     .to_string()

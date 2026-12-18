@@ -137,6 +137,8 @@ pub(crate) enum State {
     Value(String),
     /// Set to a search path listing these folders.
     Dirs(Vec<String>),
+    /// A `VIEW_` name nothing reads, set, with the read name nearest to it.
+    Unread(Option<String>),
 }
 
 /// One variable and how this process carries it.
@@ -177,6 +179,46 @@ pub(crate) fn variables(lookup: &dyn Fn(&str) -> Option<OsString>) -> Vec<Variab
             }
         })
         .collect()
+}
+
+/// Every variable view reads, as this process carries it, then each
+/// `VIEW_` name it carries that nothing reads.
+pub(crate) fn of_this_process() -> Vec<VariableFacts> {
+    let mut gathered = variables(&|name| std::env::var_os(name));
+    gathered.extend(unread(std::env::vars_os().map(|(name, _)| name)));
+    gathered
+}
+
+/// Each name of `names` that starts `VIEW_` and is read by nothing, in
+/// order, beside the read `VIEW_` name nearest to it: within a third of its
+/// length in edits, or two edits for a short name.
+pub(crate) fn unread(names: impl Iterator<Item = OsString>) -> Vec<VariableFacts> {
+    let read: Vec<String> = every_variable()
+        .into_iter()
+        .map(|variable| variable.name)
+        .filter(|name| name.starts_with("VIEW_"))
+        .collect();
+    let mut unread: Vec<VariableFacts> = names
+        .filter_map(|name| name.into_string().ok())
+        .filter(|name| name.starts_with("VIEW_") && !read.contains(name))
+        .map(|name| {
+            let most = (name.chars().count() / 3).max(2);
+            let nearest = read
+                .iter()
+                .map(|candidate| (view_native::config::edits(&name, candidate), candidate))
+                .filter(|(distance, _)| *distance <= most)
+                .min_by_key(|(distance, _)| *distance)
+                .map(|(_, candidate)| candidate.clone());
+            VariableFacts {
+                name,
+                shows: Shows::SetOnly,
+                everyday: false,
+                state: State::Unread(nearest),
+            }
+        })
+        .collect();
+    unread.dedup_by(|later, first| later.name == first.name);
+    unread
 }
 
 #[cfg(test)]
@@ -225,6 +267,34 @@ mod tests {
             .find(|variable| variable.name == "VIEW_AI_AGENT")
             .unwrap();
         assert_eq!(agent.state, State::Set);
+    }
+
+    /// Each `VIEW_` name this process carries that no key or hand-listed
+    /// variable reads is gathered once, with the read name nearest to it.
+    #[test]
+    fn a_view_name_nothing_reads_is_gathered_with_the_nearest_name() {
+        let names = [
+            "VIEW_KEYS_DESKTOP_FOCUS_LEFT",
+            "VIEW_LOG",
+            "HOME",
+            "VIEW_QQQQQQQQQQQQQQQQQQQQ",
+        ]
+        .map(OsString::from);
+        let unread = unread(names.into_iter());
+        let found: Vec<(&str, &State)> = unread
+            .iter()
+            .map(|variable| (variable.name.as_str(), &variable.state))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "VIEW_KEYS_DESKTOP_FOCUS_LEFT",
+                    &State::Unread(Some("VIEW_KEYS_DESKTOP_WINDOW_FOCUS_LEFT".to_owned()))
+                ),
+                ("VIEW_QQQQQQQQQQQQQQQQQQQQ", &State::Unread(None)),
+            ]
+        );
     }
 
     #[test]

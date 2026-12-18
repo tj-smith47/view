@@ -6,11 +6,13 @@ use std::borrow::Cow;
 
 use view_core::msg::RpcCall;
 use view_core::native::chords::{desktop_chord, DesktopModifier, KeyProfile, DESKTOP_CHORD_COUNT};
+use view_core::native::key_ids;
 use view_core::native::keys::{lhs_keys, Action, KeyBindings};
 use view_core::native::mappings::{MappingSpec, FLEET_VERBS};
 
 use crate::config::{
-    profile, ConfigKey, NativeConfig, Resolved, ResolvedConfig, Source, KEY_ACTIONS, UI_KEYS,
+    profile, profile_report_value, ui_keys, ConfigKey, NativeConfig, Resolved, ResolvedConfig,
+    Source, KEY_ACTIONS,
 };
 use crate::mappings::register_plan;
 
@@ -18,14 +20,17 @@ use crate::mappings::register_plan;
 const BUFFER: u8 = 1;
 /// A key view's own surfaces answer before nvim sees it.
 const SURFACES: u8 = 2;
+/// A key set on a buffer while a review shows a proposed change there,
+/// where it stands over every key nvim answers in a buffer.
+const REVIEW: u8 = BUFFER | 4;
 
 /// Everything that decides which keys view holds this run.
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
     /// The `[native]` switches.
     pub cfg: &'a NativeConfig,
-    /// The key each of [`UI_KEYS`] registers under, in its order.
-    pub ui_lhs: &'a [String; UI_KEYS.len()],
+    /// The key each of [`ui_keys`] registers under, in its order.
+    pub ui_lhs: &'a [String],
     /// `[keys.desktop]`'s resolved rows.
     pub desktop: &'a [Resolved<String>; DESKTOP_CHORD_COUNT],
     /// The bindings `[keys]` resolved to, before any collision is settled.
@@ -59,6 +64,9 @@ pub struct Settled {
     pub put_back: Vec<PutBack>,
     /// Whether any desktop chord is registered.
     pub chords: bool,
+    /// The key each review key is set on while a review is open, in
+    /// [`view_core::native::mappings::review_keys`] order.
+    pub review_keys: Vec<String>,
 }
 
 /// A config row whose keys were put back on its default because another
@@ -78,16 +86,23 @@ pub struct PutBack {
 ///
 /// A feature moved onto a key another one holds goes back on its defaults.
 /// A feature on its defaults keeps the key, and of two moved onto one key
-/// the first keeps it. A buffer mapping and a key view's own surfaces
+/// the first keeps it. A key moved onto the start of another is kept and
+/// reported. A buffer mapping and a key view's own surfaces
 /// answer never collide, since the surface answers it where the mapping
 /// does not.
 #[must_use]
 pub fn settle(inputs: &Inputs<'_>) -> Settled {
     let mut claimants = claimants(inputs);
-    let (notices, put_back) = settle_claimants(&mut claimants);
+    let (mut notices, put_back) = settle_claimants(&mut claimants);
+    notices.extend(prefix_notices(&claimants));
     let chords = claimants
         .iter()
         .any(|c| c.row.is_some_and(|(table, _)| table == "keys.desktop"));
+    let review_keys = claimants
+        .iter()
+        .filter(|c| c.scope == REVIEW)
+        .map(|c| c.keys.first().cloned().unwrap_or_default())
+        .collect();
     let mut bindings = inputs.bindings.clone();
     let specs = apply(claimants, &mut bindings);
     Settled {
@@ -96,27 +111,41 @@ pub fn settle(inputs: &Inputs<'_>) -> Settled {
         notices,
         put_back,
         chords,
+        review_keys,
     }
 }
 
 impl ResolvedConfig {
+    /// The profile and modifier the keys are held under once the terminal
+    /// has answered `kitty_kbd`, or before it has when that is `None`.
+    fn held_under(&self, kitty_kbd: Option<bool>) -> (KeyProfile, DesktopModifier) {
+        let (modifier, _, _) =
+            profile::modifier_for(self.desktop_modifier.value, kitty_kbd.unwrap_or(false));
+        let live = kitty_kbd.map_or(self.profile.value, |kitty| {
+            profile::settled_profile(self.profile.value, self.profile_marker, kitty)
+        });
+        (live, modifier)
+    }
+
     /// The keys this configuration holds once every collision is settled,
-    /// under `modifier` and `leader`, with the agent panel on when `ai` is
-    /// and more than one agent allowed when `fleet` is.
+    /// on a terminal that answered `kitty_kbd` (`None` while it has not)
+    /// and with `leader` for `<leader>`, with the agent panel on when `ai`
+    /// is and more than one agent allowed when `fleet` is.
     #[must_use]
     pub fn held_keys(
         &self,
-        modifier: DesktopModifier,
+        kitty_kbd: Option<bool>,
         ai: bool,
         fleet: bool,
         leader: Option<&str>,
     ) -> Settled {
+        let (profile, modifier) = self.held_under(kitty_kbd);
         settle(&Inputs {
             cfg: &self.tables.native,
             ui_lhs: self.tables.keys.ui_lhs(),
             desktop: &self.desktop,
             bindings: self.tables.keys.bindings(),
-            profile: self.profile.value,
+            profile,
             modifier,
             ai,
             fleet,
@@ -126,18 +155,21 @@ impl ResolvedConfig {
     }
 
     /// Every row this configuration resolves, each key row showing the key
-    /// the run holds under `modifier`: a row put back on its default shows
-    /// that default as derived, and a desktop chord no layer moved shows
-    /// its spelling under `modifier`. Then the notice each collision owes.
+    /// the run holds on a terminal that answered `kitty_kbd`: a row put back
+    /// on its default shows that default as derived, a desktop chord no
+    /// layer moved shows its spelling under the modifier in force, and
+    /// `keys.profile` says when an ssh login waits for the kitty keyboard
+    /// protocol. Then the notice each collision owes.
     #[must_use]
     pub fn held_rows(
         &self,
-        modifier: DesktopModifier,
+        kitty_kbd: Option<bool>,
         ai: bool,
         fleet: bool,
         leader: Option<&str>,
     ) -> (Vec<(&'static ConfigKey, String, Source)>, Vec<String>) {
-        let held = self.held_keys(modifier, ai, fleet, leader);
+        let (profile, modifier) = self.held_under(kitty_kbd);
+        let held = self.held_keys(kitty_kbd, ai, fleet, leader);
         let rows = self
             .rows()
             .into_iter()
@@ -152,6 +184,15 @@ impl ResolvedConfig {
                         let lhs = desktop_chord(key.key)
                             .map_or(value, |chord| chord.lhs(modifier).to_string());
                         (key, lhs, source)
+                    }
+                    None if (key.table, key.key) == ("keys", "profile")
+                        && profile != self.profile.value =>
+                    {
+                        let waits = format!(
+                            "{} until the terminal reports the kitty keyboard protocol",
+                            profile_report_value(profile, self.profile_marker)
+                        );
+                        (key, waits, source)
                     }
                     None => (key, value, source),
                 }
@@ -176,7 +217,7 @@ struct Claimant {
     defaults: Vec<String>,
     /// [`Self::defaults`], each as nvim stores it.
     default_canonical: Vec<Vec<String>>,
-    /// [`BUFFER`], [`SURFACES`], or both.
+    /// [`BUFFER`], [`SURFACES`], both, or [`REVIEW`].
     scope: u8,
     /// The mapping each key registers, `None` for a key only view's own
     /// surfaces answer.
@@ -228,14 +269,24 @@ impl Claimant {
     }
 }
 
+/// The keys a `[keys]` value `lhs` holds: none for the `""` that unbinds
+/// it.
+fn bound(lhs: &str) -> Vec<String> {
+    if lhs.is_empty() {
+        Vec::new()
+    } else {
+        vec![lhs.to_owned()]
+    }
+}
+
 /// Whether two claimants answer a key in one place.
 fn shares_scope(a: &Claimant, b: &Claimant) -> bool {
     a.scope & b.scope != 0
 }
 
 /// Every view feature that claims a key under `inputs`, in registration
-/// order: the default maps, the desktop chords, then the keys only view's
-/// own surfaces answer.
+/// order: the default maps, the review keys, the desktop chords, then the
+/// keys only view's own surfaces answer.
 fn claimants(inputs: &Inputs<'_>) -> Vec<Claimant> {
     let RpcCall::RegisterMappings { specs, .. } = register_plan(inputs.cfg, 0) else {
         return Vec::new();
@@ -249,21 +300,21 @@ fn claimants(inputs: &Inputs<'_>) -> Vec<Claimant> {
     };
     let mut claimants = Vec::with_capacity(specs.len() + DESKTOP_CHORD_COUNT + KEY_ACTIONS.len());
     for spec in specs.into_iter().filter(|spec| on(spec)) {
-        let ui = UI_KEYS
+        let ui = ui_keys()
             .iter()
             .zip(inputs.ui_lhs)
             .find(|(ui, _)| (ui.feature, ui.verb) == (spec.feature, spec.verb));
         let claimant = if let Some((ui, lhs)) = ui {
-            Claimant::spec(Some(("keys", ui.key)), spec, vec![lhs.clone()])
+            Claimant::spec(Some(("keys", ui.id)), spec, bound(lhs))
         } else if (spec.feature, spec.verb) == ("window", "resize_mode") {
-            // `[keys] resize_mode` names every key the mode answers to, in
-            // a buffer and on view's own surfaces alike
+            // `[keys] window_resize_mode` names every key the mode answers
+            // to, in a buffer and on view's own surfaces alike
             Claimant {
                 defaults: KeyBindings::default().spellings(Action::ResizeMode),
                 scope: BUFFER | SURFACES,
                 action: Some(Action::ResizeMode),
                 ..Claimant::spec(
-                    Some(("keys", "resize_mode")),
+                    Some(("keys", "window_resize_mode")),
                     spec,
                     inputs.bindings.spellings(Action::ResizeMode),
                 )
@@ -273,6 +324,20 @@ fn claimants(inputs: &Inputs<'_>) -> Vec<Claimant> {
             Claimant::spec(None, spec, keys)
         };
         claimants.push(claimant);
+    }
+    let review = ui_keys().iter().zip(inputs.ui_lhs);
+    for (id, lhs) in review.filter(|(id, _)| id.feature == "review") {
+        claimants.push(Claimant {
+            row: Some(("keys", id.id)),
+            name: format!("review {}", id.verb),
+            keys: bound(lhs),
+            canonical: Vec::new(),
+            defaults: vec![key_ids::default_key(id).to_owned()],
+            default_canonical: Vec::new(),
+            scope: REVIEW,
+            spec: None,
+            action: None,
+        });
     }
     let chords = profile::chord_rows(inputs.desktop, inputs.profile, inputs.modifier, inputs.cfg);
     for (chord, spec) in chords.into_iter().filter(|(_, spec)| on(spec)) {
@@ -350,9 +415,10 @@ fn settle_claimants(claimants: &mut [Claimant]) -> (Vec<String>, Vec<PutBack>) {
                 };
                 let defaults = moved.defaults.join(", ");
                 notices.push(format!(
-                    "view: {} = \"{key}\" is the key `{name}` already holds. `{}` stays on {defaults} this run",
-                    moved.entry(),
+                    "The key {key} that {entry} names is already held by `{name}`, so `{}` \
+                     stays on {defaults} this session. Set {entry} to another key.",
                     moved.name,
+                    entry = moved.entry(),
                 ));
                 if let Some((table, key)) = moved.row {
                     put_back.push(PutBack {
@@ -376,8 +442,13 @@ fn settle_claimants(claimants: &mut [Claimant]) -> (Vec<String>, Vec<PutBack>) {
                 let Some(other) = claimants.get_mut(other) else {
                     break;
                 };
+                let remedy = match other.row {
+                    Some(_) => format!(" Set {} to another key.", other.entry()),
+                    None => String::new(),
+                };
                 notices.push(format!(
-                    "view: `{name}` and `{}` both hold {key} by default. `{name}` keeps it this run",
+                    "Both `{name}` and `{}` hold {key} by default, so `{name}` keeps it this \
+                     session.{remedy}",
                     other.name,
                 ));
                 let (keys, canonical) = other
@@ -448,6 +519,42 @@ fn collision(claimants: &[Claimant]) -> Option<Collision> {
         }
     }
     both_moved.or(both_held)
+}
+
+/// One notice for each key a config row moved onto the first keys of
+/// another key held in its scope, since nvim then waits on it for the next
+/// key. The first such longer key is named.
+fn prefix_notices(claimants: &[Claimant]) -> Vec<String> {
+    let mut notices = Vec::new();
+    for (i, moved) in claimants.iter().enumerate() {
+        let Some(_) = moved.row else { continue };
+        for (key, canonical) in moved.keys.iter().zip(&moved.canonical) {
+            if moved.holds_as_default(canonical) {
+                continue;
+            }
+            let longer = claimants
+                .iter()
+                .enumerate()
+                .filter(|(j, other)| *j != i && shares_scope(moved, other))
+                .find_map(|(_, other)| {
+                    other
+                        .canonical
+                        .iter()
+                        .find(|k| k.len() > canonical.len() && k.starts_with(canonical))
+                        .map(|k| (other, spelled(other, k)))
+                });
+            if let Some((other, other_key)) = longer {
+                notices.push(format!(
+                    "The key {key} that {entry} names starts the key {other_key} that `{}` \
+                     holds, so pressing {key} waits for the next key this session. Set \
+                     {entry} to a key that starts no other.",
+                    other.name,
+                    entry = moved.entry(),
+                ));
+            }
+        }
+    }
+    notices
 }
 
 /// The key `claimant` spells as `canonical`.

@@ -20,12 +20,12 @@ const SEARCHED: &str = "searched";
 /// What a `[browser] home` value has to be.
 const HOME_EXPECTED: &str = "an http, https or about:blank address";
 
-/// The `[browser]` table's wire shape. Unknown keys are refused, and each
-/// key is optional so a document that spelled the default stays
-/// distinguishable from one that left the key out.
+/// The `[browser]` table's wire shape. A name it does not read is skipped
+/// here and reported by the name walk, and each key is optional so a document
+/// that spelled the default stays distinguishable from one that left
+/// the key out.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct BrowserTable {
     /// Whether the browser tile opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]

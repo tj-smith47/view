@@ -32,9 +32,9 @@ pub(super) const fn hover_size_default() -> u16 {
 
 /// `[ui.surfaces.tree]`'s wire shape: the keys every surface table carries,
 /// and the tree's own two. A table of its own so a hover key written under
-/// another surface is refused as the unknown key it is there.
+/// another surface is reported by the name walk as the unknown key it is
+/// there.
 #[derive(Debug, Default, Deserialize, Serialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub(super) struct TreeSurfaceTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     placement: Option<String>,
@@ -294,7 +294,7 @@ mod tests {
         assert!(
             notices
                 .iter()
-                .any(|n| n.contains("[ui.surfaces.tree] hover_preview_ms = -5")),
+                .any(|n| n.contains("The value -5 of [ui.surfaces.tree] hover_preview_ms")),
             "{notices:?}"
         );
         assert!(
@@ -306,9 +306,12 @@ mod tests {
     }
 
     #[test]
-    fn a_hover_key_under_another_surface_is_refused() {
-        assert!(
-            ViewConfig::from_toml_str("[ui.surfaces.palette]\nhover_preview_ms = 10\n").is_err()
+    fn a_hover_key_under_another_surface_is_skipped_by_name() {
+        let cfg = ViewConfig::from_toml_str("[ui.surfaces.palette]\nhover_preview_ms = 10\n")
+            .expect("a wrong name never fails the file");
+        assert_eq!(
+            cfg.unknown_names()[0].name,
+            "[ui.surfaces.palette] hover_preview_ms"
         );
     }
 }

@@ -170,10 +170,10 @@ pub(crate) struct NativeSession {
     /// engine restarted after a `:View ui` flip is held for the look on
     /// screen.
     look: Look,
-    /// The left-hand side each of [`view_native::config::UI_KEYS`]
+    /// The left-hand side each of [`view_native::config::ui_keys`]
     /// registers its feature and verb under, in its order, before any key
     /// two view features claim is settled.
-    ui_keys_lhs: [String; view_native::config::UI_KEYS.len()],
+    ui_keys_lhs: Vec<String>,
     /// The bindings `[keys]` resolved to at load, before any key two view
     /// features claim is settled. Every registration settles from these, so
     /// an action put back on its default gets its own key again once
@@ -189,6 +189,10 @@ pub(crate) struct NativeSession {
     /// This session's current profile: [`Self::initial_profile`] until a
     /// live flip (`:View keys profile ...`) moves it.
     profile: KeyProfile,
+    /// The live profile ([`Self::live_profile`]) the newest registration
+    /// was built under, `None` before the first, when [`Self::profile`]
+    /// stands for it.
+    registered_profile: Option<KeyProfile>,
     /// The marker that decided [`Self::initial_profile`] under `"auto"`,
     /// for `:View keys profile`'s bare-verb report. Not re-derived after a
     /// live flip: a flip names its profile explicitly, so no marker
@@ -428,33 +432,27 @@ impl NativeSession {
         model.statusline_enabled = cfg.enabled("statusline");
         model.palette_enabled = cfg.enabled("palette");
         // one source for the tree's share: the caller has already put the
-        // resolved `[ui.surfaces]` placements on the model, and that table's
-        // `size` is where `[native] tree_width` has been folded in under its
-        // older name. Reading the older key back here put the two in
-        // disagreement, so an overlay tree ignored `size` outright
+        // resolved `[ui.surfaces]` placements on the model
         model.tree_width_pct = model
             .surfaces
             .layout(view_core::native::geometry::NativeSurface::Tree)
             .size;
-        // a width that could not be read is the one `[native]` mistake that
-        // does not fail the table (see `resolve_tree_width`), so this is the
-        // only place it can be said out loud
-        if let Some(notice) = cfg.tree_width_notice() {
-            model.dirty = true;
-            effects.extend(model.engine.record_native_notice(notice.to_string(), false));
-        }
         let key_bindings = resolved.keys.bindings().clone();
         model.key_bindings = key_bindings.clone();
+        model.review_keys = view_core::native::mappings::review_keys()
+            .iter()
+            .map(|key| {
+                view_core::native::key_ids::key_id("review", key.verb)
+                    .map_or(key.lhs, |id| resolved.keys.lhs(id))
+                    .to_owned()
+            })
+            .collect();
         // an entry that named no key leaves its own action on the defaults
         // and the table loads (see `resolve_key_bindings`), so this is the
         // only place it can be said out loud
         for notice in resolved.keys.notices() {
             model.dirty = true;
-            effects.extend(
-                model
-                    .engine
-                    .record_native_notice((*notice).to_string(), false),
-            );
+            effects.extend(model.engine.record_native_notice(notice.clone(), false));
         }
         model.supervision.auto_restart = resolved.supervision.auto_restart;
         // `ui_attach` already ran, at the raw terminal height, before this
@@ -477,8 +475,7 @@ impl NativeSession {
         // drawing
         let look = model.look;
         let plan = plan(&cfg, registry::features(), look);
-        let ui_keys_lhs =
-            view_native::config::UI_KEYS.map(|ui| resolved.keys.lhs(ui.key).to_string());
+        let ui_keys_lhs = resolved.keys.ui_lhs().to_vec();
         // read once here, before the loop, so a channel report looks the
         // key up in memory and the record is touched only to add one
         if let Some(record) = &record {
@@ -519,6 +516,7 @@ impl NativeSession {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            registered_profile: None,
             launch: None,
         };
         (session, effects)
@@ -624,11 +622,14 @@ impl NativeSession {
             })
             .collect();
         let modifier =
-            (self.profile == KeyProfile::Desktop).then(|| {
-                match profile::modifier_for(self.desktop_modifier_choice, model.caps.kitty_kbd).0 {
-                    view_core::native::chords::DesktopModifier::Super => "d",
-                    _ => "m",
-                }
+            (self.live_profile(model) == KeyProfile::Desktop).then(|| match profile::modifier_for(
+                self.desktop_modifier_choice,
+                model.caps.kitty_kbd,
+            )
+            .0
+            {
+                view_core::native::chords::DesktopModifier::Super => "d",
+                _ => "m",
             });
         HoldStarts { keys, modifier }
     }
@@ -844,14 +845,15 @@ impl NativeSession {
             return Vec::new();
         }
         if stage == Stage::ProfileFlip {
-            let flipped = model.key_profile_override.unwrap_or(self.initial_profile);
-            if flipped == self.profile {
-                // a `:View keys ...` invoke with no profile in it (a typo, or
-                // the same profile named twice) reaches this stage the same
-                // way a real flip does; nothing changed, so nothing reissues.
+            let before = self.registered_profile.unwrap_or(self.profile);
+            self.profile = model.key_profile_override.unwrap_or(self.initial_profile);
+            // a `:View keys ...` invoke with no profile in it, or one naming
+            // the profile already in force, reaches this stage the same way
+            // a real flip does. The comparison is with the live profile,
+            // since over ssh `"auto"` can stand for either.
+            if before == self.live_profile(model) {
                 return Vec::new();
             }
-            self.profile = flipped;
         }
         // this call already carries the live set whole, chords included, so
         // the deferred first-startup follow-up (`Self::follow_up_chords`)
@@ -876,7 +878,7 @@ impl NativeSession {
             profile::modifier_for(self.desktop_modifier_choice, model.caps.kitty_kbd);
         let text = format!(
             "view: keys.profile = {}; keys.desktop_modifier = {modifier_row}",
-            view_native::config::profile_report_value(self.profile, marker)
+            view_native::config::profile_report_value(self.live_profile(model), marker)
         );
         model.engine.record_native_notice(text, false)
     }
@@ -894,8 +896,13 @@ impl NativeSession {
             return Vec::new();
         };
         let handovers = report(&self.plan, model.claimed_keys(), registry::features());
-        let facts =
-            crate::doctor::facts::live(launch, model, &handovers, self.handed_over, self.profile);
+        let facts = crate::doctor::facts::live(
+            launch,
+            model,
+            &handovers,
+            self.handed_over,
+            self.live_profile(model),
+        );
         let text = crate::doctor::render::text(&crate::doctor::rows::report(&facts, None));
         vec![Effect::Rpc(RpcCall::ShowReport {
             lines: text.lines().map(str::to_owned).collect(),
@@ -904,7 +911,7 @@ impl NativeSession {
 
     /// Builds this session's default-map registration: the plan's own
     /// enabled features, minus `ai` when the feature is off, the
-    /// `[keys] toggle_gaps`/`cycle_surfaces` overrides, and the desktop
+    /// one-key `[keys]` overrides, and the desktop
     /// chords this session's live profile and modifier put in play.
     ///
     /// Shared by [`Self::follow_up_chords`] and
@@ -919,10 +926,12 @@ impl NativeSession {
     /// back on `model` as well.
     fn build_mapping_call(&mut self, model: &mut Model) -> (RpcCall, Vec<Effect>) {
         let (held, super_notice) = self.live_specs(model);
+        self.registered_profile = Some(self.live_profile(model));
         self.registered_keys = Some(view_tui::keys::registered_keys(
             held.specs.iter().map(|spec| spec.lhs.as_ref()),
         ));
         model.key_bindings = held.bindings;
+        model.review_keys = held.review_keys;
         let mut notice_effects = Vec::new();
         let notices = super_notice.map(str::to_string).into_iter();
         for text in notices.chain(held.notices) {
@@ -946,6 +955,18 @@ impl NativeSession {
         self.registered_keys.take()
     }
 
+    /// The profile the keys are registered under now: [`Self::profile`],
+    /// with a desktop profile `"auto"` chose for an ssh login held back
+    /// until the terminal reports the kitty keyboard protocol
+    /// ([`profile::settled_profile`]). A profile named with `:View keys
+    /// profile` is taken as named.
+    fn live_profile(&self, model: &Model) -> KeyProfile {
+        if model.key_profile_override.is_some() || self.profile != self.initial_profile {
+            return self.profile;
+        }
+        profile::settled_profile(self.profile, self.profile_marker, model.caps.kitty_kbd)
+    }
+
     /// Every key this session registers, in the order
     /// [`Self::build_mapping_call`] sends them, settled from the config
     /// this session loaded by [`view_native::claims::settle`], and the
@@ -959,7 +980,7 @@ impl NativeSession {
             ui_lhs: &self.ui_keys_lhs,
             desktop: &self.desktop,
             bindings: &self.key_bindings,
-            profile: self.profile,
+            profile: self.live_profile(model),
             modifier,
             ai: self.ai_enabled,
             fleet: model.fleet().is_enabled(),
@@ -1185,13 +1206,8 @@ fn batched(calls: Vec<RpcCall>) -> Vec<Effect> {
 #[cfg(test)]
 /// [`NativeSession::ui_keys_lhs`]'s own default, for every test constructor
 /// below that has no override of its own to resolve.
-fn default_ui_keys_lhs() -> [String; view_native::config::UI_KEYS.len()] {
-    view_native::config::UI_KEYS.map(|ui| {
-        view_core::native::mappings::default_maps()
-            .iter()
-            .find(|spec| spec.feature == ui.feature && spec.verb == ui.verb)
-            .map_or_else(String::new, |spec| spec.lhs.to_string())
-    })
+fn default_ui_keys_lhs() -> Vec<String> {
+    view_native::config::KeysConfig::default().ui_lhs().to_vec()
 }
 
 #[cfg(test)]
@@ -1238,6 +1254,7 @@ impl NativeSession {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            registered_profile: None,
             launch: None,
         }
     }
@@ -1279,6 +1296,7 @@ impl NativeSession {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            registered_profile: None,
             launch: None,
         }
     }
@@ -1675,6 +1693,7 @@ mod tests {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            registered_profile: None,
             launch: None,
         };
         let mut m = model();
@@ -1800,6 +1819,7 @@ mod tests {
             record_pending: Vec::new(),
             writer: RecordWriter::default(),
             registered_keys: None,
+            registered_profile: None,
             launch: None,
         };
         let mut m = model();
@@ -2228,67 +2248,67 @@ composer_newline = \"<A-x>\"
         );
     }
 
-    /// `toggle_gaps`/`cycle_surfaces` are real nvim mappings, and the
-    /// two-key ceiling is a [`KeyBindings`] chord's alone, so a `[keys]`
-    /// override of either may be any length: this rebinds one to a bare
-    /// function key and the other to a two-character chord and checks both
-    /// land on the spec `take_over` actually registers, the way
-    /// `mappings_live.rs` checks a registered `lhs` against a real nvim
-    /// beside the plan.
+    /// Every default key is a `[keys]` entry of its own: a config moving
+    /// each one to a key of its own registers each feature and verb on the
+    /// key it names, a multi-key notation included.
     #[test]
-    fn load_carries_a_ui_key_rebind_of_either_shape_into_the_registered_mapping() {
+    fn load_carries_every_default_key_rebind_into_the_registered_mapping() {
         let dir = view_test_support::ScratchDir::new("native-ui-keys").unwrap();
         let path = dir.join("view.toml");
-        std::fs::write(
-            &path,
-            "[keys]
-toggle_gaps = \"<F2>\"
-cycle_surfaces = \"gz\"
-key_log = \"<F4>\"
-dvr_scrub = \"<F5>\"
-",
-        )
-        .expect("a temp config must be writable");
+        let moved: Vec<(&view_core::native::key_ids::KeyId, String)> =
+            view_native::config::ui_keys()
+                .iter()
+                .filter(|id| id.feature != "review")
+                .enumerate()
+                .map(|(at, id)| (id, format!("<F{}>z", at + 1)))
+                .collect();
+        let mut text = String::from("[keys]\n");
+        for (id, lhs) in &moved {
+            text.push_str(&format!("{} = \"{lhs}\"\n", id.id));
+        }
+        std::fs::write(&path, text).expect("a temp config must be writable");
 
         let mut m = model();
         m.dvr.enable(1 << 20);
         let (mut session, _) = load_from(Some(path), 7, &mut m);
         let specs = startup_specs(&mut session, &mut m);
-
-        let lhs_for = |feature: &str, verb: &str| {
-            specs
+        let mut reached = 0;
+        for (id, lhs) in &moved {
+            let Some(spec) = specs
                 .iter()
-                .find(|spec| spec.feature == feature && spec.verb == verb)
-                .map(|spec| spec.lhs.as_ref())
-        };
-        assert_eq!(
-            lhs_for("ui", "gaps"),
-            Some("<F2>"),
-            "the single-key rebind must reach the registered spec: {specs:?}"
-        );
-        assert_eq!(
-            lhs_for("ui", "cycle_surfaces"),
-            Some("gz"),
-            "the two-key rebind must reach the registered spec too: {specs:?}"
-        );
-        assert_eq!(
-            lhs_for("keys", "log"),
-            Some("<F4>"),
-            "the key log's rebind must reach the registered spec: {specs:?}"
-        );
-        assert_eq!(
-            lhs_for("dvr", "scrub"),
-            Some("<F5>"),
-            "the DVR scrub's rebind must reach the registered spec: {specs:?}"
-        );
+                .find(|spec| spec.feature == id.feature && spec.verb == id.verb)
+            else {
+                assert_eq!(id.feature, "ai", "{} is not registered: {specs:?}", id.id);
+                continue;
+            };
+            assert_eq!(spec.lhs, lhs.as_str(), "{}: {specs:?}", id.id);
+            reached += 1;
+        }
+        assert!(reached > 20, "{reached} of {} rows registered", moved.len());
+    }
+
+    /// A review key `[keys]` moves is the key a review sets.
+    #[test]
+    fn load_carries_a_review_key_rebind_to_the_model() {
+        let dir = view_test_support::ScratchDir::new("native-review-keys").unwrap();
+        let path = dir.join("view.toml");
+        std::fs::write(&path, "[keys]\nreview_accept = \"<F7>\"\n").unwrap();
+        let mut m = model();
+        let _ = load_from(Some(path), 7, &mut m);
+        let mut want = view_core::native::mappings::default_review_lhs();
+        want[0] = "<F7>".to_owned();
+        assert_eq!(m.review_keys, want);
     }
 
     #[test]
     fn a_resize_mode_rebind_registers_every_key_it_names_and_the_default_none() {
         let dir = view_test_support::ScratchDir::new("native-resize-keys").unwrap();
         let path = dir.join("view.toml");
-        std::fs::write(&path, "[keys]\nresize_mode = [\"<C-w>R\", \"<F3>\"]\n")
-            .expect("a temp config must be writable");
+        std::fs::write(
+            &path,
+            "[keys]\nwindow_resize_mode = [\"<C-w>R\", \"<F3>\"]\n",
+        )
+        .expect("a temp config must be writable");
         let mut m = model();
         let (mut session, _) = load_from(Some(path), 7, &mut m);
         let specs = startup_specs(&mut session, &mut m);
@@ -2301,9 +2321,7 @@ dvr_scrub = \"<F5>\"
     }
 
     /// `main` puts the resolved `[ui.surfaces]` placements on the model
-    /// before `load` runs, and `load` read `[native] tree_width` back over
-    /// the tree's share, so a file naming only `[ui.surfaces.tree] size`
-    /// opened the float at the default width.
+    /// before `load` runs, and `load` keeps the tree's share they carry.
     #[test]
     fn the_overlay_tree_takes_its_configured_size() {
         let mut m = model();
@@ -2318,7 +2336,7 @@ dvr_scrub = \"<F5>\"
         let _ = load_from(None, 1, &mut m);
         assert_eq!(
             m.tree_width_pct, 22,
-            "the surfaces table's size was read back over by [native] tree_width"
+            "the surfaces table's size was read back over"
         );
     }
 
@@ -3013,6 +3031,83 @@ dvr_scrub = \"<F5>\"
         assert_eq!(session.profile, KeyProfile::Desktop);
     }
 
+    /// An ssh login sets no Alt chord over a person's own mappings: the
+    /// desktop profile `"auto"` chose registers its chords once the terminal
+    /// reports the kitty keyboard protocol.
+    #[test]
+    fn an_ssh_login_registers_the_desktop_chords_only_under_the_kitty_protocol() {
+        let mut session = NativeSession {
+            handed_over: true,
+            profile: KeyProfile::Desktop,
+            initial_profile: KeyProfile::Desktop,
+            profile_marker: Some("SSH_CONNECTION"),
+            desktop_modifier_choice: ModifierChoice::Auto,
+            desktop: default_desktop(),
+            ..NativeSession::all_enabled(7, None)
+        };
+        let chord = |session: &mut NativeSession, kitty: bool| {
+            let mut m = model();
+            m.caps.kitty_kbd = kitty;
+            unbatched(session.follow_up(&mut m, Stage::CapsAnsweredLate))
+                .iter()
+                .find_map(|e| match e {
+                    Effect::Rpc(RpcCall::RegisterMappings { specs, .. }) => specs
+                        .iter()
+                        .find(|s| s.feature == "window" && s.verb == "focus_left")
+                        .map(|s| s.lhs.as_ref().to_owned()),
+                    _ => None,
+                })
+        };
+        assert_eq!(chord(&mut session, false), None);
+        assert_eq!(chord(&mut session, true).as_deref(), Some("<D-Left>"));
+    }
+
+    /// Over ssh with no kitty keyboard protocol, `:View keys profile
+    /// desktop` registers the chords `"auto"` held back, and `:View keys
+    /// profile auto` takes them off again.
+    #[test]
+    fn a_profile_flip_over_ssh_without_the_protocol_moves_the_chords_both_ways() {
+        let mut session = NativeSession {
+            handed_over: true,
+            profile: KeyProfile::Desktop,
+            initial_profile: KeyProfile::Desktop,
+            profile_marker: Some("SSH_CONNECTION"),
+            desktop_modifier_choice: ModifierChoice::Auto,
+            desktop: default_desktop(),
+            ..NativeSession::all_enabled(7, None)
+        };
+        let mut m = model();
+        m.caps.kitty_kbd = false;
+        let chord = |effects: &[Effect]| {
+            effects.iter().find_map(|e| match e {
+                Effect::Rpc(RpcCall::RegisterMappings { specs, .. }) => Some(
+                    specs
+                        .iter()
+                        .any(|s| s.feature == "window" && s.verb == "focus_left"),
+                ),
+                _ => None,
+            })
+        };
+        let first = unbatched(session.follow_up(&mut m, Stage::CapsAnsweredLate));
+        assert_eq!(
+            chord(&first),
+            Some(false),
+            "auto over ssh holds the chords back"
+        );
+        m.key_profile_override = Some(KeyProfile::Desktop);
+        let desktop = unbatched(session.follow_up(&mut m, Stage::ProfileFlip));
+        assert_eq!(
+            chord(&desktop),
+            Some(true),
+            "desktop registers them: {desktop:?}"
+        );
+        m.key_profile_override = None;
+        let auto = unbatched(session.follow_up(&mut m, Stage::ProfileFlip));
+        assert_eq!(chord(&auto), Some(false), "auto takes them off: {auto:?}");
+        let again = unbatched(session.follow_up(&mut m, Stage::ProfileFlip));
+        assert_eq!(chord(&again), None, "nothing moved, nothing reissued");
+    }
+
     /// The kitty keyboard protocol probe answers after the takeover already
     /// spelled the desktop chords under the Alt fallback. `Stage::CapsAnsweredLate`
     /// must reissue the same chords respelled with the terminal's real
@@ -3055,7 +3150,7 @@ dvr_scrub = \"<F5>\"
     }
 
     /// The desktop chord for `ui gaps` shares its `(feature, verb)` with the
-    /// default map's own `ui gaps` row, so a `[keys] toggle_gaps` override
+    /// default map's own `ui gaps` row, so a `[keys] ui_gaps` override
     /// that matched on that pair alone once rewrote the chord's own `lhs`
     /// to the default map's, leaving two specs claiming the same key in one
     /// `RegisterMappings` call -- and the second one's pre-set snapshot
@@ -3063,7 +3158,7 @@ dvr_scrub = \"<F5>\"
     /// nothing, so a later reissue reported it as a user mapping view had
     /// taken.
     #[test]
-    fn the_gaps_chord_keeps_its_own_spelling_under_the_toggle_gaps_override() {
+    fn the_gaps_chord_keeps_its_own_spelling_under_the_gaps_override() {
         let mut session = NativeSession {
             handed_over: true,
             profile: KeyProfile::Desktop,
@@ -3133,9 +3228,9 @@ dvr_scrub = \"<F5>\"
     /// reaches it.
     #[test]
     fn a_registered_key_reaches_the_reader_in_the_decode_s_spelling() {
-        let at = view_native::config::UI_KEYS
+        let at = view_native::config::ui_keys()
             .iter()
-            .position(|ui| ui.key == "toggle_gaps")
+            .position(|ui| ui.id == "ui_gaps")
             .unwrap();
         let mut session = NativeSession::desktop(7, None);
         session.ui_keys_lhs[at] = "<A-y>".into();
@@ -3169,7 +3264,9 @@ dvr_scrub = \"<F5>\"
         let _ = session.build_mapping_call(&mut m);
         let raised = format!("{:?}", m.engine.messages.entries);
         assert!(
-            raised.contains("desktop_modifier = super needs the kitty keyboard protocol"),
+            raised.contains(
+                "did not report the kitty keyboard protocol that [keys] desktop_modifier"
+            ),
             "a Super choice with no protocol must notice the alt fallback: {raised}"
         );
     }
@@ -3388,9 +3485,9 @@ dvr_scrub = \"<F5>\"
     /// with the leader's own key meets the default written with `<leader>`.
     #[test]
     fn a_key_spelled_with_the_reported_leader_meets_a_leader_key() {
-        let at = view_native::config::UI_KEYS
+        let at = view_native::config::ui_keys()
             .iter()
-            .position(|ui| ui.key == "toggle_gaps")
+            .position(|ui| ui.id == "ui_gaps")
             .unwrap();
         let mut session = NativeSession {
             handed_over: true,
@@ -3404,10 +3501,10 @@ dvr_scrub = \"<F5>\"
         let told: Vec<_> = entries
             .iter()
             .map(|entry| format!("{entry:?}"))
-            .filter(|entry| entry.contains("toggle_gaps"))
+            .filter(|entry| entry.contains("[keys] ui_gaps"))
             .collect();
         assert_eq!(told.len(), 1, "{entries:?}");
-        assert!(told[0].contains("`dvr scrub` already"), "{}", told[0]);
+        assert!(told[0].contains("held by `dvr scrub`"), "{}", told[0]);
     }
 
     /// The same collision settled by every reissue is told once, and so is
@@ -3415,9 +3512,9 @@ dvr_scrub = \"<F5>\"
     #[test]
     fn a_collision_is_told_once_however_often_the_keys_are_reissued() {
         let at = |key: &str| {
-            view_native::config::UI_KEYS
+            view_native::config::ui_keys()
                 .iter()
-                .position(|ui| ui.key == key)
+                .position(|ui| ui.id == key)
                 .unwrap()
         };
         let mut session = NativeSession {
@@ -3425,7 +3522,7 @@ dvr_scrub = \"<F5>\"
             desktop_modifier_choice: ModifierChoice::Super,
             ..NativeSession::desktop(0, None)
         };
-        session.ui_keys_lhs[at("dvr_scrub")] = default_ui_keys_lhs()[at("toggle_gaps")].clone();
+        session.ui_keys_lhs[at("dvr_scrub")] = default_ui_keys_lhs()[at("ui_gaps")].clone();
         let mut model = recording_model();
         model.caps.kitty_kbd = false;
         for _ in 0..2 {
@@ -3441,6 +3538,6 @@ dvr_scrub = \"<F5>\"
                 .count()
         };
         assert_eq!(told("dvr_scrub"), 1, "{:?}", model.engine.messages.entries);
-        assert_eq!(told("needs the kitty keyboard protocol"), 1);
+        assert_eq!(told("did not report the kitty keyboard protocol"), 1);
     }
 }

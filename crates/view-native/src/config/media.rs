@@ -22,12 +22,12 @@ const AUDIO_OUTPUT_EXPECTED: &str = "auto, or a list of mpv sound outputs such a
 /// left out on Linux where no PipeWire server answers.
 const AUDIO_OUTPUT_AUTO: &str = "auto";
 
-/// The `[media]` table's wire shape. Unknown keys are refused, and each key
-/// is optional so a document that spelled the default stays
-/// distinguishable from one that left the key out.
+/// The `[media]` table's wire shape. A name it does not read is skipped
+/// here and reported by the name walk, and each key is optional so a document
+/// that spelled the default stays distinguishable from one that left
+/// the key out.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct MediaTable {
     /// Whether audio and video open in the player.
     #[serde(default, skip_serializing_if = "Option::is_none")]

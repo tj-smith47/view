@@ -1317,12 +1317,14 @@ mod tests {
             _cursor_row: u32,
             _focus: bool,
             _open_target: view_core::msg::ReviewOpenTarget,
+            _keys: &[String],
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
         fn review_clear(
             &self,
             _buf: view_core::msg::BufferHandle,
+            _keys: &[String],
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }

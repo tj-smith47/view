@@ -808,10 +808,11 @@ impl<E: EngineOps> Executor<E> {
                         cursor_row,
                         focus,
                         open_target,
+                        keys,
                     } => self
                         .ops
-                        .review_show(buf, &marks, cursor_row, focus, open_target),
-                    RpcCall::ReviewClear { buf } => self.ops.review_clear(buf),
+                        .review_show(buf, &marks, cursor_row, focus, open_target, &keys),
+                    RpcCall::ReviewClear { buf, keys } => self.ops.review_clear(buf, &keys),
                     RpcCall::ReviewRefit { buf } => self.ops.review_refit(buf),
                     // The second call whose outcome is not just ok-or-lost:
                     // a path the engine refuses outright (blank, relative,
