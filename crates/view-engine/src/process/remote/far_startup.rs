@@ -10,13 +10,6 @@ use super::super::EngineConfig;
 #[cfg(not(windows))]
 use crate::handle::EngineError;
 
-/// The text of [`FAR_START_REFUSED`], for the reader script to carry.
-macro_rules! far_start_refused {
-    () => {
-        "view: the far side cannot start"
-    };
-}
-
 /// What the far-side reader writes to standard error, ahead of a colon and
 /// the reason, when it stops before the editor starts.
 pub(in crate::process) const FAR_START_REFUSED: &str = far_start_refused!();
@@ -360,11 +353,27 @@ ls -ld "$VIEW_STARTUP_FILE" "${VIEW_STARTUP_FILE%/*}" | cut -c1-10 | tr '\n' ' '
     }
 
     /// An editor the far side cannot run is named, and the directory
-    /// holding the chunk is removed.
+    /// holding the chunk is removed, the socket script started behind the
+    /// reader included.
     #[test]
     fn an_editor_that_cannot_be_run_leaves_no_directory() {
         let tmp = view_test_support::ScratchDir::for_sockets("far-startup-exec").unwrap();
         let command = reader_of(tmp.path(), 100, &["/nonexistent/editor", "--embed"]);
+        let said = stopped(command, &[b'y'; 100], tmp.path());
+        assert_eq!(
+            said,
+            (
+                "view: the far side cannot start: /nonexistent/editor cannot be run\n".to_owned(),
+                Some(1)
+            )
+        );
+        // behind the socket script the reader's own check finds `sh`
+        let listen = super::super::super::socket::REMOTE_LISTEN_SCRIPT;
+        let command = reader_of(
+            tmp.path(),
+            100,
+            &["sh", "-c", listen, "sh", "/nonexistent/editor", "--embed"],
+        );
         let said = stopped(command, &[b'y'; 100], tmp.path());
         assert_eq!(
             said,

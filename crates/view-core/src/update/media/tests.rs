@@ -594,12 +594,7 @@ fn a_windowed_tile_passes_window_chords_to_nvim() {
     assert!(media(&m).is_some());
     // nothing stands left of the tile, so nvim answers that the cursor
     // stayed
-    let _ = update(
-        &mut m,
-        Msg::WindowLeft {
-            win: Some(MEDIA_WIN),
-        },
-    );
+    let _ = crate::update::hand_off::answer_newest_leave(&mut m, Some(MEDIA_WIN));
     let width = m.surfaces.layout(NativeSurface::Media).size;
     let _ = press(&mut m, "<C-w>");
     let effects = press(&mut m, ">");
@@ -1481,12 +1476,8 @@ fn esc_leaves_at_once_where_a_mapping_begins_with_it() {
     assert!(media(&m).is_some(), "<Esc> closed a windowed tile");
     let effects = press(&mut m, "O");
     assert!(effects.is_empty(), "ahead of the leave: {effects:?}");
-    let effects = update(
-        &mut m,
-        Msg::WindowLeft {
-            win: Some(crate::events::WinHandle(1)),
-        },
-    );
+    let effects =
+        crate::update::hand_off::answer_newest_leave(&mut m, Some(crate::events::WinHandle(1)));
     assert_eq!(inputs(&effects), ["O"], "{effects:?}");
     assert!(!effects.iter().any(|e| matches!(e, Effect::Media(_))));
 

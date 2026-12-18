@@ -10,6 +10,11 @@ pub(super) const BACKGROUND_FAILURE_FAMILY: &str = "view: a background task stop
 /// Why the session ended when the keyboard reader did.
 const INPUT_LOST: &str = "the keyboard reader stopped, so the session ended";
 
+/// What the user is told when the timer thread cannot start.
+pub(super) const TIMER_UNAVAILABLE: &str = "view: the timer could not start, so notices \
+     will not leave on their own and key sequences will not time out this session. Restart \
+     view to get them back.";
+
 /// Answers [`crate::msg::Msg::BackgroundTaskFailed`] with a notice naming
 /// the thread and the file its panic was written to.
 pub(super) fn notice(
@@ -36,6 +41,15 @@ pub(super) fn input_lost(model: &mut Model) -> Vec<Effect> {
     model.running = false;
     model.fatal_reason = Some(INPUT_LOST.to_string());
     vec![Effect::Quit { exit_code: 1 }]
+}
+
+/// Answers [`crate::msg::Msg::TimerUnavailable`] with a notice that stays
+/// up, since nothing could take a timed one down.
+pub(super) fn timer_unavailable(model: &mut Model) -> Vec<Effect> {
+    model.dirty = true;
+    model
+        .engine
+        .record_native_notice_sticky_once(TIMER_UNAVAILABLE, TIMER_UNAVAILABLE.to_string())
 }
 
 #[cfg(test)]
@@ -101,5 +115,21 @@ mod tests {
         assert!(matches!(&effects[..], [Effect::Quit { exit_code: 1 }]));
         assert!(!m.running);
         assert_eq!(m.fatal_reason.as_deref(), Some(super::INPUT_LOST));
+    }
+
+    /// A timer thread that cannot start is said once, in a notice that
+    /// stays up and says what to do.
+    #[test]
+    fn a_timer_that_cannot_start_is_one_standing_notice() {
+        let mut m = Model::new();
+        let _ = update(&mut m, Msg::TimerUnavailable);
+        let _ = update(&mut m, Msg::TimerUnavailable);
+        assert_eq!(notice_lines(&m), [super::TIMER_UNAVAILABLE]);
+        assert!(m
+            .engine
+            .messages
+            .entries
+            .iter()
+            .all(|entry| entry.kind == "native_sticky"));
     }
 }

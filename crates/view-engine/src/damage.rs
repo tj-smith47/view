@@ -88,7 +88,7 @@
 //! the end of one, so no event past a barrier marks one before it dead.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::TrySendError;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -510,13 +510,6 @@ struct Route {
     /// latest generation's answer can still be the one a live picker is
     /// waiting on.
     deferred_buffer_list: Option<Msg>,
-    /// The newest `Msg::NativeWindowOpened` an attached-but-full sink
-    /// refused, held for the next routing attempt to retry.
-    ///
-    /// One slot, on [`Route::deferred_buffer_list`]'s terms: a surface has
-    /// one window open at a time, so only the latest generation's handle
-    /// can still be the one a live surface is waiting on.
-    deferred_native_window: Option<Msg>,
     /// The newest `Msg::HiddenBufferLoaded` an attached-but-full sink
     /// refused, held for the next routing attempt to retry.
     ///
@@ -576,13 +569,6 @@ struct Route {
     /// disk does not contain with nothing on screen saying where it came
     /// from, and the report nvim wrote about it still covering the buffer.
     deferred_swap_recovery: Option<Msg>,
-    /// The `Msg::WindowLeft` an attached-but-full sink refused, held for
-    /// the next routing attempt to retry.
-    ///
-    /// One slot: a later answer reads the cursor at a later point, so it
-    /// supersedes the one held. Dropping the last one would leave a native
-    /// window that nvim never left giving its keys to nvim.
-    deferred_window_left: Option<Msg>,
     /// Every `Msg::BufDetached` and agent filesystem answer an
     /// attached-but-full sink refused, held for the next routing attempt to
     /// retry.
@@ -600,23 +586,38 @@ struct Route {
     /// registration at takeover, one for the desktop chords and one per
     /// reissue, and the runtime counts the replies to know when the chords
     /// are mapped. Every one queued here is eventually delivered, the
-    /// oldest as well as the newest.
+    /// oldest as well as the newest. The window-open answers wait here as
+    /// well, since each surface waits on its own, and so do nvim's answers
+    /// to `ConfirmWindowLeave`, each carrying its request's number.
     ///
-    /// One queue for all three kinds: they share the never-drop,
+    /// One queue for every kind: they share the never-drop,
     /// never-reorder contract, and separate queues would let a message in
     /// one overtake a message in another, which nothing wants.
     deferred_queued: VecDeque<Msg>,
 }
 
-/// Which never-drop slot a refused `Msg` waits in.
-#[derive(Debug, Clone, Copy)]
-enum Held {
+/// Declares [`Held`] and its `ALL` from one list, so a slot added to the
+/// enum is one `retry_deferred` visits.
+macro_rules! held_slots {
+    ($($slot:ident),+ $(,)?) => {
+        /// Which never-drop slot a refused `Msg` waits in.
+        #[derive(Debug, Clone, Copy)]
+        enum Held {
+            $($slot),+
+        }
+
+        impl Held {
+            const ALL: &'static [Self] = &[$(Self::$slot),+];
+        }
+    };
+}
+
+held_slots!(
     Probe,
     Heartbeat,
     StartupMessages,
     NotifySink,
     BufferList,
-    NativeWindow,
     HiddenBufferLoaded,
     Preview,
     FloatRows,
@@ -625,8 +626,7 @@ enum Held {
     RenamePrompt,
     DeleteConfirm,
     SwapRecovery,
-    WindowLeft,
-}
+);
 
 impl Route {
     fn slot(&mut self, which: Held) -> &mut Option<Msg> {
@@ -636,7 +636,6 @@ impl Route {
             Held::StartupMessages => &mut self.deferred_startup_messages,
             Held::NotifySink => &mut self.deferred_notify_sink,
             Held::BufferList => &mut self.deferred_buffer_list,
-            Held::NativeWindow => &mut self.deferred_native_window,
             Held::HiddenBufferLoaded => &mut self.deferred_hidden_buffer_loaded,
             Held::Preview => &mut self.deferred_preview,
             Held::FloatRows => &mut self.deferred_float_rows,
@@ -645,7 +644,6 @@ impl Route {
             Held::RenamePrompt => &mut self.deferred_rename_prompt,
             Held::DeleteConfirm => &mut self.deferred_delete_confirm,
             Held::SwapRecovery => &mut self.deferred_swap_recovery,
-            Held::WindowLeft => &mut self.deferred_window_left,
         }
     }
 
@@ -653,23 +651,7 @@ impl Route {
     /// still full. Independent of whatever the caller is routing: these
     /// landing or not says nothing about that send.
     fn retry_deferred(&mut self) {
-        for which in [
-            Held::Probe,
-            Held::Heartbeat,
-            Held::StartupMessages,
-            Held::NotifySink,
-            Held::BufferList,
-            Held::NativeWindow,
-            Held::HiddenBufferLoaded,
-            Held::Preview,
-            Held::FloatRows,
-            Held::Rename,
-            Held::CreatePrompt,
-            Held::RenamePrompt,
-            Held::DeleteConfirm,
-            Held::SwapRecovery,
-            Held::WindowLeft,
-        ] {
+        for &which in Held::ALL {
             let Some(msg) = self.slot(which).take() else {
                 continue;
             };
@@ -705,6 +687,12 @@ impl Route {
         }
     }
 
+    /// Whether any message waits for a retry.
+    fn parked(&mut self) -> bool {
+        !self.deferred_queued.is_empty()
+            || Held::ALL.iter().any(|which| self.slot(*which).is_some())
+    }
+
     /// Holds a `try_send` result's message when the sink was merely full,
     /// and lets it go when the sink is disconnected: the runtime loop that
     /// would have painted the answer is gone, so there is nothing left for
@@ -726,6 +714,10 @@ impl Route {
 pub(crate) struct PumpShared {
     damage: Mutex<DamageBuffer>,
     route: Mutex<Route>,
+    /// Whether `route` holds a message a full sink refused. Written only
+    /// under the `route` lock, so the loop reads one atomic per message
+    /// and takes the lock only when there is something to retry.
+    parked: AtomicBool,
     generation: u64,
     /// The buffer's last drained batch number, copied out at each drain so
     /// the loop can tap it without taking the lock the reader folds under.
@@ -743,6 +735,7 @@ impl PumpShared {
         Arc::new(Self {
             damage: Mutex::new(DamageBuffer::default()),
             route: Mutex::new(Route::default()),
+            parked: AtomicBool::new(false),
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             #[cfg(all(unix, feature = "bench-taps"))]
             drained_batch: AtomicU64::new(0),
@@ -964,6 +957,7 @@ impl PumpShared {
             // an older message is still stuck behind a full sink; queue
             // behind it rather than risk this one landing out of order
             route.deferred_queued.push_back(msg);
+            self.parked.store(true, Ordering::Release);
             return;
         }
         let Some(sink) = route.sink.clone() else {
@@ -973,6 +967,7 @@ impl PumpShared {
         if let Err(TrySendError::Full(msg)) = sink.try_send(msg) {
             route.deferred_queued.push_back(msg);
         }
+        self.parked.store(route.parked(), Ordering::Release);
     }
 
     /// Routes an `Msg::HlProbeReply` without ever dropping it on a full
@@ -1065,7 +1060,9 @@ impl PumpShared {
     /// into it: the pane stays an ordinary window, and the surface the user
     /// opened never appears.
     pub(crate) fn route_native_window(&self, msg: Msg) {
-        self.route_held(msg, Held::NativeWindow);
+        // queued in arrival order: each surface waits on its own answer, so
+        // one surface's answer must not take the place of another's
+        self.route_queued(msg);
     }
 
     /// Routes a `Msg::HiddenBufferLoaded` without ever dropping it on a full
@@ -1093,10 +1090,12 @@ impl PumpShared {
     }
 
     /// Routes a `Msg::WindowLeft` without ever dropping it on a full sink,
-    /// and without blocking, on the same terms as
-    /// [`route_probe_reply`](Self::route_probe_reply).
+    /// and without blocking, in order with the window-open answers and the
+    /// other queued messages. Each answer carries its request's number, so
+    /// none supersedes another, and one taken out of order would settle a
+    /// leave against a window not yet open.
     pub(crate) fn route_window_left(&self, msg: Msg) {
-        self.route_held(msg, Held::WindowLeft);
+        self.route_queued(msg);
     }
 
     /// Routes a `Msg::PickerPreviewReply` without ever dropping it on a full
@@ -1179,6 +1178,7 @@ impl PumpShared {
             return;
         };
         route.hold_if_refused(which, sink.try_send(msg));
+        self.parked.store(route.parked(), Ordering::Release);
     }
 
     /// Routes this connection's terminal `Msg::EngineStopped`, stamped with
@@ -1374,8 +1374,13 @@ impl DamagePump {
     /// [`take_damage_folded`](Self::take_damage_folded) receives passes
     /// through here, or the damage nvim draws after an invocation is never
     /// drained. Anything else, an invocation included whose generation is
-    /// not this connection's, comes back alone with no lock taken.
+    /// not this connection's, comes back alone with no damage lock taken.
+    /// A message a full channel refused earlier is retried first, as
+    /// [`retry_deferred`](Self::retry_deferred) states.
     pub fn admit(&self, msg: Msg) -> Admitted {
+        // taking a message off the channel is what frees the room a refused
+        // one needs, and an idle reader makes no routing attempt to carry it
+        self.retry_deferred();
         let before = match &msg {
             Msg::FeatureInvoke {
                 generation: Some(generation),
@@ -1404,16 +1409,22 @@ impl DamagePump {
     /// Re-attempts every message a full channel refused, the way the
     /// reader's next routing attempt would.
     ///
-    /// For a loop waiting on one of them with no engine traffic due to
-    /// carry it: input held until the desktop chords are mapped waits on a
-    /// claims report, and keys the user types make no routing attempt of
-    /// their own. One lock acquisition, and never on the paint path.
+    /// [`admit`](Self::admit) runs it on every message the loop takes off
+    /// the channel, since that is what frees the room a refused message
+    /// needs, and the reader makes no routing attempt of its own while nvim
+    /// is idle. One atomic load while nothing is parked, and one lock
+    /// acquisition otherwise.
     pub fn retry_deferred(&self) {
-        self.shared
+        if !self.shared.parked.load(Ordering::Acquire) {
+            return;
+        }
+        let mut route = self
+            .shared
             .route
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retry_deferred();
+            .unwrap_or_else(PoisonError::into_inner);
+        route.retry_deferred();
+        self.shared.parked.store(route.parked(), Ordering::Release);
     }
 
     /// A pump on a connection of its own with `sink` attached, for a test
@@ -2369,6 +2380,117 @@ mod tests {
             "the probe reply was dropped by the full sink and never retried, \
              so this generation stays unconfirmed and a real black background \
              paints as unset for the rest of the session; saw {seen:?}"
+        );
+    }
+
+    /// Two surfaces' window handles a full channel refused both reach the
+    /// loop. A handle written over by another surface's leaves the first
+    /// surface's open pending for good, refusing every later open of it.
+    #[test]
+    fn window_handles_for_two_surfaces_refused_by_a_full_sink_both_arrive() {
+        use view_core::native::geometry::NativeSurface;
+        let shared = PumpShared::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(1);
+        let (pump, _cutover) = shared.attach_sink(tx);
+        shared
+            .route_msg(Msg::Resized {
+                width: 9,
+                height: 9,
+            })
+            .expect("the channel has room for the fill");
+        shared.route_native_window(Msg::NativeWindowOpened {
+            generation: 1,
+            surface: NativeSurface::Tree,
+            win: view_core::events::WinHandle(1001),
+        });
+        shared.route_native_window(Msg::NativeWindowOpenFailed {
+            generation: 2,
+            surface: NativeSurface::Agent,
+        });
+
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.extend(rx.try_recv().ok());
+            pump.retry_deferred();
+        }
+        let surfaces: Vec<NativeSurface> = seen
+            .iter()
+            .filter_map(|msg| match msg {
+                Msg::NativeWindowOpened { surface, .. }
+                | Msg::NativeWindowOpenFailed { surface, .. } => Some(*surface),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            surfaces,
+            [NativeSurface::Tree, NativeSurface::Agent],
+            "saw {seen:?}"
+        );
+    }
+
+    /// A window-open answer and a leave answer a full channel refused reach
+    /// the loop in the order nvim sent them.
+    #[test]
+    fn a_refused_leave_answer_keeps_its_place_behind_a_window_open() {
+        use view_core::native::geometry::NativeSurface;
+        let shared = PumpShared::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(1);
+        let (pump, _cutover) = shared.attach_sink(tx);
+        shared
+            .route_msg(Msg::FloatSweep)
+            .expect("the channel has room for the fill");
+        shared.route_native_window(Msg::NativeWindowOpened {
+            generation: 1,
+            surface: NativeSurface::Tree,
+            win: view_core::events::WinHandle(1001),
+        });
+        shared.route_window_left(Msg::WindowLeft {
+            win: Some(view_core::events::WinHandle(1000)),
+            seq: 1,
+            generation: None,
+        });
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.extend(rx.try_recv().ok());
+            pump.retry_deferred();
+        }
+        assert!(
+            matches!(
+                &seen[..],
+                [
+                    Msg::FloatSweep,
+                    Msg::NativeWindowOpened { .. },
+                    Msg::WindowLeft { .. }
+                ]
+            ),
+            "{seen:?}"
+        );
+    }
+
+    /// A reply a full channel refused reaches the loop with the next message
+    /// the loop admits, whatever that message is, with no engine traffic to
+    /// carry it.
+    #[test]
+    fn the_loop_admitting_any_message_carries_a_parked_reply() {
+        let shared = PumpShared::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(1);
+        let (pump, _cutover) = shared.attach_sink(tx);
+        shared
+            .route_msg(Msg::FloatSweep)
+            .expect("the channel has room for the fill");
+        shared.route_rename(Msg::TreeRenameReply {
+            generation: 3,
+            ok: true,
+        });
+        let taken = rx.try_recv().expect("the fill comes out first");
+        assert!(rx.try_recv().is_err(), "nothing else had room yet");
+        let _ = pump.admit(taken);
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(Msg::TreeRenameReply { generation: 3, .. })
+            ),
+            "the refused reply waited for the reader's next routing attempt"
         );
     }
 

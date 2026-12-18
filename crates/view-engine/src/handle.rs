@@ -201,8 +201,9 @@ pub(crate) enum Waiter {
     },
     /// The window nvim's cursor is in once a leave sent ahead of the
     /// request has run (see [`EngineHandle::confirm_window_leave`]), routed
-    /// to `pump` as `Msg::WindowLeft`.
-    WindowLeft,
+    /// to `pump` as `Msg::WindowLeft` carrying `seq`, the number the
+    /// request went out with.
+    WindowLeft { seq: u64 },
     /// A `RpcCall::LoadHidden` reply: the real buffer handle nvim holds
     /// `path` under, routed to the pump as `Msg::HiddenBufferLoaded` tagged
     /// with `generation` so a review superseded while its resolve was in

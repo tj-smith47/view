@@ -101,7 +101,7 @@ mod tests {
             Waiter::Opened { generation: 1 },
             Waiter::ReplayFlush { generation: 1 },
             Waiter::ReplayBlocking { generation: 1 },
-            Waiter::WindowLeft,
+            Waiter::WindowLeft { seq: 1 },
         ]
     }
 
@@ -131,7 +131,7 @@ mod tests {
             Waiter::Opened { .. } => 19,
             Waiter::ReplayFlush { .. } => 20,
             Waiter::ReplayBlocking { .. } => 21,
-            Waiter::WindowLeft => 22,
+            Waiter::WindowLeft { .. } => 22,
         }
     }
 

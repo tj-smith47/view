@@ -319,7 +319,14 @@ pub fn poll_readiness(
 ) -> std::io::Result<Readiness> {
     use rustix::event::{PollFd, PollFlags};
 
-    if input.has_buffered() {
+    // the loop looks with a zero timeout on every pass, and that look's own
+    // poll reports a hang-up, so it skips the check's extra poll
+    let buffered = if timeout.is_some_and(|t| t.is_zero()) {
+        input.has_decoded()
+    } else {
+        input.has_buffered()
+    };
+    if buffered {
         return Ok(Readiness {
             input: true,
             timed_out: false,
@@ -330,20 +337,27 @@ pub fn poll_readiness(
         tv_sec: i64::try_from(t.as_secs()).unwrap_or(i64::MAX),
         tv_nsec: i64::from(t.subsec_nanos()),
     });
-    let mut fds = Vec::with_capacity(4);
-    fds.push(PollFd::from_borrowed_fd(waker.fd(), PollFlags::IN));
-    // ahead of the terminal's own fds, and outside the `is_dead` guard: a
-    // terminal that has gone away is exactly when a SIGHUP arrives, and the
-    // classification below reads only the fds after these two
-    fds.push(PollFd::from_borrowed_fd(input.fatal_fd(), PollFlags::IN));
     // a lent terminal's bytes are the borrower's, and a readable fd nothing
     // drains would wake this poll in a spin
-    if !input.is_dead() && !view_tui::input::is_lent() {
-        fds.push(PollFd::from_borrowed_fd(input.tty_fd(), PollFlags::IN));
-        fds.push(PollFd::from_borrowed_fd(input.winch_fd(), PollFlags::IN));
-    }
+    let watched = if !input.is_dead() && !view_tui::input::is_lent() {
+        4
+    } else {
+        2
+    };
+    // on the stack: the loop runs this with a zero timeout on every pass.
+    // The fatal-signal pipe sits ahead of the terminal's own fds, and
+    // outside the `is_dead` guard: a terminal that has gone away is exactly
+    // when a SIGHUP arrives, and the classification below reads only the
+    // fds after these two
+    let mut all = [
+        PollFd::from_borrowed_fd(waker.fd(), PollFlags::IN),
+        PollFd::from_borrowed_fd(input.fatal_fd(), PollFlags::IN),
+        PollFd::from_borrowed_fd(input.tty_fd(), PollFlags::IN),
+        PollFd::from_borrowed_fd(input.winch_fd(), PollFlags::IN),
+    ];
+    let fds = &mut all[..watched];
     loop {
-        match rustix::event::poll(&mut fds, timespec.as_ref()) {
+        match rustix::event::poll(fds, timespec.as_ref()) {
             Ok(0) => {
                 return Ok(Readiness {
                     input: false,

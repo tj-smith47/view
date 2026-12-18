@@ -991,6 +991,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         Msg::TerminalCopyLost(bytes) => surfaces::notice_terminal_copy_lost(model, bytes),
         Msg::BackgroundTaskFailed { thread, log } => thread_ends::notice(model, &thread, log),
         Msg::InputLost => thread_ends::input_lost(model),
+        Msg::TimerUnavailable => thread_ends::timer_unavailable(model),
         // Through the same notice channel `on_external_watch_degraded`
         // uses, and for the same reason it does rather than the panel's own
         // banner: the panel may not even be open when a session starts, and
@@ -1043,9 +1044,11 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         Msg::NativeWindowTaken { surface, win } => {
             surfaces::native_window_taken(model, surface, win)
         }
-        Msg::WindowLeft { win } => {
-            model.submit_hold.note_leave_answered();
-            model.engine.grids_mut().settle_hand_off(win);
+        Msg::WindowLeft { win, seq, .. } => {
+            model.submit_hold.note_leave_answered(seq);
+            if model.submit_hold.settles_hand_off(seq) {
+                model.engine.grids_mut().settle_hand_off(win);
+            }
             Vec::new()
         }
         // this arm's whole job is turning the raw reply into a corpus and

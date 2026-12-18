@@ -1069,15 +1069,19 @@ impl InputSource {
     /// screen taken down, the children stopped, and the `129` a shell reads
     /// for a hangup as the exit status.
     fn note_hangup(&mut self) {
+        self.dead = true;
+        self.record_fatal(signal_hook::consts::SIGHUP);
+    }
+
+    /// Records `signal` and writes its byte to the fatal-signal pipe,
+    /// unless a signal is already recorded: that one has its own byte on
+    /// the pipe and its own exit status.
+    fn record_fatal(&self, signal: std::ffi::c_int) {
         use std::sync::atomic::Ordering;
 
-        self.dead = true;
-        let Ok(recorded) = usize::try_from(signal_hook::consts::SIGHUP) else {
+        let Ok(recorded) = usize::try_from(signal) else {
             return;
         };
-        // a real signal already recorded outranks this one: it has its own
-        // byte on the pipe and its own exit status, and the terminal it is
-        // ending has gone away either way
         if self
             .fatal_signal
             .compare_exchange(0, recorded, Ordering::AcqRel, Ordering::Acquire)
@@ -1085,6 +1089,15 @@ impl InputSource {
         {
             let _ = rustix::io::write(&self.fatal_write, &[1_u8]);
         }
+    }
+
+    /// Records `signal` as delivered, as its handler would, without sending
+    /// it to the process, where every other test in the binary would see
+    /// it too.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn probe_fatal_signal(&self, signal: std::ffi::c_int) {
+        self.record_fatal(signal);
     }
 
     /// Whether a message is already decodable right now, without waiting
@@ -1103,11 +1116,18 @@ impl InputSource {
     ///
     /// False while the terminal is lent ([`set_lent`]).
     pub fn has_buffered(&mut self) -> bool {
-        if self.dead || is_lent() {
+        if !self.dead && !is_lent() && terminal_hungup(self.tty.as_fd()) {
+            self.note_hangup();
             return false;
         }
-        if terminal_hungup(self.tty.as_fd()) {
-            self.note_hangup();
+        self.has_decoded()
+    }
+
+    /// [`has_buffered`](Self::has_buffered) without its hang-up check, for
+    /// a caller about to poll the terminal's descriptor, which reports a
+    /// hang-up as readable and so leads to the drain that records it.
+    pub fn has_decoded(&mut self) -> bool {
+        if self.dead || is_lent() {
             return false;
         }
         self.sweep_late_replies();

@@ -3315,19 +3315,19 @@ impl super::EngineHandle {
 
     /// Asks nvim which window its cursor is in once every call sent ahead
     /// of this one has run, and routes the answer back as
-    /// `Msg::WindowLeft`. Sent behind a request that may move the cursor
-    /// out of one of view's own windows, it tells a move from one that
-    /// moved nothing, which nvim's redraw cannot.
+    /// `Msg::WindowLeft` carrying `seq`. Sent behind a request that may
+    /// move the cursor out of one of view's own windows, it tells a move
+    /// from one that moved nothing, which nvim's redraw cannot.
     ///
     /// # Errors
     ///
     /// Returns `EngineError::Closed` if the connection is already closed or
     /// the writer thread has already exited.
-    pub fn confirm_window_leave(&self) -> Result<(), EngineError> {
+    pub fn confirm_window_leave(&self, seq: u64) -> Result<(), EngineError> {
         self.request_async(
             CURRENT_WINDOW,
             Vec::new(),
-            crate::handle::Waiter::WindowLeft,
+            crate::handle::Waiter::WindowLeft { seq },
         )
     }
 

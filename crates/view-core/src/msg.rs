@@ -998,6 +998,12 @@ pub enum Msg {
     WindowLeft {
         /// The window, as nvim addresses it.
         win: Option<crate::events::WinHandle>,
+        /// The number the request this answers went out with.
+        seq: u64,
+        /// The connection that answered, or `None` from a driver with no
+        /// connection of its own. An answer from a replaced connection
+        /// names a window in an engine that is gone.
+        generation: Option<u64>,
     },
     /// `RpcCall::OpenNativeWindow` came back an error, so no
     /// `NativeWindowOpened` will ever answer this `generation`. Without a
@@ -1384,6 +1390,10 @@ pub enum Msg {
     /// No key reaches view after it, so the session ends with the terminal
     /// handed back and the reason printed.
     InputLost,
+    /// The timer thread could not be started, so what the loop relies on
+    /// it for, a notice leaving on its own or a key sequence timing out,
+    /// does not happen. Raised once, as a notice that stays up.
+    TimerUnavailable,
     /// The AI agent this session needs is not on the machine yet, and the
     /// download and install that fetch it are starting. Raised only for the
     /// first-run case that actually waits -- a session starting from a
@@ -2949,7 +2959,11 @@ pub enum RpcCall {
     /// Asks nvim which window its cursor is in once everything sent ahead
     /// of this has run, answered as [`Msg::WindowLeft`]. Sent behind every
     /// request that may move the cursor out of a native window.
-    ConfirmWindowLeave,
+    ConfirmWindowLeave {
+        /// The number the answer comes back with. Numbers rise in the order
+        /// the requests are sent.
+        seq: u64,
+    },
     /// `:View window to_tabpage <N>`: moves `win` to tabpage `destination`,
     /// keeping its buffer, cursor and scroll view (see
     /// `view_engine::nvim_api::move_window_to_tabpage`'s own doc for the

@@ -781,7 +781,8 @@ fn forward_invocation(
         effects.extend(engine_input(model, key));
     }
     if feature.is_none() && matches!(model.focus(), Focus::Pane(_)) {
-        effects.push(Effect::Rpc(RpcCall::ConfirmWindowLeave));
+        let seq = model.submit_hold.next_leave();
+        effects.push(Effect::Rpc(RpcCall::ConfirmWindowLeave { seq }));
     }
     effects
 }

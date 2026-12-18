@@ -82,6 +82,9 @@ impl Frame {
 ///   is replayed),
 ///   `reviews_wait_for_engine` (read when a message is folded, to hold a
 ///   review's bind until the replacement editor has started),
+///   `notice_held` (read only when a message is folded, to find where the
+///   armed toast sits; a frame places its column afresh through
+///   `notice_column`),
 ///   `supervision`, `claimed_keys` (read by the agent panel's hint row,
 ///   which is drawn in an overlay or in the agent window, both painted off
 ///   the `Model` each frame), `key_bindings`, `key_profile_override`,
@@ -125,11 +128,9 @@ impl Frame {
 ///   compositor paints the panes themselves off the `Model`),
 ///   `held` (the same way: `grid` is the painted grid's size, and the
 ///   panes, the slots and the highlight table held with them are painted
-///   off the `Model`), `notice_held` (via `notice_column`, which resolves
-///   the held column against the anchor of the moment),
-///   `surface_conflicts` (a conflict reaches the screen as a notice on
-///   `messages`), `cmdline_floats` (via `listed`, the one of them the
-///   palette paints),
+///   off the `Model`), `surface_conflicts` (a conflict reaches the screen
+///   as a notice on `messages`), `cmdline_floats` (via `listed`, the one
+///   of them the palette paints),
 ///   `hl` and `mode` (painters read them off the
 ///   `Model` on the reuse path), `window_status` (the tile segments are
 ///   painted off the `Model` the same way, and the row each one stands on
@@ -1034,6 +1035,26 @@ mod tests {
     /// drive them through the same `update()` path production code uses.
     fn apply(model: &mut Model, ev: UiEvent) {
         let _ = update(model, Msg::Redraw(vec![ev]));
+    }
+
+    /// A frame places the notice column afresh, so a change no update has
+    /// followed yet, the global grid resized here, moves the stack in the
+    /// same frame.
+    #[test]
+    fn a_frame_places_the_notice_column_afresh() {
+        let mut model = model_with_grid(80, 24);
+        let _ = model.engine.record_native_notice("saved".into(), false);
+        let _ = update(&mut model, Msg::FloatSweep);
+        let placed = model.notice_column();
+        model.engine.apply_grid(GridOp::Resize {
+            width: 100,
+            height: 24,
+        });
+        assert_ne!(model.notice_column(), placed, "the resize moved nothing");
+        assert_eq!(
+            crate::live_notice_column(&model),
+            Some(model.notice_column())
+        );
     }
 
     #[test]

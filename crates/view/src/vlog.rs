@@ -286,10 +286,10 @@ pub fn log_msg(msg: &view_core::msg::Msg) {
         }
         // which window had the keys after a leave is otherwise visible only
         // as where a later key went
-        Msg::WindowLeft { win } => {
+        Msg::WindowLeft { win, seq, .. } => {
             log_with("native", || match win {
-                Some(win) => format!("leave-answer win={}", win.0),
-                None => "leave-answer win=none".to_string(),
+                Some(win) => format!("leave-answer seq={seq} win={}", win.0),
+                None => format!("leave-answer seq={seq} win=none"),
             });
         }
         // The payload, not a kind label: an AI triage question is almost

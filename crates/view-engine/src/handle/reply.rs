@@ -238,10 +238,14 @@ pub(super) fn resolve(
                 }
             }
         }
-        Some(Waiter::WindowLeft) => {
+        Some(Waiter::WindowLeft { seq }) => {
             if let Some(pump) = &reader_pump {
                 let win = crate::nvim_api::native_window::decode_window_left_reply(&error, &result);
-                pump.route_window_left(Msg::WindowLeft { win });
+                pump.route_window_left(Msg::WindowLeft {
+                    win,
+                    seq,
+                    generation: Some(pump.generation()),
+                });
             }
         }
         Some(Waiter::BufferList { generation }) => {

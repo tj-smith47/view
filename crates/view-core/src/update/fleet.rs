@@ -471,20 +471,27 @@ pub(super) struct FrontMark {
     detail: u64,
 }
 
-/// The row of the agent in front as it stands.
+/// The row of the agent in front as it stands. Its detail is hashed only
+/// while a row is drawn, with another agent beside it or the list open:
+/// the hash costs a string walk on every message. What it waits on is
+/// read regardless, since the edge a change of it stamps orders the list
+/// once it is drawn.
 pub(super) fn front_mark(model: &Model) -> FrontMark {
-    let agent = model.fleet().focused();
+    let fleet = model.fleet();
+    let agent = fleet.focused();
     let review = model.review_path_of(agent);
-    let held = model
-        .fleet()
-        .first_held(agent)
-        .map(|held| held.path.as_path());
+    let held = fleet.first_held(agent).map(|held| held.path.as_path());
     let panel = model.ai_panel();
     let attention = crate::native::fleet::attention(panel, held, review.is_some());
+    let drawn = fleet.count() > 1 || fleet.list_selected().is_some();
     FrontMark {
         agent,
         attention,
-        detail: crate::native::fleet::front_detail_hash(attention, panel, held, review),
+        detail: if drawn {
+            crate::native::fleet::front_detail_hash(attention, panel, held, review)
+        } else {
+            0
+        },
     }
 }
 

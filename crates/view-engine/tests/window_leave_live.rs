@@ -35,6 +35,9 @@ fn current_win(engine: &Engine) -> WinHandle {
     )
 }
 
+/// The number every leave in this file goes out with.
+const LEAVE_SEQ: u64 = 7;
+
 /// The next `Msg::WindowLeft`, skipping the redraw traffic around it.
 fn next_window_left(rx: &mpsc::Receiver<Msg>) -> Option<WinHandle> {
     let deadline = Instant::now() + common::rpc_deadline();
@@ -42,7 +45,10 @@ fn next_window_left(rx: &mpsc::Receiver<Msg>) -> Option<WinHandle> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         assert!(remaining > Duration::ZERO, "no Msg::WindowLeft arrived");
         match rx.recv_timeout(remaining) {
-            Ok(Msg::WindowLeft { win }) => return win,
+            Ok(Msg::WindowLeft { win, seq, .. }) => {
+                assert_eq!(seq, LEAVE_SEQ, "the answer carries its request's number");
+                return win;
+            }
             Ok(_) => continue,
             Err(err) => panic!("channel closed before a WindowLeft arrived: {err}"),
         }
@@ -61,13 +67,13 @@ fn a_previous_window_leave_answers_where_the_cursor_ended() {
 
     let alone = current_win(&engine);
     handle.focus_previous_window().unwrap();
-    handle.confirm_window_leave().unwrap();
+    handle.confirm_window_leave(LEAVE_SEQ).unwrap();
     assert_eq!(next_window_left(&rx), Some(alone), "alone in its tabpage");
 
     handle.command(":vnew").unwrap();
     let entered = current_win(&engine);
     handle.focus_previous_window().unwrap();
-    handle.confirm_window_leave().unwrap();
+    handle.confirm_window_leave(LEAVE_SEQ).unwrap();
     assert_eq!(
         next_window_left(&rx),
         Some(alone),
@@ -78,7 +84,7 @@ fn a_previous_window_leave_answers_where_the_cursor_ended() {
     assert_eq!(current_win(&engine), entered);
     handle.command(":only").unwrap();
     handle.focus_previous_window().unwrap();
-    handle.confirm_window_leave().unwrap();
+    handle.confirm_window_leave(LEAVE_SEQ).unwrap();
     assert_eq!(
         next_window_left(&rx),
         Some(entered),
@@ -155,7 +161,7 @@ fn leave_then_type(
 ) -> (WinHandle, Duration) {
     let sent = Instant::now();
     engine.handle.focus_previous_window().unwrap();
-    engine.handle.confirm_window_leave().unwrap();
+    engine.handle.confirm_window_leave(LEAVE_SEQ).unwrap();
     let answer = next_window_left(rx).expect("nvim names a window");
     let waited = sent.elapsed();
     for key in keys {
@@ -187,7 +193,7 @@ fn keys_held_behind_a_leave_until_its_answer_land_where_it_went() {
             assert_eq!(answer, code, "queued {queued}, round {round}");
             waits.push(waited);
             line += 1;
-            engine.handle.confirm_window_leave().unwrap();
+            engine.handle.confirm_window_leave(LEAVE_SEQ).unwrap();
             assert_eq!(next_window_left(&rx), Some(code));
             assert_eq!(
                 line_of(&engine, code, line),
@@ -227,7 +233,7 @@ fn a_call_sent_behind_a_leave_runs_after_it() {
                 ],
             )
             .unwrap();
-        engine.handle.confirm_window_leave().unwrap();
+        engine.handle.confirm_window_leave(LEAVE_SEQ).unwrap();
         assert_eq!(next_window_left(&rx), Some(code), "round {round}");
         assert_eq!(
             engine.handle.eval_str("g:seen").unwrap(),
@@ -367,7 +373,7 @@ fn a_typed_window_command_has_run_when_the_answer_is_read() {
         };
         handle.input("<C-w>").unwrap();
         handle.input(key).unwrap();
-        handle.confirm_window_leave().unwrap();
+        handle.confirm_window_leave(LEAVE_SEQ).unwrap();
         assert_eq!(
             next_window_left(&rx),
             Some(want),

@@ -2,7 +2,7 @@
 # check_comment_frames). A row only ever comes down: a row above the value
 # this file holds at HEAD is refused, and a crate under its row fails until
 # the row is lowered in the same change.
-view 610
+view 609
 view-ai 297
 view-bench 289
 view-core 1045
@@ -13,4 +13,4 @@ view-oracle 707
 view-proc 23
 view-surface 126
 view-test-support 37
-view-tui 389
+view-tui 388

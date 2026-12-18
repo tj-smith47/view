@@ -1095,7 +1095,7 @@ mod tests {
         fn focus_previous_window(&self) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
-        fn confirm_window_leave(&self) -> Result<(), view_engine::handle::EngineError> {
+        fn confirm_window_leave(&self, _seq: u64) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
         fn move_window_to_tabpage(

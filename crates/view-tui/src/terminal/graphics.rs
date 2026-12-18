@@ -2109,12 +2109,15 @@ mod tests {
         assert!(again.is_empty(), "the frame was sent twice: {again:?}");
         for seq in 2..=12 {
             pass(&mut held, &[live_shown(seq, 9, (2, 2), 2, 1)], Some(dir));
+            // the frame written last retires the oldest file, and the next
+            // frame's build removes it
+            assert_eq!(
+                files().len(),
+                usize::try_from(seq).unwrap().min(live::FILES_KEPT + 1),
+                "frame {seq}: {:?}",
+                files()
+            );
         }
-        assert!(
-            files().len() <= live::FILES_KEPT,
-            "files a terminal that reads none left behind: {:?}",
-            files()
-        );
         pass(&mut held, &[], Some(dir));
         assert_eq!(
             files(),

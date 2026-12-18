@@ -14,15 +14,46 @@ type Due = (Instant, Msg);
 
 /// The timer thread's queue, started on first use and again after the
 /// thread has gone.
-#[derive(Default)]
 pub(super) struct Timer {
     queue: std::sync::Mutex<Option<mpsc::Sender<Due>>>,
+    /// Starts the thread, answering whether it started.
+    start: fn(Box<dyn FnOnce() + Send>) -> bool,
+    /// Whether a refused start has been reported.
+    refused: std::sync::atomic::AtomicBool,
+}
+
+impl Default for Timer {
+    fn default() -> Self {
+        Self {
+            queue: std::sync::Mutex::default(),
+            start: |run| spawn_or_log("timer", run),
+            refused: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
 }
 
 impl Timer {
-    /// Sends `msg` on `out` once `after` has passed. Answers false when the
-    /// thread could not be started.
-    pub(super) fn schedule(&self, out: &LoopSender, after: Duration, msg: Msg) -> bool {
+    /// A timer whose thread never starts, as on a host out of threads.
+    #[cfg(test)]
+    pub(super) fn refusing() -> Self {
+        Self {
+            queue: std::sync::Mutex::default(),
+            start: |_| false,
+            refused: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// True on the first call after a refused start, so the refusal is
+    /// reported once.
+    pub(super) fn first_refusal(&self) -> bool {
+        !self
+            .refused
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Sends `msg` on `out` once `after` has passed. Hands `msg` back when
+    /// the thread could not be started.
+    pub(super) fn schedule(&self, out: &LoopSender, after: Duration, msg: Msg) -> Result<(), Msg> {
         let due = (Instant::now() + after, msg);
         let mut queue = self
             .queue
@@ -30,17 +61,22 @@ impl Timer {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let due = match queue.as_ref() {
             Some(timer) => match timer.send(due) {
-                Ok(()) => return true,
+                Ok(()) => return Ok(()),
                 Err(gone) => gone.0,
             },
             None => due,
         };
-        let (tx, rx) = mpsc::channel();
-        let _ = tx.send(due);
+        let (tx, rx) = mpsc::channel::<Due>();
         let out = out.clone();
-        let started = spawn_or_log("timer", move || run(&rx, &out));
-        *queue = started.then_some(tx);
-        started
+        *queue = None;
+        if !(self.start)(Box::new(move || run(&rx, &out))) {
+            return Err(due.1);
+        }
+        if let Err(gone) = tx.send(due) {
+            return Err((gone.0).1);
+        }
+        *queue = Some(tx);
+        Ok(())
     }
 }
 
@@ -105,10 +141,10 @@ mod tests {
         let out = LoopSender::new(tx);
         let timer = Timer::default();
         let ms = Duration::from_millis;
-        assert!(timer.schedule(&out, ms(60), ticket(3)));
-        assert!(timer.schedule(&out, ms(20), ticket(1)));
-        assert!(timer.schedule(&out, ms(40), ticket(2)));
-        assert!(timer.schedule(&out, ms(40), ticket(4)));
+        assert!(timer.schedule(&out, ms(60), ticket(3)).is_ok());
+        assert!(timer.schedule(&out, ms(20), ticket(1)).is_ok());
+        assert!(timer.schedule(&out, ms(40), ticket(2)).is_ok());
+        assert!(timer.schedule(&out, ms(40), ticket(4)).is_ok());
         drop(timer);
         let deadline = view_test_support::host_deadline(Duration::from_secs(5));
         let got: Vec<u64> = (0..4)
@@ -125,8 +161,12 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(8);
         let out = LoopSender::new(tx);
         let timer = Timer::default();
-        assert!(timer.schedule(&out, Duration::from_secs(30), ticket(9)));
-        assert!(timer.schedule(&out, Duration::from_millis(10), ticket(1)));
+        assert!(timer
+            .schedule(&out, Duration::from_secs(30), ticket(9))
+            .is_ok());
+        assert!(timer
+            .schedule(&out, Duration::from_millis(10), ticket(1))
+            .is_ok());
         let deadline = view_test_support::host_deadline(Duration::from_secs(5));
         assert_eq!(id(rx.recv_timeout(deadline).expect("never arrived")), 1);
     }

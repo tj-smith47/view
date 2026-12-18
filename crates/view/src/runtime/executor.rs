@@ -318,12 +318,33 @@ impl<E: EngineOps> Executor<E> {
     /// timer thread every scheduled message shares. The loop has no clock
     /// of its own, so that thread is what wakes an idle editor. Answers
     /// whether the timer was armed: false when no channel is wired or the
-    /// thread was refused.
+    /// thread was refused, and then `msg` never comes.
     fn one_shot(&self, after: std::time::Duration, msg: Msg) -> bool {
+        self.arm_timer(after, msg).unwrap_or(false)
+    }
+
+    /// [`Self::one_shot`] for a bound that stands in for an engine answer
+    /// that may never come: where the thread is refused, `msg` goes to the
+    /// loop at once, so the hold it bounds still ends.
+    fn bound(&self, after: std::time::Duration, msg: Msg) {
+        if let Err(msg) = self.arm_timer(after, msg) {
+            self.route_loop_msg(msg);
+        }
+    }
+
+    /// [`Self::one_shot`] for an arm with a degrade of its own: hands `msg`
+    /// back where the thread is refused, and answers false with no channel
+    /// wired. The first refusal tells the user, since every timed thing
+    /// after it is lost too.
+    fn arm_timer(&self, after: std::time::Duration, msg: Msg) -> Result<bool, Msg> {
         let Some(tx) = &self.toast_timer else {
-            return false;
+            return Ok(false);
         };
-        self.timer.schedule(tx, after, msg)
+        let armed = self.timer.schedule(tx, after, msg);
+        if armed.is_err() && self.timer.first_refusal() {
+            self.route_loop_msg(Msg::TimerUnavailable);
+        }
+        armed.map(|()| true)
     }
 
     /// Wires the clipboard worker's job channel; `ClipboardRead`/
@@ -628,7 +649,7 @@ impl<E: EngineOps> Executor<E> {
                         self.ops.forget_resize(width, height)
                     }
                     RpcCall::FocusPreviousWindow => self.ops.focus_previous_window(),
-                    RpcCall::ConfirmWindowLeave => self.ops.confirm_window_leave(),
+                    RpcCall::ConfirmWindowLeave { seq } => self.ops.confirm_window_leave(seq),
                     RpcCall::MoveWindowToTabpage { win, destination } => {
                         self.ops.move_window_to_tabpage(win, destination)
                     }
@@ -969,7 +990,7 @@ impl<E: EngineOps> Executor<E> {
             // paints it. The unwired half of the same degrade is `dispatch`'s
             // to fold, there being no channel here to carry it.
             Effect::ScheduleAnimTick { after } => {
-                if !self.one_shot(after, Msg::AnimTick) {
+                if self.arm_timer(after, Msg::AnimTick).is_err() {
                     if let Some(tx) = &self.toast_timer {
                         let _ = tx.send(Msg::AnimDropped);
                     }
@@ -981,16 +1002,16 @@ impl<E: EngineOps> Executor<E> {
             // or the first keypress, both of which arrive on paths that do
             // not need a clock
             Effect::ScheduleStartupHold { after, generation } => {
-                self.one_shot(after, Msg::StartupHoldExpired { generation });
+                self.bound(after, Msg::StartupHoldExpired { generation });
                 Flow::Continue
             }
             // the same timer thread, and the degrade `msg.rs` states
             Effect::ScheduleLayoutHold { after, generation } => {
-                self.one_shot(after, Msg::LayoutHoldExpired { generation });
+                self.bound(after, Msg::LayoutHoldExpired { generation });
                 Flow::Continue
             }
             Effect::ScheduleTileSettle { after, generation } => {
-                self.one_shot(after, Msg::TileSettleExpired { generation });
+                self.bound(after, Msg::TileSettleExpired { generation });
                 Flow::Continue
             }
             // the same timer thread, and the degrade `msg.rs` states
@@ -1003,7 +1024,7 @@ impl<E: EngineOps> Executor<E> {
                 Flow::Continue
             }
             Effect::ScheduleSubmitHold { after, generation } => {
-                self.one_shot(after, Msg::SubmitHoldExpired { generation });
+                self.bound(after, Msg::SubmitHoldExpired { generation });
                 Flow::Continue
             }
             Effect::ScheduleSubmitSettle { after, generation } => {
@@ -1015,7 +1036,7 @@ impl<E: EngineOps> Executor<E> {
                 Flow::Continue
             }
             Effect::ScheduleReplayBound { after, generation } => {
-                self.one_shot(after, Msg::ReplayUnanswered { generation });
+                self.bound(after, Msg::ReplayUnanswered { generation });
                 Flow::Continue
             }
             // `dispatch` hands this to the native session's record writer
@@ -1048,11 +1069,11 @@ impl<E: EngineOps> Executor<E> {
             // itself and lives in `dispatch`, beside `Effect::AiTrustSet`'s.
             Effect::ReprobeExternalWrite { path } => {
                 let reason = reprobe_unscheduled(&path);
-                let armed = self.one_shot(
+                let armed = self.arm_timer(
                     view_ai::FILE_GONE_GRACE,
                     Msg::ConfirmExternalRemoval { path },
                 );
-                if !armed {
+                if armed.is_err() {
                     if let Some(tx) = &self.toast_timer {
                         let _ = tx.try_send(Msg::ExternalWatchDegraded { reason });
                     }
@@ -1595,6 +1616,51 @@ mod tests {
         assert_eq!(
             calls, 0,
             "a timer arm sleeps on a thread of its own; route it through one_shot"
+        );
+    }
+
+    /// Where the timer thread cannot start, a bound standing in for an
+    /// engine answer goes to the loop at once, so the hold still ends. A
+    /// timed thing with no answer behind it stays unarmed, the user is told
+    /// once, and the motion keeps its own degrade.
+    #[test]
+    fn only_a_bound_goes_out_at_once_where_the_timer_cannot_start() {
+        let ops = FakeOps::default();
+        let (tx, rx) = mpsc::sync_channel(16);
+        let mut executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(tx));
+        executor.timer = timer::Timer::refusing();
+        let after = std::time::Duration::from_secs(60);
+        let generation = 4;
+        let mut model = view_core::model::Model::new();
+        let _ = model.engine.record_native_notice("saved".into(), false);
+        let id = model.engine.messages.entries[0].id();
+        let _ = executor.run(Effect::ScheduleToastExpiry { id, after });
+        let _ = executor.run(Effect::ScheduleSequenceExpiry { after, generation });
+        let _ = executor.run(Effect::ScheduleChordHold { after, generation });
+        let _ = executor.run(Effect::ScheduleTreeHover { after, generation });
+        let _ = executor.run(Effect::ScheduleSubmitSettle { after, generation });
+        let _ = executor.run(Effect::ScheduleComplaintGrace { after, generation });
+        let _ = executor.run(Effect::ScheduleStartupHold { after, generation });
+        let _ = executor.run(Effect::ScheduleLayoutHold { after, generation });
+        let _ = executor.run(Effect::ScheduleTileSettle { after, generation });
+        let _ = executor.run(Effect::ScheduleSubmitHold { after, generation });
+        let _ = executor.run(Effect::ScheduleReplayBound { after, generation });
+        let _ = executor.run(Effect::ScheduleAnimTick { after });
+        let sent: Vec<Msg> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                &sent[..],
+                [
+                    Msg::TimerUnavailable,
+                    Msg::StartupHoldExpired { generation: 4 },
+                    Msg::LayoutHoldExpired { generation: 4 },
+                    Msg::TileSettleExpired { generation: 4 },
+                    Msg::SubmitHoldExpired { generation: 4 },
+                    Msg::ReplayUnanswered { generation: 4 },
+                    Msg::AnimDropped,
+                ]
+            ),
+            "{sent:?}"
         );
     }
 

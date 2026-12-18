@@ -22,6 +22,7 @@ use view_core::sink::MsgSink;
 pub(crate) mod attach;
 mod child_guard;
 mod operands;
+#[macro_use]
 pub(crate) mod remote;
 pub mod runtime_folder;
 pub(crate) mod socket;

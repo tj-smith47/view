@@ -338,8 +338,20 @@ pub struct SubmitHold {
     /// The surface whose window an open is entering while another hold
     /// stands, which the keys that hold releases wait for in turn.
     entering: Option<NativeSurface>,
-    /// The `ConfirmWindowLeave` requests nvim has not answered yet.
-    leaves_unanswered: u32,
+    /// The number the newest `ConfirmWindowLeave` went out with. Numbers
+    /// rise in the order the requests go on the wire, and nvim answers in
+    /// that order.
+    leaves_sent: u64,
+    /// The highest number nvim has answered a `ConfirmWindowLeave` with.
+    leaves_answered: u64,
+    /// The number of the `ConfirmWindowLeave` a leave hold waits for. Any
+    /// answer at or past it ends the hold, so an answer lost to a full
+    /// channel, or superseded by a later one, strands nothing.
+    leave_owed: u64,
+    /// The number of the `ConfirmWindowLeave` sent behind the leave that
+    /// last handed the keyboard off. An older answer read the cursor before
+    /// that leave ran, so it settles nothing about it.
+    hand_off_leave: u64,
     /// Whether a leave went out while another hold stood, so the keys that
     /// hold releases wait for nvim's answer to it in turn.
     leaving: bool,
@@ -975,9 +987,9 @@ impl SubmitHold {
     /// that answered the `<CR>` too soon to settle the hold. A hold an open
     /// armed ends on its bound here, and
     /// otherwise as [`released_by_open`] states. A hold a leave armed ends
-    /// on nvim's answer to the last `ConfirmWindowLeave` still owed, which
-    /// nvim runs behind the leave. Every hold ends when the engine is
-    /// replaced, since the old one answers nothing more.
+    /// on nvim's answer to the `ConfirmWindowLeave` it armed on, or to any
+    /// sent after it, which nvim runs behind the leave. Every hold ends
+    /// when the engine is replaced, since the old one answers nothing more.
     ///
     /// A report of another text ends a command hold too where it names a
     /// view command and no line kept unreported is owed before it, since
@@ -1002,7 +1014,7 @@ impl SubmitHold {
                         || names_view(line) && !self.owes_unreported())
             }
             Msg::SubmitHoldExpired { generation } => *generation == self.generation,
-            Msg::WindowLeft { .. } => *armed == Armed::Leave && self.leaves_unanswered <= 1,
+            Msg::WindowLeft { seq, .. } => *armed == Armed::Leave && *seq >= self.leave_owed,
             Msg::SubmitHoldSettle { generation } => {
                 *armed == Armed::Command
                     && *generation == self.generation

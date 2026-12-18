@@ -71,13 +71,29 @@ struct LiveBuild {
     build: Build<Frame>,
 }
 
-/// The streams' frames being built, the frames whose build failed, and the
-/// files each stream has written.
+/// Frame files the terminal has had time to read, removed when this is
+/// dropped: on the thread of the next frame's build, so the paint thread
+/// that writes frames makes no file system call for them.
+#[derive(Debug, Default)]
+struct Retired(Vec<PathBuf>);
+
+impl Drop for Retired {
+    fn drop(&mut self) {
+        for path in self.0.drain(..) {
+            // a terminal that read it deleted it already
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// The streams' frames being built, the frames whose build failed, the
+/// files each stream has written, and those old enough to remove.
 #[derive(Debug, Default)]
 pub(super) struct Streams {
     builds: HashMap<u32, LiveBuild>,
     failed: HashSet<(u32, u64, (u16, u16))>,
     files: HashMap<u32, VecDeque<PathBuf>>,
+    retired: Retired,
 }
 
 /// What [`Streams::poll`] found: a frame to write, and why a frame failed.
@@ -195,7 +211,9 @@ impl Streams {
         }
         let path = files.map(|dir| dir.join(frame_file_name(picture.id, seq)));
         let (tx, bitmap) = mpsc::sync_channel(1);
+        let retired = std::mem::take(&mut self.retired);
         let job = move || {
+            drop(retired);
             let rgba = if as_is {
                 Arc::clone(&source.rgba)
             } else {
@@ -304,8 +322,7 @@ impl Streams {
                 kept.push_back(path);
                 while kept.len() > FILES_KEPT {
                     if let Some(read) = kept.pop_front() {
-                        // a terminal that read it deleted it already
-                        let _ = std::fs::remove_file(read);
+                        self.retired.0.push(read);
                     }
                 }
                 Ok(())
@@ -314,16 +331,18 @@ impl Streams {
     }
 
     /// Forgets stream `id`, removing every file it wrote that the terminal
-    /// left.
+    /// left, and every file retired so far.
     fn end(&mut self, id: u32) {
         self.builds.remove(&id);
+        self.retired = Retired::default();
         for path in self.files.remove(&id).unwrap_or_default() {
             let _ = std::fs::remove_file(path);
         }
     }
 
-    /// Forgets every stream.
+    /// Forgets every stream, removing every file left.
     pub(super) fn end_all(&mut self) {
+        self.retired = Retired::default();
         let ids: Vec<u32> = self
             .files
             .keys()

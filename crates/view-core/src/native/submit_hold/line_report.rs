@@ -111,7 +111,7 @@ impl SubmitHold {
         self.armed_line.clear();
         self.armed_unshown = false;
         self.entering = None;
-        self.leaves_unanswered = 0;
+        self.leaves_answered = self.leaves_sent;
         self.leaving = false;
     }
 

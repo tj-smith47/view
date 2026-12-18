@@ -7450,12 +7450,7 @@ fn entered_ai_panel_model() -> Model {
 /// nvim's answer to a leave that put the cursor in another window, and
 /// what it releases.
 fn nvim_answers_the_leave(m: &mut Model) -> Vec<Effect> {
-    update(
-        m,
-        Msg::WindowLeft {
-            win: Some(crate::events::WinHandle(1)),
-        },
-    )
+    crate::update::hand_off::answer_newest_leave(m, Some(crate::events::WinHandle(1)))
 }
 
 /// The calls among `effects`, in order.
@@ -7699,7 +7694,7 @@ fn an_unbound_meta_key_on_the_windowed_panel_leaves_its_window_whole() {
             [
                 RpcCall::FocusPreviousWindow,
                 ..,
-                RpcCall::ConfirmWindowLeave
+                RpcCall::ConfirmWindowLeave { .. }
             ]
         ),
         "{effects:?}"
@@ -7779,7 +7774,7 @@ fn a_view_chord_at_a_pending_permission_reaches_nvim_and_answers_nothing() {
         {
             // the tabpage chord leaves the window until nvim answers that
             // it moved nothing, the one tabpage already being current
-            let _ = update(&mut m, Msg::WindowLeft { win: Some(win) });
+            let _ = crate::update::hand_off::answer_newest_leave(&mut m, Some(win));
         }
         assert_ne!(m.focus(), Focus::Engine, "{placement}");
     }
@@ -8598,7 +8593,7 @@ fn a_users_own_mapping_in_a_windowed_surface_reaches_nvim() {
             assert!(
                 matches!(
                     effects.last(),
-                    Some(Effect::Rpc(RpcCall::ConfirmWindowLeave))
+                    Some(Effect::Rpc(RpcCall::ConfirmWindowLeave { .. }))
                 ),
                 "{name}: nvim is not asked where the mapping left the cursor: {effects:?}"
             );
@@ -8613,7 +8608,7 @@ fn a_users_own_mapping_in_a_windowed_surface_reaches_nvim() {
             } else {
                 win
             };
-            let _ = update(&mut m, Msg::WindowLeft { win: Some(answer) });
+            let _ = crate::update::hand_off::answer_newest_leave(&mut m, Some(answer));
             let want = if moved {
                 Focus::Engine
             } else {
@@ -9407,7 +9402,10 @@ fn keys_typed_behind_leaving_a_windowed_surface_reach_nvim() {
                 assert_eq!(
                     effects
                         .iter()
-                        .filter(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave)))
+                        .filter(|effect| matches!(
+                            effect,
+                            Effect::Rpc(RpcCall::ConfirmWindowLeave { .. })
+                        ))
                         .count(),
                     usize::from(windowed),
                     "{name}, {mode}, {first}: {effects:?}"
@@ -9548,7 +9546,7 @@ fn every_window_command_from_a_view_window_is_moved_refused_or_passed_on() {
             assert!(
                 matches!(
                     effects.last(),
-                    Some(Effect::Rpc(RpcCall::ConfirmWindowLeave))
+                    Some(Effect::Rpc(RpcCall::ConfirmWindowLeave { .. }))
                 ),
                 "{name}, <C-w>{follower}: {effects:?}"
             );
@@ -9566,9 +9564,10 @@ fn every_window_command_from_a_view_window_is_moved_refused_or_passed_on() {
                 "{name}, <C-w>{follower}: {effects:?}"
             );
             assert!(
-                !effects
-                    .iter()
-                    .any(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+                !effects.iter().any(|effect| matches!(
+                    effect,
+                    Effect::Rpc(RpcCall::ConfirmWindowLeave { .. })
+                )),
                 "{name}, <C-w>{follower} moves no cursor, so nvim is not asked where it went: \
                  {effects:?}"
             );
@@ -9599,9 +9598,10 @@ fn every_window_command_from_a_view_window_is_moved_refused_or_passed_on() {
                 "{name}, unbound <C-w>{follower}: {effects:?}"
             );
             assert!(
-                !effects
-                    .iter()
-                    .any(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+                !effects.iter().any(|effect| matches!(
+                    effect,
+                    Effect::Rpc(RpcCall::ConfirmWindowLeave { .. })
+                )),
                 "{name}, unbound <C-w>{follower} moves no cursor: {effects:?}"
             );
             assert_eq!(
@@ -9758,7 +9758,7 @@ fn a_window_command_typed_in_the_editor_asks_nvim_nothing() {
         assert!(
             effects
                 .iter()
-                .all(|effect| !matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+                .all(|effect| !matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave { .. }))),
             "<C-w>{follower} in the editor asked nvim where the cursor went: {effects:?}"
         );
         assert_eq!(
@@ -9911,7 +9911,7 @@ fn every_way_out_of_a_windowed_surface_hands_off_until_nvim_answers() {
                 assert!(
                     matches!(
                         effects.iter().rfind(|e| matches!(e, Effect::Rpc(_))),
-                        Some(Effect::Rpc(RpcCall::ConfirmWindowLeave))
+                        Some(Effect::Rpc(RpcCall::ConfirmWindowLeave { .. }))
                     ),
                     "{name}, {exit}: nvim is not asked where the cursor went: {effects:?}"
                 );
@@ -9929,7 +9929,7 @@ fn every_way_out_of_a_windowed_surface_hands_off_until_nvim_answers() {
                 } else {
                     win
                 };
-                let answered = update(&mut m, Msg::WindowLeft { win: Some(answer) });
+                let answered = crate::update::hand_off::answer_newest_leave(&mut m, Some(answer));
                 if held && moved {
                     assert_eq!(meta_inputs(&answered), ["j"], "{name}, {exit}");
                 }
@@ -10021,7 +10021,7 @@ fn a_buffer_picked_from_the_pill_in_a_view_window_opens_the_way_the_picker_does(
             rpcs(&effects)[..],
             [
                 RpcCall::SelectBuffer { buf: 7 },
-                RpcCall::ConfirmWindowLeave
+                RpcCall::ConfirmWindowLeave { .. }
             ]
         ),
         "the editor's press: {effects:?}"
@@ -10050,7 +10050,7 @@ fn a_leave_that_moves_nothing_gives_the_window_its_keys_back() {
         let _ = update(&mut m, key("<Esc>"));
         let _ = update(&mut m, unmoved());
         assert_eq!(m.focus(), Focus::Engine);
-        let _ = update(&mut m, Msg::WindowLeft { win: answer });
+        let _ = crate::update::hand_off::answer_newest_leave(&mut m, answer);
         assert_eq!(
             m.focus(),
             Focus::Pane(NativeSurface::Tree),
@@ -10064,12 +10064,8 @@ fn a_leave_that_moves_nothing_gives_the_window_its_keys_back() {
     // the cursor report lands
     let mut m = focused_windowed_tree();
     let _ = update(&mut m, key("<Esc>"));
-    let _ = update(
-        &mut m,
-        Msg::WindowLeft {
-            win: Some(crate::events::WinHandle(1000)),
-        },
-    );
+    let _ =
+        crate::update::hand_off::answer_newest_leave(&mut m, Some(crate::events::WinHandle(1000)));
     assert_eq!(m.focus(), Focus::Engine);
     assert_eq!(meta_inputs(&update(&mut m, key("j"))), ["j"]);
     let _ = update(
@@ -10084,6 +10080,51 @@ fn a_leave_that_moves_nothing_gives_the_window_its_keys_back() {
         ]),
     );
     assert_eq!(m.focus(), Focus::Engine);
+}
+
+/// The confirmation sent behind a user's own mapping is answered ahead of
+/// a leave made after it, and that answer ends no hold the leave arms: the
+/// keys behind the leave wait for its own answer.
+#[test]
+fn a_mappings_answer_ends_no_hold_a_later_leave_armed() {
+    let cursor_in = |grid| {
+        Msg::Redraw(vec![
+            UiEvent::GridCursorGoto {
+                grid,
+                row: 0,
+                col: 0,
+            },
+            UiEvent::Flush,
+        ])
+    };
+    let mut m = focused_windowed_tree();
+    m.engine.mode.current = "normal".to_string();
+    claim_invocations(&mut m, &LEADER_CLAIMS);
+    user_mappings(&mut m, &["<Space>fg"], Some(Duration::from_millis(1000)));
+    let _ = typed(&mut m, &[" ", "f", "g"]);
+    let mapping = m.submit_hold.newest_leave();
+    let _ = update(&mut m, cursor_in(2));
+    let _ = update(&mut m, cursor_in(TREE_GRID));
+    assert_eq!(
+        m.focus(),
+        Focus::Pane(crate::native::geometry::NativeSurface::Tree)
+    );
+    let _ = update(&mut m, key("<Esc>"));
+    assert!(m.submit_hold.is_holding());
+    assert!(meta_inputs(&update(&mut m, key("j"))).is_empty());
+    let early = update(
+        &mut m,
+        Msg::WindowLeft {
+            win: Some(crate::events::WinHandle(1000)),
+            seq: mapping,
+            generation: None,
+        },
+    );
+    assert!(meta_inputs(&early).is_empty(), "{early:?}");
+    assert!(m.submit_hold.is_holding());
+    let released =
+        crate::update::hand_off::answer_newest_leave(&mut m, Some(crate::events::WinHandle(1000)));
+    assert_eq!(meta_inputs(&released), ["j"], "{released:?}");
 }
 
 /// Opening another surface's window right behind leaving the tree keeps the
@@ -10517,7 +10558,7 @@ fn a_held_window_prefix_is_dropped_by_a_chord() {
         assert!(
             !effects
                 .iter()
-                .any(|e| matches!(e, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+                .any(|e| matches!(e, Effect::Rpc(RpcCall::ConfirmWindowLeave { .. }))),
             "{prefix:?}: a dropped prefix is no window leave: {effects:?}"
         );
         assert_eq!(
@@ -10634,7 +10675,7 @@ fn a_zero_behind_the_window_prefix_starts_no_count() {
     assert!(
         matches!(
             effects.last(),
-            Some(Effect::Rpc(RpcCall::ConfirmWindowLeave))
+            Some(Effect::Rpc(RpcCall::ConfirmWindowLeave { .. }))
         ),
         "<C-w>0: {effects:?}"
     );
@@ -10660,7 +10701,10 @@ fn a_meta_letter_on_the_windowed_tree_raises_none_of_its_prompts() {
         assert!(
             matches!(
                 rpcs(&effects)[..],
-                [RpcCall::FocusPreviousWindow, RpcCall::ConfirmWindowLeave]
+                [
+                    RpcCall::FocusPreviousWindow,
+                    RpcCall::ConfirmWindowLeave { .. }
+                ]
             ),
             "{notation}: {effects:?}"
         );
@@ -19582,7 +19626,10 @@ fn a_click_on_a_pill_tab_selects_that_tabpage() {
     assert!(
         matches!(
             rpcs(&effects)[..],
-            [RpcCall::SelectTab { tab: 2 }, RpcCall::ConfirmWindowLeave]
+            [
+                RpcCall::SelectTab { tab: 2 },
+                RpcCall::ConfirmWindowLeave { .. }
+            ]
         ),
         "a press on the second name sent {effects:?}"
     );
@@ -19612,7 +19659,7 @@ fn a_press_on_the_nvim_look_row_selects_the_tab_under_it() {
         assert!(
             matches!(
                 rpcs(&effects)[..],
-                [RpcCall::SelectTab { tab }, RpcCall::ConfirmWindowLeave] if *tab == slot.id
+                [RpcCall::SelectTab { tab }, RpcCall::ConfirmWindowLeave { .. }] if *tab == slot.id
             ),
             "a press on the name at column {} sent {effects:?}",
             slot.col
@@ -19948,7 +19995,7 @@ fn a_click_on_a_pill_buffer_selects_that_buffer() {
             rpcs(&effects)[..],
             [
                 RpcCall::SelectBuffer { buf: 7 },
-                RpcCall::ConfirmWindowLeave
+                RpcCall::ConfirmWindowLeave { .. }
             ]
         ),
         "a press on the buffer's name sent {effects:?}"
@@ -20651,7 +20698,10 @@ fn esc_in_the_windowed_tree_focuses_the_previous_window() {
     assert!(
         matches!(
             rpcs(&effects)[..],
-            [RpcCall::FocusPreviousWindow, RpcCall::ConfirmWindowLeave]
+            [
+                RpcCall::FocusPreviousWindow,
+                RpcCall::ConfirmWindowLeave { .. }
+            ]
         ),
         "<Esc> in a windowed tree did something other than leave its window: {effects:?}"
     );
@@ -21347,7 +21397,10 @@ fn esc_in_the_windowed_agent_panel_focuses_the_previous_window() {
     assert!(
         matches!(
             rpcs(&effects)[..],
-            [RpcCall::FocusPreviousWindow, RpcCall::ConfirmWindowLeave]
+            [
+                RpcCall::FocusPreviousWindow,
+                RpcCall::ConfirmWindowLeave { .. }
+            ]
         ),
         "<Esc> in a windowed agent panel did something other than leave its \
          window: {effects:?}"
@@ -23944,7 +23997,7 @@ fn ctrl_w_prefix_and_follower_travel_together_for_every_windowed_surface() {
                     &effects[..],
                     [
                         Effect::Rpc(RpcCall::Input { notation }),
-                        Effect::Rpc(RpcCall::ConfirmWindowLeave),
+                        Effect::Rpc(RpcCall::ConfirmWindowLeave { .. }),
                     ] if *notation == format!("<C-w>{}", case.follower)
                 ),
                 "{}: the prefix and the follower must reach nvim together: \
@@ -24043,7 +24096,7 @@ fn a_window_command_the_resize_chord_does_not_claim_still_reaches_nvim_from_the_
             &effects[..],
             [
                 Effect::Rpc(RpcCall::Input { notation }),
-                Effect::Rpc(RpcCall::ConfirmWindowLeave),
+                Effect::Rpc(RpcCall::ConfirmWindowLeave { .. }),
             ] if notation == "<C-w>w"
         ),
         "the prefix and the follower must reach nvim together, not be lost \
@@ -24492,7 +24545,7 @@ fn window_verbs_split_and_flip_buffer_windows_and_zoom_the_sidebar_too() {
     assert!(
         !effects
             .iter()
-            .any(|e| matches!(e, Effect::Rpc(RpcCall::ConfirmWindowLeave))),
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::ConfirmWindowLeave { .. }))),
         "a zoom moves no cursor, so nvim is not asked where it went: {effects:?}"
     );
     assert_eq!(
@@ -27674,7 +27727,7 @@ fn to_tabpage_asks_the_engine_for_the_focused_window_and_the_destination() {
     assert!(
         matches!(
             rpcs(&effects)[..],
-            [RpcCall::MoveWindowToTabpage { win, destination }, RpcCall::ConfirmWindowLeave]
+            [RpcCall::MoveWindowToTabpage { win, destination }, RpcCall::ConfirmWindowLeave { .. }]
                 if *win == 2000 && *destination == TabpageDestination::Tabpage(3)
         ),
         "to_tabpage_3 must move the focused window's handle to tabpage 3: {effects:?}"
@@ -27713,7 +27766,7 @@ fn to_tabpage_behind_leaving_the_tree_moves_the_window_the_cursor_returns_to() {
     assert!(
         matches!(
             rpcs(&effects)[..],
-            [RpcCall::MoveWindowToTabpage { win, destination }, RpcCall::ConfirmWindowLeave]
+            [RpcCall::MoveWindowToTabpage { win, destination }, RpcCall::ConfirmWindowLeave { .. }]
                 if *win == 1000 && *destination == TabpageDestination::Tabpage(2)
         ),
         "the move took a window other than the one <Esc> returns to: {effects:?}"

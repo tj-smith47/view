@@ -184,8 +184,8 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     fn focus_previous_window(&self) -> Result<(), EngineError> {
         (**self).focus_previous_window()
     }
-    fn confirm_window_leave(&self) -> Result<(), EngineError> {
-        (**self).confirm_window_leave()
+    fn confirm_window_leave(&self, seq: u64) -> Result<(), EngineError> {
+        (**self).confirm_window_leave(seq)
     }
     fn move_window_to_tabpage(
         &self,

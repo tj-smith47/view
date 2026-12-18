@@ -45,7 +45,7 @@ pub(super) fn note_focus_hand_off(model: &mut Model, effects: &mut Vec<Effect>) 
     // nested inside this one folded
     let folded = effects
         .iter()
-        .rposition(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave)))
+        .rposition(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave { .. })))
         .map_or(0, |at| at + 1);
     let is_barrier =
         |effect: &Effect| matches!(effect, Effect::Rpc(call) if moves_ahead_of_keys(model, call));
@@ -72,14 +72,17 @@ pub(super) fn note_focus_hand_off(model: &mut Model, effects: &mut Vec<Effect>) 
     // passed on after the leave has moved the cursor too
     let moved = effects
         .iter()
-        .position(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave)))
+        .position(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave { .. })))
         .map(|at| effects.remove(at))
         .is_some();
     if confirm || moved || barrier.is_some() {
-        if !moved {
-            model.submit_hold.note_leave_confirming();
+        // numbered afresh where it moves, so the numbers still rise in the
+        // order the requests go on the wire
+        let seq = model.submit_hold.next_leave();
+        if confirm {
+            model.submit_hold.note_hand_off(seq);
         }
-        effects.push(Effect::Rpc(RpcCall::ConfirmWindowLeave));
+        effects.push(Effect::Rpc(RpcCall::ConfirmWindowLeave { seq }));
     }
     model.submit_hold.defer(behind);
     if barrier.is_some() {
@@ -122,7 +125,7 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         | RpcCall::ShowReport { .. } => true,
         // asked for by a path that cannot tell whether the keys it sends
         // leave: a user's own mapping passed on from the window
-        RpcCall::ConfirmWindowLeave => true,
+        RpcCall::ConfirmWindowLeave { .. } => true,
         RpcCall::OpenNativeWindow { surface, enter, .. } => {
             *enter && model.engine.grids().native_pane_focus() != Some(*surface)
         }
@@ -357,6 +360,23 @@ fn inputs(count: &str, keys: &[&str]) -> Vec<Effect> {
     vec![Effect::Rpc(RpcCall::Input {
         notation: window_keys(count, keys).collect(),
     })]
+}
+
+/// nvim's answer, naming `win`, to the newest `ConfirmWindowLeave` sent.
+#[cfg(test)]
+pub(crate) fn answer_newest_leave(
+    model: &mut Model,
+    win: Option<crate::events::WinHandle>,
+) -> Vec<Effect> {
+    let seq = model.submit_hold.newest_leave();
+    super::update(
+        model,
+        crate::msg::Msg::WindowLeft {
+            win,
+            seq,
+            generation: None,
+        },
+    )
 }
 
 #[cfg(test)]

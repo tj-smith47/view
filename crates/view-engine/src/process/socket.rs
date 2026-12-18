@@ -51,7 +51,21 @@ pub(crate) const SOCKET_PATH_MAX: usize = 104;
 ///
 /// The second it gives the checks is [`REMOTE_SWEEP_BOUND`], and the tenth
 /// is [`REMOTE_SWEEP_POLL`].
-pub(super) const REMOTE_LISTEN_SCRIPT: &str = "\
+///
+/// Behind the far side's startup reader, which names the chunk's file in
+/// `VIEW_STARTUP_FILE`, the reader's own check finds this script's shell,
+/// so the editor is checked here first: one that cannot be run removes the
+/// chunk's directory and stops with status 1 and a line starting with
+/// `FAR_START_REFUSED`.
+pub(super) const REMOTE_LISTEN_SCRIPT: &str = concat!(
+    "\
+[ -z \"${VIEW_STARTUP_FILE-}\" ] || command -v \"$1\" >/dev/null || { \
+case $VIEW_STARTUP_FILE in \
+(*/view-startup.[!/][!/][!/][!/][!/][!/]/startup.lua) \
+rm -rf \"${VIEW_STARTUP_FILE%/*}\";; esac; printf '%s: %s\\n' '",
+    far_start_refused!(),
+    "' \"$1 cannot be run\" >&2; exit 1; }; ",
+    "\
 b=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}/nvim.${USER:-$(id -un)}}/view; \
 s=$b/$$/nvim.sock; \
 if [ ${#s} -lt 104 ] && (umask 077 && mkdir -p \"${b%/view}\") 2>/dev/null \
@@ -79,7 +93,8 @@ wait $c; r=$?; kill $k 2>/dev/null; wait $k; \
 [ -z \"$d\" ] || { kill $d 2>/dev/null; wait $d; rm -f \"$t\"; }; \
 n=$1; shift; exec \"$n\" --listen \"$s\" \"$@\"; \
 fi; \
-exec \"$@\"";
+exec \"$@\""
+);
 
 /// The most the far side's start-up sweep in a remote spawn spends on
 /// checking sockets, however many directories it finds, give or take one

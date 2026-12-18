@@ -281,9 +281,13 @@ fn apply_rpc(handle: &view_engine::handle::EngineHandle, effects: &[Effect]) -> 
             RpcCall::ForgetResize { width, height } => handle.forget_resize(*width, *height),
             RpcCall::FocusPreviousWindow => handle.focus_previous_window(),
             // blocking for the reason `OpenNativeWindow`'s arm states
-            RpcCall::ConfirmWindowLeave => handle
-                .confirm_window_leave_sync()
-                .map(|win| follow_ups.push(Msg::WindowLeft { win })),
+            RpcCall::ConfirmWindowLeave { seq } => handle.confirm_window_leave_sync().map(|win| {
+                follow_ups.push(Msg::WindowLeft {
+                    win,
+                    seq: *seq,
+                    generation: None,
+                });
+            }),
             RpcCall::MoveWindowToTabpage { win, destination } => {
                 handle.move_window_to_tabpage(*win, *destination)
             }

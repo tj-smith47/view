@@ -958,8 +958,9 @@ fn paint_blank(area: ratatui::layout::Rect, style: Style, damage: &Damage, buf: 
 /// the row. A wide cluster's second (shadow) cell is reset so no later
 /// cluster in this same call can draw into it, matching the convention
 /// `ratatui::buffer::Buffer::set_stringn` itself uses for multi-width
-/// graphemes. A cluster wider than the columns left before the buffer's own
-/// row ends is written as a blank (see [`fitted_symbol`]).
+/// graphemes. A cluster wider than the columns left before the area's edge
+/// or the buffer's own row ends is written as a blank (see
+/// [`fitted_symbol`]).
 fn paint_text_row(
     text: &str,
     style: Style,
@@ -1002,7 +1003,9 @@ fn paint_cluster_cell(
     style: Style,
 ) -> u16 {
     let width = cluster_width(cluster);
-    let room = columns_left(buf, area.x.saturating_add(col));
+    // the nearer of the area's own edge and the buffer row's end, since a
+    // glyph past the area's edge lands on whatever is drawn beside it
+    let room = columns_left(buf, area.x.saturating_add(col)).min(area.width.saturating_sub(col));
     let symbol = fitted_symbol(cluster, room);
     // a symbol of one byte is ASCII and one column wide, which is both the
     // ordinary case and the blank `fitted_symbol` substitutes for a cluster
@@ -1539,11 +1542,11 @@ fn paint_grid(
         // separately recomputes the same offset and re-checks the same
         // bounds ~4800 times on a whole-frame repaint
         let start = buf.index_of(area.x, area.y + row);
-        // the columns from this layer's left edge to the end of the buffer's
-        // own row, which is what a symbol's width is measured against rather
-        // than the layer's width: a glyph overflowing the layer still lands
-        // inside the row, while one overflowing the row lands in the next
-        let span = columns_left(buf, area.x);
+        // the columns from this layer's left edge to the nearer of its cut
+        // and the end of the buffer's own row: a glyph overflowing the cut
+        // lands on the frame line or the pane beside it, and one
+        // overflowing the row lands in the next
+        let span = columns_left(buf, area.x).min(cols as u16);
         let out_row = &mut buf.content[start..start + cols];
         for (col, out) in out_row.iter_mut().enumerate() {
             let col = col as u16;
@@ -6046,6 +6049,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A two-column glyph in a pane's last column is painted blank, and the
+    /// cell past the pane's cut keeps what was drawn there: the frame line
+    /// or the pane beside it. One that fits before the cut is painted.
+    #[test]
+    fn a_wide_glyph_straddling_a_panes_cut_is_painted_blank() {
+        let mut model = Model::new();
+        model.engine.apply_grid(GridOp::Resize {
+            width: 6,
+            height: 1,
+        });
+        put(&mut model, 0, 1, &["界", ""]);
+        put(&mut model, 0, 3, &["界", ""]);
+        let theme = Theme::from_hl(model.engine.hl());
+        let mut buf = Buffer::filled(ratatui::layout::Rect::new(0, 0, 8, 1), Cell::new("|"));
+        paint_grid(
+            model.engine.grid(),
+            &theme,
+            model.engine.hl(),
+            ratatui::layout::Rect::new(0, 0, 4, 1),
+            &Damage::full(),
+            &mut StyleCache::default(),
+            &mut buf,
+        );
+        assert_eq!(
+            buf[(1, 0)].symbol(),
+            "界",
+            "a glyph that fits before the cut"
+        );
+        assert_eq!(buf[(3, 0)].symbol(), " ", "the glyph straddling the cut");
+        assert_eq!(buf[(4, 0)].symbol(), "|", "the cell past the cut");
+    }
+
+    /// A two-column cluster in an area's last column is written blank by
+    /// the chrome renderers, and the cell past the area keeps what was
+    /// drawn there.
+    #[test]
+    fn a_wide_cluster_at_an_areas_last_column_is_painted_blank() {
+        let mut buf = Buffer::filled(ratatui::layout::Rect::new(0, 0, 8, 1), Cell::new("|"));
+        let area = ratatui::layout::Rect::new(0, 0, 4, 1);
+        paint_text_row("ab界界", Style::default(), area, 0, &mut buf);
+        assert_eq!(buf[(2, 0)].symbol(), "界", "a cluster that fits");
+        paint_text_row("abc界", Style::default(), area, 0, &mut buf);
+        assert_eq!(buf[(3, 0)].symbol(), " ", "the cluster at the edge");
+        assert_eq!(buf[(4, 0)].symbol(), "|", "the cell past the area");
     }
 
     #[test]

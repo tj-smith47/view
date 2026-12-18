@@ -205,7 +205,7 @@ pub trait EngineOps {
     /// Asks nvim which window its cursor is in once every call ahead of
     /// this one has run, answered as `Msg::WindowLeft`. See
     /// `view_engine::nvim_api::EngineHandle::confirm_window_leave`.
-    fn confirm_window_leave(&self) -> Result<(), EngineError>;
+    fn confirm_window_leave(&self, seq: u64) -> Result<(), EngineError>;
     /// Moves a window to a tabpage, splitting the destination along its
     /// longer side and keeping the window's buffer, cursor and scroll
     /// view. See `view_engine::nvim_api::EngineHandle::move_window_to_tabpage`.
@@ -636,8 +636,8 @@ impl EngineOps for EngineHandle {
     fn focus_previous_window(&self) -> Result<(), EngineError> {
         self.focus_previous_window()
     }
-    fn confirm_window_leave(&self) -> Result<(), EngineError> {
-        self.confirm_window_leave()
+    fn confirm_window_leave(&self, seq: u64) -> Result<(), EngineError> {
+        self.confirm_window_leave(seq)
     }
     fn move_window_to_tabpage(
         &self,
@@ -1008,8 +1008,8 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
     fn focus_previous_window(&self) -> Result<(), EngineError> {
         (**self).focus_previous_window()
     }
-    fn confirm_window_leave(&self) -> Result<(), EngineError> {
-        (**self).confirm_window_leave()
+    fn confirm_window_leave(&self, seq: u64) -> Result<(), EngineError> {
+        (**self).confirm_window_leave(seq)
     }
     fn move_window_to_tabpage(
         &self,
@@ -1454,8 +1454,8 @@ impl EngineOps for FakeOps {
     fn focus_previous_window(&self) -> Result<(), EngineError> {
         self.record("focus_previous_window()".to_string())
     }
-    fn confirm_window_leave(&self) -> Result<(), EngineError> {
-        self.record("confirm_window_leave()".to_string())
+    fn confirm_window_leave(&self, seq: u64) -> Result<(), EngineError> {
+        self.record(format!("confirm_window_leave({seq})"))
     }
     fn move_window_to_tabpage(
         &self,
@@ -1905,7 +1905,7 @@ impl EngineOps for SlowOps {
     fn focus_previous_window(&self) -> Result<(), EngineError> {
         Ok(())
     }
-    fn confirm_window_leave(&self) -> Result<(), EngineError> {
+    fn confirm_window_leave(&self, _seq: u64) -> Result<(), EngineError> {
         Ok(())
     }
     fn move_window_to_tabpage(

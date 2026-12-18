@@ -438,6 +438,24 @@ fn a_file_and_line_reaching_the_question_in_front_repaints() {
     assert_ne!(m.fleet().revision(), revision);
 }
 
+/// With one agent and the list closed the agent in front still takes its
+/// edge when what it waits on changes, and a change of its detail alone
+/// moves nothing, since no row is drawn.
+#[test]
+fn one_agent_with_the_list_closed_keeps_its_edge_and_skips_its_detail() {
+    let mut m = fleet_model();
+    assert_eq!(m.fleet().count(), 1);
+    let edge = m.ai_panel().attention_edge;
+    let _ = update(&mut m, Msg::Ai(asked(5)));
+    assert!(
+        m.ai_panel().attention_edge > edge,
+        "the edge was not stamped"
+    );
+    let revision = m.fleet().revision();
+    let _ = update(&mut m, Msg::Ai(located(5)));
+    assert_eq!(m.fleet().revision(), revision);
+}
+
 #[test]
 fn a_parked_agents_chunk_paints_nothing() {
     let mut m = listed_fleet();
@@ -1025,7 +1043,9 @@ fn enter_on_a_waiting_agent_opens_its_file_at_the_line() {
         );
         assert!(agent_commands(&effects).is_empty(), "{effects:?}");
         assert!(
-            !rpc_calls(&effects).contains(&RpcCall::ConfirmWindowLeave),
+            !rpc_calls(&effects)
+                .iter()
+                .any(|call| matches!(call, RpcCall::ConfirmWindowLeave { .. })),
             "the open holds the keys behind it: {effects:?}"
         );
         assert_eq!(m.fleet().focused(), parked);

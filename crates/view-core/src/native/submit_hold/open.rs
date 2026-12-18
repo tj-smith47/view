@@ -97,10 +97,11 @@ pub(crate) fn hold_for_window(model: &mut Model) -> Vec<Effect> {
 }
 
 impl SubmitHold {
-    /// Notes a `ConfirmWindowLeave` going out, which nvim answers once
-    /// everything sent ahead of it has run.
-    pub(crate) fn note_leave_confirming(&mut self) {
-        self.leaves_unanswered = self.leaves_unanswered.saturating_add(1);
+    /// The number for a `ConfirmWindowLeave` about to go out, which nvim
+    /// answers once everything sent ahead of it has run.
+    pub(crate) fn next_leave(&mut self) -> u64 {
+        self.leaves_sent = self.leaves_sent.saturating_add(1);
+        self.leaves_sent
     }
 
     /// Keeps `effects`, keys an update sent behind a leave, to go out when
@@ -121,9 +122,29 @@ impl SubmitHold {
         std::mem::take(&mut self.deferred)
     }
 
-    /// Notes nvim's answer to the oldest `ConfirmWindowLeave` it owes.
-    pub(crate) fn note_leave_answered(&mut self) {
-        self.leaves_unanswered = self.leaves_unanswered.saturating_sub(1);
+    /// Notes nvim's answer to the `ConfirmWindowLeave` numbered `seq`,
+    /// which answers every one sent before it too.
+    pub(crate) fn note_leave_answered(&mut self, seq: u64) {
+        self.leaves_answered = self.leaves_answered.max(seq);
+    }
+
+    /// Notes that the `ConfirmWindowLeave` numbered `seq` goes out behind
+    /// a leave that hands the keyboard off.
+    pub(crate) fn note_hand_off(&mut self, seq: u64) {
+        self.hand_off_leave = seq;
+    }
+
+    /// Whether nvim's answer numbered `seq` was read after the leave that
+    /// last handed the keyboard off, and so says where that leave put the
+    /// cursor.
+    pub(crate) fn settles_hand_off(&self, seq: u64) -> bool {
+        seq >= self.hand_off_leave
+    }
+
+    /// The number the newest `ConfirmWindowLeave` went out with.
+    #[cfg(test)]
+    pub(crate) fn newest_leave(&self) -> u64 {
+        self.leaves_sent
     }
 }
 
@@ -136,6 +157,7 @@ pub(crate) fn hold_for_leave(model: &mut Model) -> Vec<Effect> {
         model.submit_hold.leaving = true;
         return Vec::new();
     }
+    model.submit_hold.leave_owed = model.submit_hold.leaves_sent;
     arm(model, Armed::Leave)
 }
 
@@ -143,8 +165,12 @@ pub(crate) fn hold_for_leave(model: &mut Model) -> Vec<Effect> {
 /// stood, the keys that hold released, while nvim still owes its answer.
 pub(crate) fn hold_for_owed_leave(model: &mut Model) -> Vec<Effect> {
     let hold = &mut model.submit_hold;
-    if hold.held.is_some() || !std::mem::take(&mut hold.leaving) || hold.leaves_unanswered == 0 {
+    if hold.held.is_some()
+        || !std::mem::take(&mut hold.leaving)
+        || hold.leaves_answered >= hold.leaves_sent
+    {
         return Vec::new();
     }
+    hold.leave_owed = hold.leaves_sent;
     arm(model, Armed::Leave)
 }

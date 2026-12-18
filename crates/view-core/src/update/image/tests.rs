@@ -277,12 +277,7 @@ fn a_windowed_viewer_escape_returns_to_the_previous_window() {
     // leave, and the viewer's own keys come back once the cursor is in its
     // window again
     assert!(press(&mut m, "n").is_empty());
-    let answered = update(
-        &mut m,
-        Msg::WindowLeft {
-            win: Some(WinHandle(1)),
-        },
-    );
+    let answered = crate::update::hand_off::answer_newest_leave(&mut m, Some(WinHandle(1)));
     assert!(
         matches!(&answered[..], [Effect::Rpc(RpcCall::Input { notation })] if notation == "n"),
         "{answered:?}"
@@ -328,12 +323,7 @@ fn a_windowed_viewer_forwards_window_chords_to_nvim() {
     assert!(viewer(&m).is_some());
     // nothing stands left of the viewer, so nvim answers that the cursor
     // stayed
-    let _ = update(
-        &mut m,
-        Msg::WindowLeft {
-            win: Some(IMAGE_WIN),
-        },
-    );
+    let _ = crate::update::hand_off::answer_newest_leave(&mut m, Some(IMAGE_WIN));
     let width = m.surfaces.layout(NativeSurface::Image).size;
     let _ = press(&mut m, "<C-w>");
     let effects = press(&mut m, ">");
@@ -1192,12 +1182,7 @@ fn esc_leaves_the_viewer_at_once_where_a_mapping_begins_with_it() {
         "{effects:?}"
     );
     assert!(press(&mut m, "O").is_empty(), "ahead of the leave");
-    let answered = update(
-        &mut m,
-        Msg::WindowLeft {
-            win: Some(WinHandle(1)),
-        },
-    );
+    let answered = crate::update::hand_off::answer_newest_leave(&mut m, Some(WinHandle(1)));
     assert!(
         matches!(&answered[..], [Effect::Rpc(RpcCall::Input { notation })] if notation == "O"),
         "{answered:?}"

@@ -50,6 +50,8 @@ use view_tui::terminal::Term;
 
 mod executor;
 mod paint_gate;
+#[cfg(unix)]
+mod wait;
 
 use executor::reprobe_unscheduled;
 pub use executor::{Executor, Flow};
@@ -417,24 +419,6 @@ fn is_held_kind(msg: &Msg) -> bool {
         msg.unmarked(),
         Msg::Key(_) | Msg::Mouse(_) | Msg::Paste(_) | Msg::Resized { .. }
     )
-}
-
-/// Re-attempts the pump's parked reports when `msg` is input the session is
-/// holding, or while the submit hold keeps input. The claims reply or the
-/// line report that ends a hold may be parked behind a channel that
-/// was full when it arrived, and only the reader's next routing attempt
-/// carries it. Input makes none, so held input would otherwise wait for
-/// whatever the engine sends next. The submit hold retries on every message,
-/// since each one taken off the channel frees the room the report needs.
-fn retry_parked_reports(
-    msg: &Msg,
-    native: &crate::native::NativeSession,
-    model: &Model,
-    pump: &view_engine::DamagePump,
-) {
-    if is_held_kind(msg) && native.holds_input() || model.submit_hold.is_holding() {
-        pump.retry_deferred();
-    }
 }
 
 /// Runs `effects` in the order they go on the wire, stamping each on the
@@ -818,111 +802,6 @@ fn seeded_with(opens: Vec<std::path::PathBuf>) -> std::collections::VecDeque<Msg
     pending
 }
 
-/// `wait_for_msg`'s unix counterpart: sleeps in the fd readiness poll
-/// over the terminal fd, the SIGWINCH pipe, the fatal-signal pipe (whose
-/// delivery becomes [`Msg::Terminated`], so an exit view did not choose
-/// still leaves through the one teardown), and the wake pipe, so a
-/// keystroke wakes this thread directly and is decoded inline in
-/// `view-tui` -- the cross-thread hop the input thread used to charge
-/// every key is gone by construction. Staged terminal events win ties: a
-/// keystroke already drained into `pending` pops before the channel is
-/// checked, and each call returns one message, so the loop still paints
-/// between a burst's events exactly as it did when each arrived as its
-/// own `recv` wakeup.
-///
-/// The rearm ordering is the lost-wakeup guard: [`LoopWaker::clear`]
-/// runs *before* the final queue re-check, so a send consumed by an
-/// earlier check can never leave a stale byte, and a send landing after
-/// the re-check writes a fresh byte the poll sees. `None` means the stall
-/// deadline elapsed, exactly as in `wait_for_msg`.
-///
-/// [`LoopWaker::clear`]: crate::wake::LoopWaker::clear
-///
-/// # Errors
-///
-/// Returns the underlying `std::io::Error` if the readiness poll itself
-/// fails; the caller aborts the session the way it does for any other
-/// terminal I/O failure.
-#[cfg(unix)]
-#[allow(clippy::type_complexity)]
-fn wait_for_msg_unified(
-    msg_rx: &mpsc::Receiver<Msg>,
-    wakeups: Wakeups<'_>,
-    input: &mut view_tui::input::InputSource,
-    waker: &crate::wake::LoopWaker,
-    term_size: &view_tui::terminal::TermSizeCell,
-    pending: &mut std::collections::VecDeque<Msg>,
-    armed: &mut Option<Option<u128>>,
-) -> std::io::Result<Option<Result<Msg, mpsc::RecvError>>> {
-    loop {
-        if let Some(msg) = pending.pop_front() {
-            return Ok(Some(Ok(msg)));
-        }
-        match msg_rx.try_recv() {
-            Ok(msg) => return Ok(Some(Ok(msg))),
-            Err(mpsc::TryRecvError::Disconnected) => return Ok(Some(Err(mpsc::RecvError))),
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        waker.clear();
-        match msg_rx.try_recv() {
-            Ok(msg) => return Ok(Some(Ok(msg))),
-            Err(mpsc::TryRecvError::Disconnected) => return Ok(Some(Err(mpsc::RecvError))),
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        // the input deadline is read here rather than taken from the
-        // caller: the run it bounds can be opened by a drain inside this
-        // very loop, and a value resolved before the loop would be `None`
-        // for exactly the pass that needed it
-        let deadline = watch_deadline(Wakeups {
-            input: input
-                .next_deadline()
-                .map(|at| at.saturating_duration_since(std::time::Instant::now())),
-            ..wakeups
-        });
-        // logged on change rather than on every block: an idle session
-        // re-arms the same engine-liveness deadline twice a second forever,
-        // and a log a user is asked to attach to a bug report was 96% that
-        // one repeated line. A deadline that moves still logs, so every
-        // distinct arming is on the record
-        let arming = deadline.map(|d| d.as_millis());
-        if *armed != Some(arming) {
-            *armed = Some(arming);
-            crate::vlog::log_with("sleep", || match arming {
-                Some(ms) => format!("armed {ms}ms"),
-                None => "unbounded".to_owned(),
-            });
-        }
-        let ready = crate::wake::poll_readiness(input, waker, deadline)?;
-        // before the drain and before the timeout verdict: a signal
-        // delivered mid-poll is this session's last message, and anything
-        // dispatched ahead of it would be work done for a process that is
-        // already leaving
-        if let Some(signal) = input.take_fatal_signal() {
-            crate::vlog::log_with("exit", || format!("signal {signal}"));
-            return Ok(Some(Ok(Msg::Terminated { signal })));
-        }
-        // ahead of the timeout verdict, and on a timeout as much as on a
-        // readable fd: one of the deadlines armed above is the half-arrived
-        // key code's own, and the drain is what flushes it -- the fd has
-        // nothing more to report and never becomes ready again on its own.
-        // A timeout that is any of the other deadlines drains nothing: the
-        // spinner and the heartbeat come due on an idle terminal all
-        // session, and a drain each is three syscalls for a descriptor
-        // nothing has written to
-        let flush_due = ready.timed_out
-            && input
-                .next_deadline()
-                .is_some_and(|at| at <= std::time::Instant::now());
-        if ready.input || flush_due {
-            input.drain(term_size, |msg| pending.push_back(msg));
-        }
-        if ready.timed_out {
-            crate::vlog::log("sleep", "expired");
-            return Ok(None);
-        }
-    }
-}
-
 /// Turns one delivered wakeup into the `Msg` the loop dispatches, taking
 /// the connection-level bookkeeping that has to happen exactly once per
 /// message and cannot happen inside `update()`: the pure fold has no engine
@@ -1014,6 +893,21 @@ fn intake(
             crate::vlog::log_with("native", || {
                 format!(
                     "dropped claims from replaced engine generation {generation} (running {})",
+                    engine.generation()
+                )
+            });
+            return None;
+        }
+        // an answer from a replaced connection names a window in an engine
+        // that is gone, and read against the replacement's grids it could
+        // give the keyboard back to a window the cursor never stayed in
+        Ok(Msg::WindowLeft {
+            generation: Some(generation),
+            ..
+        }) if generation != engine.generation() => {
+            crate::vlog::log_with("native", || {
+                format!(
+                    "dropped a leave answer from replaced engine generation {generation} (running {})",
                     engine.generation()
                 )
             });
@@ -1279,11 +1173,8 @@ pub fn run(
     // when the last frame reached the terminal, which is what bounds the
     // frames a drained batch defers (see `FRAME`)
     let mut last_paint = Instant::now();
-    // the last deadline this loop logged arming, so the idle cadence is
-    // recorded once per value rather than once per block (see the wait's
-    // own comment)
     #[cfg(unix)]
-    let mut armed: Option<Option<u128>> = None;
+    let mut wait_state = wait::WaitState::default();
     let (clipboard_tx, clipboard_rx) = mpsc::channel();
     let (osc52_tx, osc52_rx) = mpsc::channel();
     // the route, not the handle: the worker answers whichever engine this
@@ -1730,7 +1621,7 @@ pub fn run(
         let attach_wait = attach_wait_left(&model, attach_started, Instant::now());
         let pictures = tmux_pictures::poll(&model.caps, term.pictures_due(Instant::now()));
         #[cfg(unix)]
-        let received = wait_for_msg_unified(
+        let received = wait::wait_for_msg_unified(
             &msg_rx,
             Wakeups {
                 write: &write_stall,
@@ -1747,7 +1638,7 @@ pub fn run(
             &waker,
             &term_size,
             &mut pending,
-            &mut armed,
+            &mut wait_state,
         )?;
         #[cfg(not(unix))]
         let received = wait_for_msg_drained(
@@ -1807,7 +1698,6 @@ pub fn run(
         // session ending: from here the supervision fold owns this
         // connection, and `WedgeKind::Dead` is a verdict it may reach
         state.connection_lost |= matches!(msg, Msg::EngineStopped { .. });
-        retry_parked_reports(&msg, follow_ups.native, &model, &pump);
         let admitted = pump.admit(msg);
         if let Some((before, folded_at)) = &admitted.before {
             crate::vlog::log_redraw_census(before, *folded_at);
@@ -7416,90 +7306,6 @@ mod tests {
         assert!(queue.is_empty());
     }
 
-    /// A claims reply parked behind a full channel reaches the loop on the
-    /// next held input, a resize included, with no engine traffic to carry
-    /// it. Input that is not held asks for nothing.
-    #[test]
-    fn held_input_carries_a_parked_claims_reply_to_the_loop() {
-        let (tx, rx) = mpsc::sync_channel::<Msg>(1);
-        let pump = view_engine::DamagePump::attached_for_test(tx.clone());
-        let mut native = crate::native::NativeSession::desktop(7, None);
-        let mut model = Model::with_term_size(80, 24);
-        let _ = native.follow_up(&mut model, crate::native::Stage::VimEnter);
-        assert!(native.holds_input());
-        let parked = || {
-            tx.try_send(Msg::FloatSweep)
-                .expect("the channel has room for the fill");
-            pump.route_claims_for_test(Msg::MappingsClaimed {
-                claimed: Vec::new(),
-                colon_mapped: false,
-                generation: 1,
-            });
-            assert!(matches!(rx.try_recv(), Ok(Msg::FloatSweep)));
-        };
-        for held in [
-            Msg::Key(view_core::msg::Key {
-                notation: "x".to_string(),
-            }),
-            Msg::Resized {
-                width: 90,
-                height: 30,
-            },
-        ] {
-            parked();
-            retry_parked_reports(&Msg::FloatSweep, &native, &model, &pump);
-            assert!(
-                rx.try_recv().is_err(),
-                "a message that is not held input retried the parked report"
-            );
-            retry_parked_reports(&held, &native, &model, &pump);
-            assert!(
-                matches!(rx.try_recv(), Ok(Msg::MappingsClaimed { .. })),
-                "{held:?} typed while holding left the claims reply parked"
-            );
-        }
-    }
-
-    /// A report parked behind a full channel reaches the loop on whatever
-    /// message the loop takes next while a submitted `:View` line holds
-    /// input, and nothing asks for it once no hold stands.
-    #[test]
-    fn a_standing_submit_hold_carries_a_parked_line_report_to_the_loop() {
-        let (tx, rx) = mpsc::sync_channel::<Msg>(1);
-        let pump = view_engine::DamagePump::attached_for_test(tx.clone());
-        let native = crate::native::NativeSession::desktop(7, None);
-        let mut model = Model::with_term_size(80, 24);
-        model.engine.mode.current = "normal".to_string();
-        let parked = || {
-            tx.try_send(Msg::FloatSweep)
-                .expect("the channel has room for the fill");
-            pump.route_bridge_for_test(Msg::CommandLineRan {
-                line: "View tree".to_string(),
-            });
-            assert!(matches!(rx.try_recv(), Ok(Msg::FloatSweep)));
-        };
-        parked();
-        retry_parked_reports(&Msg::FloatSweep, &native, &model, &pump);
-        assert!(rx.try_recv().is_err(), "retried with no hold standing");
-        pump.retry_deferred();
-        let _ = rx.try_recv();
-        for key in [":", "V", "i", "e", "w", " ", "t", "r", "e", "e", "<CR>"] {
-            let _ = view_core::update::update(
-                &mut model,
-                Msg::Key(view_core::msg::Key {
-                    notation: key.to_string(),
-                }),
-            );
-        }
-        assert!(model.submit_hold.is_holding());
-        parked();
-        retry_parked_reports(&Msg::FloatSweep, &native, &model, &pump);
-        assert!(
-            matches!(rx.try_recv(), Ok(Msg::CommandLineRan { .. })),
-            "a standing hold left the line report parked"
-        );
-    }
-
     /// A key held behind an open goes out on nvim's answer, a message that
     /// is no input, and still waits behind the input the launch hold holds,
     /// so nvim reads the keys in the order they were typed.
@@ -7617,6 +7423,35 @@ mod tests {
             matches!(current, Some(Msg::MappingsClaimed { generation, .. }) if generation == live),
             "claims from the running connection must pass, got {current:?}"
         );
+    }
+
+    /// A leave answer stamped by a replaced connection never reaches the
+    /// dispatch, where it would be read against the replacement's windows.
+    /// One stamped by the running connection, or by no connection, passes.
+    #[test]
+    fn leave_answers_from_a_replaced_engine_are_dropped_at_intake() {
+        let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
+        let (tx, _rx) = mpsc::sync_channel::<Msg>(64);
+        let (pump, _cutover) = engine.start_pump(tx);
+        let mut model = Model::with_term_size(80, 24);
+        let answer = |generation| Msg::WindowLeft {
+            win: None,
+            seq: 1,
+            generation,
+        };
+        let live = engine.generation();
+        let stale = intake(Ok(answer(Some(live + 1))), &mut engine, &pump, &mut model);
+        assert!(
+            stale.is_none(),
+            "an answer from another connection reached the dispatch: {stale:?}"
+        );
+        for generation in [Some(live), None] {
+            let current = intake(Ok(answer(generation)), &mut engine, &pump, &mut model);
+            assert!(
+                matches!(current, Some(Msg::WindowLeft { .. })),
+                "{generation:?}: the answer must pass, got {current:?}"
+            );
+        }
     }
 
     /// The counterpart, and the reason `Dead` is reachable at all: an engine

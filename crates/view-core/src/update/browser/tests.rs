@@ -1733,11 +1733,7 @@ fn esc_leaves_the_tile_at_once_where_a_mapping_begins_with_it() {
         "{effects:?}"
     );
     assert!(!reaches_nvim(&press(&mut m, "O")), "ahead of the leave");
-    let answered = update(
-        &mut m,
-        Msg::WindowLeft {
-            win: Some(crate::events::WinHandle(1)),
-        },
-    );
+    let answered =
+        crate::update::hand_off::answer_newest_leave(&mut m, Some(crate::events::WinHandle(1)));
     assert!(reaches_nvim(&answered), "{answered:?}");
 }

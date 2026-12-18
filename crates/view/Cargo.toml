@@ -128,6 +128,9 @@ rustix = { version = "1", default-features = false, features = [
     "std",
     "pty",
     "termios",
+    # src/runtime.rs puts a pty on descriptor 0 to type into the loop's
+    # terminal while redraws keep its channel full
+    "stdio",
 ] }
 
 # tests/lifecycle_live_windows.rs lists the processes under the view it

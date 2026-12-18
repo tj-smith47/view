@@ -13,6 +13,14 @@ use std::sync::Arc;
 
 #[cfg(unix)]
 pub(crate) mod far_sessions;
+
+/// The text of `FAR_START_REFUSED`, for the far side's scripts to carry.
+macro_rules! far_start_refused {
+    () => {
+        "view: the far side cannot start"
+    };
+}
+
 pub(super) mod far_startup;
 #[cfg(unix)]
 pub(crate) mod forward;
@@ -678,7 +686,8 @@ mod tests {
         let (inline, sent) = line(RemoteSpec::new("host").with_startup_over_stdin(false));
         assert_eq!(sent, None);
         assert!(inline.ends_with(&format!(" {}", quoted(&late_attach_cmd(500, 200, None)))));
-        assert!(!inline.contains("VIEW_STARTUP_FILE"));
+        assert!(!inline.contains("export VIEW_STARTUP_FILE"));
+        assert!(!inline.contains("os.getenv('VIEW_STARTUP_FILE')"));
         assert_eq!(line(RemoteSpec::new("host")).0, inline);
         let (read, sent) = line(RemoteSpec::new("host").with_startup_over_stdin(true));
         let body = file_body();
@@ -713,7 +722,7 @@ mod tests {
             text.push(b'\n');
         }
         let hash = view_core::hash::fnv1a(&text);
-        assert_eq!((text.len(), hash), (83_600, 0xa157_c262_3a2b_9f60));
+        assert_eq!((text.len(), hash), (83_887, 0x0a65_2f8a_ea0d_5de6));
     }
 
     /// A remote launch from Windows that carries a startup chunk is refused
