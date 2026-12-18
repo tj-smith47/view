@@ -188,12 +188,10 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
             model.dirty = true;
             let mut effects = abandon(model, agent);
             if never_became_ready {
-                effects.extend(
-                    model.engine.record_native_notice(
-                        format!("AI agent failed to start: {message}"),
-                        false,
-                    ),
-                );
+                effects.extend(model.engine.record_native_notice(
+                    format!("The AI agent failed to start: {message}."),
+                    false,
+                ));
             }
             return effects;
         }
@@ -329,7 +327,7 @@ pub(super) fn proposal_hunks(
 /// `shown`.
 pub(super) fn no_change_notice(model: &mut Model, shown: &str) -> Vec<Effect> {
     model.engine.record_native_notice(
-        format!("AI agent proposed no change to {shown}. The file already matches"),
+        format!("The AI agent proposed no change to {shown}. The file already matches."),
         false,
     )
 }
@@ -377,7 +375,7 @@ pub(super) fn propose(
     if model.ai_panel().pending_diff.is_some() {
         model.ai_panel_mut().pending_diff_next = Some(review);
         return model.engine.record_native_notice(
-            format!("AI agent proposed changes to {shown}, queued behind the open review"),
+            format!("The AI agent proposed changes to {shown}, queued behind the open review."),
             false,
         );
     }
@@ -441,7 +439,7 @@ pub(super) fn dropped_for_full_slots(
         .ai_panel()
         .display_proposed(&refused.path, refused.outside);
     let mut effects = model.engine.record_native_notice(
-        format!("AI agent proposed changes to {shown} and dropped them. Two reviews are already waiting"),
+        format!("The AI agent proposed changes to {shown} and dropped them. Two reviews are already waiting."),
         false,
     );
     effects.push(discard(agent, refused.request_id));
@@ -460,8 +458,8 @@ pub(super) fn dropped_with_session(
     let shown = model.ai_panel().display_proposed(path, outside);
     let mut effects = model.engine.record_native_notice(
         format!(
-            "AI agent's queued changes to {shown} were dropped. The session ended before that \
-             review opened"
+            "The AI agent's queued changes to {shown} were dropped. The agent's session ended \
+             before that review opened."
         ),
         false,
     );
@@ -1353,7 +1351,7 @@ mod tests {
         let _ = update(&mut model, session_ready("s1"));
         let crash = || {
             Msg::Ai(AiEvent::SessionCrashed {
-                message: "no active AI session for this command".to_string(),
+                message: "no agent is running to take this command".to_string(),
             })
         };
         let _ = update(&mut model, crash());
@@ -1428,7 +1426,7 @@ mod tests {
         let _ = crate::update::update(
             &mut model,
             Msg::AiProvisioning {
-                detail: "provisioning the AI agent claude-code 0.81.2".to_string(),
+                detail: "Installing the AI agent claude-code 0.81.2.".to_string(),
             },
         );
         assert!(

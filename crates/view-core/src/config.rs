@@ -79,7 +79,7 @@ pub const WIDTH_EXPECTED: &str = "a whole number of percent";
 
 /// What a value naming no key this build can match owes the user.
 pub const KEYS_EXPECTED: &str =
-    "key notations spelled as nvim spells them, case included (\"<C-w>>\", \"<S-Right>\"), at \
+    "key notations written as the editor writes them, case included (\"<C-w>>\", \"<S-Right>\"), at \
      most two keys each, separated by spaces";
 
 /// What a value naming neither thing the pill can name owes the user.
@@ -131,7 +131,8 @@ pub fn discarded_file(value: &str, expected: &str, table: &str, key: &str) -> St
 #[must_use]
 pub fn placement_only_notice(table: &str, key: &str, only: &str) -> String {
     format!(
-        "view: [{table}] {key} has no effect outside {only}; the value is kept but unused under the current placement"
+        "The key [{table}] {key} has no effect outside {only}; the value is kept but unused \
+         under the current placement."
     )
 }
 

@@ -1380,7 +1380,7 @@ const FOCUSED_SUFFIX: &str = ": Esc returns";
 /// permission's own rows exactly when [`AiPanelState::focused`] is `false`,
 /// the one state where the prompt is visible but its own keys all reach
 /// the engine instead of it.
-const ENTER_HINT: &str = "Not focused -- run :View ai focus to answer";
+const ENTER_HINT: &str = "The panel is not focused. Type :View ai focus to answer.";
 
 /// The banner's own way out, shown beside the error itself: the entered
 /// panel's composer consumes every printable, so the in-panel dismissal is

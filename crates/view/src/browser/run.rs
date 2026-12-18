@@ -366,7 +366,7 @@ pub(crate) fn start(
         let reason = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             drive(&worker, url, find, &woken)
         }))
-        .unwrap_or_else(|_| Some("view: the browser tile stopped unexpectedly".to_owned()));
+        .unwrap_or_else(|_| Some("The browser tile stopped unexpectedly.".to_owned()));
         deliver::close(&worker);
         if let Some(reason) = reason {
             worker.send_until_taken(&Msg::BrowserEnded { generation, reason });
@@ -678,11 +678,7 @@ fn run_child(
     let (width, height) = lock(&shared.geometry).page_size();
     let (to_child, ours_write, ours_read, from_child) = match pipes() {
         Ok(ends) => ends,
-        Err(err) => {
-            return Some(format!(
-                "view: the browser's pipes could not be made: {err}"
-            ))
-        }
+        Err(err) => return Some(format!("The browser's pipes could not be made: {err}.")),
     };
     let mut command = Command::new(&launch.binary);
     command
@@ -705,7 +701,7 @@ fn run_child(
         Ok(child) => child,
         Err(err) => {
             return Some(format!(
-                "view: the browser at {} could not be started: {err}",
+                "The browser at {} could not be started: {err}.",
                 launch.binary.display()
             ))
         }
@@ -723,7 +719,7 @@ fn run_child(
     let ended = match threads {
         Ok(()) => wait_for_end(shared, woken, launch.persistent),
         Err(err) => Some(Ended::Said(format!(
-            "view: the browser could not start a thread: {err}"
+            "The browser could not start a thread: {err}."
         ))),
     };
     shared.writes.close();
@@ -732,8 +728,8 @@ fn run_child(
     Some(match ended? {
         Ended::Said(reason) => reason,
         Ended::Closed { answered: true } => match status.and_then(|s| s.code()) {
-            Some(code) => format!("view: the browser stopped (exit code {code})"),
-            None => "view: the browser stopped".to_owned(),
+            Some(code) => format!("The browser stopped (exit code {code})."),
+            None => "The browser stopped.".to_owned(),
         },
         Ended::Closed { answered: false } => early_close(launch),
     })
@@ -811,16 +807,16 @@ fn end_group(child: &mut Child) {
 fn early_close(launch: &Launch) -> String {
     match launch.confinement {
         Some(kind) => format!(
-            "view: the browser at {} closed its debugging pipe before answering. It is a {} \
+            "The browser at {} closed its debugging pipe before answering. It is a {} \
              package, whose confinement can keep the pipe from reaching it. Set [browser] binary \
-             to a Chromium installed outside {}",
+             to a Chromium installed outside {}.",
             launch.binary.display(),
             kind.word(),
             kind.word(),
         ),
         None => format!(
-            "view: the browser at {} closed its debugging pipe before answering. Set [browser] \
-             binary to a current Chromium-family browser",
+            "The browser at {} closed its debugging pipe before answering. Set [browser] \
+             binary to a current Chromium-family browser.",
             launch.binary.display()
         ),
     }

@@ -130,7 +130,7 @@ fn returned(outcome: LoanOutcome) -> Vec<String> {
 fn a_nonzero_player_exit_raises_a_notice() {
     assert_eq!(
         returned(LoanOutcome::PlayerExited { code: Some(2) }),
-        ["the media player exited with code 2"]
+        ["The media player exited with code 2."]
     );
     for quiet in [Some(0), Some(4), None] {
         assert!(
@@ -140,7 +140,7 @@ fn a_nonzero_player_exit_raises_a_notice() {
     }
     assert_eq!(
         returned(LoanOutcome::PlayerFailed("permission denied".into())),
-        ["the media player did not start: permission denied"]
+        ["The media player did not start: permission denied."]
     );
 }
 
@@ -150,13 +150,13 @@ fn a_missing_player_names_the_player_it_looked_for() {
         returned(LoanOutcome::PlayerMissing {
             player: PathBuf::from("mpv")
         }),
-        ["mpv not found on PATH; set [media] player"]
+        ["The media player mpv was not found on PATH. Set [media] player."]
     );
     assert_eq!(
         returned(LoanOutcome::PlayerMissing {
             player: PathBuf::from("/opt/bin/vlc")
         }),
-        ["/opt/bin/vlc not found; set [media] player"]
+        ["The media player /opt/bin/vlc was not found. Set [media] player."]
     );
 }
 

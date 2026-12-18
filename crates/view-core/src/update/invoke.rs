@@ -217,8 +217,8 @@ pub(super) fn feature_invoke(model: &mut Model, feature: String, verb: String) -
             model.dirty = true;
             return model.engine.record_native_notice(
                 format!(
-                    ":View doctor shows the whole report. For one section, run \
-                     view doctor {verb} in a shell."
+                    "The command :View doctor shows the whole report. For one section, run \
+                     `view doctor {verb}` in a shell."
                 ),
                 false,
             );

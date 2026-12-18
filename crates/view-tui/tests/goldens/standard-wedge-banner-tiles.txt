@@ -1,7 +1,7 @@
                                                                                 
  ╭ left.rs ───────────────────────────╮ ╭ right.rs ───────────────────────────╮ 
  │left                                │ │right╭──────────────────────────────╮│ 
- │                                    │ │     │nvim has not answered for 14s ││ 
+ │                                    │ │     │The editor is silent for 14s. ││ 
  │                                    │ │     │<F5> restart   <C-c> interrupt││ 
  │                                    │ │     ╰──────────────────────────────╯│ 
  │                                    │ │                              ╭─────╮│ 

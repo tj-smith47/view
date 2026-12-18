@@ -40,33 +40,33 @@ pub(super) const FOCUS_ON: &str = "tmux set -g focus-events on";
 const FOCUS: &str = "tmux focus";
 
 /// What the line under the focus row does.
-const FOCUS_KEEP: &str = "The line below turns the reports on, and the same line without tmux \
+const FOCUS_KEEP: &str = "the line below turns the reports on, and the same line without tmux \
                           in ~/.tmux.conf keeps them on";
 
 /// The line that shows tmux's clipboard setting.
 pub(super) const CLIPBOARD_READ: &str = "tmux show -sv set-clipboard";
 
 /// What the line under a row that changes a setting does.
-const KEEP: &str = "The line below lets it through, and the same line without tmux in \
+const KEEP: &str = "the line below lets it through, and the same line without tmux in \
                     ~/.tmux.conf keeps it that way";
 
 /// What a row that could not read the setting says.
-const UNREAD: &str = "view could not read tmux's clipboard setting. The line below shows it";
+const UNREAD: &str = "view could not read tmux's clipboard setting; the line below shows it";
 
 /// What the row for a `tmux` missing from `PATH` says.
 const NOT_FOUND: &str = "view copies through the tmux on PATH and found none, so a copy goes to \
                          the terminal as an escape that tmux passes on only with set-clipboard \
-                         on. The line below, run where tmux is, shows that setting";
+                         on; the line below, run where tmux is, shows that setting";
 
 /// What the row for a view in a terminal other than its tmux pane says.
 const OTHER_TERMINAL: &str = "TMUX names a tmux pane, and view runs in another terminal, such as \
-                              one started from that pane. A copy goes to this terminal as an \
+                              one started from that pane, so a copy goes to this terminal as an \
                               escape";
 
 /// What the row for a `TMUX` with no `TMUX_PANE` beside it says.
 const NO_PANE: &str = "view cannot tell which tmux pane it runs in, so a copy goes to the \
-                       terminal as an escape that tmux passes on only with set-clipboard on. \
-                       The line below shows that setting";
+                       terminal as an escape that tmux passes on only with set-clipboard on; \
+                       the line below shows that setting";
 
 /// The stand-in a person replaces with their terminal's name, where the
 /// name tmux gave is not one a shell takes as written.
@@ -145,20 +145,20 @@ pub(super) fn row_for(tmux: &TmuxFacts) -> Row {
             (Some(true), false) => row(Verdict::Note, "tmux", value)
                 .hinted(format!(
                     "a copy in view goes to the clipboard of the display view reaches, and \
-                     stops at tmux on its way to the terminal tmux runs in. {KEEP}"
+                     stops at tmux on its way to the terminal tmux runs in; {KEEP}"
                 ))
                 .run(CLIPBOARD_ON),
             (Some(true), true) => row(Verdict::Warn, "tmux", value)
                 .hinted(
                     "a copy in view goes to the clipboard of the display DISPLAY names, and the \
-                     terminal you are typing in gets none until the line below is run. The \
+                     terminal you are typing in gets none until the line below is run; the \
                      same line without tmux in ~/.tmux.conf keeps it that way",
                 )
                 .run(CLIPBOARD_ON),
             _ => row(Verdict::Warn, "tmux", value)
                 .hinted(format!(
                     "a copy in view stops at tmux and never reaches the clipboard of the \
-                     terminal tmux runs in. {KEEP}"
+                     terminal tmux runs in; {KEEP}"
                 ))
                 .run(CLIPBOARD_ON),
         },
@@ -197,15 +197,15 @@ fn lacking_row(value: String, clients: &[TmuxClient], receiver: Option<&str>) ->
     let named = joined(&named);
     let (command, fill_in) = feature_line(&lacking, "clipboard");
     let which = if receiver.is_some() && named_receiver.is_none() {
-        " A copy goes to the terminal typed in last."
+        ", where a copy goes to the terminal typed in last"
     } else {
         ""
     };
     row(Verdict::Note, "tmux", value)
         .hinted(format!(
             "tmux did not report the clipboard feature for {named}, so a copy in view can stop \
-             at tmux there.{which} Run the line below and attach to tmux again.{fill_in} The \
-             same line without tmux in ~/.tmux.conf keeps it that way"
+             at tmux there{which}; run the line below and attach to tmux again{fill_in}, and \
+             the same line without tmux in ~/.tmux.conf keeps it that way"
         ))
         .run(command)
 }
@@ -226,7 +226,7 @@ fn feature_line(terminals: &[&str], feature: &str) -> (String, String) {
         .map(|name| format!(",{name}:{feature}"))
         .collect();
     let fill_in = if entries.contains(&YOUR_TERM) {
-        format!(" Write the terminal's name in place of {YOUR_TERM}.")
+        format!(" with the terminal's name in place of {YOUR_TERM}")
     } else {
         String::new()
     };
@@ -276,20 +276,20 @@ pub(super) fn focus_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
     let pictures = match (drawn, passthrough.as_str()) {
         (false, _) => "",
         (true, "all") => {
-            " A picture in an idle view stays blank after the switch until view next writes \
-             to the screen."
+            ", a picture in an idle view stays blank after the switch until view next writes \
+             to the screen"
         }
         (true, _) => {
-            " A picture in an idle view stays blank after the switch until view next writes \
-             to the screen, and a picture opened while the window is hidden never draws."
+            ", a picture in an idle view stays blank after the switch until view next writes \
+             to the screen, and a picture opened while the window is hidden never draws"
         }
     };
     Some(
         row(Verdict::Note, FOCUS, "focus-events is off")
             .hinted(format!(
-                "tmux tells view nothing when you switch back to its window. A file changed \
-                 elsewhere is not read again on your return, and the FocusGained and \
-                 FocusLost autocommands never fire.{pictures} {FOCUS_KEEP}"
+                "tmux tells view nothing when you switch back to its window, so a file changed \
+                 elsewhere is not read again on your return, the FocusGained and FocusLost \
+                 autocommands never fire{pictures}; {FOCUS_KEEP}"
             ))
             .run(FOCUS_ON),
     )
@@ -318,7 +318,7 @@ pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
                     "allow-passthrough is off",
                     format!(
                         "tmux keeps pictures from the terminal it runs in, so view draws them \
-                         in half blocks. {KEEP}"
+                         in half blocks; {KEEP}"
                     ),
                 )
                 .run(PASSTHROUGH_ON),
@@ -329,7 +329,7 @@ pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
                 note(
                     "this tmux passes no pictures on",
                     "tmux passes pictures on to its terminal from version 3.3, so view draws \
-                     them in half blocks. The line below shows the version"
+                     them in half blocks; the line below shows the version"
                         .to_owned(),
                 )
                 .run("tmux -V"),
@@ -342,7 +342,7 @@ pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
                         "allow-passthrough is {}, a value view does not know",
                         printable_notice(other)
                     ),
-                    "view draws pictures in half blocks. The line below shows the setting"
+                    "view draws pictures in half blocks; the line below shows the setting"
                         .to_owned(),
                 )
                 .run("tmux show -wv allow-passthrough"),
@@ -370,8 +370,8 @@ pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
         note(
             "half blocks",
             format!(
-                "tmux {what} {}, so view draws pictures in half blocks. Run the line below and \
-                 attach to tmux again.{fill_in} The same line without tmux in ~/.tmux.conf \
+                "tmux {what} {}, so view draws pictures in half blocks; run the line below and \
+                 attach to tmux again{fill_in}, and the same line without tmux in ~/.tmux.conf \
                  keeps it that way",
                 names(&|c| &c.terminal)
             ),
@@ -384,11 +384,11 @@ pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
             "half blocks",
             format!(
                 "the terminal behind tmux gave no answer to view's pictures question, so view \
-                 draws them in half blocks. A terminal that draws no pictures, a slow \
-                 link to the terminal, or a window that is not shown each leave it \
-                 unanswered. view doctor asks three times in the {} ms it waits. A running \
-                 view asks five times in its first two seconds, asks again after a focus \
-                 gain or a resize, and draws pictures once an answer comes",
+                 draws them in half blocks; a terminal that draws no pictures, a slow link to \
+                 the terminal, or a window that is not shown each leave it unanswered, view \
+                 doctor asks three times in the {} ms it waits, and a running view asks five \
+                 times in its first two seconds, asks again after a focus gain or a resize, \
+                 and draws pictures once an answer comes",
                 view_tui::tiers::PROBE_HARD_CAP.as_millis()
             ),
         ),
@@ -401,9 +401,9 @@ pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
         TmuxPictures::Refused => note(
             "half blocks",
             format!(
-                "{} draws no pictures in place inside tmux, and tmux sends what view draws to \
-                 every terminal attached to it, so view draws them in half blocks. The line \
-                 below names each terminal",
+                "the terminal {} draws no pictures in place inside tmux, and tmux sends what \
+                 view draws to every terminal attached to it, so view draws them in half \
+                 blocks; the line below names each terminal",
                 names(&|c| &c.termtype)
             ),
         )
@@ -411,7 +411,7 @@ pub(super) fn pictures_row(tmux: &TmuxFacts, caps: &TermCaps) -> Option<Row> {
         TmuxPictures::Unnamed => note(
             "half blocks",
             "tmux holds no name for a terminal attached to it, so view cannot tell it draws \
-             pictures in place and draws them in half blocks. The line below names each \
+             pictures in place and draws them in half blocks; the line below names each \
              terminal"
                 .to_owned(),
         )
@@ -742,7 +742,7 @@ mod tests {
         let hint = row.hint.unwrap_or_default();
         assert!(hint.contains("vt100"), "{hint}");
         assert!(
-            hint.contains("A copy goes to the terminal typed in last."),
+            hint.contains(", where a copy goes to the terminal typed in last;"),
             "{hint}"
         );
     }

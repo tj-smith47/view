@@ -1382,10 +1382,10 @@ pub fn run(
                     model.running = false;
                     model.fatal_reason = Some(match failure {
                         crate::startup::AttachFailure::Spawn(err) => {
-                            format!("the engine could not be restarted: {err}")
+                            format!("the editor could not be restarted: {err}")
                         }
                         crate::startup::AttachFailure::Attach(err) => {
-                            format!("the restarted engine could not be attached: {err}")
+                            format!("the restarted editor did not connect: {err}")
                         }
                     });
                     return Ok((model, 1, dvr));
@@ -2130,7 +2130,7 @@ mod tests {
             Some(shown) if shown.starts_with(kind.banner_lead()) => {
                 let waited: u64 = shown[kind.banner_lead().len()..]
                     .trim()
-                    .trim_end_matches('s')
+                    .trim_end_matches("s.")
                     .parse()
                     .unwrap_or_else(|_| panic!("the banner reads no seconds: {shown:?}"));
                 assert!(
@@ -2632,13 +2632,10 @@ mod tests {
         let ops = FakeOps::default();
         let executor = Executor::new(&ops);
         let flow = executor.run(Effect::Rpc(RpcCall::Notify {
-            text: "view: theme cache rebuilt".into(),
+            text: "Theme cache rebuilt.".into(),
         }));
         assert!(matches!(flow, Flow::Continue));
-        assert_eq!(
-            ops.calls.borrow()[0],
-            "raise_notice(view: theme cache rebuilt)"
-        );
+        assert_eq!(ops.calls.borrow()[0], "raise_notice(Theme cache rebuilt.)");
     }
 
     #[test]
@@ -2939,7 +2936,6 @@ mod tests {
         let executor = Executor::new(&ops);
         let flow = executor.run(Effect::Rpc(RpcCall::ReviewClear {
             buf: BufferHandle(3),
-            keys: view_core::native::mappings::default_review_lhs(),
         }));
         assert!(matches!(flow, Flow::Continue));
         assert_eq!(ops.calls.borrow()[0], "review_clear(3)");
@@ -3612,7 +3608,7 @@ mod tests {
             matches!(
                 &msg,
                 Msg::AiFrom { agent: AgentId(3), event: AiEvent::SessionCrashed { message } }
-                    if message == "no active AI session for this command"
+                    if message == "no agent is running to take this command"
             ),
             "expected agent 4's idle SessionCrashed, got {msg:?}"
         );
@@ -3699,7 +3695,7 @@ mod tests {
     ///
     /// A direct-dispatch `Effect::AiTo` reaches the worker while its agent
     /// is still idle, before the queued Submit's reads resolve, reporting the
-    /// spurious "no active AI session for this command" crash and leaving
+    /// spurious "no agent is running to take this command" crash and leaving
     /// the Submit to spawn a session for a turn already cancelled. Queued
     /// through the shared channel instead, the ONLY crash reported is the
     /// prompt's own genuine spawn failure (a nonexistent program), and the
@@ -5588,8 +5584,8 @@ mod tests {
         let text: String = entry.content().iter().map(|(_, t)| t.as_str()).collect();
         assert_eq!(
             text,
-            "out-of-band write detection is degraded: /proj/src/lib.rs could not \
-             be re-checked after it stopped being readable"
+            "Changes made to files outside this session may go unnoticed: /proj/src/lib.rs \
+             could not be re-checked after it stopped being readable."
         );
     }
 

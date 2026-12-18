@@ -14,14 +14,14 @@ use super::invoke::enter_ai_panel;
 use super::list_keys::ListKey;
 
 /// What a fleet verb answers while `[ai] fleet` is off.
-const FLEET_OFF: &str = "Agent list is off: set [ai] fleet = true";
+const FLEET_OFF: &str = "The agent list is off. Set [ai] fleet = true in view.toml.";
 
 /// What `:View ai new` answers when `MAX_AGENTS` already run.
 const FLEET_FULL: &str =
-    "Eight agents are running, the most view runs at once. :View ai end ends the one in front";
+    "Eight agents are running, the most this session runs at once. Type :View ai end to end the one in front.";
 
 /// What `:View ai end` answers with one agent that holds nothing.
-pub(crate) const NOTHING_TO_END: &str = "No agent is running";
+pub(crate) const NOTHING_TO_END: &str = "No agent is running.";
 
 /// `:View ai new`: parks the conversation in front, typed prompt and
 /// unanswered question included, and opens an empty one for a new agent
@@ -83,7 +83,7 @@ fn end_agent(model: &mut Model, agent: AgentId) -> Vec<Effect> {
     if let Some(lost) = undecided(model, agent) {
         if model.fleet().armed() != Some(agent) {
             model.fleet_mut().arm(agent);
-            return notice(model, &format!("{name} {lost}. Press again to end it"));
+            return notice(model, &format!("{name} {lost}. Press again to end it."));
         }
     }
     let mut effects = close_out(model, agent);
@@ -101,7 +101,7 @@ fn end_agent(model: &mut Model, agent: AgentId) -> Vec<Effect> {
     } = model;
     let _ = fleet.end(agent, next, ai_panel);
     retitle(model);
-    effects.extend(notice(model, &format!("{name} ended")));
+    effects.extend(notice(model, &format!("{name} ended.")));
     effects
 }
 
@@ -395,7 +395,7 @@ pub(super) fn open_held(model: &mut Model) -> Vec<Effect> {
         let shown = ai_panel.display_proposed(&held.path, held.outside);
         *dirty = true;
         effects.extend(engine.record_native_notice(
-            format!("AI agent's changes to {shown} wait until a review closes"),
+            format!("The AI agent's changes to {shown} wait until a review closes."),
             false,
         ));
     });
@@ -633,13 +633,15 @@ fn with_parked(
         .local_error
         .as_deref()
         .filter(|_| !had_crashed)
-        .map(|error| format!("Agent {} crashed: {error}", agent.shown()));
+        .map(|error| format!("Agent {} crashed: {error}.", agent.shown()));
     let reached = model.fleet_mut().restore_parked(parked, after);
     let raised = newest_message(model) != newest;
     let notice = match reached {
         _ if raised => None,
         _ if crashed.is_some() => crashed,
-        Some(AgentAttention::Blocked) => Some(format!("Agent {} is waiting on you", agent.shown())),
+        Some(AgentAttention::Blocked) => {
+            Some(format!("Agent {} is waiting on you.", agent.shown()))
+        }
         _ => None,
     };
     let told = notice.is_some();

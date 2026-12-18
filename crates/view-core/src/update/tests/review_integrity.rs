@@ -551,10 +551,7 @@ fn a_replaced_engine_is_asked_to_let_go_of_the_review() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear {
-                buf: REVIEW_BUF,
-                keys: crate::native::mappings::default_review_lhs(),
-            },
+            RpcCall::ReviewClear { buf: REVIEW_BUF },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: REVIEW_FILE.to_string()
@@ -894,7 +891,7 @@ fn a_failed_save_after_the_buffer_was_replaced_says_the_text_is_unsaved() {
     assert!(
         notices(&m)
             .iter()
-            .any(|text| text.ends_with("The buffer holds the agent's text, and it is not saved")),
+            .any(|text| text.ends_with("The buffer holds the agent's text, and it is not saved.")),
         "{:?}",
         notices(&m)
     );

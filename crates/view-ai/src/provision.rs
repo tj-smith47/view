@@ -185,9 +185,8 @@ pub enum ProvisionError {
     /// rather than installed from: a lockfile that does not belong to the
     /// pinned tarball pins nothing about what this build will run.
     #[error(
-        "adapter `{id}`'s pinned lockfile does not match its pin: {detail}. Re-capture \
-         the lockfile from the pinned tarball (see this module's own header), since installing \
-         from a disagreeing lockfile would run packages the pin never covered"
+        "the lockfile shipped for adapter `{id}` does not match its pinned release: {detail}. \
+         Capture the lockfile again from the pinned tarball"
     )]
     LockfileMismatch {
         /// The adapter id being provisioned.
@@ -312,13 +311,13 @@ fn lookup(id: &str) -> Option<&'static AdapterPin> {
 /// and how to install it. [`ProvisionError::NodeNotFound`] is this sentence
 /// with a retry clause after it.
 pub const NODE_REMEDY: &str = "node was not found on PATH; the claude-code adapter runs under \
-     Node.js. Install Node.js (https://nodejs.org) and ensure `node` is on PATH";
+     Node.js, so install Node.js (https://nodejs.org) and put `node` on PATH";
 
 /// What a host with no `npm` on `PATH` is told: why the adapter needs it
 /// and where it comes from. [`ProvisionError::NpmNotFound`] is this sentence
 /// with a retry clause after it.
 pub const NPM_REMEDY: &str = "npm was not found on PATH; the claude-code adapter's own \
-     dependencies are installed with it. Ensure the `npm` that ships with Node.js is on PATH";
+     dependencies are installed with it, so put the `npm` that ships with Node.js on PATH";
 
 /// What a checksum mismatch says about the cached tarball at `cached`, where
 /// one was read before the download.
@@ -1469,8 +1468,8 @@ mod tests {
     fn a_missing_runtime_is_its_remedy_and_a_retry() {
         assert_eq!(
             ProvisionError::NodeNotFound.to_string(),
-            "node was not found on PATH; the claude-code adapter runs under Node.js. Install \
-             Node.js (https://nodejs.org) and ensure `node` is on PATH, then retry"
+            "node was not found on PATH; the claude-code adapter runs under Node.js, so install \
+             Node.js (https://nodejs.org) and put `node` on PATH, then retry"
         );
         assert_eq!(
             ProvisionError::NpmNotFound.to_string(),

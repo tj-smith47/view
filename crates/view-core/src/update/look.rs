@@ -205,14 +205,14 @@ fn report(model: &Model) -> String {
     // moves, and under an explicit `[native] tabline` it does not move at
     // all, so the line says where it went
     let row = if !model.owns(crate::native::ext::Ext::Tabline) {
-        "the top row is nvim's"
+        "the top row is the editor's"
     } else if crate::native::pill::shows(model) {
-        "the top row is view's"
+        "the top row is this session's"
     } else {
-        "the top row is view's, hidden until it has something to name"
+        "the top row is this session's, hidden until it has something to name"
     };
     match model.detected_look.marker {
-        Some(marker) => format!("ui.panes = {mode} ({marker}), {row}"),
-        None => format!("ui.panes = {mode}, {row}"),
+        Some(marker) => format!("The panes follow [ui] panes = \"{mode}\" ({marker}), and {row}."),
+        None => format!("The panes follow [ui] panes = \"{mode}\", and {row}."),
     }
 }

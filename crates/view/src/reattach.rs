@@ -30,7 +30,8 @@ use crate::wake::LoopSender;
 
 /// What a `:connect` typed in a session on another host says.
 const FAR_CONNECT_NOTICE: &str =
-    ":connect reaches a socket on this host, and this session runs on another; view stayed attached.";
+    "The command :connect reaches a socket on this host, and this session runs on another, \
+     so it stayed attached.";
 
 /// The reattaches of one session: the one in flight, the engines view
 /// spawned and left running behind a `:connect`, and whether the engine the
@@ -655,7 +656,7 @@ impl Reattach {
                 let why = err.to_string();
                 // a restart has no engine left to recover from, and ends
                 let reason = (flight.leave == Leave::Restart && !flight.probe)
-                    .then(|| format!("the restarted engine could not be attached: {why}"));
+                    .then(|| format!("the restarted editor did not connect: {why}"));
                 if !flight.probe {
                     notice(
                         model,

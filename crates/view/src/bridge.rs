@@ -256,8 +256,8 @@ impl ThemeBridge {
         let notice = crate::theme_cache::store_to_path(theme, path);
         self.written = Some(theme);
         let effects = match notice {
-            Some(text) => model.engine.record_native_notice(text, false),
-            None => Vec::new(),
+            Err(failure) => model.engine.record_native_notice(failure.notice(), false),
+            Ok(()) => Vec::new(),
         };
         (Settled::Yes, effects)
     }
@@ -885,13 +885,11 @@ mod tests {
         );
         let entry = &model.engine.messages.entries[0];
         assert_eq!(entry.kind, "native");
+        let text: String = entry.content().iter().map(|(_, t)| t.as_str()).collect();
+        let opening = format!("The theme cache {} could not be written: ", path.display());
         assert!(
-            entry
-                .content()
-                .iter()
-                .any(|(_, text)| text.contains("failed to write theme cache")),
-            "the notice must name the failure, got {:?}",
-            entry.content()
+            text.starts_with(&opening) && text.ends_with('.'),
+            "the notice must name the failure, got {text:?}"
         );
     }
 }

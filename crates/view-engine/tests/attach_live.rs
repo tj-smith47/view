@@ -1901,7 +1901,7 @@ fn a_review_clear_keeps_the_persons_new_key_and_another_views_review() {
 
     other
         .handle
-        .review_clear(view_core::msg::BufferHandle(buf), &review_keys())
+        .review_clear(view_core::msg::BufferHandle(buf))
         .unwrap();
     // nvim takes a channel's messages in order, so this answer comes after
     // the clear has run
@@ -1920,7 +1920,7 @@ fn a_review_clear_keeps_the_persons_new_key_and_another_views_review() {
     );
 
     view.handle
-        .review_clear(view_core::msg::BufferHandle(buf), &review_keys())
+        .review_clear(view_core::msg::BufferHandle(buf))
         .unwrap();
     until("the clear never landed", || {
         review_left_on(&watch, buf) == (0, 0)

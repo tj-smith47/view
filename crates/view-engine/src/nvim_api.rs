@@ -3557,15 +3557,14 @@ impl EngineHandle {
     /// Takes the review's decoration and its buffer-local keys back off
     /// `buf` via `REVIEW_CLEAR_CHUNK`, on the same fire-and-forget terms
     /// as [`review_show`](Self::review_show). The chunk finds view's keys
-    /// by their `desc`, so `_keys`, the left-hand sides the review set, is
-    /// not sent: a key the person mapped again during the review keeps
-    /// their mapping.
+    /// by their `desc`, so a key the person mapped again during the review
+    /// keeps their mapping.
     ///
     /// # Errors
     ///
     /// Returns `EngineError::Closed` if the connection's writer thread has
     /// already exited.
-    pub fn review_clear(&self, buf: BufferHandle, _keys: &[String]) -> Result<(), EngineError> {
+    pub fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
         self.notify(
             "nvim_exec_lua",
             vec![
@@ -4052,7 +4051,7 @@ mod tests {
         let mut keys = view_core::native::mappings::default_review_lhs();
         keys[2] = String::new();
         let (h, cap_rx) = fake_peer_replying_with(Value::Nil);
-        h.review_clear(BufferHandle(4), &keys).unwrap();
+        h.review_clear(BufferHandle(4)).unwrap();
         h.review_show(
             BufferHandle(4),
             &[],
@@ -4076,11 +4075,7 @@ mod tests {
     #[test]
     fn review_clear_sends_the_namespace_and_the_channel_whose_review_it_takes_off() {
         let (h, cap_rx) = fake_peer_replying_with(Value::Nil);
-        h.review_clear(
-            BufferHandle(4),
-            &view_core::native::mappings::default_review_lhs(),
-        )
-        .unwrap();
+        h.review_clear(BufferHandle(4)).unwrap();
         let (method, params) = cap_rx
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(2)))
             .unwrap();

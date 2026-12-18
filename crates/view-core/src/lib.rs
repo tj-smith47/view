@@ -14,6 +14,7 @@ pub mod printable;
 pub mod sink;
 pub mod theme;
 pub mod update;
+pub mod voice;
 
 // counts per thread, so a test reads the allocations its own code made
 // between a reset and a count

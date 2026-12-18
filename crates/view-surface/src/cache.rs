@@ -1045,7 +1045,7 @@ mod tests {
     #[test]
     fn a_frame_places_the_notice_column_afresh() {
         let mut model = model_with_grid(80, 24);
-        let _ = model.engine.record_native_notice("saved".into(), false);
+        let _ = model.engine.record_native_notice("Saved.".into(), false);
         let _ = update(&mut model, Msg::FloatSweep);
         let placed = model.notice_column();
         model.engine.apply_grid(GridOp::Resize {

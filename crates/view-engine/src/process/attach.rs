@@ -625,7 +625,7 @@ impl Engine {
                 return Err(EngineError::Io(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!(
-                        "no engine answered at {} within {:?}: {why}",
+                        "no editor answered at {} within {:?}: {why}",
                         sock.display(),
                         cfg.handshake_timeout
                     ),
@@ -870,7 +870,7 @@ fn connect_within(
             return Err(EngineError::Io(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 format!(
-                    "no engine answered at {} within {budget:?}: {err}",
+                    "no editor answered at {} within {budget:?}: {err}",
                     sock.display()
                 ),
             )));

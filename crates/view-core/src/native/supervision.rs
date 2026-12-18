@@ -175,9 +175,9 @@ impl WedgeKind {
     #[must_use]
     pub const fn notice(self) -> &'static str {
         match self {
-            Self::ReadSide => "view has not seen a reply from nvim",
-            Self::WriteSide => "keystrokes queued: nvim has stopped reading view's output",
-            Self::Dead => "the nvim connection has closed; no further input reaches it",
+            Self::ReadSide => "This session has not seen a reply from the editor.",
+            Self::WriteSide => "Keystrokes are queued, because the editor has stopped reading what this session sends.",
+            Self::Dead => "The connection to the editor has closed, and no further input reaches it.",
         }
     }
 
@@ -186,9 +186,9 @@ impl WedgeKind {
     #[must_use]
     pub const fn banner_lead(self) -> &'static str {
         match self {
-            Self::ReadSide => "nvim has not answered for",
-            Self::WriteSide => "nvim has not read a keystroke for",
-            Self::Dead => "the nvim connection has been closed for",
+            Self::ReadSide => "The editor is silent for",
+            Self::WriteSide => "The editor has read no key for",
+            Self::Dead => "The editor has been gone for",
         }
     }
 
@@ -220,7 +220,7 @@ impl WedgeKind {
     #[must_use]
     pub fn banner(self, since: SinceStamp) -> [String; 2] {
         [
-            format!("{} {}s", self.banner_lead(), self.quiet_readout(since)),
+            format!("{} {}s.", self.banner_lead(), self.quiet_readout(since)),
             self.banner_keys(),
         ]
     }
@@ -547,7 +547,7 @@ impl ReconnectProgress {
     pub fn notice(self) -> Option<String> {
         (!self.exhausted()).then(|| {
             format!(
-                "connection lost, reconnecting ({}/{})\n{}",
+                "The connection was lost. Reconnecting ({}/{}).\n{}",
                 self.attempt,
                 self.max_attempts,
                 WedgeKind::Dead.banner_keys()
@@ -564,12 +564,12 @@ pub const SESSION_NOT_DETACHABLE_NOTICE: &str =
 /// The notice a typed `:detach` raises in a session that is not
 /// detachable, once view has reattached to the same engine.
 pub const NOT_DETACHABLE_NOTICE: &str =
-    "This session is not detachable; view stayed attached. Start it with view --detachable.";
+    "This session is not detachable, so it stayed attached. Start it with view --detachable.";
 
 /// The notice a typed `:detach` raises on a platform where view cannot
 /// attach to a running engine, once the engine has been restarted.
 pub const DETACH_UNAVAILABLE_NOTICE: &str =
-    "Detaching is not available on Windows yet; view restarted the engine.";
+    "Detaching is not available on Windows yet, so this session restarted the editor.";
 
 /// The notice a typed `:connect` or `:connect!` raises on a platform where
 /// view cannot attach to a running engine, once the engine has been
@@ -581,7 +581,7 @@ pub const CONNECT_UNAVAILABLE_NOTICE: &str =
 /// not stop the server a `:restart` started: the stop outlived its bound,
 /// or could not be run.
 pub const RESTARTED_SERVER_LEFT_NOTICE: &str =
-    "The restarted server could not be stopped; it may still be running.";
+    "The restarted editor could not be stopped, and it may still be running.";
 
 /// The notice a `:connect` raises about the engine it left: still running
 /// and stopped when view exits, or gone, with the names of the files whose
@@ -589,10 +589,10 @@ pub const RESTARTED_SERVER_LEFT_NOTICE: &str =
 #[must_use]
 pub fn connect_notice(old_exited: bool, unsaved: &[String]) -> String {
     match (old_exited, unsaved) {
-        (false, _) => "The previous engine stops when view exits".to_owned(),
-        (true, []) => "The previous engine quit".to_owned(),
+        (false, _) => "The previous editor stops when this session exits.".to_owned(),
+        (true, []) => "The previous editor quit.".to_owned(),
         (true, names) => format!(
-            "The previous engine quit and discarded the unsaved text of {}",
+            "The previous editor quit and discarded the unsaved text of {}.",
             names.join(", ")
         ),
     }
@@ -602,14 +602,14 @@ pub fn connect_notice(old_exited: bool, unsaved: &[String]) -> String {
 /// about the session's own engine, which keeps running.
 #[must_use]
 pub fn connect_session_notice(name: &str) -> String {
-    format!("Session '{name}' keeps running; :detach brings you back to it")
+    format!("Session '{name}' keeps running. :detach brings you back to it.")
 }
 
 /// The notice a `:connect` raises when nothing answered at `addr` and view
 /// went back to the engine it left.
 #[must_use]
 pub fn connect_unanswered_notice(addr: &str) -> String {
-    format!("No engine answered at {addr}; view went back to the engine it left")
+    format!("No editor answered at {addr}, so this session went back to the editor it left.")
 }
 
 /// The line view prints after the terminal is restored about an editor a
@@ -618,7 +618,7 @@ pub fn connect_unanswered_notice(addr: &str) -> String {
 #[must_use]
 pub fn left_engine_stopped_line(addr: &str, unsaved: &[String]) -> String {
     format!(
-        "view stopped the editor it left at {addr}; unsaved text is in swap files: {}",
+        "the editor this session left at {addr} was stopped, and its unsaved text is in swap files: {}",
         unsaved.join(", ")
     )
 }
@@ -628,9 +628,9 @@ pub fn left_engine_stopped_line(addr: &str, unsaved: &[String]) -> String {
 #[must_use]
 pub fn reattach_failed_notice(why: &str, recovers: bool) -> String {
     if recovers {
-        format!("Reattaching failed ({why}); the engine restarts from its swap files")
+        format!("Reattaching failed ({why}), so the editor restarts from its swap files.")
     } else {
-        format!("Reattaching to the restarted engine failed ({why})")
+        format!("Reattaching to the restarted editor failed ({why}).")
     }
 }
 
@@ -653,7 +653,7 @@ pub fn reattach_failed_notice(why: &str, recovers: bool) -> String {
 /// for it.
 #[must_use]
 pub fn swap_recovery_notice(names: &[String]) -> Option<String> {
-    (!names.is_empty()).then(|| format!("view: unsaved changes recovered for {}", names.join(", ")))
+    (!names.is_empty()).then(|| format!("Unsaved changes recovered for {}.", names.join(", ")))
 }
 
 /// What a session says when the recovery it asked its replacement engine for
@@ -676,9 +676,12 @@ pub fn swap_recovery_notice(names: &[String]) -> Option<String> {
 #[must_use]
 pub fn swap_recovery_failure_notice(error: &str, buffer_empty: bool) -> String {
     if buffer_empty {
-        format!("view: swap recovery failed and this buffer is empty. {error}")
+        format!(
+            "Swap recovery failed and this buffer is empty. {}",
+            ended(error)
+        )
     } else {
-        format!("view: swap recovery failed. {error}")
+        format!("Swap recovery failed. {}", ended(error))
     }
 }
 
@@ -694,7 +697,10 @@ pub fn swap_recovery_failure_notice(error: &str, buffer_empty: bool) -> String {
 /// itself -- so this says only that the buffer is not whole.
 #[must_use]
 pub fn swap_recovery_damage_notice(error: &str) -> String {
-    format!("view: swap recovery finished with errors, check the buffer. {error}")
+    format!(
+        "Swap recovery finished with errors. {} Check the buffer.",
+        ended(error)
+    )
 }
 
 /// What a session says when the recovery worked and the engine warned about
@@ -711,8 +717,17 @@ pub fn swap_recovery_damage_notice(error: &str) -> String {
 #[must_use]
 pub fn swap_recovery_warning_notice(names: &[String], error: &str) -> String {
     match swap_recovery_notice(names) {
-        Some(recovered) => format!("{recovered}. {error}"),
-        None => format!("view: swap recovery finished with a warning. {error}"),
+        Some(recovered) => format!("{recovered} {}", ended(error)),
+        None => format!("Swap recovery finished with a warning. {}", ended(error)),
+    }
+}
+
+/// `text` closed with a full stop when it does not end on one already.
+fn ended(text: &str) -> String {
+    if text.ends_with(['.', '!', '?']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
     }
 }
 
@@ -862,11 +877,11 @@ impl DetachTarget {
     fn detached_note(&self) -> String {
         match self {
             Self::Session(name) => format!(
-                "Detached from session '{name}'. Reattach: view --connect {}",
+                "detached from session '{name}'; reattach with view --connect {}",
                 crate::path::shell_word(name)
             ),
             Self::Socket(path) => format!(
-                "Detached from {path}. Reattach: view --connect {}",
+                "detached from {path}; reattach with view --connect {}",
                 crate::path::shell_word(path)
             ),
         }
@@ -1174,11 +1189,11 @@ mod tests {
         let names = ["README.md".to_string(), "notes.md".to_string()];
         assert_eq!(
             swap_recovery_notice(&names).as_deref(),
-            Some("view: unsaved changes recovered for README.md, notes.md")
+            Some("Unsaved changes recovered for README.md, notes.md.")
         );
         assert_eq!(
             swap_recovery_notice(&names[1..]).as_deref(),
-            Some("view: unsaved changes recovered for notes.md")
+            Some("Unsaved changes recovered for notes.md.")
         );
         assert_eq!(swap_recovery_notice(&[]), None);
     }
@@ -1194,7 +1209,7 @@ mod tests {
             "E308: Warning: Original file may have been changed",
         );
         assert!(
-            notice.contains("unsaved changes recovered for notes.md"),
+            notice.contains("Unsaved changes recovered for notes.md"),
             "{notice}"
         );
         assert!(notice.contains("E308"), "{notice}");
@@ -1213,11 +1228,11 @@ mod tests {
     fn a_scheduled_reconnect_names_the_attempt_it_is_on() {
         assert_eq!(
             ReconnectProgress::new(1, 5).notice().as_deref(),
-            Some("connection lost, reconnecting (1/5)\n<F5> restart   <C-q> quit")
+            Some("The connection was lost. Reconnecting (1/5).\n<F5> restart   <C-q> quit")
         );
         assert_eq!(
             ReconnectProgress::new(5, 5).notice().as_deref(),
-            Some("connection lost, reconnecting (5/5)\n<F5> restart   <C-q> quit")
+            Some("The connection was lost. Reconnecting (5/5).\n<F5> restart   <C-q> quit")
         );
         for attempt in 1..=5 {
             assert!(
@@ -1587,7 +1602,7 @@ mod tests {
                 // counted from the engine's last answer, which the verdict
                 // trails by its own threshold
                 let quiet = secs + kind.quiet_before_verdict().as_secs();
-                assert_eq!(first, format!("{} {quiet}s", kind.banner_lead()));
+                assert_eq!(first, format!("{} {quiet}s.", kind.banner_lead()));
                 assert!(
                     keys.starts_with("<F5> restart"),
                     "{kind:?} leads with anything but restart: {keys}"
@@ -1605,7 +1620,7 @@ mod tests {
         assert_eq!(
             WedgeKind::ReadSide.banner(SinceStamp::new(Duration::from_millis(4_900))),
             [
-                "nvim has not answered for 14s".to_string(),
+                "The editor is silent for 14s.".to_string(),
                 "<F5> restart   <C-c> interrupt".to_string()
             ]
         );
@@ -1646,7 +1661,7 @@ mod tests {
         assert!(
             WedgeKind::ReadSide
                 .notice()
-                .starts_with("view has not seen"),
+                .starts_with("This session has not seen"),
             "the read-side notice must report the observation, not its cause: {}",
             WedgeKind::ReadSide.notice()
         );
@@ -1774,20 +1789,20 @@ mod tests {
     fn the_leave_notices_say_what_happened_to_the_engine_left_behind() {
         assert_eq!(
             NOT_DETACHABLE_NOTICE,
-            "This session is not detachable; view stayed attached. Start it with view --detachable."
+            "This session is not detachable, so it stayed attached. Start it with view --detachable."
         );
         assert_eq!(
             connect_notice(false, &["a.txt".to_owned()]),
-            "The previous engine stops when view exits"
+            "The previous editor stops when this session exits."
         );
-        assert_eq!(connect_notice(true, &[]), "The previous engine quit");
+        assert_eq!(connect_notice(true, &[]), "The previous editor quit.");
         assert_eq!(
             connect_session_notice("notes"),
-            "Session 'notes' keeps running; :detach brings you back to it"
+            "Session 'notes' keeps running. :detach brings you back to it."
         );
         assert_eq!(
             connect_notice(true, &["a.txt".to_owned(), "b.rs".to_owned()]),
-            "The previous engine quit and discarded the unsaved text of a.txt, b.rs"
+            "The previous editor quit and discarded the unsaved text of a.txt, b.rs."
         );
     }
 
@@ -1795,7 +1810,7 @@ mod tests {
     fn the_left_editor_line_names_its_address_and_files() {
         assert_eq!(
             left_engine_stopped_line("/s/nvim.sock", &["a.md".to_owned(), "b.md".to_owned()]),
-            "view stopped the editor it left at /s/nvim.sock; unsaved text is in swap files: a.md, b.md"
+            "the editor this session left at /s/nvim.sock was stopped, and its unsaved text is in swap files: a.md, b.md"
         );
     }
 
@@ -1803,7 +1818,7 @@ mod tests {
     fn the_restart_notices_name_what_is_not_available_yet() {
         assert_eq!(
             DETACH_UNAVAILABLE_NOTICE,
-            "Detaching is not available on Windows yet; view restarted the engine."
+            "Detaching is not available on Windows yet, so this session restarted the editor."
         );
         assert_eq!(
             CONNECT_UNAVAILABLE_NOTICE,
@@ -1815,7 +1830,7 @@ mod tests {
     fn a_restarted_server_left_running_is_named() {
         assert_eq!(
             RESTARTED_SERVER_LEFT_NOTICE,
-            "The restarted server could not be stopped; it may still be running."
+            "The restarted editor could not be stopped, and it may still be running."
         );
     }
 
@@ -1823,7 +1838,7 @@ mod tests {
     fn a_connect_nothing_answered_names_the_address() {
         assert_eq!(
             connect_unanswered_notice("/s/other.sock"),
-            "No engine answered at /s/other.sock; view went back to the engine it left"
+            "No editor answered at /s/other.sock, so this session went back to the editor it left."
         );
     }
 
@@ -1831,11 +1846,11 @@ mod tests {
     fn a_failed_reattach_says_why_and_what_happens_next() {
         assert_eq!(
             reattach_failed_notice("refused", true),
-            "Reattaching failed (refused); the engine restarts from its swap files"
+            "Reattaching failed (refused), so the editor restarts from its swap files."
         );
         assert_eq!(
             reattach_failed_notice("refused", false),
-            "Reattaching to the restarted engine failed (refused)"
+            "Reattaching to the restarted editor failed (refused)."
         );
     }
 
@@ -1853,7 +1868,7 @@ mod tests {
         );
         assert_eq!(
             state.take_exit_note().as_deref(),
-            Some("Detached from session 'notes'. Reattach: view --connect notes")
+            Some("detached from session 'notes'; reattach with view --connect notes")
         );
         assert_eq!(state.take_exit_note(), None, "the note is printed once");
     }
@@ -1867,7 +1882,7 @@ mod tests {
         assert_eq!(state.exit_code(), 0);
         assert_eq!(
             state.take_exit_note().as_deref(),
-            Some("Detached from /run/g.sock. Reattach: view --connect /run/g.sock")
+            Some("detached from /run/g.sock; reattach with view --connect /run/g.sock")
         );
     }
 
@@ -1880,14 +1895,14 @@ mod tests {
         let _ = state.note_engine_leave(stop(None, false), EngineLeave::Detached);
         assert_eq!(
             state.take_exit_note().as_deref(),
-            Some("Detached from /run/my g.sock. Reattach: view --connect '/run/my g.sock'")
+            Some("detached from /run/my g.sock; reattach with view --connect '/run/my g.sock'")
         );
         let mut far = SupervisionState::default();
         far.mark_detachable("[::1]:work".into());
         let _ = far.note_engine_leave(stop(None, false), EngineLeave::Detached);
         assert_eq!(
             far.take_exit_note().as_deref(),
-            Some("Detached from session '[::1]:work'. Reattach: view --connect '[::1]:work'")
+            Some("detached from session '[::1]:work'; reattach with view --connect '[::1]:work'")
         );
     }
 
@@ -1945,14 +1960,14 @@ mod tests {
         state.note_left_running();
         assert_eq!(
             state.take_exit_note().as_deref(),
-            Some("Detached from session 'notes'. Reattach: view --connect notes")
+            Some("detached from session 'notes'; reattach with view --connect notes")
         );
         let _ = state.note_engine_leave(stop(None, false), EngineLeave::Detached);
         state.mark_connected_socket("/run/g.sock".into());
         state.note_left_running();
         assert_eq!(
             state.take_exit_note().as_deref(),
-            Some("Detached from session 'notes'. Reattach: view --connect notes"),
+            Some("detached from session 'notes'; reattach with view --connect notes"),
             "the note a detach owes was replaced"
         );
         assert_eq!(state.take_exit_note(), None, "the note is printed once");

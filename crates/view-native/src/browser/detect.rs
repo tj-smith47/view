@@ -27,12 +27,12 @@ pub const MACOS_BUNDLES: [&str; 4] = [
 
 /// What a root session is answered with. Chromium refuses to start
 /// sandboxed as root, and view never passes `--no-sandbox`.
-pub const ROOT_REFUSAL: &str = "view: Chromium will not run sandboxed as root, and view will not \
-     turn its sandbox off. Run view as a normal user to open the browser";
+pub const ROOT_NOTICE: &str = "Chromium will not run sandboxed as root, and view will not \
+     turn its sandbox off. Run view as a normal user to open the browser.";
 
 /// Why nothing is searched for on Windows: the pipe transport the browser
 /// is driven over is not wired there.
-pub const WINDOWS_ABSENT: &str = "view: the browser tile is not available on Windows yet";
+pub const WINDOWS_ABSENT: &str = "The browser tile is not available on Windows yet.";
 
 /// The packaging that confines a found browser, which may keep it from
 /// inheriting the pipe pair it is driven over.
@@ -121,7 +121,7 @@ fn detect_on(
         };
     }
     if euid_is_root {
-        return Detection::Refused(ROOT_REFUSAL);
+        return Detection::Refused(ROOT_NOTICE);
     }
     if let Some(named) = configured {
         let resolved = if names_a_path(named) {
@@ -137,8 +137,9 @@ fn detect_on(
             None => Detection::Absent {
                 searched: vec![named.display().to_string()],
                 reason: Some(format!(
-                    "view: [browser] binary is {}, which is no program view can run. Install \
-                     chromium, or set [browser] binary to the path of a Chromium-family browser",
+                    "The browser {} named by [browser] binary is no program view can run. \
+                     Install chromium, or set [browser] binary to the path of a Chromium-family \
+                     browser.",
                     named.display()
                 )),
             },
@@ -265,9 +266,9 @@ pub fn notice(detection: &Detection) -> Option<String> {
             path,
             confinement: Some(kind),
         } => Some(format!(
-            "view: {} is a {} package, whose confinement may keep the browser's debugging \
-             pipes from reaching view. If the browser tile stays blank, set [browser] binary to \
-             a Chromium installed outside {}",
+            "The browser {} is a {} package, whose confinement may keep it from talking to \
+             this session. If the browser tile stays blank, set [browser] binary to a Chromium \
+             installed outside {}.",
             path.display(),
             kind.word(),
             kind.word(),
@@ -280,8 +281,8 @@ pub fn notice(detection: &Detection) -> Option<String> {
             searched,
             reason: None,
         } => Some(format!(
-            "view: no Chromium-family browser found (searched {}). Install chromium or set \
-             [browser] binary",
+            "No Chromium-family browser found (searched {}). Install chromium or set \
+             [browser] binary.",
             searched.join(", ")
         )),
         Detection::Refused(why) => Some((*why).to_string()),
@@ -440,12 +441,12 @@ mod tests {
         assert_eq!(searched.len(), 6 + MACOS_BUNDLES.len());
         let line = notice(&found).unwrap();
         assert!(
-            line.starts_with("view: no Chromium-family browser found"),
+            line.starts_with("No Chromium-family browser found"),
             "{line}"
         );
         assert!(line.contains("chromium, chromium-browser"), "{line}");
         assert!(
-            line.ends_with("Install chromium or set [browser] binary"),
+            line.ends_with("Install chromium or set [browser] binary."),
             "{line}"
         );
     }
@@ -541,7 +542,7 @@ mod tests {
                 named.display()
             );
             let line = notice(&found).unwrap();
-            assert!(line.starts_with("view: "), "{line}");
+            assert!(line.starts_with("The browser "), "{line}");
             assert!(line.contains(&named.display().to_string()), "{line}");
             assert!(line.contains("[browser] binary"), "{line}");
         }
@@ -590,7 +591,7 @@ mod tests {
         let path = path_of(&[&dir]);
         for configured in [None, Some(Path::new("/usr/bin/chromium"))] {
             let found = detect_on(false, configured, Some(&path), &[], true);
-            assert_eq!(found, Detection::Refused(ROOT_REFUSAL), "{configured:?}");
+            assert_eq!(found, Detection::Refused(ROOT_NOTICE), "{configured:?}");
             let line = notice(&found).unwrap();
             assert!(line.contains("will not run sandboxed as root"), "{line}");
             assert!(line.contains("Run view as a normal user"), "{line}");
@@ -661,7 +662,7 @@ mod tests {
             confinement: Some(Confinement::Snap),
         };
         let line = notice(&snapped).unwrap();
-        assert!(line.starts_with("view: "), "{line}");
+        assert!(line.ends_with("outside snap."), "{line}");
         assert!(line.contains("snap package"), "{line}");
         assert!(line.contains("set [browser] binary"), "{line}");
     }

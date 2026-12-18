@@ -387,7 +387,7 @@ impl Launch {
     /// with its note, and the server `pid` keeps the text.
     pub fn detach_after_a_refused_restart(&mut self, name: &str, pid: u32, address: &str) {
         self.detach();
-        self.assert_shows(&format!("Detached from session '{name}'"));
+        self.assert_shows(&format!("view: detached from session '{name}'"));
         assert!(running_process(pid), "the server stopped with view");
         assert_eq!(
             super::try_remote_expr(address, "getline(1)").as_deref(),

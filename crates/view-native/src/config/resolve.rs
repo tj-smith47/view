@@ -721,8 +721,8 @@ const SINGLE_GRID_MARKER: &str = "[engine] single_grid";
 /// What a session that asked for tiles without multigrid owes the user.
 const SINGLE_GRID_NOTICE: &str =
     "Tiles need window placements, and [engine] single_grid leaves the editor addressing \
-     one grid, so [ui] panes answers nvim this session. Set [engine] single_grid = false \
-     to draw tiles.";
+     one grid, so [ui] panes falls back to the editor's own windows this session. Set \
+     [engine] single_grid = false to draw tiles.";
 
 /// The look `"auto"` resolves to, with the marker that decided it.
 ///
@@ -768,7 +768,7 @@ const DESKTOP_MODIFIER_EXPECTED: &str = "one of auto, super or alt";
 /// answered with. Empty is not that case: it is the way to leave a chord
 /// unbound, on the terms [`resolve_desktop_row`] states.
 const DESKTOP_KEY_EXPECTED: &str =
-    "a key notation with no quote, backslash or newline in it, spelled as nvim spells it, or \
+    "a key notation with no quote, backslash or newline in it, written as the editor writes it, or \
      empty to leave the chord unbound";
 
 /// One `[keys.desktop]` row, file and environment layered over the row's

@@ -150,9 +150,15 @@ pub fn names_a_path(program: &Path) -> bool {
 #[must_use]
 pub fn missing_player_notice(player: &Path) -> String {
     if names_a_path(player) {
-        format!("{} not found; set [media] player", player.display())
+        format!(
+            "The media player {} was not found. Set [media] player.",
+            player.display()
+        )
     } else {
-        format!("{} not found on PATH; set [media] player", player.display())
+        format!(
+            "The media player {} was not found on PATH. Set [media] player.",
+            player.display()
+        )
     }
 }
 

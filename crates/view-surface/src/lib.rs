@@ -2588,7 +2588,7 @@ mod tests {
             );
             let _ = model
                 .engine
-                .record_native_notice("a notice is standing".to_string(), false);
+                .record_native_notice("A notice is standing.".to_string(), false);
             model
         }
 
@@ -3213,7 +3213,7 @@ mod tests {
         model.chrome_painted = false;
         let _ = model
             .engine
-            .record_native_notice("dropped a key".to_string(), false);
+            .record_native_notice("A key was dropped.".to_string(), false);
         let surface = render(&model);
 
         let shell_idx = surface
@@ -3323,7 +3323,7 @@ mod tests {
         model.term_height = 24;
         model
             .engine
-            .record_native_notice("statusline was drawing the status line".to_string(), false);
+            .record_native_notice("A plugin was drawing the status line.".to_string(), false);
         let state = MessageHistoryState::snapshot(&model.engine.toast_history);
         model.push_overlay(OverlayBox::new(70, 60), OverlayKind::MessageHistory(state));
 
@@ -3637,7 +3637,7 @@ mod tests {
         model.caps = model.caps.with_kitty_graphics(false);
         model
             .engine
-            .record_native_notice("a notice".to_string(), false);
+            .record_native_notice("A notice.".to_string(), false);
         let state = ImageViewState::open(vec!["a.png".into()]).unwrap();
         model.push_overlay(OverlayBox::new(70, 70), OverlayKind::Image(state));
 
@@ -3728,7 +3728,7 @@ mod tests {
         model.term_height = 24;
         model
             .engine
-            .record_native_notice("statusline was drawing the status line".to_string(), false);
+            .record_native_notice("A plugin was drawing the status line.".to_string(), false);
         model.push_overlay(
             OverlayBox::new(60, 40),
             OverlayKind::Picker(PickerState::open(Source::Buffers)),
@@ -3758,7 +3758,7 @@ mod tests {
         model.term_height = 24;
         model
             .engine
-            .record_native_notice("statusline was drawing the status line".to_string(), false);
+            .record_native_notice("A plugin was drawing the status line.".to_string(), false);
         let state = MessageHistoryState::snapshot(&model.engine.toast_history);
         model.push_overlay(OverlayBox::new(70, 60), OverlayKind::MessageHistory(state));
         model.push_overlay(OverlayBox::new(30, 100), OverlayKind::Ai);

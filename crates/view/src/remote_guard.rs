@@ -234,7 +234,7 @@ pub(crate) fn spawn_failure_context(remote: &RemoteSpec, err: &EngineError) -> S
              silently drops packets rather than refusing them (a firewall in \
              between), or on a far side that accepted the connection and is \
              slow to start `{}`. `{}` separates the two: it fails the same \
-             way, and prints the client's own reason for it.",
+             way, and prints the client's own reason for it",
             remote.target,
             ssh.display(),
             byte_count(*relayed),
@@ -261,9 +261,9 @@ pub(crate) fn attach_failure_context(remote: &RemoteSpec, failure: &AttachFailur
         AttachFailure::Attach(_) => format!(
             "view: the remote editor on {} started and then failed to attach \
              or answer in time (the connection itself is up: it carried the \
-             handshake). Check what the far side's own nvim configuration \
-             does at startup. A config that prompts or blocks there leaves \
-             an embedded editor with a question no UI can answer.",
+             handshake). Check what the editor's own configuration on the \
+             far side does at startup. A config that prompts or blocks there leaves \
+             an embedded editor with a question no UI can answer",
             remote.target
         ),
     }
@@ -299,7 +299,7 @@ fn absent_client_message(
     let opening = format!(
         "view: `--remote {}` needs the system ssh client, and {missing}. view \
          opens a remote session by running that client, which speaks no ssh \
-         protocol of its own, so there is nothing here to connect with.",
+         protocol of its own, so there is nothing here to connect with",
         remote.target
     );
     // a named path is a client this session chose, so the remediation is
@@ -308,7 +308,7 @@ fn absent_client_message(
     if lookup == ClientLookup::NamedPath {
         return format!(
             "{opening} Name a client that exists at that path, or name none \
-             and let the `ssh` on this host's PATH be the one that runs."
+             and let the `ssh` on this host's PATH be the one that runs"
         );
     }
     match platform {
@@ -316,7 +316,7 @@ fn absent_client_message(
             "{opening} Install the OpenSSH client (`apt install \
              openssh-client`, `dnf install openssh-clients`, `pacman -S \
              openssh`, `brew install openssh`), or put the client already on \
-             this host onto PATH, and retry."
+             this host onto PATH, and retry"
         ),
         ClientPlatform::Windows => format!(
             "{opening} Windows ships the OpenSSH client as an optional \
@@ -325,7 +325,7 @@ fn absent_client_message(
              -Name OpenSSH.Client~~~~0.0.1.0`, or through Settings > Apps > \
              Optional features > Add a feature > OpenSSH Client, then retry. \
              `Get-WindowsCapability -Online -Name OpenSSH.Client*` reports \
-             whether it is present."
+             whether it is present"
         ),
     }
 }
@@ -336,7 +336,7 @@ fn reachability_message(remote: &RemoteSpec, found: Reachability) -> String {
     match found {
         Reachability::Rejected { detail } => {
             let quoted = match detail {
-                Some(detail) => format!(" The client's own last words: \"{detail}\"."),
+                Some(detail) => format!(". The client's own last words: \"{detail}\""),
                 None => String::new(),
             };
             format!(
@@ -350,7 +350,7 @@ fn reachability_message(remote: &RemoteSpec, found: Reachability) -> String {
                  about is refused immediately instead of waiting. The usual \
                  causes, in the order they bite: {CLIENT_FAILURE_CAUSES}. \
                  Reproduce it directly with `{}`, which prints the client's \
-                 own diagnosis in full.{quoted}",
+                 own diagnosis in full{quoted}",
                 by_hand(remote, &[PROBE_COMMAND])
             )
         }
@@ -358,10 +358,10 @@ fn reachability_message(remote: &RemoteSpec, found: Reachability) -> String {
             "view: the ssh client reached {target} and authenticated, and a \
              plain command ran there and succeeded, so the connection is \
              not what failed. The remote editor is: `{}` either did not \
-             start on that host, or started and did not speak the \
-             msgpack-RPC an embedded editor speaks. Check it on the far side \
+             start on that host, or started and did not answer the \
+             way an embedded editor does. Check it on the far side \
              with `{}`, and name a different one with --nvim-bin, which \
-             points at the remote editor for a --remote session.",
+             points at the remote editor for a --remote session",
             remote.remote_nvim_bin,
             by_hand(remote, &remote.editor_words(&["--version"]))
         ),
@@ -371,7 +371,7 @@ fn reachability_message(remote: &RemoteSpec, found: Reachability) -> String {
              account's own shell or a forced command is refusing to run what \
              view sends it. view starts the remote editor by handing that \
              shell one command line (`env -- {} --embed ...`). Check what \
-             `{}` does from this host.",
+             `{}` does from this host",
             remote.remote_nvim_bin,
             by_hand(remote, &[PROBE_COMMAND])
         ),
@@ -382,8 +382,8 @@ fn reachability_message(remote: &RemoteSpec, found: Reachability) -> String {
 /// The fallback for a failure nothing above classified.
 fn general_message(remote: &RemoteSpec) -> String {
     format!(
-        "view: failed to start the remote engine on {} (check the ssh client, \
-         the destination, and nvim on the far side)",
+        "view: could not start the remote editor on {}. Check the ssh client, \
+         the destination and the editor program on the far side",
         remote.target
     )
 }

@@ -714,17 +714,17 @@ mod tests {
     #[test]
     fn a_history_snapshot_carries_every_entry_at_the_moment_it_was_taken() {
         let mut history = ToastHistory::new();
-        history.push(&message_entry("first"));
-        history.push(&message_entry("second"));
+        history.push(&message_entry("First."));
+        history.push(&message_entry("Second."));
 
         let state = MessageHistoryState::snapshot(&history);
-        history.push(&message_entry("third, after the snapshot"));
+        history.push(&message_entry("Third, after the snapshot."));
 
         let view = state.view(0);
         let labels: Vec<String> = view.rows.iter().map(|r| r.label.clone()).collect();
         assert_eq!(labels.len(), 2, "a snapshot is taken once");
-        assert!(labels.iter().any(|l| l.contains("first")));
-        assert!(labels.iter().any(|l| l.contains("second")));
+        assert!(labels.iter().any(|l| l.contains("First.")));
+        assert!(labels.iter().any(|l| l.contains("Second.")));
     }
 
     #[test]
@@ -732,13 +732,13 @@ mod tests {
         let stamp =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         let mut history = ToastHistory::new();
-        history.push(&message_entry_at("build finished", stamp));
+        history.push(&message_entry_at("Build finished.", stamp));
 
         let state = MessageHistoryState::snapshot(&history);
         let view = state.view(0);
 
         assert_eq!(view.rows.len(), 1);
-        assert_eq!(view.rows[0].label, "2023-11-14 22:13:20 build finished");
+        assert_eq!(view.rows[0].label, "2023-11-14 22:13:20 Build finished.");
     }
 
     #[test]
@@ -746,7 +746,7 @@ mod tests {
         let stamp =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         let mut history = ToastHistory::new();
-        history.push(&message_entry_at("build finished", stamp));
+        history.push(&message_entry_at("Build finished.", stamp));
 
         let state = MessageHistoryState::snapshot(&history);
         // UTC-7: the same instant `the_history_overlay_renders_the_full_timestamp`
@@ -754,7 +754,7 @@ mod tests {
         let view = state.view(-7 * 3600);
 
         assert_eq!(view.rows.len(), 1);
-        assert_eq!(view.rows[0].label, "2023-11-14 15:13:20 build finished");
+        assert_eq!(view.rows[0].label, "2023-11-14 15:13:20 Build finished.");
     }
 
     #[test]
@@ -762,31 +762,31 @@ mod tests {
         let stamp =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         let mut history = ToastHistory::new();
-        history.push(&message_entry_at("build finished", stamp));
+        history.push(&message_entry_at("Build finished.", stamp));
 
         let state = MessageHistoryState::snapshot(&history);
         let view = state.view_for_width(NARROW_STREAM_STAMP_WIDTH - 1, -7 * 3600);
 
         assert_eq!(view.rows.len(), 1);
-        assert_eq!(view.rows[0].label, "15:13:20 build finished");
+        assert_eq!(view.rows[0].label, "15:13:20 Build finished.");
     }
 
     #[test]
     fn a_refresh_takes_the_later_push_and_keeps_the_selection_on_its_entry() {
         let mut history = ToastHistory::new();
-        history.push(&message_entry("first"));
-        history.push(&message_entry("second"));
+        history.push(&message_entry("First."));
+        history.push(&message_entry("Second."));
         let mut state = MessageHistoryState::snapshot(&history);
         assert!(state.select(1));
         assert!(!state.refresh(&history), "an unchanged ring is no repaint");
 
-        history.push(&message_entry("third, after the snapshot"));
+        history.push(&message_entry("Third, after the snapshot."));
         assert!(state.refresh(&history));
 
         let view = state.view(0);
         let labels: Vec<String> = view.rows.iter().map(|r| r.label.clone()).collect();
         assert_eq!(labels.len(), 3, "{labels:?}");
-        assert!(labels[0].contains("third"), "newest-first: {labels:?}");
+        assert!(labels[0].contains("Third"), "newest-first: {labels:?}");
         assert_eq!(
             view.selected,
             Some(2),
@@ -798,13 +798,13 @@ mod tests {
     fn a_history_refresh_past_capacity_keeps_the_selection_on_its_entry() {
         let mut history = ToastHistory::new();
         for i in 0..DEFAULT_CAPACITY {
-            history.push(&message_entry(&format!("entry {i}")));
+            history.push(&message_entry(&format!("Entry {i}.")));
         }
         let mut state = MessageHistoryState::snapshot(&history);
         assert!(state.select(5));
         let selected_text = state.view(0).rows[5].label.clone();
 
-        history.push(&message_entry("newest, after the ring is full"));
+        history.push(&message_entry("Newest, after the ring is full."));
         assert!(state.refresh(&history));
 
         let view = state.view(0);

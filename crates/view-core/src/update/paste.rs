@@ -124,11 +124,11 @@ fn as_prompt_keys(text: &str) -> String {
 /// is gone (see `route_key`'s `OverlayKind::Ai` arm) -- so advising it
 /// would spend a decision the reader had not made, for a paste.
 pub(super) const PERMISSION_PASTE_NOTICE: &str =
-    "view: the agent is waiting on this request. Answer it, and the composer takes text again";
+    "The agent is waiting on this request. Answer it, and the composer takes text again.";
 
 /// What a paste answers with at a focused native surface that composes no
 /// text: the tree, a confirm prompt, an `inputlist()` prompt. States that
 /// the text went nowhere and offers no key, because the key that leaves one
 /// of these surfaces leaves the reader pasting into the buffer they were
 /// not aiming at -- and at one of them it answers a question instead.
-pub(super) const NO_TEXT_INPUT_NOTICE: &str = "view: this surface takes no pasted text";
+pub(super) const NO_TEXT_INPUT_NOTICE: &str = "This panel takes no pasted text.";

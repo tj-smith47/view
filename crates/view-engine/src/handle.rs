@@ -35,10 +35,10 @@ pub enum EngineError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
     /// The engine returned a non-nil error value for a request.
-    #[error("engine returned error: {0:?}")]
+    #[error("the editor returned an error: {0:?}")]
     Remote(Value),
     /// The engine connection was closed before the response arrived.
-    #[error("engine connection closed")]
+    #[error("the connection to the editor closed")]
     Closed,
     /// A path that can never name a hidden buffer, refused by
     /// [`EngineHandle::load_hidden`] before it takes a hold and before
@@ -57,7 +57,7 @@ pub enum EngineError {
     /// by [`EngineHandle::request_timeout`]; the plain
     /// [`request`](EngineHandle::request) call has no timeout and cannot
     /// produce this variant.
-    #[error("no response to {method} within {timeout:?}")]
+    #[error("the editor did not answer within {timeout:?}")]
     Timeout {
         /// The RPC method that timed out.
         method: String,
@@ -637,7 +637,7 @@ impl EngineHandle {
             settled: Arc::clone(&settled),
             done: Arc::clone(&reader_done),
             pump: pump.clone(),
-            reason: Some("view's reader of the editor connection failed".to_string()),
+            reason: Some("this session stopped hearing from the editor".to_string()),
         };
         let reader_pump = pump;
         let reader_leave = Arc::clone(&leave);
@@ -902,8 +902,8 @@ impl EngineHandle {
                                     // corrupt the screen; the caller reports
                                     // it once the terminal is restored.
                                     fatal_reason = Some(format!(
-                                        "dropping engine request {method:?}, \
-                                         runtime channel gone"
+                                        "this session stopped reading the \
+                                         editor's requests at `{method}`"
                                     ));
                                     break 'read;
                                 }
@@ -2291,7 +2291,7 @@ pub(crate) mod tests {
             matches!(
                 &stopped,
                 Msg::EngineStopped { reason: Some(reason), .. }
-                    if reason == "view's reader of the editor connection failed"
+                    if reason == "this session stopped hearing from the editor"
             ),
             "{stopped:?}"
         );

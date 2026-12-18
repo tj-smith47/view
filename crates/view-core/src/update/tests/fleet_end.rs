@@ -104,7 +104,7 @@ fn an_idle_agent_ends_at_once_and_the_one_behind_it_comes_forward() {
         "its conversation is in front"
     );
     assert!(m.dirty);
-    assert!(told(&m, "Agent 2 ended"));
+    assert!(told(&m, "Agent 2 ended."));
     assert_eq!(sent(&effects, STARTED, cancel), None, "nothing was running");
 }
 
@@ -137,7 +137,7 @@ fn ending_the_only_agent_leaves_an_empty_conversation_with_no_session() {
     assert!(m.ai_panel().session_id.is_none());
     assert!(m.ai_panel().transcript.is_empty());
     assert!(m.ai_panel().focused, "the panel keeps the keyboard");
-    assert!(told(&m, "The agent ended"));
+    assert!(told(&m, "The agent ended."));
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn ending_with_nothing_running_says_so_and_stops_nothing() {
     assert!(!ended(&effects, focused), "{effects:?}");
     assert_eq!(m.fleet().focused(), focused);
     assert!(m.dirty);
-    assert!(told(&m, "No agent is running"));
+    assert!(told(&m, "No agent is running."));
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn a_working_agent_ends_on_the_second_press() {
     assert!(!ended(&first, STARTED), "{first:?}");
     assert_eq!(m.fleet().count(), 2);
     assert_eq!(m.fleet().armed(), Some(STARTED));
-    assert!(told(&m, "Agent 2 is still working. Press again to end it"));
+    assert!(told(&m, "Agent 2 is still working. Press again to end it."));
 
     let second = update(&mut m, ai_end());
 
@@ -190,7 +190,7 @@ fn an_agent_waiting_on_an_answer_ends_on_the_second_press_and_is_answered() {
     assert!(!ended(&first, STARTED));
     assert!(told(
         &m,
-        "Agent 2 is waiting on your answer. Press again to end it"
+        "Agent 2 is waiting on your answer. Press again to end it."
     ));
 
     let second = update(&mut m, ai_end());
@@ -208,7 +208,7 @@ fn an_agent_with_its_review_open_ends_on_the_second_press_and_the_review_closes(
     assert!(m.ai_panel().pending_diff.is_some());
     assert!(told(
         &m,
-        "Agent 2 has changes you have not reviewed. Press again to end it"
+        "Agent 2 has changes you have not reviewed. Press again to end it."
     ));
 
     let second = update(&mut m, ai_end());
@@ -261,7 +261,7 @@ fn x_on_a_parked_agent_holding_proposals_ends_it_on_the_second_press() {
     assert!(!ended(&first, AgentId::FIRST));
     assert!(told(
         &m,
-        "Agent 1 has changes you have not reviewed. Press again to end it"
+        "Agent 1 has changes you have not reviewed. Press again to end it."
     ));
 
     let second = update(&mut m, key("x"));
@@ -429,7 +429,7 @@ fn an_ended_agents_slot_starts_another() {
     let _ = update(&mut m, ai_new());
     assert!(told(
         &m,
-        "Eight agents are running, the most view runs at once. :View ai end ends the one in front"
+        "Eight agents are running, the most this session runs at once. Type :View ai end to end the one in front."
     ));
 
     let _ = update(&mut m, ai_end());
@@ -511,7 +511,7 @@ fn a_typed_prompt_in_front_ends_on_the_second_press() {
     assert!(!ended(&first, STARTED), "{first:?}");
     assert!(told(
         &m,
-        "Agent 2 has a prompt you have not sent. Press again to end it"
+        "Agent 2 has a prompt you have not sent. Press again to end it."
     ));
     let second = update(&mut m, ai_end());
     assert!(ended(&second, STARTED), "{second:?}");
@@ -539,7 +539,7 @@ fn a_typed_prompt_in_a_parked_agent_ends_on_the_second_press() {
     assert!(!ended(&first, AgentId::FIRST), "{first:?}");
     assert!(told(
         &m,
-        "Agent 1 has a prompt you have not sent. Press again to end it"
+        "Agent 1 has a prompt you have not sent. Press again to end it."
     ));
     let second = update(&mut m, key("x"));
     assert!(ended(&second, AgentId::FIRST), "{second:?}");
@@ -558,7 +558,7 @@ fn the_only_agent_with_a_typed_prompt_ends_on_the_second_press() {
     assert_eq!(m.ai_panel().input(), "draft");
     assert!(told(
         &m,
-        "The agent has a prompt you have not sent. Press again to end it"
+        "The agent has a prompt you have not sent. Press again to end it."
     ));
     let second = update(&mut m, ai_end());
     assert!(ended(&second, focused), "{second:?}");

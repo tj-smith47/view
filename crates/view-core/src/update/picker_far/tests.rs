@@ -256,7 +256,7 @@ fn a_far_host_with_nothing_to_search_with_says_so_once() {
     assert_eq!(told.len(), before + 1, "{told:?}");
     assert_eq!(
         told.last().map(String::as_str),
-        Some("view: live grep on prod could not start a search (tried rg, git, grep)")
+        Some("Live grep on prod could not start a search (tried rg, git, grep).")
     );
 }
 
@@ -275,7 +275,7 @@ fn a_far_search_that_failed_says_so_naming_the_host_and_the_error() {
     assert_eq!(told.len(), before + 1, "{told:?}");
     assert_eq!(
         told.last().map(String::as_str),
-        Some("view: live grep on prod failed: rg: ./secret: Permission denied (os error 13)")
+        Some("Live grep on prod failed: rg: ./secret: Permission denied (os error 13).")
     );
 
     let mut m = remote_model(Some("/srv"));
@@ -288,7 +288,7 @@ fn a_far_search_that_failed_says_so_naming_the_host_and_the_error() {
     fail_twice(&mut m, &silent);
     assert_eq!(
         notices(&m).last().map(String::as_str),
-        Some("view: live grep on prod failed: grep exited 2")
+        Some("Live grep on prod failed: grep exited 2.")
     );
 }
 

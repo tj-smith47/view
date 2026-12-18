@@ -134,7 +134,7 @@ fixture; so it never goes through `vim.notify` and view's takeover cannot see
 it. All three errors land in nvim-notify's own history and are drawn as a
 float. On screen: `Noice can't work when the GUI has` is drawn by that float,
 and view's own float detector raises its anonymous-family notice
-(`view: a plugin is drawing over the message area`) about it.
+(`A plugin is drawing over the message area`) about it.
 
 Three consequences, each acted on directly:
 

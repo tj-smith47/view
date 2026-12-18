@@ -6410,7 +6410,7 @@ fn launch_notice_once() -> Tiles {
             "window",
             "<D-Left>",
             "window focus left",
-            "keys.profile = \"editor\"",
+            "[keys] profile = \"editor\"",
         ),
     ];
     let _ = view_core::update::update(

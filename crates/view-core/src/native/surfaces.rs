@@ -279,7 +279,7 @@ pub struct FloatSighting {
 /// float rendering a document carries the document's own type --
 /// `markdown` on a health report, set so the text *renders*
 /// (`docs/surface-float-wire-capture.md`). Taking that as a name produces
-/// "view: markdown is drawing over the message area", which names a
+/// "Markdown is drawing over the message area.", which names a
 /// document type as if it were the thing that opened the window, and mints
 /// a notice family per content type on top.
 ///

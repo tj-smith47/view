@@ -750,7 +750,7 @@ fn a_windowed_tile_plays_on_through_a_typed_restart_and_detach() {
     let before = played(&session.screen()).unwrap_or(after);
     session.send(b":detach\r").unwrap();
     assert!(
-        wait_until(&mut session, BUDGET, |s| s.screen().contains("detachable;")),
+        wait_until(&mut session, BUDGET, |s| s.screen().contains("detachable,")),
         "the detach was not refused:\n{}",
         session.screen()
     );

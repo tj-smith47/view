@@ -34,7 +34,7 @@ steps = [
   # Waited for by name first: on a cold cache lazy.nvim is still
   # cloning at the first idle, so the notice can land after a
   # keystroke sent the moment the install window closes.
-  { wait_for = "view: your config also draws", timeout_ms = 60000 },
+  { wait_for = "Your config also draws", timeout_ms = 60000 },
   { wait_for = "(vim.notify", timeout_ms = 30000 },
   # `d` in the message history is its dismissal: `<Esc>` takes down nvim's
   # own sticky errors and deliberately leaves a notice view raised about a
@@ -82,7 +82,7 @@ steps = [
   # Waited for by name first: on a cold cache lazy.nvim is still
   # cloning at the first idle, so the notice can land after a
   # keystroke sent the moment the install window closes.
-  { wait_for = "view: your config also draws", timeout_ms = 60000 },
+  { wait_for = "Your config also draws", timeout_ms = 60000 },
   { wait_for = "(vim.notify", timeout_ms = 30000 },
   # `d` in the message history is its dismissal: `<Esc>` takes down nvim's
   # own sticky errors and deliberately leaves a notice view raised about a
@@ -125,7 +125,7 @@ steps = [
   # Waited for by name first: on a cold cache lazy.nvim is still
   # cloning at the first idle, so the notice can land after a
   # keystroke sent the moment the install window closes.
-  { wait_for = "view: your config also draws", timeout_ms = 60000 },
+  { wait_for = "Your config also draws", timeout_ms = 60000 },
   { wait_for = "(vim.notify", timeout_ms = 30000 },
   # `d` in the message history is its dismissal: `<Esc>` takes down nvim's
   # own sticky errors and deliberately leaves a notice view raised about a
@@ -174,7 +174,7 @@ native = {}
 steps = [
   { wait_for_probe = "luaeval('package.loaded[\"nvim-tree\"] ~= nil')", expect = "true", timeout_ms = 180000 },
   { wait_for_probe = "luaeval('(function() for _, w in ipairs(vim.api.nvim_list_wins()) do if vim.bo[vim.api.nvim_win_get_buf(w)].filetype == \"lazy\" then return \"open\" end end return \"closed\" end)()')", expect = "closed", timeout_ms = 180000 },
-  { wait_for = "view: your config also draws", timeout_ms = 60000 },
+  { wait_for = "Your config also draws", timeout_ms = 60000 },
   { wait_for = "(vim.notify", timeout_ms = 60000 },
   { send = ":View notifications<CR>" },
   { wait_for = "Messages", timeout_ms = 60000 },
@@ -191,7 +191,7 @@ panes = "tiles"
 steps = [
   { wait_for_probe = "luaeval('package.loaded[\"nvim-tree\"] ~= nil')", expect = "true", timeout_ms = 180000 },
   { wait_for_probe = "luaeval('(function() for _, w in ipairs(vim.api.nvim_list_wins()) do if vim.bo[vim.api.nvim_win_get_buf(w)].filetype == \"lazy\" then return \"open\" end end return \"closed\" end)()')", expect = "closed", timeout_ms = 180000 },
-  { wait_for = "view: your config also draws", timeout_ms = 60000 },
+  { wait_for = "Your config also draws", timeout_ms = 60000 },
   { wait_for = "(vim.notify", timeout_ms = 60000 },
   { send = ":View notifications<CR>" },
   { wait_for = "Messages", timeout_ms = 60000 },
@@ -209,7 +209,7 @@ native = { tree = false }
 steps = [
   { wait_for_probe = "luaeval('package.loaded[\"nvim-tree\"] ~= nil')", expect = "true", timeout_ms = 180000 },
   { wait_for_probe = "luaeval('(function() for _, w in ipairs(vim.api.nvim_list_wins()) do if vim.bo[vim.api.nvim_win_get_buf(w)].filetype == \"lazy\" then return \"open\" end end return \"closed\" end)()')", expect = "closed", timeout_ms = 180000 },
-  { wait_for = "view: your config also draws", timeout_ms = 60000 },
+  { wait_for = "Your config also draws", timeout_ms = 60000 },
   { wait_for = "(vim.notify", timeout_ms = 60000 },
   { send = ":View notifications<CR>" },
   { wait_for = "Messages", timeout_ms = 60000 },

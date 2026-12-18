@@ -161,7 +161,7 @@ fn no_terminal_at_all_is_view_lines_with_the_cause_joined_on() {
         &[
             "no terminal on stdin, stdout, stderr or /dev/tty: this session takes no input; \
              start view with a terminal on one of them",
-            "failed to initialize terminal backend: No such device or address (os error 6)",
+            "could not take over the terminal: No such device or address (os error 6)",
         ],
     );
 }
@@ -199,7 +199,7 @@ fn an_editor_that_cannot_start_is_one_view_line_after_the_restore() {
         &["--nvim-bin", "/view/no-such-nvim"],
     );
     let mut session = PtySession::spawn_configured(cmd, 300, 20).unwrap();
-    let line = "view: failed to spawn `/view/no-such-nvim`, the editor named by the flag: \
+    let line = "view: could not start `/view/no-such-nvim`, the editor named by the flag: \
                 No such file or directory (os error 2)";
     let shown = session.wait_for(line, host_deadline(BUDGET));
     let screen = session.screen();

@@ -3248,8 +3248,6 @@ pub enum RpcCall {
     /// review is gone would offer keys that answer nothing.
     ReviewClear {
         buf: BufferHandle,
-        /// The keys [`RpcCall::ReviewShow`] set, to take back off.
-        keys: Vec<String>,
     },
     /// Draws the key legend [`RpcCall::ReviewShow`] last sent for `buf`
     /// again, fitted to the width each window showing it has now. Sent

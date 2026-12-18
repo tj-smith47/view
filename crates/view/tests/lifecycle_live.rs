@@ -41,7 +41,7 @@ const BUDGET: Duration = Duration::from_secs(20);
 const EXIT_BOUND: Duration = Duration::from_millis(1500);
 
 /// The notice a `:connect` raises about view's own engine it left running.
-const STOPS: &str = "The previous engine stops when view exits";
+const STOPS: &str = "The previous editor stops when this session exits.";
 
 /// How long after a `:connect` its notice may still arrive: the wait on the
 /// engine it left, with room to paint.
@@ -284,7 +284,7 @@ fn typed_detach_reattaches_in_place_with_unsaved_text() {
     view.type_keys("ggIunsaved \x1b");
     view.assert_shows("unsaved LIFECYCLE");
     view.type_keys(":detach\r");
-    view.assert_shows("This session is not detachable; view stayed attached.");
+    view.assert_shows("This session is not detachable, so it stayed attached.");
     view.assert_shows("unsaved LIFECYCLE");
     assert_eq!(pid_at(&address), Some(pid), "the same engine runs");
     assert_eq!(
@@ -492,7 +492,7 @@ fn connect_bang_notice_names_the_unsaved_buffers() {
     view.assert_shows(OTHER);
     // the toast wraps the notice, so the file is looked for on the rows
     // under its first line, from the column that line starts at
-    let opening = "The previous engine quit and discarded";
+    let opening = "The previous editor quit and discarded";
     view.assert_shows(opening);
     assert!(
         wait_until(&mut view.session, BUDGET, |session| {
@@ -541,7 +541,7 @@ fn a_connect_nothing_answers_returns_to_the_engine_with_its_text() {
     view.type_keys("ggIfresh \x1b");
     view.assert_shows("fresh LIFECYCLE");
     view.type_keys(":connect /nonexistent.sock\r");
-    view.assert_shows("No engine answered at /nonexistent.sock");
+    view.assert_shows("No editor answered at /nonexistent.sock");
     view.assert_shows("fresh LIFECYCLE");
     assert_eq!(pid_at(&address), Some(pid), "the same engine runs");
     assert_eq!(
@@ -616,7 +616,7 @@ fn exit_after_leaving_the_editor(label: &str, unsaved: bool, saved: bool) -> (St
 fn exit_stops_the_editor_a_connect_left_and_names_its_unsaved_text() {
     let (screen, swaps) = exit_after_leaving_the_editor("lifecycle-left-unsaved", true, false);
     assert!(
-        screen.contains("view stopped the editor it left at"),
+        screen.contains("view: the editor this session left at"),
         "nothing said the editor was stopped:\n{screen}"
     );
     assert!(
@@ -630,7 +630,7 @@ fn exit_stops_the_editor_a_connect_left_and_names_its_unsaved_text() {
 fn exit_reports_nothing_for_a_left_editor_saved_since() {
     let (screen, swaps) = exit_after_leaving_the_editor("lifecycle-left-saved", true, true);
     assert!(
-        !screen.contains("view stopped the editor"),
+        !screen.contains("view: the editor this session left at"),
         "an editor whose text was saved was reported stopped:\n{screen}"
     );
     assert_eq!(
@@ -644,7 +644,7 @@ fn exit_reports_nothing_for_a_left_editor_saved_since() {
 fn exit_quits_a_clean_editor_a_connect_left() {
     let (screen, swaps) = exit_after_leaving_the_editor("lifecycle-left-clean", false, false);
     assert!(
-        !screen.contains("view stopped the editor"),
+        !screen.contains("view: the editor this session left at"),
         "a clean editor's quit was reported:\n{screen}"
     );
     assert_eq!(

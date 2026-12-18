@@ -281,7 +281,7 @@ as the start of a comment, so an address holding either is cut there.
 | `H` | go back a page |
 | `L` | go forward a page |
 | `r` | load the page again |
-| `yy` | copy the page's address, to the system clipboard and over OSC 52 |
+| `yy` | copy the page's address, to the system clipboard and to the terminal |
 | `q` | close the browser |
 | `<Esc>` | close the browser, or in a window of its own go back to the window you came from |
 
@@ -1051,7 +1051,7 @@ and scrolls:
 | `<Home>` | select the newest entry |
 | `G` | select the oldest entry |
 | `<End>` | select the oldest entry |
-| `y` | copy the selected entry verbatim, to the system clipboard and over OSC 52 |
+| `y` | copy the selected entry verbatim, to the system clipboard and to the terminal |
 | `d` | take down the standing notice the selected entry belongs to |
 | `<Esc>` | close the history; in a window of its own, go back to the window you came from |
 
@@ -1062,7 +1062,7 @@ of the machine you are reading it on:
 
 ```vim
 :View notifications
-" > view: file /home/tj/my notes/plan v2.md is no longer readable
+" > File /home/tj/my notes/plan v2.md is no longer readable.
 " y     -- that line, exactly, on your clipboard
 ```
 
@@ -1113,7 +1113,7 @@ These keys then work on the log:
 | `<Home>` | select the newest mapping |
 | `G` | select the oldest mapping |
 | `<End>` | select the oldest mapping |
-| `y` | copy the selected row, to the system clipboard and over OSC 52 |
+| `y` | copy the selected row, to the system clipboard and to the terminal |
 | `<Esc>` | close the log |
 
 The log keeps the newest 200 mappings.

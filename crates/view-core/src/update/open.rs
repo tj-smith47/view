@@ -155,10 +155,10 @@ fn sort(model: &Model, targets: Vec<OpenTarget>) -> Sorted {
 
 /// The start every notice that the tile is unavailable shares, which keeps
 /// one of them standing at a time.
-const PANE_UNAVAILABLE: &str = "in-pane playback needs libmpv";
+pub(super) const PANE_UNAVAILABLE_FAMILY: &str = "Playing media inside a pane needs libmpv, ";
 
 /// The rest of that notice.
-const PLAYING_FULL_SCREEN: &str = "playing full screen (set [media] mode)";
+const PLAYING_FULL_SCREEN: &str = "The media plays full screen. Set [media] mode to choose.";
 
 /// Plays the whole batch of media in one run: in the media tile where
 /// `[media] mode` and this build allow it, and otherwise with the terminal
@@ -209,20 +209,20 @@ pub(super) fn pane_unavailable(model: &mut Model, why: Option<&str>) -> Vec<Effe
             && entry
                 .content()
                 .first()
-                .is_some_and(|(_, line)| line.starts_with(PANE_UNAVAILABLE))
+                .is_some_and(|(_, line)| line.starts_with(PANE_UNAVAILABLE_FAMILY))
     });
     if standing {
         return Vec::new();
     }
     let text = match why {
         Some(why) => {
-            format!("{PANE_UNAVAILABLE}, and it did not load ({why}); {PLAYING_FULL_SCREEN}")
+            format!("{PANE_UNAVAILABLE_FAMILY}which did not load ({why}). {PLAYING_FULL_SCREEN}")
         }
-        None => format!("{PANE_UNAVAILABLE}; {PLAYING_FULL_SCREEN}"),
+        None => format!("{PANE_UNAVAILABLE_FAMILY}which is not installed. {PLAYING_FULL_SCREEN}"),
     };
     model
         .engine
-        .record_native_notice_once(PANE_UNAVAILABLE, text)
+        .record_native_notice_once(PANE_UNAVAILABLE_FAMILY, text)
 }
 
 /// Lends the terminal to `[media] player` for `paths`.
@@ -258,12 +258,12 @@ pub(super) fn loan_notice(outcome: LoanOutcome) -> Option<String> {
         LoanOutcome::PlayerMissing { player } => {
             crate::native::open::missing_player_notice(&player)
         }
-        LoanOutcome::PlayerFailed(err) => format!("the media player did not start: {err}"),
+        LoanOutcome::PlayerFailed(err) => format!("The media player did not start: {err}."),
         LoanOutcome::PaneUnavailable(why) => {
-            format!("{PANE_UNAVAILABLE}, and it did not load ({why})")
+            format!("{PANE_UNAVAILABLE_FAMILY}, and it did not load ({why}).")
         }
         LoanOutcome::PlayerExited { code: Some(code) } => {
-            format!("the media player exited with code {code}")
+            format!("The media player exited with code {code}.")
         }
     })
 }

@@ -2330,10 +2330,10 @@ mod tests {
         use crate::native::toast::{HoldOutcome, StartupHold};
         for hold in [StartupHold::Pending, StartupHold::Collapsed] {
             for (kind, text) in [
-                ("native", "view: view.toml line 3: unknown key"),
+                ("native", "View.toml line 3: unknown key."),
                 (
                     "native_sticky",
-                    "view: a plugin is drawing over the command line",
+                    "A plugin is drawing over the command line.",
                 ),
                 ("emsg", "E492: Not an editor command"),
                 ("echoerr", "noice.nvim: Noice can't work"),
@@ -2558,7 +2558,7 @@ mod tests {
             "native_sticky",
         ] {
             assert!(
-                entry(kind, vec![]).is_persistent(),
+                entry(kind, vec![(0, "A line.".to_string())]).is_persistent(),
                 "{kind} must be persistent"
             );
             assert_eq!(
@@ -2580,7 +2580,7 @@ mod tests {
             "",
         ] {
             assert!(
-                !entry(kind, vec![]).is_persistent(),
+                !entry(kind, vec![(0, "A line.".to_string())]).is_persistent(),
                 "{kind} must not be persistent"
             );
         }
@@ -2588,7 +2588,7 @@ mod tests {
         // "native" kind the loop above requires to be transient, and is
         // persistent on the strength of being a condition alone
         let mut messages = Messages::default();
-        assert!(messages.set_native_condition(Some("still true")));
+        assert!(messages.set_native_condition(Some("Still true.")));
         let raised = messages.entries.first().unwrap();
         assert_eq!(raised.kind, "native");
         assert!(raised.is_persistent());
@@ -2640,11 +2640,14 @@ mod tests {
     #[test]
     fn a_condition_notice_is_raised_once_and_retracted_once() {
         let mut messages = Messages::default();
-        assert!(messages.set_native_condition(Some("engine stalled")));
-        assert_eq!(texts(&messages.visible_lines(4)), vec!["engine stalled"]);
+        assert!(messages.set_native_condition(Some("The editor stalled.")));
+        assert_eq!(
+            texts(&messages.visible_lines(4)),
+            vec!["The editor stalled."]
+        );
         // re-asserting the same condition is not a change, so a caller that
         // asks on every pass never repaints for it
-        assert!(!messages.set_native_condition(Some("engine stalled")));
+        assert!(!messages.set_native_condition(Some("The editor stalled.")));
         assert_eq!(messages.entries.len(), 1);
 
         assert!(messages.set_native_condition(None));
@@ -2655,21 +2658,21 @@ mod tests {
     #[test]
     fn re_raising_a_condition_with_new_text_replaces_it_rather_than_stacking() {
         let mut messages = Messages::default();
-        assert!(messages.set_native_condition(Some("first")));
-        assert!(messages.set_native_condition(Some("second")));
-        assert_eq!(texts(&messages.visible_lines(4)), vec!["second"]);
+        assert!(messages.set_native_condition(Some("First.")));
+        assert!(messages.set_native_condition(Some("Second.")));
+        assert_eq!(texts(&messages.visible_lines(4)), vec!["Second."]);
         assert_eq!(messages.entries.len(), 1);
     }
 
     #[test]
     fn a_condition_notice_survives_the_gesture_that_dismisses_a_sticky_one() {
         let mut messages = Messages::default();
-        assert!(messages.set_native_condition(Some("engine stalled")));
+        assert!(messages.set_native_condition(Some("The editor stalled.")));
         messages.push("echoerr".to_string(), vec![(0, "boom".into())], false);
         assert!(messages.dismiss_sticky());
         assert_eq!(
             texts(&messages.visible_lines(8)),
-            vec!["engine stalled"],
+            vec!["The editor stalled."],
             "a condition asserts something is true now, so only its raiser retracts it"
         );
     }
@@ -2681,11 +2684,11 @@ mod tests {
         // replacing msg_show overlap exactly
         let mut messages = Messages::default();
         messages.push("progress".to_string(), vec![(0, "[1/57]".into())], false);
-        assert!(messages.set_native_condition(Some("engine stalled")));
+        assert!(messages.set_native_condition(Some("The editor stalled.")));
         messages.push("progress".to_string(), vec![(0, "[2/57]".into())], true);
         assert_eq!(
             texts(&messages.visible_lines(6)),
-            vec!["engine stalled", "[2/57]"]
+            vec!["The editor stalled.", "[2/57]"]
         );
         assert_eq!(messages.entries.len(), 2);
     }
@@ -2693,11 +2696,11 @@ mod tests {
     #[test]
     fn a_replacing_message_with_only_the_condition_present_appends_instead() {
         let mut messages = Messages::default();
-        assert!(messages.set_native_condition(Some("engine stalled")));
+        assert!(messages.set_native_condition(Some("The editor stalled.")));
         messages.push("progress".to_string(), vec![(0, "[1/57]".into())], true);
         assert_eq!(
             texts(&messages.visible_lines(6)),
-            vec!["engine stalled", "[1/57]"]
+            vec!["The editor stalled.", "[1/57]"]
         );
     }
 
@@ -2705,7 +2708,7 @@ mod tests {
     fn retracting_a_condition_leaves_every_other_entry_alone() {
         let mut messages = Messages::default();
         messages.push("emsg".to_string(), vec![(0, "boom".into())], false);
-        assert!(messages.set_native_condition(Some("engine stalled")));
+        assert!(messages.set_native_condition(Some("The editor stalled.")));
         messages.push("echomsg".to_string(), vec![(0, "info".into())], false);
         assert!(messages.set_native_condition(None));
         assert_eq!(texts(&messages.visible_lines(6)), vec!["boom", "info"]);
@@ -2714,13 +2717,13 @@ mod tests {
     #[test]
     fn a_condition_notice_keeps_its_row_when_a_burst_of_transient_text_overflows_the_box() {
         let mut messages = Messages::default();
-        assert!(messages.set_native_condition(Some("engine stalled")));
+        assert!(messages.set_native_condition(Some("The editor stalled.")));
         for i in 0..5 {
             messages.push("echomsg".to_string(), vec![(0, format!("info {i}"))], false);
         }
         assert_eq!(
             texts(&messages.visible_lines(6)),
-            vec!["engine stalled", "info 4"],
+            vec!["The editor stalled.", "info 4"],
             "a stall notice must not be evicted by the messages that follow it"
         );
     }

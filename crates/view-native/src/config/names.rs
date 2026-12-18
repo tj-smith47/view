@@ -65,8 +65,8 @@ pub fn unknown_names_notice(unknown: &[UnknownName], file: &str) -> Option<Strin
         )
     } else {
         format!(
-            "{} names in {file} are ones view does not read, so view skipped them: {list}. The \
-             rest of the file applies. Correct or remove those names in {file}.",
+            "These {} names in {file} are ones view does not read, so view skipped them: {list}. \
+             The rest of the file applies. Correct or remove those names in {file}.",
             unknown.len()
         )
     })
@@ -297,8 +297,8 @@ mod tests {
         );
         let two = [name("a", None), name("b", None)];
         assert!(unknown_names_notice(&two, file).unwrap().starts_with(
-            "2 names in /home/ada/other.toml are ones view does not read, so view \
-                          skipped them: a and b. "
+            "These 2 names in /home/ada/other.toml are ones view does not read, so view \
+             skipped them: a and b. "
         ));
         let many: Vec<UnknownName> = (0..9).map(|i| name(&format!("k{i}"), None)).collect();
         assert!(unknown_names_notice(&many, file).unwrap().contains(

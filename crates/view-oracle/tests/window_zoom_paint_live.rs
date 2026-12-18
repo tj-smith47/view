@@ -146,7 +146,10 @@ fn sidebar_beside_two_files(
 ) -> (common::ScratchPaths, PtySession) {
     let (cols, rows) = size;
     let paths = common::ScratchPaths::new(name);
-    let dir = paths.scratch.parent().unwrap().to_path_buf();
+    // a folder of its own: the tree lists it, and a sibling test writing a
+    // file beside these would change the screen the zoom has to put back
+    let dir = paths.isolated_home.join("files");
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("alpha.txt"), "alpha line\n").unwrap();
     std::fs::write(dir.join("beta.txt"), "beta line\n").unwrap();
     let mut cmd = portable_pty::CommandBuilder::new(common::view_bin_path());
@@ -217,7 +220,14 @@ fn nothing_but_the_zoomed_tile_shows_while_a_zoom_stands() {
         // nvim has reported each window's status
         let titled = |screen: &vt100::Screen| {
             let text = screen.contents();
-            three(screen) && text.contains("╭ beta.txt") && text.matches(" 1:1 ─").count() == 2
+            // the tree lists its folder a moment after its frame is drawn
+            let listed = text
+                .lines()
+                .any(|line| line.starts_with(" │") && line.contains("alpha.txt"));
+            three(screen)
+                && listed
+                && text.contains("╭ beta.txt")
+                && text.matches(" 1:1 ─").count() == 2
         };
         assert!(
             session.wait_for_screen(BUDGET, titled),

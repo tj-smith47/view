@@ -681,7 +681,7 @@ fn a_restart_reopens_every_listed_buffer_and_recovers_its_unsaved_text() {
     fold_recovery_reading(&mut restarted, "b unsaved");
     assert!(
         notices(&restarted.model)
-            .contains(&"view: unsaved changes recovered for a.txt, b.txt".to_string()),
+            .contains(&"Unsaved changes recovered for a.txt, b.txt.".to_string()),
         "the recovery did not name both buffers: {:?}",
         notices(&restarted.model)
     );
@@ -749,8 +749,8 @@ fn a_restart_without_swap_files_names_the_buffers_it_reopened_from_disk() {
     let lines = notices(&restarted.model);
     assert!(
         lines.ends_with(&[
-            "view: a.txt, b.txt reopened from disk; their unsaved changes had no \
-             swap files (swapfile is off)"
+            "Reopened a.txt, b.txt from disk; their unsaved changes had no \
+             swap files (swapfile is off)."
                 .to_string(),
             "swapfile on in your config keeps unsaved changes through a restart.".to_string(),
         ]),

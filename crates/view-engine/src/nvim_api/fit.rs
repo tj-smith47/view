@@ -121,7 +121,7 @@ end
 local function run(win)
   local ok, err = pcall(fit, win)
   if not ok then
-    vim.notify('view: window fit failed: ' .. tostring(err),
+    vim.notify('Fitting the window failed: ' .. tostring(err) .. '.',
       vim.log.levels.ERROR)
   end
 end

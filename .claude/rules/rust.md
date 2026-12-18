@@ -588,3 +588,22 @@ paths: ["**/*.rs"] template-source: "rules/rust.md.tmpl"
 - The `[ui] theme` and `[ui.tokens] accent` key paths in `view.toml` are a
   contract with theme switchers that edit the file; renaming one or moving it
   to another file is refused (`theme_switcher_key_paths_are_frozen`).
+- **A message a person reads has one of three shapes, by where it is read.**
+  A notice raised inside the editor is a sentence: it opens with a capital,
+  ends with a full stop and carries no `view:` prefix. A line printed to the
+  shell opens with `view: `, continues in lower case and ends with no full
+  stop. A `view doctor` row's value and hint are lower-case phrases with no
+  full stop, and a hint holds one sentence. All three call the engine
+  `the editor` and the running view `this session`, and put the remedy last,
+  naming the exact flag, key or `[table] key`. A person reads these beside
+  each other, and three spellings of one event read as three events.
+  `view_core::voice` holds one function per shape. In a debug build the
+  points that show a message call them: `Messages::push` for a notice,
+  `refusal::say` for a shell line, and the doctor row constructors and
+  renderer. A message in the wrong shape fails the test that raised it,
+  naming the text and the rule, and a release build checks nothing.
+  `view-oracle/tests/message_voice.rs` grades with the same functions every
+  literal a message is written in, so a message no test raises is held too.
+  `NOT_A_MESSAGE` in that file lists a literal that is neither, with
+  grounds. Neither holds the words between the literals: the remedy being
+  the right one, or a value a message prints.

@@ -23,10 +23,10 @@ and says:
 ```
 view: the ssh client reached mbp and authenticated, and a plain command ran
 there and succeeded, so the connection is not what failed. The remote editor
-is: `nvim` either did not start on that host, or started and did not speak
-the msgpack-RPC an embedded editor speaks. Check it on the far side with
+is: `nvim` either did not start on that host, or started and did not answer
+the way an embedded editor does. Check it on the far side with
 `ssh mbp 'nvim --version'`, and name a different one with --nvim-bin, which
-points at the remote editor for a --remote session.
+points at the remote editor for a --remote session
 ```
 
 ## A path that names a file lists the folder holding it

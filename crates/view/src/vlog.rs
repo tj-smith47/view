@@ -57,10 +57,10 @@ pub fn init(process_start: Instant) {
         Some(path) => match open_private(Path::new(&path)) {
             Ok(file) => Some(Mutex::new(file)),
             Err(e) => {
-                eprintln!(
-                    "view: cannot open VIEW_LOG path {}: {e}, diagnostic logging disabled",
-                    view_core::printable::clean(&path.to_string_lossy())
-                );
+                crate::refusal::say(&format!(
+                    "could not open the VIEW_LOG path {}: {e}, so nothing is logged",
+                    path.to_string_lossy()
+                ));
                 None
             }
         },

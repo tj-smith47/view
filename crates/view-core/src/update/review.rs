@@ -195,8 +195,8 @@ fn on_hidden_buffer_loaded(
         let shown = model.ai_panel().display_proposed(&path, outside);
         effects.extend(model.engine.record_native_notice(
             format!(
-                "{shown} changed since the agent proposed this, so none of its changes can be \
-                 applied. Reject them (<leader>hx) or leave the review (<leader>hq)"
+                "The file {shown} changed since the agent proposed this, so none of its changes \
+                 can be applied. Reject them (<leader>hx) or leave the review (<leader>hq)."
             ),
             false,
         ));

@@ -267,7 +267,7 @@ fn view_doctor_exits_one_when_the_named_editor_is_missing() {
     assert!(said.contains("PROBLEM  editor"), "{said}");
     let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        words.contains("--nvim-bin names a file that is not there."),
+        words.contains("--nvim-bin names a file that is not there;"),
         "{said}"
     );
     assert!(said.contains("\n             view doctor\n"), "{said}");
@@ -360,7 +360,7 @@ fn view_doctor_with_no_terminal_says_so_and_asks_nothing() {
     assert_eq!(out.status.code(), Some(0), "{said}");
     let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        words.contains("this run has no terminal to ask. Run view doctor in the terminal you use"),
+        words.contains("this run has no terminal to ask; run view doctor in the terminal you use"),
         "{said}"
     );
     assert!(!said.contains('\x1b'), "{said:?}");
@@ -423,7 +423,7 @@ fn view_doctor_ai_on_an_unreadable_ai_table_is_a_problem() {
     assert!(first.starts_with("  PROBLEM  [ai]"), "{said}");
     let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        words.contains("Until it is fixed, view uses the default agent"),
+        words.contains("; until it is fixed, view uses the default agent"),
         "{said}"
     );
 }

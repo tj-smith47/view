@@ -124,7 +124,7 @@ pub enum WatchError {
     },
     /// The pump thread that registers the tree and drains the watcher's own
     /// event channel could not be started.
-    #[error("could not start the out-of-band write watcher's own thread: {0}")]
+    #[error("could not start watching the project for changes made outside this session: {0}")]
     ThreadSpawn(std::io::Error),
 }
 

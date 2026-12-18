@@ -795,34 +795,34 @@ where
 /// with; `sidebar_narrower` has its own so the notice names the action the
 /// user has to go fix.
 const SIDEBAR_WIDER_NOTICE: &str =
-    "[keys] sidebar_wider must be key notations spelled as nvim spells them, case \
-     included (\"<C-w>>\", \"<S-Right>\"), at most two keys each. The sidebars widen \
-     on their default keys this session.";
+    "The sidebars widen on their default keys this session. Write [keys] sidebar_wider as key \
+     notations the way the editor writes them, case included (\"<C-w>>\", \"<S-Right>\"), at \
+     most two keys each.";
 
 /// The narrowing half of [`SIDEBAR_WIDER_NOTICE`].
 const SIDEBAR_NARROWER_NOTICE: &str =
-    "[keys] sidebar_narrower must be key notations spelled as nvim spells them, case \
-     included (\"<C-w><\", \"<S-Left>\"), at most two keys each. The sidebars narrow \
-     on their default keys this session.";
+    "The sidebars narrow on their default keys this session. Write [keys] sidebar_narrower as \
+     key notations the way the editor writes them, case included (\"<C-w><\", \"<S-Left>\"), \
+     at most two keys each.";
 
 /// The composer's own, on the same terms as [`SIDEBAR_WIDER_NOTICE`].
 const COMPOSER_NEWLINE_NOTICE: &str =
-    "[keys] composer_newline must be key notations spelled as nvim spells them, case \
-     included (\"<S-CR>\", \"<M-CR>\"), at most two keys each. The composer breaks a \
-     line on its default keys this session.";
+    "The composer breaks a line on its default keys this session. Write [keys] \
+     composer_newline as key notations the way the editor writes them, case included \
+     (\"<S-CR>\", \"<M-CR>\"), at most two keys each.";
 
 /// The resize mode's own, on the same terms as [`SIDEBAR_WIDER_NOTICE`].
 const RESIZE_MODE_NOTICE: &str =
-    "[keys] window_resize_mode must be key notations spelled as nvim spells them, case \
-     included (\"<C-w>m\"), at most two keys each. The resize mode opens on its \
-     default key this session.";
+    "The resize mode opens on its default key this session. Write [keys] window_resize_mode \
+     as key notations the way the editor writes them, case included (\"<C-w>m\"), at most \
+     two keys each.";
 
 /// What a one-key `[keys]` entry naming no key is answered with.
 fn ui_key_notice(id: &KeyId) -> String {
     let default = key_ids::default_key(id);
     format!(
         "The key for `:View {} {}` stays {default} this session, because [keys] {} is not \
-         one key notation spelled as nvim spells it, such as \"{default}\". Set [keys] {} \
+         one key notation written as the editor writes it, such as \"{default}\". Set [keys] {} \
          to a key notation, or to \"\" to unbind it.",
         id.feature, id.verb, id.id, id.id
     )
@@ -1570,7 +1570,7 @@ mod tests {
             file.keys.notices(),
             [
                 "The key for `:View ui gaps` stays <leader>ug this session, because [keys] \
-              ui_gaps is not one key notation spelled as nvim spells it, such as \
+              ui_gaps is not one key notation written as the editor writes it, such as \
               \"<leader>ug\". Set [keys] ui_gaps to a key notation, or to \"\" to unbind it."
             ]
         );

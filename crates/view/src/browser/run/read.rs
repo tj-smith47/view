@@ -67,7 +67,7 @@ fn read(shared: &Shared, mut pipe: File, url: &str) -> Ended {
         for message in framer.push(&buf[..n]) {
             let step = message
                 .and_then(|bytes| cdp::decode(&bytes))
-                .map_err(|err| format!("view: the browser tile closed: {err}"))
+                .map_err(|err| format!("The browser tile closed: {err}."))
                 .and_then(|incoming| {
                     answered |= !matches!(incoming, Incoming::Event { .. });
                     handle(shared, &mut page, &incoming, url)
@@ -95,13 +95,13 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
                 }
                 Some(Pending::CreateTarget) => {
                     let target = cdp::target_id(result)
-                        .ok_or("view: the browser opened a page view cannot name")?;
+                        .ok_or("The browser opened a page view cannot name.")?;
                     shared.queue_pending(&cdp::attach_to_target(&target), false, Pending::Attach);
                     page.target = Some(target);
                 }
                 Some(Pending::Attach) => {
                     let session = cdp::session_id(result)
-                        .ok_or("view: the browser attached a page view cannot name")?;
+                        .ok_or("The browser attached a page view cannot name.")?;
                     *lock(&shared.session) = Some(session.clone());
                     page.session = Some(session);
                     let geometry = *lock(&shared.geometry);
@@ -171,7 +171,7 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
             match pending {
                 Some(Pending::Discover | Pending::CreateTarget | Pending::Attach) => {
                     return Err(format!(
-                        "view: the browser would not open a page: {message} (error {code})"
+                        "The browser would not open a page: {message} (error {code})."
                     ));
                 }
                 Some(Pending::World(request) | Pending::Hints(request)) => {
@@ -184,7 +184,7 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
         Incoming::Event { .. } => {
             let event = incoming
                 .event()
-                .map_err(|err| format!("view: the browser tile closed: {err}"))?;
+                .map_err(|err| format!("The browser tile closed: {err}."))?;
             if let Some(event) = event {
                 on_event(shared, page, event)?;
             }
@@ -270,13 +270,13 @@ fn on_event(shared: &Shared, page: &mut Page, event: Event) -> Result<(), String
         Event::TargetCrashed { target_id, session }
             if (target_id.is_some() && target_id == page.target) || ours(&session) =>
         {
-            return Err("view: the page crashed; open it again with o".to_owned());
+            return Err("The page crashed. Open it again with o.".to_owned());
         }
         Event::Detached { session } if page.session.as_ref() == Some(&session) => {
-            return Err("view: the browser closed the page".to_owned());
+            return Err("The browser closed the page.".to_owned());
         }
         Event::TargetDestroyed { target_id } if page.target.as_ref() == Some(&target_id) => {
-            return Err("view: the browser closed the page".to_owned());
+            return Err("The browser closed the page.".to_owned());
         }
         Event::TargetDestroyed { target_id } => {
             page.opened.retain(|opened| *opened != target_id);

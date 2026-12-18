@@ -61,10 +61,10 @@ steps = [
   # of that notice has to be covered by a needle here, which
   # `every_compat_needle_is_a_row_view_still_writes` grades: these are a
   # copy of view's own wording, and nothing else read it back.
-  { wait_for = "view: your config also draws the", timeout_ms = 30000 },
+  { wait_for = "Your config also draws the", timeout_ms = 30000 },
   { wait_for = "(vim.notify", timeout_ms = 5000 },
   { wait_for = "native.notifications", timeout_ms = 5000 },
-  { wait_for = "Startup messages: <leader>fm", timeout_ms = 5000 },
+  { wait_for = "<leader>fm shows the startup", timeout_ms = 5000 },
   # What view does about the conflict, asked of noice rather than read off
   # the screen: the plugin is left running, and the channel it wrote is the
   # only thing view sets back.
@@ -208,10 +208,10 @@ native = {}
 steps = [
   { wait_for_probe = "luaeval('package.loaded.noice ~= nil')", expect = "true", timeout_ms = 180000 },
   { wait_for_probe = "luaeval('(function() for _, w in ipairs(vim.api.nvim_list_wins()) do if vim.bo[vim.api.nvim_win_get_buf(w)].filetype == \"lazy\" then return \"open\" end end return \"closed\" end)()')", expect = "closed", timeout_ms = 180000 },
-  { wait_for = "view: your config also draws the", timeout_ms = 60000 },
+  { wait_for = "Your config also draws the", timeout_ms = 60000 },
   { wait_for = "(vim.notify", timeout_ms = 30000 },
   { wait_for = "native.notifications", timeout_ms = 30000 },
-  { wait_for = "Startup messages: <leader>fm", timeout_ms = 30000 },
+  { wait_for = "<leader>fm shows the startup", timeout_ms = 30000 },
   { wait_for_probe = "luaeval('(function() if package.loaded[\"noice\"] == nil then return \"unloaded\" end if require(\"noice.config\").is_running() then return \"running\" end return \"off\" end)()')", expect = "running", timeout_ms = 30000 },
   { probe = "luaeval('(function() local ok, n = pcall(require, \"notify\") if not ok then return \"no-mod\" end for _, rec in ipairs(n.history()) do for _, line in ipairs(rec.message or {}) do if line:find(\"work when the GUI has\", 1, true) then return \"raised\" end end end return \"absent\" end)()')", expect = "absent" },
   { assert_absent = "Noice can't work when the GUI has" },

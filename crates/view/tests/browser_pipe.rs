@@ -998,7 +998,7 @@ mod cases {
     fn a_dead_browser_reports_ended() {
         let h = start("dead", "exit-after-frames", false);
         let reason = h.ended();
-        assert!(reason.starts_with("view: the browser stopped"), "{reason}");
+        assert!(reason.starts_with("The browser stopped"), "{reason}");
         assert!(h.run.wait_done(host_deadline(BUDGET)));
         assert!(gone(h.pid()));
         assert!(!h.profile().exists());

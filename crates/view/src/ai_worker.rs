@@ -152,7 +152,7 @@ fn resolve_launch(spec: &AgentSpec, cwd: &Path) -> Result<AgentLaunch, SpawnFail
 /// How the first-run provisioning notice opens. Its own constant so the
 /// acceptance leg that proves the notice reaches the screen reads the words
 /// it greps for out of this file rather than restating them.
-const PROVISION_NOTICE_PREFIX: &str = "provisioning the AI agent";
+const PROVISION_NOTICE_PREFIX: &str = "Installing the AI agent";
 
 /// What to tell the user before `resolver` runs, or `None` when there is
 /// nothing to tell. Only the case that genuinely waits says anything, so
@@ -199,7 +199,7 @@ fn first_run_notice(
     };
     Some(format!(
         "{PROVISION_NOTICE_PREFIX} {id} {version}. The first run {first_run}, which can take \
-         a few minutes"
+         a few minutes."
     ))
 }
 
@@ -515,7 +515,7 @@ impl AiWorker {
                 drop(ended);
                 let _ = self.msg.send(crashed(
                     agent,
-                    "no active AI session for this command".to_string(),
+                    "no agent is running to take this command".to_string(),
                 ));
                 return;
             }
@@ -732,7 +732,7 @@ impl AiWorker {
             drop(state);
             let _ = self.msg.send(crashed(
                 agent,
-                "could not create a worker thread".to_string(),
+                "the system refused a thread for the agent".to_string(),
             ));
         }
     }
@@ -802,8 +802,8 @@ mod tests {
     #[test]
     fn the_first_run_notice_says_what_the_source_leaves_to_do() {
         let notice = |source| first_run_notice("claude-code", "0.81.2", &source);
-        let installs = "provisioning the AI agent claude-code 0.81.2. The first run installs the \
-             packages it needs, which can take a few minutes";
+        let installs = "Installing the AI agent claude-code 0.81.2. The first run installs the \
+             packages it needs, which can take a few minutes.";
         assert_eq!(
             notice(Ok(AdapterSource::Bundled)).as_deref(),
             Some(installs)
@@ -812,8 +812,8 @@ mod tests {
         assert_eq!(
             notice(Ok(AdapterSource::Downloaded)).as_deref(),
             Some(
-                "provisioning the AI agent claude-code 0.81.2. The first run downloads and \
-                 installs it, which can take a few minutes"
+                "Installing the AI agent claude-code 0.81.2. The first run downloads and \
+                 installs it, which can take a few minutes."
             )
         );
         let refused = ProvisionError::BundledRefused {
@@ -969,7 +969,7 @@ mod tests {
                 event: AiEvent::SessionCrashed { message },
             } => {
                 assert_eq!(
-                    message, "no active AI session for this command",
+                    message, "no agent is running to take this command",
                     "an idle Cancel must not read as a spawn failure"
                 );
             }
@@ -1088,7 +1088,7 @@ mod tests {
             .recv_timeout(view_test_support::host_deadline(Duration::from_secs(5)))
             .expect("a thread-spawn refusal must still report SessionCrashed");
         assert!(
-            matches!(&msg, Msg::AiFrom { agent: AgentId::FIRST, event: AiEvent::SessionCrashed { message } } if message.contains("worker thread")),
+            matches!(&msg, Msg::AiFrom { agent: AgentId::FIRST, event: AiEvent::SessionCrashed { message } } if message.contains("refused a thread")),
             "expected a worker-thread SessionCrashed, got {msg:?}"
         );
         assert!(
@@ -1612,7 +1612,7 @@ mod tests {
             matches!(
                 &msg,
                 Msg::AiFrom { event: AiEvent::SessionCrashed { message }, .. }
-                    if message == "no active AI session for this command"
+                    if message == "no agent is running to take this command"
             ),
             "the first report is the person's own cancel, got {msg:?}"
         );
@@ -1632,7 +1632,7 @@ mod tests {
             matches!(
                 &msg,
                 Msg::AiFrom { agent: AgentId(3), event: AiEvent::SessionCrashed { message } }
-                    if message == "no active AI session for this command"
+                    if message == "no agent is running to take this command"
             ),
             "expected agent 3's idle SessionCrashed, got {msg:?}"
         );

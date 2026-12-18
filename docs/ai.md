@@ -238,7 +238,7 @@ proposes while both places are taken waits for one to free, and its row reads
 `waiting` with the file. For the agent in front a notice says so:
 
 ```
-AI agent's changes to src/lib.rs wait until a review closes
+The AI agent's changes to src/lib.rs wait until a review closes.
 ```
 
 The front agent's change opens when a review closes. Another agent's change
@@ -512,10 +512,10 @@ operating system's own limit on watched directories was reached
 (`fs.inotify.max_user_watches` on Linux), view says so:
 
 ```
-out-of-band write detection is degraded: the platform's watch limit was
-reached while registering /home/you/project/crates (raise
-fs.inotify.max_user_watches); writes under it, and under everything not
-yet registered, will not be noticed
+Changes made to files outside this session may go unnoticed: the
+platform's watch limit was reached while registering
+/home/you/project/crates (raise fs.inotify.max_user_watches); writes under
+it, and under everything not yet registered, will not be noticed.
 ```
 
 Both paths end up in the same place, nvim's own file-changed handling, so
@@ -550,16 +550,16 @@ the second look above confirms it, so you have it before your next `:w`.
 With unsaved edits in the buffer, those edits are now the only copy:
 
 ```
-view: file /home/you/project/src/lib.rs is no longer a readable file on
-disk. Nothing was reloaded, and your buffer still holds your edits
+File /home/you/project/src/lib.rs is no longer a readable file on
+disk. Nothing was reloaded, and your buffer still holds your edits.
 ```
 
 Without them, the buffer is holding whatever it last read, and view says
 exactly that:
 
 ```
-view: file /home/you/project/src/lib.rs is no longer a readable file on
-disk. Nothing was reloaded, and the buffer still holds the content it last read
+File /home/you/project/src/lib.rs is no longer a readable file on
+disk. Nothing was reloaded, and the buffer still holds the content it last read.
 ```
 
 This case never opens the prompt: a path that cannot be read has no reload
@@ -614,7 +614,7 @@ as its only version. When an agent answers with another version, or with
 none, view stops the agent before a session starts and says why:
 
 ```
-AI agent failed to start: the agent speaks protocol version 2 and view speaks version 1
+The AI agent failed to start: the agent speaks protocol version 2 and view speaks version 1.
 ```
 
 The panel's error row shows the same reason. `view doctor ai` prints the

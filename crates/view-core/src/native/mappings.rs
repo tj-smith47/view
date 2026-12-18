@@ -405,7 +405,7 @@ pub const DOCTOR_SECTIONS: [&str; 9] = [
 
 /// The switch that turns the fleet off, and with it the keys of
 /// [`FLEET_VERBS`].
-pub const FLEET_OFF_SWITCH: &str = "ai.fleet = false";
+pub const FLEET_OFF_SWITCH: &str = "[ai] fleet = false";
 
 /// One `:View feature verb` form that no default key reaches, so the
 /// command line is the whole of its discoverability.
@@ -746,7 +746,7 @@ pub fn render_usage() -> String {
         .map(|form| with_arguments(form))
         .collect();
     format!(
-        ":{COMMAND} needs a feature and a verb. Try: {}.",
+        "The command :{COMMAND} needs a feature and a verb. Try: {}.",
         forms.join(", ")
     )
 }
@@ -774,7 +774,11 @@ pub fn feature_usage(feature: &str) -> String {
     if verbs.is_empty() {
         return render_usage();
     }
-    format!(":{COMMAND} {feature} takes {}.", verbs.join(", "))
+    let verbs: Vec<String> = verbs.iter().map(|verb| format!("`{verb}`")).collect();
+    format!(
+        "The command :{COMMAND} {feature} takes {}.",
+        verbs.join(", ")
+    )
 }
 
 /// The default map set as a markdown table, so the docs and the registered
@@ -953,51 +957,51 @@ pub struct ExemptFeatureDesc {
 static REGISTRY_EXEMPT_FEATURES: [ExemptFeatureDesc; 8] = [
     ExemptFeatureDesc {
         id: "ai",
-        off_switch: "ai.enabled = false",
+        off_switch: "[ai] enabled = false",
     },
     // the picture viewer has no key of its own; it is switched by its own
     // `[image]` table
     ExemptFeatureDesc {
         id: "image",
-        off_switch: "image.enabled = false",
+        off_switch: "[image] enabled = false",
     },
     // the recording is switched by its own `[dvr]` table, so `[native]`
     // carries no switch for it
     ExemptFeatureDesc {
         id: "dvr",
-        off_switch: "dvr.enabled = false",
+        off_switch: "[dvr] enabled = false",
     },
     // the key log has no on/off switch: it opens only when asked, so its
     // key can only be rebound, as `ui`'s can
     ExemptFeatureDesc {
         id: "keys",
-        off_switch: "keys.key_log in view.toml",
+        off_switch: "[keys] keys_log = \"\"",
     },
     // media playback has no key of its own; it is switched by its own
     // `[media]` table
     ExemptFeatureDesc {
         id: "media",
-        off_switch: "media.enabled = false",
+        off_switch: "[media] enabled = false",
     },
     // the browser has no key of its own; it is switched by its own
     // `[browser]` table
     ExemptFeatureDesc {
         id: "browser",
-        off_switch: "browser.enabled = false",
+        off_switch: "[browser] enabled = false",
     },
     // `ui` has no on/off switch of its own (see the `Msg::FeatureInvoke`
     // "ui" arm) -- its two `DEFAULT_MAPS` keys can only be rebound, so the
     // line a claim notice offers is the `[keys]` rebind.
     ExemptFeatureDesc {
         id: "ui",
-        off_switch: "keys.toggle_gaps / keys.cycle_surfaces in view.toml",
+        off_switch: "[keys] ui_gaps = \"\" with ui_cycle_surfaces = \"\"",
     },
     // `window` carries the whole desktop chord table (`native::chords`)
     // plus its own tile-management `DEFAULT_MAPS` rows, and none of it is a
     // `[native]`-gated surface -- the off switch is the profile.
     ExemptFeatureDesc {
         id: "window",
-        off_switch: "keys.profile = \"editor\"",
+        off_switch: "[keys] profile = \"editor\"",
     },
 ];
 
@@ -1056,25 +1060,25 @@ mod tests {
     #[test]
     fn the_ai_exemption_carries_its_own_off_switch() {
         let exempt = exempt_feature("ai").expect("ai must be a registered exemption");
-        assert_eq!(exempt.off_switch, "ai.enabled = false");
+        assert_eq!(exempt.off_switch, "[ai] enabled = false");
     }
 
     #[test]
     fn the_media_feature_names_its_off_switch() {
         let exempt = exempt_feature("media").expect("media must be a registered exemption");
-        assert_eq!(exempt.off_switch, "media.enabled = false");
+        assert_eq!(exempt.off_switch, "[media] enabled = false");
     }
 
     #[test]
     fn the_browser_feature_names_its_off_switch() {
         let exempt = exempt_feature("browser").expect("browser must be a registered exemption");
-        assert_eq!(exempt.off_switch, "browser.enabled = false");
+        assert_eq!(exempt.off_switch, "[browser] enabled = false");
     }
 
     #[test]
     fn the_image_feature_names_its_off_switch() {
         let exempt = exempt_feature("image").expect("image must be a registered exemption");
-        assert_eq!(exempt.off_switch, "image.enabled = false");
+        assert_eq!(exempt.off_switch, "[image] enabled = false");
     }
 
     #[test]

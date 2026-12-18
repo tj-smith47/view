@@ -97,7 +97,7 @@ fn detach_leaves_the_server_and_its_buffers() {
     let pid = guard.pid().expect("the session wrote its server's pid");
     view.type_keys(":View session detach\r");
     assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
-    view.assert_shows("Detached from session 'notes'. Reattach: view --connect notes");
+    view.assert_shows("view: detached from session 'notes'; reattach with view --connect notes");
     assert!(running_process(pid), "the server stopped with view");
     let address = view.address("notes");
     assert_left_clean_with_unsaved_text(&address);
@@ -113,7 +113,7 @@ fn typed_detach_in_a_detachable_session_leaves_the_server_running() {
     let pid = guard.pid().expect("the session wrote its server's pid");
     view.type_keys(":detach\r");
     assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
-    view.assert_shows("Detached from session 'work'. Reattach: view --connect work");
+    view.assert_shows("view: detached from session 'work'; reattach with view --connect work");
     assert!(running_process(pid), "the server stopped with view");
     assert_left_clean_with_unsaved_text(&view.address("work"));
 }
@@ -436,7 +436,7 @@ fn detach_from_a_server_reached_by_path_ends_view() {
         assert_eq!(status.exit_code(), 0, "{typed:?} is no clean exit");
         assert!(
             screen.contains(&format!(
-                "Detached from {address}. Reattach: view --connect {address}"
+                "view: detached from {address}; reattach with view --connect {address}"
             )),
             "{typed:?} printed no line saying where the server is:\n{screen}"
         );
@@ -478,7 +478,7 @@ fn typed_detach_from_a_session_reached_by_name_ends_view() {
     let status = status.unwrap_or_else(|| panic!("a typed :detach never ended view:\n{screen}"));
     assert_eq!(status.exit_code(), 0, "a detach is a clean exit");
     assert!(
-        screen.contains("Detached from session 'notes'. Reattach: view --connect notes"),
+        screen.contains("view: detached from session 'notes'; reattach with view --connect notes"),
         "the detach printed no reattach line:\n{screen}"
     );
     assert!(running_process(pid), "the server stopped with view");
@@ -551,7 +551,7 @@ fn session_detach_on_a_guest_detaches_the_session() {
     view.assert_shows("GUEST LINE");
     view.type_keys(":View session detach\r");
     assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
-    view.assert_shows("Detached from session 'notes'. Reattach: view --connect notes");
+    view.assert_shows("view: detached from session 'notes'; reattach with view --connect notes");
     assert!(other.0.try_wait().unwrap().is_none(), "the guest stopped");
     assert!(running_process(pid), "the session's server stopped");
     assert_left_clean_with_unsaved_text(&view.address("notes"));
@@ -699,7 +699,7 @@ fn assert_the_session_outlived_view(view: &mut Launch, pid: u32) {
     );
     let screen = view.session.screen();
     assert!(
-        !screen.contains("view stopped the editor"),
+        !screen.contains("view: the editor this session left at"),
         "view said it stopped the session:\n{screen}"
     );
 }
@@ -731,7 +731,7 @@ fn session_detach_on_a_guest_detaches_a_session_with_nothing_unsaved() {
     let (mut view, _guard, pid) = on_a_guest_with_nothing_unsaved("sessions-guest-sd-saved", &sock);
     view.type_keys(":View session detach\r");
     assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
-    let note = "Detached from session 'notes'. Reattach: view --connect notes";
+    let note = "view: detached from session 'notes'; reattach with view --connect notes";
     view.assert_shows(note);
     assert_eq!(view.session.screen().matches(note).count(), 1);
     assert!(other.0.try_wait().unwrap().is_none(), "the guest stopped");
@@ -752,7 +752,7 @@ fn cquit_on_a_guest_exits_with_its_status_and_keeps_the_session() {
         eventually(|| other.0.try_wait().unwrap().is_some()),
         "the guest outlived :cq"
     );
-    view.assert_shows("Detached from session 'notes'. Reattach: view --connect notes");
+    view.assert_shows("view: detached from session 'notes'; reattach with view --connect notes");
     assert_the_session_outlived_view(&mut view, pid);
 }
 
@@ -766,7 +766,7 @@ fn ended_by_connect_bang(label: &str, sock: &Path) -> (Launch, ServerGuard) {
     let pid = guard.pid().expect("the session wrote its server's pid");
     view.type_keys(&format!(":connect! {}\r", sock.display()));
     view.assert_shows("GUEST LINE");
-    view.assert_shows("The previous engine quit");
+    view.assert_shows("The previous editor quit.");
     assert!(
         eventually(|| !running_process(pid)),
         "the session's server outlived :connect!"
@@ -778,7 +778,7 @@ fn ended_by_connect_bang(label: &str, sock: &Path) -> (Launch, ServerGuard) {
 /// nothing in `--list`, and no attach to it was tried.
 fn assert_the_session_stays_ended(view: &mut Launch, guard: &ServerGuard) {
     let screen = view.session.screen();
-    for line in ["Reattaching", "view stopped the editor"] {
+    for line in ["Reattaching", "view: the editor this session left at"] {
         assert!(!screen.contains(line), "{line:?} on screen:\n{screen}");
     }
     assert!(!view.socket("notes").exists(), "the session came back");
@@ -941,7 +941,7 @@ fn connect_bang_in_a_session_ends_it_and_names_the_lost_file() {
     let pid = guard.pid().expect("the session wrote its server's pid");
     view.type_keys(&format!(":connect! {}\r", sock.display()));
     view.assert_shows("GUEST LINE");
-    view.assert_shows("The previous engine quit and discarded");
+    view.assert_shows("The previous editor quit and discarded");
     view.assert_shows("notes.txt");
     assert!(
         eventually(|| !running_process(pid)),
@@ -1053,7 +1053,9 @@ fn connect_restores_the_screen_with_unsaved_text() {
     let status = again.wait_for_exit(host_deadline(BUDGET));
     assert_eq!(status.map(|status| status.exit_code()), Some(0));
     assert!(
-        again.screen().contains("Detached from session 'notes'"),
+        again
+            .screen()
+            .contains("view: detached from session 'notes'"),
         "a reattached session is not detachable:\n{}",
         again.screen()
     );
@@ -1122,7 +1124,7 @@ fn connect_with_no_session_running_says_how_to_start_one() {
     let ran = run_view(runtime.path(), home.path(), &["--connect"]);
     assert_refused(
         &ran,
-        "no sessions are running. Start one with view --detachable.",
+        "no sessions are running. Start one with view --detachable",
     );
 }
 
@@ -1189,7 +1191,7 @@ fn session_refusals_are_one_view_line_with_status_1() {
         &["--detachable"],
         &colon,
         &format!(
-            "{} has a ':' in it, which nvim reads as a TCP address",
+            "{} has a ':' in it, which the editor reads as a TCP address",
             colon.join("view/sessions").display()
         ),
     );
@@ -1246,7 +1248,7 @@ fn kill_refuses_with_unsaved_buffers() {
     let ran = view.run_cli(&["--kill", "notes"]);
     assert_refused(
         &ran,
-        "session 'notes' has unsaved changes: notes.md. Use --force to discard them.",
+        "session 'notes' has unsaved changes: notes.md. Use --force to discard them",
     );
     assert!(running_process(pid), "a refused kill stopped the server");
     assert_left_clean_with_unsaved_text(&view.address("notes"));
@@ -1320,7 +1322,7 @@ fn kill_force_stops_a_wedged_server() {
     let ran = view.run_cli(&["--kill", "notes"]);
     assert_refused(
         &ran,
-        "session 'notes' does not answer. Use --force to kill it.",
+        "session 'notes' does not answer. Use --force to kill it",
     );
     assert!(
         running_process(pid),

@@ -75,12 +75,14 @@ impl ReviewSync {
     #[must_use]
     pub fn notice(self) -> Option<&'static str> {
         match self {
-            Self::Binding => Some("resolving the file's buffer"),
-            Self::Rebinding => Some("waiting for the editor to be ready"),
+            Self::Binding => Some("Finding the file's buffer."),
+            Self::Rebinding => Some("Waiting for the editor to be ready."),
             Self::Live => None,
-            Self::Unbindable => Some("no buffer for this path, so nothing can be applied"),
-            Self::Desynced => Some("lost track of this buffer's edits. Re-open the review"),
-            Self::Detached => Some("this buffer's edit stream ended. Re-open the review"),
+            Self::Unbindable => Some("This path has no buffer, so nothing can be applied."),
+            Self::Desynced => {
+                Some("This session lost track of this buffer's edits. Re-open the review.")
+            }
+            Self::Detached => Some("This buffer's edits stopped arriving. Re-open the review."),
         }
     }
 }
@@ -777,10 +779,7 @@ impl DiffReviewState {
         // namespace on it very much alive), and marks left behind would
         // offer keys no review answers.
         if let Some(buf) = self.buffer {
-            effects.push(Effect::Rpc(RpcCall::ReviewClear {
-                buf,
-                keys: self.keys.clone(),
-            }));
+            effects.push(Effect::Rpc(RpcCall::ReviewClear { buf }));
         }
         if let Some(buf) = detach {
             effects.push(Effect::Rpc(RpcCall::BufDetach { buf }));
@@ -1922,7 +1921,7 @@ mod tests {
         let notice = ReviewSync::Detached.notice().expect("a notice");
         let fits = legend_fits("hunk 1/1", Status::Notice(notice), "", LEAVE_HINT);
         let row = &drawn(&fits, 30).rows[0];
-        assert!(row.starts_with("hunk 1/1 -- this buffer"), "{row:?}");
+        assert!(row.starts_with("hunk 1/1 -- This buffer"), "{row:?}");
         assert!(
             row.ends_with(crate::native::text::TRUNCATION_MARK),
             "{row:?}"
@@ -2279,7 +2278,6 @@ mod tests {
             rpc(&effects[0]),
             &RpcCall::ReviewClear {
                 buf: BufferHandle(9),
-                keys: crate::native::mappings::default_review_lhs(),
             },
             "the decoration outlives the subscription and is still this \
              review's to take back off the buffer"
@@ -2303,7 +2301,6 @@ mod tests {
             rpc(&effects[0]),
             &RpcCall::ReviewClear {
                 buf: BufferHandle(9),
-                keys: crate::native::mappings::default_review_lhs(),
             }
         );
         assert_eq!(
@@ -2552,7 +2549,7 @@ mod tests {
         state.sync = ReviewSync::Detached;
         let rows = state.summary_rows(Path::new("/work"), None);
         assert!(
-            rows[1][0].text.contains("edit stream ended"),
+            rows[1][0].text.contains("edits stopped arriving"),
             "a review that cannot apply must say so: {rows:?}"
         );
     }
@@ -2651,7 +2648,7 @@ mod tests {
             .first()
             .map(|fit| fit.rows.join("\n"))
             .unwrap_or_default();
-        assert!(header.contains("edit stream ended"), "{header}");
+        assert!(header.contains("edits stopped arriving"), "{header}");
         assert!(header.contains(LEAVE_HINT), "{header}");
     }
 

@@ -193,7 +193,7 @@ fn a_clean_first_launch_raises_no_launch_box() {
         session.screen()
     );
     let screen = session.screen();
-    for needle in ["view: now drawing", "give them back", "gives it back"] {
+    for needle in ["Now drawing", "give them back", "gives it back"] {
         assert!(!screen.contains(needle), "{needle}: screen:\n{screen}");
     }
 
@@ -232,7 +232,7 @@ fn a_first_launch_under_a_held_channel_raises_the_launch_box() {
 
     assert!(
         session.wait_for(
-            "view: your config also draws the status line",
+            "Your config also draws the status line",
             Duration::from_secs(5)
         ),
         "the launch box never named the held status line; screen:\n{}",

@@ -1324,7 +1324,6 @@ mod tests {
         fn review_clear(
             &self,
             _buf: view_core::msg::BufferHandle,
-            _keys: &[String],
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }

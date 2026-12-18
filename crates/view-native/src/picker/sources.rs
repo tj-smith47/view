@@ -149,7 +149,10 @@ pub fn spawn_live_grep_scan(
         scan_probe::note(&needle, "scan thread started".to_string());
         let Ok(matcher) = RegexMatcher::new(&escape_literal(&needle)) else {
             #[cfg(test)]
-            scan_probe::note(&needle, "regex build failed; scan abandoned".to_string());
+            scan_probe::note(
+                &needle,
+                "the search pattern could not be built, so nothing was scanned".to_string(),
+            );
             return;
         };
         let mut searcher = Searcher::new();

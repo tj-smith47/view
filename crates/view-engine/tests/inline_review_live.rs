@@ -497,10 +497,7 @@ fn a_wiped_buffer_is_neither_drawn_nor_an_error() {
     );
 
     s.show(buf, &[replacement(1, &["TWO"], &["hunk 1/1"])], 1, true);
-    s.engine
-        .handle
-        .review_clear(buf, &view_core::native::mappings::default_review_lhs())
-        .unwrap();
+    s.engine.handle.review_clear(buf).unwrap();
     s.barrier();
 
     let live = s.buffer();
@@ -685,10 +682,7 @@ fn the_review_keys_are_buffer_local_and_leave_with_the_review() {
         "a review decorates one buffer and claims keys in no other"
     );
 
-    s.engine
-        .handle
-        .review_clear(buf, &view_core::native::mappings::default_review_lhs())
-        .unwrap();
+    s.engine.handle.review_clear(buf).unwrap();
     s.barrier();
 
     assert!(s.buffer_keys(buf).is_empty(), "{:?}", s.buffer_keys(buf));
@@ -733,10 +727,7 @@ vim.keymap.set('n', '\\\\hR', function() vim.g.view_test_hit = 'user' end,
         "while the review is open its own verb answers: {during:?}"
     );
 
-    s.engine
-        .handle
-        .review_clear(buf, &view_core::native::mappings::default_review_lhs())
-        .unwrap();
+    s.engine.handle.review_clear(buf).unwrap();
     s.barrier();
 
     let after = s.buffer_keys(buf);
@@ -778,13 +769,7 @@ fn a_second_show_replaces_the_first_and_a_clear_without_one_is_harmless() {
     );
 
     let untouched = s.buffer();
-    s.engine
-        .handle
-        .review_clear(
-            untouched,
-            &view_core::native::mappings::default_review_lhs(),
-        )
-        .unwrap();
+    s.engine.handle.review_clear(untouched).unwrap();
     s.barrier();
     assert!(s.buffer_keys(untouched).is_empty());
 }
@@ -1503,10 +1488,7 @@ fn a_cleared_review_releases_the_derivation_it_installed() {
         "a shown review derives behind the flag"
     );
 
-    s.engine
-        .handle
-        .review_clear(buf, &view_core::native::mappings::default_review_lhs())
-        .unwrap();
+    s.engine.handle.review_clear(buf).unwrap();
     s.barrier();
 
     assert_eq!(

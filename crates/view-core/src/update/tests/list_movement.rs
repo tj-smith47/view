@@ -414,7 +414,7 @@ fn record_notices(m: &mut Model, rows: usize) {
         .messages
         .resolve_startup_hold(crate::native::toast::HoldOutcome::Release);
     for i in 0..rows {
-        let family = format!("view: line {i} ");
+        let family = format!("Line {i} ");
         let _ = m
             .engine
             .record_native_notice_once(&family, format!("{family}is standing."));

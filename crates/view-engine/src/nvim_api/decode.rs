@@ -199,7 +199,7 @@ pub(super) fn remote_failure(error: &Value) -> Option<FsError> {
     let message = error
         .as_array()
         .and_then(|parts| parts.iter().find_map(Value::as_str))
-        .unwrap_or("nvim refused the request")
+        .unwrap_or("the editor refused the request")
         .to_owned();
     Some(FsError::Other { message })
 }

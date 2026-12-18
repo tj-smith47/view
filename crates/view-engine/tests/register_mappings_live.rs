@@ -793,7 +793,7 @@ fn a_view_line_beside_a_closed_channel_reaches_the_view_left_alone() {
     assert!(
         refused
             .as_ref()
-            .is_err_and(|err| err.to_string().contains("no view is attached")),
+            .is_err_and(|err| err.to_string().contains("No view is attached")),
         "{refused:?}"
     );
 }

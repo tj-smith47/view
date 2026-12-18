@@ -62,7 +62,7 @@ fn opens(facts: &Facts) -> String {
 
 /// What a row says to a person who does not use the agent, before the line
 /// that turns it off.
-const NOT_USED: &str = "If you do not use the agent, turn it off in view.toml:";
+const NOT_USED: &str = "if you do not use the agent, turn it off in view.toml:";
 
 /// The line that turns the agent off.
 const OFF_SWITCH: &str = "[ai] enabled = false";
@@ -76,7 +76,7 @@ pub(super) fn section(facts: &Facts, agent: &AgentFacts) -> Section {
     if let Some(reason) = &agent.unreadable {
         rows.push(
             row(Verdict::Problem, "[ai]", "could not be read").hinted(format!(
-                "{}. Until it is fixed, view uses the default agent",
+                "{}; until it is fixed, view uses the default agent",
                 reason.trim_end_matches('.')
             )),
         );
@@ -130,7 +130,7 @@ pub(super) fn live_section(facts: &Facts, session: &SessionFacts) -> Section {
     if !session.ai_enabled {
         rows.push(match key(facts, "ai.enabled") {
             _ if unreadable => row(Verdict::Warn, "agent", "off: [ai] could not be read")
-                .hinted("the Config section says why. The agent stays off until it is fixed"),
+                .hinted("the Config section says why; the agent stays off until it is fixed"),
             Some(enabled) => row(Verdict::Ok, "agent", "off").from(answered(enabled)),
             None => row(Verdict::Ok, "agent", "off"),
         });
@@ -185,7 +185,7 @@ fn agent_session_row(agent: &AgentSession) -> Row {
 
 /// The row naming the agent, a problem where it cannot start.
 fn agent_row(agent: &AgentFacts, home: Option<&Path>) -> Row {
-    const KNOWN: &str = "this build knows the agent claude-code. Set [ai] agent to it, or give \
+    const KNOWN: &str = "this build knows the agent claude-code; set [ai] agent to it, or give \
          the agent's own command line, such as agent = [\"my-agent\", \"--acp\"]";
     match (&agent.named, &agent.adapter) {
         (Named::Id(id), Some(Adapter::Pinned { .. })) => row(Verdict::Ok, "agent", id.clone()),
@@ -209,18 +209,13 @@ fn agent_row(agent: &AgentFacts, home: Option<&Path>) -> Row {
                 ),
                 None => {
                     row(Verdict::Problem, "agent", format!("{program} not found")).hinted(format!(
-                        "no program named {program} is on PATH. Install it, or give its full \
+                        "no program named {program} is on PATH; install it, or give its full \
                          path in [ai] agent"
                     ))
                 }
             }
         }
     }
-}
-
-/// `remedy`, provisioning's own advice, as a report prints it.
-fn advice(remedy: &str) -> String {
-    remedy.replace('`', "")
 }
 
 /// The adapter row for the pinned adapter `package` at `version`: where a
@@ -271,7 +266,7 @@ fn failure_row(named: &str, failure: &SourceFailure) -> Row {
             format!("{named}, the bundled tarball is refused"),
         )
         .hinted(format!(
-            "{} {reason}. Reinstall view from its release archive",
+            "{} {reason}; reinstall view from its release archive",
             path.display()
         )),
         SourceFailure::NoCacheFolder => row(
@@ -281,7 +276,7 @@ fn failure_row(named: &str, failure: &SourceFailure) -> Row {
         )
         .hinted(format!(
             "view unpacks the adapter into a cache folder found from {}, and none of them is \
-             set. Set one of them",
+             set; set one of them",
             view_ai::CACHE_VARIABLES.join(", ")
         )),
         SourceFailure::Other(reason) => row(
@@ -299,7 +294,10 @@ fn runtime_rows(agent: &AgentFacts, ready: bool, home: Option<&Path>) -> Vec<Row
     let node = match &agent.runtime.node {
         Some(path) => row(Verdict::Ok, "node", tilde(path, home)),
         None => row(Verdict::Problem, "node", "not found")
-            .hinted(format!("{}. {NOT_USED}", advice(view_ai::NODE_REMEDY)))
+            .hinted(format!(
+                "the claude-code adapter runs under Node.js; install it (https://nodejs.org) \
+                 and put node on PATH, or {NOT_USED}"
+            ))
             .run(OFF_SWITCH),
     };
     let npm = match (&agent.runtime.npm, ready) {
@@ -311,8 +309,9 @@ fn runtime_rows(agent: &AgentFacts, ready: bool, home: Option<&Path>) -> Vec<Row
         ),
         (None, false) => row(Verdict::Problem, "npm", "not found")
             .hinted(format!(
-                "{}. view needs it only until the adapter is installed. {NOT_USED}",
-                advice(view_ai::NPM_REMEDY)
+                "the claude-code adapter's own packages are installed with it, and view needs \
+                 it only until they are; put the npm that ships with Node.js on PATH, or \
+                 {NOT_USED}"
             ))
             .run(OFF_SWITCH),
     };
@@ -529,8 +528,8 @@ mod tests {
         assert_eq!(
             refused.hint.as_deref(),
             Some(
-                "/opt/view/libexec/view/adapters/a.tgz does not match the pinned checksum. \
-                 Reinstall view from its release archive"
+                "/opt/view/libexec/view/adapters/a.tgz does not match the pinned checksum; \
+                 reinstall view from its release archive"
             )
         );
 
@@ -569,7 +568,10 @@ mod tests {
         assert_eq!(node.verdict, Some(Verdict::Problem));
         let hint = node.hint.as_deref().unwrap();
         assert!(
-            hint.starts_with(&view_ai::NODE_REMEDY.replace('`', "")),
+            hint.starts_with(
+                "the claude-code adapter runs under Node.js; install it (https://nodejs.org) and \
+                 put node on PATH"
+            ),
             "{hint}"
         );
         assert!(!hint.contains('`') && !hint.contains("retry"), "{hint}");
@@ -579,13 +581,10 @@ mod tests {
         assert_eq!(npm.verdict, Some(Verdict::Problem));
         let hint = npm.hint.as_deref().unwrap();
         assert!(
-            hint.starts_with(&view_ai::NPM_REMEDY.replace('`', "")),
+            hint.starts_with("the claude-code adapter's own packages are installed with it"),
             "{hint}"
         );
-        assert!(
-            hint.contains("only until the adapter is installed"),
-            "{hint}"
-        );
+        assert!(hint.contains("view needs it only until they are"), "{hint}");
         assert_eq!(npm.command.as_deref(), Some("[ai] enabled = false"));
     }
 
@@ -659,7 +658,7 @@ mod tests {
         assert_eq!(
             first.hint.as_deref(),
             Some(
-                "TOML parse error at line 2, column 9: invalid array. Until it is fixed, view \
+                "TOML parse error at line 2, column 9: invalid array; until it is fixed, view \
                  uses the default agent"
             )
         );

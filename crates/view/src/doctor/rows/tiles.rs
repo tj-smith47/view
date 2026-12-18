@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use view_core::config::Source;
-use view_native::browser::detect::{notice, Detection, WINDOWS_ABSENT};
+use view_native::browser::detect::{Detection, WINDOWS_ABSENT};
 
 use super::super::facts::{Facts, Libmpv, MediaFacts};
 use super::super::{Part, Row, Section, Seen, Verdict};
@@ -53,10 +53,10 @@ pub(super) fn media(facts: &Facts, media: &MediaFacts) -> Section {
             row(Verdict::Ok, "libmpv", format!("client API {major}.{minor}"))
         }
         Libmpv::Absent => row(Verdict::Note, "libmpv", "not found").hinted(
-            "videos play full screen. Install libmpv to play them in a tile beside your files",
+            "videos play full screen; install libmpv to play them in a tile beside your files",
         ),
         Libmpv::Unopenable(why) => row(Verdict::Warn, "libmpv", "could not be opened")
-            .hinted(format!("{why}. Videos play full screen")),
+            .hinted(format!("{why}, so videos play full screen")),
     });
     let (mode, mode_from, _) =
         setting(facts, "media.mode").unwrap_or(("auto".to_owned(), String::new(), Source::Derived));
@@ -79,17 +79,13 @@ pub(super) fn media(facts: &Facts, media: &MediaFacts) -> Section {
 fn missing_player(player: &str, in_tile: bool) -> Row {
     let named = Path::new(player);
     let path = view_core::native::open::names_a_path(named);
-    let value = if path {
-        view_core::native::open::missing_player_notice(named)
-    } else {
-        format!("{player} not found")
-    };
+    let value = format!("{player} not found");
     let hint = match (in_tile, path) {
         (true, false) => format!(
-            "media plays in a tile through libmpv. Install {player} for the full-screen player \
+            "media plays in a tile through libmpv; install {player} for the full-screen player \
              view falls back to"
         ),
-        (true, true) => "media plays in a tile through libmpv. Correct the path for the \
+        (true, true) => "media plays in a tile through libmpv; correct the path of the \
                          full-screen player view falls back to"
             .to_owned(),
         (false, true) => NOTHING_PLAYS.to_owned(),
@@ -143,7 +139,7 @@ fn sound_row(facts: &Facts, media: &MediaFacts) -> Row {
         Some(outputs) => row(Verdict::Note, "sound", outputs.clone())
             .from(from)
             .hinted(
-                "no PipeWire server is running, so the player tries these outputs in order. If \
+                "no PipeWire server is running, so the player tries these outputs in order; if \
                  you hear nothing, name yours in view.toml:",
             )
             .run("[media] audio_output = \"pulse\""),
@@ -151,7 +147,7 @@ fn sound_row(facts: &Facts, media: &MediaFacts) -> Row {
 }
 
 /// What a browser row says to a person who does not use the tile.
-const BROWSER_OFF: &str = "If you do not use the browser tile, write [browser] enabled = false in \
+const BROWSER_OFF: &str = "if you do not use the browser tile, write [browser] enabled = false in \
      view.toml";
 
 /// The browser the tile would drive, what its page shows as and the
@@ -165,23 +161,30 @@ pub(super) fn browser(facts: &Facts, detection: &Detection) -> Section {
         );
     }
     let from = setting(facts, "browser.binary").map_or_else(String::new, |(_, from, _)| from);
-    let sentence = |text: String| {
-        let text = text.strip_prefix("view: ").unwrap_or(&text).to_owned();
-        text.trim_end_matches('.').to_owned()
-    };
     let mut rows = vec![match detection {
         Detection::Found {
             path,
             confinement: None,
         } => row(Verdict::Ok, "browser", tilde(path, home)).from(from),
-        Detection::Found { path, .. } => row(Verdict::Note, "browser", tilde(path, home))
-            .from(from)
-            .hinted(notice(detection).map(sentence).unwrap_or_default()),
+        Detection::Found {
+            path,
+            confinement: Some(kind),
+        } => row(
+            Verdict::Note,
+            "browser",
+            format!("{} is a {} package", tilde(path, home), kind.word()),
+        )
+        .from(from)
+        .hinted(format!(
+            "its confinement may keep it from talking to view; if the browser tile stays \
+             blank, set [browser] binary to a Chromium installed outside {}",
+            kind.word()
+        )),
         Detection::Refused(_) => row(Verdict::Warn, "browser", "will not be started")
             .from(from)
             .hinted(format!(
-                "{}. {BROWSER_OFF}",
-                sentence(crate::browser::refusal(detection))
+                "as root, Chromium will not run sandboxed and view keeps its sandbox on; run \
+                 view as a normal user, or {BROWSER_OFF}"
             )),
         // nothing is searched for on Windows, so there is no browser to name
         Detection::Absent {
@@ -189,14 +192,25 @@ pub(super) fn browser(facts: &Facts, detection: &Detection) -> Section {
             ..
         } if reason == WINDOWS_ABSENT => row(Verdict::Warn, "browser", "not available on Windows")
             .from(from)
-            .hinted(format!("{}. {BROWSER_OFF}", sentence(reason.clone()))),
-        _ => row(Verdict::Warn, "browser", "not found")
-            .from(from)
-            .hinted(format!(
-                "{}. {BROWSER_OFF}. To name the browser view starts:",
-                sentence(crate::browser::refusal(detection))
-            ))
-            .run("[browser] binary = \"/usr/bin/chromium\""),
+            .hinted(BROWSER_OFF),
+        absent => {
+            let found = match absent {
+                Detection::Absent {
+                    searched,
+                    reason: None,
+                } => format!(
+                    "no Chromium-family browser was found (searched {})",
+                    searched.join(", ")
+                ),
+                _ => "[browser] binary names no program view can run".to_owned(),
+            };
+            row(Verdict::Warn, "browser", "not found")
+                .from(from)
+                .hinted(format!(
+                    "{found}; {BROWSER_OFF}, and to name the browser view starts:"
+                ))
+                .run("[browser] binary = \"/usr/bin/chromium\"")
+        }
     }];
     if matches!(detection, Detection::Found { .. }) {
         let shows = if view_tui::paint::draws_pixels(facts.terminal.caps) {
@@ -219,7 +233,7 @@ mod tests {
     use std::path::PathBuf;
 
     use view_core::config::Source;
-    use view_native::browser::detect::{Detection, ROOT_REFUSAL, WINDOWS_ABSENT};
+    use view_native::browser::detect::{Detection, ROOT_NOTICE, WINDOWS_ABSENT};
 
     use super::super::super::facts::{Facts, Libmpv, MediaFacts};
     use super::super::super::{Row, Seen, Verdict};
@@ -262,7 +276,7 @@ mod tests {
         assert_eq!(
             player.hint.as_deref(),
             Some(
-                "media plays in a tile through libmpv. Install mpv for the full-screen player \
+                "media plays in a tile through libmpv; install mpv for the full-screen player \
                  view falls back to"
             )
         );
@@ -273,10 +287,7 @@ mod tests {
         });
         let player = labelled(&named, "player");
         assert_eq!(player.verdict, Some(Verdict::Note));
-        assert_eq!(
-            player.value,
-            view_core::native::open::missing_player_notice(std::path::Path::new("/opt/x/mpv"))
-        );
+        assert_eq!(player.value, "/opt/x/mpv not found");
         assert_eq!(player.source.as_deref(), Some("config file"));
     }
 
@@ -318,7 +329,7 @@ mod tests {
             set(facts, "media.player", "/opt/x/mpv", Source::File);
         });
         let player = labelled(&path, "player");
-        assert_eq!(player.value, "/opt/x/mpv not found; set [media] player");
+        assert_eq!(player.value, "/opt/x/mpv not found");
         assert_eq!(
             player.hint.as_deref(),
             Some("audio and video do not play until it is there")
@@ -367,7 +378,7 @@ mod tests {
                 .hint
                 .as_deref()
                 .unwrap()
-                .starts_with("libmpv.so.2: bad ELF."),
+                .starts_with("libmpv.so.2: bad ELF, so"),
             "{unopenable:?}"
         );
     }
@@ -418,7 +429,7 @@ mod tests {
         assert_eq!(
             sound.hint.as_deref(),
             Some(
-                "no PipeWire server is running, so the player tries these outputs in order. If \
+                "no PipeWire server is running, so the player tries these outputs in order; if \
                  you hear nothing, name yours in view.toml:"
             )
         );
@@ -469,16 +480,16 @@ mod tests {
 
     #[test]
     fn the_browser_row_is_the_tiles_own_notice_and_the_lines_to_paste() {
-        let refused = browser_rows(Detection::Refused(ROOT_REFUSAL));
+        let refused = browser_rows(Detection::Refused(ROOT_NOTICE));
         let row = labelled(&refused, "browser");
         assert_eq!(row.verdict, Some(Verdict::Warn));
         let hint = row.hint.as_deref().unwrap();
         assert!(
-            hint.starts_with(ROOT_REFUSAL.strip_prefix("view: ").unwrap()),
+            hint.starts_with("as root, Chromium will not run sandboxed"),
             "{hint}"
         );
         assert!(
-            hint.contains("If you do not use the browser tile, write [browser] enabled = false"),
+            hint.contains("if you do not use the browser tile, write [browser] enabled = false"),
             "{hint}"
         );
         assert_eq!(row.command, None);
@@ -491,9 +502,10 @@ mod tests {
         let row = labelled(&rows, "browser");
         assert_eq!(row.verdict, Some(Verdict::Warn));
         let hint = row.hint.as_deref().unwrap();
-        let said = crate::browser::refusal(&absent);
         assert!(
-            hint.starts_with(said.strip_prefix("view: ").unwrap()),
+            hint.starts_with(
+                "no Chromium-family browser was found (searched chromium, google-chrome);"
+            ),
             "{hint}"
         );
         assert!(hint.contains("[browser] enabled = false"), "{hint}");

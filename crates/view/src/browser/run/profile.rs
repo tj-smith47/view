@@ -60,7 +60,7 @@ impl Profile {
     ) -> Result<Self, String> {
         let failed = |dir: &Path, err: std::io::Error| {
             format!(
-                "view: the browser's profile folder {} could not be made: {err}",
+                "The browser's profile folder {} could not be made: {err}.",
                 dir.display()
             )
         };
@@ -74,8 +74,8 @@ impl Profile {
             kept(&dir)?;
             let lock = hold_kept(root, wait).map_err(|err| match err.kind() {
                 ErrorKind::WouldBlock => format!(
-                    "view: the browser's profile {} is in use by the browser of another view. \
-                     Close that view's browser tile, then open this one again",
+                    "The browser's profile {} is in use by the browser of another view. \
+                     Close that view's browser tile, then open this one again.",
                     dir.display()
                 ),
                 _ => failed(&root.join(KEPT_LOCK), err),
@@ -166,22 +166,22 @@ fn kept(dir: &Path) -> Result<(), String> {
             });
             if !usable {
                 return Err(format!(
-                    "view: the browser's profile {} is not a folder you own, so view will not \
-                     use it. Move it away to start a new profile",
+                    "The browser's profile {} is not a folder you own, so view will not \
+                     use it. Move it away to start a new profile.",
                     dir.display()
                 ));
             }
         }
         Err(err) => {
             return Err(format!(
-                "view: the browser's profile folder {} could not be made: {err}",
+                "The browser's profile folder {} could not be made: {err}.",
                 dir.display()
             ))
         }
     }
     private(dir).map_err(|err| {
         format!(
-            "view: the browser's profile folder {} could not be made private: {err}",
+            "The browser's profile folder {} could not be made private: {err}.",
             dir.display()
         )
     })

@@ -178,7 +178,7 @@ mod tests {
     fn a_local_error_derives_crashed() {
         let mut panel = AiPanelState::new();
         panel.session_id = Some("s1".to_string());
-        panel.local_error = Some("agent process exited".to_string());
+        panel.local_error = Some("the agent exited".to_string());
         let status = AiStatus::derive(&panel, true, "claude-code", true);
         assert_eq!(status.session_state, SessionState::Crashed);
 
@@ -191,7 +191,7 @@ mod tests {
                 protocol_version: 1,
             },
             crate::native::ai_event::AiEvent::SessionCrashed {
-                message: "agent process exited".to_string(),
+                message: "the agent exited".to_string(),
             },
         ];
         for event in events {
@@ -263,7 +263,7 @@ mod tests {
         );
 
         let crashed = crate::native::ai_event::AiEvent::SessionCrashed {
-            message: "agent process exited".to_string(),
+            message: "the agent exited".to_string(),
         };
         let _ = update(&mut model, Msg::Ai(crashed));
         assert_eq!(

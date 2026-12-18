@@ -187,7 +187,7 @@ fn detaches_with(command: &str) -> impl FnOnce(&mut Launch) + '_ {
         view.type_keys(command);
         assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
         view.assert_shows(
-            "Detached from session 'devbox:work'. Reattach: view --connect devbox:work",
+            "view: detached from session 'devbox:work'; reattach with view --connect devbox:work",
         );
     }
 }
@@ -328,7 +328,7 @@ fn connect_restores_a_far_screen_with_unsaved_text() {
         detached_far_session(&far, &mut guard, "far-connect", &["--ssh-port", "2222"]);
     let mut view = view;
     view.assert_shows(
-        "Detached from session 'devbox:work'. Reattach: view --connect devbox:work --ssh-port 2222",
+        "view: detached from session 'devbox:work'; reattach with view --connect devbox:work --ssh-port 2222",
     );
     view.assert_shows("view: starting session on devbox");
     let mut again = far.launch(
@@ -339,7 +339,7 @@ fn connect_restores_a_far_screen_with_unsaved_text() {
     again.type_keys(":View session detach\r");
     assert_eq!(again.exit_code(), 0, "a detach is a clean exit");
     again.assert_shows(
-        "Detached from session 'devbox:work'. Reattach: view --connect devbox:work --ssh-port 2222",
+        "view: detached from session 'devbox:work'; reattach with view --connect devbox:work --ssh-port 2222",
     );
     again.assert_shows("view: reaching devbox");
     assert_eq!(guard.pid(), Some(pid), "the far server was started again");
@@ -364,7 +364,7 @@ fn kill_refuses_unsaved_far_text_until_forced() {
     let ran = far.run_cli(&view, &["--kill", "devbox:work"]);
     assert_refused(
         &ran,
-        "session 'devbox:work' has unsaved changes: [No Name]. Use --force to discard them.",
+        "session 'devbox:work' has unsaved changes: [No Name]. Use --force to discard them",
     );
     assert!(running_process(pid), "an unforced kill stopped the server");
     let ran = far.run_cli(&view, &["--kill", "devbox:work", "--force"]);

@@ -65,7 +65,7 @@ local function copy(register)
       return
     end
     if #record == 0 then
-      error('view: no view is attached to reach the clipboard', 0)
+      error('No view is attached to reach the clipboard.', 0)
     end
     for _, chan in ipairs(record) do
       pcall(vim.rpcrequest, chan, 'view_clipboard_set', register, lines,
@@ -77,7 +77,7 @@ local function paste(register)
   return function()
     local record = open_views()
     if record ~= nil and #record == 0 then
-      error('view: no view is attached to reach the clipboard', 0)
+      error('No view is attached to reach the clipboard.', 0)
     end
     local chan = record and record[#record] or channel
     return vim.rpcrequest(chan, 'view_clipboard_get', register)
@@ -175,7 +175,7 @@ mod tests {
                     io.write(tostring(ok), ' ', err)";
         assert_eq!(
             requests("vim.g.view_channels = { 9 }", copy),
-            "false view: no view is attached to reach the clipboard"
+            "false No view is attached to reach the clipboard."
         );
     }
 
@@ -187,7 +187,7 @@ mod tests {
                      io.write(tostring(ok), ' ', err)";
         assert_eq!(
             requests("vim.g.view_channels = { 9 }", paste),
-            "false view: no view is attached to reach the clipboard"
+            "false No view is attached to reach the clipboard."
         );
     }
 

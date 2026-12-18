@@ -13,8 +13,8 @@ use crate::remote_guard::{CLIENT_FAILURE_CAUSES, SSH_CLIENT_FAILURE};
 use crate::remote_target::local_word;
 
 /// What the ssh row says when there is no client.
-const NO_CLIENT: &str = "view --remote runs ssh to open a session on another machine. \
-     Install the OpenSSH client (on Windows, the optional feature OpenSSH Client) and put \
+const NO_CLIENT: &str = "view --remote runs ssh to open a session on another machine; \
+     install the OpenSSH client (on Windows, the optional feature OpenSSH Client) and put \
      ssh on PATH";
 
 /// Where Homebrew puts nvim on a Mac, the far machine a name on `PATH` most
@@ -83,7 +83,7 @@ fn connection_row(far: &FarFacts) -> Option<Row> {
                 format!("{host} answered after {} seconds", took.as_secs()),
             )
             .hinted(format!(
-                "{}. See what holds the connection up by hand:",
+                "{}; see what holds the connection up by hand:",
                 bounds()
             ))
             .run(by_hand),
@@ -95,12 +95,7 @@ fn connection_row(far: &FarFacts) -> Option<Row> {
                 .map(|line| {
                     // a line that ends its own sentence is not given a second
                     // full stop
-                    let stop = if line.ends_with(['.', '!', '?']) {
-                        ""
-                    } else {
-                        "."
-                    };
-                    format!("ssh said \"{line}\"{stop} ")
+                    format!("ssh said \"{line}\"; ")
                 })
                 .unwrap_or_default();
             row(
@@ -110,8 +105,8 @@ fn connection_row(far: &FarFacts) -> Option<Row> {
             )
             .hinted(format!(
                 "{said}ssh exits {SSH_CLIENT_FAILURE} when it cannot connect, or cannot log in \
-                 without asking a question. The usual causes, in the order they bite: \
-                 {CLIENT_FAILURE_CAUSES}. Run it by hand, and it prints its own reason:"
+                 without asking a question, and the usual causes, in the order they bite, are \
+                 {CLIENT_FAILURE_CAUSES}; run it by hand, and it prints its own reason:"
             ))
             .run(by_hand)
         }
@@ -124,12 +119,12 @@ fn connection_row(far: &FarFacts) -> Option<Row> {
             ),
         )
         .hinted(format!(
-            "{}. Check the host's name, the network and the port by hand:",
+            "{}; check the host's name, the network and the port by hand:",
             bounds()
         ))
         .run(by_hand),
         FarAnswer::Failed(why) => row(Verdict::Problem, "connection", format!("ssh {why}"))
-            .hinted("Run the same command by hand to see what it says:")
+            .hinted("run the same command by hand to see what it says:")
             .run(by_hand),
     })
 }
@@ -168,7 +163,7 @@ pub(super) fn engine(facts: &Facts, far: &FarFacts) -> Section {
             rows.push(row(Verdict::Ok, "editor", on_host.clone()).from(chosen_by));
             rows.push(
                 row(Verdict::Problem, "version", "named no version")
-                    .hinted("See what it prints there:")
+                    .hinted("see what it prints there:")
                     .run(far.hand_editor.clone()),
             );
         }
@@ -182,21 +177,21 @@ pub(super) fn engine(facts: &Facts, far: &FarFacts) -> Section {
                 row(Verdict::Problem, "editor", ended)
                     .from(chosen_by)
                     .hinted(format!(
-                        "{host} answered and its editor failed. See what it says there:"
+                        "{host} answered and its editor failed; see what it says there:"
                     ))
                     .run(far.hand_editor.clone()),
             );
         }
         Some(FarAnswer::Unreachable { .. } | FarAnswer::Silent | FarAnswer::Failed(_)) => {
             rows.push(not_asked(format!(
-                "the connection to {host} failed, so its editor was not asked. The Remote \
+                "the connection to {host} failed, so its editor was not asked; the Remote \
                  section says why:"
             )));
         }
         // the Engine section is only ever reported with the host asked, so
         // an unasked host is one no client was found to ask
         None => rows.push(not_asked(format!(
-            "this machine has no ssh client to ask {host} with. The Remote section says \
+            "this machine has no ssh client to ask {host} with; the Remote section says \
              what to install:"
         ))),
     }
@@ -242,7 +237,7 @@ fn missing(far: &FarFacts) -> Row {
     )
     .hinted(format!(
         "{named}ssh runs it in a shell that does not read your shell profile, so a PATH set \
-         there is not seen. Name the editor by its full path, as on a Mac with Homebrew:"
+         there is not seen; name the editor by its full path, as on a Mac with Homebrew:"
     ))
     .run(doctor_line(far, &format!("--nvim-bin {HOMEBREW_NVIM}")))
 }
@@ -490,7 +485,7 @@ mod tests {
         assert_eq!(connection.value, "ssh could not connect to ada@mbp");
         let hint = connection.hint.as_ref().unwrap();
         assert!(
-            hint.starts_with(&format!("ssh said \"{detail}\" ssh exits")),
+            hint.starts_with(&format!("ssh said \"{detail}\"; ssh exits")),
             "{hint}"
         );
         assert!(hint.contains(CLIENT_FAILURE_CAUSES), "{hint}");
@@ -527,7 +522,7 @@ mod tests {
                     .hint
                     .as_ref()
                     .unwrap()
-                    .contains("The Remote section says why"),
+                    .contains("the Remote section says why"),
                 "{editor:?}"
             );
             assert_eq!(

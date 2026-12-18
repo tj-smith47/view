@@ -124,7 +124,7 @@ A plugin drives Neovim into a synchronous loop and the editor stops
 answering. You get a banner naming the wedge:
 
 ```
-nvim has not answered for 14s
+The editor is silent for 14s.
 <F5> restart   <C-c> interrupt
 ```
 

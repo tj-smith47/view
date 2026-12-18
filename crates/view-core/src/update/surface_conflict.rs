@@ -47,25 +47,25 @@ const _: () = assert!(
 /// authorship, and the surface and the remedy are worth saying without one.
 fn family(identity: Option<&str>) -> String {
     match identity {
-        Some(identity) => format!("view: {identity} is drawing over "),
+        Some(identity) => format!("The plugin {identity} is drawing over "),
         None => ANONYMOUS_FAMILY.to_string(),
     }
 }
 
 /// The family every float that names nobody shares.
-const ANONYMOUS_FAMILY: &str = "view: a plugin is drawing over ";
+const ANONYMOUS_FAMILY: &str = "A plugin is drawing over ";
 
 /// The opening of the launch box's line about the config's writes to
 /// surfaces view draws, and the box's family whenever that line leads.
-const HELD_FAMILY: &str = "view: your config also draws ";
+const HELD_FAMILY: &str = "Your config also draws ";
 
 /// The opening of the launch box's line naming the features view draws,
 /// and the box's family when no held channel leads it.
-const DRAWING_FAMILY: &str = "view: now drawing ";
+const DRAWING_FAMILY: &str = "Now drawing ";
 
 /// The opening of the launch box's line listing the user keys view maps,
 /// and the box's family when that line is all the box says.
-const MAPPING_FAMILY: &str = "view: now mapping ";
+const MAPPING_FAMILY: &str = "Now mapping ";
 
 /// Every family the launch box can open with, in the order its lines
 /// stand. A launch shows one box, so raising it withdraws the others.
@@ -256,11 +256,11 @@ fn raise_launch_box(model: &mut Model, spoke: bool, mut news: Vec<String>) -> Ve
 fn history_line(channel: &str, holder: &str, held: Holder) -> String {
     match held {
         Holder::Function => format!(
-            "view: your config set {channel} to the function at {}, and view set it back.",
+            "Your config set {channel} to the function at {}, and this session set it back.",
             holder.strip_prefix('@').unwrap_or(holder)
         ),
         Holder::Value => {
-            format!("view: your config set {channel} to {holder}, and view set it back.")
+            format!("Your config set {channel} to {holder}, and this session set it back.")
         }
     }
 }
@@ -305,7 +305,7 @@ fn launch_notice(
         let them = if rows.len() > 1 { "them" } else { "it" };
         lines.push((
             HELD_FAMILY,
-            format!("{}. view draws {them} now.", join(&items)),
+            format!("{}. This session draws {them} now.", join(&items)),
         ));
         for switch in rows.iter().filter_map(|(row, _)| row.off_switch()) {
             add_switch(switch);
@@ -356,30 +356,14 @@ fn launch_notice(
         rows.len() + drawing.len() + keys.len(),
         config_was_read,
     );
-    let account = startup.map_or_else(String::new, |key| format!("\nStartup messages: {key}"));
+    let account = startup.map_or_else(String::new, |key| {
+        format!("\n{key} shows the startup messages.")
+    });
     let body: Vec<String> = lines
         .iter()
-        .enumerate()
-        .map(|(index, (opening, rest))| {
-            if index == 0 {
-                format!("{opening}{rest}")
-            } else {
-                format!("{}{rest}", continued(opening))
-            }
-        })
+        .map(|(opening, rest)| format!("{opening}{rest}"))
         .collect();
     Some((family, format!("{}{remedy}{account}", body.join("\n"))))
-}
-
-/// A launch family's opening as a line under the box's first: the family
-/// prefix dropped and the first letter raised.
-fn continued(opening: &str) -> String {
-    let bare = opening.strip_prefix("view: ").unwrap_or(opening);
-    let mut chars = bare.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
 }
 
 /// The name a feature is drawn under: the label of the first surface it
@@ -929,7 +913,10 @@ fn notice(family: &str, claimed: &[Surface], config_was_read: bool) -> String {
         }
     }
     let remedy = give_back(&switches, labels.len(), config_was_read);
-    format!("{family}{}, which view owns.{remedy}", join(&labels))
+    format!(
+        "{family}{}, which this session draws.{remedy}",
+        join(&labels)
+    )
 }
 
 /// `["a", "b", "c"]` as `"a, b and c"`: the reading order a sentence needs,
@@ -1173,7 +1160,7 @@ mod tests {
         assert_eq!(
             notices(&model),
             vec![
-                "view: cmp_menu is drawing over the command line, which view owns.\n\
+                "The plugin cmp_menu is drawing over the command line, which this session draws.\n\
                  native.palette = false gives it back."
                     .to_string()
             ]
@@ -1188,7 +1175,7 @@ mod tests {
         assert_eq!(
             notices(&model),
             vec![
-                "view: a plugin is drawing over the command line, which view owns.\n\
+                "A plugin is drawing over the command line, which this session draws.\n\
                  native.palette = false gives it back."
                     .to_string()
             ]
@@ -1276,8 +1263,8 @@ mod tests {
         notices(model)
     }
 
-    const BAND_NOTICE: &str = "view: a plugin is drawing over the command line, which view \
-                               owns.\nnative.palette = false gives it back.";
+    const BAND_NOTICE: &str = "A plugin is drawing over the command line, which this \
+                               session draws.\nnative.palette = false gives it back.";
 
     /// A right-hand notifier wider than the corner column, first placed
     /// while `:` is open: its left edge reaches past the column.
@@ -1326,7 +1313,7 @@ mod tests {
         assert_eq!(
             standing,
             vec![
-                "view: a plugin is drawing over the command line, which view owns.\n\
+                "A plugin is drawing over the command line, which this session draws.\n\
                  native.palette = false gives it back."
                     .to_string()
             ]
@@ -1342,8 +1329,8 @@ mod tests {
         assert_eq!(
             notices(&model),
             vec![
-                "view: noice is drawing over the command line and the message area, \
-                 which view owns.\nnative.palette = false and \
+                "The plugin noice is drawing over the command line and the message area, \
+                 which this session draws.\nnative.palette = false and \
                  native.notifications = false give them back."
                     .to_string()
             ],
@@ -1381,7 +1368,7 @@ mod tests {
         let mut model = captured_session();
         open_cmdline(&mut model);
         let expected = vec![
-            "view: cmp_menu is drawing over the command line, which view owns.\n\
+            "The plugin cmp_menu is drawing over the command line, which this session draws.\n\
              native.palette = false gives it back."
                 .to_string(),
         ];
@@ -1403,7 +1390,7 @@ mod tests {
         // the message history, which retracts one family
         assert!(model
             .engine
-            .withdraw_native_notice("view: cmp_menu is drawing over "));
+            .withdraw_native_notice("The plugin cmp_menu is drawing over "));
         assert!(notices(&model).is_empty());
     }
 
@@ -1421,10 +1408,10 @@ mod tests {
         );
         assert!(standing
             .iter()
-            .any(|line| line.starts_with("view: cmp_menu is drawing over ")));
+            .any(|line| line.starts_with("The plugin cmp_menu is drawing over ")));
         assert!(standing
             .iter()
-            .any(|line| line.starts_with("view: notify is drawing over ")));
+            .any(|line| line.starts_with("The plugin notify is drawing over ")));
     }
 
     /// A claim on a surface this session handed back is not a conflict, so
@@ -1455,7 +1442,7 @@ mod tests {
         let standing = notices(&model);
         assert_eq!(standing.len(), 1);
         assert!(
-            standing[0].starts_with("view: cmp_menu is drawing over the command line, "),
+            standing[0].starts_with("The plugin cmp_menu is drawing over the command line, "),
             "{standing:?}"
         );
         assert!(
@@ -1530,7 +1517,7 @@ mod tests {
         let lines = notices(&model);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
-            lines[0].starts_with("view: a.menu is drawing over "),
+            lines[0].starts_with("The plugin a.menu is drawing over "),
             "{lines:?}"
         );
 
@@ -1571,7 +1558,7 @@ mod tests {
         assert!(
             !notices(&model)
                 .iter()
-                .any(|line| line.starts_with("view: notify is drawing over ")),
+                .any(|line| line.starts_with("The plugin notify is drawing over ")),
             "{:?}",
             notices(&model)
         );
@@ -1735,11 +1722,11 @@ mod tests {
             assert_eq!(standing.len(), 1, "acted={acted}: {standing:?}");
             let lines: Vec<&str> = standing[0].split('\n').collect();
             let mut want = vec![
-                "view: your config also draws the message area (vim.notify). view draws it now.",
+                "Your config also draws the message area (vim.notify). This session draws it now.",
                 "native.notifications = false gives it back.",
             ];
             if !acted {
-                want.push("Startup messages: <leader>fm");
+                want.push("<leader>fm shows the startup messages.");
             }
             assert_eq!(lines, want, "acted={acted}");
         }
@@ -1750,8 +1737,11 @@ mod tests {
     #[test]
     fn the_launch_box_names_the_moved_or_unbound_messages_key() {
         for (claimed, reach) in [
-            (Some("<F9>"), "Startup messages: <F9>"),
-            (None, "Startup messages: :View notifications history"),
+            (Some("<F9>"), "<F9> shows the startup messages."),
+            (
+                None,
+                ":View notifications history shows the startup messages.",
+            ),
         ] {
             let mut model = captured_session();
             let claims = claimed
@@ -2096,7 +2086,7 @@ mod tests {
         assert!(
             standing
                 .iter()
-                .any(|line| line.starts_with("view: a plugin is drawing over the command line,")),
+                .any(|line| line.starts_with("A plugin is drawing over the command line,")),
             "{standing:?}"
         );
     }
@@ -2569,6 +2559,7 @@ mod tests {
             crate::update::surfaces::CLIPBOARD_NOTICE_FAMILY.to_string(),
             crate::update::surfaces::TERMINAL_COPY_LOST_FAMILY.to_string(),
             crate::update::thread_ends::BACKGROUND_FAILURE_FAMILY.to_string(),
+            crate::update::open::PANE_UNAVAILABLE_FAMILY.to_string(),
         ];
         // what a plugin can call a float, through the wire boundary rather
         // than around it: what a family may be built from is exactly what
@@ -2576,11 +2567,12 @@ mod tests {
         // another family if it accepted them
         for filetype in [
             "",
-            "a plugin",
-            "a plugin is drawing over ",
-            "file /tmp/x",
+            "A plugin is drawing over ",
+            "x is drawing over ",
+            "File /tmp/x",
+            "Now drawing ",
+            "Your config also draws ",
             "noice.nvim",
-            "view",
             "x",
         ] {
             let sighting = FloatSighting {
@@ -2613,8 +2605,8 @@ mod tests {
             "/proj/a/b",
             "/proj/view",
             "/proj/file",
-            "a plugin",
-            "a plugin b",
+            "A plugin is drawing over ",
+            "Now drawing ",
         ] {
             families.push(crate::update::watch::file_notice_family(
                 std::path::Path::new(path),
@@ -2763,9 +2755,8 @@ mod tests {
     fn every_native_notice_family_opens_the_same_way() {
         for family in every_family() {
             assert!(
-                family.starts_with("view: "),
-                "a family a user's own filetype or filename can spell must still be \
-                 recognisable as view's: {family:?}"
+                family.starts_with(char::is_uppercase),
+                "a family opens the sentence its notice is: {family:?}"
             );
             assert!(
                 family.ends_with(' '),
@@ -3688,8 +3679,8 @@ mod tests {
             let Some((identity, _)) = needle.split_once(" is drawing over") else {
                 continue;
             };
-            let identity = identity.strip_prefix("view: ").unwrap_or(identity);
-            let family = if identity == "a plugin" {
+            let identity = identity.strip_prefix("The plugin ").unwrap_or(identity);
+            let family = if identity == "A plugin" {
                 super::ANONYMOUS_FAMILY.to_string()
             } else {
                 super::family(Some(identity))
@@ -3799,7 +3790,7 @@ mod tests {
                 Taken::Key {
                     lhs: lhs.to_string(),
                     action: format!("{feature} {}", verb.replace('_', " ")),
-                    off_switch: "keys.profile = \"editor\"",
+                    off_switch: "[keys] profile = \"editor\"",
                 },
             ));
         }
@@ -3963,7 +3954,7 @@ mod tests {
         let standing = notices(&model);
         assert_eq!(standing.len(), 1, "{standing:?}");
         assert!(
-            standing[0].ends_with("\nStartup messages: :messages"),
+            standing[0].ends_with("\n:messages shows the startup messages."),
             "{standing:?}"
         );
     }
@@ -3986,11 +3977,11 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "view: your config also draws the message area (vim.notify). view draws it now.",
+                "Your config also draws the message area (vim.notify). This session draws it now.",
                 "Now drawing the status line and the tab line.",
                 "native.notifications = false, native.statusline = false and \
                  native.tabline = false give them back.",
-                "Startup messages: <leader>fm",
+                "<leader>fm shows the startup messages.",
             ]
         );
     }

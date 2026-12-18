@@ -40,8 +40,7 @@ pub(super) fn picker_preview_request(
 pub(super) fn notice_ai_disabled(model: &mut Model) -> Vec<Effect> {
     model.dirty = true;
     model.engine.record_native_notice(
-        "view: the AI agent panel is off. Turn it on with ai.enabled = true in view.toml"
-            .to_string(),
+        "The agent panel is off. Set [ai] enabled = true in view.toml.".to_string(),
         false,
     )
 }
@@ -1265,7 +1264,7 @@ pub(crate) const HISTORY_KEYS: &[(&str, &str)] = &[
     ("<End>", "select the oldest entry"),
     (
         "y",
-        "copy the selected entry verbatim, to the system clipboard and over OSC 52",
+        "copy the selected entry verbatim, to the system clipboard and to the terminal",
     ),
     (
         "d",
@@ -1437,18 +1436,18 @@ const COPY_REGISTER: char = '+';
 /// recorded under. Pinned as a constant because
 /// `surface_conflict`'s own collision walk ranges over it beside every
 /// other family in the crate.
-pub(super) const CLIPBOARD_NOTICE_FAMILY: &str = "view: no system clipboard ";
+pub(super) const CLIPBOARD_NOTICE_FAMILY: &str = "No system clipboard ";
 
 /// What the user is told, once, when a copy could not reach a system
 /// clipboard. Opens with its own family, as `is_standing_native_notice`'s
 /// `starts_with` withdrawal requires, and says where the copy did go rather
 /// than only where it did not.
-const CLIPBOARD_UNAVAILABLE: &str = "view: no system clipboard is reachable; copies went to \
-                                     view's own registers and to OSC 52.";
+const CLIPBOARD_UNAVAILABLE: &str = "No system clipboard is reachable; copies went to \
+                                     this session's own registers and to the terminal.";
 
 /// The opening every notice about a copy that never reached the terminal
 /// shares.
-pub(super) const TERMINAL_COPY_LOST_FAMILY: &str = "view: a copy of ";
+pub(super) const TERMINAL_COPY_LOST_FAMILY: &str = "A copy of ";
 
 /// Answers [`crate::msg::Msg::TerminalCopyLost`]: one notice naming the
 /// copy's size and never its text.

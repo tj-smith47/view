@@ -877,7 +877,7 @@ impl NativeSession {
         let (_, modifier_row, _) =
             profile::modifier_for(self.desktop_modifier_choice, model.caps.kitty_kbd);
         let text = format!(
-            "view: keys.profile = {}; keys.desktop_modifier = {modifier_row}",
+            "The keys follow [keys] profile = {} and [keys] desktop_modifier = {modifier_row}.",
             view_native::config::profile_report_value(self.live_profile(model), marker)
         );
         model.engine.record_native_notice(text, false)
@@ -1757,7 +1757,7 @@ mod tests {
         );
         let raised = format!("{:?}", m.engine.messages.entries);
         assert!(
-            raised.contains("DVR is off: set [dvr] enabled = true"),
+            raised.contains("The DVR is off. Set [dvr] enabled = true"),
             "{raised}"
         );
         assert!(m.dvr.scrub_frame().is_none());
@@ -1986,7 +1986,7 @@ mod tests {
         let (_dir, record) = scratch("held");
         let (shown, recorded) = launch(&record, &[], &["statusline"]);
         assert!(
-            shown.starts_with("view: your config also draws the status line (statusline)"),
+            shown.starts_with("Your config also draws the status line (statusline)"),
             "{shown:?}"
         );
         assert!(
@@ -2006,7 +2006,7 @@ mod tests {
     fn a_taken_key_records_what_the_box_names_once() {
         let (_dir, record) = scratch("key");
         let (shown, recorded) = launch(&record, &picker_key(), &[]);
-        assert!(shown.starts_with("view: now drawing "), "{shown:?}");
+        assert!(shown.starts_with("Now drawing "), "{shown:?}");
         assert!(shown.contains("Now mapping <leader>ff"), "{shown:?}");
         let both = sorted(drawing_keys().into_iter().chain([PICKER_KEY.into()]));
         assert_eq!(recorded, both);
@@ -2026,10 +2026,7 @@ mod tests {
         assert_eq!((shown.as_str(), recorded.len()), ("", 0));
 
         let (shown, recorded) = launch(&record, &[], &["statusline"]);
-        assert!(
-            shown.starts_with("view: your config also draws "),
-            "{shown:?}"
-        );
+        assert!(shown.starts_with("Your config also draws "), "{shown:?}");
         assert!(
             shown.contains("Now drawing ") && shown.contains("the tab line"),
             "{shown:?}"
@@ -2052,10 +2049,7 @@ mod tests {
         assert_eq!(recorded, [PICKER_KEY]);
 
         let (shown, recorded) = launch(&record, &picker_key(), &["statusline"]);
-        assert!(
-            shown.starts_with("view: your config also draws "),
-            "{shown:?}"
-        );
+        assert!(shown.starts_with("Your config also draws "), "{shown:?}");
         assert!(
             shown.contains("Now drawing ") && shown.contains("the tab line"),
             "{shown:?}"
@@ -3338,7 +3332,7 @@ composer_newline = \"<A-x>\"
         );
         let raised = format!("{:?}", m.engine.messages.entries);
         assert!(
-            raised.contains("keys.profile") && raised.contains("keys.desktop_modifier"),
+            raised.contains("[keys] profile") && raised.contains("[keys] desktop_modifier"),
             "the report path must record the profile and modifier: {raised}"
         );
         assert!(

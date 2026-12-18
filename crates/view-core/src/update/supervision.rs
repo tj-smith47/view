@@ -330,11 +330,14 @@ pub(super) fn lost_notice(names: &[String], swap_off: bool) -> String {
         ("its", "swap file")
     };
     let mut notice = format!(
-        "view: {} reopened from disk; {its} unsaved changes had no {files}",
+        "Reopened {} from disk; {its} unsaved changes had no {files}",
         names.join(", ")
     );
     if swap_off {
         notice.push_str(" (swapfile is off)");
+    }
+    notice.push('.');
+    if swap_off {
         notice.push_str(&super::surface_conflict::keeps(
             &["swapfile on in your config"],
             "unsaved changes through a restart",

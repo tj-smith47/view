@@ -1,5 +1,6 @@
-//! The one shape view leaves in when it refuses to start, or when the
-//! editor cannot run: the line `view: <sentence>` on stderr and a status.
+//! The one shape every line view prints to the shell has: `view: ` and a
+//! lower-case sentence with no full stop, on stderr. A refusal is that line
+//! and an exit status; [`say`] prints one and carries on.
 
 /// A refusal, printed by [`exit`](Self::exit) alone as the one line
 /// `view: <sentence>`. It carries no `std::error::Error`, so no `?` can
@@ -33,6 +34,7 @@ impl Refusal {
             }
             out.push_str(line);
         }
+        view_core::voice::assert_shell(&out);
         out
     }
 
@@ -43,9 +45,15 @@ impl Refusal {
 
     /// Prints the refusal to stderr and exits with `code`.
     pub(crate) fn exit_with(self, code: i32) -> ! {
-        eprintln!("{}", self.line());
+        say(&self.0);
         std::process::exit(code)
     }
+}
+
+/// Prints `sentence` to stderr as the line `view: <sentence>`, the one
+/// printer every line view writes to the shell leaves through.
+pub(crate) fn say(sentence: &str) {
+    eprintln!("{}", Refusal::new(sentence).line());
 }
 
 /// `text` without the `view: ` it may open with.

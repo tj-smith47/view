@@ -114,7 +114,8 @@ fn a_usage_line_names_the_words_each_form_takes() {
     let doctor = feature_usage("doctor");
     assert!(
         doctor.contains(
-            "open, config, engine, terminal, features, ai, media, browser, remote, variables"
+            "`open`, `config`, `engine`, `terminal`, `features`, `ai`, `media`, `browser`, \
+             `remote`, `variables`"
         ),
         "{doctor}"
     );

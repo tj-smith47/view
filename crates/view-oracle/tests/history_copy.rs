@@ -55,7 +55,7 @@ const SETTLE: Duration = Duration::from_secs(5);
 /// Gated with its only consumer, the linux-only headless row: elsewhere it
 /// is dead code, and `-D warnings` makes that a build break.
 #[cfg(target_os = "linux")]
-const NOTICE_OPENING: &str = "view: no system";
+const NOTICE_OPENING: &str = "No system";
 
 /// Whether some line of `screen`'s contents is the selected history row
 /// (`> ` plus whatever the overlay drew, a timestamp among it) naming

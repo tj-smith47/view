@@ -110,7 +110,7 @@ pub(crate) fn answer(call: BrowserCall, loop_tx: Option<LoopSender>) -> Option<M
                 Err(err) => {
                     return Some(Msg::BrowserEnded {
                         generation,
-                        reason: format!("view: the browser could not start a thread: {err}"),
+                        reason: format!("The browser could not start a thread: {err}."),
                     })
                 }
             }
@@ -210,10 +210,10 @@ pub(crate) fn detection_in(
 
 /// What the tile says in place of starting a browser when `detection`
 /// found none it can run.
-pub(crate) fn refusal(detection: &Detection) -> String {
+#[cfg(unix)]
+pub(crate) fn unavailable_notice(detection: &Detection) -> String {
     view_native::browser::detect::notice(detection).unwrap_or_else(|| {
-        "view: no Chromium-family browser found. Install chromium or set [browser] binary"
-            .to_owned()
+        "No Chromium-family browser found. Install chromium or set [browser] binary.".to_owned()
     })
 }
 
@@ -240,10 +240,10 @@ fn find() -> Result<run::Launch, String> {
     let (configured, profile) = CONFIG.get().cloned().unwrap_or_default();
     let detection = detection(configured.as_deref());
     let Detection::Found { path, confinement } = detection else {
-        return Err(refusal(&detection));
+        return Err(unavailable_notice(&detection));
     };
     let state = view_native::paths::state_dir().ok_or_else(|| {
-        "view: the browser has no folder for its profile; set XDG_STATE_HOME or HOME".to_owned()
+        "The browser has no folder for its profile. Set XDG_STATE_HOME or HOME.".to_owned()
     })?;
     Ok(run::Launch {
         binary: path,

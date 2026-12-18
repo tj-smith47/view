@@ -344,11 +344,11 @@ struct KeptSwaps {
 /// A notice for each unsaved text a failed branch could not give back.
 fn lost_text(kept: &KeptSwaps) -> Vec<String> {
     let unlisted = kept.unlisted.iter().map(|why| {
-        format!("view: DVR could not list the swap files: {why}, so unsaved text may be lost")
+        format!("DVR could not list the swap files: {why}, so unsaved text may be lost.")
     });
     let failed = kept.failed.iter().map(|swap| {
         format!(
-            "view: DVR could not copy the swap file {}, so its unsaved text is lost",
+            "DVR could not copy the swap file {}, so its unsaved text is lost.",
             swap.display()
         )
     });
@@ -2229,7 +2229,7 @@ mod tests {
         );
         let told = format!("{:?}", rig.model.engine.messages.entries);
         assert!(
-            told.contains("do nothing until the branch's replay finishes; press it again after"),
+            told.contains("do nothing until the branch's replay finishes. Press it again after."),
             "{told}"
         );
         rig.settle(

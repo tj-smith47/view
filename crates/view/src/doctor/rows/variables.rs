@@ -10,7 +10,7 @@ use super::{row, tilde};
 
 /// What a set variable that view's own tests read says to do.
 const INTERNAL_HINT: &str =
-    "view sets this for a process it starts, or its own tests and benchmarks read it. Unset it";
+    "view sets this for a process it starts, or its own tests and benchmarks read it; unset it";
 
 /// Every variable view reads when `every`, and otherwise the ones this
 /// process carries that a person's setup gave view: a variable every login
@@ -23,8 +23,8 @@ pub(super) fn section(facts: &Facts, every: bool, named: &dyn Fn(&str) -> bool) 
     for variable in &facts.variables {
         if let State::Unread(nearest) = &variable.state {
             let hint = match nearest {
-                Some(name) => format!("Rename it to {name}, or unset it"),
-                None => "Unset it".to_owned(),
+                Some(name) => format!("rename it to {name}, or unset it"),
+                None => "unset it".to_owned(),
             };
             rows.push(row(Verdict::Warn, variable.name.clone(), "read by nothing").hinted(hint));
             continue;
@@ -209,11 +209,11 @@ mod tests {
             assert_eq!(moved.value, "read by nothing");
             assert_eq!(
                 moved.hint.as_deref(),
-                Some("Rename it to VIEW_KEYS_DESKTOP_WINDOW_FOCUS_LEFT, or unset it")
+                Some("rename it to VIEW_KEYS_DESKTOP_WINDOW_FOCUS_LEFT, or unset it")
             );
             let unknown = labelled(rows, "VIEW_ZZZ");
             assert_eq!(unknown.verdict, Some(Verdict::Warn));
-            assert_eq!(unknown.hint.as_deref(), Some("Unset it"));
+            assert_eq!(unknown.hint.as_deref(), Some("unset it"));
         }
     }
 

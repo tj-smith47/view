@@ -29,7 +29,7 @@ pub(crate) const KEY_LOG_KEYS: &[(&str, &str)] = &[
     ("<End>", "select the oldest mapping"),
     (
         "y",
-        "copy the selected row, to the system clipboard and over OSC 52",
+        "copy the selected row, to the system clipboard and to the terminal",
     ),
     ("<Esc>", "close the log"),
 ];

@@ -133,8 +133,8 @@ pub(super) fn far(
     let mut shown = spec.clone();
     let mut hidden = false;
     for opt in &mut shown.extra_ssh_opts {
-        if let Some(key) = runs_a_command(opt) {
-            *opt = format!("{key}=...");
+        if let Some(masked) = crate::remote_target::masked_ssh_opt(opt) {
+            *opt = masked;
             hidden = true;
         }
     }
@@ -157,36 +157,6 @@ pub(super) fn far(
         answer,
         took,
     }
-}
-
-/// The ssh options whose value is a command line or an environment, either
-/// of which can hold a credential, in the lower case `ssh_config` keys
-/// match in.
-const COMMAND_OPTIONS: [&str; 5] = [
-    "proxycommand",
-    "localcommand",
-    "remotecommand",
-    "knownhostscommand",
-    "setenv",
-];
-
-/// The key of the ssh option `opt`, `Key=value` or `Key value`, when its
-/// value is hidden: one of [`COMMAND_OPTIONS`], or a `Match` holding
-/// `exec`. ssh reads a keyword or an argument written in double quotes as
-/// the bare word, so each is compared without them.
-fn runs_a_command(opt: &str) -> Option<&str> {
-    let split = |c: char| c == '=' || c.is_whitespace();
-    let mut words = opt
-        .split(split)
-        .filter(|word| !word.is_empty())
-        .map(|word| word.trim_matches('"'));
-    let key = words.next().unwrap_or_default();
-    let command = COMMAND_OPTIONS
-        .iter()
-        .any(|named| key.eq_ignore_ascii_case(named));
-    let match_exec =
-        key.eq_ignore_ascii_case("match") && words.any(|word| word.eq_ignore_ascii_case("exec"));
-    (command || match_exec).then_some(key)
 }
 
 /// What the host `spec` names answers, within `bound`, when its editor is

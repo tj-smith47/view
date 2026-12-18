@@ -23,11 +23,11 @@ mod variables;
 
 /// What the row of a notice that names no remedy says to do about it,
 /// after the notice itself.
-const NOTICE_HINT: &str = "Change or remove the setting it names";
+const NOTICE_HINT: &str = "change or remove the setting it names";
 
 /// What the level row says to do when the level may be wrong.
 const TIER_HINT: &str =
-    "If the level is wrong, name it with --tier full, --tier standard or --tier basic";
+    "if the level is wrong, name it with --tier full, --tier standard or --tier basic";
 
 /// What the Try line under a session's report names, the checks a session
 /// leaves to the report run from a shell.
@@ -112,7 +112,7 @@ pub(crate) fn report(facts: &Facts, part: Option<Part>) -> Report {
 /// The sentence under the first section printing a line with an ssh option
 /// shown as `KEY=...`.
 const HIDDEN_OPTION: &str =
-    "An --ssh-opt that runs a command is shown as KEY=...: put your own value there.";
+    "an --ssh-opt that runs a command is shown as KEY=..., so put your own value there";
 
 /// Notes [`HIDDEN_OPTION`] under the first of `sections` printing a line
 /// that carries a hidden ssh option.
@@ -126,7 +126,7 @@ fn say_hidden_options_once(sections: &mut [Section]) {
     };
     if let Some(section) = sections.iter_mut().find(|section| carries(section)) {
         section.note = Some(match section.note.take() {
-            Some(note) => format!("{note} {HIDDEN_OPTION}"),
+            Some(note) => format!("{note}; {HIDDEN_OPTION}"),
             None => HIDDEN_OPTION.to_owned(),
         });
     }
@@ -162,9 +162,11 @@ fn names(row: &Row, name: &str) -> bool {
 
 /// A row observed with `verdict`, carrying no source and no hint.
 fn row(verdict: Verdict, label: impl Into<String>, value: impl Into<String>) -> Row {
+    let value = value.into();
+    view_core::voice::assert_doctor(&value);
     Row {
         label: label.into(),
-        value: value.into(),
+        value,
         source: None,
         hint: None,
         command: None,
@@ -184,8 +186,10 @@ impl Row {
 
     /// The row with `hint` under it.
     fn hinted(self, hint: impl Into<String>) -> Self {
+        let hint = hint.into();
+        view_core::voice::assert_doctor(&hint);
         Self {
-            hint: Some(hint.into()),
+            hint: Some(hint),
             ..self
         }
     }
@@ -335,9 +339,10 @@ fn config(facts: &Facts, every: bool) -> Section {
     }));
     rows.extend(config.notices.iter().map(|notice| {
         // a notice in the shell-line shape carries no remedy of its own
-        let hint = match notice.strip_prefix("view: ") {
-            Some(sentence) => format!("{}. {NOTICE_HINT}", sentence.trim_end_matches('.')),
-            None => notice.trim_end_matches('.').to_owned(),
+        let hint = if notice.starts_with("view: ") {
+            format!("{}; {NOTICE_HINT}", view_core::voice::clause(notice))
+        } else {
+            view_core::voice::clause(notice)
         };
         row(Verdict::Warn, "notice", "").hinted(hint)
     }));
@@ -499,14 +504,14 @@ fn missing_editor(facts: &Facts, engine: &EngineFacts, program: &str) -> Row {
     match engine.chosen {
         Chosen::Named(Source::Flag) => missing
             .hinted(format!(
-                "--nvim-bin {names}. Correct {what}, or leave it out to run nvim from PATH:"
+                "--nvim-bin {names}; correct {what}, or leave it out to run nvim from PATH:"
             ))
             .run("view doctor"),
         Chosen::Named(Source::Env) => {
             let variable = layer("engine.nvim_bin", Source::Env);
             missing
                 .hinted(format!(
-                    "{variable} {names}. Correct {what}, or unset it to run nvim from PATH:"
+                    "{variable} {names}; correct {what}, or unset it to run nvim from PATH:"
                 ))
                 .run(unset_line(&variable))
         }
@@ -516,18 +521,18 @@ fn missing_editor(facts: &Facts, engine: &EngineFacts, program: &str) -> Row {
                 _ => String::new(),
             };
             missing.hinted(format!(
-                "[engine] nvim_bin{file} {names}. Correct {what}, or remove the line to run \
+                "[engine] nvim_bin{file} {names}; correct {what}, or remove the line to run \
                  nvim from PATH"
             ))
         }
         Chosen::Bundled => missing
             .hinted(
-                "the editor view ships beside itself is missing. Reinstall view, or run nvim \
+                "the editor view ships beside itself is missing; reinstall view, or run nvim \
                  from PATH:",
             )
             .run("view --nvim-bin nvim"),
         Chosen::Path | Chosen::Named(_) => missing.hinted(format!(
-            "no editor ships beside view and there is no nvim on PATH. Install Neovim {pin} \
+            "no editor ships beside view and there is no nvim on PATH; install nvim {pin} \
              and put it on PATH, or name an editor with --nvim-bin"
         )),
     }
@@ -549,7 +554,7 @@ fn version_row(
         ),
         Ok(version) => {
             let dev = if version.prerelease {
-                "a development build is a version of its own. "
+                "a development build is a version of its own; "
             } else {
                 ""
             };
@@ -585,7 +590,7 @@ fn version_row(
             };
             row(Verdict::Problem, "version", value)
                 .hinted(format!(
-                    "{}. See whether it starts on its own:",
+                    "{}; see whether it starts on its own:",
                     failure.error
                 ))
                 .run(local_line(&[program.to_owned(), "--version".to_owned()]))
@@ -634,17 +639,17 @@ fn terminal(terminal: &TerminalFacts) -> Section {
         Asked::NoTerminal => Row {
             verdict: Some(Verdict::Note),
             ..level
-                .hinted("this run has no terminal to ask. Run view doctor in the terminal you use")
+                .hinted("this run has no terminal to ask; run view doctor in the terminal you use")
         },
         Asked::Failed(error) => Row {
             verdict: Some(Verdict::Warn),
-            ..level.hinted(format!("asking the terminal failed: {error}. {TIER_HINT}"))
+            ..level.hinted(format!("asking the terminal failed: {error}; {TIER_HINT}"))
         },
         Asked::Answered if terminal.source == CapsSource::Assumed => Row {
             verdict: Some(Verdict::Warn),
             ..level
                 .from(terminal.source_label.clone())
-                .hinted(format!("this terminal cannot be asked here. {TIER_HINT}"))
+                .hinted(format!("this terminal cannot be asked here; {TIER_HINT}"))
         },
         Asked::Answered => level.from(terminal.source_label.clone()),
     };
@@ -736,7 +741,7 @@ fn features(facts: &Facts) -> Section {
         .map(|feature| {
             format!(
                 "to give a feature back to your plugins, write native.<name> = false at the \
-                 top of view.toml, above any [table] line. For example: {}",
+                 top of view.toml, above any [table] line, for example {}",
                 feature.off_switch
             )
         });
@@ -1191,7 +1196,7 @@ pub(crate) mod tests {
             features.note.as_deref(),
             Some(
                 "to give a feature back to your plugins, write native.<name> = false at the \
-                 top of view.toml, above any [table] line. For example: native.picker = false"
+                 top of view.toml, above any [table] line, for example native.picker = false"
             )
         );
         for feature in registry::features() {
@@ -1259,7 +1264,7 @@ pub(crate) mod tests {
         assert_eq!(level.verdict, Some(Verdict::Note));
         assert_eq!(
             level.hint.as_deref(),
-            Some("this run has no terminal to ask. Run view doctor in the terminal you use")
+            Some("this run has no terminal to ask; run view doctor in the terminal you use")
         );
         let printed = text(&report);
         for never in ["no answer", "assumed", "LC_ALL", "COLORTERM"] {
@@ -1276,7 +1281,7 @@ pub(crate) mod tests {
         assert_eq!(level.verdict, Some(Verdict::Warn));
         let hint = level.hint.as_deref().unwrap();
         assert!(
-            hint.starts_with("asking the terminal failed: Bad file descriptor (os error 9)."),
+            hint.starts_with("asking the terminal failed: Bad file descriptor (os error 9);"),
             "{hint}"
         );
         assert!(!hint.contains("no terminal"), "{hint}");
@@ -1384,7 +1389,7 @@ pub(crate) mod tests {
         assert_eq!(
             flag.hint.as_deref(),
             Some(
-                "--nvim-bin names a file that is not there. Correct the path, or leave it out \
+                "--nvim-bin names a file that is not there; correct the path, or leave it out \
                  to run nvim from PATH:"
             )
         );
@@ -1394,7 +1399,7 @@ pub(crate) mod tests {
             bare.hint
                 .as_deref()
                 .unwrap()
-                .starts_with("--nvim-bin names no program on PATH."),
+                .starts_with("--nvim-bin names no program on PATH;"),
             "{bare:?}"
         );
         let env = missing(Chosen::Named(Source::Env), "/opt/nvim");
@@ -1402,7 +1407,7 @@ pub(crate) mod tests {
             env.hint
                 .as_deref()
                 .unwrap()
-                .starts_with("VIEW_ENGINE_NVIM_BIN names a file that is not there."),
+                .starts_with("VIEW_ENGINE_NVIM_BIN names a file that is not there;"),
             "{env:?}"
         );
         assert_eq!(
@@ -1415,7 +1420,7 @@ pub(crate) mod tests {
         let file = missing(Chosen::Named(Source::File), "/opt/nvim");
         assert!(
             file.hint.as_deref().unwrap().starts_with(
-                "[engine] nvim_bin in ~/.config/view/view.toml names a file that is not there."
+                "[engine] nvim_bin in ~/.config/view/view.toml names a file that is not there;"
             ),
             "{file:?}"
         );
@@ -1427,7 +1432,7 @@ pub(crate) mod tests {
             path.hint
                 .as_deref()
                 .unwrap()
-                .contains("Install Neovim v0.12.4"),
+                .contains("install nvim v0.12.4 and put it on PATH"),
             "{path:?}"
         );
         for row in [flag, bare, env, file, bundled, path] {
@@ -1455,11 +1460,11 @@ pub(crate) mod tests {
         let silent = failed_start(true, "no response to nvim_get_api_info within 5s");
         assert_eq!(silent.verdict, Some(Verdict::Problem));
         assert_eq!(silent.value, "the editor did not answer");
-        let closed = failed_start(false, "engine connection closed");
+        let closed = failed_start(false, "the connection to the editor closed");
         assert_eq!(closed.value, "could not be started");
         assert_eq!(
             closed.hint.as_deref(),
-            Some("engine connection closed. See whether it starts on its own:")
+            Some("the connection to the editor closed; see whether it starts on its own:")
         );
         assert_eq!(
             closed.command.as_deref(),
@@ -1585,8 +1590,8 @@ pub(crate) mod tests {
         assert_eq!(
             row.hint.as_deref(),
             Some(
-                "[media] mode = loud is not auto, pane or window. It answers from the layer \
-                 below it this session. Change or remove the setting it names"
+                "[media] mode = loud is not auto, pane or window; it answers from the layer \
+                 below it this session; change or remove the setting it names"
             )
         );
         let mut remedied = sample();
@@ -1601,8 +1606,8 @@ pub(crate) mod tests {
         assert_eq!(
             row.hint.as_deref(),
             Some(
-                "The pill names your tabpages this session, because [native] tabline_shows is \
-                 neither \"tabs\" nor \"buffers\". Set [native] tabline_shows to \"tabs\" or \
+                "the pill names your tabpages this session, because [native] tabline_shows is \
+                 neither \"tabs\" nor \"buffers\"; set [native] tabline_shows to \"tabs\" or \
                  \"buffers\""
             ),
             "a notice that ends on its own remedy is given no second one"
@@ -1628,7 +1633,7 @@ pub(crate) mod tests {
             syntax: false,
         };
         config.config.ai_error = Some("bad [ai]".to_owned());
-        config.config.notices = vec!["view: a notice".to_owned()];
+        config.config.notices = vec!["view: a notice was raised".to_owned()];
         config.terminal = TerminalFacts {
             asked: Asked::Answered,
             caps: TermCaps::from_probe(false, false, false),
@@ -2190,7 +2195,7 @@ Features
   ok       palette        on                                    default
   ok       tabline        on (follows ui.panes)                 default
            to give a feature back to your plugins, write native.<name> = false
-           at the top of view.toml, above any [table] line. For example:
+           at the top of view.toml, above any [table] line, for example
            native.picker = false
 
 AI
@@ -2256,7 +2261,7 @@ Features
   ok       palette        on                     default           predicted
   ok       tabline        on (follows ui.panes)  default           predicted
            to give a feature back to your plugins, write native.<name> = false
-           at the top of view.toml, above any [table] line. For example:
+           at the top of view.toml, above any [table] line, for example
            native.picker = false
 
 AI
@@ -2275,7 +2280,7 @@ Media
   ok       video     half blocks                                    predicted
   note     sound     pulse,alsa,oss,jack,sndio,sdl,openal  default
            no PipeWire server is running, so the player tries these outputs in
-           order. If you hear nothing, name yours in view.toml:
+           order; if you hear nothing, name yours in view.toml:
              [media] audio_output = "pulse"
 
 Browser

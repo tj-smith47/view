@@ -1003,7 +1003,9 @@ fn a_recovered_engine_says_so_and_clears_nvims_report_with_no_keypress() {
     // the scratch file is named `smoke-<pid>-<id>.txt`, so the notice is read
     // up to the part of the name every scratch file shares
     let notice = view_core::native::supervision::swap_recovery_notice(&["smoke-".to_string()])
-        .expect("a recovery of one swap file is worth a notice");
+        .expect("a recovery of one swap file is worth a notice")
+        .trim_end_matches('.')
+        .to_owned();
     let settled = session.wait_for_screen(Duration::from_secs(30), |screen| {
         let text = screen.contents();
         text.contains(UNSAVED)
@@ -1126,10 +1128,7 @@ fn a_restart_with_no_swap_left_comes_up_on_the_file_and_takes_the_users_keys() {
          so {NO_SWAP_TO_RECOVER:?} must be nowhere on screen:\n{screen}"
     );
     let notice = view_core::native::supervision::swap_recovery_failure_notice("", true);
-    let named = notice
-        .split_once(" --")
-        .map(|(said, _)| said.to_string())
-        .unwrap_or(notice);
+    let named = said_part(&notice);
     assert!(
         !screen.contains(&named),
         "a recovery that was never attempted must not be reported as failed \
@@ -1466,7 +1465,9 @@ fn a_restart_whose_file_moved_under_the_swap_recovers_the_work_and_keeps_the_war
     assert!(kill_status.success(), "kill -KILL {killed} failed");
 
     let named = view_core::native::supervision::swap_recovery_notice(&["smoke-".to_string()])
-        .expect("a recovery of one swap file is worth a notice");
+        .expect("a recovery of one swap file is worth a notice")
+        .trim_end_matches('.')
+        .to_owned();
     let failed =
         said_part(&view_core::native::supervision::swap_recovery_failure_notice("", false));
     let (settled, claimed) = watch_screen(
@@ -1807,21 +1808,21 @@ const CHANGED_UNDER_SWAP: &str = "E308";
 /// appears -- the harm they guard is not silence, it is a session announcing
 /// work that is gone.
 #[cfg(target_os = "linux")]
-const RECOVERED_WORK: &str = "unsaved changes recovered";
+const RECOVERED_WORK: &str = "Unsaved changes recovered";
 
 /// The part every failure, damage and warning wording shares, for a test
 /// whose claim is that none of them was raised.
 #[cfg(target_os = "linux")]
-const SAID_RECOVERY: &str = "swap recovery";
+const SAID_RECOVERY: &str = "Swap recovery";
 
 /// What a notice says before it starts quoting the engine, so a test can
 /// assert view's own wording without pinning an error text view did not
 /// write.
 #[cfg(target_os = "linux")]
 fn said_part(notice: &str) -> String {
-    notice
-        .split_once(" --")
-        .map_or_else(|| notice.to_string(), |(said, _)| said.to_string())
+    let said = notice.split_once(" --").map_or(notice, |(said, _)| said);
+    said.split_once(". ")
+        .map_or_else(|| said.to_string(), |(first, _)| format!("{first}."))
 }
 
 /// Samples the screen until `settled` holds or `timeout` elapses, answering
@@ -2297,7 +2298,7 @@ fn a_native_notice_expires_on_its_own_after_the_idle_timeout_same_as_a_wire_toas
 
     session.send(b"\x1b:View\r").unwrap();
     assert!(
-        session.wait_for("needs a feature and a verb", Duration::from_secs(5)),
+        session.wait_for("needs a feature", Duration::from_secs(5)),
         "screen never showed the native invoke notice; last screen:\n{}",
         session.screen()
     );
@@ -2312,7 +2313,7 @@ fn a_native_notice_expires_on_its_own_after_the_idle_timeout_same_as_a_wire_toas
     );
     assert!(
         session.wait_for_screen(margin, |screen| {
-            !screen.contents().contains("needs a feature and a verb")
+            !screen.contents().contains("needs a feature")
         }),
         "native notice never expired while the editor sat idle; last screen:\n{}",
         session.screen()
@@ -3356,7 +3357,7 @@ fn a_terminal_under_the_engines_minimum_reports_the_geometry_it_was_clamped_to()
     // the whole notice, both readings and its tense: the entry is read back
     // after the widen, where a present-tense claim about how the grid paints
     // would have stopped being true
-    let notice = "terminal reported 5x40 at start, below the minimum; grid laid out at 12x40";
+    let notice = "The terminal reported 5x40 at start, below the minimum, so the screen is laid out at 12x40.";
     session.send(b"\x1b:View notifications history\r").unwrap();
     let shown = session
         .resize_until(120, 30, Duration::from_secs(15), |s| {
@@ -3724,7 +3725,7 @@ fn a_pre_attach_key_overflow_notice_expires_after_attach_the_same_idle_wait_a_wi
     }
 
     assert!(
-        session.wait_for("startup key buffer full", Duration::from_secs(2)),
+        session.wait_for("Startup key buffer full", Duration::from_secs(2)),
         "the pre-attach overflow notice never reached the screen; last screen:\n{}",
         session.screen()
     );
@@ -3741,7 +3742,7 @@ fn a_pre_attach_key_overflow_notice_expires_after_attach_the_same_idle_wait_a_wi
     let margin = view_core::native::toast::TRANSIENT_TOAST_TIMEOUT + Duration::from_secs(6);
     assert!(
         session.wait_for_screen(margin, |screen| {
-            !screen.contents().contains("startup key buffer full")
+            !screen.contents().contains("Startup key buffer full")
         }),
         "the pre-attach overflow notice never expired after attach; last screen:\n{}",
         session.screen()

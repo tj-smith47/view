@@ -46,12 +46,12 @@ const KEY_RING_CAPACITY: usize = 64;
 /// writing the next count. Both halves of the line are built from it, so the
 /// prefix the withdrawal matches on cannot drift from the prefix the notice
 /// carries.
-const KEY_OVERFLOW_FAMILY: &str = "view: startup key buffer full";
+const KEY_OVERFLOW_FAMILY: &str = "Startup key buffer full";
 
 /// The line the pre-attach window raises once the engine has taken longer
 /// than [`SLOW_ATTACH_AFTER`] to attach, and the family the cutover
 /// withdraws by.
-const SLOW_ATTACH_FAMILY: &str = "view: starting nvim";
+const SLOW_ATTACH_FAMILY: &str = "Starting the editor";
 
 /// How long the engine may take to attach before the wait is worth saying
 /// out loud. Under it nothing is said at all: an attach that lands inside
@@ -851,7 +851,11 @@ impl PreAttach {
                 if self.ring.push(key) {
                     self.dropped = self.dropped.saturating_add(1);
                     let dropped = self.dropped;
-                    let plural = if dropped == 1 { "" } else { "s" };
+                    let (plural, was) = if dropped == 1 {
+                        ("", "was")
+                    } else {
+                        ("s", "were")
+                    };
                     // through the family mechanism rather than
                     // `replace_last`: the line this count means to overwrite
                     // is the one it wrote itself, and nvim's `replace_last`
@@ -859,11 +863,14 @@ impl PreAttach {
                     // a native line it either finds nothing and stacks one
                     // entry per dropped keystroke, or finds whichever native
                     // line happens to stand last and destroys it
-                    self.toast_effects
-                        .extend(model.engine.record_native_notice_once(
-                            KEY_OVERFLOW_FAMILY,
-                            format!("{KEY_OVERFLOW_FAMILY}, dropped {dropped} keystroke{plural}"),
-                        ));
+                    let text = format!(
+                        "{KEY_OVERFLOW_FAMILY}, so {dropped} keystroke{plural} {was} dropped."
+                    );
+                    self.toast_effects.extend(
+                        model
+                            .engine
+                            .record_native_notice_once(KEY_OVERFLOW_FAMILY, text),
+                    );
                     repaint(model);
                 }
                 false
@@ -1746,7 +1753,9 @@ mod tests {
             .collect();
         assert_eq!(
             lines,
-            vec![format!("{KEY_OVERFLOW_FAMILY}, dropped 2 keystrokes")],
+            vec![format!(
+                "{KEY_OVERFLOW_FAMILY}, so 2 keystrokes were dropped."
+            )],
             "two evictions must leave one line carrying the later count"
         );
         // each update supersedes the previous line's timer rather than

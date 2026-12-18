@@ -926,7 +926,7 @@ pub(super) fn no_target_notice(model: &mut Model, verb: &str) -> Vec<Effect> {
     model.dirty = true;
     model
         .engine
-        .record_native_notice(format!("view: window {verb} has nothing to act on"), false)
+        .record_native_notice(format!("Window {verb} has nothing to act on."), false)
 }
 
 /// `Msg::FeatureInvoke { feature: "window", verb: "new" }`: splits the

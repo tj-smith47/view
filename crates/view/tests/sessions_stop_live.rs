@@ -60,7 +60,7 @@ fn kill_without_force_never_signals_a_server_slow_to_quit() {
     assert_eq!(ran.code, Some(1), "stderr: {}", ran.err);
     assert_eq!(
         ran.err,
-        "view: session 'notes' is still running. Use --force to kill it.\n"
+        "view: session 'notes' is still running. Use --force to kill it\n"
     );
     assert!(
         eventually(|| !running_process(pid)),
@@ -134,7 +134,7 @@ fn a_forced_kill_of_a_silent_server_with_no_pid_file_says_so() {
     let ran = view.run_cli(&["--kill", "notes", "--force"]);
     assert_refused(
         &ran,
-        "session 'notes' does not answer and has no pid file to kill it by.",
+        "session 'notes' does not answer and has no pid file to kill it by",
     );
     assert!(running_process(pid), "a kill with no pid file signalled");
 }

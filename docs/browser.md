@@ -84,7 +84,7 @@ In normal mode:
 | `H` | go back a page |
 | `L` | go forward a page |
 | `r` | load the page again |
-| `yy` | copy the page's address, to the system clipboard and over OSC 52 |
+| `yy` | copy the page's address, to the system clipboard and to the terminal |
 | `q` | close the browser |
 | `<Esc>` | close the browser, or in a window of its own go back to the window you came from |
 
@@ -131,9 +131,9 @@ in the page get none; click those with the mouse.
 
 | notice | when |
 | --- | --- |
-| `view: no link, button or field is on screen to label` | the page has nothing on screen to label |
-| `view: the page could not be looked at for links to label` | the page did not answer the request for its links |
-| `view: that label's element is gone or covered; nothing was clicked` | the element went away, left the screen or was covered before the click |
+| `No link, button or field is on screen to label.` | the page has nothing on screen to label |
+| `The page could not be looked at for links to label.` | the page did not answer the request for its links |
+| `That label's element is gone or covered; nothing was clicked.` | the element went away, left the screen or was covered before the click |
 
 ## Mouse and wheel
 
@@ -264,16 +264,16 @@ The tile closes and a notice says why. The notices you can meet:
 
 | notice | what to do |
 | --- | --- |
-| `view: the browser is off; set [browser] enabled = true in view.toml to use it` | set `[browser] enabled = true` |
-| `view: no Chromium-family browser found (searched ...). Install chromium or set [browser] binary` | install one, or name yours in `[browser] binary` |
-| `view: [browser] binary is ..., which is no program view can run. ...` | fix the path or name |
-| `view: Chromium will not run sandboxed as root, and view will not turn its sandbox off. ...` | run view as a normal user |
-| `view: the browser tile is not available on Windows yet` | use Linux or macOS |
-| `view: the browser has no folder for its profile; set XDG_STATE_HOME or HOME` | set either variable |
-| `view: the browser's profile ... is in use by the browser of another view. ...` | close that view's browser tile |
-| `view: the browser at ... closed its debugging pipe before answering. ...` | name a current Chromium-family browser in `[browser] binary` |
-| `view: the page crashed; open it again with o` | open the page again |
-| `view: the browser stopped (exit code N)` | the browser exited on its own |
+| `The browser is off. To use it, set [browser] enabled = true in view.toml.` | set `[browser] enabled = true` |
+| `No Chromium-family browser found (searched ...). Install chromium or set [browser] binary.` | install one, or name yours in `[browser] binary` |
+| `[browser] binary is ..., which is no program view can run. ...` | fix the path or name |
+| `Chromium will not run sandboxed as root, and view will not turn its sandbox off. ...` | run view as a normal user |
+| `The browser tile is not available on Windows yet.` | use Linux or macOS |
+| `The browser has no folder for its profile. Set XDG_STATE_HOME or HOME.` | set either variable |
+| `The browser's profile ... is in use by the browser of another view. ...` | close that view's browser tile |
+| `The browser at ... closed its debugging pipe before answering. ...` | name a current Chromium-family browser in `[browser] binary` |
+| `The page crashed. Open it again with o.` | open the page again |
+| `The browser stopped (exit code N).` | the browser exited on its own |
 
 ## Limits today
 

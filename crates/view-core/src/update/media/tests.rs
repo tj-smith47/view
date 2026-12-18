@@ -201,7 +201,7 @@ fn pane_mode_without_the_pane_lends_the_terminal_with_one_notice() {
     assert!(media(&m).is_none());
     assert_eq!(
         notices(&m),
-        ["in-pane playback needs libmpv; playing full screen (set [media] mode)"]
+        ["Playing media inside a pane needs libmpv, which is not installed. The media plays full screen. Set [media] mode to choose."]
     );
 }
 
@@ -562,7 +562,7 @@ fn media_ended_closes_the_tile_and_notices_a_failure() {
         !stops(&effects, generation),
         "a run already over was stopped"
     );
-    assert_eq!(notices(&m), ["the media player did not start: no libmpv"]);
+    assert_eq!(notices(&m), ["The media player did not start: no libmpv."]);
 
     // a run that played to its end closes the tile and says nothing
     let mut m = model(MediaMode::Pane, true);
@@ -891,7 +891,7 @@ fn the_pane_unavailable_notice_stands_once_however_often_audio_plays() {
     assert!(lends(&effects), "{effects:?}");
     assert_eq!(
         notices(&m),
-        ["in-pane playback needs libmpv; playing full screen (set [media] mode)"]
+        ["Playing media inside a pane needs libmpv, which is not installed. The media plays full screen. Set [media] mode to choose."]
     );
 }
 
@@ -1274,8 +1274,8 @@ fn a_libmpv_that_does_not_load_hands_the_run_to_the_full_screen_player() {
         assert_eq!(lent, [paths], "{mode:?}");
         let said = match mode {
             MediaMode::Pane => vec![
-                "in-pane playback needs libmpv, and it did not load (wrong ELF class); \
-                 playing full screen (set [media] mode)"
+                "Playing media inside a pane needs libmpv, which did not load (wrong ELF class). \
+                 The media plays full screen. Set [media] mode to choose."
                     .to_string(),
             ],
             _ => Vec::new(),

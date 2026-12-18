@@ -545,8 +545,8 @@ mod tests {
             );
             if !found {
                 assert_eq!(
-                    crate::browser::refusal(&doctor),
-                    crate::browser::refusal(&tile)
+                    crate::browser::unavailable_notice(&doctor),
+                    crate::browser::unavailable_notice(&tile)
                 );
             }
         }

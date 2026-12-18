@@ -66,7 +66,7 @@ pub(super) fn on_colorscheme_missing(model: &mut Model, name: &str) -> Vec<Effec
     model.engine.record_native_notice(
         format!(
             "The editor cannot find the colorscheme {name} that [ui] theme names, so view's \
-             chrome follows the colorscheme your own config ends on this session. Set [ui] \
+             colors follow the colorscheme your own config ends on this session. Set [ui] \
              theme to an installed colorscheme."
         ),
         false,

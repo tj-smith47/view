@@ -522,14 +522,14 @@ fn a_far_create_or_delete_answer_rescans_the_far_tree_or_says_it_failed() {
                 generation: 0,
                 ok: false,
             },
-            "view: create failed (already exists?)",
+            "Create failed (already exists?).",
         ),
         (
             Msg::TreeDeleteFileResult {
                 generation: 0,
                 ok: false,
             },
-            "view: delete failed",
+            "Delete failed.",
         ),
     ];
     for (msg, words) in failed {

@@ -143,6 +143,38 @@ const REFUSED_IN_HOST: &str = "'`\"$\\;&<>|(){}";
 /// The characters OpenSSH refuses in a user name given on its command line.
 const REFUSED_IN_USER: &str = "'`\";&<>|(){}";
 
+/// The ssh options whose value is a command line or an environment, either
+/// of which can hold a credential, in the lower case `ssh_config` keys
+/// match in.
+const COMMAND_OPTIONS: [&str; 5] = [
+    "proxycommand",
+    "localcommand",
+    "remotecommand",
+    "knownhostscommand",
+    "setenv",
+];
+
+/// The ssh option `opt`, `Key=value` or `Key value`, as `Key=...` when its
+/// value can hold a credential: one of [`COMMAND_OPTIONS`], or a `Match`
+/// holding `exec`. `view doctor` and the note a detached session leaves
+/// both print an option through this. ssh reads a keyword or an argument
+/// written in double quotes as the bare word, so each is compared without
+/// them.
+pub(crate) fn masked_ssh_opt(opt: &str) -> Option<String> {
+    let split = |c: char| c == '=' || c.is_whitespace();
+    let mut words = opt
+        .split(split)
+        .filter(|word| !word.is_empty())
+        .map(|word| word.trim_matches('"'));
+    let key = words.next().unwrap_or_default();
+    let command = COMMAND_OPTIONS
+        .iter()
+        .any(|named| key.eq_ignore_ascii_case(named));
+    let match_exec =
+        key.eq_ignore_ascii_case("match") && words.any(|word| word.eq_ignore_ascii_case("exec"));
+    (command || match_exec).then(|| format!("{key}=..."))
+}
+
 /// Refuses a `--remote` value whose destination ssh would not take as one:
 /// an empty one, one the client reads as its own option, and one holding a
 /// character OpenSSH refuses in a user or host name given on its command

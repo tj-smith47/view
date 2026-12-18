@@ -1246,7 +1246,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             // nothing updated.
             if timed_out {
                 effects.extend(model.engine.record_native_notice(
-                    "view: git status timed out; tree decorations may be stale".to_string(),
+                    "Git status timed out; tree decorations may be stale.".to_string(),
                     false,
                 ));
             }
@@ -1265,7 +1265,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.dirty = true;
             if !ok {
                 return model.engine.record_native_notice(
-                    "view: rename failed (destination exists?)".to_string(),
+                    "Rename failed (destination exists?).".to_string(),
                     false,
                 );
             }
@@ -1313,7 +1313,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             if !is_single_plain_component {
                 return model
                     .engine
-                    .record_native_notice(format!("view: invalid file name {name:?}"), false);
+                    .record_native_notice(format!("Invalid file name {name:?}."), false);
             }
             vec![tree_far::create(t, &name)]
         }
@@ -1352,7 +1352,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             if !is_single_plain_component {
                 return model
                     .engine
-                    .record_native_notice(format!("view: invalid file name {new_name:?}"), false);
+                    .record_native_notice(format!("Invalid file name {new_name:?}."), false);
             }
             let Some(new_path) = tree_far::renamed(t, &old_path, &new_name) else {
                 return Vec::new();
@@ -1372,9 +1372,10 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.dirty = true;
             match outcome {
                 DeleteConfirmOutcome::Declined => Vec::new(),
-                DeleteConfirmOutcome::BufferOpen => model
-                    .engine
-                    .record_native_notice("view: buffer open. Close it first".to_string(), false),
+                DeleteConfirmOutcome::BufferOpen => model.engine.record_native_notice(
+                    "That file is open in a buffer. Close it first.".to_string(),
+                    false,
+                ),
                 DeleteConfirmOutcome::Confirmed => {
                     let Some(t) = model.tree_mut() else {
                         return Vec::new();
@@ -1393,10 +1394,9 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         Msg::TreeCreateFileResult { generation: _, ok } => {
             model.dirty = true;
             if !ok {
-                return model.engine.record_native_notice(
-                    "view: create failed (already exists?)".to_string(),
-                    false,
-                );
+                return model
+                    .engine
+                    .record_native_notice("Create failed (already exists?).".to_string(), false);
             }
             let Some(t) = model.tree_mut() else {
                 return Vec::new();
@@ -1409,7 +1409,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             if !ok {
                 return model
                     .engine
-                    .record_native_notice("view: delete failed".to_string(), false);
+                    .record_native_notice("Delete failed.".to_string(), false);
             }
             let Some(t) = model.tree_mut() else {
                 return Vec::new();
@@ -1457,7 +1457,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             } else {
                 model.dirty = true;
                 model.engine.record_native_notice(
-                    "view: AI agent access is not enabled for this project. Invoke :View ai again to be asked".to_string(),
+                    "AI agent access is not enabled for this project. Run :View ai again to be asked.".to_string(),
                     false,
                 )
             }

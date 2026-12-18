@@ -381,7 +381,7 @@ pub trait EngineOps {
     ) -> Result<(), EngineError>;
     /// Takes the review's decoration and its keys back off `buf` (see
     /// `RpcCall::ReviewClear`).
-    fn review_clear(&self, buf: BufferHandle, keys: &[String]) -> Result<(), EngineError>;
+    fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError>;
     /// Fits the review legend drawn in `buf` to each window's width again
     /// (see `RpcCall::ReviewRefit`). Fire-and-forget.
     fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError>;
@@ -789,8 +789,8 @@ impl EngineOps for EngineHandle {
     ) -> Result<(), EngineError> {
         self.review_show(buf, marks, cursor_row, focus, open_target, keys)
     }
-    fn review_clear(&self, buf: BufferHandle, keys: &[String]) -> Result<(), EngineError> {
-        self.review_clear(buf, keys)
+    fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
+        self.review_clear(buf)
     }
     fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
         self.review_refit(buf)
@@ -1162,8 +1162,8 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
     ) -> Result<(), EngineError> {
         (**self).review_show(buf, marks, cursor_row, focus, open_target, keys)
     }
-    fn review_clear(&self, buf: BufferHandle, keys: &[String]) -> Result<(), EngineError> {
-        (**self).review_clear(buf, keys)
+    fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
+        (**self).review_clear(buf)
     }
     fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
         (**self).review_refit(buf)
@@ -1639,7 +1639,7 @@ impl EngineOps for FakeOps {
             marks.len()
         ))
     }
-    fn review_clear(&self, buf: BufferHandle, _keys: &[String]) -> Result<(), EngineError> {
+    fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
         self.record(format!("review_clear({})", buf.0))
     }
     fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
@@ -2065,7 +2065,7 @@ impl EngineOps for SlowOps {
     ) -> Result<(), EngineError> {
         Ok(())
     }
-    fn review_clear(&self, _buf: BufferHandle, _keys: &[String]) -> Result<(), EngineError> {
+    fn review_clear(&self, _buf: BufferHandle) -> Result<(), EngineError> {
         Ok(())
     }
     fn review_refit(&self, _buf: BufferHandle) -> Result<(), EngineError> {

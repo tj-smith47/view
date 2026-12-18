@@ -5,13 +5,13 @@ use crate::msg::Effect;
 
 /// The opening every background-failure notice shares, so a later failure
 /// replaces the standing one.
-pub(super) const BACKGROUND_FAILURE_FAMILY: &str = "view: a background task stopped ";
+pub(super) const BACKGROUND_FAILURE_FAMILY: &str = "A background task stopped ";
 
 /// Why the session ended when the keyboard reader did.
-const INPUT_LOST: &str = "the keyboard reader stopped, so the session ended";
+const INPUT_LOST: &str = "the keyboard reader stopped, so this session ended";
 
 /// What the user is told when the timer thread cannot start.
-pub(super) const TIMER_UNAVAILABLE: &str = "view: the timer could not start, so notices \
+pub(super) const TIMER_UNAVAILABLE: &str = "The timer could not start, so notices \
      will not leave on their own and key sequences will not time out this session. Restart \
      view to get them back.";
 
@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(
             notice_lines(&m),
             [
-                "view: a background task stopped after an internal error (view-picker). \
+                "A background task stopped after an internal error (view-picker). \
               The details are in /state/view/panics.log."
             ]
         );
@@ -103,7 +103,7 @@ mod tests {
         );
         assert_eq!(
             notice_lines(&m),
-            ["view: a background task stopped after an internal error (image-decode)."]
+            ["A background task stopped after an internal error (image-decode)."]
         );
     }
 

@@ -1,10 +1,10 @@
                                                                                 
  + left.rs ---------------------------+ + right.rs ---------------------------+ 
  |left                                | |+-----------------------------------+| 
- |                                    | ||view: your config also draws the   || 
- |                                    | ||message area (vim.notify), the     || 
- |                                    | ||status line (statusline) and the   || 
- |                                    | ||tab line (tabline). view draws them|| 
+ |                                    | ||Your config also draws the message || 
+ |                                    | ||area (vim.notify), the status line || 
+ |                                    | ||(statusline) and the tab line      || 
+ |                                    | ||(tabline). This session draws them || 
  |                                    | ||now.                               || 
  |                                    | ||Now drawing the picker.            || 
  |                                    | ||Now mapping <leader>ff to picker   || 
@@ -14,10 +14,10 @@
  |                                    | ||native.notifications = false,      || 
  |                                    | ||native.statusline = false,         || 
  |                                    | ||native.tabline = false,            || 
- |                                    | ||native.picker = false and          || 
- |                                    | ||keys.profile = "editor" give them  || 
- |                                    | ||back.                              || 
- |                                    | ||Startup messages: <leader>fm       || 
+ |                                    | ||native.picker = false and [keys]   || 
+ |                                    | ||profile = "editor" give them back. || 
+ |                                    | ||<leader>fm shows the startup       || 
+ |                                    | ||messages.                          || 
  |                                    | |+-----------------------------------+| 
  |                                    | |                                     | 
  + -- INSERT -- 1:1 ------------------+ + E 1 2:1 ----------------------------+ 

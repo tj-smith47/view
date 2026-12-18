@@ -99,27 +99,27 @@ impl DvrIoReply {
         Some(match self {
             // the frames a clip left out are on its bar while it is shown
             Self::DiskChecked { .. } | Self::ClipLoaded { .. } | Self::Branching => return None,
-            Self::Exported { path, cut: 0 } => format!("view: DVR clip written: {path}"),
+            Self::Exported { path, cut: 0 } => format!("DVR clip written: {path}."),
             Self::Exported { path, cut } => format!(
-                "view: DVR clip written: {path} ({cut} symbols cut to {CLIP_FIELD_MAX} bytes)"
+                "DVR clip written: {path} ({cut} symbols cut to {CLIP_FIELD_MAX} bytes)."
             ),
             Self::Refused(why) => match why {
-                ExportRefusal::NoFrame => "view: DVR has no frame to export yet",
+                ExportRefusal::NoFrame => "DVR has no frame to export yet.",
                 ExportRefusal::Busy => {
-                    "view: DVR export busy: the last clip is still being written"
+                    "DVR export is busy: the last clip is still being written."
                 }
                 ExportRefusal::Queued => {
-                    "view: DVR export busy: file work is queued, try again in a moment"
+                    "DVR export is busy with queued file work. Try again in a moment."
                 }
                 ExportRefusal::OverBudget => {
-                    "view: DVR cannot export: no room to copy the newest frames: raise [dvr] max_mb"
+                    "DVR cannot export, because there is no room to copy the newest frames. Raise [dvr] max_mb."
                 }
                 ExportRefusal::NoWriter => {
-                    "view: DVR cannot export: its file thread is not running"
+                    "DVR cannot export, because its file writer is not running."
                 }
             }
             .to_owned(),
-            Self::Failed { verb, reason } => format!("view: DVR {verb} failed: {reason}"),
+            Self::Failed { verb, reason } => format!("DVR {verb} failed: {reason}."),
         })
     }
 }
@@ -418,7 +418,7 @@ impl BranchPhase {
         match self {
             Self::Starting => "starting the editor",
             Self::Replaying => "replaying the recorded input",
-            Self::Dropped => "the replay was dropped · starting the editor",
+            Self::Dropped => "starting the editor without the replay",
         }
     }
 }

@@ -604,6 +604,9 @@ impl Messages {
         content: Vec<(u64, String)>,
         replace_last: bool,
     ) -> MessageId {
+        if MessageEntry::is_native_kind(&kind) {
+            assert_notice(&content);
+        }
         let id = MessageId(self.next_message_id);
         // saturating rather than wrapping: an id that stops advancing at
         // `u64::MAX` collides only with entries nothing is still waiting on,
@@ -1160,6 +1163,7 @@ impl Messages {
         };
         if let Some(raised) = self.entries.iter_mut().find(|e| e.condition) {
             let content = vec![(0, text.to_string())];
+            assert_notice(&content);
             if raised.content == content {
                 return false;
             }
@@ -1419,6 +1423,19 @@ pub(super) fn is_standing_native_notice(entry: &MessageEntry, prefix: &str) -> b
 
 mod cover_hold;
 
+/// Holds view's own notice to the shape `view_core::voice::editor` grades,
+/// in a debug build: the one place a notice enters what a person sees.
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+fn assert_notice(content: &[(u64, String)]) {
+    #[cfg(debug_assertions)]
+    crate::voice::assert_editor(
+        &content
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect::<String>(),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1445,7 +1462,7 @@ mod tests {
             ..Messages::default()
         };
         let _ = messages.set_foreign_notifier(true);
-        messages.push_native("spoken".to_string(), false);
+        messages.push_native("Spoken.".to_string(), false);
         messages.push("echomsg".to_string(), vec![(0, "shown".into())], false);
         let _ = messages.arm_top_slot();
         assert!(messages.armed_slot.is_some(), "the drawn toast is armed");
@@ -1457,17 +1474,17 @@ mod tests {
     #[test]
     fn an_edited_condition_is_wrapped_from_its_new_text() {
         let mut messages = Messages::default();
-        let _ = messages.set_native_condition(Some("short"));
+        let _ = messages.set_native_condition(Some("Short."));
         messages.rewrap(14);
-        let _ = messages.set_native_condition(Some("written to the file you opened"));
+        let _ = messages.set_native_condition(Some("Written to the file you opened."));
         messages.rewrap(14);
         let condition = messages.entries.iter().find(|e| e.condition);
         assert_eq!(
             condition.map(|e| e.wrapped(14).into_owned()),
             Some(vec![
-                "written to".to_string(),
+                "Written to".to_string(),
                 "the file you".into(),
-                "opened".into()
+                "opened.".into()
             ])
         );
     }
@@ -1560,7 +1577,7 @@ mod tests {
         ];
         for (kind, level) in cases {
             let mut messages = Messages::default();
-            messages.push(kind.to_string(), vec![(0, "x".into())], false);
+            messages.push(kind.to_string(), vec![(0, "X.".into())], false);
             let boxes = messages.visible_toasts_in(8, 40);
             let role = boxes[0][0][0].role;
             assert_eq!(role.notice_level(), level, "{kind:?}");

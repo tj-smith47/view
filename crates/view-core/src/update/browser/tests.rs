@@ -506,7 +506,7 @@ fn a_stale_frame_is_dropped() {
         &mut m,
         Msg::BrowserEnded {
             generation: first,
-            reason: "view: old".to_owned(),
+            reason: "Old.".to_owned(),
         },
     );
     assert!(browser(&m).is_some());
@@ -515,7 +515,7 @@ fn a_stale_frame_is_dropped() {
             m,
             Msg::BrowserEnded {
                 generation: second,
-                reason: "view: no Chromium-family browser found".to_owned(),
+                reason: "No Chromium-family browser found.".to_owned(),
             },
         )
     };
@@ -1186,7 +1186,7 @@ fn ended_on_a_windowed_tile_closes_its_window() {
         &mut m,
         Msg::BrowserEnded {
             generation,
-            reason: "view: gone".to_owned(),
+            reason: "Gone.".to_owned(),
         },
     );
     assert!(
@@ -1380,7 +1380,7 @@ fn a_page_with_nothing_to_label_leaves_hint_mode_and_says_so() {
     let _ = hinted(&mut m, Vec::new());
     assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
     assert!(
-        notices(&m).iter().any(|n| n.contains("no link")),
+        notices(&m).iter().any(|n| n.contains("No link")),
         "{:?}",
         notices(&m)
     );
@@ -1524,7 +1524,7 @@ fn a_page_that_could_not_be_looked_at_says_so_apart_from_an_empty_one() {
         said.iter().any(|n| n.contains("could not be looked at")),
         "{said:?}"
     );
-    assert!(!said.iter().any(|n| n.contains("no link")), "{said:?}");
+    assert!(!said.iter().any(|n| n.contains("No link")), "{said:?}");
 }
 
 #[test]
@@ -1582,7 +1582,7 @@ fn only_labels_the_tile_can_draw_click_and_none_drawn_says_so() {
     );
     assert_eq!(browser(&m).unwrap().mode(), BrowseMode::Normal);
     assert!(
-        notices(&m).iter().any(|n| n.contains("no link")),
+        notices(&m).iter().any(|n| n.contains("No link")),
         "{:?}",
         notices(&m)
     );

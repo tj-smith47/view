@@ -87,6 +87,10 @@ fn push_section(out: &mut String, section: &Section) {
             .filter_map(|row| row.source.as_ref()),
     );
     for row in &section.rows {
+        view_core::voice::assert_doctor(&row.value);
+        row.hint
+            .iter()
+            .for_each(|hint| view_core::voice::assert_doctor(hint));
         let mut line = match row.verdict {
             Some(verdict) => format!("  {}  ", pad(mark(verdict), MARK_WIDTH)),
             None => " ".repeat(indent),
@@ -124,6 +128,7 @@ fn push_section(out: &mut String, section: &Section) {
         }
     }
     if let Some(note) = &section.note {
+        view_core::voice::assert_doctor(note);
         push_wrapped(out, note, indent);
     }
 }
@@ -271,7 +276,7 @@ mod tests {
         );
         let missing = Row {
             hint: Some(
-                "--nvim-bin names a file that is not there. Correct the path, or leave it out \
+                "--nvim-bin names a file that is not there; correct the path, or leave it out \
                  to run nvim from PATH:"
                     .to_owned(),
             ),
@@ -283,7 +288,7 @@ mod tests {
             out[4..7],
             [
                 format!(
-                    "{indent}--nvim-bin names a file that is not there. Correct the path, or leave"
+                    "{indent}--nvim-bin names a file that is not there; correct the path, or leave"
                 ),
                 format!("{indent}it out to run nvim from PATH:"),
                 format!("{indent}  {long}"),

@@ -173,7 +173,7 @@ pub fn report(
     out
 }
 
-/// The switch that gives `lhs` back: `ai.fleet = false` for the key of a
+/// The switch that gives `lhs` back: `[ai] fleet = false` for the key of a
 /// verb that exists only while the fleet is on, else `off_switch`, the
 /// feature's own.
 fn reverses(feature: &str, lhs: &str, off_switch: &'static str) -> &'static str {
@@ -330,7 +330,7 @@ mod tests {
             Taken::Key {
                 lhs: "<D-Left>".to_string(),
                 action: "window focus left".to_string(),
-                off_switch: "keys.profile = \"editor\"",
+                off_switch: "[keys] profile = \"editor\"",
             }
         );
     }
@@ -472,9 +472,9 @@ mod tests {
     #[test]
     fn a_claimed_fleet_key_names_the_fleet_switch() {
         for (lhs, action, off_switch) in [
-            ("<leader>aa", "ai agents", "ai.fleet = false"),
-            ("<leader>an", "ai new", "ai.fleet = false"),
-            ("<leader>ai", "ai toggle", "ai.enabled = false"),
+            ("<leader>aa", "ai agents", "[ai] fleet = false"),
+            ("<leader>an", "ai new", "[ai] fleet = false"),
+            ("<leader>ai", "ai toggle", "[ai] enabled = false"),
         ] {
             let report = report(&[], &[claim("ai", lhs, true)], registry::features());
             assert_eq!(
@@ -509,7 +509,7 @@ mod tests {
             Taken::Key {
                 lhs: "<leader>ai".to_string(),
                 action: "ai toggle".to_string(),
-                off_switch: "ai.enabled = false",
+                off_switch: "[ai] enabled = false",
             }
         );
     }

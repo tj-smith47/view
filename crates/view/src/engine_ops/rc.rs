@@ -336,8 +336,8 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     ) -> Result<(), EngineError> {
         (**self).review_show(buf, marks, cursor_row, focus, open_target, keys)
     }
-    fn review_clear(&self, buf: BufferHandle, keys: &[String]) -> Result<(), EngineError> {
-        (**self).review_clear(buf, keys)
+    fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
+        (**self).review_clear(buf)
     }
     fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
         (**self).review_refit(buf)

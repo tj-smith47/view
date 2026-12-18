@@ -28,7 +28,7 @@ mod io;
 
 /// What view says when the ring could not keep a frame, once until it keeps
 /// one again.
-const REFUSED: &str = "view: DVR is skipping frames it has no room for: raise [dvr] max_mb";
+const REFUSED: &str = "DVR is skipping frames it has no room for. Raise [dvr] max_mb.";
 
 /// The painted frames and the clock they are dated by.
 pub(crate) struct DvrLoop {
@@ -142,7 +142,7 @@ impl DvrLoop {
             return None;
         }
         Some(format!(
-            "view: DVR clip {} was not finished when view quit",
+            "the DVR clip {} was not finished when this session quit",
             pending.path.display()
         ))
     }
@@ -865,7 +865,7 @@ mod tests {
             painted,
             Some((
                 5,
-                "DVR  -0.4s of 2.0s  the replay was dropped · starting the editor · 2 keys waiting"
+                "DVR  -0.4s of 2.0s  starting the editor without the replay · 2 keys waiting"
                     .to_owned()
             )),
             "the bar says the replay was dropped"
@@ -1020,7 +1020,7 @@ mod tests {
         dvr.io = Some(io);
         // a send that waited on the blocked thread would never return here
         export(&mut model, &mut dvr, "a.vdvr");
-        assert_eq!(told(&model, "export busy: file work is queued"), 1);
+        assert_eq!(told(&model, "export is busy with queued file work"), 1);
         assert_eq!(
             Arc::strong_count(&dvr.exporting),
             1,
@@ -1029,8 +1029,8 @@ mod tests {
         // a clip still being written refuses the next export in its own words
         let writing = Arc::clone(&dvr.exporting);
         export(&mut model, &mut dvr, "b.vdvr");
-        assert_eq!(told(&model, "export busy: the last clip"), 1);
-        assert_eq!(told(&model, "export busy"), 2);
+        assert_eq!(told(&model, "export is busy: the last clip"), 1);
+        assert_eq!(told(&model, "export is busy"), 2);
         drop(writing);
         drop(gate);
     }
@@ -1066,7 +1066,7 @@ mod tests {
         assert_eq!(
             dvr.finish(),
             Some(format!(
-                "view: DVR clip {} was not finished when view quit",
+                "the DVR clip {} was not finished when this session quit",
                 path.display()
             ))
         );
@@ -1241,7 +1241,7 @@ mod tests {
         let mut model = Model::with_term_size(80, 24);
         let mut dvr = recorded(&mut model);
         export(&mut model, &mut dvr, "a.vdvr");
-        assert_eq!(told(&model, "file thread is not running"), 1);
+        assert_eq!(told(&model, "file writer is not running"), 1);
     }
 
     #[test]
@@ -1489,7 +1489,7 @@ mod tests {
         read.recv().unwrap();
         verb(&mut model, &mut dvr, "play /w/b.vdvr");
         assert_eq!(
-            told(&model, "play busy: /w/a.vdvr is still being read"),
+            told(&model, "DVR play is busy: /w/a.vdvr is still being read."),
             1,
             "{:?}",
             model.engine.messages.entries

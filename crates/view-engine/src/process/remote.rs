@@ -722,7 +722,7 @@ mod tests {
             text.push(b'\n');
         }
         let hash = view_core::hash::fnv1a(&text);
-        assert_eq!((text.len(), hash), (84_093, 0x9bc4_a924_7e8c_9a44));
+        assert_eq!((text.len(), hash), (84_083, 0x07ec_7356_9240_cb26));
     }
 
     /// A remote launch from Windows that carries a startup chunk is refused

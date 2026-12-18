@@ -274,7 +274,10 @@ fn agents_is_refused_when_the_fleet_is_off() {
 
     let _ = update(&mut m, ai_agents());
 
-    assert_eq!(last_notice(&m), "Agent list is off: set [ai] fleet = true");
+    assert_eq!(
+        last_notice(&m),
+        "The agent list is off. Set [ai] fleet = true in view.toml."
+    );
     assert!(m.dirty);
     assert_eq!(fleet_state_of(&m), before);
     assert_eq!(m.fleet().list_selected(), None);
@@ -479,7 +482,7 @@ fn a_parked_agent_that_starts_waiting_raises_one_notice_and_repaints() {
 
     assert!(m.dirty);
     assert_eq!(m.engine.messages.entries.len(), before + 1);
-    assert_eq!(last_notice(&m), "Agent 1 is waiting on you");
+    assert_eq!(last_notice(&m), "Agent 1 is waiting on you.");
     let _ = update(&mut m, from_agent(AgentId::FIRST, chunk("still asking")));
     assert_eq!(
         m.engine.messages.entries.len(),
@@ -497,7 +500,7 @@ fn a_parked_agent_that_crashes_raises_one_notice() {
     let _ = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
 
     assert_eq!(m.engine.messages.entries.len(), before + 1);
-    assert_eq!(last_notice(&m), "Agent 1 crashed: agent exited");
+    assert_eq!(last_notice(&m), "Agent 1 crashed: agent exited.");
 }
 
 #[test]
@@ -508,7 +511,7 @@ fn a_parked_agent_that_never_started_raises_only_the_start_failure() {
     let _ = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
 
     assert_eq!(m.engine.messages.entries.len(), before + 1);
-    assert!(last_notice(&m).starts_with("AI agent failed to start"));
+    assert!(last_notice(&m).starts_with("The AI agent failed to start"));
 }
 
 #[test]
@@ -800,7 +803,7 @@ fn a_parked_agent_that_crashes_with_its_review_open_raises_one_notice() {
         AgentAttention::Blocked
     );
     assert_eq!(m.engine.messages.entries.len(), before + 1);
-    assert_eq!(last_notice(&m), "Agent 1 crashed: agent exited");
+    assert_eq!(last_notice(&m), "Agent 1 crashed: agent exited.");
     assert!(m.dirty);
 
     let _ = update(&mut m, from_agent(AgentId::FIRST, crash_event()));
@@ -1474,7 +1477,7 @@ fn reaching_an_agent_while_both_reviews_are_open_keeps_what_it_proposed() {
 
     assert_eq!(discarded(&effects), [], "{effects:?}");
     assert!(
-        last_notice(&m).ends_with("held.rs wait until a review closes"),
+        last_notice(&m).ends_with("held.rs wait until a review closes."),
         "{}",
         last_notice(&m)
     );
@@ -1632,7 +1635,7 @@ fn a_slot_freed_by_another_agents_crash_opens_the_held_proposal() {
 #[test]
 fn a_parked_agent_that_proposes_is_told_once_and_a_question_after_it_is_the_same_wait() {
     let mut m = listed_fleet();
-    let waiting = format!("Agent {} is waiting on you", AgentId::FIRST.shown());
+    let waiting = format!("Agent {} is waiting on you.", AgentId::FIRST.shown());
     let _ = update(&mut m, proposed(AgentId::FIRST, 4, HELD_FILE));
     assert_eq!(told(&m, &waiting), 1);
     let edge = listed_row(&m, AgentId::FIRST).edge;

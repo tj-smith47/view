@@ -285,9 +285,9 @@ fn write_refused_notice(
         FsError::PermissionDenied => "this project is not trusted".into(),
     };
     let after = if applied {
-        "The buffer holds the agent's text, and it is not saved"
+        "The buffer holds the agent's text, and it is not saved."
     } else {
-        "Nothing was saved"
+        "Nothing was saved."
     };
     model.dirty = true;
     model.engine.record_native_notice(

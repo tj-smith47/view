@@ -882,7 +882,10 @@ pub(super) fn takeover_error_text(error: &Value) -> String {
         other => other.as_str().map(str::to_owned),
     };
     let said = said.unwrap_or_else(|| format!("{error:?}"));
-    format!("view: the editor takeover did not run: {said}")
+    format!(
+        "This session could not take over the editor's messages: {}.",
+        said.trim_end_matches('.')
+    )
 }
 
 /// Decodes a buffer-list reply into each listed buffer's `bufnr` and

@@ -511,7 +511,7 @@ impl<E: EngineOps> Executor<E> {
                 let _ = toast_timer.try_send(Msg::AiFrom {
                     agent,
                     event: view_core::native::ai_event::AiEvent::SessionCrashed {
-                        message: "no AI worker wired for this command".to_string(),
+                        message: "the agent panel is not running".to_string(),
                     },
                 });
             }
@@ -812,7 +812,7 @@ impl<E: EngineOps> Executor<E> {
                     } => self
                         .ops
                         .review_show(buf, &marks, cursor_row, focus, open_target, &keys),
-                    RpcCall::ReviewClear { buf, keys } => self.ops.review_clear(buf, &keys),
+                    RpcCall::ReviewClear { buf } => self.ops.review_clear(buf),
                     RpcCall::ReviewRefit { buf } => self.ops.review_refit(buf),
                     // The second call whose outcome is not just ok-or-lost:
                     // a path the engine refuses outright (blank, relative,
@@ -1633,7 +1633,7 @@ mod tests {
         let after = std::time::Duration::from_secs(60);
         let generation = 4;
         let mut model = view_core::model::Model::new();
-        let _ = model.engine.record_native_notice("saved".into(), false);
+        let _ = model.engine.record_native_notice("Saved.".into(), false);
         let id = model.engine.messages.entries[0].id();
         let _ = executor.run(Effect::ScheduleToastExpiry { id, after });
         let _ = executor.run(Effect::ScheduleSequenceExpiry { after, generation });

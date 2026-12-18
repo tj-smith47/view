@@ -216,7 +216,7 @@ pub fn load(config_path: &Path, theme: Option<&str>) -> (Option<Theme>, Option<C
         return (
             None,
             Some(CacheDiagnostic::Unreadable(
-                "view: no XDG_STATE_HOME, HOME, or LOCALAPPDATA set; theme cache unavailable, using built-in defaults"
+                "No XDG_STATE_HOME, HOME, or LOCALAPPDATA set; theme cache unavailable, using built-in defaults."
                     .to_string(),
             )),
         );
@@ -279,7 +279,7 @@ pub(crate) fn load_from_path(path: &Path) -> (Option<Theme>, Option<CacheDiagnos
             return (
                 None,
                 Some(CacheDiagnostic::Missing(format!(
-                    "view: no theme cache at {} yet, using built-in defaults",
+                    "No theme cache at {} yet, using built-in defaults.",
                     path.display()
                 ))),
             );
@@ -288,7 +288,7 @@ pub(crate) fn load_from_path(path: &Path) -> (Option<Theme>, Option<CacheDiagnos
             return (
                 None,
                 Some(CacheDiagnostic::Unreadable(format!(
-                    "view: failed to read theme cache {}: {e}, using built-in defaults",
+                    "Failed to read theme cache {}: {e}, using built-in defaults.",
                     path.display()
                 ))),
             );
@@ -298,7 +298,7 @@ pub(crate) fn load_from_path(path: &Path) -> (Option<Theme>, Option<CacheDiagnos
         Ok(cached) if cached.schema_version > CACHE_SCHEMA_VERSION => (
             None,
             Some(CacheDiagnostic::Unreadable(format!(
-                "view: theme cache {} is schema v{}, newer than this build's v{CACHE_SCHEMA_VERSION}; using built-in defaults",
+                "Theme cache {} is schema v{}, newer than this build's v{CACHE_SCHEMA_VERSION}; using built-in defaults.",
                 path.display(),
                 cached.schema_version
             ))),
@@ -318,13 +318,13 @@ pub(crate) fn load_from_path(path: &Path) -> (Option<Theme>, Option<CacheDiagnos
                     if probe.schema_version > 0 && probe.schema_version < CACHE_SCHEMA_VERSION =>
                 {
                     format!(
-                        "view: theme cache {} is schema v{}, written before this build's v{CACHE_SCHEMA_VERSION}; using built-in defaults until this session stores its own",
+                        "Theme cache {} is schema v{}, written before this build's v{CACHE_SCHEMA_VERSION}; using built-in defaults until this session stores its own.",
                         path.display(),
                         probe.schema_version
                     )
                 }
                 _ => format!(
-                    "view: corrupt theme cache {}: {e}, using built-in defaults",
+                    "Corrupt theme cache {}: {e}, using built-in defaults.",
                     path.display()
                 ),
             };
@@ -333,21 +333,75 @@ pub(crate) fn load_from_path(path: &Path) -> (Option<Theme>, Option<CacheDiagnos
     }
 }
 
+/// Why the theme cache could not be written. The shell and the editor each
+/// state it in their own shape ([`Self::shell_line`], [`Self::notice`]).
+#[derive(Debug)]
+pub enum StoreFailure {
+    /// No state directory is set in the environment.
+    NoHome,
+    /// The cache's directory could not be created.
+    Directory(std::path::PathBuf, std::io::Error),
+    /// The theme could not be written out as TOML.
+    Serialize(toml::ser::Error),
+    /// The cache file could not be written.
+    Write(std::path::PathBuf, std::io::Error),
+}
+
+impl StoreFailure {
+    /// The failure as a line on the shell, without the `view: ` prefix.
+    #[must_use]
+    pub fn shell_line(&self) -> String {
+        match self {
+            Self::NoHome => "could not write the theme cache: no XDG_STATE_HOME, HOME or \
+                             LOCALAPPDATA is set"
+                .to_owned(),
+            Self::Directory(dir, e) => {
+                format!(
+                    "could not create the theme cache directory {}: {e}",
+                    dir.display()
+                )
+            }
+            Self::Serialize(e) => format!("could not write the theme cache: {e}"),
+            Self::Write(path, e) => {
+                format!("could not write the theme cache {}: {e}", path.display())
+            }
+        }
+    }
+
+    /// The failure as a notice inside the editor.
+    #[must_use]
+    pub fn notice(&self) -> String {
+        match self {
+            Self::NoHome => "The theme cache could not be written: no XDG_STATE_HOME, HOME or \
+                             LOCALAPPDATA is set."
+                .to_owned(),
+            Self::Directory(dir, e) => format!(
+                "The theme cache directory {} could not be created: {e}.",
+                dir.display()
+            ),
+            Self::Serialize(e) => format!("The theme cache could not be written: {e}."),
+            Self::Write(path, e) => {
+                format!(
+                    "The theme cache {} could not be written: {e}.",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
 /// Persists `theme` for `config_path` under the colorscheme `choice` names,
-/// returning a diagnostic on any
-/// failure (no state directory, a directory-creation error, a write error).
-/// Never printed here -- see [`load`]'s doc comment for why -- and
-/// otherwise ignored by every failure mode: a cache write is a best-effort
-/// convenience for the *next* startup, never something the current session
-/// should fail over.
-#[must_use]
-pub fn store(theme: Theme, config_path: &Path, choice: Option<&str>) -> Option<String> {
-    let Some(path) = cache_target(config_path, choice) else {
-        return Some(
-            "view: no XDG_STATE_HOME, HOME, or LOCALAPPDATA set; cannot cache theme for next startup"
-                .to_string(),
-        );
-    };
+/// returning why it could not on any failure. Never printed here -- see
+/// [`load`]'s doc comment for why -- and otherwise ignored by every failure
+/// mode: a cache write is a best-effort convenience for the *next*
+/// startup, never something the current session should fail over.
+///
+/// # Errors
+///
+/// [`StoreFailure`] when the state directory is unset, or the directory or
+/// the file cannot be written.
+pub fn store(theme: Theme, config_path: &Path, choice: Option<&str>) -> Result<(), StoreFailure> {
+    let path = cache_target(config_path, choice).ok_or(StoreFailure::NoHome)?;
     store_to_path(theme, &path)
 }
 
@@ -355,28 +409,14 @@ pub fn store(theme: Theme, config_path: &Path, choice: Option<&str>) -> Option<S
 /// see [`load_from_path`] for why the path-taking split exists. Public to
 /// this crate for the same reason as [`cache_target`]: a mid-session write
 /// already holds its resolved path and must not re-read the environment.
-#[must_use]
-pub(crate) fn store_to_path(theme: Theme, path: &Path) -> Option<String> {
+pub(crate) fn store_to_path(theme: Theme, path: &Path) -> Result<(), StoreFailure> {
     if let Some(parent) = path.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            return Some(format!(
-                "view: failed to create theme cache directory {}: {e}",
-                parent.display()
-            ));
-        }
+        std::fs::create_dir_all(parent)
+            .map_err(|e| StoreFailure::Directory(parent.to_owned(), e))?;
     }
     let cached: CachedTheme = theme.into();
-    let rendered = match toml::to_string_pretty(&cached) {
-        Ok(r) => r,
-        Err(e) => return Some(format!("view: failed to serialize theme cache: {e}")),
-    };
-    match std::fs::write(path, rendered) {
-        Ok(()) => None,
-        Err(e) => Some(format!(
-            "view: failed to write theme cache {}: {e}",
-            path.display()
-        )),
-    }
+    let rendered = toml::to_string_pretty(&cached).map_err(StoreFailure::Serialize)?;
+    std::fs::write(path, rendered).map_err(|e| StoreFailure::Write(path.to_owned(), e))
 }
 
 /// Highlight ids reserved for cache-seeded synthetic entries, chosen from
@@ -569,7 +609,7 @@ mod tests {
         // the frame the key change exists to prevent: what the derived run
         // left behind must not be what the named run paints from
         let previous = Theme::with_colors(Some(0x00_11_22), Some(0x33_44_55));
-        assert_eq!(store_to_path(previous, &derived), None);
+        assert!(store_to_path(previous, &derived).is_ok());
         let (hit, _) = load_from_path(&derived);
         assert_eq!(hit, Some(previous), "the run that wrote it still hits");
         let (miss, _) = load_from_path(&named);
@@ -585,7 +625,7 @@ mod tests {
         let dir = tmp_dir("roundtrip");
         let path = dir.join("theme.toml");
         let theme = Theme::with_colors(Some(0xABCDEF), Some(0x010203));
-        assert_eq!(store_to_path(theme, &path), None);
+        assert!(store_to_path(theme, &path).is_ok());
         let (loaded, _) = load_from_path(&path);
         assert_eq!(loaded, Some(theme));
         let _ = std::fs::remove_dir_all(&dir);
@@ -596,7 +636,7 @@ mod tests {
         let dir = tmp_dir("roundtrip-unset");
         let path = dir.join("theme.toml");
         let theme = Theme::default();
-        assert_eq!(store_to_path(theme, &path), None);
+        assert!(store_to_path(theme, &path).is_ok());
         let (loaded, _) = load_from_path(&path);
         assert_eq!(loaded, Some(theme));
         let _ = std::fs::remove_dir_all(&dir);
@@ -642,7 +682,7 @@ mod tests {
                 ..ResolvedStyle::default()
             },
         );
-        assert_eq!(store_to_path(theme, &path), None);
+        assert!(store_to_path(theme, &path).is_ok());
         let (loaded, _) = load_from_path(&path);
         assert_eq!(loaded, Some(theme));
         let _ = std::fs::remove_dir_all(&dir);
@@ -677,13 +717,13 @@ mod tests {
         let mut model = view_core::model::Model::with_term_size(80, 24);
         let _ = report(
             &mut model,
-            CacheDiagnostic::Missing("view: missing".to_string()),
+            CacheDiagnostic::Missing("The cache is missing.".to_string()),
         );
         assert_eq!(standing(&model), 0);
-        assert_eq!(history(&model), ["view: missing"]);
+        assert_eq!(history(&model), ["The cache is missing."]);
         let _ = report(
             &mut model,
-            CacheDiagnostic::Unreadable("view: corrupt".to_string()),
+            CacheDiagnostic::Unreadable("The cache is corrupt.".to_string()),
         );
         assert_eq!(standing(&model), 1);
     }
@@ -773,7 +813,7 @@ mod tests {
                 },
             );
         }
-        assert_eq!(store_to_path(theme, &path), None);
+        assert!(store_to_path(theme, &path).is_ok());
         let (loaded, _) = load_from_path(&path);
         let loaded = loaded.expect("a freshly stored cache must load");
         for group in ChromeGroup::ALL {
@@ -838,8 +878,8 @@ mod tests {
         let second_config = Path::new("/home/second/.config/view/view.toml");
         let first_theme = Theme::with_colors(Some(0x0A0A0A), Some(0x0B0B0B));
         let second_theme = Theme::with_colors(Some(0x0C0C0C), Some(0x0D0D0D));
-        assert_eq!(store(first_theme, first_config, None), None);
-        assert_eq!(store(second_theme, second_config, None), None);
+        assert!(store(first_theme, first_config, None).is_ok());
+        assert!(store(second_theme, second_config, None).is_ok());
         let (first_loaded, _) = load(first_config, None);
         let (second_loaded, _) = load(second_config, None);
         let cache_dir = view_native::paths::cache_dir(&dir);
@@ -888,7 +928,7 @@ mod tests {
         let dir = tmp_dir("nested");
         let path = dir.join("nested").join("dirs").join("theme.toml");
         let theme = Theme::with_colors(Some(1), Some(2));
-        assert_eq!(store_to_path(theme, &path), None);
+        assert!(store_to_path(theme, &path).is_ok());
         assert!(path.exists());
         let (loaded, _) = load_from_path(&path);
         assert_eq!(loaded, Some(theme));
@@ -1120,10 +1160,13 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
 
-        assert_eq!(store_notice, None, "a clean store must carry no diagnostic");
+        assert!(
+            store_notice.is_ok(),
+            "a clean store must carry no diagnostic"
+        );
         assert_eq!(loaded, Some(theme));
         assert_eq!(load_notice, None, "a clean hit must carry no diagnostic");
-        assert_eq!(named_store, None);
+        assert!(named_store.is_ok());
         assert_eq!(named_loaded, Some(named), "a named choice round-trips too");
         assert_eq!(
             crossed, None,

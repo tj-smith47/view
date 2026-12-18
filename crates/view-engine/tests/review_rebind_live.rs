@@ -128,8 +128,8 @@ impl Rig {
                 } => {
                     let _ = handle.review_show(buf, &marks, cursor_row, focus, open_target, &keys);
                 }
-                RpcCall::ReviewClear { buf, keys } => {
-                    let _ = handle.review_clear(buf, &keys);
+                RpcCall::ReviewClear { buf } => {
+                    let _ = handle.review_clear(buf);
                 }
                 RpcCall::ReleaseHidden { path } => {
                     let _ = handle.release_hidden(&path);

@@ -127,22 +127,23 @@ impl std::fmt::Display for UrlRefusal {
         match self {
             Self::Empty => write!(
                 f,
-                "view: the browser needs an address, as in :View browser open https://example.org"
+                "The browser needs an address. Type one after the command \
+                 (:View browser open https://example.org)."
             ),
             Self::ControlCharacter => write!(
                 f,
-                "view: the browser refused an address with a control character in it; type the \
-                 address again"
+                "The browser refused an address with a control character in it; type the \
+                 address again."
             ),
             Self::Scheme(scheme) => write!(
                 f,
-                "view: the browser opens http, https and {BLANK} addresses, and refuses {}:",
+                "The browser opens http, https and {BLANK} addresses, so it refused a {}: address.",
                 quoted(scheme)
             ),
             Self::Malformed { address, problem } => write!(
                 f,
-                "view: the browser cannot open {}: {problem}. Write the address as \
-                 https://host/path",
+                "The browser cannot open {}: {problem}. Write the address in full \
+                 (https://host/path).",
                 quoted(address)
             ),
         }
@@ -162,7 +163,7 @@ const CREDENTIALS: &str = "a user name or password stands before its host";
 const EMPTY_PORT: &str = "the colon after its host has no port after it";
 
 /// The problem an IPv6 address without its brackets is refused with.
-const BARE_IPV6: &str = "an IPv6 address goes in brackets, as in [::1]:8080";
+const BARE_IPV6: &str = "an IPv6 address goes in brackets ([::1]:8080)";
 
 /// Scheme words read as the scheme they name before a colon, even where
 /// only digits follow it, so `javascript:1` is refused as `javascript:`

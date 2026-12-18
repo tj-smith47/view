@@ -89,7 +89,7 @@ pub(crate) const BROWSER_KEYS: &[(&str, BrowserAction, &str)] = &[
     (
         "yy",
         BrowserAction::Yank,
-        "copy the page's address, to the system clipboard and over OSC 52",
+        "copy the page's address, to the system clipboard and to the terminal",
     ),
     ("q", BrowserAction::Close, "close the browser"),
     (
@@ -109,8 +109,7 @@ pub(super) fn invoke(model: &mut Model, verb: &str) -> Vec<Effect> {
     if !model.browser.enabled {
         return notice(
             model,
-            "view: the browser is off; set [browser] enabled = true in view.toml to use it"
-                .to_owned(),
+            "The browser is off. Set [browser] enabled = true in view.toml.".to_owned(),
         );
     }
     let verb = verb.trim();
@@ -721,13 +720,13 @@ pub(super) fn hints(
         state.leave_hints();
         return notice(
             model,
-            "view: the page could not be looked at for links to label".to_owned(),
+            "The page could not be looked at for links to label.".to_owned(),
         );
     };
     if state.take_hints(targets) == 0 {
         return notice(
             model,
-            "view: no link, button or field is on screen to label".to_owned(),
+            "No link, button or field is on screen to label.".to_owned(),
         );
     }
     model.dirty = true;
@@ -742,7 +741,7 @@ pub(super) fn hint_gone(model: &mut Model, generation: u64) -> Vec<Effect> {
     }
     notice(
         model,
-        "view: that label's element is gone or covered; nothing was clicked".to_owned(),
+        "That label's element is gone or covered; nothing was clicked.".to_owned(),
     )
 }
 

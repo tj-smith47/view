@@ -210,7 +210,7 @@ view's reader ended its run at `Target.detachedFromTarget`:
 
 ```
 IN Event { method: "Target.detachedFromTarget", session: None, params: RawValue({"sessionId":"AC84DFFC","targetId":"B98B5611"}) }
-END view: the browser closed the page
+END The browser closed the page.
 ```
 
 ## What the code relies on
@@ -225,4 +225,4 @@ END view: the browser closed the page
 | the first title is the host | it takes a title equal to the address, the address without its scheme, or the host as a placeholder, and asks `Page.getNavigationHistory` for the title on each load event |
 | `Page.screencastVisibilityChanged` can report the page hidden | the tile says the browser is not drawing the page while no frame has arrived |
 | a frame's ack id is the number inside `params` | it acknowledges each frame with that number |
-| `Target.detachedFromTarget` closes the session at the end | it ends the run, with the reason `view: the browser closed the page` |
+| `Target.detachedFromTarget` closes the session at the end | it ends the run, with the reason `The browser closed the page.` |

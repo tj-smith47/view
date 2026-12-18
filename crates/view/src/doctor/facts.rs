@@ -648,10 +648,10 @@ fn deciding_variables(is_set: impl Fn(&str) -> bool) -> Vec<(String, String)> {
 /// session's start, with no alternate screen and the terminal given back
 /// before this returns.
 pub(crate) fn probe_terminal(tier: Option<Tier>) -> Result<(TermCaps, CapsSource)> {
-    let mut term = Term::init_bare(tier).context("failed to initialize terminal backend")?;
+    let mut term = Term::init_bare(tier).context("could not take over the terminal")?;
     let _probe = term
         .settle_probe_through_tmux()
-        .context("failed to take the terminal capability probe off the terminal")?;
+        .context("could not finish asking the terminal what it supports")?;
     let found = (term.caps(), term.caps_source());
     term.restore_now();
     Ok(found)

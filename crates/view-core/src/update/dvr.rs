@@ -10,22 +10,23 @@ use crate::native::dvr::{
 use crate::native::prompt::PromptState;
 
 /// What `:View dvr` answers while recording is off.
-const OFF: &str = "view: DVR is off: set [dvr] enabled = true";
+const OFF: &str = "The DVR is off. Set [dvr] enabled = true in view.toml.";
 
 /// What `:View dvr scrub` answers before the first frame is recorded.
-const EMPTY: &str = "view: DVR has recorded no frame yet";
+const EMPTY: &str = "DVR has recorded no frame yet.";
 
 /// What a branch answers when the editor reads its input from a pipe,
 /// which a replacement cannot read again.
-const BRANCH_PIPED: &str = "view: DVR cannot branch while the editor reads piped input";
+const BRANCH_PIPED: &str = "DVR cannot branch while the editor reads piped input.";
 
 /// What `:View dvr play` answers with no path.
-const PLAY_NO_PATH: &str = "view: DVR play needs a clip: :View dvr play PATH";
+const PLAY_NO_PATH: &str =
+    "DVR play needs a clip. Name it after the command (:View dvr play PATH).";
 
 /// What the input log says once it fills, since a branch replays the log
 /// and so cannot start from a frame painted after it stopped.
 const LOG_FULL: &str =
-    "view: DVR input log is full, so a branch reaches no later frame: raise [dvr] max_mb";
+    "The DVR input log is full, so a branch reaches no later frame. Raise [dvr] max_mb.";
 
 /// Every key the scrub answers, and what it does. `docs/keymaps.md`
 /// carries the rendered table. Test-only: the scrub matches on the keys
@@ -83,7 +84,7 @@ fn play(model: &mut Model, path: &str) -> Vec<Effect> {
             .record_native_notice(PLAY_NO_PATH.to_owned(), false);
     }
     if let Some(loading) = model.dvr.loading() {
-        let text = format!("view: DVR play busy: {loading} is still being read");
+        let text = format!("DVR play is busy: {loading} is still being read.");
         return model.engine.record_native_notice(text, false);
     }
     // the loop frees the shown clip before the next read starts, so the
@@ -101,7 +102,7 @@ fn refuse_in_clip(model: &mut Model, verb: &str) -> Option<Vec<Effect>> {
     model.dvr.clip()?;
     model.dvr.close_scrub();
     model.dirty = true;
-    let text = format!("view: DVR {verb} is not available in a clip");
+    let text = format!("DVR {verb} is not available in a clip.");
     Some(model.engine.record_native_notice(text, false))
 }
 
@@ -141,12 +142,12 @@ fn branch(model: &mut Model, at: u64) -> Vec<Effect> {
     model.dvr.close_scrub();
     let text = match refusal {
         BranchRefusal::Dead => format!(
-            "view: DVR cannot branch from frame {at}: a later branch left it \
-             behind"
+            "DVR cannot branch from frame {at}: a later branch left it \
+             behind."
         ),
         BranchRefusal::PastLog(full) => format!(
-            "view: DVR cannot branch from frame {at}: the input log filled at \
-             frame {full}; raise [dvr] max_mb"
+            "DVR cannot branch from frame {at}: the input log filled at \
+             frame {full}. Raise [dvr] max_mb."
         ),
     };
     model.engine.record_native_notice(text, false)
@@ -248,19 +249,18 @@ fn agent_waits(model: &Model) -> Vec<&'static str> {
 /// What the first review, DVR or agent list verb dropped while a replay
 /// drains says.
 pub(super) const DRAIN_NOTICE: &str =
-    "view: review and DVR commands, new agents and switching agents do nothing until the branch's replay finishes; press it again after";
+    "Review and DVR commands, new agents and switching agents do nothing until the branch's replay finishes. Press it again after.";
 
 /// The opening of [`MEDIA_DRAIN_NOTICE`], which keeps one of them standing.
-pub(super) const MEDIA_DRAIN_FAMILY: &str =
-    "view: the branch's replay has not finished, so the media";
+pub(super) const MEDIA_DRAIN_FAMILY: &str = "The branch's replay has not finished, so the media";
 
 /// What media opened while a branch's replay drains says.
 pub(super) const MEDIA_DRAIN_NOTICE: &str =
-    "view: the branch's replay has not finished, so the media you opened was not played; open it again after";
+    "The branch's replay has not finished, so the media you opened was not played. Open it again after.";
 
 /// What a replay whose answer has not come within its bound says.
 pub(super) const UNANSWERED_NOTICE: &str =
-    "view: the branch's replay has not finished; review and DVR commands, new agents and switching agents do nothing until it has";
+    "The branch's replay has not finished; review and DVR commands, new agents and switching agents do nothing until it has.";
 
 /// Refuses a command that would change what the replay is redrawing,
 /// saying [`DRAIN_NOTICE`] once per drain.
@@ -276,15 +276,15 @@ pub(super) fn refuse_while_draining(model: &mut Model) -> Vec<Effect> {
 
 /// What a replacement that has not settled within its bound says.
 pub(super) const START_NOTICE: &str =
-    "view: the new editor is slow to start; the branch's replay runs once it has";
+    "The new editor is slow to start; the branch's replay runs once it has.";
 
 /// What a replacement that has not settled within its ceiling says.
 pub(super) const ABANDON_NOTICE: &str =
-    "view: the branch could not be replayed: the new editor never finished starting, and is left as it started";
+    "The branch could not be replayed: the new editor never finished starting, and is left as it started.";
 
 /// What `<C-c>` while a branch's fresh editor starts says.
 pub(super) const DROP_NOTICE: &str =
-    "view: the branch's replay was dropped; the new editor is left as it started";
+    "The branch's replay was dropped; the new editor is left as it started.";
 
 /// What a replacement whose startup stopped at a `kind` of prompt the
 /// launch's did not says, naming the `keys` typed and the `others`, pastes
@@ -311,8 +311,8 @@ fn prompt_notice(kind: &str, keys: usize, others: usize) -> String {
         "a"
     };
     format!(
-        "view: the branch could not be replayed: the new editor stopped at {article} {kind} prompt \
-         while starting, which the recording does not answer, and is left there for you to answer{keys}"
+        "The branch could not be replayed: the new editor stopped at {article} {kind} prompt \
+         while starting, which the recording does not answer, and is left there for you to answer{keys}."
     )
 }
 
@@ -729,9 +729,13 @@ mod tests {
             let mut m = Model::with_term_size(80, 24);
             let _ = update(&mut m, invoke_msg(verb));
             let raised = format!("{:?}", m.engine.messages.entries);
-            assert_eq!(raised.matches("DVR is off").count(), 1, "{verb}: {raised}");
+            assert_eq!(
+                raised.matches("The DVR is off").count(),
+                1,
+                "{verb}: {raised}"
+            );
             assert!(
-                raised.contains("set [dvr] enabled = true"),
+                raised.contains("Set [dvr] enabled = true"),
                 "{verb}: {raised}"
             );
             assert!(m.dvr.scrub_frame().is_none());
@@ -853,13 +857,13 @@ mod tests {
         assert!(told[1].contains("DVR clip written: /w/view-dvr-1.vdvr"));
         assert!(told[2].contains('3'), "{}", told[2]);
         assert!(told[2].contains("3 symbols cut"), "{}", told[2]);
-        assert!(told[4].contains("raise [dvr] max_mb"), "{}", told[4]);
+        assert!(told[4].contains("Raise [dvr] max_mb"), "{}", told[4]);
         assert!(
             told[6].contains("/w/x.vdvr already exists, left as it is"),
             "{}",
             told[6]
         );
-        assert!(told[7].contains("file work is queued"), "{}", told[7]);
+        assert!(told[7].contains("queued file work"), "{}", told[7]);
         let mut m = recorded();
         let quiet = DvrIoReply::DiskChecked {
             changed: Vec::new(),
@@ -2354,7 +2358,7 @@ mod tests {
         let _ = update(&mut m, invoke_msg("play /w/b.vdvr"));
         assert_eq!(plays(&mut m), ["/w/a.vdvr"], "one clip is read at a time");
         assert!(
-            told_once(&m, "view: DVR play busy: /w/a.vdvr is still being read"),
+            told_once(&m, "DVR play is busy: /w/a.vdvr is still being read."),
             "{:?}",
             m.engine.messages.entries
         );

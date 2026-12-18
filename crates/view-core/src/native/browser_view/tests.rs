@@ -199,7 +199,7 @@ fn javascript_file_chrome_and_devtools_urls_are_refused() {
 #[test]
 fn every_refusal_reads_as_a_notice_a_person_can_act_on() {
     let scheme = UrlRefusal::Scheme("javascript".to_owned()).to_string();
-    assert!(scheme.starts_with("view: "), "{scheme}");
+    assert!(scheme.starts_with("The browser "), "{scheme}");
     assert!(scheme.contains("http, https"), "{scheme}");
     assert!(scheme.contains("javascript:"), "{scheme}");
     let malformed = admit_url("https://").unwrap_err().to_string();

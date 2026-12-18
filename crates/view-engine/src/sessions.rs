@@ -57,7 +57,7 @@ pub enum SessionError {
         why: &'static str,
     },
     /// The sessions directory's path has a `:` in it.
-    #[error("{} has a ':' in it, which nvim reads as a TCP address", path.display())]
+    #[error("{} has a ':' in it, which the editor reads as a TCP address", path.display())]
     Colon {
         /// The path refused.
         path: PathBuf,

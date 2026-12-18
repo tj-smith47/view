@@ -82,7 +82,7 @@ const VERSION: &str = match (
 /// What a session with no terminal on any descriptor tells the log and the
 /// user, in one place so the two cannot come to say different things.
 #[cfg(unix)]
-const NO_TERMINAL_NOTICE: &str = "no terminal on stdin, stdout, stderr or /dev/tty: \
+const NO_TERMINAL_REFUSAL: &str = "no terminal on stdin, stdout, stderr or /dev/tty: \
      this session takes no input; start view with a terminal on one of them";
 
 /// `--tier`'s value vocabulary. A separate `clap`-derived enum rather than
@@ -521,16 +521,15 @@ fn engine_config(cli: &Cli, engine: &ResolvedEngine) -> EngineConfig {
 fn spawn_failure_context(engine: &ResolvedEngine) -> String {
     match &engine.nvim_bin.value {
         Some(bin) => format!(
-            "failed to spawn `{}`, the editor named by the {}",
+            "could not start `{}`, the editor named by the {}",
             bin.display(),
             engine.nvim_bin.source.label()
         ),
         // the derived answer, whose two halves are both absent: no engine
         // shipped beside this binary and no `nvim` on PATH, so naming a
         // path here would name one nothing chose
-        None => "failed to spawn the nvim process: no engine ships beside this binary and \
-                 `nvim` was not found on PATH (name one with --nvim-bin, VIEW_ENGINE_NVIM_BIN \
-                 or [engine] nvim_bin)"
+        None => "could not start the editor: none ships beside this binary and `nvim` is not \
+                 on PATH. Name one with --nvim-bin, VIEW_ENGINE_NVIM_BIN or [engine] nvim_bin"
             .to_string(),
     }
 }
@@ -924,7 +923,7 @@ fn start() -> Result<()> {
     vlog::init(process_start);
     panic_report::install(panic_report::log_path());
     if let Err(e) = view_engine::redraw_log::init() {
-        eprintln!("view: {e}");
+        refusal::say(&e.to_string());
     }
     let _redraw_log = RedrawLogOnReturn;
     // the writer first: preparing the tie can itself be refused (a pipe,
@@ -997,12 +996,12 @@ fn start() -> Result<()> {
     // `InputSource` each go looking for a terminal of their own
     #[cfg(unix)]
     if !view_tui::input::adopt_terminal_stdin() {
-        vlog::log("startup", NO_TERMINAL_NOTICE);
+        vlog::log("startup", NO_TERMINAL_REFUSAL);
         // also to stderr, and before the alternate screen exists: a session
         // shaped this way has no terminal to read the log on, and stderr is
         // exactly where its redirect puts the one file the user can still
         // read afterwards
-        eprintln!("view: {NO_TERMINAL_NOTICE}");
+        refusal::say(NO_TERMINAL_REFUSAL);
     }
 
     // after every `is_terminal` question anything has left to ask of fd 2,
@@ -1129,7 +1128,7 @@ fn start() -> Result<()> {
     #[cfg(unix)]
     let msg_tx = wake::LoopSender::with_waker(
         raw_tx,
-        wake::LoopWaker::new().context("failed to create the runtime loop's wake pipe")?,
+        wake::LoopWaker::new().context("could not open the pipe this session wakes itself with")?,
     );
     #[cfg(not(unix))]
     let msg_tx = wake::LoopSender::new(raw_tx.clone());
@@ -1144,7 +1143,7 @@ fn start() -> Result<()> {
     attach.release(msg_tx.clone(), spawn_size.0, spawn_size.1, surfaces.clone());
 
     let mut term = Term::init(resolved.ui.tier.value.map(Tier::from))
-        .context("failed to initialize terminal backend")?;
+        .context("could not take over the terminal")?;
     // after the terminal is in raw mode, unlike the unix path above, which
     // only builds a wake pipe: this thread reads the console itself
     #[cfg(not(unix))]
@@ -1262,7 +1261,7 @@ fn start() -> Result<()> {
     if clamped_geometry {
         pre_executor_effects.extend(model.engine.record_native_notice(
             format!(
-                "view: terminal reported {width}x{height} at start, below the minimum; grid laid out at {}x{}",
+                "The terminal reported {width}x{height} at start, below the minimum, so the screen is laid out at {}x{}.",
                 spawn_size.0, spawn_size.1
             ),
             false,
@@ -1378,7 +1377,7 @@ fn start() -> Result<()> {
     // still owes arrives on the input path instead (`open_after_probe`).
     let mut probe = term
         .settle_probe()
-        .context("failed to take the terminal capability probe off the terminal")?;
+        .context("could not finish asking the terminal what it supports")?;
     attach.send_residue(std::mem::take(&mut probe.residue));
     model.caps = probe.caps.with_cell_px(model.caps.cell_px);
     // `fence_seen` is on the line because the tier on it is not necessarily
@@ -1417,7 +1416,7 @@ fn start() -> Result<()> {
     // the loop as `Msg::CapsAnsweredLate` rather than being waited for.
     #[cfg(unix)]
     let mut input_source = view_tui::input::InputSource::open_after_probe(&probe)
-        .context("failed to open the pollable terminal input handle")?;
+        .context("could not read keys from the terminal")?;
     // after the handle exists rather than beside the line above, because the
     // guard's own deadline is computed inside the constructor: a reader that
     // sees this line knows the window it names has already started
@@ -1445,7 +1444,7 @@ fn start() -> Result<()> {
     );
     let attach_result = attach
         .engine_result()
-        .context("engine attach thread ended without a result")?;
+        .context("the editor started but did not connect in time")?;
     match &attach_result {
         Ok(engine) => vlog::log_with("engine", || {
             format!(
@@ -1477,8 +1476,9 @@ fn start() -> Result<()> {
             startup::AttachFailure::Spawn(err) => {
                 anyhow::Error::new(err).context(spawn_failure_context(&resolved.engine))
             }
-            startup::AttachFailure::Attach(err) => anyhow::Error::new(err)
-                .context("engine attach failed or timed out after nvim started"),
+            startup::AttachFailure::Attach(err) => {
+                anyhow::Error::new(err).context("the editor started but did not connect in time")
+            }
         }
     })?;
 
@@ -1634,7 +1634,7 @@ fn start() -> Result<()> {
     // at most the writer's bound
     follow_ups.native.finish_record();
     if let Some(unfinished) = dvr.and_then(crate::dvr::DvrLoop::finish) {
-        eprintln!("{}", view_core::printable::clean_lines(&unfinished));
+        refusal::say(&unfinished);
     }
     finish_redraw_log();
     persist_theme(&model, &config_path);
@@ -1666,7 +1666,7 @@ fn end_session(
     let code = end_engine(engine, code);
     drop(flight);
     for line in reattach.finish() {
-        eprintln!("{}", view_core::printable::clean_lines(&line));
+        refusal::say(&line);
     }
     vlog::log("exit", "children stopped");
     code
@@ -1694,18 +1694,18 @@ fn end_engine(engine: &mut view_engine::process::Engine, code: i32) -> i32 {
 /// cannot copy one and silently miss the store).
 ///
 /// Callers must call this only after `term.restore_now()`: a write failure
-/// here is reported with a plain `eprintln!`, which is only safe once the
+/// here is printed to stderr, which is only safe once the
 /// terminal is no longer raw-mode/alternate-screen owned (see
 /// `report_fatal_reason`'s doc comment for the same requirement on the
 /// read side).
 fn persist_theme(model: &Model, config_path: &Option<std::path::PathBuf>) {
     if let Some(path) = config_path {
-        if let Some(notice) = theme_cache::store(
+        if let Err(failure) = theme_cache::store(
             Theme::from_hl(model.engine.hl()),
             path,
             model.colorscheme.as_deref(),
         ) {
-            eprintln!("{}", view_core::printable::clean_lines(&notice));
+            refusal::say(&failure.shell_line());
         }
     }
 }
@@ -1727,7 +1727,7 @@ impl Drop for RedrawLogOnReturn {
 /// from then.
 fn finish_redraw_log() {
     if let Err(e) = view_engine::redraw_log::finish(view_proc::writer::QUIT_WAIT) {
-        eprintln!("view: {e}");
+        refusal::say(&e.to_string());
     }
 }
 
@@ -1741,7 +1741,7 @@ fn finish_redraw_log() {
 fn report_fatal_reason(model: &Model) {
     if let Some(reason) = &model.fatal_reason {
         vlog::log("fatal", reason);
-        eprintln!("view: {}", view_core::printable::clean_lines(reason));
+        refusal::say(reason);
     }
 }
 
@@ -2284,6 +2284,8 @@ mod tests {
                 "panic_report::log_path",
                 "Err",
                 "view_engine::redraw_log::init",
+                "refusal::say",
+                "to_string",
                 "view_proc::record_refusals_with",
                 "view_proc::prepare_to_tie_children",
                 // the word `doctor` is looked for ahead of the parse, which
@@ -2335,6 +2337,7 @@ mod tests {
                 "maybe_relay_stdin",
                 "view_tui::input::adopt_terminal_stdin",
                 "vlog::log",
+                "refusal::say",
                 "route_stderr_off_the_terminal",
                 "view_tui::terminal::size_now",
                 "context",
@@ -2456,7 +2459,7 @@ mod tests {
                  would adopt the sink",
             ),
             (
-                "eprintln!(\"view: {NO_TERMINAL_NOTICE}\")",
+                "refusal::say(NO_TERMINAL_REFUSAL)",
                 "the notice a terminal-less session is told goes into the \
                  sink nobody has been told about",
             ),

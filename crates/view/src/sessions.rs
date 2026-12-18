@@ -10,7 +10,7 @@ use view_engine::process::EngineConfig;
 use crate::refusal::Refusal;
 
 /// The refusal a detachable session meets where view cannot run one.
-const WINDOWS_REFUSAL: &str = "Detachable sessions arrive with Windows support.";
+const WINDOWS_REFUSAL: &str = "detachable sessions arrive with Windows support";
 
 /// view's flags for detachable sessions.
 #[derive(clap::Args, Default)]
@@ -203,7 +203,7 @@ fn stop_refusal(
     use view_engine::sessions::StopError;
     match err {
         StopError::Unsaved(names) => format!(
-            "session '{name}' has unsaved changes: {}. Use --force to discard them.",
+            "session '{name}' has unsaved changes: {}. Use --force to discard them",
             // a buffer name can hold a line break, which the printer keeps
             names
                 .iter()
@@ -213,17 +213,17 @@ fn stop_refusal(
         ),
         StopError::NotRunning => not_running(name),
         StopError::NotAnswering if force => {
-            format!("session '{name}' does not answer and has no pid file to kill it by.")
+            format!("session '{name}' does not answer and has no pid file to kill it by")
         }
         StopError::StillRunning if !force => {
-            format!("session '{name}' is still running. Use --force to kill it.")
+            format!("session '{name}' is still running. Use --force to kill it")
         }
         StopError::NotAnswering => {
-            format!("session '{name}' does not answer. Use --force to kill it.")
+            format!("session '{name}' does not answer. Use --force to kill it")
         }
         StopError::Unconfirmed => format!(
             "session '{name}' does not answer, and {} cannot confirm which process serves it, \
-             so nothing was killed.",
+             so nothing was killed",
             host.unwrap_or("its host")
         ),
         err => format!("session '{name}': {err}"),
@@ -337,7 +337,7 @@ fn only_on(host: &str, rows: &[Vec<String>]) -> Result<String, String> {
 #[cfg(unix)]
 fn only_started_by(rows: &[Vec<String>], start: &str) -> Result<String, String> {
     match rows {
-        [] => Err(format!("no sessions are running. Start one with {start}.")),
+        [] => Err(format!("no sessions are running. Start one with {start}")),
         [one] => Ok(one.first().cloned().unwrap_or_default()),
         many => Err(format!(
             "{} sessions are running; name one:\n{}",
@@ -747,7 +747,7 @@ impl Session {
     pub(crate) fn finish(&self, model: &mut Model, leave: &EngineLeave, server: u32) {
         if let Some(note) = model.supervision.take_exit_note() {
             let note = format!("{note}{}", self.reattach_options());
-            eprintln!("{}", view_core::printable::clean_lines(&note));
+            crate::refusal::say(&note);
         }
         #[cfg(unix)]
         if let (Some(slot), EngineLeave::Quit) = (&self.slot, leave) {
@@ -774,7 +774,9 @@ impl Session {
 
 /// The flags `view --connect` needs to reach `remote` again: its port, its
 /// ssh options and its far editor, each led by a space, a value holding
-/// anything a shell would read quoted.
+/// anything a shell would read quoted. An ssh option that can hold a
+/// credential is shown as `KEY=...`, the way `view doctor` shows it, and
+/// the note asks for its value again.
 #[cfg(unix)]
 fn reattach_options(remote: &view_engine::process::RemoteSpec) -> String {
     let quoted = crate::remote_target::shell_word;
@@ -782,11 +784,20 @@ fn reattach_options(remote: &view_engine::process::RemoteSpec) -> String {
     if let Some(port) = remote.port {
         out.push_str(&format!(" --ssh-port {port}"));
     }
+    let mut hidden = false;
     for opt in &remote.extra_ssh_opts {
-        out.push_str(&format!(" --ssh-opt {}", quoted(opt)));
+        let masked = crate::remote_target::masked_ssh_opt(opt);
+        hidden |= masked.is_some();
+        out.push_str(&format!(
+            " --ssh-opt {}",
+            quoted(masked.as_deref().unwrap_or(opt))
+        ));
     }
     if remote.remote_nvim_bin != view_engine::process::RemoteSpec::new("").remote_nvim_bin {
         out.push_str(&format!(" --nvim-bin {}", quoted(&remote.remote_nvim_bin)));
+    }
+    if hidden {
+        out.push_str(", giving each option shown as KEY=... its value again");
     }
     out
 }
@@ -796,7 +807,7 @@ fn reattach_options(remote: &view_engine::process::RemoteSpec) -> String {
 #[cfg(unix)]
 fn progress(line: &str) {
     if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-        eprintln!("view: {line}");
+        crate::refusal::say(line);
     }
 }
 
@@ -838,7 +849,7 @@ mod tests {
         let err = refusal(true, true).unwrap_err();
         assert_eq!(
             err.line(),
-            "view: Detachable sessions arrive with Windows support."
+            "view: detachable sessions arrive with Windows support"
         );
         assert!(refusal(true, false).is_ok());
         assert!(refusal(false, true).is_ok());
@@ -1029,7 +1040,7 @@ mod tests {
         assert_eq!(
             only_on("devbox", &[]),
             Err("on devbox: no sessions are running. Start one with \
-                 view --remote devbox --detachable."
+                 view --remote devbox --detachable"
                 .to_owned())
         );
         let two = [
@@ -1065,7 +1076,7 @@ mod tests {
         assert_eq!(only(&two[..1]), Ok("notes".to_owned()));
         assert_eq!(
             only(&[]),
-            Err("no sessions are running. Start one with view --detachable.".to_owned())
+            Err("no sessions are running. Start one with view --detachable".to_owned())
         );
     }
 
@@ -1177,7 +1188,7 @@ mod tests {
         assert_eq!(
             stop_refusal("devbox:work", Some("devbox"), true, StopError::Unconfirmed),
             "session 'devbox:work' does not answer, and devbox cannot confirm which process \
-             serves it, so nothing was killed."
+             serves it, so nothing was killed"
         );
     }
 
@@ -1198,6 +1209,28 @@ mod tests {
         );
         let quoted = view_engine::process::RemoteSpec::new("devbox").with_ssh_opt("User=o'neil");
         assert_eq!(reattach_options(&quoted), r" --ssh-opt 'User=o'\''neil'");
+    }
+
+    /// An ssh option that runs a command can carry a credential, so the
+    /// note names its key alone and asks for the value again.
+    #[cfg(unix)]
+    #[test]
+    fn a_reattach_never_prints_the_value_of_an_option_that_runs_a_command() {
+        let spec = view_engine::process::RemoteSpec::new("devbox")
+            .with_ssh_opt("ProxyCommand=ssh -W %h:%p jump --token s3cret")
+            .with_ssh_opt("ProxyJump bastion");
+        let options = reattach_options(&spec);
+        assert_eq!(
+            options,
+            " --ssh-opt ProxyCommand=... --ssh-opt 'ProxyJump bastion', giving each option \
+             shown as KEY=... its value again"
+        );
+        assert!(!options.contains("s3cret"), "{options}");
+        let line = crate::refusal::Refusal::from(format!(
+            "detached from session 'work'; reattach with view --connect work{options}"
+        ))
+        .line();
+        assert!(!line.contains("s3cret") && !line.contains("jump"), "{line}");
     }
 
     #[test]
@@ -1242,8 +1275,8 @@ mod tests {
 
     /// Every refusal of a session flag leaves through [`Refusal::exit`]:
     /// the production code here names no `anyhow` item a refusal could be
-    /// raised as, exits nowhere itself, and writes to stderr only from the
-    /// progress line and the note `finish` owes the shell.
+    /// raised as, exits nowhere itself, and writes to stderr only through
+    /// the shell printer.
     #[test]
     fn every_refusal_leaves_through_the_one_printer() {
         let source = include_str!("sessions.rs");
@@ -1257,38 +1290,6 @@ mod tests {
         );
         assert_eq!(production.matches("process::exit(").count(), 0);
         assert_eq!(production.matches("eprint!(").count(), 0);
-        for (at, _) in production.match_indices("eprintln!(") {
-            let name = enclosing_fn(&production[..at]);
-            assert!(
-                ["progress", "finish"].contains(&name),
-                "fn {name} writes to stderr past the refusal printer"
-            );
-        }
-    }
-
-    /// The name of the last function `before` opens, read from item lines
-    /// alone.
-    fn enclosing_fn(before: &str) -> &str {
-        before
-            .lines()
-            .rev()
-            .find_map(|line| {
-                let item = line.trim_start();
-                let item = item.strip_prefix("pub(crate) ").unwrap_or(item);
-                let item = item.strip_prefix("pub ").unwrap_or(item);
-                item.strip_prefix("fn ")
-            })
-            .and_then(|rest| rest.split(['(', '<']).next())
-            .unwrap_or("")
-    }
-
-    /// A function is named by its item line alone: `fn ` in a comment or a
-    /// string inside the body names nothing.
-    #[test]
-    fn the_enclosing_function_is_named_by_its_item_line() {
-        let body =
-            "    pub(crate) fn finish(&self) {\n        // a fn here\n        let s = \"fn x(\";\n";
-        assert_eq!(enclosing_fn(body), "finish");
-        assert_eq!(enclosing_fn("fn progress<T>(line: T) {\n"), "progress");
+        assert_eq!(production.matches("eprintln!(").count(), 0);
     }
 }

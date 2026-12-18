@@ -150,7 +150,7 @@ pub(super) fn on_checktime_reply(
             CheckTimeOutcome::ReloadFailed => {
                 effects.extend(model.engine.record_native_notice(
                     format!(
-                        "reloading {} did not finish. Check the buffer before saving over it",
+                        "Reloading {} did not finish. Check the buffer before saving over it.",
                         path.display()
                     ),
                     false,
@@ -224,7 +224,7 @@ pub(super) fn on_checktime_reply(
                     &family,
                     format!(
                         "{family}no longer a readable file on disk. Nothing was \
-                         reloaded, {fate}"
+                         reloaded, {fate}."
                     ),
                 );
                 // a native notice always routes transient, so recording one
@@ -252,16 +252,14 @@ pub(super) fn on_checktime_reply(
 /// modified buffer is still retracted by an answer that finds the path
 /// readable again after the edits were saved elsewhere.
 ///
-/// `view: `, the noun before the path and the word after it are not
-/// decoration. Every native notice family shares the opening so that no two
-/// of them can prefix each other -- withdrawal is `starts_with`, so a family
-/// that is a prefix of another retracts the other's line -- and a bare path
-/// opening the line would place a family under the user's control. The
-/// trailing `is ` is what separates two paths one of which starts with the
+/// The word `File` before the path keeps the family out of the user's
+/// control: withdrawal is `starts_with`, and a bare path opening the line
+/// would let a file's name prefix another family's notice and retract it.
+/// The trailing `is ` separates two paths one of which starts with the
 /// other: without it the family for `/a` is a prefix of the family for
 /// `/a b`, and taking the first notice down takes the second with it.
 pub(super) fn file_notice_family(path: &std::path::Path) -> String {
-    format!("view: file {} is ", path.display())
+    format!("File {} is ", path.display())
 }
 
 /// Folds one `Msg::ExternalWatchDegraded` into a notice the user actually
@@ -273,7 +271,7 @@ pub(super) fn file_notice_family(path: &std::path::Path) -> String {
 pub(super) fn on_external_watch_degraded(model: &mut Model, reason: String) -> Vec<Effect> {
     model.dirty = true;
     model.engine.record_native_notice(
-        format!("out-of-band write detection is degraded: {reason}"),
+        format!("Changes made to files outside this session may go unnoticed: {reason}."),
         false,
     )
 }
@@ -584,8 +582,8 @@ mod tests {
             assert_eq!(
                 text,
                 format!(
-                    "view: file /proj/src/lib.rs is no longer a readable file \
-                     on disk. Nothing was reloaded, {tail}"
+                    "File /proj/src/lib.rs is no longer a readable file \
+                     on disk. Nothing was reloaded, {tail}."
                 ),
                 "the notice docs/ai.md quotes for modified={modified} must say exactly this"
             );
@@ -909,7 +907,7 @@ mod tests {
         );
         let line = &model.engine.messages.entries[0].content()[0].1;
         assert!(
-            line.ends_with("your buffer still holds your edits"),
+            line.ends_with("your buffer still holds your edits."),
             "the line wears the current wording: {line}"
         );
     }

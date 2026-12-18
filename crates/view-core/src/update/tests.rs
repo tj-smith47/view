@@ -4733,14 +4733,14 @@ fn a_raised_condition_survives_the_escape_that_clears_an_error_beside_it() {
     assert!(m
         .engine
         .messages
-        .set_native_condition(Some("the engine is not answering")));
+        .set_native_condition(Some("The editor is not answering.")));
     m.dirty = false;
 
     let _ = press(&mut m, "<Esc>");
 
     assert_eq!(
         visible_texts(&m),
-        vec!["the engine is not answering".to_string()],
+        vec!["The editor is not answering.".to_string()],
         "the error goes, the standing condition stays"
     );
 }
@@ -4750,11 +4750,12 @@ fn a_raised_condition_survives_the_escape_that_clears_an_error_beside_it() {
 /// modal is not reading past a notice standing behind it.
 #[test]
 fn the_key_that_answers_the_busy_modal_leaves_the_conflict_notice_standing() {
-    let family = "view: noice.nvim is using ";
+    let family = "The plugin noice.nvim is using ";
     let mut m = started_model();
-    let armed = m
-        .engine
-        .record_native_notice_sticky_once(family, format!("{family}the cmdline, which view owns."));
+    let armed = m.engine.record_native_notice_sticky_once(
+        family,
+        format!("{family}the cmdline, which this session draws."),
+    );
     let expiry = armed
         .iter()
         .find_map(|effect| match effect {
@@ -5491,8 +5492,8 @@ fn an_unregistered_invoke_says_so_rather_than_going_quiet() {
              got {text:?}"
     );
     assert!(
-        text.starts_with(":View "),
-        "the usage line opens with the ex-command itself, never a `view: ` \
+        text.starts_with("The command :View needs a feature and a verb. Try: "),
+        "the usage line names the ex-command, never behind a `view: ` \
              prefix stuttering into `view: :View ...`, got {text:?}"
     );
     assert!(m.dirty, "the notice must be painted without another event");
@@ -5738,7 +5739,7 @@ fn an_unknown_feature_with_no_verb_still_gets_the_notice() {
         .expect("the invoke must reach the user through the message surface");
     let text: String = entry.content().iter().map(|(_, t)| t.as_str()).collect();
     assert!(
-        text.starts_with(":View "),
+        text.starts_with("The command :View needs a feature and a verb. Try: "),
         "an unresolvable feature must still fall to the usage line, not \
              the bare-`:View` discoverability reopen: {text:?}"
     );
@@ -5795,7 +5796,7 @@ fn an_ai_invoke_while_disabled_gets_a_notice_and_never_opens_the_trust_prompt() 
     );
     assert!(m.dirty);
     assert!(
-        visible_texts(&m).iter().any(|t| t.contains("ai.enabled")),
+        visible_texts(&m).iter().any(|t| t.contains("[ai] enabled")),
         "the notice must name the config line that turns the feature back on: {:?}",
         visible_texts(&m)
     );
@@ -11991,12 +11992,12 @@ fn a_sticky_entry_does_not_hold_the_slot_queue() {
 /// The pre-attach key-overflow counter's own family and wording, so these
 /// tests read the mechanism `startup.rs`'s `PreAttach::absorb` uses rather
 /// than a paraphrase of it.
-const OVERFLOW_FAMILY: &str = "view: startup key buffer full";
+const OVERFLOW_FAMILY: &str = "Startup key buffer full";
 
 fn overflow_count(m: &mut Model, dropped: u32) {
     let _ = m.engine.record_native_notice_once(
         OVERFLOW_FAMILY,
-        format!("{OVERFLOW_FAMILY}, dropped {dropped} keystrokes"),
+        format!("{OVERFLOW_FAMILY}, so {dropped} keystrokes were dropped."),
     );
 }
 
@@ -12011,7 +12012,7 @@ fn a_native_running_count_occupies_one_line() {
     overflow_count(&mut m, 3);
     assert_eq!(
         visible_texts(&m),
-        vec![format!("{OVERFLOW_FAMILY}, dropped 3 keystrokes")],
+        vec![format!("{OVERFLOW_FAMILY}, so 3 keystrokes were dropped.")],
         "a native running count must occupy one line, not one per update"
     );
 }
@@ -12027,13 +12028,13 @@ fn a_native_running_count_steps_over_an_unrelated_notice_standing_behind_it() {
     overflow_count(&mut m, 1);
     let _ = m
         .engine
-        .record_native_notice("view: theme cache rebuilt".to_string(), false);
+        .record_native_notice("Theme cache rebuilt.".to_string(), false);
     overflow_count(&mut m, 2);
     assert_eq!(
         visible_texts(&m),
         vec![
-            "view: theme cache rebuilt".to_string(),
-            format!("{OVERFLOW_FAMILY}, dropped 2 keystrokes"),
+            "Theme cache rebuilt.".to_string(),
+            format!("{OVERFLOW_FAMILY}, so 2 keystrokes were dropped."),
         ],
         "an unrelated native notice must survive the count's next update, \
          and the count must still occupy one line"
@@ -12045,16 +12046,15 @@ fn a_native_running_count_never_takes_down_a_sticky_notice() {
     // a line that stands until it is dismissed belongs to no other notice's
     // family, so the count lands beside it rather than on top of it
     let mut m = started_model();
-    let _ = m.engine.record_native_notice_sticky_once(
-        "view: conflict",
-        "view: conflict on the toast row".into(),
-    );
+    let _ = m
+        .engine
+        .record_native_notice_sticky_once("Conflict", "Conflict on the toast row.".into());
     overflow_count(&mut m, 1);
     assert_eq!(
         visible_texts(&m),
         vec![
-            "view: conflict on the toast row".to_string(),
-            format!("{OVERFLOW_FAMILY}, dropped 1 keystrokes"),
+            "Conflict on the toast row.".to_string(),
+            format!("{OVERFLOW_FAMILY}, so 1 keystrokes were dropped."),
         ],
         "a sticky notice must survive an unrelated family's withdrawal"
     );
@@ -12092,7 +12092,7 @@ fn a_restart_forgets_the_notifier_the_dead_engine_was_speaking_to() {
     );
     let effects = m
         .engine
-        .record_native_notice("view: the editor process stopped".to_string(), false);
+        .record_native_notice("The editor process stopped.".to_string(), false);
     assert!(
         !effects
             .iter()
@@ -12107,7 +12107,7 @@ fn a_restart_forgets_the_notifier_the_dead_engine_was_speaking_to() {
 /// notifier hears it once.
 #[test]
 fn a_re_worded_claimant_notice_is_not_spoken_a_second_time() {
-    let family = "view: noice.nvim is using ";
+    let family = "The plugin noice.nvim is using ";
     let mut m = handed_back_model_with_a_plugin_notifier();
     let raised = m.engine.record_native_notice_sticky_once(
         family,
@@ -12149,7 +12149,7 @@ fn a_handed_back_session_speaks_its_own_notices_through_the_users_notify() {
 
     let effects = m
         .engine
-        .record_native_notice("view: theme cache rebuilt".to_string(), false);
+        .record_native_notice("Theme cache rebuilt.".to_string(), false);
 
     assert_eq!(
         effects
@@ -12159,7 +12159,7 @@ fn a_handed_back_session_speaks_its_own_notices_through_the_users_notify() {
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        vec!["view: theme cache rebuilt".to_string()],
+        vec!["Theme cache rebuilt.".to_string()],
         "the notice has to reach the notifier the user kept: {effects:?}"
     );
     assert!(
@@ -12175,11 +12175,11 @@ fn a_handed_back_session_speaks_its_own_notices_through_the_users_notify() {
 
     let repeat = m
         .engine
-        .record_native_notice_once("view: path", "view: path unreadable".to_string());
+        .record_native_notice_once("Path", "Path unreadable.".to_string());
     assert_eq!(repeat.len(), 1, "the first raise speaks: {repeat:?}");
     assert!(
         m.engine
-            .record_native_notice_once("view: path", "view: path unreadable".to_string())
+            .record_native_notice_once("Path", "Path unreadable.".to_string())
             .is_empty(),
         "and the identical repeat says nothing at all"
     );
@@ -12194,7 +12194,7 @@ fn a_session_that_owns_the_messages_paints_its_notices_and_sends_nothing() {
 
     let effects = m
         .engine
-        .record_native_notice("view: theme cache rebuilt".to_string(), false);
+        .record_native_notice("Theme cache rebuilt.".to_string(), false);
 
     assert!(
         !effects
@@ -12202,10 +12202,7 @@ fn a_session_that_owns_the_messages_paints_its_notices_and_sends_nothing() {
             .any(|e| matches!(e, Effect::Rpc(RpcCall::Notify { .. }))),
         "view's own notify is the one standing in this session: {effects:?}"
     );
-    assert_eq!(
-        visible_texts(&m),
-        vec!["view: theme cache rebuilt".to_string()]
-    );
+    assert_eq!(visible_texts(&m), vec!["Theme cache rebuilt.".to_string()]);
 }
 
 /// The one notice a handed-back session still paints: the engine being down
@@ -12217,11 +12214,11 @@ fn the_engine_down_condition_is_painted_even_by_a_handed_back_session() {
     assert!(m
         .engine
         .messages
-        .set_native_condition(Some("view: the editor process stopped")));
+        .set_native_condition(Some("The editor process stopped.")));
 
     assert_eq!(
         visible_texts(&m),
-        vec!["view: the editor process stopped".to_string()],
+        vec!["The editor process stopped.".to_string()],
         "a condition raised while the engine is gone has nowhere else to go"
     );
 }
@@ -12239,7 +12236,7 @@ fn a_handed_back_session_with_only_nvims_echo_paints_its_notices() {
 
     let effects = m
         .engine
-        .record_native_notice("view: theme cache rebuilt".to_string(), false);
+        .record_native_notice("Theme cache rebuilt.".to_string(), false);
 
     assert!(
         !effects
@@ -12249,7 +12246,7 @@ fn a_handed_back_session_with_only_nvims_echo_paints_its_notices() {
     );
     assert_eq!(
         visible_texts(&m),
-        vec!["view: theme cache rebuilt".to_string()],
+        vec!["Theme cache rebuilt.".to_string()],
         "and with nothing else drawing it, view draws it"
     );
 }
@@ -12264,10 +12261,10 @@ fn the_notifier_reading_settles_a_notice_raised_before_it_arrived() {
 
     let _ = m
         .engine
-        .record_native_notice("view: theme cache rebuilt".to_string(), false);
+        .record_native_notice("Theme cache rebuilt.".to_string(), false);
     assert_eq!(
         visible_texts(&m),
-        vec!["view: theme cache rebuilt".to_string()],
+        vec!["Theme cache rebuilt.".to_string()],
         "before the reading, painting is the safe answer"
     );
 
@@ -12286,7 +12283,7 @@ fn the_notifier_reading_settles_a_notice_raised_before_it_arrived() {
         effects.iter().any(|e| matches!(
             e,
             Effect::Rpc(RpcCall::Notify { text })
-                if text == "view: theme cache rebuilt"
+                if text == "Theme cache rebuilt."
         )),
         "a line the reading takes off the stack goes to the notifier that \
          is drawing now, or the user never sees it: {effects:?}"
@@ -12339,15 +12336,11 @@ fn a_native_notice_asking_for_a_replace_finds_no_nvim_line_to_take() {
     // something view wrote. No production caller passes `true`; this pins
     // the semantics the counter's family mechanism exists instead of
     let mut m = started_model();
-    let _ = m
-        .engine
-        .record_native_notice("view: first".to_string(), false);
-    let _ = m
-        .engine
-        .record_native_notice("view: second".to_string(), true);
+    let _ = m.engine.record_native_notice("First.".to_string(), false);
+    let _ = m.engine.record_native_notice("Second.".to_string(), true);
     assert_eq!(
         visible_texts(&m),
-        vec!["view: first".to_string(), "view: second".to_string()],
+        vec!["First.".to_string(), "Second.".to_string()],
         "a native replace must not overwrite a line view raised itself"
     );
 }
@@ -12362,7 +12355,7 @@ fn a_wire_replace_never_overwrites_a_line_view_raised_itself() {
     let _ = update(&mut m, Msg::Redraw(vec![echomsg("from nvim")]));
     let _ = m
         .engine
-        .record_native_notice("from view".to_string(), false);
+        .record_native_notice("From view.".to_string(), false);
     let _ = update(
         &mut m,
         Msg::Redraw(vec![UiEvent::MsgShow {
@@ -12373,7 +12366,7 @@ fn a_wire_replace_never_overwrites_a_line_view_raised_itself() {
     );
     assert_eq!(
         visible_texts(&m),
-        vec!["from nvim, again".to_string(), "from view".to_string()],
+        vec!["from nvim, again".to_string(), "From view.".to_string()],
         "a wire replace must overwrite nvim's own last line and leave \
          view's notice standing"
     );
@@ -12450,7 +12443,7 @@ fn a_verb_this_build_does_not_answer_is_told_the_ones_it_does() {
     let entry = m.engine.messages.entries.last().expect("a notice");
     let text: String = entry.content().iter().map(|(_, t)| t.as_str()).collect();
     assert!(
-        text == ":View picker takes files, buffers, grep.",
+        text == "The command :View picker takes `files`, `buffers`, `grep`.",
         "an unanswerable verb must be told the forms that work, got {text:?}"
     );
 }
@@ -13442,7 +13435,7 @@ fn tree_create_prompt_reply_rejects_an_absolute_path() {
         .last()
         .expect("the refusal must surface a visible notice");
     assert!(
-        entry.content().iter().any(|(_, t)| t.contains("invalid")),
+        entry.content().iter().any(|(_, t)| t.contains("Invalid")),
         "expected an \"invalid file name\" notice, got {:?}",
         entry.content()
     );
@@ -13552,7 +13545,7 @@ fn tree_rename_prompt_reply_rejects_an_absolute_path() {
         .last()
         .expect("the refusal must surface a visible notice");
     assert!(
-        entry.content().iter().any(|(_, t)| t.contains("invalid")),
+        entry.content().iter().any(|(_, t)| t.contains("Invalid")),
         "expected an \"invalid file name\" notice, got {:?}",
         entry.content()
     );
@@ -14125,7 +14118,7 @@ fn every_documented_history_key_answers_a_real_keystroke() {
             .messages
             .resolve_startup_hold(crate::native::toast::HoldOutcome::Release);
         for i in 0..40 {
-            let family = format!("view: line {i} ");
+            let family = format!("Line {i} ");
             let _ = m
                 .engine
                 .record_native_notice_once(&family, format!("{family}is standing."));
@@ -14244,12 +14237,12 @@ fn a_terminal_copy_that_was_lost_is_told_once_with_its_size() {
     assert!(again.is_empty(), "the same notice stands once: {again:?}");
     let standing: Vec<String> = visible_texts(&m)
         .into_iter()
-        .filter(|line| line.starts_with("view: a copy of "))
+        .filter(|line| line.starts_with("A copy of "))
         .collect();
     assert_eq!(
         standing,
         [
-            "view: a copy of 200000 bytes did not reach the terminal. tmux took none, and it \
+            "A copy of 200000 bytes did not reach the terminal. tmux took none, and it \
           is over the 100 KiB a terminal copy carries."
         ]
     );
@@ -14281,7 +14274,7 @@ fn an_unreachable_system_clipboard_notices_once() {
 
     let standing: Vec<String> = visible_texts(&m)
         .into_iter()
-        .filter(|line| line.starts_with("view: no system clipboard "))
+        .filter(|line| line.starts_with("No system clipboard "))
         .collect();
     assert_eq!(
         standing.len(),
@@ -14291,8 +14284,8 @@ fn an_unreachable_system_clipboard_notices_once() {
     );
     assert_eq!(
         standing[0],
-        "view: no system clipboard is reachable; copies went to view's own \
-         registers and to OSC 52."
+        "No system clipboard is reachable; copies went to this session's own \
+         registers and to the terminal."
     );
 }
 
@@ -14316,7 +14309,7 @@ fn history_texts(m: &Model) -> Vec<String> {
 /// `d` on that entry takes the notice down and leaves the entry.
 #[test]
 fn a_notice_reworded_three_times_keeps_one_history_entry() {
-    let family = "view: noice.nvim is using ";
+    let family = "The plugin noice.nvim is using ";
     let mut m = Model::with_term_size(80, 24);
     let _ = m
         .engine
@@ -14328,9 +14321,9 @@ fn a_notice_reworded_three_times_keeps_one_history_entry() {
         false,
     );
     let wordings = [
-        format!("{family}the cmdline, which view owns."),
-        format!("{family}the cmdline and messages, which view owns."),
-        format!("{family}the cmdline, messages and popupmenu, which view owns."),
+        format!("{family}the cmdline, which this session draws."),
+        format!("{family}the cmdline and messages, which this session draws."),
+        format!("{family}the cmdline, messages and popupmenu, which this session draws."),
     ];
     for (at, wording) in wordings.iter().enumerate() {
         let _ = m
@@ -14375,7 +14368,7 @@ fn a_notice_reworded_three_times_keeps_one_history_entry() {
 /// in front of the user, and the selection stays on the entry it was on.
 #[test]
 fn a_rewording_reaches_the_open_history_in_place() {
-    let family = "view: noice.nvim is using ";
+    let family = "The plugin noice.nvim is using ";
     let mut m = model_with_history(&["first"]);
     let _ = m
         .engine
@@ -14408,8 +14401,8 @@ fn a_rewording_reaches_the_open_history_in_place() {
 /// after it was taken down is a new entry.
 #[test]
 fn two_notices_keep_two_history_entries() {
-    let one = "view: noice.nvim is using ";
-    let two = "view: a plugin is drawing over ";
+    let one = "The plugin noice.nvim is using ";
+    let two = "A plugin is drawing over ";
     let mut m = Model::with_term_size(80, 24);
     let _ = m
         .engine
@@ -14442,15 +14435,16 @@ fn two_notices_keep_two_history_entries() {
 /// standing beside it.
 #[test]
 fn the_dismiss_key_on_an_ordinary_history_entry_takes_down_nothing() {
-    let family = "view: noice.nvim is using ";
+    let family = "The plugin noice.nvim is using ";
     let mut m = Model::with_term_size(80, 24);
     let _ = m
         .engine
         .messages
         .resolve_startup_hold(crate::native::toast::HoldOutcome::Release);
-    let _ = m
-        .engine
-        .record_native_notice_sticky_once(family, format!("{family}the cmdline, which view owns."));
+    let _ = m.engine.record_native_notice_sticky_once(
+        family,
+        format!("{family}the cmdline, which this session draws."),
+    );
     // recorded last so the newest-first history puts it under the cursor
     let _ = m.engine.record_message(
         "echomsg".to_string(),
@@ -14645,7 +14639,7 @@ fn a_scheduled_reconnect_counts_on_the_banner_and_asks_for_no_second_attempt() {
         assert_eq!(
             visible_texts(&m),
             vec![
-                format!("connection lost, reconnecting ({attempt}/5)"),
+                format!("The connection was lost. Reconnecting ({attempt}/5)."),
                 "<F5> restart   <C-q> quit".to_string(),
             ],
             "the banner must name the attempt the reconnect is on"
@@ -15236,7 +15230,7 @@ fn the_banner_takes_the_first_slot_in_the_warning_role() {
     let mut m = model();
     let _ = m
         .engine
-        .record_native_notice("an earlier notice".to_string(), false);
+        .record_native_notice("An earlier notice.".to_string(), false);
     let _ = update(
         &mut m,
         Msg::EngineLiveness {
@@ -15253,7 +15247,7 @@ fn the_banner_takes_the_first_slot_in_the_warning_role() {
         first,
         [
             (
-                "nvim has not answered for 14s".to_string(),
+                "The editor is silent for 14s.".to_string(),
                 StyleRole::Warning
             ),
             (
@@ -16511,7 +16505,7 @@ fn a_recovery_that_failed_names_the_error_and_never_redraws_it_away() {
     assert!(
         texts
             .iter()
-            .any(|line| line.contains("swap recovery failed")),
+            .any(|line| line.contains("Swap recovery failed")),
         "nothing told the user the buffer they are looking at is empty \
          because a recovery failed: {texts:?}"
     );
@@ -16582,7 +16576,7 @@ fn a_recovery_the_engine_only_warned_about_still_says_the_work_came_back() {
     assert!(
         texts
             .iter()
-            .any(|line| line.contains("unsaved changes recovered") && line.contains(E308)),
+            .any(|line| line.contains("Unsaved changes recovered") && line.contains(E308)),
         "the warning and what came back were not said together: {texts:?}"
     );
 }
@@ -16672,8 +16666,8 @@ fn a_restart_names_the_buffer_it_reopened_without_its_unsaved_changes() {
     assert_eq!(
         visible_texts(&m),
         [
-            "view: README.md reopened from disk; its unsaved changes had no swap \
-             file (swapfile is off)",
+            "Reopened README.md from disk; its unsaved changes had no swap \
+             file (swapfile is off).",
             "swapfile on in your config keeps unsaved changes through a restart.",
         ],
     );
@@ -16710,14 +16704,14 @@ fn a_restart_names_every_lost_buffer_and_none_it_recovered() {
     let texts = visible_texts(&m);
     assert!(
         texts.contains(
-            &"view: a.md, c.md reopened from disk; their unsaved changes had no \
-              swap files"
+            &"Reopened a.md, c.md from disk; their unsaved changes had no \
+              swap files."
                 .to_string()
         ),
         "{texts:?}"
     );
     assert!(
-        texts.contains(&"view: unsaved changes recovered for b.md".to_string()),
+        texts.contains(&"Unsaved changes recovered for b.md.".to_string()),
         "{texts:?}"
     );
 }
@@ -16745,7 +16739,7 @@ fn the_reading_before_vim_enter_leaves_the_restart_unsaved_set_in_place() {
     assert!(
         visible_texts(&m)
             .iter()
-            .any(|line| line.starts_with("view: README.md reopened from disk")),
+            .any(|line| line.starts_with("Reopened README.md from disk")),
         "the attach reading spent the set the VimEnter reading answers for: {:?}",
         visible_texts(&m)
     );
@@ -16756,7 +16750,7 @@ fn an_engines_replace_last_cannot_overwrite_a_notice_view_raised() {
     let mut m = model();
     let _ = m
         .engine
-        .record_native_notice("view said this".to_string(), false);
+        .record_native_notice("View said this.".to_string(), false);
     m.engine.messages.push(
         "echomsg".to_string(),
         vec![(0, "nvim replaced its own line".into())],
@@ -16765,7 +16759,7 @@ fn an_engines_replace_last_cannot_overwrite_a_notice_view_raised() {
 
     let texts = visible_texts(&m);
     assert!(
-        texts.iter().any(|line| line == "view said this"),
+        texts.iter().any(|line| line == "View said this."),
         "nvim's replace overwrote a line it never wrote: {texts:?}"
     );
     assert!(
@@ -16786,7 +16780,7 @@ fn msg_clear_retracts_what_nvim_showed_and_keeps_what_view_raised() {
     );
     let _ = m
         .engine
-        .record_native_notice("view said this".to_string(), false);
+        .record_native_notice("View said this.".to_string(), false);
 
     let _ = update(&mut m, Msg::Redraw(vec![UiEvent::MsgClear]));
 
@@ -16796,7 +16790,7 @@ fn msg_clear_retracts_what_nvim_showed_and_keeps_what_view_raised() {
         "{texts:?}"
     );
     assert!(
-        texts.iter().any(|line| line == "view said this"),
+        texts.iter().any(|line| line == "View said this."),
         "an engine redraw retracted a line it never wrote: {texts:?}"
     );
 }
@@ -17313,10 +17307,7 @@ fn rejecting_through_the_key_path_writes_nothing_and_closes_the_review() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear {
-                buf: REVIEW_BUF,
-                keys: crate::native::mappings::default_review_lhs(),
-            },
+            RpcCall::ReviewClear { buf: REVIEW_BUF },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: REVIEW_FILE.to_string()
@@ -17710,10 +17701,7 @@ fn closing_the_review_detaches_the_buffer_it_attached() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear {
-                buf: REVIEW_BUF,
-                keys: crate::native::mappings::default_review_lhs(),
-            },
+            RpcCall::ReviewClear { buf: REVIEW_BUF },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: REVIEW_FILE.to_string(),
@@ -18047,10 +18035,7 @@ fn rejecting_them_all_writes_nothing_and_ends_the_review_in_one_verb() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear {
-                buf: REVIEW_BUF,
-                keys: crate::native::mappings::default_review_lhs(),
-            },
+            RpcCall::ReviewClear { buf: REVIEW_BUF },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: REVIEW_FILE.to_string()
@@ -18399,10 +18384,7 @@ fn a_refusal_notice_never_swallows_the_detach_the_same_key_produced() {
     assert_eq!(
         rpc_calls(&effects),
         vec![
-            RpcCall::ReviewClear {
-                buf: REVIEW_BUF,
-                keys: crate::native::mappings::default_review_lhs(),
-            },
+            RpcCall::ReviewClear { buf: REVIEW_BUF },
             RpcCall::BufDetach { buf: REVIEW_BUF },
             RpcCall::ReleaseHidden {
                 path: "/tmp/empty.rs".to_string(),
@@ -18944,11 +18926,12 @@ fn below_full_tier_a_dismissal_still_arms_the_next_slot() {
 /// (`Messages::dismiss_read_sticky`).
 #[test]
 fn an_escape_takes_the_conflict_notice_only_once_it_has_stood_its_window() {
-    let family = "view: noice.nvim is using ";
+    let family = "The plugin noice.nvim is using ";
     let mut m = started_model();
-    let armed = m
-        .engine
-        .record_native_notice_sticky_once(family, format!("{family}the cmdline, which view owns."));
+    let armed = m.engine.record_native_notice_sticky_once(
+        family,
+        format!("{family}the cmdline, which this session draws."),
+    );
     let _ = update(
         &mut m,
         Msg::Redraw(vec![UiEvent::MsgShow {
@@ -19262,7 +19245,7 @@ fn a_panes_flip_brings_the_pill_or_hands_the_row_back() {
                     .collect()
             })
             .unwrap_or_default();
-        let row = if on { "view's" } else { "nvim's" };
+        let row = if on { "this session's" } else { "the editor's" };
         assert!(
             notice.contains(row),
             "the notice does not say whose the row is now: {notice:?}"
@@ -19553,7 +19536,8 @@ fn view_panes_with_no_argument_reports_the_mode_and_its_marker() {
         })
         .unwrap_or_default();
     assert!(
-        reported.contains("ui.panes = nvim") && reported.contains("HYPRLAND_INSTANCE_SIGNATURE"),
+        reported.contains("[ui] panes = \"nvim\"")
+            && reported.contains("HYPRLAND_INSTANCE_SIGNATURE"),
         "the report names neither the mode nor the marker: {reported:?}"
     );
 }
@@ -19587,8 +19571,9 @@ fn view_panes_reports_the_row_drawn_hidden_or_left_to_nvim() {
             .unwrap_or_default()
     };
     let mut m = pill_model(crate::native::pill::TablineShows::Tabs);
-    assert!(
-        report(&mut m).ends_with("the top row is view's"),
+    assert_eq!(
+        report(&mut m),
+        "The panes follow [ui] panes = \"tiles\", and the top row is this session's.",
         "two tabpages under tiles"
     );
     m.engine
@@ -19597,13 +19582,16 @@ fn view_panes_reports_the_row_drawn_hidden_or_left_to_nvim() {
         .expect("the fixture attaches a tabline")
         .tabs
         .truncate(1);
-    assert!(
-        report(&mut m).ends_with("the top row is view's, hidden until it has something to name"),
+    assert_eq!(
+        report(&mut m),
+        "The panes follow [ui] panes = \"tiles\", and the top row is this session's, hidden \
+         until it has something to name.",
         "one tabpage under tiles"
     );
     m.attach_surfaces(crate::native::ext::shipped_multigrid());
-    assert!(
-        report(&mut m).ends_with("the top row is nvim's"),
+    assert_eq!(
+        report(&mut m),
+        "The panes follow [ui] panes = \"tiles\", and the top row is the editor's.",
         "the tabline left with nvim"
     );
 }
@@ -21886,7 +21874,7 @@ fn every_history_key_works_inside_the_windowed_stream() {
             .messages
             .resolve_startup_hold(crate::native::toast::HoldOutcome::Release);
         for i in 0..40 {
-            let family = format!("view: line {i} ");
+            let family = format!("Line {i} ");
             let _ = m
                 .engine
                 .record_native_notice_once(&family, format!("{family}is standing."));
@@ -23233,7 +23221,7 @@ fn every_feature_answers_a_misspelled_verb_with_its_own_forms() {
         );
         let want = feature_usage(&feature);
         assert!(
-            want.starts_with(&format!(":View {feature} takes ")),
+            want.starts_with(&format!("The command :View {feature} takes ")),
             "{want}"
         );
         let texts = notice_lines(&m);
@@ -24650,7 +24638,7 @@ fn window_verbs_split_and_flip_buffer_windows_and_zoom_the_sidebar_too() {
     assert!(
         visible_texts(&cursor_in_sidebar)
             .iter()
-            .any(|line| line.contains("window new")),
+            .any(|line| line.contains("Window new")),
         "the cursor sits in the sidebar, not a tile: {effects:?} {:?}",
         visible_texts(&cursor_in_sidebar)
     );
@@ -24678,7 +24666,7 @@ fn window_verbs_split_and_flip_buffer_windows_and_zoom_the_sidebar_too() {
     assert!(
         !visible_texts(&zoom_from_sidebar)
             .iter()
-            .any(|line| line.contains("window zoom")),
+            .any(|line| line.contains("Window zoom")),
         "zoom from the sidebar raised a notice: {:?}",
         visible_texts(&zoom_from_sidebar)
     );
@@ -24812,7 +24800,7 @@ fn window_verbs_split_and_flip_buffer_windows_and_zoom_the_sidebar_too() {
     assert!(
         visible_texts(&sidebar_and_one_buffer)
             .iter()
-            .any(|line| line.contains("window flip")),
+            .any(|line| line.contains("Window flip")),
         "one buffer window is not a pair to flip: {effects:?} {:?}",
         visible_texts(&sidebar_and_one_buffer)
     );
@@ -27744,7 +27732,7 @@ fn fit_from_a_windowed_sidebar_notices_and_sends_nothing() {
     assert!(
         visible_texts(&m)
             .iter()
-            .any(|line| line.contains("window fit")),
+            .any(|line| line.contains("Window fit")),
         "the cursor sits in the sidebar: {:?}",
         visible_texts(&m)
     );
@@ -27808,7 +27796,7 @@ fn float_with_no_surface_focused_notices_and_moves_nothing() {
     assert!(
         visible_texts(&m)
             .iter()
-            .any(|line| line.contains("window float")),
+            .any(|line| line.contains("Window float")),
         "no focused surface must raise a notice: {effects:?} {:?}",
         visible_texts(&m)
     );
@@ -28065,7 +28053,7 @@ fn a_hidden_float_left_before_the_tree_is_no_target() {
         assert!(
             visible_texts(&m)
                 .iter()
-                .any(|line| line.contains(&format!("window {}", verb.trim_end_matches("_2")))),
+                .any(|line| line.contains(&format!("Window {}", verb.trim_end_matches("_2")))),
             "window {verb} raised no notice"
         );
     }
@@ -28080,7 +28068,7 @@ fn to_tabpage_with_no_focused_window_notices() {
     assert!(
         visible_texts(&m)
             .iter()
-            .any(|line| line.contains("window to_tabpage")),
+            .any(|line| line.contains("Window to_tabpage")),
         "no focused window must raise a notice: {effects:?}"
     );
 }
@@ -28092,10 +28080,10 @@ fn dismiss_takes_down_the_newest_toast_and_nothing_else() {
     let mut m = model();
     let _ = m
         .engine
-        .record_native_notice("first entry".to_string(), false);
+        .record_native_notice("First entry.".to_string(), false);
     let _ = m
         .engine
-        .record_native_notice("second entry".to_string(), false);
+        .record_native_notice("Second entry.".to_string(), false);
     let effects = update(
         &mut m,
         Msg::FeatureInvoke {
@@ -28107,11 +28095,11 @@ fn dismiss_takes_down_the_newest_toast_and_nothing_else() {
     let _ = effects;
     let texts = visible_texts(&m);
     assert!(
-        texts.iter().any(|line| line.contains("first entry")),
+        texts.iter().any(|line| line.contains("First entry.")),
         "{texts:?}"
     );
     assert!(
-        !texts.iter().any(|line| line.contains("second entry")),
+        !texts.iter().any(|line| line.contains("Second entry.")),
         "{texts:?}"
     );
 }
@@ -28122,7 +28110,10 @@ fn dismiss_takes_down_the_newest_toast_and_nothing_else() {
 #[test]
 fn dismiss_leaves_a_standing_condition_alone() {
     let mut m = model();
-    let _ = m.engine.messages.set_native_condition(Some("gaps are off"));
+    let _ = m
+        .engine
+        .messages
+        .set_native_condition(Some("Gaps are off."));
     let effects = update(
         &mut m,
         Msg::FeatureInvoke {
@@ -28134,7 +28125,7 @@ fn dismiss_leaves_a_standing_condition_alone() {
     let _ = effects;
     let texts = visible_texts(&m);
     assert!(
-        texts.iter().any(|line| line.contains("gaps are off")),
+        texts.iter().any(|line| line.contains("Gaps are off.")),
         "a standing condition must survive a dismiss: {texts:?}"
     );
 }
@@ -32211,7 +32202,7 @@ fn new_agent_is_refused_at_eight() {
     assert!(
         shown
             .iter()
-            .any(|t| t.contains("Eight agents are running, the most view runs at once")),
+            .any(|t| t.contains("Eight agents are running, the most this session runs at once")),
         "{shown:?}"
     );
 }
@@ -32304,7 +32295,7 @@ fn new_agent_is_refused_when_the_fleet_is_off() {
         assert!(
             shown
                 .iter()
-                .any(|t| t.contains("Agent list is off: set [ai] fleet = true")),
+                .any(|t| t.contains("The agent list is off. Set [ai] fleet = true in view.toml.")),
             "trusted: {trusted}: {shown:?}"
         );
     }

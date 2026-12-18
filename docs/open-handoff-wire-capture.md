@@ -133,7 +133,7 @@ local function send(...)
     reached = pcall(vim.rpcnotify, chan, ...) or reached
   end
   if not reached and ... == 'view_invoke' then
-    error('view: no view is attached to run this', 0)
+    error('No view is attached to run this.', 0)
   end
 end
 local function send_own(...)

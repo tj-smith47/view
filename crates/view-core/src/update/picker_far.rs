@@ -160,7 +160,7 @@ pub(super) fn on_grep(
 fn failure_notice(host: &str, failure: &FarGrepFailure) -> Option<String> {
     match failure {
         FarGrepFailure::NoProgram(tried) => Some(format!(
-            "view: live grep on {host} could not start a search (tried {})",
+            "Live grep on {host} could not start a search (tried {}).",
             tried.join(", ")
         )),
         FarGrepFailure::Failed {
@@ -169,8 +169,8 @@ fn failure_notice(host: &str, failure: &FarGrepFailure) -> Option<String> {
             stderr,
         } => Some(
             match stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
-                Some(line) => format!("view: live grep on {host} failed: {line}"),
-                None => format!("view: live grep on {host} failed: {program} exited {code}"),
+                Some(line) => format!("Live grep on {host} failed: {line}."),
+                None => format!("Live grep on {host} failed: {program} exited {code}."),
             },
         ),
         FarGrepFailure::Missing => None,
