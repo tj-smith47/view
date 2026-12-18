@@ -632,7 +632,7 @@ crates/view-engine/src/sessions.rs 1 the probe threads a session list runs insid
 crates/view-harness/src/bin/bench/replicates.rs 1 a git read, waited on to completion
 crates/view-harness/src/bin/oracle/compat.rs 3 a cargo build and a reference nvim, both waited on to completion, and a pty-hosted view ended by its master closing
 crates/view-harness/src/fixture.rs 1 an nvim --version probe, waited on to completion
-crates/view-harness/src/install.rs 5 tar, cosign, the library lister and the one builder view --version and view doctor share, each run through view_proc::output_within, tied and in its own process group or job, bounded by its own deadline and ended whole on it; and a pty-hosted view ended by its master closing
+crates/view-harness/src/install.rs 6 tar, cosign, the library lister, the engine asked to list its own libraries and the one builder view --version and view doctor share, each run through view_proc::output_within, tied and in its own process group or job, bounded by its own deadline and ended whole on it; and a pty-hosted view ended by its master closing
 crates/view-native/src/tree/git.rs 2 a git status and the short queries beside it, run through view_proc::output_within, tied to view and in its own process group or job, bounded by its own deadline and ended whole on it; and the starter of the git file-watching daemon on windows, untied so the daemon outlives view, polled with try_wait up to the status deadline and then left running
 crates/view-oracle/src/compat.rs 2 probe subprocesses and the plugin-cache bootstrap, each spawned through spawn_in_own_group, bounded by wait_with_timeout and ended with its process group on it
 crates/view-oracle/src/hang.rs 1 a taskkill, waited on to completion

@@ -70,6 +70,12 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Whether `output` is a loader's list of libraries, each printed with the
+/// address it was mapped at, as opposed to whatever else the binary wrote.
+pub(super) fn is_listing(output: &str) -> bool {
+    output.lines().any(|line| line.contains(" (0x"))
+}
+
 /// Reads the output of `lister` run on a binary inside the bundle at
 /// `bundle`.
 pub(super) fn classify(lister: Lister, output: &str, bundle: &Path) -> Libraries {
@@ -154,6 +160,23 @@ mod tests {
 \t/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices (compatibility version 1.0.0, current version 1226.0.0)
 \t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1345.100.2)
 ";
+
+    /// What the arm64 loader printed for a dynamic arm64 binary run under
+    /// qemu-user with `LD_TRACE_LOADED_OBJECTS=1`.
+    const TRACED_ARM64: &str = "\tlinux-vdso.so.1 (0x00007530e410a000)
+\tlibc.so.6 => /lib/libc.so.6 (0x00007530da630000)
+\t/lib/ld-linux-aarch64.so.1 (0x00007530e3100000)
+";
+
+    #[test]
+    fn a_loaders_trace_is_a_listing_and_a_version_line_is_not() {
+        assert!(is_listing(TRACED_ARM64));
+        assert!(is_listing(LDD_PORTABLE));
+        assert!(!is_listing("NVIM v0.12.0\nBuild type: Release\n"));
+        assert!(!is_listing(""));
+        let found = classify(Lister::Ldd, TRACED_ARM64, Path::new(BUNDLE));
+        assert_eq!((found.total, found.outside.len()), (2, 0));
+    }
 
     #[test]
     fn a_library_under_a_package_managers_prefix_is_outside_with_its_name_and_path() {

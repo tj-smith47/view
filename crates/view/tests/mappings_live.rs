@@ -1031,16 +1031,16 @@ fn keys_typed_ahead_after_a_users_mapping_never_edit_the_buffer() {
 
     let session = Session::start_with(
         "typed-ahead-pause",
-        "vim.o.timeoutlen = 1000\n\
+        "vim.o.timeoutlen = 5000\n\
          vim.keymap.set('n', '<leader>j', '<cmd>let g:view_quiet = 1<CR>')\n",
     );
     let mut model = registered_model(&session);
-    // round trips 296 ms apart put an 800 ms pause within reach of the
-    // 1000 ms 'timeoutlen', with 200 ms to spare on nvim's clock
-    model.engine.key_round_trips[0] = Some(Duration::from_millis(4));
-    model.engine.key_round_trips[1] = Some(Duration::from_millis(300));
+    // round trips 1480 ms apart put a 4000 ms pause within reach of the
+    // 5000 ms 'timeoutlen', with a second to spare on nvim's clock
+    model.engine.key_round_trips[0] = Some(Duration::from_millis(20));
+    model.engine.key_round_trips[1] = Some(Duration::from_millis(1500));
     let mut sent = type_into(&session, &mut model, &[",", "f"]);
-    std::thread::sleep(Duration::from_millis(800));
+    std::thread::sleep(Duration::from_millis(4000));
     sent.extend(type_into(&session, &mut model, &["b", "m", "a", "i", "n"]));
     pump(&session, &mut model, ARRIVAL, |_, msg| {
         matches!(msg, Msg::FeatureInvoke { .. }).then_some(())

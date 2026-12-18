@@ -11,6 +11,10 @@
 //! in the manifest). The fake records its arguments, its pid, every command
 //! it received and how it ended in `fake-cdp.log` beside the profile
 //! folder, and reads what to do differently from `fake-cdp.mode` there.
+//!
+//! One Linux case starts a real Chrome on a `data:` page instead, and is
+//! skipped where the host has none unless `VIEW_BROWSER_TEST_REQUIRE_CHROME`
+//! is set.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[cfg(unix)]
@@ -2033,6 +2037,110 @@ mod cases {
         h.close();
     }
 
+    /// Set in CI to the runner's Chrome; else the first browser on `PATH`.
+    #[cfg(target_os = "linux")]
+    const CHROME: &str = "VIEW_BROWSER_TEST_CHROME";
+
+    /// Set on a host that runs the real-browser case, where a skip would
+    /// hide it never running.
+    #[cfg(target_os = "linux")]
+    const REQUIRE_CHROME: &str = "VIEW_BROWSER_TEST_REQUIRE_CHROME";
+
+    /// The real browser this host runs, printing why there is none. Chrome
+    /// refuses to sandbox itself as root and the tile never passes
+    /// `--no-sandbox`, so root has none to run.
+    #[cfg(target_os = "linux")]
+    fn real_chrome() -> Option<PathBuf> {
+        let found = std::env::var_os(CHROME).map(PathBuf::from).or_else(|| {
+            let path = std::env::var_os("PATH")?;
+            ["google-chrome", "chromium", "chromium-browser"]
+                .iter()
+                .flat_map(|name| std::env::split_paths(&path).map(move |dir| dir.join(name)))
+                .find(|candidate| candidate.is_file())
+        });
+        let missing = if found.is_none() {
+            format!(
+                "no Chrome on this host ({CHROME} unset, none of google-chrome, \
+                 chromium, chromium-browser on PATH)"
+            )
+        } else if rustix::process::geteuid().is_root() {
+            "this test runs as root, where Chrome refuses to start its sandbox".to_owned()
+        } else {
+            return found;
+        };
+        assert!(
+            std::env::var_os(REQUIRE_CHROME).is_none(),
+            "{missing}, and {REQUIRE_CHROME} says this host runs it"
+        );
+        println!("skipped: {missing}");
+        None
+    }
+
+    /// A run that is stopped and waited on when it goes out of scope, so a
+    /// failed assertion leaves no real browser running behind the test.
+    #[cfg(target_os = "linux")]
+    struct Reaped(run::Run);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            self.0.stop();
+            let _ = self.0.wait_done(host_deadline(BUDGET));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_real_chrome_draws_a_page_and_reports_its_title() {
+        const TITLE: &str = "view-real-chrome";
+        let Some(chrome) = real_chrome() else {
+            return;
+        };
+        let dir = ScratchDir::new("browser-pipe-real").unwrap();
+        let launch = Launch {
+            binary: chrome,
+            confinement: None,
+            root: dir.path().to_path_buf(),
+            persistent: false,
+        };
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let sink: run::Sink = Box::new(move |msg| {
+            let _ = tx.lock().unwrap().send(msg);
+            true
+        });
+        let url = format!("data:text/html,<title>{TITLE}</title><h1>view</h1>");
+        let run = Reaped(
+            run::start(
+                GENERATION,
+                url,
+                GEOMETRY,
+                None,
+                Box::new(move || Ok(launch)),
+                sink,
+            )
+            .unwrap(),
+        );
+        let deadline = Instant::now() + host_deadline(Duration::from_secs(30));
+        let (mut frame, mut titled) = (None, false);
+        while frame.is_none() || !titled {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(Msg::BrowserFrame { frame: f, .. }) => frame = Some(f),
+                Ok(Msg::BrowserPage { title, .. }) => titled |= title == TITLE,
+                Ok(Msg::BrowserEnded { reason, .. }) => panic!("the browser ended: {reason}"),
+                Ok(_) => {}
+                Err(err) => panic!("frame {:?}, titled {titled}: {err:?}", frame.is_some()),
+            }
+        }
+        let frame = frame.unwrap();
+        assert!(frame.image.width > 0 && frame.image.height > 0);
+        run.0.stop();
+        assert!(
+            run.0.wait_done(host_deadline(BUDGET)),
+            "the run did not end"
+        );
+    }
+
     /// Runs every case named on the command line, or every case, one at a
     /// time, the way libtest prints them.
     pub(crate) fn run_all() {
@@ -2166,6 +2274,11 @@ mod cases {
             (
                 "only_the_page_the_browser_opened_at_start_is_shown",
                 only_the_page_the_browser_opened_at_start_is_shown,
+            ),
+            #[cfg(target_os = "linux")]
+            (
+                "a_real_chrome_draws_a_page_and_reports_its_title",
+                a_real_chrome_draws_a_page_and_reports_its_title,
             ),
         ];
         let args: Vec<String> = std::env::args().skip(1).collect();

@@ -86,7 +86,19 @@ stage() {
   mkdir -p "$root/$BIN_DIR" "$root/$ENGINE_DIR" "$root/$RUNTIME_DIR"
   cp "$view_bin" "$root/$BIN_DIR/view$suffix"
   chmod +x "$root/$BIN_DIR/view$suffix"
-  cp -R "$prefix/bin/." "$root/$ENGINE_DIR/"
+  cp "$prefix/bin/nvim$suffix" "$root/$ENGINE_DIR/"
+  # Only the siblings the installed-layout check accepts: any other file the
+  # engine ships under bin/ would make every install of the bundle fail it.
+  case "$target" in
+    (*-windows-*)
+      local sibling
+      for sibling in "$prefix"/bin/*.dll "$prefix"/bin/*.exe; do
+        if [ -f "$sibling" ]; then
+          cp "$sibling" "$root/$ENGINE_DIR/"
+        fi
+      done
+      ;;
+  esac
   cp -R "$prefix/share/nvim/runtime/." "$root/$RUNTIME_DIR/"
   cp -R "$prefix/lib/nvim/parser" "$root/$RUNTIME_DIR/parser"
   chmod +x "$root/$ENGINE_DIR/nvim$suffix"
@@ -136,7 +148,9 @@ archive() {
     # but writes backslash-separated entry names that every non-Windows
     # unzip reads as part of the file name.
     (*.zip) "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -C "$parent" -a -cf "$out" "$base" ;;
-    (*) tar -C "$parent" -czf "$out" "$base" ;;
+    # macOS tar otherwise writes an AppleDouble ._ entry beside any file
+    # carrying extended attributes; GNU tar ignores the variable.
+    (*) COPYFILE_DISABLE=1 tar -C "$parent" -czf "$out" "$base" ;;
   esac
 }
 

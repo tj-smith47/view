@@ -9,8 +9,8 @@
 //! for is left out with its reason ([`pruned`]). `task test` runs two
 //! cells of each action and at least one of each setup and each layout
 //! ([`gated`]); `task zoom:matrix` runs every cell,
-//! which takes over an hour on twelve cores, and `AXES_ONLY` narrows a run
-//! to the actions it lists, separated by `;`. A cell that lays out other
+//! which takes over an hour on twelve cores, and `AXES_ONLY` narrows that
+//! run to the actions it lists, separated by `;`. A cell that lays out other
 //! than nvim does is listed in `window_zoom_matrix_known.tsv` with its
 //! cause group and the checks it fails ([`reasons`]), and a run fails on a
 //! listed cell that passes or fails other checks as well as on an unlisted
@@ -3447,6 +3447,7 @@ fn run(setup_id: &str, shape_id: &str) {
     let full = std::env::var("VIEW_ZOOM_MATRIX").is_ok_and(|mode| mode == "full");
     let only: Option<Vec<String>> = std::env::var("AXES_ONLY")
         .ok()
+        .filter(|_| full)
         .map(|list| list.split(';').map(str::to_string).collect());
     let chosen: Vec<&str> = actions(setup, shape)
         .into_iter()
@@ -3456,9 +3457,53 @@ fn run(setup_id: &str, shape_id: &str) {
                 .is_none_or(|only| only.iter().any(|a| a == action))
         })
         .collect();
-    if !chosen.is_empty() {
-        matrix_in(setup, shape, &chosen);
+    if chosen.is_empty() {
+        // Most layouts draw no gated cell and some run no action at all, so
+        // an empty choice here is ordinary; what has to hold is that the
+        // run as a whole chooses cells.
+        let unchosen = unchosen_population(only.as_deref());
+        assert!(unchosen.is_empty(), "{}", unchosen.join("\n"));
+        return;
     }
+    matrix_in(setup, shape, &chosen);
+}
+
+/// What leaves a run choosing fewer cells than it says it does: an
+/// `AXES_ONLY` action no cell of the population takes, a [`PINNED`] cell
+/// that is pruned, known or no cell at all, or a gate sample with no cell.
+fn unchosen_population(only: Option<&[String]>) -> Vec<String> {
+    let open: Vec<Gated> = open_cells(&SETUPS).into_iter().flatten().collect();
+    let mut wrong = Vec::new();
+    for action in only.unwrap_or_default() {
+        let taken = SETUPS.iter().any(|s| {
+            SHAPES
+                .iter()
+                .any(|l| actions(s, l).contains(&action.as_str()))
+        });
+        if !taken {
+            wrong.push(format!("AXES_ONLY names {action:?}, which no cell takes"));
+        }
+    }
+    for cell in PINNED {
+        if !open.contains(cell) {
+            wrong.push(format!("pinned {cell:?} is no open cell"));
+        }
+    }
+    if sample(&SETUPS).is_empty() {
+        wrong.push("the gate sample holds no cell".to_owned());
+    }
+    wrong
+}
+
+#[test]
+fn the_gate_and_axes_only_choose_cells() {
+    let unchosen = unchosen_population(Some(&["enter, then vsplit".to_owned()]));
+    assert!(unchosen.is_empty(), "{}", unchosen.join("\n"));
+    let typo = unchosen_population(Some(&["no such action".to_owned()]));
+    assert_eq!(
+        typo,
+        ["AXES_ONLY names \"no such action\", which no cell takes"]
+    );
 }
 
 /// Each setup appended in turn, from the first, adds its own cells to the

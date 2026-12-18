@@ -1067,28 +1067,60 @@ fn screen_dump(buf: &Buffer) -> String {
     out.join("\n")
 }
 
-fn assert_golden(name: &str, actual: &str) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("goldens")
-        .join(format!("{name}.txt"));
-    if std::env::var_os(UPDATE).is_some() {
-        std::fs::create_dir_all(path.parent().expect("a golden has a directory")).unwrap();
-        std::fs::write(&path, format!("{actual}\n")).unwrap();
-        return;
-    }
-    let expected = std::fs::read_to_string(&path).unwrap_or_else(|err| {
-        panic!(
-            "golden {} is missing ({err}); regenerate with {UPDATE}=1 and read it before committing",
+/// The goldens one test checks. Each check asserts `actual` against the
+/// committed golden `name`; under [`UPDATE`] it writes the golden instead,
+/// and the guard fails the test once when it goes out of scope, naming
+/// every file the test wrote. A run that rewrote goldens and passed would
+/// let an exported variable turn every golden check into a write.
+#[derive(Default)]
+struct Goldens {
+    written: std::cell::RefCell<Vec<std::path::PathBuf>>,
+}
+
+impl Goldens {
+    fn check(&self, name: &str, actual: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("goldens")
+            .join(format!("{name}.txt"));
+        if std::env::var_os(UPDATE).is_some() {
+            std::fs::create_dir_all(path.parent().expect("a golden has a directory")).unwrap();
+            std::fs::write(&path, format!("{actual}\n")).unwrap();
+            self.written.borrow_mut().push(path);
+            return;
+        }
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+            panic!(
+                "golden {} is missing ({err}); regenerate with {UPDATE}=1 and read it before committing",
+                path.display()
+            )
+        });
+        assert_eq!(
+            actual,
+            expected.trim_end_matches('\n'),
+            "golden {} diverged",
             path.display()
-        )
-    });
-    assert_eq!(
-        actual,
-        expected.trim_end_matches('\n'),
-        "golden {} diverged",
-        path.display()
-    );
+        );
+    }
+}
+
+impl Drop for Goldens {
+    fn drop(&mut self) {
+        let written = self.written.get_mut();
+        if written.is_empty() || std::thread::panicking() {
+            return;
+        }
+        let names = written
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        panic!(
+            "{UPDATE} is set, so {} golden(s) were written: {names}; read them, then run again \
+             without {UPDATE}",
+            written.len()
+        );
+    }
 }
 
 /// The committed picture of two windows and the column view draws between
@@ -1753,12 +1785,14 @@ const TIERS: [(&str, bool, bool, bool, bool); 3] = [
 
 #[test]
 fn full_vsplit() {
-    assert_golden("full-vsplit", &dump(true, true, true, DRAWS_BOX_GLYPHS));
+    let goldens = Goldens::default();
+    goldens.check("full-vsplit", &dump(true, true, true, DRAWS_BOX_GLYPHS));
 }
 
 #[test]
 fn standard_vsplit() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-vsplit",
         &dump(false, true, false, DRAWS_BOX_GLYPHS),
     );
@@ -1766,7 +1800,8 @@ fn standard_vsplit() {
 
 #[test]
 fn basic_vsplit() {
-    assert_golden("basic-vsplit", &dump(false, false, false, NO_BOX_GLYPHS));
+    let goldens = Goldens::default();
+    goldens.check("basic-vsplit", &dump(false, false, false, NO_BOX_GLYPHS));
 }
 
 /// The two crossings no file is committed for: the separator charset reads
@@ -5030,8 +5065,9 @@ fn notifications_in_the_bottom_band(gaps: bool) -> Tiles {
 /// full-width band at the bottom, the buffer's text inside the top one.
 #[test]
 fn notifications_ticker_windowed() {
+    let goldens = Goldens::default();
     for tier in TIERS {
-        assert_golden(
+        goldens.check(
             &format!("{}-notifications-ticker-windowed", tier.0),
             &tiles_dump(tier, notifications_in_the_bottom_band(true)),
         );
@@ -6406,6 +6442,7 @@ fn notices_stepped_past_the_cursor() -> Tiles {
 /// corner, at three tiers each.
 #[test]
 fn notifications_corner_scenes() {
+    let goldens = Goldens::default();
     let corners = [
         ("top-left", view_core::native::geometry::Anchor::TopLeft),
         ("top-right", view_core::native::geometry::Anchor::TopRight),
@@ -6420,7 +6457,7 @@ fn notifications_corner_scenes() {
     ];
     for (name, anchor) in corners {
         for tier in TIERS {
-            assert_golden(
+            goldens.check(
                 &format!("{}-notifications-corner-{name}", tier.0),
                 &tiles_dump(tier, toast_stack_in_the_corner(true, anchor)),
             );
@@ -6925,9 +6962,10 @@ const TILED_SCENES: &[(&str, SceneDump)] = &[
 /// from [`TILED_SCENES`].
 #[test]
 fn tiled_scene_goldens() {
+    let goldens = Goldens::default();
     for (stem, dump) in TILED_SCENES {
         for tier in TIERS {
-            assert_golden(&format!("{}-{stem}", tier.0), &dump(tier));
+            goldens.check(&format!("{}-{stem}", tier.0), &dump(tier));
         }
     }
 }
@@ -7410,6 +7448,7 @@ fn the_agent_panel_opening_over_the_caret_shows_no_caret_until_its_own() {
 /// this at the first vacated cell of the old top border.
 #[test]
 fn a_tile_that_shrinks_blanks_the_cells_it_left_in_the_frame_that_draws_it() {
+    let goldens = Goldens::default();
     const FILL: char = '%';
     for gaps in [true, false] {
         let look = if gaps { "gapped" } else { "gapless" };
@@ -7487,7 +7526,7 @@ fn a_tile_that_shrinks_blanks_the_cells_it_left_in_the_frame_that_draws_it() {
         } else {
             "tile-shrunk-gapless"
         };
-        assert_golden(golden, dump.join("\n").trim_end_matches('\n'));
+        goldens.check(golden, dump.join("\n").trim_end_matches('\n'));
     }
 }
 

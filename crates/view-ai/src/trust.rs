@@ -722,21 +722,19 @@ mod tests {
     /// deepest_existing_ancestor` finds it has metadata and stops there
     /// rather than treating it as "not created yet" and walking past it
     /// into the tail.
+    #[cfg(unix)]
     #[test]
     fn path_is_contained_errs_on_a_dangling_symlink() {
-        #[cfg(unix)]
-        {
-            let base = scratch_dir("dangling-base");
-            let root = base.clone();
-            let link = root.join("dangling");
-            std::os::unix::fs::symlink(root.join("does-not-exist"), &link)
-                .expect("plant a dangling symlink");
-            assert!(
-                path_is_contained(&root, &link).is_err(),
-                "a candidate whose existing entry cannot be resolved must be Err, not Ok(None)"
-            );
-            let _ = std::fs::remove_dir_all(&base);
-        }
+        let base = scratch_dir("dangling-base");
+        let root = base.clone();
+        let link = root.join("dangling");
+        std::os::unix::fs::symlink(root.join("does-not-exist"), &link)
+            .expect("plant a dangling symlink");
+        assert!(
+            path_is_contained(&root, &link).is_err(),
+            "a candidate whose existing entry cannot be resolved must be Err, not Ok(None)"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The single most load-bearing line in the containment check: the

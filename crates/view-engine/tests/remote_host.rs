@@ -4,13 +4,13 @@
 //! or hangs on the start-up sweep's check.
 //!
 //! Every test here but the Windows stand-in one is ignored, since it needs
-//! a host that answers ssh without a prompt. `scripts/acceptance/remote-socket.sh` copies the
-//! stand-ins to that host and runs them, naming it in
-//! `VIEW_REMOTE_HOST`, the stand-ins' directory there in
-//! `VIEW_REMOTE_FIXTURES`, and the host's editor in `VIEW_REMOTE_NVIM`. The
-//! far side's runtime directory is `rt` beside the stand-ins. The client
-//! side builds on every platform, so a Windows client runs the same cases
-//! against a unix host.
+//! a host that answers ssh without a prompt.
+//! `scripts/acceptance/remote-socket.sh` copies the stand-ins to that host
+//! and runs them, naming it in `VIEW_REMOTE_TEST_HOST`, the stand-ins'
+//! directory there in `VIEW_REMOTE_FIXTURES`, and the host's editor in
+//! `VIEW_REMOTE_TEST_NVIM`. The far side's runtime directory is `rt` beside
+//! the stand-ins. The client side builds on every platform, so a Windows
+//! client runs the same cases against a unix host.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::time::Duration;
@@ -33,7 +33,9 @@ fn remote(bin: &str) -> EngineConfig {
 fn remote_in(bin: &str, runtime: &str) -> EngineConfig {
     EngineConfig::default()
         .with_arg("--clean")
-        .with_remote(RemoteSpec::new(var("VIEW_REMOTE_HOST")).with_remote_nvim_bin(bin.to_owned()))
+        .with_remote(
+            RemoteSpec::new(var("VIEW_REMOTE_TEST_HOST")).with_remote_nvim_bin(bin.to_owned()),
+        )
         .with_env("XDG_RUNTIME_DIR", runtime)
         .with_handshake_timeout(view_test_support::host_deadline(Duration::from_secs(15)))
 }
@@ -57,7 +59,7 @@ fn servername(engine: &Engine) -> String {
 fn assert_retried_on_its_own_address(noise: &str) {
     let engine = Engine::spawn(
         remote(&far("nvim-unbindable"))
-            .with_env("VIEW_UNBINDABLE_NVIM", var("VIEW_REMOTE_NVIM"))
+            .with_env("VIEW_UNBINDABLE_NVIM", var("VIEW_REMOTE_TEST_NVIM"))
             .with_env("VIEW_UNBINDABLE_NOISE", noise),
     )
     .expect("a far side's editor refused its socket never started");
@@ -75,7 +77,7 @@ fn assert_retried_on_its_own_address(noise: &str) {
 #[test]
 #[ignore = "needs a host answering ssh; run by scripts/acceptance/remote-socket.sh"]
 fn a_far_side_editor_binds_the_socket_view_places() {
-    let engine = Engine::spawn(remote(&var("VIEW_REMOTE_NVIM"))).expect("a remote spawn");
+    let engine = Engine::spawn(remote(&var("VIEW_REMOTE_TEST_NVIM"))).expect("a remote spawn");
     let socket = servername(&engine);
     assert!(
         socket.starts_with(&far("rt/view/")) && socket.ends_with("/nvim.sock"),
@@ -116,7 +118,12 @@ fn a_far_side_editor_that_never_listens_fails_the_spawn_in_its_own_words() {
 /// test on a failed command, and returns its standard output.
 fn on_far_side(command: &str) -> String {
     let out = std::process::Command::new("ssh")
-        .args(["-o", "BatchMode=yes", &var("VIEW_REMOTE_HOST"), command])
+        .args([
+            "-o",
+            "BatchMode=yes",
+            &var("VIEW_REMOTE_TEST_HOST"),
+            command,
+        ])
         .output()
         .expect("the system ssh client runs");
     assert!(
@@ -175,7 +182,7 @@ fn a_far_side_editor_whose_check_hangs_costs_the_spawn_one_bound() {
     ));
     let engine = Engine::spawn(
         remote_in(&far("nvim-hanging"), &runtime)
-            .with_env("VIEW_HANGING_NVIM", var("VIEW_REMOTE_NVIM"))
+            .with_env("VIEW_HANGING_NVIM", var("VIEW_REMOTE_TEST_NVIM"))
             .with_env("VIEW_HANGING_LOG", &checks),
     );
     assert!(engine.is_ok(), "the spawn failed: {:?}", engine.err());
@@ -243,8 +250,8 @@ fn a_windows_client_that_closes_after_the_first_answer_names_what_it_relayed() {
 #[test]
 #[ignore = "needs a host answering ssh; run by scripts/acceptance/remote-socket.sh"]
 fn a_far_side_editor_runs_a_startup_chunk_sent_over_standard_input() {
-    let spec = RemoteSpec::new(var("VIEW_REMOTE_HOST"))
-        .with_remote_nvim_bin(var("VIEW_REMOTE_NVIM"))
+    let spec = RemoteSpec::new(var("VIEW_REMOTE_TEST_HOST"))
+        .with_remote_nvim_bin(var("VIEW_REMOTE_TEST_NVIM"))
         .with_startup_over_stdin(true);
     let engine = Engine::spawn(
         EngineConfig::default()

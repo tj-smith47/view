@@ -1,0 +1,53 @@
+name: Zoom matrix
+
+# Every cell of the window-zoom population against bare nvim. `task test`
+# runs two cells of each action; the whole population takes over an hour on
+# twelve cores, which no per-push gate can spend.
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zoom-matrix:
+    runs-on: ubuntu-latest
+    # the most a hosted runner allows one job: the population is over an
+    # hour on twelve cores and this runner has four
+    timeout-minutes: 360
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up task runner
+        uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install neovim (linux)
+        run: |
+          ENGINE_PIN=$(cat .engine-pin)
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/nvim.appimage" "https://github.com/neovim/neovim/releases/download/${ENGINE_PIN}/nvim-linux-x86_64.appimage"
+          chmod +x "$RUNNER_TEMP/nvim.appimage"
+          (cd "$RUNNER_TEMP" && ./nvim.appimage --appimage-extract >/dev/null)
+          echo "$RUNNER_TEMP/squashfs-root/usr/bin" >> "$GITHUB_PATH"
+
+      - name: Check neovim version
+        run: |
+          ENGINE_PIN=$(cat .engine-pin)
+          nvim --version | head -1 | grep -F "${ENGINE_PIN#v}"
+
+      # one test thread per core: the task's own default of 32 is sized for
+      # a twelve-core host, and a cell starved of a core reads its deadline
+      # as a wedge
+      - name: Run every cell of the zoom population
+        run: task zoom:matrix -- --test-threads=4

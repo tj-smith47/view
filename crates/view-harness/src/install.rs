@@ -472,20 +472,38 @@ fn libraries(
     let mut cmd = Command::new(program);
     cmd.args(words).arg(engine);
     let ran = run_bounded(cmd, program, LIBRARIES_BOUND, logs, "libraries")?;
-    if !ran.status.success() {
-        if format!("{} {}", ran.stdout, ran.reason).contains("not a dynamic executable") {
+    let listed = if ran.status.success() {
+        ran.stdout
+    } else if format!("{} {}", ran.stdout, ran.reason).contains("not a dynamic executable") {
+        // glibc's ldd says this of a binary built for another architecture
+        // as well, so the binary's own loader is asked: with
+        // LD_TRACE_LOADED_OBJECTS set it prints what it loads in ldd's
+        // format and exits, under a user-mode emulator too, while a static
+        // binary ignores the variable and prints its version
+        let mut traced = Command::new(engine);
+        traced.arg("--version").env("LD_TRACE_LOADED_OBJECTS", "1");
+        let own = run_bounded(
+            traced,
+            "the bundled editor's own loader",
+            LIBRARIES_BOUND,
+            logs,
+            "libraries-traced",
+        )?;
+        if !libs::is_listing(&own.stdout) {
             return Ok(format!(
                 "libraries: {} is statically linked and loads none",
                 engine.display()
             ));
         }
+        own.stdout
+    } else {
         return Err(ran.because(format!(
             "{program} could not list what {} loads ({})",
             engine.display(),
             ran.status
         )));
-    }
-    let found = libs::classify(lister, &ran.stdout, root);
+    };
+    let found = libs::classify(lister, &listed, root);
     if !found.missing.is_empty() {
         return Err(format!(
             "the dynamic loader finds no {} for {}",

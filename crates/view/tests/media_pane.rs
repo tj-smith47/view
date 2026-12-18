@@ -824,10 +824,30 @@ fn esc_then_typing_in_a_windowed_tile_types_into_the_code_and_q_from_it_reflows(
         "the tile never played:\n{}",
         session.screen()
     );
+    // the tile's frame takes the accent and the caret goes while the
+    // keyboard is in the tile
+    let frame = |s: &vt100::Screen| {
+        let (rows, cols) = s.size();
+        (0..rows).find_map(|row| {
+            (cols / 2..cols).find_map(|col| {
+                s.cell(row, col)
+                    .filter(|cell| cell.contents() == "\u{256d}")
+                    .map(vt100::Cell::fgcolor)
+            })
+        })
+    };
+    let focused = session.with_screen(frame);
+    assert!(focused.is_some(), "no tile frame:\n{}", session.screen());
     // wider than the half the code keeps beside the tile
     let typed = format!("typed{}", "x".repeat(90));
     session.send(b"\x1b").unwrap();
-    std::thread::sleep(Duration::from_millis(80));
+    assert!(
+        wait_until(&mut session, BUDGET, |s| s.with_screen(|screen| !screen
+            .hide_cursor()
+            && frame(screen) != focused)),
+        "the keyboard never left the tile:\n{}",
+        session.screen()
+    );
     session.send(format!("O{typed}\x1b").as_bytes()).unwrap();
     assert!(
         shows(&mut session, "typedxxx"),
@@ -841,18 +861,6 @@ fn esc_then_typing_in_a_windowed_tile_types_into_the_code_and_q_from_it_reflows(
     );
     assert!(screen.contains("vol 100%"), "the tile closed:\n{screen}");
 
-    // the tile's frame takes the accent and the caret goes once the
-    // keyboard is in the tile
-    let frame = |s: &vt100::Screen| {
-        let (rows, cols) = s.size();
-        (0..rows).find_map(|row| {
-            (cols / 2..cols).find_map(|col| {
-                s.cell(row, col)
-                    .filter(|cell| cell.contents() == "\u{256d}")
-                    .map(vt100::Cell::fgcolor)
-            })
-        })
-    };
     let unfocused = session.with_screen(frame);
     assert!(unfocused.is_some(), "no tile frame:\n{}", session.screen());
     session.send(b"\x17l").unwrap();

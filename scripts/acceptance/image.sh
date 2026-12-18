@@ -519,7 +519,8 @@ leg_half_block() {
 }
 
 if [ "$(uname -s)" != Linux ]; then
-    printf 'image: SKIPPED (Linux only, host is %s)\n' "$(uname -s)"
+    CURRENT_LEG=image
+    skip "Linux only, host is $(uname -s)"
     exit 0
 fi
 [ -f "$FIXTURE" ] || {

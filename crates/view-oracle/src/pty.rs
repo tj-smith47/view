@@ -1209,6 +1209,32 @@ impl PtySession {
         }
     }
 
+    /// Blocks (up to `timeout`) until the recorded raw output holds
+    /// `needle`, returning whether it did. A session that never called
+    /// [`record_raw_output`](Self::record_raw_output) records nothing, so
+    /// this returns false at its deadline. Waits on the reader channel as
+    /// [`wait_for`](Self::wait_for) does, for bytes the screen does not
+    /// show, such as an escape the terminal is asked to act on.
+    #[must_use]
+    pub fn wait_for_raw(&mut self, needle: &[u8], timeout: Duration) -> bool {
+        let holds = |raw: &Option<Vec<u8>>| {
+            needle.is_empty()
+                || raw
+                    .as_deref()
+                    .is_some_and(|raw| raw.windows(needle.len()).any(|w| w == needle))
+        };
+        self.drain_available();
+        let deadline = Instant::now() + timeout;
+        while !holds(&self.raw) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(remaining) {
+                Ok(chunk) => self.absorb(&chunk),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return false,
+            }
+        }
+        true
+    }
+
     /// Blocks (up to `timeout`) until the screen contains `needle`,
     /// returning whether it appeared.
     #[must_use]

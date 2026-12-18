@@ -125,6 +125,49 @@ fn the_archive_layout_matches_what_the_binary_resolves() {
     );
 }
 
+/// A Windows bundle carries the engine's `.dll` and `.exe` siblings and no
+/// other file the engine keeps under `bin/`, since the installed-layout
+/// check refuses any other file there. The branch is chosen by the target,
+/// so every host stages it.
+#[test]
+fn a_windows_bundle_stages_only_the_engines_dll_and_exe_siblings() {
+    let root = repo_root();
+    let scratch = view_test_support::ScratchDir::new("release-layout-win").expect("scratch dir");
+    let prefix = scratch.join("engine-prefix");
+    plant_engine_prefix(&prefix);
+    for name in ["nvim.exe", "libuv.dll", "win32yank.exe", "notes.txt"] {
+        std::fs::write(prefix.join("bin").join(name), b"").expect("an engine file");
+    }
+    let editor = scratch.join("view-under-test");
+    std::fs::write(&editor, b"").expect("a stand-in for the built editor");
+    let bundle = scratch.join("bundle");
+    let out = Command::new(view_test_support::bash_program())
+        .arg("scripts/package-bundle.sh")
+        .args([
+            "stage",
+            "x86_64-pc-windows-msvc",
+            &view_test_support::bash_arg(&editor),
+        ])
+        .arg(view_test_support::bash_arg(&bundle))
+        .env("VIEW_ENGINE_PREFIX", view_test_support::bash_arg(&prefix))
+        .current_dir(&root)
+        .output()
+        .expect("bash runs the packaging script");
+    assert!(
+        out.status.success(),
+        "the packaging script failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut staged: Vec<String> = std::fs::read_dir(bundle.join("libexec").join("view"))
+        .expect("the engine folder")
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    staged.sort();
+    assert_eq!(staged, ["libuv.dll", "nvim.exe", "win32yank.exe"]);
+}
+
 /// The packaging copies the adapter tarball it is handed into the folder the
 /// released binary looks in, under the name the binary looks for. The binary
 /// is asked through the same two calls `ai_worker::bundled_adapters` makes.

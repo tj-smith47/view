@@ -696,7 +696,18 @@ pass() { printf 'ok   [%s] %s\n' "$CURRENT_LEG" "$1"; }
 # it exists so that a config which owns a key or a surface view also wants
 # leaves a line saying exactly that rather than a leg failing for a reason
 # the log does not carry.
-skip() { printf 'skip [%s] %s\n' "$CURRENT_LEG" "$1"; }
+#
+# VIEW_ACCEPTANCE_REQUIRE=1 makes a skip end the script as a failure naming
+# what was missing, for a host provisioned so that nothing should be: a CI
+# job that installed every tool would otherwise read green with no leg run.
+skip() {
+    if [ "${VIEW_ACCEPTANCE_REQUIRE:-}" = 1 ]; then
+        printf 'FAIL [%s]: %s (VIEW_ACCEPTANCE_REQUIRE=1 refuses a skip)\n' \
+            "${CURRENT_LEG:-}" "$1" >&2
+        exit 1
+    fi
+    printf 'skip [%s] %s\n' "${CURRENT_LEG:-}" "$1"
+}
 
 # Waits for the command after `what` to succeed. `fail`, `WAIT_SECS` and
 # `POLL` are the caller's own, and `fail` names `what` and the bound when it

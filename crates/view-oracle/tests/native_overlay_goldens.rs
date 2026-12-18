@@ -21,8 +21,10 @@
 //! the same rendering rather than two parallel ones.
 //!
 //! Regenerate with `VIEW_UPDATE_GOLDENS=1 cargo test -p view-oracle
-//! --test native_overlay_goldens`, then read every regenerated file before
-//! committing it: a golden accepted without being read pins a bug.
+//! --test native_overlay_goldens`, which writes every golden a test checks
+//! and then fails that test once, naming the files it wrote. Read every
+//! regenerated file before committing it: a golden accepted without being
+//! read pins a bug.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
@@ -95,31 +97,61 @@ fn golden_path(name: &str) -> PathBuf {
     path
 }
 
-/// Asserts `actual` matches the committed golden `name`, or rewrites it
-/// when [`UPDATE`] is set.
+/// The goldens one test checks. Each check asserts `actual` against the
+/// committed golden `name`; under [`UPDATE`] it writes the golden instead,
+/// and the guard fails the test once when it goes out of scope, naming
+/// every file the test wrote. A run that rewrote goldens and passed would
+/// let an exported variable turn every golden check into a write.
 ///
 /// A missing golden fails rather than being written silently: an
 /// unattended first run would otherwise commit whatever the code did on
 /// that day as the definition of correct.
-fn assert_golden(name: &str, actual: &str) {
-    let path = golden_path(name);
-    if std::env::var_os(UPDATE).is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, format!("{actual}\n")).unwrap();
-        return;
-    }
-    let expected = std::fs::read_to_string(&path).unwrap_or_else(|err| {
-        panic!(
-            "golden {} is missing ({err}); regenerate with {UPDATE}=1 and read it before committing",
+#[derive(Default)]
+struct Goldens {
+    written: std::cell::RefCell<Vec<PathBuf>>,
+}
+
+impl Goldens {
+    fn check(&self, name: &str, actual: &str) {
+        let path = golden_path(name);
+        if std::env::var_os(UPDATE).is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("{actual}\n")).unwrap();
+            self.written.borrow_mut().push(path);
+            return;
+        }
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+            panic!(
+                "golden {} is missing ({err}); regenerate with {UPDATE}=1 and read it before committing",
+                path.display()
+            )
+        });
+        assert_eq!(
+            actual,
+            expected.trim_end_matches('\n'),
+            "golden {} diverged",
             path.display()
-        )
-    });
-    assert_eq!(
-        actual,
-        expected.trim_end_matches('\n'),
-        "golden {} diverged",
-        path.display()
-    );
+        );
+    }
+}
+
+impl Drop for Goldens {
+    fn drop(&mut self) {
+        let written = self.written.get_mut();
+        if written.is_empty() || std::thread::panicking() {
+            return;
+        }
+        let names = written
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        panic!(
+            "{UPDATE} is set, so {} golden(s) were written: {names}; read them, then run again \
+             without {UPDATE}",
+            written.len()
+        );
+    }
 }
 
 fn picker() -> LayerKind {
@@ -258,7 +290,8 @@ fn pill_buffers(boxes: bool) -> LayerKind {
 
 #[test]
 fn full_pill_tabs() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-pill-tabs",
         &dump(
             Tier::Full,
@@ -274,7 +307,8 @@ fn full_pill_tabs() {
 /// the round ends took, each end a blank in the pill's own colour.
 #[test]
 fn full_pill_flat_caps() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-pill-flat-caps",
         &dump(
             Tier::Full,
@@ -291,7 +325,8 @@ fn full_pill_flat_caps() {
 
 #[test]
 fn standard_pill_tabs() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-pill-tabs",
         &dump(
             Tier::Standard,
@@ -305,7 +340,8 @@ fn standard_pill_tabs() {
 
 #[test]
 fn basic_pill_tabs() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-pill-tabs",
         &dump(
             Tier::Basic,
@@ -319,7 +355,8 @@ fn basic_pill_tabs() {
 
 #[test]
 fn full_pill_buffers() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-pill-buffers",
         &dump(
             Tier::Full,
@@ -333,7 +370,8 @@ fn full_pill_buffers() {
 
 #[test]
 fn standard_pill_buffers() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-pill-buffers",
         &dump(
             Tier::Standard,
@@ -347,7 +385,8 @@ fn standard_pill_buffers() {
 
 #[test]
 fn basic_pill_buffers() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-pill-buffers",
         &dump(
             Tier::Basic,
@@ -361,7 +400,8 @@ fn basic_pill_buffers() {
 
 #[test]
 fn full_nvim_statusline_bar() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-nvim-statusline-bar",
         &dump(
             Tier::Full,
@@ -375,7 +415,8 @@ fn full_nvim_statusline_bar() {
 
 #[test]
 fn standard_nvim_statusline_bar() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-nvim-statusline-bar",
         &dump(
             Tier::Standard,
@@ -389,7 +430,8 @@ fn standard_nvim_statusline_bar() {
 
 #[test]
 fn basic_nvim_statusline_bar() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-nvim-statusline-bar",
         &dump(
             Tier::Basic,
@@ -446,7 +488,8 @@ fn crashed_ai_panel() -> LayerKind {
 /// scroll window and title inset a dump has room to show.
 #[test]
 fn full_picker() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-picker",
         &dump(Tier::Full, DRAWS_BOX_GLYPHS, 34, 8, picker()),
     );
@@ -454,7 +497,8 @@ fn full_picker() {
 
 #[test]
 fn standard_picker() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-picker",
         &dump(Tier::Standard, DRAWS_BOX_GLYPHS, 34, 8, picker()),
     );
@@ -462,7 +506,8 @@ fn standard_picker() {
 
 #[test]
 fn basic_picker() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-picker",
         &dump(Tier::Basic, NO_BOX_GLYPHS, 34, 8, picker()),
     );
@@ -470,7 +515,8 @@ fn basic_picker() {
 
 #[test]
 fn full_tree() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-tree",
         &dump(Tier::Full, DRAWS_BOX_GLYPHS, 30, 7, tree()),
     );
@@ -478,7 +524,8 @@ fn full_tree() {
 
 #[test]
 fn standard_tree() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-tree",
         &dump(Tier::Standard, DRAWS_BOX_GLYPHS, 30, 7, tree()),
     );
@@ -486,7 +533,8 @@ fn standard_tree() {
 
 #[test]
 fn basic_tree() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-tree",
         &dump(Tier::Basic, NO_BOX_GLYPHS, 30, 7, tree()),
     );
@@ -494,7 +542,8 @@ fn basic_tree() {
 
 #[test]
 fn full_statusline() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-statusline",
         &dump(Tier::Full, DRAWS_BOX_GLYPHS, 46, 3, statusline()),
     );
@@ -502,7 +551,8 @@ fn full_statusline() {
 
 #[test]
 fn standard_statusline() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-statusline",
         &dump(Tier::Standard, DRAWS_BOX_GLYPHS, 46, 3, statusline()),
     );
@@ -510,7 +560,8 @@ fn standard_statusline() {
 
 #[test]
 fn basic_statusline() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-statusline",
         &dump(Tier::Basic, NO_BOX_GLYPHS, 46, 3, statusline()),
     );
@@ -531,7 +582,8 @@ fn basic_statusline() {
 /// varying with the terminal's capability tier.
 #[test]
 fn full_statusline_bar() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-statusline-bar",
         &dump(Tier::Full, DRAWS_BOX_GLYPHS, 46, 1, statusline()),
     );
@@ -539,7 +591,8 @@ fn full_statusline_bar() {
 
 #[test]
 fn standard_statusline_bar() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-statusline-bar",
         &dump(Tier::Standard, DRAWS_BOX_GLYPHS, 46, 1, statusline()),
     );
@@ -547,7 +600,8 @@ fn standard_statusline_bar() {
 
 #[test]
 fn basic_statusline_bar() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-statusline-bar",
         &dump(Tier::Basic, NO_BOX_GLYPHS, 46, 1, statusline()),
     );
@@ -555,7 +609,8 @@ fn basic_statusline_bar() {
 
 #[test]
 fn full_prompt() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-prompt",
         &dump(Tier::Full, DRAWS_BOX_GLYPHS, 32, 7, prompt()),
     );
@@ -563,7 +618,8 @@ fn full_prompt() {
 
 #[test]
 fn standard_prompt() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-prompt",
         &dump(Tier::Standard, DRAWS_BOX_GLYPHS, 32, 7, prompt()),
     );
@@ -571,7 +627,8 @@ fn standard_prompt() {
 
 #[test]
 fn basic_prompt() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-prompt",
         &dump(Tier::Basic, NO_BOX_GLYPHS, 32, 7, prompt()),
     );
@@ -579,7 +636,8 @@ fn basic_prompt() {
 
 #[test]
 fn full_palette() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-palette",
         &dump(Tier::Full, DRAWS_BOX_GLYPHS, 38, 8, palette()),
     );
@@ -587,7 +645,8 @@ fn full_palette() {
 
 #[test]
 fn standard_palette() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-palette",
         &dump(Tier::Standard, DRAWS_BOX_GLYPHS, 38, 8, palette()),
     );
@@ -595,7 +654,8 @@ fn standard_palette() {
 
 #[test]
 fn basic_palette() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-palette",
         &dump(Tier::Basic, NO_BOX_GLYPHS, 38, 8, palette()),
     );
@@ -641,7 +701,8 @@ fn dump_picture_viewer(tier: Tier, unicode_boxes: bool) -> String {
 
 #[test]
 fn full_picture_viewer() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-picture-viewer",
         &dump_picture_viewer(Tier::Full, DRAWS_BOX_GLYPHS),
     );
@@ -649,7 +710,8 @@ fn full_picture_viewer() {
 
 #[test]
 fn standard_picture_viewer() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-picture-viewer",
         &dump_picture_viewer(Tier::Standard, DRAWS_BOX_GLYPHS),
     );
@@ -657,7 +719,8 @@ fn standard_picture_viewer() {
 
 #[test]
 fn basic_picture_viewer() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-picture-viewer",
         &dump_picture_viewer(Tier::Basic, NO_BOX_GLYPHS),
     );
@@ -709,7 +772,8 @@ fn dump_media_tile(tier: Tier, unicode_boxes: bool) -> String {
 
 #[test]
 fn full_media_tile_shows_its_frame_half_block() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-media-tile-frame",
         &dump_media_tile(Tier::Full, DRAWS_BOX_GLYPHS),
     );
@@ -717,7 +781,8 @@ fn full_media_tile_shows_its_frame_half_block() {
 
 #[test]
 fn standard_media_tile_shows_its_frame_half_block() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-media-tile-frame",
         &dump_media_tile(Tier::Standard, DRAWS_BOX_GLYPHS),
     );
@@ -725,7 +790,8 @@ fn standard_media_tile_shows_its_frame_half_block() {
 
 #[test]
 fn basic_media_tile_shows_its_frame_half_block() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-media-tile-frame",
         &dump_media_tile(Tier::Basic, NO_BOX_GLYPHS),
     );
@@ -733,7 +799,8 @@ fn basic_media_tile_shows_its_frame_half_block() {
 
 #[test]
 fn full_ai_panel() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-ai-panel",
         &dump(Tier::Full, DRAWS_BOX_GLYPHS, 30, 7, ai_panel()),
     );
@@ -741,7 +808,8 @@ fn full_ai_panel() {
 
 #[test]
 fn standard_ai_panel() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-ai-panel",
         &dump(Tier::Standard, DRAWS_BOX_GLYPHS, 30, 7, ai_panel()),
     );
@@ -749,7 +817,8 @@ fn standard_ai_panel() {
 
 #[test]
 fn basic_ai_panel() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-ai-panel",
         &dump(Tier::Basic, NO_BOX_GLYPHS, 30, 7, ai_panel()),
     );
@@ -757,7 +826,8 @@ fn basic_ai_panel() {
 
 #[test]
 fn full_crashed_ai_panel() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-crashed-ai-panel",
         &dump(Tier::Full, DRAWS_BOX_GLYPHS, 30, 7, crashed_ai_panel()),
     );
@@ -765,7 +835,8 @@ fn full_crashed_ai_panel() {
 
 #[test]
 fn standard_crashed_ai_panel() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-crashed-ai-panel",
         &dump(Tier::Standard, DRAWS_BOX_GLYPHS, 30, 7, crashed_ai_panel()),
     );
@@ -773,7 +844,8 @@ fn standard_crashed_ai_panel() {
 
 #[test]
 fn basic_crashed_ai_panel() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-crashed-ai-panel",
         &dump(Tier::Basic, NO_BOX_GLYPHS, 30, 7, crashed_ai_panel()),
     );
@@ -811,7 +883,8 @@ fn reviewing_ai_panel(width: u16, height: u16) -> LayerKind {
 #[cfg(not(windows))]
 #[test]
 fn full_agent_review_relative_path() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "full-agent-review-relative-path",
         &dump(
             Tier::Full,
@@ -826,7 +899,8 @@ fn full_agent_review_relative_path() {
 #[cfg(not(windows))]
 #[test]
 fn basic_agent_review_relative_path() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "basic-agent-review-relative-path",
         &dump(Tier::Basic, NO_BOX_GLYPHS, 44, 8, reviewing_ai_panel(44, 8)),
     );
@@ -835,7 +909,8 @@ fn basic_agent_review_relative_path() {
 #[cfg(not(windows))]
 #[test]
 fn standard_agent_review_relative_path() {
-    assert_golden(
+    let goldens = Goldens::default();
+    goldens.check(
         "standard-agent-review-relative-path",
         &dump(
             Tier::Standard,
@@ -991,6 +1066,7 @@ const CORNERS: [(&str, bool, bool); 4] = [
 /// tiers each.
 #[test]
 fn notifications_corner_scenes() {
+    let goldens = Goldens::default();
     let tiers = [
         (Tier::Full, "full", DRAWS_BOX_GLYPHS),
         (Tier::Standard, "standard", DRAWS_BOX_GLYPHS),
@@ -998,7 +1074,7 @@ fn notifications_corner_scenes() {
     ];
     for (name, left_corner, top_corner) in CORNERS {
         for (tier, tier_name, unicode_boxes) in tiers {
-            assert_golden(
+            goldens.check(
                 &format!("{tier_name}-notifications-corner-{name}"),
                 &dump_at(
                     tier,

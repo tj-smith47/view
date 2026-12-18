@@ -4,6 +4,9 @@
 //! and nvim's names for the entry's keys are compared with view's under the
 //! same engine: the `nvim` on `PATH`, a wrapper script that runs it, and
 //! each engine `VIEW_TERMINFO_ENGINES` lists.
+//!
+//! A host with no `nvim` or no private mount namespace says so and passes,
+//! and fails instead where [`REQUIRE`] is set.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -21,6 +24,10 @@ const CHILD: &str = "VIEW_TERMINFO_DIRS_ENGINE";
 /// A name no database holds and no family nvim knows, so where no
 /// directory holds the entry both sides fall back to nvim's ANSI entry.
 const TERM: &str = "rv-viewdirs";
+
+/// Set on a host that runs this test, where a skip would hide it never
+/// running.
+const REQUIRE: &str = "VIEW_TERMINFO_TEST_REQUIRE";
 
 /// Shift-F1 and Shift-F3 as xterm sends them: `<F13>` and `<F15>` through
 /// xterm's entry, `<S-F1>` and `<S-F3>` without it.
@@ -42,8 +49,7 @@ fn keys_are_named_from_the_directories_the_engine_searches() {
         return child(Path::new(&engine));
     }
     let Some(nvim) = on_path("nvim") else {
-        eprintln!("skipped: no nvim on PATH");
-        return;
+        return skip("no nvim on PATH");
     };
     let isolated = Command::new("unshare")
         .args(["-rm", "true"])
@@ -51,8 +57,7 @@ fn keys_are_named_from_the_directories_the_engine_searches() {
         .status()
         .is_ok_and(|status| status.success());
     if !isolated {
-        eprintln!("skipped: this host gives no private mount namespace (unshare -rm)");
-        return;
+        return skip("this host gives no private mount namespace (unshare -rm)");
     }
     let scratch = view_test_support::ScratchDir::for_sockets("terminfo-dirs").unwrap();
     let wrapper = scratch.join("nvim");
@@ -107,6 +112,15 @@ fn keys_are_named_from_the_directories_the_engine_searches() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(compared >= 2 * 3, "{compared}");
+}
+
+/// Says why the test cannot run here, and fails where [`REQUIRE`] is set.
+fn skip(missing: &str) {
+    assert!(
+        std::env::var_os(REQUIRE).is_none(),
+        "{missing}, and {REQUIRE} says this host runs this test"
+    );
+    eprintln!("skipped: {missing}");
 }
 
 /// nvim's names and view's under `engine`, with the entry at `dir` alone,

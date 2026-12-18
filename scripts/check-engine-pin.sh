@@ -54,9 +54,10 @@ check_workflow() {
 # lower it.
 floor_for() {
   case "$1" in
-    (.github/workflows/ci.yml) echo 16 ;;
+    (.github/workflows/ci.yml) echo 20 ;;
     (.github/workflows/bench.yml) echo 3 ;;
     (.github/workflows/release.yml) echo 1 ;;
+    (.github/workflows/zoom-matrix.yml) echo 2 ;;
     (*) echo "" ;;
   esac
 }
@@ -107,7 +108,7 @@ done
 # installs anything (renamed, deleted, or quietly stripped of its install
 # steps) is a gate that stopped gating
 for workflow in .github/workflows/ci.yml .github/workflows/bench.yml \
-  .github/workflows/release.yml; do
+  .github/workflows/release.yml .github/workflows/zoom-matrix.yml; do
   case " $installers " in
     (*" $workflow "*) ;;
     (*) echo "PIN FAIL: $workflow not found, or it no longer installs nvim"; fail=1 ;;

@@ -81,19 +81,21 @@ tasks:
       # the freebsd leg above selects the same source a `cfg(unix)` fence
       # selects on Linux, so an item only the unix arm uses passes it and
       # fails on Windows. This is that arm's mirror image, and the reason
-      # it is three named libs rather than the workspace: view-ai's ureq
+      # it is five named libs and not the workspace: view-ai's ureq
       # pulls ring, whose build refuses windows-msvc without `lib.exe`,
       # and the crates carrying the unix fences are these. view-proc and
       # view-test-support are on it because each carries a Windows arm no
       # other leg compiles: the job object, and the process-table probe
       - rustup target add x86_64-pc-windows-msvc
       - cargo clippy -p view-core -p view-engine -p view-tui -p view-proc -p view-test-support --lib --target x86_64-pc-windows-msvc -- -D warnings
-      # the view crate reaches ring through view-ai, so it takes the gnu
-      # target, whose C compiler (mingw-w64) a Linux host can install. The
-      # doctor and the command line live in this crate, and a unix-only
-      # item named there once reached the Windows leg uncompiled.
+      # the rest of the workspace reaches ring through view-ai, so it takes
+      # the gnu target, whose C compiler (mingw-w64) a Linux host can
+      # install. Every member and every test target: the harness, the bench
+      # driver and the Windows-only tests each carry Windows arms no other
+      # leg compiles, and a unix-only item named in one reached the Windows
+      # leg uncompiled.
       - rustup target add x86_64-pc-windows-gnu
-      - cargo clippy -p view --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+      - cargo clippy --workspace --all-targets --all-features --target x86_64-pc-windows-gnu -- -D warnings
 
   test:
     desc: Run the full test suite (requires nvim >= 0.11 on PATH)
@@ -237,7 +239,7 @@ tasks:
     cmd: bash scripts/hold-awake.sh cargo test -p view-harness --test user_fixture -- --ignored --test-threads=1
 
   acceptance:
-    desc: Engine-supervision, overlay-chrome visual sweep, remote-reconnect, session detach and reattach, media-player handoff, pictures (sharp on kitty under Xvfb, half-blocks under tmux) and ACP-agent conformance against a real terminal session, then the RTT-injection proof that speculative echo hides transport latency (~10 min; needs tmux, python3 for the far-host reattach leg, and node/npm plus agent credentials for the agent leg; the picture legs are Linux-only and each skips when one of xvfb-run, kitty, kitten, xwininfo, import, magick, perl, pgrep or tmux is missing, and the real-config picture leg skips without ~/.config/nvim; the RTT leg announces a skip off controlled-linux -- CLASS=controlled-linux task acceptance takes it on a quiet host; the real-host socket leg skips without VIEW_REMOTE_HOST)
+    desc: Engine-supervision, overlay-chrome visual sweep, remote-reconnect, session detach and reattach, media-player handoff, pictures (sharp on kitty under Xvfb, half-blocks under tmux) and ACP-agent conformance against a real terminal session, then the RTT-injection proof that speculative echo hides transport latency (~10 min; needs tmux, python3 for the far-host reattach leg, and node/npm plus agent credentials for the agent leg; the picture legs are Linux-only and each skips when one of xvfb-run, kitty, kitten, xwininfo, import, magick, perl, pgrep or tmux is missing, and the real-config picture leg skips without ~/.config/nvim; the RTT leg announces a skip off controlled-linux -- CLASS=controlled-linux task acceptance takes it on a quiet host; the real-host socket and real-ssh leg skips without VIEW_REMOTE_TEST_HOST; VIEW_ACCEPTANCE_REQUIRE=1 turns each skip the scripts print into a failure, a missing tool, host or config and also the visual sweep's skip for a key the driven config owns, so it belongs on a provisioned host running the fixture configs; the RTT leg's announced skip is left as it is)
     # its own target rather than a step of `task ci`, on the same terms as
     # oracle, compat and bench: it drives a real pty through tmux and most
     # of its runtime is spent waiting out the very thresholds it measures,
@@ -502,7 +504,7 @@ tasks:
     cmd: anodizer check config
 
   release:tag:
-    desc: Cut the release tag, changelog generated from commit subjects — pushing it is what publishes, via .github/workflows/release.yml
+    desc: "Make the release commit (the new version and the changelog written from commit subjects) and tag it. Then push master, wait for the CI run on the release commit to pass, and push the tag last. The pushed tag publishes through .github/workflows/release.yml, which refuses a commit without a passing CI run"
     cmds:
       - task: ci
       - anodizer tag --changelog

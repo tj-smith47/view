@@ -1,4 +1,5 @@
-//! `:restart`, `:detach` and `:connect` typed in a running view on Windows.
+//! `:restart`, `:detach` and `:connect` typed in a running view on Windows,
+//! and the terminal's focus reports reaching the engine there.
 //!
 //! View cannot attach to a running editor there, so each of these restarts
 //! the engine. Each test drives the view binary on a ConPTY with a config
@@ -283,9 +284,16 @@ end }})
 
 /// Starts the view binary with every root it writes under a scratch home.
 fn launch(label: &str) -> Launch {
+    launch_with(label, |_| String::new())
+}
+
+/// [`launch`] with the Lua `more` writes for the scratch home appended to
+/// the config.
+fn launch_with(label: &str, more: impl FnOnce(&std::path::Path) -> String) -> Launch {
     let home = ScratchDir::new(label).unwrap();
     let init = home.join("init.lua");
-    std::fs::write(&init, init_lua(&home.join("vimenter.txt"))).unwrap();
+    let lua = init_lua(&home.join("vimenter.txt")) + &more(home.path());
+    std::fs::write(&init, lua).unwrap();
     let mut session = PtySession::spawn_configured(view_command(&home, &init), COLS, ROWS).unwrap();
     session.record_raw_output_up_to(RAW_LIMIT);
     let pid = session.pid().unwrap();
@@ -512,4 +520,48 @@ fn typed_connect_restarts_the_engine_with_one_notice_and_leaves_the_server() {
         !view_proc::pid_running(other_pid),
         "the guard left the other server running"
     );
+}
+
+/// The terminal's focus reports, written to the ConPTY the way a terminal
+/// writes them, fire nvim's focus autocommands once each and reach nvim as
+/// no keys.
+#[test]
+fn a_focus_report_fires_its_autocommand_once() {
+    let mut strays = Strays::default();
+    let mut view = launch_with("lifecycle-win-focus", |home| {
+        format!(
+            r#"local function logged(letter)
+  return function()
+    vim.fn.writefile({{ letter .. vim.api.nvim_get_mode().mode }}, [[{log}]], "a")
+  end
+end
+vim.api.nvim_create_autocmd("FocusGained", {{ callback = logged("G") }})
+vim.api.nvim_create_autocmd("FocusLost", {{ callback = logged("L") }})
+"#,
+            log = home.join("focus.log").display()
+        )
+    });
+    let _ = view.launched(&mut strays);
+    let log = view.home.join("focus.log");
+    let logged = || -> Vec<String> {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    for (report, want) in [("\x1b[I", &["Gn"][..]), ("\x1b[O", &["Gn", "Ln"][..])] {
+        view.type_keys(report);
+        assert!(
+            wait_until(&mut view.session, BUDGET, |_| logged() == want),
+            "the focus log is {:?}, not {want:?}; screen:\n{}",
+            logged(),
+            view.session.screen()
+        );
+    }
+    // a key typed behind the reports is answered after them, so nothing
+    // more is on its way to the log once it shows
+    view.type_keys("ggIafter \x1b");
+    view.assert_shows("after LIFECYCLE");
+    assert_eq!(logged(), ["Gn", "Ln"]);
 }

@@ -20,11 +20,44 @@ env:
   ANODIZER_VERSION: ${{ vars.ANODIZER_VERSION || 'v0.23.0' }}
 
 jobs:
+  # A tag publishes only a commit the CI workflow passed, and a manual
+  # rehearsal is held to the same, so neither builds a release from a commit
+  # no test ran on.
+  ci-passed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Require a passing CI run for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          count() {
+            gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status "$1" --json databaseId --jq length
+          }
+          passed=$(count success)
+          if [ "$passed" -eq 0 ]; then
+            # a tag pushed right behind its commit starts this workflow
+            # while that commit's CI run is still going
+            running=$(( $(count in_progress) + $(count queued) ))
+            if [ "$running" -gt 0 ]; then
+              echo "::error::CI for $GITHUB_SHA is still running; re-run this workflow's failed jobs once it passes"
+            else
+              echo "::error::no successful CI run for $GITHUB_SHA; a release builds only a commit CI passed"
+            fi
+            exit 1
+          fi
+          echo "CI passed for $GITHUB_SHA in $passed run(s)"
+
   # The platform list has one definition, `.anodizer.yaml`, and this job is
   # how the matrix reads it: a target added there is built, bundled and
   # published without a second edit here.
   plan:
+    needs: ci-passed
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.anodizer.outputs.split-matrix }}
     steps:
@@ -42,7 +75,10 @@ jobs:
   # checksum check view-ai carries, and handed to every packaging leg. The
   # tarball is platform-independent, so one fetch serves every target.
   adapter:
+    needs: ci-passed
     runs-on: ubuntu-latest
+    # a cold release build of one small binary, as the CI jobs bound theirs
+    timeout-minutes: 30
     outputs:
       tarball: ${{ steps.fetch.outputs.tarball }}
     steps:
@@ -69,11 +105,14 @@ jobs:
           if-no-files-found: error
 
   bundle:
-    needs: [plan, adapter]
+    needs: [ci-passed, plan, adapter]
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    # a fat-LTO release build and a dev build of the harness on a cold
+    # cache, and on the arm Linux leg every check run under emulation
+    timeout-minutes: 120
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -86,15 +125,34 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
 
-      # The aarch64 leg is the only one whose triple is not the runner's own,
-      # and a TUI editor's dependency tree reaches libc; the GNU cross linker
-      # is what closes that gap without a container.
-      - name: Install the aarch64 linux cross linker
+      # The aarch64 leg is the only Linux one whose triple is not the runner's
+      # own, and a TUI editor's dependency tree reaches libc; the GNU cross
+      # linker is what closes that gap without a container. qemu-user runs
+      # the bundle it makes, against the arm64 libc that linker brings.
+      # install-artifact and view's engine spawn both clear the environment,
+      # so QEMU_LD_PREFIX cannot carry the libc's folder: the folder qemu
+      # searches when the variable is unset, read from its own help, is made
+      # a link to it.
+      - name: Install the aarch64 linux cross linker and emulator
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user-static
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          prefix=$(qemu-aarch64-static -h | sed -n 's/^QEMU_LD_PREFIX *= *//p')
+          if [ -z "$prefix" ]; then
+            echo "::error::qemu-aarch64-static -h names no default QEMU_LD_PREFIX, so the arm64 libc has nowhere to go"
+            exit 1
+          fi
+          sudo mkdir -p "$(dirname "$prefix")"
+          sudo ln -sfn /usr/aarch64-linux-gnu "$prefix"
+          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+            sudo systemctl restart systemd-binfmt
+          fi
+          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+            echo "::error::qemu-user-static registered no aarch64 handler, so the arm64 bundle cannot be run"
+            exit 1
+          fi
 
       - name: Build the release binary
         run: cargo build --release --locked -p view --target ${{ matrix.target }}
@@ -115,7 +173,10 @@ jobs:
           TARGET: ${{ matrix.target }}
           VIEW_ADAPTER_TARBALL: ${{ needs.adapter.outputs.tarball }}
         run: |
-          root="bundles/view-${GITHUB_REF_NAME}-${TARGET}"
+          # a branch name may hold a slash, which would nest the bundle a
+          # folder deeper than the signing step reads
+          ref_name=$(printf '%s' "$GITHUB_REF_NAME" | tr '/' '-')
+          root="bundles/view-${ref_name}-${TARGET}"
           suffix=""
           out="${root}.tar.gz"
           case "$TARGET" in
@@ -133,25 +194,48 @@ jobs:
           bash scripts/package-bundle.sh archive "$root" "$PWD/$out"
 
           # The archive has to carry the pinned engine, not merely have been
-          # built by a script that reads the pin. Asked of the staged binary
-          # wherever it can answer, which is every leg whose triple is the
-          # runner's own architecture. The same binary is asked whether it
-          # finds the adapter tarball it ships with, which proves the name
-          # view-fetch-adapter wrote is the name the binary reads. Then the
-          # archive itself is unpacked into an empty folder and run with
-          # nothing else on the machine: it starts, passes its own doctor
-          # and edits a file. A cross-built leg checks none of these. The
-          # harness is built with the dev profile, because the release
-          # profile's fat LTO would build most of the workspace a second time.
+          # built by a script that reads the pin, so the staged binary is
+          # asked. The same binary is asked whether it finds the adapter
+          # tarball it ships with, which proves the name view-fetch-adapter
+          # wrote is the name the binary reads. Then the archive itself is
+          # unpacked into an empty folder and run with nothing else on the
+          # machine: it starts, passes its own doctor and edits a file. Only
+          # then is the marker written that the publish job requires for
+          # every target. The harness is built with the dev profile, because
+          # the release profile's fat LTO would build most of the workspace a
+          # second time.
           ENGINE_PIN=$(cat .engine-pin)
+          check_bundle() {
+            "$root/libexec/view/nvim${suffix}" --version | head -1 | grep -F "${ENGINE_PIN#v}"
+            # a report naming a problem exits 1, which install::doctor
+            # accepts as well; the grep under it is the check
+            adapter_report=$("$root/bin/view${suffix}" doctor ai) || [ "$?" -eq 1 ]
+            grep -F 'bundled with this install' <<< "$adapter_report"
+            cargo run --locked -p view-harness --bin install-artifact -- --artifact "$PWD/$out" --unsigned
+            mkdir -p checked
+            : > "checked/${TARGET}"
+          }
           case "${TARGET}:$(uname -m)" in
-            x86_64-*:x86_64 | aarch64-*:arm64 | aarch64-*:aarch64)
-              "$root/libexec/view/nvim${suffix}" --version | head -1 | grep -F "${ENGINE_PIN#v}"
-              adapter_report=$("$root/bin/view${suffix}" doctor ai)
-              grep -F 'bundled with this install' <<< "$adapter_report"
-              cargo run --locked -p view-harness --bin install-artifact -- --artifact "$PWD/$out" --unsigned ;;
-            *)
-              echo "cross-built for ${TARGET}; its engine, adapter and install checks cannot run on $(uname -m)" ;;
+            (x86_64-*:x86_64 | aarch64-*:arm64 | aarch64-*:aarch64) check_bundle ;;
+            # the Intel build on an Apple silicon runner, through Rosetta
+            (x86_64-apple-darwin:arm64)
+              if arch -x86_64 /usr/bin/true; then
+                check_bundle
+              else
+                echo "::warning::this runner has no Rosetta, so the ${TARGET} bundle is unchecked and the publish job refuses it"
+              fi ;;
+            # through the qemu-user handler the cross-linker step registered,
+            # first asked to start the engine with no environment at all,
+            # the way the harness and view start it
+            (aarch64-unknown-linux-gnu:x86_64)
+              if ! env -i "$root/libexec/view/nvim" --version > /dev/null; then
+                echo "::error::the arm64 engine does not start under qemu with an empty environment, so qemu does not find the arm64 libc through its default prefix"
+                exit 1
+              fi
+              check_bundle ;;
+            (*)
+              echo "::error::no way to run a ${TARGET} bundle on $(uname -m)"
+              exit 1 ;;
           esac
 
           rm -rf "$root" "$root.engine"
@@ -163,9 +247,20 @@ jobs:
           path: bundles/*
           if-no-files-found: error
 
+      # absent only where the leg could not run its bundle, which the
+      # publish job refuses by target name
+      - name: Upload the check marker
+        uses: actions/upload-artifact@v4
+        with:
+          name: checked-${{ matrix.target }}
+          path: checked/*
+          if-no-files-found: warn
+
   publish:
     needs: [plan, bundle]
     runs-on: ubuntu-latest
+    # signing and verifying five archives and one anodizer release
+    timeout-minutes: 20
     permissions:
       contents: write
       # Keyless cosign: the signing identity is this workflow's own OIDC
@@ -183,6 +278,33 @@ jobs:
           path: bundles
           pattern: bundle-*
           merge-multiple: true
+
+      - name: Download every check marker
+        uses: actions/download-artifact@v4
+        with:
+          path: checked
+          pattern: checked-*
+          merge-multiple: true
+
+      # every target .anodizer.yaml names, read through the plan job's
+      # matrix, has a bundle that was run before anything is signed
+      - name: Require a checked bundle for every target
+        env:
+          TARGETS: ${{ needs.plan.outputs.matrix }}
+        run: |
+          targets=$(echo "$TARGETS" | jq -r '.include[].target')
+          if [ -z "$targets" ]; then
+            echo "::error::the plan job's matrix names no target"
+            exit 1
+          fi
+          missing=0
+          for target in $targets; do
+            if [ ! -f "checked/$target" ]; then
+              echo "::error::the $target bundle was never run: its engine, adapter and install checks did not pass"
+              missing=1
+            fi
+          done
+          exit "$missing"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
