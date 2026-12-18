@@ -18,17 +18,22 @@ Matches `.engine-pin` (`v0.12.4`).
 
 ## Capture method
 
-A standalone Python msgpack-rpc client (`pynvim` absent from the environment)
-spawns `nvim --clean --embed`, always `--embed` and never `--headless`, because
-view always attaches a UI (`nvim_ui_attach`) before issuing any RPC call, and
-(see capture 0 below) that materially changes `:checktime`'s blocking behavior
-versus a headless connection with no UI attached. The same hermetic
-`HOME`/`XDG_*` isolation `EngineConfig::isolated()` uses is applied. Every
-capture issues `nvim_exec_lua` running the exact chunk text `CHECKTIME_CHUNK`
-embeds, with a `time.sleep(1.1)` between an initial write and the "external"
-write in every case that needs two distinct disk mtimes (coarse-grained
-filesystem mtime resolution can otherwise leave two writes inside the same
-clock tick indistinguishable to nvim's own check).
+The capture spawns `nvim --clean --embed` and speaks msgpack-RPC to it, always
+`--embed` and never `--headless`, because view always attaches a UI
+(`nvim_ui_attach`) before issuing any RPC call, and (see capture 0 below) that
+materially changes `:checktime`'s blocking behavior versus a headless
+connection with no UI attached. The same hermetic `HOME`/`XDG_*` isolation
+`EngineConfig::isolated()` uses is applied. Every capture issues
+`nvim_exec_lua` running the exact chunk text `CHECKTIME_CHUNK` embeds, with a
+pause of 1.1 seconds between an initial write and the "external" write in every
+case that needs two distinct disk mtimes (coarse-grained filesystem mtime
+resolution can otherwise leave two writes inside the same clock tick
+indistinguishable to nvim's own check).
+
+`crates/view-engine/tests/checktime_live.rs` reruns the rows the shipped chunk
+depends on through `EngineHandle::checktime` on the pinned engine: no loaded
+buffer, an unmodified and a modified buffer facing an external change, a
+self-write, `force = true`, and the paths that stop being a readable file.
 
 The chunk takes a LIST of paths and answers a `results` array in the same order
 (see capture 8 for why): every call resolves the loaded-buffer set once, so a

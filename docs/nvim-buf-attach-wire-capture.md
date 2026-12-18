@@ -18,18 +18,20 @@ Matches `.engine-pin` (`v0.12.4`).
 
 ## Capture method
 
-A standalone Python msgpack-rpc client (`pynvim` absent from the environment)
-spawns one `nvim --clean --headless --listen <socket>`, connects over the unix
-socket, and issues raw msgpack-RPC requests across a single continuous session,
-draining whatever notifications arrive on the same connection after each
-request. Every section below is one contiguous run of that one session, in the
-order shown, with no splicing from separate captures, so buffer numbers,
-changedtick values, and detach events are all consistent with each other
-exactly as nvim produced them. `nvim_buf_attach`/`nvim_buf_detach` are
-channel-scoped (`:help api-buffer-updates`): the connection that issues the
-attach is the one that receives every subsequent notification, with no
-`nvim_ui_attach` required first; confirmed by every capture below, none of
-which ever attaches a UI.
+The capture spawns one `nvim --clean --headless --listen <socket>`, connects
+over the unix socket, and issues raw msgpack-RPC requests across a single
+continuous session, draining whatever notifications arrive on the same
+connection after each request. Every section below is one contiguous run of
+that one session, in the order shown, with no splicing from separate captures,
+so buffer numbers, changedtick values, and detach events are all consistent
+with each other exactly as nvim produced them.
+`nvim_buf_attach`/`nvim_buf_detach` are channel-scoped
+(`:help api-buffer-updates`): the connection that issues the attach is the one
+that receives every subsequent notification, with no `nvim_ui_attach` required
+first; confirmed by every capture below, none of which ever attaches a UI.
+
+`crates/view-engine/tests/buf_attach_live.rs` reruns this path through
+`EngineHandle::buf_attach` and `EngineHandle::buf_detach` on the pinned engine.
 
 ## 1. `send_buffer: false` never fires an initial whole-buffer event
 

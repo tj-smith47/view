@@ -102,10 +102,10 @@ another row closes it.
 | `<Space>wz` (`:View window zoom`) | Makes the window you are in fill the screen, the tree or a panel included. Press it again to put every window back where it was. It works from any window on the tabpage. The zoom stays when you resize the terminal, unless your config evens the windows out on a resize. `<C-w>=` ends it and evens the windows out. Closing the zoomed window evens out the windows left. If you opened, closed or moved a window meanwhile, the second press evens the windows out. On a layout you zoomed yourself, it evens the windows out as `<C-w>=` does, and a sidebar that keeps its own width stays as it is. A window too narrow for a frame, such as that sidebar after `<C-w>\|`, shows as a thin line until you move into it. |
 | `<Space>wf` (`:View window fit`) | Sizes the tile to its longest line. |
 | `<Space>ws` (`:View window flip`) | With exactly two tiles, switches them between side by side and stacked. |
-| `<Space>uf` (`:View window float`) | Moves the tree, agent panel or message history you are in between a window of its own and floating over your buffers. |
+| `<Space>uf` (`:View window float`) | Moves the panel you are in between a window of its own and floating over your buffers: the tree, the agent panel, the notifications, the picture viewer, the player or the browser. |
 | `<C-w>m` (`:View window resize_mode`) | Starts resize mode on the window or sidebar you are in. |
 | `<Space>ug` (`:View ui gaps`) | Turns the gaps between tiles on or off. Works in the tiles look. |
-| `<Space>uw` (`:View ui cycle_surfaces`) | Moves the tree, agent panel, palette and message history together through config, windowed and overlay placement. |
+| `<Space>uw` (`:View ui cycle_surfaces`) | Moves the tree, the agent panel, the palette, the notifications, the picture viewer, the player and the browser together through config, windowed and overlay placement. |
 | `:View ui panes tiles` | Gives every window its own frame. |
 | `:View ui panes nvim` | Draws windows the way Neovim does. |
 | `:View ui panes auto` | Uses the Neovim look under a tiling window manager and tiles everywhere else. |
@@ -120,14 +120,14 @@ another row closes it.
 | `<Space>w8` (`:View window to_tabpage_8`) | Moves the current window to tab page 8. |
 | `<Space>w9` (`:View window to_tabpage_9`) | Moves the current window to tab page 9. |
 
-While a sidebar (the tree, the agent panel, the message history in its own
-window) has the keyboard:
+While the tree, the agent panel, or a panel in a window of its own (the
+notifications, the picture viewer, the player, the browser) has the keyboard:
 
 | Key | What it does |
 | --- | --- |
-| `<S-Right>` or `<C-w>>` | Makes the sidebar one notch wider (5% of the screen). |
-| `<S-Left>` or `<C-w><` | Makes the sidebar one notch narrower. |
-| `<C-w>m` | Starts resize mode on the sidebar. |
+| `<S-Right>` or `<C-w>>` | Makes the panel one notch wider (5% of the screen). |
+| `<S-Left>` or `<C-w><` | Makes the panel one notch narrower. |
+| `<C-w>m` | Starts resize mode on the panel. |
 
 In resize mode the status line shows `RESIZE`. A count before the key repeats
 it, so `3l` is three steps wider. A step is 5% of the screen.
@@ -443,6 +443,9 @@ Starting, listing and stopping sessions is in [`sessions.md`](sessions.md).
 | Command | What it does |
 | --- | --- |
 | `:View doctor` | Opens what view found for this session in a tab of its own: your config, the editor, the terminal, the features and the agent. `:q` closes it. |
+| `view doctor` | In a shell, lists what view finds on this machine. Each row that needs attention carries the line that fixes it. |
+| `view doctor <section>` | Prints one section: `config`, `engine`, `terminal`, `features`, `ai`, `media`, `browser`, `remote` or `variables`. |
+| `view doctor --remote host` | Checks another machine before you open a session on it. |
 
 ## Everything else
 

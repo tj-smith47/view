@@ -22,7 +22,7 @@ you are in the panel the title also names the way out:
 ╭ Claude Code: Esc returns ─────╮
 ```
 
-A windowed panel's tile is titled `agent: Claude Code`.
+A windowed panel's tile is titled `Agent: Claude Code`.
 
 The panel is a transcript. Your prompts, the agent's replies, and the
 agent's reasoning each speak in their own voice. Each entry opens with its
@@ -152,11 +152,11 @@ The width a session *starts* at is `view.toml`'s, and the file tree has the
 same key beside it:
 
 ```toml
-[ai]
-panel_width = 40           # percent of the terminal; 15..70, default 30
+[ui.surfaces.agent]
+size = 40                  # percent of the terminal; 15..70, default 30
 
-[native]
-tree_width = 25
+[ui.surfaces.tree]
+size = 25
 ```
 
 Both are optional, and neither can fail your config: a whole number

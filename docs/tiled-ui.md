@@ -36,6 +36,8 @@ frame.
 | the cursor position, `row:col` | a file or help tile, from that window's own cursor |
 | the entry you are on, `row/lines` | a quickfix or location list tile |
 | the keys you have typed so far | the tile you are working in |
+| the player's status: playing or paused, the position and length, the title, the volume and the place in the list | the player's tile |
+| the page's address, led by `insert` or `hints` while the browser is in that mode, or `open` and the address you are typing | the browser's tile |
 
 What a tile holds decides its title and which of those segments it
 carries. A view panel decides first, then the buffer's type, then whether
@@ -49,9 +51,12 @@ the window keeps a fixed width.
 | a location list | `location list` | `row/lines` |
 | a terminal | `terminal: zsh`, the program it runs | mode |
 | a prompt buffer | its filetype, else `prompt` | mode |
-| view's tree | `tree` | branch |
-| view's agent panel | `agent` | none |
-| view's notifications | `notifications` | none |
+| view's tree | `Tree` | branch |
+| view's agent panel | `Agent` | none |
+| view's notifications | `Notifications` | none |
+| view's picture viewer | `Pictures` | none |
+| view's player | `Media` | the player's status |
+| view's browser | `Browser` | the page's address |
 | a side panel: a `nofile` buffer in a window with `winfixwidth` set, such as a plugin's file tree, outline or debugger panel | its filetype, else its name, else `scratch` | branch |
 | any other buffer with no file behind it, such as a dashboard | its filetype, else its name, else `scratch` | diagnostics |
 
@@ -123,17 +128,21 @@ With `tabline_shows = "buffers"` the middle names your open files instead,
 each with a `+` while it has unsaved changes. A second tabpage is named as
 tabpages either way.
 
-The agent's word is one of three:
+The agent's word is one of four:
 
 | what is happening | word |
 |---|---|
-| the agent is asking your permission | `waiting` |
-| the agent is working on your prompt | `running` |
+| the agent is asking your permission, or a change it proposed waits for your review | `waiting` |
 | the agent died | `crashed` |
+| the agent finished an answer you have not seen | `done` |
+| the agent is working on your prompt | `running` |
 
-An idle agent draws no pill, and neither does an agent `[ai]` turns off.
-An agent is idle between prompts, so under tiles the agent's pill comes
-up when you send a prompt and leaves when the answer is done.
+With several agents, the pill shows the word of the one highest in this
+table. An idle agent draws no pill, and neither does an agent `[ai]` turns
+off. An agent is idle between prompts, so under tiles the agent's pill
+comes up when you send a prompt. It leaves when the answer is done with
+the agent's panel on screen, and otherwise shows `done` until you open
+that agent's panel.
 
 `[native] tabline = false` leaves the row to nvim, so your own tabline
 plugin keeps it.
@@ -332,7 +341,7 @@ anchor = "top-right"         # default: "top-right" overlay, "right" windowed.
                               # overlay: top-left | top-right | bottom-left |
                               # bottom-right
                               # windowed: left | right | top | bottom
-size = 30                    # percent of the terminal width (left/right) or
+# size = 30                  # percent of the terminal width (left/right) or
                               # height (top/bottom). Windowed only: the
                               # overlay history opens at a fixed size
 
@@ -452,8 +461,8 @@ the stack starts past it.
 ## The placement ring
 
 `<leader>uw` (`cycle_surfaces`) steps the tree, the agent panel, the
-palette and the notification stream together through one shared,
-three-position ring:
+palette, the notifications, the picture viewer, the player and the browser
+together through one shared, three-position ring:
 
 ```
 config -> windowed -> overlay -> config

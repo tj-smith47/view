@@ -47,21 +47,23 @@ tabline_shows = "tabs"     # default: tabs -- what the pill names while one
                            # is not a whole number opens at 30 with a notice.
                            # A width is never a reason view refuses the file
 
-# [keys] rebinds view's own keys: the two that resize whichever sidebar --
-# the file tree or the AI panel -- has the keyboard, and the one that breaks
-# a line in the agent panel's composer, where <CR> sends the prompt instead.
-# Each action takes one key notation or a list of them, spelled the way nvim
-# spells keys, and a binding may be a two-key chord. Every default is listed
-# below: a shifted arrow, and nvim's own window-resize chord for the
-# terminals that swallow the arrows before view sees them (macOS Terminal,
-# Termius); an alted and a shifted Enter for the composer, of which <M-CR>
-# works everywhere and <S-CR> wherever the terminal speaks the kitty
+# [keys] rebinds view's own keys: the two that resize whichever sidebar -- the
+# file tree or the AI panel -- has the keyboard, the one that breaks a line in
+# the agent panel's composer, where <CR> sends the prompt instead, resize
+# mode, the gaps toggle, the placement ring, the key log and the screen
+# rewind. profile and desktop_modifier choose between a desktop's window keys
+# and leader keys. Each action takes one key notation or a list of them,
+# spelled the way nvim spells keys, and a binding may be a two-key chord.
+# Every default is listed below: a shifted arrow, and nvim's own window-resize
+# chord for the terminals that swallow the arrows before view sees them (macOS
+# Terminal, Termius); an alted and a shifted Enter for the composer, of which
+# <M-CR> works everywhere and <S-CR> wherever the terminal speaks the kitty
 # keyboard protocol -- a shifted Enter is distinguishable from a plain one
-# only under that protocol. What decides it is the startup capability
-# probe's answer, not the tier: every full-tier terminal answers the kitty
-# keyboard query, and a terminal that answers it while sitting below full
-# for an unrelated reason (truecolor still unresolved over ssh, say) gets
-# <S-CR> too. See docs/keymaps.md for which exits pop the protocol.
+# only under that protocol. What decides it is the startup capability probe's
+# answer, not the tier: every full-tier terminal answers the kitty keyboard
+# query, and a terminal that answers it while sitting below full for an
+# unrelated reason (truecolor still unresolved over ssh, say) gets <S-CR> too.
+# See docs/keymaps.md for which exits pop the protocol.
 #
 # Names are case-sensitive: <S-Right>, not <S-right>. A notation that
 # cannot be a key -- an unknown modifier prefix, or a name that is neither
@@ -442,16 +444,16 @@ anchor = "center"          # default: "center" under "overlay"; "right"
 
 # [ai] turns the agent panel and its ACP client on or off, and names which
 # agent view speaks to. "claude-code" is the one adapter this build knows
-# how to auto-provision on its own; naming another known adapter id or an
-# arbitrary command line runs that instead, unprovisioned.
+# how to auto-provision on its own. A command list runs that program
+# instead, unprovisioned.
 
 [ai]
 enabled = true             # default: true -- opt-out, matching [native]'s
                            # default-on philosophy
 agent = "claude-code"      # default: "claude-code" -- the one adapter this
                            # build knows how to auto-provision.
-                           # Override with another known adapter id, or an
-                           # arbitrary command: agent = ["mycli", "--acp"]
+                           # Override with a command list:
+                           # agent = ["mycli", "--acp"]
 panel_width = 30           # default: 30 -- percent of the terminal width the
                            # panel opens at, on the same clamp-never-refuse
                            # terms as [native] tree_width, and resized for the

@@ -23,11 +23,14 @@ Matches `.engine-pin` (`v0.12.4`).
 
 ## Capture method
 
-A standalone Python msgpack-rpc client spawns
-`nvim --clean --headless --listen <socket>` with the same hermetic
-`HOME`/`XDG_*` isolation `EngineConfig::isolated()` uses, connects over the
-unix socket, and issues `nvim_exec_lua` requests running the exact chunk text
-each `nvim_api.rs` constant embeds.
+The capture spawns `nvim --clean --headless --listen <socket>` with the same
+hermetic `HOME`/`XDG_*` isolation `EngineConfig::isolated()` uses, connects
+over the unix socket, and issues `nvim_exec_lua` requests running the exact
+chunk text each `nvim_api.rs` constant embeds.
+
+`crates/view-engine/tests/ai_context_reads_live.rs` reruns this path through
+`EngineHandle`'s `read_current_buffer_text`, `read_cursor_context`,
+`read_diagnostic_entries` and `read_quickfix_entries` on the pinned engine.
 
 ## `nvim_win_get_cursor` and `getpos`: nvim's own mixed indexing, verbatim
 
@@ -460,10 +463,9 @@ captured in "Fix round 4" below.
 
 All four fixtures above (the tab anchor low-bound case, the two right-edge
 padding cases, and the left-edge padding case) plus the existing ASCII and
-single-cell-multi-byte (`é`) regression cases were captured with a standalone
-Python msgpack-rpc client against `nvim --clean --headless --listen <socket>`
-(NVIM v0.12.4), using `normal! y` + `getreg('"')` as the oracle, before writing
-any fix code.
+single-cell-multi-byte (`é`) regression cases were captured against
+`nvim --clean --headless --listen <socket>` (NVIM v0.12.4), using `normal! y` +
+`getreg('"')` as the oracle, before writing any fix code.
 
 ## Fix round 4 (review-driven): the `$`-block bypassed the padding walker, and a row ending before the block pads to the block's full width
 

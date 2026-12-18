@@ -17,15 +17,16 @@ Matches `.engine-pin` (`v0.12.4`) exactly.
 
 ## Capture method
 
-A standalone Python msgpack-rpc client (`pynvim` absent from the environment)
-spawns `nvim --embed --clean` with the same hermetic `XDG_*`/`HOME` isolation
-`EngineConfig::isolated()` uses, attaches as a real UI with
+The capture spawns `nvim --embed --clean` with the same hermetic `XDG_*`/`HOME`
+isolation `EngineConfig::isolated()` uses, attaches as a real UI with
 `ext_linegrid`/`ext_cmdline`/`ext_popupmenu`/`ext_messages`/`ext_tabline`, and
 drives `nvim_input` as a **notification**; fire-and-forget, matching production
 `RpcCall::Input` exactly, since a *request* (`nvim_command`, `nvim_eval`) would
 block on its own reply while nvim is itself blocked inside a prompt's input
 loop and never send one back. Output below is the flattened `redraw` batches,
 in wire order, split into named sections.
+
+No test in the tree reruns this capture.
 
 ## 1. `:confirm()`; the baseline choice prompt
 

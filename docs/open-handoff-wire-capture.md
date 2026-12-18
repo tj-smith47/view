@@ -14,16 +14,21 @@ Matches `.engine-pin` (`v0.12.4`) exactly.
 
 ## Capture method
 
-A Python msgpack client runs `nvim --clean --headless --embed` over its
-stdio, with `HOME` and the `XDG_*` directories set to a scratch root. It
-reads its channel id from `nvim_get_api_info` and registers the chunk with
-that id and the patterns of both classes. It changes into a directory
-holding `A.txt` and `pic.png`, edits `A.txt`, then sends `nvim_command`
-with `edit pic.png` and keeps every byte it reads until the reply to that
-request. It then asks nvim for the current buffer's name and the number
-of listed buffers, keeping the notifications that arrive ahead of that
-reply. The last line is that read, taken once nvim has run the callbacks
-the edit queued.
+The capture runs `nvim --clean --headless --embed` and speaks msgpack-RPC
+over its stdio, with `HOME` and the `XDG_*` directories set to a scratch
+root. It reads its channel id from `nvim_get_api_info` and registers the
+chunk with that id and the patterns of both classes. It changes into a
+directory holding `A.txt` and `pic.png`, edits `A.txt`, then sends
+`nvim_command` with `edit pic.png` and keeps every byte it reads until the
+reply to that request. It then asks nvim for the current buffer's name and
+the number of listed buffers, keeping the notifications that arrive ahead of
+that reply. The last line is that read, taken once nvim has run the
+callbacks the edit queued.
+
+`crates/view-engine/tests/open_handoff_live.rs` reruns this path on the
+pinned engine. Its first case registers the shipped chunk, edits `pic.png`
+from `A.txt`, and checks the path view receives and the buffers nvim is left
+with.
 
 The shipped chunk, verbatim `OPEN_HANDOFF_CHUNK`:
 

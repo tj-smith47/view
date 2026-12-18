@@ -9,11 +9,16 @@ reader in `crates/view/src/browser/run/read.rs` depends on.
 
 Two runs, each against a fresh profile, each opening `https://example.com/`.
 
-- **The probe.** A script wrote commands to the browser's descriptor 3 and
-  logged every message read from descriptor 4. `>>` marks a command it sent,
-  with its id. `<<` marks a message the browser sent, as JSON.
-- **view's reader.** view's own reader with a trace line per message read.
-  `IN` marks a message as the reader decoded it.
+- **The probe.** Commands written to the browser's descriptor 3, and every
+  message read from descriptor 4. `>>` marks a command it sent, with its id.
+  `<<` marks a message the browser sent, as JSON.
+- **view's reader.** Every message view's own reader read. `IN` marks a
+  message as the reader decoded it.
+
+`crates/view/tests/browser_pipe.rs` reruns the reader against a fake browser
+that answers in the order recorded here. It reports the start page before
+the discovery reply, holds a small page hidden through
+`Page.screencastVisibilityChanged`, and gives the host as the first title.
 
 In the samples below a long id is cut to its first eight characters, the
 browser context id is written `<context>`, an extension id is written

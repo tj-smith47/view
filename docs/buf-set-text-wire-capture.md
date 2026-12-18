@@ -18,12 +18,14 @@ Matches `.engine-pin` (`v0.12.4`).
 
 ## Capture method
 
-A standalone Python msgpack-rpc client (`pynvim` absent from the environment)
-spawns `nvim --clean --headless --listen <socket>` with the same hermetic
-`HOME`/`XDG_*` isolation `EngineConfig::isolated()` uses, connects over the
-unix socket, and issues raw msgpack-RPC requests; both bare API calls
+The capture spawns `nvim --clean --headless --listen <socket>` with the same
+hermetic `HOME`/`XDG_*` isolation `EngineConfig::isolated()` uses, connects
+over the unix socket, and issues raw msgpack-RPC requests; both bare API calls
 (`nvim_buf_set_text`, `nvim_command`) and `nvim_exec_lua` running the exact
 chunk text `BUF_SET_TEXT_CHUNK` embeds.
+
+`crates/view-engine/tests/buf_set_text_live.rs` reruns this path through
+`EngineHandle::set_buf_text` on the pinned engine.
 
 ## 1. Columns are 0-indexed BYTE offsets; character offsets are the wrong unit
 

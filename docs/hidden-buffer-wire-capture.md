@@ -19,12 +19,15 @@ Matches `.engine-pin` (`v0.12.4`).
 
 ## Capture method
 
-A standalone Python msgpack-rpc client (`pynvim` absent from the environment)
-spawns `nvim --clean --headless --listen <socket>` with the same hermetic
-`HOME`/`XDG_*` isolation `EngineConfig::isolated()` uses, connects over the
-unix socket, and issues raw msgpack-RPC requests; both bare API calls
+The capture spawns `nvim --clean --headless --listen <socket>` with the same
+hermetic `HOME`/`XDG_*` isolation `EngineConfig::isolated()` uses, connects
+over the unix socket, and issues raw msgpack-RPC requests; both bare API calls
 (`nvim_create_buf`, `nvim_buf_delete`) and `nvim_exec_lua` running the exact
 chunk text `LOAD_HIDDEN_CHUNK` embeds.
+
+`crates/view-engine/tests/hidden_buffer_live.rs` reruns this path through
+`EngineHandle::load_hidden` and `EngineHandle::release_hidden` on the pinned
+engine.
 
 ## 1. `nvim_create_buf(false, false)` never lists the buffer
 

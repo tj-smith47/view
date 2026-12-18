@@ -26,12 +26,15 @@ Matches `.engine-pin` (`v0.12.4`).
 
 ## Capture method
 
-A standalone Python msgpack-rpc client (`pynvim` absent from the environment)
-spawns `nvim --clean --headless --listen <socket>` with the same hermetic
-`HOME`/`XDG_*` isolation `EngineConfig::isolated()` uses, connects over the
-unix socket, and issues raw msgpack-RPC requests; both bare API calls
+The capture spawns `nvim --clean --headless --listen <socket>` with the same
+hermetic `HOME`/`XDG_*` isolation `EngineConfig::isolated()` uses, connects
+over the unix socket, and issues raw msgpack-RPC requests; both bare API calls
 (`nvim_buf_set_lines`, `nvim_buf_delete`, `nvim_get_option_value`) and
 `nvim_exec_lua` running the exact chunk text each constant embeds.
+
+`crates/view-engine/tests/ai_fs_live.rs` reruns this path through
+`EngineHandle::ai_fs_read` and `EngineHandle::ai_fs_write` on the pinned
+engine.
 
 ## 1. A whole-file read answers with the buffer's lines and whether the file ends in a newline
 

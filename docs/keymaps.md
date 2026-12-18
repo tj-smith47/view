@@ -877,11 +877,11 @@ A width holds between 15% and 70% and lasts the session. The width a
 session starts at is `view.toml`'s:
 
 ```toml
-[native]
-tree_width = 25            # percent of the terminal; 15..70, default 30
+[ui.surfaces.tree]
+size = 25                  # percent of the terminal; 15..70, default 30
 
-[ai]
-panel_width = 40
+[ui.surfaces.agent]
+size = 40
 ```
 
 Both are optional, and neither can fail your config: a whole number
@@ -893,8 +893,7 @@ window width, the same `<C-w>>`/`<C-w><` command it would answer directly.
 The percent it moved to is what the session remembers, so the next
 `<leader>e` or `<leader>ai` reopens it at that width. Under the default
 `placement = "overlay"` there is no window to resize, so the keys still
-step `tree_width`/`panel_width`, and a reopened float honours the new
-number.
+step each one's `size`, and a reopened float honours the new number.
 
 In a window of view's own (a windowed sidebar or panel, the message stream,
 the picture viewer) a `<C-w>` command that would open a second window on it
@@ -959,12 +958,13 @@ fresh inner size, gapped or flush against its neighbours. See
 [tiled-ui.md](tiled-ui.md#choosing-a-mode) for what a gap is.
 
 `<leader>uw` is `:View ui cycle_surfaces`, and moves the tree, the agent
-panel, the palette and the notification stream together, one ring position
-at a time: `config` (what `view.toml` gave each of them) `->` `windowed`
-`->` `overlay` `->` back to `config`. A surface open when the ring steps
-moves with it: the tree keeps its cursor row, the agent panel keeps its
-transcript. See [tiled-ui.md](tiled-ui.md#placing-a-surface) for what
-each position looks like.
+panel, the palette, the notifications, the picture viewer, the player and
+the browser together, one ring position at a time: `config` (what
+`view.toml` gave each of them) `->` `windowed` `->` `overlay` `->` back to
+`config`. A surface open when the ring steps moves with it: the tree keeps
+its cursor row, the agent panel keeps its transcript. See
+[tiled-ui.md](tiled-ui.md#placing-a-surface) for what each position looks
+like.
 
 Rebind either one under `[keys]` with a single notation:
 

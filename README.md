@@ -26,12 +26,11 @@ An agentic, Rust-fast terminal editor with a modern UI and Neovim mechanics.
 
 view is a terminal editor written in Rust with a modern, cohesive UI and
 AI agents as a first-class part of the editor. One design system covers the
-whole editor, the editor is on screen before your config has
-finished loading, and an agent panel (`<leader>ai`) speaks
-[ACP](https://agentclientprotocol.com) to real agents, with in-editor review
-of every proposed change. view embeds Neovim as its engine, so your existing
-config, plugins, LSP servers and treesitter setup run unchanged. See
-[docs/ai.md](docs/ai.md).
+whole editor, the editor is on screen before your config has finished
+loading, and an agent panel (`<leader>ai`) runs the coding agent you already
+use, with in-editor review of every proposed change. view embeds Neovim as
+its engine, so your existing config, plugins, LSP servers and treesitter
+setup run unchanged. See [docs/ai.md](docs/ai.md).
 
 ## Features
 
@@ -66,9 +65,9 @@ agent panel can open beside your code as windows of their own, and your
 buffers make room for them.
 
 **Beside your code or floating over it.** The tree, the agent panel, the
-command palette, the notifications and the picture viewer each open as a
-window beside your code or float over it. One key moves all five between the
-two.
+palette, the notifications, the picture viewer, the player and the browser
+each open as a window beside your code or float over it. One key moves all
+seven between the two.
 
 **Desktop keys where there is no desktop.** Over SSH or on a bare console,
 view answers a tiling desktop's window keys: move between windows, zoom one,
@@ -107,7 +106,7 @@ step away by closing the terminal or with `:View session detach`, and
 the same on another machine over SSH. See
 [`docs/sessions.md`](docs/sessions.md).
 
-**Your work survives a crash.** If Neovim hangs or crashes underneath
+**Your work survives a crash.** If the engine hangs or crashes underneath
 view, it is interrupted or restarted with your buffers restored, and the
 screen never goes blank. Unsaved changes come back when swap files are on,
 as they are by default.
@@ -130,7 +129,8 @@ Inside tmux they stay sharp once tmux lets pictures through, and
 picked in the tree or the picker, plays in a tile next to the file you are
 editing. Sharp on kitty, ghostty and other terminals that show pictures, in
 blocks elsewhere. `[media] mode = "handoff"` gives the player the whole
-terminal. Install `mpv` yourself; view tells you when it is missing.
+terminal. Install `mpv` with libmpv. view tells you when `mpv` is missing,
+and without libmpv a video plays full screen.
 
 **A web page beside your code.** `:View browser open docs.rs` opens a page
 in a tile you drive with vim keys: `j` and `k` scroll, `f` puts a short
@@ -147,8 +147,7 @@ your config loaded. See [Performance](#performance).
 **Everyday details.** Looks right in every terminal, from kitty and ghostty
 down to 16 colors. The config is small: `[ui]` for the theme, `[engine]`
 for your own nvim or `NVIM_APPNAME`, everything else optional, and
-[`docs/config.md`](docs/config.md) lists every key with its default. Ctrl-Z
-suspends to the shell.
+[`docs/config.md`](docs/config.md) lists every key with its default.
 
 **Check your setup.** `view doctor` lists what view finds on this machine: your
 config, the editor it runs and its version, what your terminal can show, which
@@ -211,7 +210,6 @@ view brings together ideas from across the open-source community:
 
 ### Next
 
-- **More in `view doctor`.** Whether tmux is in the way.
 - **Windows.** A first-class Windows Terminal experience.
 
 Beyond the feature list there is one standing direction: syntax

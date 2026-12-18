@@ -274,7 +274,7 @@ unbinds the chord.
 | Key | Flag | Variable | Default | Left out |
 |---|---|---|---|---|
 | `enabled` | none | `VIEW_AI_ENABLED` | `true` | The agent panel and its client are on. `false` turns them off. |
-| `agent` | none | `VIEW_AI_AGENT` | `claude-code` | view speaks to `claude-code`. Another adapter id or a command list such as `["mycli", "--acp"]` runs that agent. |
+| `agent` | none | `VIEW_AI_AGENT` | `claude-code` | view speaks to `claude-code`. A command list such as `["mycli", "--acp"]` runs that agent. |
 | `panel_width` | none | `VIEW_AI_PANEL_WIDTH` | `30` | The panel opens at 30 percent of the terminal width. A whole percent, kept within 15 to 70. Alias of `ui.surfaces.agent` `size`; write one of the two. |
 | `fleet` | none | `VIEW_AI_FLEET` | `true` | The agent list and several agents per view are on. `false` runs one agent per view. |
 
