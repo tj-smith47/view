@@ -12,7 +12,7 @@ use crate::grid::registry::{GridId, GLOBAL_GRID};
 use crate::model::Model;
 use crate::msg::{BufFormat, BufferHandle, Effect, Msg, RpcCall};
 use crate::native::ai_event::{AiCommand, PermissionOptionKind, PermissionOutcome};
-use crate::native::ai_panel::{DiffReviewState, Refusal, ReviewSync};
+use crate::native::ai_panel::{Decision, DiffReviewState, Refusal, ReviewSync};
 use crate::native::diff::{BufTextChangedEvent, HunkStatus};
 
 /// Folds one reported buffer change into the open review's hunks, and
@@ -38,12 +38,17 @@ pub(super) fn on_buf_text_changed(model: &mut Model, change: BufTextChangedEvent
     review.apply_change(&change);
     if review.moved_unseen() {
         let generation = model.next_hidden_generation();
-        return model
-            .ai_panel_mut()
-            .pending_diff
-            .as_mut()
-            .map(|review| review.rebind_here(generation))
-            .unwrap_or_default();
+        let Some(review) = model.ai_panel_mut().pending_diff.as_mut() else {
+            return Vec::new();
+        };
+        let (mut effects, dropped) = review.rebind_here(generation);
+        effects.extend(dropped_notice(
+            model,
+            "The file changed before the review could follow it, so it is reading the file again.",
+            &dropped,
+            true,
+        ));
+        return effects;
     }
     if review.presentation_stamp() == before {
         return Vec::new();
@@ -153,9 +158,18 @@ fn on_hidden_buffer_loaded(
     };
     let was_binding = review.sync == ReviewSync::Binding && review.generation == generation;
     let read_back = was_binding && review.has_unconfirmed_write();
+    let had_hunks = !review.hunks.is_empty();
     let mut effects = review.bind_with_format(generation, buf, changedtick, rows, format);
+    // the mac split can find that a proposal changed only line ends
+    if was_binding && had_hunks && review.hunks.is_empty() {
+        return super::fleet::closing_reviews(model, no_change);
+    }
     if was_binding && !review.lost().is_empty() {
         return super::fleet::closing_reviews(model, lost_changes);
+    }
+    // a mac file's proposal split into rows reads them before it binds
+    if review.sync == ReviewSync::Binding {
+        return effects;
     }
     // a bind that found an unconfirmed last write in the buffer leaves
     // nothing to decide; a review that bound with nothing to decide is
@@ -222,8 +236,15 @@ pub fn on_engine_replaced(model: &mut Model) -> Vec<Effect> {
     let mut effects = Vec::new();
     if let Some(review) = model.ai_panel_mut().pending_diff.as_mut() {
         effects.extend(review.close_effects());
-        review.unbind(generation);
+        let dropped = review.unbind(generation);
         model.dirty = true;
+        effects.extend(dropped_notice(
+            model,
+            "The editor was replaced while a change was being written, so the review reads the \
+             file again once the new one is ready.",
+            &dropped,
+            true,
+        ));
     }
     effects.extend(super::ai_fs::on_engine_replaced(model));
     effects
@@ -245,22 +266,48 @@ fn on_buf_write_unconfirmed(model: &mut Model, buf: BufferHandle, generation: u6
     if !owns {
         return Vec::new();
     }
+    read_again(model, |shown| {
+        format!(
+            "The editor did not confirm a change written to {shown}, so the review is reading \
+             the file again."
+        )
+    })
+}
+
+/// Binds the open review again on the engine it is on, which reads from the
+/// buffer whether its last write landed, and says why in the words `why`
+/// gives for the file as the panel shows it, then which held decisions that
+/// dropped.
+fn read_again(model: &mut Model, why: impl FnOnce(&str) -> String) -> Vec<Effect> {
     let generation = model.next_hidden_generation();
     model.dirty = true;
     let panel = model.ai_panel_mut();
     let Some(review) = panel.pending_diff.as_mut() else {
         return Vec::new();
     };
-    let mut effects = review.rebind_here(generation);
+    let (mut effects, dropped) = review.rebind_here(generation);
     let (path, outside) = (review.path.clone(), review.outside);
     let shown = panel.display_proposed(&path, outside);
-    effects.extend(model.engine.record_native_notice(
-        format!(
-            "The editor did not confirm a change written to {shown}, so the review is reading \
-             the file again"
-        ),
-        false,
-    ));
+    effects.extend(model.engine.record_native_notice(why(&shown), false));
+    effects.extend(dropped_notice(model, "", &dropped, true));
+    effects
+}
+
+/// Closes a review whose proposal, once a mac file's rows were split,
+/// changes only line ends: nvim holds the same rows either way, so there is
+/// nothing to decide. Said the way a proposal that changes nothing is.
+fn no_change(model: &mut Model) -> Vec<Effect> {
+    let panel = model.ai_panel_mut();
+    let Some(review) = panel.pending_diff.take() else {
+        return Vec::new();
+    };
+    let shown = panel.display_proposed(&review.path, review.outside);
+    let mut effects = super::ai::no_change_notice(model, &shown);
+    effects.extend(review.close_effects());
+    model.dirty = true;
+    effects.extend(reject_permission(model, &review));
+    effects.extend(super::ai_fs::release_held_writes(model, &review.resolved));
+    effects.extend(promote_queued(model));
     effects
 }
 
@@ -436,21 +483,43 @@ pub(super) fn take_panel_focus_off(model: &mut Model) {
 
 /// nvim applied a write. The tick it produced is what the next write
 /// names, so the accept after this one is not a race with the edit event
-/// still on its way here.
+/// still on its way here. The decisions held behind the write are applied
+/// now, in the order they were made, and the review is drawn again.
+///
+/// Held decisions and undecided hunks name rows the write's own edit moves,
+/// so an answer that arrives before that edit was folded (the edit was lost
+/// on the way) is taken as unconfirmed while any of them remain: the review
+/// reads the file again, and the held decisions are dropped and named.
 fn on_buf_write_applied(
     model: &mut Model,
     buf: BufferHandle,
     generation: u64,
     changedtick: u64,
 ) -> Vec<Effect> {
+    let target = model.ai_review_open_target;
     let Some(review) = model.ai_panel_mut().pending_diff.as_mut() else {
         return Vec::new();
     };
     review.note_write_applied(buf, generation, changedtick);
-    if review.is_finished() {
-        return super::fleet::closing_reviews(model, finish);
+    if review.write_unconfirmed(buf, generation) {
+        return read_again(model, |shown| {
+            format!(
+                "The review lost track of a change it wrote to {shown}, so it is reading the \
+                 file again."
+            )
+        });
     }
-    Vec::new()
+    let replayed = !review.held().is_empty();
+    let before = review.presentation_stamp();
+    let (mut effects, refusals) = review.replay_held();
+    if review.is_finished() {
+        effects.extend(super::fleet::closing_reviews(model, finish));
+    } else if replayed || review.presentation_stamp() != before {
+        effects.extend(review.show_effect(false, target));
+        model.dirty = true;
+    }
+    effects.extend(refusals_notice(model, &refusals));
+    effects
 }
 
 /// Folds one hidden-buffer resolve's answer. One counter numbers every
@@ -493,7 +562,8 @@ pub(super) fn on_buf_write_answer(model: &mut Model, msg: Msg) -> Vec<Effect> {
 
 /// nvim refused a write because the buffer had moved past the tick the
 /// review named. Nothing was written, so the hunks that write claimed go
-/// back to being decisions the user owes.
+/// back to being decisions the user owes. The rejects held behind it are
+/// applied; the accepts are dropped and named.
 fn on_buf_write_refused(model: &mut Model, buf: BufferHandle, generation: u64) -> Vec<Effect> {
     let target = model.ai_review_open_target;
     model.dirty = true;
@@ -501,16 +571,65 @@ fn on_buf_write_refused(model: &mut Model, buf: BufferHandle, generation: u64) -
         return Vec::new();
     };
     let before = review.presentation_stamp();
-    review.note_write_refused(buf, generation);
+    let dropped = review.note_write_refused(buf, generation);
+    let replayed = !review.held().is_empty();
+    let (mut effects, refusals) = review.replay_held();
     if review.is_finished() {
-        return super::fleet::closing_reviews(model, finish);
+        effects.extend(super::fleet::closing_reviews(model, finish));
+    } else if replayed || review.presentation_stamp() != before {
+        // Hunks that were painted as decided are decisions the user owes
+        // again, so the buffer has to show them again.
+        effects.extend(review.show_effect(false, target));
     }
-    if review.presentation_stamp() == before {
+    effects.extend(dropped_notice(
+        model,
+        "The file changed before an accepted hunk was written, so it is stale again. Re-diff \
+         (<leader>hR) or reject (<leader>hx) it.",
+        &dropped,
+        true,
+    ));
+    effects.extend(refusals_notice(model, &refusals));
+    effects
+}
+
+/// The notice for held decisions a review dropped without applying them,
+/// or nothing when there were none: `why` first, then which decisions, and
+/// with `again` the advice to make them again.
+fn dropped_notice(model: &mut Model, why: &str, dropped: &[Decision], again: bool) -> Vec<Effect> {
+    if dropped.is_empty() {
         return Vec::new();
     }
-    // Hunks that were painted as decided are decisions the user owes
-    // again, so the buffer has to show them again.
-    review.show_effect(false, target).into_iter().collect()
+    let list: Vec<String> = dropped.iter().map(|decision| decision.words()).collect();
+    let (these, them) = if dropped.len() == 1 {
+        ("This decision was", "it")
+    } else {
+        ("These decisions were", "them")
+    };
+    let mut text = format!("{why} {these} not applied: {}.", list.join(", "));
+    if again {
+        text.push_str(&format!(" Make {them} again."));
+    }
+    let text = crate::native::ai_panel::respell_review_keys(text.trim_start(), &model.review_keys);
+    model.dirty = true;
+    model.engine.record_native_notice(text, false)
+}
+
+/// One notice for the refusals `refusals` met, each named once, or nothing
+/// when there were none.
+fn refusals_notice(model: &mut Model, refusals: &[Refusal]) -> Vec<Effect> {
+    let mut named: Vec<Refusal> = Vec::new();
+    for why in refusals {
+        if !named.contains(why) {
+            named.push(*why);
+        }
+    }
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let text: Vec<String> = named.into_iter().map(refusal_notice).collect();
+    let text = crate::native::ai_panel::respell_review_keys(&text.join(" "), &model.review_keys);
+    model.dirty = true;
+    model.engine.record_native_notice(text, false)
 }
 
 /// One `Msg::FeatureInvoke { feature: "review", verb }`.
@@ -564,11 +683,11 @@ fn decide(model: &mut Model, verb: &str) -> Vec<Effect> {
     // to take the cursor with it.
     let mut navigated = false;
     let decided = match verb {
-        ACCEPT => review.accept(index),
-        ACCEPT_ALL => review.accept_all(),
-        REJECT => review.reject(index).map(|()| Vec::new()),
-        REJECT_ALL => review.reject_all().map(|()| Vec::new()),
-        REDIFF => review.re_diff(index).map(|()| Vec::new()),
+        ACCEPT => review.decide(Decision::Accept(index)),
+        ACCEPT_ALL => review.decide(Decision::AcceptAll),
+        REJECT => review.decide(Decision::Reject(index)),
+        REJECT_ALL => review.decide(Decision::RejectAll),
+        REDIFF => review.decide(Decision::ReDiff(index)),
         NEXT => {
             review.next_hunk();
             navigated = true;
@@ -581,14 +700,16 @@ fn decide(model: &mut Model, verb: &str) -> Vec<Effect> {
         }
         LEAVE => {
             review.leaving = true;
+            let dropped = review.drop_held();
             let finished = review.is_finished();
             model.dirty = true;
+            let mut effects = dropped_notice(model, "You left the review.", &dropped, false);
             // a write still on the wire is answered first, so the outcome
             // line says what reached the buffer
             if finished {
-                return finish(model);
+                effects.extend(finish(model));
             }
-            return Vec::new();
+            return effects;
         }
         // unreachable: `VERBS` is checked above, and this match answers
         // every word in it
@@ -607,11 +728,7 @@ fn decide(model: &mut Model, verb: &str) -> Vec<Effect> {
     // there is nothing left to act on there and the next decision should
     // already be on screen.
     if let Some(review) = model.ai_panel_mut().pending_diff.as_mut() {
-        if review
-            .hunks
-            .get(review.cursor)
-            .is_some_and(|hunk| !hunk.status.is_open())
-        {
+        if review.hunks.get(review.cursor).is_some() && !review.is_undecided(review.cursor) {
             review.next_hunk();
         }
     }
@@ -642,9 +759,7 @@ fn decide(model: &mut Model, verb: &str) -> Vec<Effect> {
     // left to decide, and dropping it here would leave nvim reporting
     // every keystroke in that buffer to a review that is gone.
     if let Some(why) = refusal {
-        let notice =
-            crate::native::ai_panel::respell_review_keys(&refusal_notice(why), &model.review_keys);
-        effects.extend(model.engine.record_native_notice(notice, false));
+        effects.extend(refusals_notice(model, &[why]));
     }
     effects
 }
@@ -721,6 +836,10 @@ fn refusal_notice(why: Refusal) -> String {
         Refusal::AnchorLost => {
             "Your own edits took this hunk's anchor with them. Reject it (<leader>hx) or \
              leave the review (<leader>hq)."
+        }
+        Refusal::Left => {
+            "This review is closing, so that decision was not applied. Ask the agent to propose \
+             the change again to decide it."
         }
     }
     .to_string()

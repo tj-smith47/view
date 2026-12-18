@@ -184,7 +184,9 @@ fn the_kept_profile_waits_for_the_browser_before_it() {
         true
     });
     assert!(after.is_ok(), "{:?}", after.as_ref().err());
-    assert_eq!(waits, 1);
+    // a child another test forks holds a copy of the lock until it execs,
+    // so the tries after the release are counted by the host
+    assert!(waits >= 1, "the profile in use was not waited for");
     assert!(dir.join("profile").is_dir(), "the kept profile was removed");
 }
 

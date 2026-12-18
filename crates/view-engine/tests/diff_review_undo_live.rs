@@ -128,9 +128,15 @@ fn bind(engine: &Engine, review: &mut DiffReviewState, buf: u64) {
 }
 
 /// Carries out one of the review's own effects against the live engine and
-/// folds nvim's answer back into the review, exactly as `Executor::run` and
+/// folds the write's edit and then nvim's answer back into the review, the
+/// order the loop receives them in, exactly as `Executor::run` and
 /// `update()` do between them.
-fn carry_out(engine: &Engine, review: &mut DiffReviewState, effect: &Effect) {
+fn carry_out(
+    engine: &Engine,
+    rx: &mpsc::Receiver<Msg>,
+    review: &mut DiffReviewState,
+    effect: &Effect,
+) {
     let Effect::Rpc(RpcCall::BufSetText {
         buf,
         edits,
@@ -147,9 +153,12 @@ fn carry_out(engine: &Engine, review: &mut DiffReviewState, effect: &Effect) {
         .expect("the write reaches nvim")
     {
         BufWriteOutcome::Applied { changedtick } => {
+            fold_events(rx, review);
             review.note_write_applied(*buf, *generation, changedtick);
         }
-        BufWriteOutcome::BufferAdvanced => review.note_write_refused(*buf, *generation),
+        BufWriteOutcome::BufferAdvanced => {
+            let _ = review.note_write_refused(*buf, *generation);
+        }
     }
 }
 
@@ -236,8 +245,7 @@ fn a_whole_review_undoes_as_one_step_across_a_concurrent_edit_and_a_re_diff() {
     );
 
     let effects = review.accept(0).expect("the first hunk is still fresh");
-    carry_out(&engine, &mut review, &effects[0]);
-    fold_events(&rx, &mut review);
+    carry_out(&engine, &rx, &mut review, &effects[0]);
     assert!(
         review.accept(1).is_err(),
         "a stale hunk must refuse to apply before it is re-diffed"
@@ -245,8 +253,7 @@ fn a_whole_review_undoes_as_one_step_across_a_concurrent_edit_and_a_re_diff() {
 
     review.re_diff(1).expect("the stale hunk re-diffs");
     let effects = review.accept(1).expect("the re-diffed hunk accepts");
-    carry_out(&engine, &mut review, &effects[0]);
-    fold_events(&rx, &mut review);
+    carry_out(&engine, &rx, &mut review, &effects[0]);
     let after_accepts = text(&engine, buf);
     assert!(
         after_accepts.contains("TWO") && after_accepts.contains("SIX"),
@@ -272,17 +279,15 @@ fn a_whole_review_undoes_as_one_step_across_a_concurrent_edit_and_a_re_diff() {
     );
 }
 
-/// Two accepts in a row, with no edit event folded in between -- the real
-/// case of a user pressing `a` twice faster than the reader thread's
-/// events are drained.
+/// Two accepts in a row, each write's edit and answer folded in the order
+/// the loop receives them.
 ///
 /// The second write names a tick, and by then the buffer has already moved
 /// past the tick the review knew when it bound: its own first write moved
-/// it. What keeps the second accept from being refused for no reason is
-/// nvim's answer to the first write carrying the tick it produced. This is
-/// the test that fails when that answer is dropped.
+/// it. The second write names the tick the first produced, so nvim applies
+/// it.
 #[test]
-fn a_second_accept_issued_before_any_event_is_folded_still_applies() {
+fn a_second_accept_after_the_first_is_answered_still_applies() {
     let mut engine = spawn();
     let buf = current_buf(&engine);
     set_lines(&engine, buf, 0, -1, &hunk::split_lines(OLD));
@@ -298,14 +303,14 @@ fn a_second_accept_issued_before_any_event_is_folded_still_applies() {
     bind(&engine, &mut review, buf);
 
     let first = review.accept(0).expect("the first hunk is fresh");
-    carry_out(&engine, &mut review, &first[0]);
+    carry_out(&engine, &rx, &mut review, &first[0]);
     let second = review.accept(1).expect("the second hunk is fresh");
-    carry_out(&engine, &mut review, &second[0]);
+    carry_out(&engine, &rx, &mut review, &second[0]);
 
     assert_eq!(
         text(&engine, buf),
         NEW.trim_end_matches('\n'),
-        "both accepts must land without an event folded between them"
+        "both accepts must land"
     );
     assert!(
         review
@@ -315,8 +320,8 @@ fn a_second_accept_issued_before_any_event_is_folded_still_applies() {
         "a refused second write would have put its hunk back to stale: {:?}",
         review.hunks.iter().map(|h| h.status).collect::<Vec<_>>()
     );
-    // the events for both writes are still on their way; folding them is
-    // what a real loop does next, and it must not undo any of the above
-    fold_events(&rx, &mut review);
-    assert_eq!(text(&engine, buf), NEW.trim_end_matches('\n'));
+    assert!(
+        !review.write_unconfirmed(BufferHandle(buf), 7),
+        "both answers were taken"
+    );
 }

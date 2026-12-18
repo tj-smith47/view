@@ -322,10 +322,16 @@ pub(super) fn proposal_hunks(
         return Ok(hunks);
     }
     let shown = model.ai_panel().display_proposed(path, outside);
-    Err(model.engine.record_native_notice(
+    Err(no_change_notice(model, &shown))
+}
+
+/// The notice for a proposal that changes nothing in the file shown as
+/// `shown`.
+pub(super) fn no_change_notice(model: &mut Model, shown: &str) -> Vec<Effect> {
+    model.engine.record_native_notice(
         format!("AI agent proposed no change to {shown}. The file already matches"),
         false,
-    ))
+    )
 }
 
 /// Opens the review of `agent`'s proposal `request_id` to `path`, or queues

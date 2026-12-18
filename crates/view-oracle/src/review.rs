@@ -427,9 +427,9 @@ impl ReviewDriver {
         Ok(())
     }
 
-    /// Applies the review's own write against the live engine and folds
-    /// nvim's answer back into it, exactly as `Executor::run` and `update()`
-    /// do between them.
+    /// Applies the review's own write against the live engine and folds the
+    /// edit it made and then nvim's answer back into it, the order the loop
+    /// receives them in, as `Executor::run` and `update()` do between them.
     fn carry_out(
         &mut self,
         session: &mut EngineSession,
@@ -446,19 +446,22 @@ impl ReviewDriver {
             else {
                 continue;
             };
+            let before = session.eval_str(BUFFER_TEXT_EXPR)?;
             let outcome = session.engine.handle.set_buf_text(
                 *buf,
                 edits,
                 *undojoin,
                 *expected_changedtick,
             )?;
-            let review = self.review_mut()?;
             match outcome {
                 BufWriteOutcome::Applied { changedtick } => {
+                    let after = session.eval_str(BUFFER_TEXT_EXPR)?;
+                    let review = self.review_mut()?;
+                    fold_own_edit(review, *buf, (&before, &after), changedtick);
                     review.note_write_applied(*buf, *generation, changedtick);
                 }
                 BufWriteOutcome::BufferAdvanced => {
-                    review.note_write_refused(*buf, *generation);
+                    self.review_mut()?.note_write_refused(*buf, *generation);
                     return Err(OracleError::Review(
                         "nvim refused the write: the buffer had moved past the tick the review \
                          named, which no case here scripts"
@@ -476,6 +479,30 @@ impl ReviewDriver {
         self.review
             .as_mut()
             .ok_or_else(|| OracleError::Review("no proposal has opened a review yet".to_string()))
+    }
+}
+
+/// Folds a write's own edit into `review` as nvim's change events would
+/// report it: one per changed span, bottom of the buffer first, the order
+/// the write applies its edits in. The driver never attaches to the buffer
+/// (see [`ReviewDriver::propose`]), so the spans are read from the text
+/// before and after the write.
+fn fold_own_edit(
+    review: &mut DiffReviewState,
+    buf: BufferHandle,
+    (before, after): (&str, &str),
+    changedtick: u64,
+) {
+    for span in hunk::diff(Some(before), after).into_iter().rev() {
+        review.apply_change(&BufTextChangedEvent {
+            buf,
+            generation: GENERATION,
+            firstline: u64::from(span.old_range.0),
+            lastline: u64::from(span.old_range.1),
+            linedata: span.new_lines,
+            changedtick,
+            desynced: false,
+        });
     }
 }
 

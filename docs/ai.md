@@ -373,8 +373,22 @@ there, so a proposal is read and decided with no panel on screen at all.
 A hunk whose rows the file no longer holds when the review opens is stale
 from the start and cannot be accepted. When that is every hunk, a notice says
 the change can no longer be applied, and `<leader>hx` or `<leader>hq` are what
-is left. A file with `\r\n` line ends or a byte order mark is compared the
-way nvim holds its lines.
+is left. A file with `\r\n` or `\r` line ends or a byte order mark is
+compared the way nvim holds its lines, and keeps its line ends when saved.
+A file that mixes line ends, or a `\r` file of more than 1,000 lines,
+opens every hunk stale. A proposal that changes only the line ends of a `\r`
+file is announced as no change.
+
+Keys pressed faster than the editor answers are applied in the order you
+pressed them. An accept waits for the one before it to be written, and the
+hunk it waits on says `queued` in its header. Pressing a key again for a
+hunk already queued does nothing. When the editor refuses a write because
+the file moved, the rejects you made after it are applied, the accepts are
+dropped, and a notice names the accepts to make again. When the review has
+to read the file again first, a notice names every decision it dropped.
+Once you leave a review, keys pressed while its last write waits do
+nothing, and a notice says so. Ending the agent leaves its review the same
+way.
 
 When the file changes between the review opening and view starting to follow
 its edits, the review reads the file again before you can accept anything.
@@ -386,7 +400,10 @@ cancelled. Accepting any hunk leaves the request for you to answer.
 
 When the editor does not confirm an accepted hunk in time, a notice says so
 and the review reads the file again. A hunk the file holds counts as
-accepted, and one it does not hold is offered again.
+accepted, and one it does not hold is offered again. When view loses track
+of the change an accepted hunk made while other hunks are still open, a
+notice says so and the review reads the file again before you can accept
+another.
 
 If the editor restarts while a review is open, the review opens again on the
 same file in the new editor once it has started. A hunk whose write had not
@@ -394,6 +411,13 @@ been confirmed counts as accepted when the file holds it, and is offered again
 otherwise. When the file no longer holds a hunk you accepted, the review
 closes and the transcript names the hunk. If the file cannot be opened there,
 the review closes and the transcript says nothing more was written.
+
+When you detach from a session or connect to another one, the review's
+marks and keys leave the file in the session you left, and the keys they
+replaced come back, apart from a key you mapped again during the review. A
+buffer the review opened there closes when no window shows it, it is not
+listed, it holds no unsaved change and no other view is attached. Another
+view's review stays as it is.
 
 A file the agent names is written relative to your working directory, or
 to `~` when it is outside it. The transcript row for the agent's edit shows

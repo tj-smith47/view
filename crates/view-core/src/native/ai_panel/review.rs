@@ -17,6 +17,7 @@
 //! extmark shifts with the user's own edits without this state hearing
 //! about it.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use super::super::ai_event::AgentId;
@@ -115,7 +116,15 @@ pub enum Refusal {
     /// re-diff would need with them (see [`Hunk::anchor_intact`]), so it
     /// can never be made writable again.
     AnchorLost,
+    /// The person has left the review, which closes once its last write is
+    /// answered, so it takes no further decision. Ending the agent that
+    /// proposed it leaves it the same way.
+    Left,
 }
+
+mod held;
+
+pub use held::Decision;
 
 /// One agent proposal under review.
 #[non_exhaustive]
@@ -209,6 +218,10 @@ pub struct DiffReviewState {
     lost: Vec<usize>,
     /// The key each of [`review_keys`] is set on, in its order.
     keys: Vec<String>,
+    /// Decisions made while a write waited for its answer, in the order
+    /// they were made. Each is taken once the write before it is answered
+    /// and its edit folded, so none names rows the buffer has left.
+    held: VecDeque<Decision>,
 }
 
 /// `text` with each default review key in it written as the key `keys`
@@ -313,14 +326,19 @@ fn shifted(row: u32, delta: i64) -> u32 {
     u32::try_from((i64::from(row) + delta).max(0)).unwrap_or(u32::MAX)
 }
 
-/// Brings every hunk's text to the form nvim holds the rows in. Text an
-/// agent took from a `'fileformat'` dos file's bytes ends each row with
-/// `\r`, and a file with a byte order mark starts its first row with one;
-/// nvim holds neither in the rows. A mac file's rows split on `\r`, which
-/// no row of the agent's text was split on, so its hunks match nothing and
-/// open stale.
-fn normalise(hunks: &mut [Hunk], format: BufFormat) {
-    for hunk in hunks {
+/// Brings every hunk's text to the form nvim holds the rows in, answering
+/// whether that changed which rows the hunks cover. Text an agent took from
+/// a `'fileformat'` dos file's bytes ends each row with `\r`, and a file
+/// with a byte order mark starts its first row with one; nvim holds neither
+/// in the rows. A mac file's rows end with `\r` alone, so the agent read
+/// the whole file as one row: that one fresh hunk is diffed again with the
+/// file split on `\r`, and the proposal's own `\r\n` taken as one line end.
+/// A hunk that is not the whole file is left as it is, since the rows above
+/// it cannot be counted, and opens stale; so does a file of more than
+/// [`MAC_SPLIT_ROWS_MOST`] rows.
+fn normalise(hunks: &mut Vec<Hunk>, format: BufFormat) -> bool {
+    let reshaped = format.fileformat == FileFormat::Mac && split_mac(hunks);
+    for hunk in hunks.iter_mut() {
         if format.fileformat == FileFormat::Dos {
             for row in hunk
                 .anchor_context
@@ -345,6 +363,37 @@ fn normalise(hunks: &mut [Hunk], format: BufFormat) {
             }
         }
     }
+    reshaped
+}
+
+/// The most rows a mac file's proposal splits into, its two sides
+/// together. The split diffs again inside the fold that binds the review,
+/// on the loop thread, so its size is bounded here.
+const MAC_SPLIT_ROWS_MOST: usize = 1000;
+
+fn split_mac(hunks: &mut Vec<Hunk>) -> bool {
+    let [whole] = hunks.as_slice() else {
+        return false;
+    };
+    let rows = whole.anchor_context.iter().chain(&whole.new_lines);
+    let spans_file = whole.anchor_start == 0
+        && whole.old_range == (0, 1)
+        && whole.anchor_context.len() == 1
+        && whole.status == HunkStatus::Fresh;
+    if !spans_file || !rows.into_iter().any(|row| row.contains('\r')) {
+        return false;
+    }
+    let old = whole.anchor_context.join("\n").replace('\r', "\n");
+    let new = whole
+        .new_lines
+        .join("\n")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    if old.matches('\n').count() + new.matches('\n').count() > MAC_SPLIT_ROWS_MOST {
+        return false;
+    }
+    *hunks = super::super::diff::hunk::diff(Some(&old), &new);
+    true
 }
 
 fn strip_bom(row: &mut String) {
@@ -379,6 +428,7 @@ impl DiffReviewState {
             unconfirmed: None,
             lost: Vec::new(),
             keys: super::super::mappings::default_review_lhs(),
+            held: VecDeque::new(),
         }
     }
 
@@ -588,6 +638,10 @@ impl DiffReviewState {
     /// listed in [`Self::lost`]. A write left unconfirmed counts as landed
     /// when the buffer holds every one of its hunks' lines, and its hunks
     /// are offered again otherwise.
+    ///
+    /// A proposal from a mac file that the bind splits into rows stays
+    /// binding and answers the read over its new rows, or nothing when it
+    /// changes only line ends, which leaves the review with no hunk.
     #[must_use]
     pub fn bind_with_format(
         &mut self,
@@ -604,7 +658,21 @@ impl DiffReviewState {
             self.sync = ReviewSync::Unbindable;
             return Vec::new();
         };
-        normalise(&mut self.hunks, format);
+        if normalise(&mut self.hunks, format) {
+            // the rows were read over spans of the agent's rows, which no
+            // longer name the rows these hunks cover; the new hold is
+            // taken before the first is let go. A proposal that changed
+            // only line ends has nothing left to read.
+            if self.hunks.is_empty() {
+                return Vec::new();
+            }
+            return vec![
+                self.bind_effect(),
+                Effect::Rpc(RpcCall::ReleaseHidden {
+                    path: self.path.to_string_lossy().into_owned(),
+                }),
+            ];
+        }
         self.buffer = Some(buf);
         self.changedtick = changedtick;
         self.sync = ReviewSync::Live;
@@ -788,12 +856,12 @@ impl DiffReviewState {
     }
 
     /// Whether the review is done: nothing is left to decide, or the person
-    /// left it, and no write is waiting for nvim's answer. A write's answer
-    /// can still put its hunks back, so the review and its outcome line
-    /// wait for it.
+    /// left it, and no write or held decision is waiting for nvim's answer.
+    /// A write's answer can still put its hunks back, so the review and its
+    /// outcome line wait for it.
     #[must_use]
     pub fn is_finished(&self) -> bool {
-        (self.leaving || !self.is_open()) && self.in_flight.is_none()
+        (self.leaving || !self.is_open()) && self.in_flight.is_none() && self.held.is_empty()
     }
 
     /// Whether the bind found every hunk stale: the buffer no longer holds
@@ -810,34 +878,39 @@ impl DiffReviewState {
     /// Puts the review back to waiting for a bind under `generation` after
     /// the engine it was bound to was replaced. A write still on the wire
     /// is left unconfirmed, and the next bind reads whether it landed. The
-    /// new engine has none of the old buffer's undo history, so the next
-    /// write opens an entry of its own.
-    pub fn unbind(&mut self, generation: u64) {
+    /// decisions held behind it are dropped and answered, since the bind can
+    /// find other text than the one they were made on. The new engine has
+    /// none of the old buffer's undo history, so the next write opens an
+    /// entry of its own.
+    pub fn unbind(&mut self, generation: u64) -> Vec<Decision> {
         if let Some(in_flight) = self.in_flight.take() {
             self.unconfirmed = Some(in_flight);
         }
+        let dropped = self.drop_held();
         self.generation = generation;
         self.buffer = None;
         self.sync = ReviewSync::Rebinding;
         self.written = false;
         self.own_ticks = None;
         self.changedtick = 0;
+        dropped
     }
 
     /// Binds the review again under `generation` on the engine it is bound
     /// to, when the buffer moved in a way it cannot account for: the
     /// subscription and decoration end, the bind's read is asked, and the
     /// hold is released only after the new one is taken, so the buffer is
-    /// never let go of between the two.
+    /// never let go of between the two. Answers the effects and the held
+    /// decisions [`Self::unbind`] dropped.
     #[must_use]
-    pub fn rebind_here(&mut self, generation: u64) -> Vec<Effect> {
+    pub fn rebind_here(&mut self, generation: u64) -> (Vec<Effect>, Vec<Decision>) {
         let mut effects = self.close_effects();
         let release = effects.pop();
-        self.unbind(generation);
+        let dropped = self.unbind(generation);
         self.sync = ReviewSync::Binding;
         effects.push(self.bind_effect());
         effects.extend(release);
-        effects
+        (effects, dropped)
     }
 
     /// The bind owed by a review waiting for one, or `None` for a review
@@ -873,7 +946,7 @@ impl DiffReviewState {
         for step in 1..=len {
             let offset = if forward { step } else { len - step };
             let candidate = (self.cursor + offset) % len;
-            if self.hunks[candidate].status.is_open() {
+            if self.is_undecided(candidate) {
                 self.cursor = candidate;
                 return;
             }
@@ -957,8 +1030,22 @@ impl DiffReviewState {
     /// already moved past. An edit folded while the write was on the wire
     /// with a later tick than the write produced was someone else's, so
     /// the next accept opens an undo entry of its own.
+    ///
+    /// While anything could still be written (a decision held behind the
+    /// write, or a hunk still undecided in a review the person has not
+    /// left), the answer counts only once the write's own edit has been
+    /// folded: those hunks name rows that edit moves. Before that the write
+    /// is left on the wire, and [`Self::write_unconfirmed`] says so.
     pub fn note_write_applied(&mut self, buf: BufferHandle, generation: u64, changedtick: u64) {
         if self.buffer != Some(buf) || generation != self.generation {
+            return;
+        }
+        let unfolded = self
+            .in_flight
+            .as_ref()
+            .is_some_and(|write| write.seen.is_none_or(|seen| seen < changedtick));
+        let writable = !self.held.is_empty() || (!self.leaving && self.is_open());
+        if unfolded && writable {
             return;
         }
         if let Some(in_flight) = self.in_flight.take() {
@@ -978,14 +1065,18 @@ impl DiffReviewState {
     /// back to what it was. They come back [`HunkStatus::Stale`] rather
     /// than `Fresh` because the buffer provably moved under them, and
     /// re-diff (`R`) is what makes them writable again. Any edit folded
-    /// while the write was on the wire was someone else's.
-    pub fn note_write_refused(&mut self, buf: BufferHandle, generation: u64) {
+    /// while the write was on the wire was someone else's. The writes
+    /// held behind it are dropped and answered, since they were made on
+    /// text the buffer never came to hold; the held rejects and re-diffs
+    /// stay for [`Self::replay_held`].
+    pub fn note_write_refused(&mut self, buf: BufferHandle, generation: u64) -> Vec<Decision> {
         if self.buffer != Some(buf) || generation != self.generation {
-            return;
+            return Vec::new();
         }
         let Some(in_flight) = self.in_flight.take() else {
-            return;
+            return Vec::new();
         };
+        let dropped = self.drop_held_writes();
         self.own_ticks = None;
         self.written = in_flight.written_before && in_flight.seen.is_none();
         for (index, before) in in_flight.hunks.into_iter().zip(in_flight.before) {
@@ -996,6 +1087,7 @@ impl DiffReviewState {
                 }
             }
         }
+        dropped
     }
 
     /// Whether `buf` and `generation` name this review's write still on the
@@ -1223,6 +1315,7 @@ impl DiffReviewState {
         // takes the anchor (see [`Self::presentation_stamp`], which is
         // what re-issues this).
         let (status, keys) = match (stale, anchored) {
+            _ if self.is_claimed(index) => (Status::Label(QUEUED_LABEL), ""),
             (false, _) => (Status::Keys, KEY_HINT),
             (true, true) => (Status::Label(STALE_LABEL), STALE_KEY_HINT),
             (true, false) => (Status::Label(UNANCHORED_LABEL), UNANCHORED_KEY_HINT),
@@ -1514,6 +1607,10 @@ const STALE_LABEL: &str = "stale:";
 /// [`KEY_HINT`] for a hunk the buffer has moved under: re-diff in place of
 /// the accept that would be refused.
 const STALE_KEY_HINT: &str = "<leader>hR re-diff  <leader>hx reject";
+
+/// The word that says a decision on the hunk waits for an earlier write's
+/// answer. It names no key: a second press of the same decision is ignored.
+const QUEUED_LABEL: &str = "queued";
 
 /// The words that say a stale hunk's anchor is gone, before
 /// [`UNANCHORED_KEY_HINT`].
@@ -2103,6 +2200,7 @@ mod tests {
     fn a_stray_refusal_after_a_confirmed_write_rolls_nothing_back() {
         let mut state = review();
         let _ = state.accept(0).unwrap();
+        state.apply_change(&first_written(12));
         state.note_write_applied(BufferHandle(9), 3, 12);
         state.note_write_refused(BufferHandle(9), 3);
         assert_eq!(state.hunks[0].status, HunkStatus::Accepted);
@@ -2774,16 +2872,8 @@ mod tests {
     fn an_accept_after_only_the_reviews_own_write_joins_it() {
         let mut state = review();
         let _ = state.accept(0).unwrap();
+        state.apply_change(&first_written(12));
         state.note_write_applied(BufferHandle(9), 3, 12);
-        state.apply_change(&BufTextChangedEvent {
-            buf: BufferHandle(9),
-            generation: 3,
-            firstline: 1,
-            lastline: 2,
-            linedata: vec!["B".to_string()],
-            changedtick: 12,
-            desynced: false,
-        });
         assert_eq!(undojoin_of(&state.accept(1).unwrap()), Some(true));
     }
 
@@ -2868,6 +2958,16 @@ B
         assert!(state.take_rebind().is_none(), "one bind, not one per frame");
     }
 
+    /// nvim's report of [`review`]'s first hunk written: row 1 now `B`.
+    fn first_written(changedtick: u64) -> BufTextChangedEvent {
+        BufTextChangedEvent {
+            linedata: vec!["B".to_string()],
+            firstline: 1,
+            lastline: 2,
+            ..tick_only(9, 3, changedtick)
+        }
+    }
+
     fn tick_only(buf: u64, generation: u64, changedtick: u64) -> BufTextChangedEvent {
         BufTextChangedEvent {
             buf: BufferHandle(buf),
@@ -2906,7 +3006,7 @@ B
         state.apply_change(&tick_only(9, 3, 12));
         assert!(state.moved_unseen());
         assert_eq!(state.changedtick, 11, "the unseen edit is not adopted");
-        let effects = state.rebind_here(4);
+        let (effects, _) = state.rebind_here(4);
         let calls: Vec<&RpcCall> = effects.iter().map(rpc).collect();
         assert!(
             matches!(
@@ -2980,6 +3080,7 @@ B
         for (first, lost) in [(["a", "B", "c"], Vec::new()), (["a", "b", "c"], vec![0])] {
             let mut state = review();
             let _ = state.accept(0).unwrap();
+            state.apply_change(&first_written(12));
             state.note_write_applied(BufferHandle(9), 3, 12);
             state.unbind(5);
             let bind = state.take_rebind().unwrap();
@@ -3072,5 +3173,106 @@ B
             assert_eq!(state.hunks[0].status, HunkStatus::Fresh, "{old:?}");
             assert_eq!(state.hunks[0].new_lines, vec![written.to_string()]);
         }
+    }
+
+    /// A proposal taken from a mac file's bytes is one row to the agent,
+    /// and many to nvim: the bind splits it on `\r`, reads the buffer again
+    /// over the rows that gives, and then binds fresh and writes rows.
+    #[test]
+    fn a_proposal_from_a_mac_file_is_read_again_and_matches_the_rows_nvim_holds() {
+        let mac = BufFormat {
+            fileformat: FileFormat::Mac,
+            bomb: false,
+        };
+        let mut state = DiffReviewState::new(
+            1,
+            PathBuf::from("/w/a.rs"),
+            3,
+            hunk::diff(Some("a\rb\rc\r"), "a\rB\rc\r"),
+        );
+        let effects =
+            state.bind_with_format(3, Some(BufferHandle(9)), 1, &[owned(&["a", "b"])], mac);
+        let calls: Vec<&RpcCall> = effects.iter().map(rpc).collect();
+        let [RpcCall::LoadHidden {
+            generation: 3,
+            rows,
+            ..
+        }, RpcCall::ReleaseHidden { .. }] = calls.as_slice()
+        else {
+            panic!("a reshaped proposal reads the buffer again: {effects:?}")
+        };
+        assert_eq!(state.sync, ReviewSync::Binding);
+        assert_eq!(rows, &vec![(0, 4)]);
+
+        let _ =
+            state.bind_with_format(3, Some(BufferHandle(9)), 1, &[owned(&["a", "b", "c"])], mac);
+        assert_eq!(state.sync, ReviewSync::Live);
+        assert_eq!(state.hunks.len(), 1);
+        assert_eq!(state.hunks[0].status, HunkStatus::Fresh);
+        assert_eq!(state.hunks[0].new_lines, vec!["B".to_string()]);
+        assert_eq!(state.hunks[0].old_range, (1, 2));
+    }
+
+    fn mac_review(old: &str, new: &str) -> DiffReviewState {
+        DiffReviewState::new(1, PathBuf::from("/w/a.rs"), 3, hunk::diff(Some(old), new))
+    }
+
+    const MAC: BufFormat = BufFormat {
+        fileformat: FileFormat::Mac,
+        bomb: false,
+    };
+
+    /// A proposal whose new text ends its rows with `\r\n` on a mac file
+    /// splits into the rows nvim holds, with no blank row between them.
+    #[test]
+    fn a_crlf_proposal_on_a_mac_file_splits_into_rows_without_blank_ones() {
+        let mut state = mac_review("a\rb\rc\r", "a\r\nB\r\nc\r\n");
+        let effects =
+            state.bind_with_format(3, Some(BufferHandle(9)), 1, &[owned(&["a", "b"])], MAC);
+        assert!(matches!(
+            effects.first().map(rpc),
+            Some(RpcCall::LoadHidden { .. })
+        ));
+        assert_eq!(state.hunks.len(), 1);
+        assert_eq!(state.hunks[0].new_lines, vec!["B".to_string()]);
+        assert_eq!(state.hunks[0].old_range, (1, 2));
+    }
+
+    /// A mac file's proposal that changes only its line ends has nothing
+    /// left to write once split: the bind reads nothing more and leaves the
+    /// review with no hunk.
+    #[test]
+    fn a_mac_proposal_that_changes_only_line_ends_leaves_no_hunk() {
+        let mut state = mac_review("a\rb\r", "a\r\nb\r\n");
+        let effects =
+            state.bind_with_format(3, Some(BufferHandle(9)), 1, &[owned(&["a", "b"])], MAC);
+        assert!(effects.is_empty(), "{effects:?}");
+        assert!(state.hunks.is_empty());
+        assert_eq!(state.sync, ReviewSync::Binding);
+    }
+
+    /// A mac file past the split's row bound is left as the agent's one
+    /// row, which matches nothing nvim holds, and opens stale.
+    #[test]
+    fn a_mac_file_past_the_split_bound_is_left_whole_and_opens_stale() {
+        let old = "a\r".repeat(MAC_SPLIT_ROWS_MOST);
+        let new = format!("B\r{}", "a\r".repeat(MAC_SPLIT_ROWS_MOST - 1));
+        let mut state = mac_review(&old, &new);
+        let effects =
+            state.bind_with_format(3, Some(BufferHandle(9)), 1, &[owned(&["a", "a"])], MAC);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Rpc(RpcCall::BufAttach { .. })]
+        ));
+        assert_eq!(state.hunks.len(), 1);
+        assert_eq!(state.hunks[0].status, HunkStatus::Stale);
+        let small = "a\r".repeat(MAC_SPLIT_ROWS_MOST / 4);
+        let mut split = mac_review(&small, &format!("B\r{small}"));
+        let rows = split.proposed_rows();
+        let effects = split.bind_with_format(3, Some(BufferHandle(9)), 1, &rows, MAC);
+        assert!(
+            matches!(effects.first().map(rpc), Some(RpcCall::LoadHidden { .. })),
+            "a file under the bound is split: {effects:?}"
+        );
     }
 }

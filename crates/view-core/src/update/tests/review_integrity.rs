@@ -581,6 +581,7 @@ fn a_rebind_without_the_accepted_text_closes_the_review_naming_the_hunks() {
     );
     let effects = update(&mut m, review_msg("accept"));
     let (buf, write) = written(&effects).expect("the accept writes");
+    first_written(&mut m, generation, &["B"], REVIEW_TICK + 1);
     let _ = update(
         &mut m,
         Msg::BufWriteApplied {
@@ -894,6 +895,391 @@ fn a_failed_save_after_the_buffer_was_replaced_says_the_text_is_unsaved() {
         notices(&m)
             .iter()
             .any(|text| text.ends_with("The buffer holds the agent's text, and it is not saved")),
+        "{:?}",
+        notices(&m)
+    );
+}
+
+const HELD_OLD: &str = "a\nb\nc\nd\ne\nf\ng\nh\ni\n";
+/// Three hunks that keep the row count.
+const HELD_KEPT: &str = "a\nB\nc\nd\ne\nF\ng\nh\nI\n";
+/// Two hunks, the first replacing one row with three.
+const HELD_GROWN: &str = "a\nB1\nB2\nB3\nc\nd\ne\nF\ng\nh\ni\n";
+
+/// A review of `new` against [`HELD_OLD`], bound.
+fn held_review(m: &mut Model, new: &str) -> u64 {
+    let generation = propose(m, HELD_OLD, new);
+    let rows = m
+        .ai_panel()
+        .pending_diff
+        .as_ref()
+        .expect("the review is open")
+        .proposed_rows();
+    let _ = bind(m, generation, rows);
+    generation
+}
+
+/// The tick a write names and the row its first edit starts on.
+fn write_of(effects: &[Effect]) -> Option<(u64, u32)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Rpc(RpcCall::BufSetText {
+            expected_changedtick: Some(tick),
+            edits,
+            ..
+        }) => Some((*tick, edits.first()?.start_row)),
+        _ => None,
+    })
+}
+
+fn applied(m: &mut Model, (buf, generation): (BufferHandle, u64), changedtick: u64) -> Vec<Effect> {
+    update(
+        m,
+        Msg::BufWriteApplied {
+            buf,
+            generation,
+            changedtick,
+        },
+    )
+}
+
+/// nvim's report that row 1 now holds `lines`: the first hunk's write.
+fn first_written(m: &mut Model, generation: u64, lines: &[&str], tick: u64) {
+    let _ = changed(m, generation, (1, 2), lines, tick);
+}
+
+fn statuses(m: &Model) -> Vec<HunkStatus> {
+    m.ai_panel()
+        .pending_diff
+        .as_ref()
+        .map(|review| review.hunks.iter().map(|hunk| hunk.status).collect())
+        .unwrap_or_default()
+}
+
+fn shows(effects: &[Effect]) -> bool {
+    rpc_calls(effects)
+        .iter()
+        .any(|call| matches!(call, RpcCall::ReviewShow { .. }))
+}
+
+/// Two accepts typed faster than nvim answers: the second is written only
+/// once the first is applied, naming the tick the first produced, the
+/// review is drawn again, and both reach the outcome line.
+#[test]
+fn a_second_accept_is_written_after_the_first_is_applied() {
+    let mut m = entered_ai_panel_model();
+    let generation = held_review(&mut m, "a\nB\nc\nd\ne\nF\ng\nh\ni\n");
+    let first = update(&mut m, review_msg("accept"));
+    let at = written(&first).expect("the first accept writes");
+    assert_eq!(write_of(&first), Some((REVIEW_TICK, 1)));
+    let second = update(&mut m, review_msg("accept"));
+    assert_eq!(written(&second), None, "{second:?}");
+
+    first_written(&mut m, generation, &["B"], REVIEW_TICK + 1);
+    let replayed = applied(&mut m, at, REVIEW_TICK + 1);
+    assert_eq!(
+        write_of(&replayed),
+        Some((REVIEW_TICK + 1, 5)),
+        "{replayed:?}"
+    );
+    assert!(
+        shows(&replayed),
+        "the replayed decision is drawn: {replayed:?}"
+    );
+    assert_eq!(statuses(&m), [HunkStatus::Accepted, HunkStatus::Accepted]);
+    let at = written(&replayed).expect("the held accept writes");
+    let closed = applied(&mut m, at, REVIEW_TICK + 2);
+    assert_eq!(written(&closed), None);
+    assert!(m.ai_panel().pending_diff.is_none());
+    assert!(
+        transcript(&m)
+            .iter()
+            .any(|line| line.starts_with("accepted 2 and rejected 0")),
+        "{:?}",
+        transcript(&m)
+    );
+}
+
+/// The held accept below a hunk that adds rows is written on the rows the
+/// first write moved it to, once that write's edit is folded.
+#[test]
+fn a_held_accept_below_a_grown_hunk_is_written_where_the_first_write_moved_it() {
+    let mut m = entered_ai_panel_model();
+    let generation = held_review(&mut m, HELD_GROWN);
+    let at = written(&update(&mut m, review_msg("accept"))).expect("the accept writes");
+    let _ = update(&mut m, review_msg("accept"));
+    first_written(&mut m, generation, &["B1", "B2", "B3"], REVIEW_TICK + 1);
+    let replayed = applied(&mut m, at, REVIEW_TICK + 1);
+    assert_eq!(
+        write_of(&replayed),
+        Some((REVIEW_TICK + 1, 7)),
+        "{replayed:?}"
+    );
+}
+
+/// An answer folded before the first write's edit leaves the rows the held
+/// accept names unknown: nothing is written, the review reads the file
+/// again, and a notice names the decision to make again.
+#[test]
+fn an_answer_before_the_first_writes_edit_reads_the_file_again_and_names_the_held_accept() {
+    let mut m = entered_ai_panel_model();
+    let _ = held_review(&mut m, HELD_GROWN);
+    let at = written(&update(&mut m, review_msg("accept"))).expect("the accept writes");
+    let _ = update(&mut m, review_msg("accept"));
+    let effects = applied(&mut m, at, REVIEW_TICK + 1);
+    assert_eq!(written(&effects), None, "{effects:?}");
+    assert!(load_hidden(&effects).is_some(), "{effects:?}");
+    let said = notices(&m);
+    assert!(
+        said.iter()
+            .any(|text| text.contains("lost track of a change it wrote")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|text| text == "This decision was not applied: accept hunk 2. Make it again."),
+        "{said:?}"
+    );
+}
+
+/// With nothing held, an answer folded before its write's edit still leaves
+/// the hunk below on rows that edit moved: the review reads the file again,
+/// and no accept writes until it is bound again.
+#[test]
+fn an_answer_before_its_edit_with_a_hunk_still_undecided_reads_the_file_again() {
+    let mut m = entered_ai_panel_model();
+    let _ = held_review(&mut m, HELD_GROWN);
+    let at = written(&update(&mut m, review_msg("accept"))).expect("the accept writes");
+    let effects = applied(&mut m, at, REVIEW_TICK + 1);
+    assert_eq!(written(&effects), None, "{effects:?}");
+    assert!(load_hidden(&effects).is_some(), "{effects:?}");
+    let said = notices(&m);
+    assert!(
+        said.iter()
+            .any(|text| text.contains("lost track of a change it wrote")),
+        "{said:?}"
+    );
+    let later = update(&mut m, review_msg("accept"));
+    assert_eq!(write_of(&later), None, "{later:?}");
+    assert_eq!(statuses(&m)[1], HunkStatus::Fresh);
+}
+
+/// The same answer for the last write the review owed closes it.
+#[test]
+fn an_answer_before_its_edit_for_the_last_write_closes_the_review() {
+    let mut m = entered_ai_panel_model();
+    let _ = held_review(&mut m, HELD_GROWN);
+    let at = written(&update(&mut m, review_msg("accept"))).expect("the accept writes");
+    let _ = update(&mut m, review_msg("reject"));
+    let effects = applied(&mut m, at, REVIEW_TICK + 1);
+    assert_eq!(load_hidden(&effects), None, "{effects:?}");
+    assert!(m.ai_panel().pending_diff.is_none());
+}
+
+/// A refusal of the first write applies the reject held behind it, drops
+/// the held accept, and names the accept to make again.
+#[test]
+fn a_refused_first_write_applies_the_held_reject_and_names_the_dropped_accept() {
+    let mut m = entered_ai_panel_model();
+    let _ = held_review(&mut m, HELD_KEPT);
+    let first = update(&mut m, review_msg("accept"));
+    let (buf, generation) = written(&first).expect("the first accept writes");
+    let _ = update(&mut m, review_msg("accept"));
+    let _ = update(&mut m, review_msg("reject"));
+
+    let effects = update(&mut m, Msg::BufWriteRefused { buf, generation });
+    assert_eq!(written(&effects), None, "{effects:?}");
+    assert!(shows(&effects), "{effects:?}");
+    assert_eq!(
+        statuses(&m),
+        [HunkStatus::Stale, HunkStatus::Fresh, HunkStatus::Rejected]
+    );
+    let said = notices(&m);
+    assert!(
+        said.iter().any(|text| text
+            == "The file changed before an accepted hunk was written, so it is stale again. \
+                Re-diff (<leader>hR) or reject (<leader>hx) it. This decision was not applied: \
+                accept hunk 2. Make it again."),
+        "{said:?}"
+    );
+}
+
+/// An accept-all during a pending write is written after its answer.
+#[test]
+fn an_accept_all_during_a_pending_write_is_written_after_its_answer() {
+    let mut m = entered_ai_panel_model();
+    let generation = held_review(&mut m, HELD_KEPT);
+    let at = written(&update(&mut m, review_msg("accept"))).expect("the accept writes");
+    let effects = update(&mut m, review_msg("accept_all"));
+    assert_eq!(written(&effects), None, "{effects:?}");
+    assert!(notices(&m).is_empty(), "{:?}", notices(&m));
+    first_written(&mut m, generation, &["B"], REVIEW_TICK + 1);
+    let replayed = applied(&mut m, at, REVIEW_TICK + 1);
+    assert_eq!(write_of(&replayed).map(|w| w.0), Some(REVIEW_TICK + 1));
+    assert_eq!(statuses(&m), [HunkStatus::Accepted; 3]);
+}
+
+/// A reject writes nothing, so it applies while a write is pending, and
+/// the review closes on that write's answer.
+#[test]
+fn a_reject_during_a_pending_write_applies_at_once() {
+    let mut m = entered_ai_panel_model();
+    let _ = held_review(&mut m, "a\nB\nc\nd\ne\nF\ng\nh\ni\n");
+    let at = written(&update(&mut m, review_msg("accept"))).expect("the accept writes");
+    let effects = update(&mut m, review_msg("reject"));
+    assert_eq!(written(&effects), None);
+    assert_eq!(statuses(&m), [HunkStatus::Accepted, HunkStatus::Rejected]);
+    assert!(m.ai_panel().pending_diff.is_some(), "the write still waits");
+    let _ = applied(&mut m, at, REVIEW_TICK + 1);
+    assert!(m.ai_panel().pending_diff.is_none());
+    assert!(
+        transcript(&m)
+            .iter()
+            .any(|line| line.starts_with("accepted 1 and rejected 1")),
+        "{:?}",
+        transcript(&m)
+    );
+}
+
+/// Held decisions the review meets refusals on raise one notice between
+/// them.
+#[test]
+fn held_decisions_refused_on_replay_raise_one_notice() {
+    let mut m = entered_ai_panel_model();
+    let generation = held_review(&mut m, HELD_KEPT);
+    let at = written(&update(&mut m, review_msg("accept"))).expect("the accept writes");
+    let _ = update(&mut m, review_msg("accept"));
+    let _ = update(&mut m, review_msg("accept"));
+    let _ = update(
+        &mut m,
+        Msg::BufTextChanged {
+            buf: REVIEW_BUF,
+            generation,
+            firstline: 1,
+            lastline: 2,
+            linedata: owned(&["B"]),
+            changedtick: REVIEW_TICK + 1,
+            desynced: true,
+        },
+    );
+    let _ = applied(&mut m, at, REVIEW_TICK + 1);
+    let said = notices(&m).concat();
+    assert_eq!(
+        said.matches("can no longer be written").count(),
+        1,
+        "{:?}",
+        notices(&m)
+    );
+}
+
+/// Leaving drops the held decisions and names them, and a decision made
+/// after the leave is refused while the last write waits for its answer.
+#[test]
+fn leaving_drops_the_held_decisions_and_refuses_later_ones() {
+    let mut m = entered_ai_panel_model();
+    let _ = held_review(&mut m, HELD_KEPT);
+    let at = written(&update(&mut m, review_msg("accept"))).expect("the accept writes");
+    let _ = update(&mut m, review_msg("accept"));
+    let _ = update(&mut m, review_msg("leave"));
+    let late = update(&mut m, review_msg("reject"));
+    assert_eq!(written(&late), None);
+    let said = notices(&m);
+    assert!(
+        said.iter().any(
+            |text| text == "You left the review. This decision was not applied: accept hunk 2."
+        ),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|text| text.starts_with("This review is closing")),
+        "{said:?}"
+    );
+    let closed = applied(&mut m, at, REVIEW_TICK + 1);
+    assert_eq!(written(&closed), None);
+    assert!(m.ai_panel().pending_diff.is_none());
+    assert!(
+        transcript(&m)
+            .iter()
+            .any(|line| line.starts_with("accepted 1 hunks") && line.ends_with("left 2 undecided")),
+        "{:?}",
+        transcript(&m)
+    );
+}
+
+/// Ending the agent that proposed the review leaves it, so the decision
+/// pressed while its last write waits is refused.
+#[test]
+fn a_decision_after_the_agent_ended_is_refused() {
+    let mut m = fleet_model();
+    let _ = held_review(&mut m, HELD_KEPT);
+    let _ = written(&update(&mut m, review_msg("accept"))).expect("the accept writes");
+    let end = || Msg::FeatureInvoke {
+        generation: None,
+        feature: "ai".to_owned(),
+        verb: "end".to_owned(),
+    };
+    let _ = update(&mut m, end());
+    let _ = update(&mut m, end());
+    let effects = update(&mut m, review_msg("accept"));
+    assert_eq!(written(&effects), None, "{effects:?}");
+    assert!(
+        notices(&m)
+            .iter()
+            .any(|text| text.starts_with("This review is closing")),
+        "{:?}",
+        notices(&m)
+    );
+}
+
+/// An engine replaced under a held decision names it once the review is
+/// back to waiting for a bind.
+#[test]
+fn a_replaced_engine_names_the_held_decisions_it_dropped() {
+    let mut m = entered_ai_panel_model();
+    let _ = held_review(&mut m, HELD_KEPT);
+    let _ = update(&mut m, review_msg("accept"));
+    let _ = update(&mut m, review_msg("accept"));
+    let _ = crate::update::forget_engine_reviews(&mut m);
+    let said = notices(&m);
+    assert!(
+        said.iter()
+            .any(|text| text.starts_with("The editor was replaced")
+                && text.ends_with("This decision was not applied: accept hunk 2. Make it again.")),
+        "{said:?}"
+    );
+}
+
+/// A mac file's proposal that changes only line ends closes the review the
+/// way a proposal that changes nothing is announced.
+#[test]
+fn a_mac_proposal_that_changes_only_line_ends_closes_with_the_no_change_notice() {
+    let mut m = entered_ai_panel_model();
+    let generation = propose(&mut m, "a\rb\r", "a\r\nb\r\n");
+    let effects = update(
+        &mut m,
+        Msg::HiddenBufferLoaded {
+            generation,
+            buf: Some(REVIEW_BUF),
+            created: true,
+            changedtick: REVIEW_TICK,
+            rows: vec![owned(&["a", "b"])],
+            format: crate::msg::BufFormat {
+                fileformat: crate::msg::FileFormat::Mac,
+                bomb: false,
+            },
+        },
+    );
+    assert!(m.ai_panel().pending_diff.is_none());
+    assert!(
+        rpc_calls(&effects)
+            .iter()
+            .any(|call| matches!(call, RpcCall::ReleaseHidden { .. })),
+        "{effects:?}"
+    );
+    assert!(
+        notices(&m)
+            .iter()
+            .any(|text| text.contains("proposed no change") && text.contains("already matches")),
         "{:?}",
         notices(&m)
     );

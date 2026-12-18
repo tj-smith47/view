@@ -122,7 +122,9 @@ end
 /// - `tell_views(record)` sends every channel of `record` the
 ///   `views_attached` bridge event carrying how many there are.
 /// - `forget(chan)` removes what the view on `chan` installed for itself:
-///   its groups, its key watcher and its running far search and preview.
+///   its groups, its key watcher, its running far search and preview, and
+///   the review it drew (`_G.view_review_forget`, which `REVIEW_SHOW_CHUNK`
+///   defines).
 /// - `view_left(chan)` is everything a view's leave does. It forgets `chan`
 ///   and every other channel of the record nvim no longer holds, cuts them
 ///   from the record and tells the views left how many remain. Where none
@@ -173,6 +175,10 @@ local function forget(chan)
   local previews = rawget(_G, 'view_far_preview')
   if previews then
     previews[chan] = nil
+  end
+  local review = rawget(_G, 'view_review_forget')
+  if review then
+    pcall(review, chan)
   end
 end
 local function view_left(chan)

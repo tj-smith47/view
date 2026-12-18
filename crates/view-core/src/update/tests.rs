@@ -17115,6 +17115,8 @@ fn accepting_through_the_key_path_writes_the_hunk_and_joins_the_next() {
         1,
         "the cursor follows the work onto the next undecided hunk"
     );
+    let own_edit = buf_text_changed(&m, 1, 2, &["BETA"]);
+    let _ = update(&mut m, own_edit);
     let applied = write_applied(&m, REVIEW_TICK + 1);
     assert_eq!(rpc_calls(&update(&mut m, applied)), Vec::new());
 

@@ -24,7 +24,8 @@ mod transcript;
 
 pub use permission::PermissionPrompt;
 pub use review::{
-    display_path, display_proposed_path, respell_review_keys, DiffReviewState, Refusal, ReviewSync,
+    display_path, display_proposed_path, respell_review_keys, Decision, DiffReviewState, Refusal,
+    ReviewSync,
 };
 pub use transcript::{
     Transcript, TranscriptAnchor, TranscriptEntry, TranscriptEntryKind, TranscriptRole,

@@ -393,6 +393,9 @@ local ns = vim.api.nvim_create_namespace('view_review')
 if not vim.api.nvim_buf_is_valid(buf) then
   return
 end
+local owners = _G.view_review_owner or {}
+_G.view_review_owner = owners
+owners[buf] = channel
 local function derive()
   local normal = vim.api.nvim_get_hl(0, { name = 'Normal', link = false })
   local base =
@@ -552,6 +555,22 @@ vim.api.nvim_create_autocmd(
   { 'TextChanged', 'TextChangedI', 'DiagnosticChanged' },
   { group = 'view_review', buffer = buf,
     callback = function(args) pcall(_G.view_review_refit, args.buf) end })
+local function hand_back(b, restore)
+  local taken = {}
+  for _, m in ipairs(vim.api.nvim_buf_get_keymap(b, 'n')) do
+    if (m.desc or ''):find('view: review ', 1, true) == 1
+      and pcall(vim.keymap.del, 'n', m.lhs, { buffer = b }) then
+      taken[m.lhs] = true
+    end
+  end
+  vim.api.nvim_buf_call(b, function()
+    for _, m in ipairs(restore or {}) do
+      if taken[m.lhs] then
+        pcall(vim.fn.mapset, 'n', false, m)
+      end
+    end
+  end)
+end
 vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
 clear_fits(buf)
 for _, m in ipairs(marks) do
@@ -609,6 +628,38 @@ if before ~= nil then
   end
   displaced[buf] = taken
 end
+_G.view_review_forget = function(chan)
+  local others = false
+  for _, open in ipairs(vim.api.nvim_list_chans()) do
+    others = others
+      or (open.id ~= chan and vim.fn.exists('#view_bridge_' .. open.id) == 1)
+  end
+  local made = rawget(_G, 'view_hidden_made') or {}
+  for b, owner in pairs(owners) do
+    if owner == chan then
+      owners[b] = nil
+      local restore = displaced[b]
+      displaced[b] = nil
+      if _G.view_review_legend ~= nil then
+        _G.view_review_legend[b] = nil
+      end
+      if vim.api.nvim_buf_is_valid(b) then
+        vim.api.nvim_buf_clear_namespace(b, ns, 0, -1)
+        clear_fits(b)
+        hand_back(b, restore)
+        if made[b] == chan and not others
+          and next(vim.fn.win_findbuf(b)) == nil
+          and vim.fn.buflisted(b) == 0 and not vim.bo[b].modified then
+          pcall(vim.api.nvim_buf_delete, b, {})
+        end
+      end
+    end
+  end
+  if next(owners) == nil then
+    _G.view_review_derived = nil
+    pcall(vim.api.nvim_del_augroup_by_name, 'view_review')
+  end
+end
 if focus then
   local win = vim.fn.win_findbuf(buf)[1]
   if win == nil then
@@ -636,7 +687,7 @@ hunk.
 Verbatim `REVIEW_CLEAR_CHUNK`:
 
 ```lua
-local buf, keys = ...
+local buf, channel = ...
 local ns = vim.api.nvim_create_namespace('view_review')
 local function clear_fits(b)
   for name, id in pairs(vim.api.nvim_get_namespaces()) do
@@ -645,6 +696,27 @@ local function clear_fits(b)
     end
   end
 end
+local function hand_back(b, restore)
+  local taken = {}
+  for _, m in ipairs(vim.api.nvim_buf_get_keymap(b, 'n')) do
+    if (m.desc or ''):find('view: review ', 1, true) == 1
+      and pcall(vim.keymap.del, 'n', m.lhs, { buffer = b }) then
+      taken[m.lhs] = true
+    end
+  end
+  vim.api.nvim_buf_call(b, function()
+    for _, m in ipairs(restore or {}) do
+      if taken[m.lhs] then
+        pcall(vim.fn.mapset, 'n', false, m)
+      end
+    end
+  end)
+end
+local owners = _G.view_review_owner or {}
+if owners[buf] ~= nil and owners[buf] ~= channel then
+  return
+end
+owners[buf] = nil
 local displaced = _G.view_review_displaced
 local restore = nil
 if _G.view_review_legend ~= nil then
@@ -654,23 +726,16 @@ if displaced ~= nil then
   restore = displaced[buf]
   displaced[buf] = nil
 end
-_G.view_review_derived = nil
-pcall(vim.api.nvim_del_augroup_by_name, 'view_review')
+if next(owners) == nil then
+  _G.view_review_derived = nil
+  pcall(vim.api.nvim_del_augroup_by_name, 'view_review')
+end
 if not vim.api.nvim_buf_is_valid(buf) then
   return
 end
 vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
 clear_fits(buf)
-for _, k in ipairs(keys) do
-  pcall(vim.keymap.del, 'n', k.lhs, { buffer = buf })
-end
-if restore ~= nil then
-  vim.api.nvim_buf_call(buf, function()
-    for _, m in ipairs(restore) do
-      pcall(vim.fn.mapset, 'n', false, m)
-    end
-  end)
-end
+hand_back(buf, restore)
 ```
 
 ## Production chunk shape: review_refit

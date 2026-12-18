@@ -1610,3 +1610,327 @@ fn orphan_fuse_stops_a_server_whose_last_view_died_inside_an_autocommand() {
         "the swap file remains for a recovery"
     );
 }
+
+/// A view on `sock` with a UI and its bridge, which installs the hook a
+/// leave runs, the receiver its engine answers on and the pump feeding it.
+fn bridged_view(sock: &Path) -> (Engine, mpsc::Receiver<Msg>, view_engine::DamagePump) {
+    let mut view = ui_on(sock);
+    view.handle
+        .register_bridge(view.api_info.channel_id)
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1024);
+    let (pump, _cutover) = view.start_pump(tx);
+    (view, rx, pump)
+}
+
+fn review_keys() -> Vec<String> {
+    view_core::native::mappings::default_review_lhs()
+}
+
+/// Binds a review of `path` on `view` and draws it the way the review's
+/// first show does when `focus`, returning its buffer.
+fn shown_review(view: &Engine, rx: &mpsc::Receiver<Msg>, path: &Path, focus: bool) -> u64 {
+    use view_core::native::ai_panel::DiffReviewState;
+    use view_core::native::diff::hunk;
+    let name = path.to_string_lossy().into_owned();
+    let mut review = DiffReviewState::new(
+        1,
+        path.to_path_buf(),
+        1,
+        hunk::diff(Some("a\nb\nc\n"), "a\nB\nc\n"),
+    );
+    let spans = match review.bind_effect() {
+        view_core::msg::Effect::Rpc(view_core::msg::RpcCall::LoadHidden { rows, .. }) => rows,
+        other => panic!("a bind loads the path: {other:?}"),
+    };
+    view.handle.load_hidden_reading(&name, 1, &spans).unwrap();
+    let mut loaded = None;
+    next_msg(rx, "the load was never answered", |msg| match msg {
+        Msg::HiddenBufferLoaded {
+            buf: Some(buf),
+            changedtick,
+            rows,
+            ..
+        } => {
+            loaded = Some((*buf, *changedtick, rows.clone()));
+            true
+        }
+        _ => false,
+    });
+    let (buf, tick, rows) = loaded.unwrap();
+    let _ = review.bind(1, Some(buf), tick, &rows);
+    view.handle.buf_attach(buf, 1).unwrap();
+    view.handle
+        .review_show(
+            buf,
+            &review.marks(),
+            0,
+            focus,
+            view_core::msg::ReviewOpenTarget::Current,
+            &review_keys(),
+        )
+        .unwrap();
+    buf.0
+}
+
+/// What `watch` sees of a review on `buf`: its marks, and the keys it
+/// installs there.
+fn review_left_on(watch: &Engine, buf: u64) -> (u64, u64) {
+    let found = lua(
+        watch,
+        &format!(
+            "local b = {buf}\n\
+             if not vim.api.nvim_buf_is_valid(b) then return {{ 0, 0 }} end\n\
+             local ns = vim.api.nvim_create_namespace('view_review')\n\
+             local keys = 0\n\
+             for _, m in ipairs(vim.api.nvim_buf_get_keymap(b, 'n')) do\n\
+             if (m.desc or ''):find('view: review ', 1, true) == 1 then\n\
+             keys = keys + 1 end end\n\
+             local marks = vim.api.nvim_buf_get_extmarks(b, ns, 0, -1, {{}})\n\
+             return {{ #marks, keys }}"
+        ),
+    );
+    let pair: Vec<u64> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    (pair[0], pair[1])
+}
+
+/// The normal-mode mapping `buf` holds under `lhs`, as
+/// `desc rhs silent nowait`, or `none`.
+fn mapping(watch: &Engine, buf: u64, lhs: &str) -> Value {
+    lua(
+        watch,
+        &format!(
+            "for _, m in ipairs(vim.api.nvim_buf_get_keymap({buf}, 'n')) do\n\
+             if m.lhs == '{lhs}' then\n\
+             return string.format('%s %s %d %d',\n\
+             m.desc or '', m.rhs or '', m.silent, m.nowait)\n\
+             end end\n\
+             return 'none'"
+        ),
+    )
+}
+
+/// Maps `]c` and `[c` on `watch`'s current buffer as the person's own keys.
+fn own_keys(watch: &Engine) {
+    lua(
+        watch,
+        "vim.keymap.set('n', ']c', '<Cmd>let g:own = 1<CR>', \
+         { buffer = 0, desc = 'own', silent = true, nowait = true })\n\
+         vim.keymap.set('n', '[c', '<Cmd>let g:back = 1<CR>',\n\
+         { buffer = 0, desc = 'back' })",
+    );
+}
+
+fn drawn(watch: &Engine, buf: u64) {
+    until("the review was never drawn", || {
+        let (marks, keys) = review_left_on(watch, buf);
+        marks > 0 && keys > 0
+    });
+}
+
+/// A view that detaches with a review open on a file a window shows takes
+/// the review's marks and keys off the server, hands back the keys the
+/// review displaced with their right-hand side and options, keeps a key the
+/// person mapped again during the review, and leaves no channel for the
+/// buffer to report to.
+#[test]
+fn a_view_that_detaches_takes_its_review_off_the_file_it_showed() {
+    let scratch = ScratchDir::for_sockets("attach-review-shown").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let file = scratch.path().join("shown.txt");
+    std::fs::write(&file, "a\nb\nc\n").unwrap();
+    let _server = server(&sock, &[file.to_str().unwrap()]);
+    let watch = Engine::attach(&target(&sock, true), &EngineConfig::isolated()).unwrap();
+    own_keys(&watch);
+    let (view, rx, _pump) = bridged_view(&sock);
+    let channel = view.api_info.channel_id;
+    let buf = shown_review(&view, &rx, &file, true);
+    drawn(&watch, buf);
+    lua(
+        &watch,
+        &format!(
+            "vim.keymap.set('n', '[c', '<Cmd>let g:mine = 1<CR>', \
+             {{ buffer = {buf}, desc = 'mine' }})"
+        ),
+    );
+
+    view.handle.detach().unwrap();
+    until("the review outlived the view that left", || {
+        review_left_on(&watch, buf) == (0, 0)
+    });
+    assert_eq!(
+        mapping(&watch, buf, "]c"),
+        Value::from("own <Cmd>let g:own = 1<CR> 1 1"),
+        "the key the review displaced is handed back as it was"
+    );
+    assert_eq!(
+        mapping(&watch, buf, "[c"),
+        Value::from("mine <Cmd>let g:mine = 1<CR> 0 0"),
+        "a key the person mapped again during the review stays theirs"
+    );
+    assert_eq!(
+        lua(
+            &watch,
+            &format!("return next(vim.api.nvim_get_chan_info({channel})) == nil")
+        ),
+        Value::from(true),
+        "the buffer has no channel left to report its edits to"
+    );
+    assert_eq!(eval(&watch, &format!("bufexists({buf})")), Value::from(1));
+}
+
+/// Shows another buffer in every window `watch`'s server has on `buf`.
+fn hide(watch: &Engine, buf: u64) {
+    lua(
+        watch,
+        &format!(
+            "for _, win in ipairs(vim.fn.win_findbuf({buf})) do\n\
+             vim.api.nvim_win_set_buf(win,\n\
+             vim.api.nvim_create_buf(true, false)) end"
+        ),
+    );
+}
+
+/// A view that detaches with a review open on a file it loaded, drawn the
+/// way the first show draws it and then put out of every window, lets go
+/// of that buffer. A buffer holding unsaved text, one the person listed and
+/// one a window shows are kept.
+#[test]
+fn a_view_that_detaches_lets_go_of_the_buffer_its_review_loaded_and_only_that() {
+    let cases: [(&str, &str, bool); 4] = [
+        ("hidden", "", false),
+        (
+            "modified",
+            "vim.api.nvim_buf_set_lines(BUF, 1, 2, false, { 'B' })",
+            true,
+        ),
+        ("listed", "vim.bo[BUF].buflisted = true", true),
+        ("shown", "vim.api.nvim_win_set_buf(0, BUF)", true),
+    ];
+    for (label, person, kept) in cases {
+        let scratch = ScratchDir::for_sockets(&format!("attach-review-{label}")).unwrap();
+        let sock = scratch.path().join("nvim.sock");
+        let file = scratch.path().join("hidden.txt");
+        std::fs::write(&file, "a\nb\nc\n").unwrap();
+        let _server = server(&sock, &[]);
+        let watch = Engine::attach(&target(&sock, true), &EngineConfig::isolated()).unwrap();
+        let (view, rx, _pump) = bridged_view(&sock);
+        let buf = shown_review(&view, &rx, &file, true);
+        drawn(&watch, buf);
+        hide(&watch, buf);
+        if !person.is_empty() {
+            lua(&watch, &person.replace("BUF", &buf.to_string()));
+        }
+
+        view.handle.detach().unwrap();
+        until("the review outlived the view that left", || {
+            review_left_on(&watch, buf) == (0, 0)
+        });
+        if kept {
+            assert_eq!(
+                eval(&watch, &format!("bufexists({buf})")),
+                Value::from(1),
+                "{label}: the buffer is kept"
+            );
+        } else {
+            until("the hidden buffer outlived the view that left", || {
+                eval(&watch, &format!("bufexists({buf})")) == Value::from(0)
+            });
+        }
+    }
+}
+
+/// Two views on one server, each with a review: the one that detaches
+/// takes off only its own, and keeps the buffer it loaded while the other
+/// view is open.
+#[test]
+fn a_view_that_detaches_leaves_another_views_review_alone() {
+    let scratch = ScratchDir::for_sockets("attach-review-two").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let (left_file, stay_file) = (scratch.path().join("x.txt"), scratch.path().join("y.txt"));
+    std::fs::write(&left_file, "a\nb\nc\n").unwrap();
+    std::fs::write(&stay_file, "a\nb\nc\n").unwrap();
+    let _server = server(&sock, &[]);
+    let watch = Engine::attach(&target(&sock, true), &EngineConfig::isolated()).unwrap();
+    let (leaving, leaving_rx, _leaving_pump) = bridged_view(&sock);
+    let (staying, staying_rx, _staying_pump) = bridged_view(&sock);
+    let left_buf = shown_review(&leaving, &leaving_rx, &left_file, false);
+    let stay_buf = shown_review(&staying, &staying_rx, &stay_file, false);
+    drawn(&watch, left_buf);
+    drawn(&watch, stay_buf);
+    let before = review_left_on(&watch, stay_buf);
+
+    // `:detach` sent over a channel leaves the server's current UI, which
+    // is the view attached last, so the leaving view drops its own UI
+    leaving
+        .handle
+        .request_timeout("nvim_ui_detach", vec![], wait())
+        .unwrap();
+    until("the review outlived the view that left", || {
+        review_left_on(&watch, left_buf) == (0, 0)
+    });
+    assert_eq!(review_left_on(&watch, stay_buf), before);
+    assert_eq!(
+        eval(&watch, &format!("bufexists({left_buf})")),
+        Value::from(1),
+        "a buffer is kept while another view is open on the server"
+    );
+}
+
+/// The review's own clear keeps a key the person mapped again during the
+/// review and hands back the others, and a clear sent by another view's
+/// channel takes nothing off a review that view did not draw.
+#[test]
+fn a_review_clear_keeps_the_persons_new_key_and_another_views_review() {
+    let scratch = ScratchDir::for_sockets("attach-review-clear").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let file = scratch.path().join("shown.txt");
+    std::fs::write(&file, "a\nb\nc\n").unwrap();
+    let _server = server(&sock, &[file.to_str().unwrap()]);
+    let watch = Engine::attach(&target(&sock, true), &EngineConfig::isolated()).unwrap();
+    own_keys(&watch);
+    let (view, rx, _pump) = bridged_view(&sock);
+    let (other, _other_rx, _other_pump) = bridged_view(&sock);
+    let buf = shown_review(&view, &rx, &file, true);
+    drawn(&watch, buf);
+
+    other
+        .handle
+        .review_clear(view_core::msg::BufferHandle(buf), &review_keys())
+        .unwrap();
+    // nvim takes a channel's messages in order, so this answer comes after
+    // the clear has run
+    eval(&other, "1");
+    lua(
+        &watch,
+        &format!(
+            "vim.keymap.set('n', '[c', '<Cmd>let g:mine = 1<CR>', \
+             {{ buffer = {buf}, desc = 'mine' }})"
+        ),
+    );
+    let (marks, keys) = review_left_on(&watch, buf);
+    assert!(
+        marks > 0 && keys > 0,
+        "another view's clear took the review"
+    );
+
+    view.handle
+        .review_clear(view_core::msg::BufferHandle(buf), &review_keys())
+        .unwrap();
+    until("the clear never landed", || {
+        review_left_on(&watch, buf) == (0, 0)
+    });
+    assert_eq!(
+        mapping(&watch, buf, "]c"),
+        Value::from("own <Cmd>let g:own = 1<CR> 1 1")
+    );
+    assert_eq!(
+        mapping(&watch, buf, "[c"),
+        Value::from("mine <Cmd>let g:mine = 1<CR> 0 0")
+    );
+}

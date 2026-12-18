@@ -192,6 +192,10 @@ local function forget(chan)
   if previews then
     previews[chan] = nil
   end
+  local review = rawget(_G, 'view_review_forget')
+  if review then
+    pcall(review, chan)
+  end
 end
 local function view_left(chan)
   local record = vim.g.view_channels

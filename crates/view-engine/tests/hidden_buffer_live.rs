@@ -1863,7 +1863,7 @@ fn a_foreign_buffer_reached_through_a_symlinked_spelling_is_neither_owned_nor_de
 fn a_load_says_how_the_file_writes_its_rows() {
     use view_core::msg::{BufFormat, FileFormat};
     let root = scratch_root("format");
-    let cases: [(&str, &[u8], BufFormat); 3] = [
+    let cases: [(&str, &[u8], BufFormat); 4] = [
         ("unix", b"a\nb\n", BufFormat::default()),
         (
             "dos",
@@ -1881,8 +1881,20 @@ fn a_load_says_how_the_file_writes_its_rows() {
                 bomb: true,
             },
         ),
+        (
+            "mac",
+            b"a\rb\r",
+            BufFormat {
+                fileformat: FileFormat::Mac,
+                bomb: false,
+            },
+        ),
     ];
     let mut engine = spawn();
+    engine
+        .handle
+        .command("set fileformats=unix,dos,mac")
+        .expect("let nvim read a mac file");
     let (tx, rx) = mpsc::sync_channel(64);
     let (_pump, _cutover) = engine.start_pump(tx);
     for (index, (label, bytes, want)) in cases.into_iter().enumerate() {
