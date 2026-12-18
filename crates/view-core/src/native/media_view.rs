@@ -48,6 +48,7 @@ pub struct MediaViewState {
     status: Option<MediaStatus>,
     frame: Option<LiveFrame>,
     px: (u32, u32),
+    fps: u32,
     /// Whether the run has said that it plays without sound.
     told_silent: bool,
 }
@@ -66,6 +67,7 @@ impl MediaViewState {
             status: None,
             frame: None,
             px: (0, 0),
+            fps: 0,
             told_silent: false,
         })
     }
@@ -126,11 +128,12 @@ impl MediaViewState {
         true
     }
 
-    /// Notes that the run was told the tile is `px` pixels wide and high.
-    /// `false` when that is the size it was last told, which changes
-    /// nothing.
-    pub fn note_px(&mut self, px: (u32, u32)) -> bool {
-        std::mem::replace(&mut self.px, px) != px
+    /// Notes that the run was told the tile is `px` pixels wide and high
+    /// and its frames are held to `fps` a second. `false` when that is what
+    /// it was last told, which changes nothing.
+    pub fn note_video(&mut self, px: (u32, u32), fps: u32) -> bool {
+        let moved = std::mem::replace(&mut self.px, px) != px;
+        std::mem::replace(&mut self.fps, fps) != fps || moved
     }
 
     /// The path of the file playing: the one the player names, or the first

@@ -33,7 +33,8 @@ struct Page {
     /// Whether `title` is the document's own, which a placeholder the
     /// browser shows while loading never replaces.
     titled: bool,
-    /// Pages the tile's page opened, waiting for their first address.
+    /// Pages opened since the tile's page was chosen, waiting for their
+    /// first address.
     opened: Vec<String>,
 }
 
@@ -245,12 +246,15 @@ fn on_event(shared: &Shared, page: &mut Page, event: Event) -> Result<(), String
             shared.queue_pending(&cdp::attach_to_target(&target_id), false, Pending::Attach);
             page.target = Some(target_id);
         }
+        // a page created once the tile's is chosen is followed whether or
+        // not the browser names its opener, since a `noopener` link's page
+        // names none. One reported before it is a tab the browser restored
         Event::TargetCreated {
             target_id,
             page: true,
-            opener: Some(opener),
             url,
-        } if page.target.as_ref() == Some(&opener) => {
+            ..
+        } if page.target.as_ref().is_some_and(|own| *own != target_id) => {
             if blank(&url) && page.opened.len() < MAX_OPENED {
                 page.opened.push(target_id);
             } else {
@@ -287,8 +291,9 @@ fn blank(url: &str) -> bool {
     url.is_empty() || url == "about:blank"
 }
 
-/// Takes the page `target_id` the tile's page opened at `url` into the
-/// tile when the address is one the tile admits, and closes it either way.
+/// Takes the page `target_id` opened at `url` since the tile's page was
+/// chosen into the tile when the address is one the tile admits, and closes
+/// it either way.
 fn follow(shared: &Shared, target_id: &str, url: &str) {
     if let Some(url) = Some(url)
         .filter(|url| !blank(url))

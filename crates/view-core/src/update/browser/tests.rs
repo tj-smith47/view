@@ -898,7 +898,8 @@ fn a_terminal_resize_tells_the_browser_the_new_size() {
                     generation,
                     page,
                     frame,
-                    cells
+                    cells,
+                    fps: None,
                 }]
             );
         }
@@ -939,10 +940,34 @@ fn a_resize_is_sent_when_only_the_cells_change() {
             generation,
             page,
             frame,
-            cells
+            cells,
+            fps: None,
         }
     );
     assert!(super::resize(&mut m).is_none());
+}
+
+/// A terminal slow to take live pictures holds the page to the rate it
+/// takes them at, told on the message that says so, and a fast one lets
+/// the page go at any rate again.
+#[test]
+fn a_slow_terminal_holds_the_page_to_the_rate_it_takes_frames_at() {
+    let mut m = floating();
+    let rates = |effects: &[Effect]| -> Vec<Option<u32>> {
+        calls(effects)
+            .into_iter()
+            .filter_map(|call| match call {
+                BrowserCall::Resize { fps, .. } => Some(fps),
+                _ => None,
+            })
+            .collect()
+    };
+    let effects = update(&mut m, Msg::LiveRate(Some(3)));
+    assert_eq!(rates(&effects), [Some(3)], "{effects:?}");
+    let effects = update(&mut m, Msg::LiveRate(Some(3)));
+    assert!(rates(&effects).is_empty(), "{effects:?}");
+    let effects = update(&mut m, Msg::LiveRate(None));
+    assert_eq!(rates(&effects), [None], "{effects:?}");
 }
 
 /// The sizes the tile's `Start` carries under `caps` in a 120 by 40

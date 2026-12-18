@@ -3590,6 +3590,38 @@ fn a_windowed_viewers_tile_title_follows_it_through_open_step_and_close() {
     }
 }
 
+/// A picture's window with no viewer behind it, as when the window outlives
+/// the viewer for a frame, is blanked: the cells under it show nothing of
+/// the frame before.
+#[test]
+fn a_picture_window_with_nothing_to_show_is_blanked() {
+    use view_core::native::geometry::NativeSurface;
+
+    let model = Model::new();
+    let area = ratatui::layout::Rect::new(0, 0, WIDTH, HEIGHT);
+    let rows: Vec<String> = (0..HEIGHT)
+        .map(|row| {
+            format!(
+                "{:<1$}",
+                if row == 1 { "zqzq" } else { "" },
+                usize::from(WIDTH)
+            )
+        })
+        .collect();
+    let mut buf = Buffer::with_lines(rows);
+    super::paint_native_pane(
+        &model,
+        NativeSurface::Image,
+        &view_core::theme::Theme::from_hl(&view_core::hl::HlTable::new()),
+        view_surface::overlay::BorderSet::for_caps(model.caps),
+        area,
+        &Damage::full(),
+        &mut buf,
+    );
+    let shown: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(!shown.contains("zqzq"), "the frame before showed through");
+}
+
 fn title_through_open_step_and_close(second: u32) {
     use view_core::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
 

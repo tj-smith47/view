@@ -186,8 +186,10 @@ fn start(model: &mut Model, url: String) -> Vec<Effect> {
     }
     super::surfaces::place_tile(model, NativeSurface::Browser, OverlayKind::Browser(state));
     let (page, frame, cells) = sizes(model);
+    let fps = model.live_fps;
     if let Some(state) = browser_mut(model) {
         let _ = state.note_size(page, frame, cells);
+        let _ = state.note_fps(fps);
     }
     let mut effects = vec![Effect::Browser(BrowserCall::Start {
         generation,
@@ -196,6 +198,7 @@ fn start(model: &mut Model, url: String) -> Vec<Effect> {
         frame,
         cells,
         dark,
+        fps,
     })];
     model.dirty = true;
     if model.surfaces.windowed(NativeSurface::Browser) {
@@ -233,18 +236,21 @@ fn sizes(model: &Model) -> ((u32, u32), (u32, u32), (u16, u16)) {
     )
 }
 
-/// Tells the browser the tile's size when it differs from the size it was
-/// last told.
+/// Tells the browser the tile's size and the most frames a second it
+/// shows when either differs from what it was last told.
 pub(super) fn resize(model: &mut Model) -> Option<Effect> {
     browser(model)?;
     let (page, frame, cells) = sizes(model);
+    let fps = model.live_fps;
     let state = browser_mut(model)?;
-    state.note_size(page, frame, cells).then(|| {
+    let moved = state.note_size(page, frame, cells);
+    (state.note_fps(fps) || moved).then(|| {
         Effect::Browser(BrowserCall::Resize {
             generation: state.generation(),
             page,
             frame,
             cells,
+            fps,
         })
     })
 }

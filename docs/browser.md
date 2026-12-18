@@ -157,6 +157,13 @@ terminal draws it in coloured half blocks, two to a cell, so small text
 cannot be read there. When the tile is resized the page is laid out again
 at the new size.
 
+Inside an ssh login, and on a terminal that shows pictures but reads no
+picture files, each frame of the page is drawn at most 49,152 pixels
+large, about 295 by 166 on a 16:9 tile. Small text cannot be read there
+either. On a terminal slow to take each frame, such as one at the far end
+of a slow link, the page is shown at fewer frames a second, and the keys
+you type reach the editor while it changes.
+
 When the browser holds a page hidden and has drawn nothing of it, the tile
 says so:
 
@@ -205,6 +212,14 @@ folder is readable by you alone. An ephemeral profile a view left behind
 when it ended without closing its tile is removed the next time a tile
 opens. view refuses a persistent profile that is a link, or a folder
 another user owns, and says to move it away.
+
+Closing the tile ends an ephemeral profile's browser at once. A persistent
+profile's browser is given up to 1.5 seconds to save the profile and exit.
+Quitting view with the tile open waits up to 2 seconds for a persistent
+profile's browser to save, and up to half a second for an ephemeral one.
+A persistent profile is used by one browser at a time: a tile opened while
+the browser before it is still saving waits for it, and a tile opened while
+another view's browser holds the profile closes with a notice.
 
 ## What the tile refuses
 
@@ -255,6 +270,7 @@ The tile closes and a notice says why. The notices you can meet:
 | `view: Chromium will not run sandboxed as root, and view will not turn its sandbox off. ...` | run view as a normal user |
 | `view: the browser tile is not available on Windows yet` | use Linux or macOS |
 | `view: the browser has no folder for its profile; set XDG_STATE_HOME or HOME` | set either variable |
+| `view: the browser's profile ... is in use by the browser of another view. ...` | close that view's browser tile |
 | `view: the browser at ... closed its debugging pipe before answering. ...` | name a current Chromium-family browser in `[browser] binary` |
 | `view: the page crashed; open it again with o` | open the page again |
 | `view: the browser stopped (exit code N)` | the browser exited on its own |
@@ -264,4 +280,6 @@ The tile closes and a notice says why. The notices you can meet:
 - The browser tile does not open on Windows.
 - A link inside an embedded frame gets no label.
 - On a terminal that shows no pictures, small text cannot be read.
+- Inside an ssh login, and on a terminal that shows pictures but reads no
+  picture files, small text cannot be read.
 - One browser tile is open at a time.

@@ -789,7 +789,7 @@ fn resizes(effects: &[Effect]) -> Vec<(u64, (u32, u32))> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            Effect::Media(MediaCall::Resize { generation, px }) => Some((*generation, *px)),
+            Effect::Media(MediaCall::Resize { generation, px, .. }) => Some((*generation, *px)),
             _ => None,
         })
         .collect()
@@ -1489,4 +1489,58 @@ fn esc_leaves_at_once_where_a_mapping_begins_with_it() {
     let effects = press(&mut m, "<Esc>");
     assert!(stops(&effects, generation), "{effects:?}");
     assert!(media(&m).is_none());
+}
+
+/// The frame caps the run is told on the resizes in `effects`.
+fn retuned(effects: &[Effect]) -> Vec<u32> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Media(MediaCall::Resize { fps, .. }) => Some(*fps),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A tile small enough that neither medium's pixel bound holds its frame,
+/// open on a video on a terminal that draws pictures inline.
+fn small_inline_tile() -> Model {
+    let mut m = model(MediaMode::Pane, true);
+    let _ = update(
+        &mut m,
+        Msg::Resized {
+            width: 30,
+            height: 12,
+        },
+    );
+    m.caps = m.caps.with_kitty_graphics(true).with_cell_px(Some((9, 19)));
+    let effects = open(&mut m, &["talk.mp4"]);
+    let (px, fps) = start_of(&effects).unwrap();
+    assert_eq!(fps, 12);
+    assert!(u64::from(px.0) * u64::from(px.1) < crate::model::MAX_LIVE_PIXELS);
+    m
+}
+
+/// A terminal that says late that it reads this machine's files moves the
+/// run to the frame rate files carry, though the tile's pixels stay.
+#[test]
+fn a_late_capability_answer_moves_the_runs_frame_rate() {
+    let mut m = small_inline_tile();
+    let upgraded = m.caps.with_picture_files(true);
+    let effects = update(&mut m, Msg::CapsAnsweredLate(upgraded));
+    assert_eq!(retuned(&effects), [30], "{effects:?}");
+}
+
+/// A terminal slow to take live pictures holds the run to the rate it
+/// takes them at, told on the message that says so, and the run goes back
+/// to its cap once the terminal is fast again.
+#[test]
+fn a_slow_terminal_holds_the_run_to_the_rate_it_takes_frames_at() {
+    let mut m = small_inline_tile();
+    let effects = update(&mut m, Msg::LiveRate(Some(3)));
+    assert_eq!(retuned(&effects), [3], "{effects:?}");
+    let effects = update(&mut m, Msg::LiveRate(Some(24)));
+    assert_eq!(retuned(&effects), [12], "{effects:?}");
+    let effects = update(&mut m, Msg::LiveRate(None));
+    assert!(retuned(&effects).is_empty(), "{effects:?}");
 }

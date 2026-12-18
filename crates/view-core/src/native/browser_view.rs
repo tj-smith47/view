@@ -433,6 +433,8 @@ pub struct BrowserState {
     /// laid out at, the largest frame the tile shows, and the cells it
     /// stands in.
     size: ((u32, u32), (u32, u32), (u16, u16)),
+    /// The most frames a second the browser was last told the tile shows.
+    fps: Option<u32>,
     visible: bool,
     pending: Option<char>,
     pressed: bool,
@@ -454,6 +456,7 @@ impl BrowserState {
             mode: BrowseMode::Normal,
             frame: None,
             size: ((0, 0), (0, 0), (0, 0)),
+            fps: None,
             visible: true,
             pending: None,
             pressed: false,
@@ -691,6 +694,12 @@ impl BrowserState {
             self.leave_hints();
         }
         changed
+    }
+
+    /// Notes that the browser was told the tile shows at most `fps` frames
+    /// a second. `false` when that is what it was last told.
+    pub fn note_fps(&mut self, fps: Option<u32>) -> bool {
+        std::mem::replace(&mut self.fps, fps) != fps
     }
 
     /// Takes the browser's word on whether it draws the page, when it is

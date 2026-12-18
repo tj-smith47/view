@@ -627,6 +627,19 @@ impl Transmitted {
     }
 }
 
+/// The folder picture files are written in, made by the capability probe,
+/// or why it could not be made safe. Neither where the probe asked no
+/// terminal to read a file.
+pub(super) fn picture_folder() -> (Option<std::path::PathBuf>, Option<String>) {
+    #[cfg(unix)]
+    match crate::tiers::made_picture_dir() {
+        Some(Ok(dir)) => return (Some(dir), None),
+        Some(Err(why)) => return (None, Some(why)),
+        None => {}
+    }
+    (None, None)
+}
+
 /// Starts `job` on a thread of its own.
 fn spawn_scaler(job: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     std::thread::Builder::new()

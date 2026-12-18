@@ -209,6 +209,12 @@ mod fake {
             if self.mode == "popup" && url == crate::cases::START {
                 self.popups();
             }
+            if self.mode == "noopener" && url == crate::cases::START {
+                // a `noopener` link's page names no opener, opens blank and
+                // is given its address after
+                self.created("T9", "", None);
+                self.info_changed("T9", "", "https://noopener.example/");
+            }
         }
 
         /// The document's own title at `url`, which a fragment leaves as
@@ -365,6 +371,14 @@ mod fake {
                 }),
                 "Page.navigate" => json!({ "frameId": "F1" }),
                 "Browser.close" if self.mode != "ignore-close" => {
+                    if self.mode == "slow-save" {
+                        // saving a kept profile can take longer than an
+                        // ephemeral one's whole quit
+                        let until = Instant::now() + crate::cases::SLOW_SAVE;
+                        while let Some(left) = until.checked_duration_since(Instant::now()) {
+                            std::thread::park_timeout(left);
+                        }
+                    }
                     self.note(&json!({ "ended": "Browser.close" }));
                     std::process::exit(0);
                 }
@@ -530,6 +544,10 @@ mod cases {
     /// How long one change the test asks for may take to arrive.
     pub(crate) const BUDGET: Duration = Duration::from_secs(10);
 
+    /// How long the `slow-save` fake takes to save a kept profile once it
+    /// is asked to close.
+    pub(crate) const SLOW_SAVE: Duration = Duration::from_millis(1000);
+
     const GENERATION: u64 = 4;
     pub(crate) const START: &str = "https://start.example/";
     const PX: (u32, u32) = (800, 600);
@@ -548,6 +566,7 @@ mod cases {
         generation: u64,
         geometry: Geometry,
         dark: Option<bool>,
+        fps: Option<u32>,
     }
 
     impl Default for RunAs {
@@ -556,6 +575,7 @@ mod cases {
                 generation: GENERATION,
                 geometry: GEOMETRY,
                 dark: None,
+                fps: None,
             }
         }
     }
@@ -571,6 +591,8 @@ mod cases {
         rx: mpsc::Receiver<Msg>,
         accept: Arc<AtomicBool>,
         refused: mpsc::Receiver<()>,
+        /// When the sink took each frame.
+        taken: Arc<std::sync::Mutex<Vec<Instant>>>,
     }
 
     fn start(label: &str, mode: &str, persistent: bool) -> Harness {
@@ -617,11 +639,16 @@ mod cases {
         let accept = Arc::new(AtomicBool::new(true));
         let (refusal, refused) = mpsc::channel();
         let open = Arc::clone(&accept);
+        let taken = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let took = Arc::clone(&taken);
         let (tx, refusal) = (std::sync::Mutex::new(tx), std::sync::Mutex::new(refusal));
         let sink: run::Sink = Box::new(move |msg| {
             if !open.load(Ordering::SeqCst) {
                 let _ = refusal.lock().unwrap().send(());
                 return false;
+            }
+            if matches!(msg, Msg::BrowserFrame { .. }) {
+                took.lock().unwrap().push(Instant::now());
             }
             let _ = tx.lock().unwrap().send(msg);
             true
@@ -631,6 +658,7 @@ mod cases {
             START.to_owned(),
             run_as.geometry,
             run_as.dark,
+            run_as.fps,
             Box::new(move || Ok(launch)),
             sink,
         )
@@ -643,6 +671,7 @@ mod cases {
             rx,
             accept,
             refused,
+            taken,
         }
     }
 
@@ -901,10 +930,10 @@ mod cases {
             view_test_support::process_state(pid)
         );
         assert!(!h.profile().exists(), "the ephemeral profile was kept");
+        let log = h.log();
         assert!(
-            h.closed_itself(),
-            "the browser was not let close itself: {:?}",
-            h.log()
+            sent(&log, "Browser.close").is_empty() && !h.closed_itself(),
+            "a profile that is removed anyway was waited on to close: {log:?}"
         );
         let late =
             h.rx.try_iter()
@@ -935,7 +964,7 @@ mod cases {
     }
 
     fn a_browser_that_ignores_the_close_is_ended_within_the_bound() {
-        let h = start("ignore-close", "ignore-close", false);
+        let h = start("ignore-close", "ignore-close", true);
         h.page(START);
         let pid = h.pid();
         h.close();
@@ -947,7 +976,7 @@ mod cases {
         let log = h.log();
         assert_eq!(sent(&log, "Browser.close").len(), 1, "{log:?}");
         assert!(!h.closed_itself());
-        assert!(!h.profile().exists(), "the ephemeral profile was kept");
+        assert!(h.profile().is_dir(), "the persistent profile was removed");
     }
 
     fn a_kept_profile_that_is_a_link_ends_the_tile() {
@@ -1002,6 +1031,7 @@ mod cases {
             1,
             START.to_owned(),
             GEOMETRY,
+            None,
             None,
             Box::new(move || Ok(launch)),
             Box::new(move |msg| tx.try_send(msg).is_ok()),
@@ -1127,7 +1157,7 @@ mod cases {
             .map(|line| &line["params"]["targetId"])
             .collect();
         closed.sort_by_key(|id| id.as_str().map(str::to_owned));
-        assert_eq!(closed, ["T2", "T3", "T5"], "{log:?}");
+        assert_eq!(closed, ["T2", "T3", "T4", "T5"], "{log:?}");
         assert!(sent(&log, "Target.closeTarget")
             .iter()
             .all(|line| line.get("sessionId").is_none()));
@@ -1140,10 +1170,80 @@ mod cases {
             [
                 START,
                 "https://opened.example/",
+                "https://elsewhere.example/",
                 "https://later.example/",
                 "https://barrier.example/1"
             ],
-            "a refused or unrelated page moved the tile: {log:?}"
+            "a refused page moved the tile, or an opened one did not: {log:?}"
+        );
+        h.close();
+    }
+
+    fn a_page_opened_with_no_opener_moves_the_tile_and_is_closed() {
+        let h = start("noopener", "noopener", false);
+        h.page("https://noopener.example/");
+        let log = h.barrier(1);
+        let closed: Vec<&Value> = sent(&log, "Target.closeTarget")
+            .iter()
+            .map(|line| &line["params"]["targetId"])
+            .collect();
+        assert_eq!(closed, ["T9"], "{log:?}");
+        h.close();
+    }
+
+    fn quitting_waits_for_a_kept_profile_to_be_saved() {
+        let h = start("slow-save", "slow-save", true);
+        h.page(START);
+        let pid = h.pid();
+        let asked = Instant::now();
+        h.run.stop();
+        assert!(
+            h.run.wait_done(run::quit_bound(true)),
+            "quitting gave up on a browser saving its kept profile: {:?}",
+            h.log()
+        );
+        assert!(asked.elapsed() >= SLOW_SAVE, "the save was not waited on");
+        assert!(h.closed_itself(), "{:?}", h.log());
+        assert!(gone(pid));
+        assert!(h.dir.join("profile").is_dir());
+    }
+
+    fn frames_are_offered_no_faster_than_the_tile_shows_them() {
+        const FPS: u32 = 4;
+        let interval = Duration::from_secs(1) / FPS;
+        let dir = ScratchDir::new("browser-pipe-paced").unwrap();
+        let root = dir.path().to_path_buf();
+        let run_as = RunAs {
+            fps: Some(FPS),
+            ..RunAs::default()
+        };
+        let h = start_at(dir, root, "", false, run_as);
+        for _ in 0..2 {
+            h.next("a frame", |msg| match msg {
+                Msg::BrowserFrame { generation, .. } if *generation == GENERATION => Some(()),
+                _ => None,
+            });
+        }
+        let taken = h.taken.lock().unwrap().clone();
+        assert!(
+            taken[1].duration_since(taken[0]) >= interval,
+            "a frame was offered {:?} after the last, under {interval:?}",
+            taken[1].duration_since(taken[0])
+        );
+        // a new rate alone lays nothing out again
+        let before = sent(&h.log(), "Emulation.setDeviceMetricsOverride").len();
+        h.call(BrowserCall::Resize {
+            generation: GENERATION,
+            page: PX,
+            frame: FRAME,
+            cells: CELLS,
+            fps: None,
+        });
+        let log = h.barrier(1);
+        assert_eq!(
+            sent(&log, "Emulation.setDeviceMetricsOverride").len(),
+            before,
+            "{log:?}"
         );
         h.close();
     }
@@ -1232,6 +1332,7 @@ mod cases {
             page: (400, 300),
             frame: (40, 30),
             cells: (40, 15),
+            fps: None,
         });
         // a call for another generation names a browser this run is not
         h.call(BrowserCall::Key {
@@ -1496,6 +1597,7 @@ mod cases {
             frame,
             cells,
             dark,
+            fps,
             ..
         }) = opened.first()
         else {
@@ -1508,6 +1610,7 @@ mod cases {
                 generation,
                 geometry: Geometry { page, frame, cells },
                 dark,
+                fps,
             },
         );
         h.page(START);
@@ -1879,6 +1982,7 @@ mod cases {
             frame,
             cells,
             dark,
+            fps,
             ..
         } = opened_on_a_plain_terminal(120, 40)
         else {
@@ -1894,6 +1998,7 @@ mod cases {
                 generation,
                 geometry: Geometry { page, frame, cells },
                 dark,
+                fps,
             },
         );
         let (width, height) = drawn(&h);
@@ -1954,6 +2059,7 @@ mod cases {
             page: (800, 480),
             frame: (80, 48),
             cells: (80, 24),
+            fps: None,
         });
         let _ = drawn(&h);
         h.close();
@@ -2115,6 +2221,7 @@ mod cases {
                 url,
                 GEOMETRY,
                 None,
+                None,
                 Box::new(move || Ok(launch)),
                 sink,
             )
@@ -2194,6 +2301,18 @@ mod cases {
             (
                 "a_page_opened_from_the_tile_moves_the_tile_and_is_closed",
                 a_page_opened_from_the_tile_moves_the_tile_and_is_closed,
+            ),
+            (
+                "a_page_opened_with_no_opener_moves_the_tile_and_is_closed",
+                a_page_opened_with_no_opener_moves_the_tile_and_is_closed,
+            ),
+            (
+                "quitting_waits_for_a_kept_profile_to_be_saved",
+                quitting_waits_for_a_kept_profile_to_be_saved,
+            ),
+            (
+                "frames_are_offered_no_faster_than_the_tile_shows_them",
+                frames_are_offered_no_faster_than_the_tile_shows_them,
             ),
             (
                 "a_helper_holding_the_pipe_does_not_hold_up_the_close",

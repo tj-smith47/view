@@ -221,6 +221,10 @@ pub(crate) struct ResidueDecode {
     /// whole, which no keyboard writes. `None` for any other tail.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) cut_answer: Option<bool>,
+    /// Whether the run held an answer to a status question, which types
+    /// nothing.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) status_answered: bool,
 }
 
 /// [`encode_residue_bytes`]'s decode, in full: the messages and the tail
@@ -309,11 +313,17 @@ fn decode(
     mut answers: Option<&mut TermCaps>,
 ) -> ResidueDecode {
     let mut msgs = Vec::new();
+    let mut status_answered = false;
     let mut i = 0;
     while i < residue.len() {
         match residue[i] {
             0x1b => {
                 let run = &residue[i..];
+                if let Some(len) = crate::tiers::da1_answer_len(run) {
+                    status_answered = true;
+                    i += len;
+                    continue;
+                }
                 let at = match answers.as_deref_mut() {
                     Some(caps) => answer_through_tmux(run, caps, &mut msgs),
                     None => AtEscape::Key,
@@ -329,6 +339,7 @@ fn decode(
                             msgs,
                             unfinished: residue.len() - i,
                             cut_answer: Some(head),
+                            status_answered,
                         }
                     }
                 }
@@ -343,6 +354,7 @@ fn decode(
                             msgs,
                             unfinished: residue.len() - i,
                             cut_answer: None,
+                            status_answered,
                         }
                     }
                 }
@@ -357,6 +369,7 @@ fn decode(
                         msgs,
                         unfinished: residue.len() - i,
                         cut_answer: None,
+                        status_answered,
                     }
                 }
                 Utf8::Invalid => i += 1,
@@ -373,6 +386,7 @@ fn decode(
         msgs,
         unfinished: 0,
         cut_answer: None,
+        status_answered,
     }
 }
 

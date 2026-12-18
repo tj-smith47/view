@@ -76,12 +76,29 @@ const PAGE_END_PX: f64 = 1.0e7;
 const RETRY: Duration = Duration::from_millis(10);
 
 /// How long a closing tile's browser has to save its profile and exit after
-/// `Browser.close` before its process group is ended.
+/// `Browser.close` before its process group is ended, where its profile is
+/// kept.
 const CLOSE_BOUND: Duration = Duration::from_millis(1500);
+
+/// How long quitting waits for the browsers still ending where none keeps
+/// its profile: each is ended at once, and only reaped and its profile
+/// removed in this time.
+const EPHEMERAL_QUIT_BOUND: Duration = Duration::from_millis(500);
+
+/// How long quitting waits for the browsers still ending, by whether their
+/// profile is kept: a kept profile's browser is given its close bound to
+/// save it, and the time to be reaped after.
+pub(crate) fn quit_bound(persistent: bool) -> Duration {
+    if persistent {
+        CLOSE_BOUND + EPHEMERAL_QUIT_BOUND
+    } else {
+        EPHEMERAL_QUIT_BOUND
+    }
+}
 
 /// The tile's size: the CSS pixels the page is laid out at, the largest
 /// frame the tile shows, and the cells the page stands in.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Geometry {
     /// The page's width and height in CSS pixels, which input and hint
     /// rectangles are counted in.
@@ -182,6 +199,9 @@ struct Shared {
     hint_world: Mutex<Option<(u64, i64)>>,
     /// Whether pages are asked for a dark look, a light one, or nothing.
     dark: Mutex<Option<bool>>,
+    /// The most frames a second the deliverer offers, or `None` for as many
+    /// as the browser draws.
+    fps: Mutex<Option<u32>>,
     outbox: Mutex<deliver::Outbox>,
     offered: Condvar,
 }
@@ -302,7 +322,8 @@ pub(crate) struct Run {
 }
 
 /// Starts run `generation` on `url` at `geometry`, asking pages for a dark
-/// or light look when `dark` says which: a thread of its own runs `find`,
+/// or light look when `dark` says which and offering at most `fps` frames a
+/// second where it is set: a thread of its own runs `find`,
 /// starts the browser it names and reads it. The run sends
 /// [`Msg::BrowserPage`] as the page changes,
 /// [`Msg::BrowserFrame`] for each frame, and one [`Msg::BrowserEnded`] when
@@ -316,6 +337,7 @@ pub(crate) fn start(
     url: String,
     geometry: Geometry,
     dark: Option<bool>,
+    fps: Option<u32>,
     find: Find,
     sink: Sink,
 ) -> std::io::Result<Run> {
@@ -334,6 +356,7 @@ pub(crate) fn start(
         main_frame: Mutex::new(None),
         hint_world: Mutex::new(None),
         dark: Mutex::new(dark),
+        fps: Mutex::new(fps),
         outbox: Mutex::new(deliver::Outbox::default()),
         offered: Condvar::new(),
     });
@@ -438,24 +461,30 @@ impl Run {
                 page: page_px,
                 frame,
                 cells,
+                fps,
             } if generation == self.generation => {
+                *lock(&shared.fps) = fps;
                 let geometry = Geometry {
                     page: page_px,
                     frame,
                     cells,
                 };
-                *lock(&shared.geometry) = geometry;
-                for command in size_commands(geometry) {
-                    page(command);
+                // a new rate alone lays nothing out again
+                if std::mem::replace(&mut *lock(&shared.geometry), geometry) != geometry {
+                    for command in size_commands(geometry) {
+                        page(command);
+                    }
                 }
+                deliver::retuned(shared);
             }
             _ => {}
         }
     }
 
     /// Stops the run without waiting for its browser to go: the run's own
-    /// thread asks the browser to close and ends it after [`CLOSE_BOUND`],
-    /// and the run sends nothing more.
+    /// thread ends the browser, after asking it to close and waiting up to
+    /// [`CLOSE_BOUND`] where its profile is kept, and the run sends nothing
+    /// more.
     pub(crate) fn stop(&self) {
         let shared = &self.shared;
         *lock(&shared.stopped) = true;
@@ -589,7 +618,14 @@ fn drive(
         return None;
     }
     profile::sweep(&launch.root);
-    let reason = match profile::Profile::make(&launch.root, launch.persistent) {
+    // a stop is the one wake that comes before the browser is started
+    let mut wait = |pause: Duration| {
+        matches!(
+            woken.recv_timeout(pause),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        )
+    };
+    let reason = match profile::Profile::make(&launch.root, launch.persistent, &mut wait) {
         Ok(profile) => {
             let reason = run_child(shared, &launch, profile.dir(), url, woken);
             profile.finish();
@@ -685,7 +721,7 @@ fn run_child(
         .and_then(|()| deliver::spawn(shared))
         .and_then(|()| read::spawn(shared, File::from(ours_read), url));
     let ended = match threads {
-        Ok(()) => wait_for_end(shared, woken),
+        Ok(()) => wait_for_end(shared, woken, launch.persistent),
         Err(err) => Some(Ended::Said(format!(
             "view: the browser could not start a thread: {err}"
         ))),
@@ -704,12 +740,17 @@ fn run_child(
 }
 
 /// Waits for the reader to finish, answering how it ended, or `None` once
-/// the run is stopped. A stop asks the browser to close and waits up to
-/// [`CLOSE_BOUND`] for it to close its pipe; a reader still waiting on a
-/// pipe some other process holds open is left to it.
-fn wait_for_end(shared: &Shared, woken: &mpsc::Receiver<Wake>) -> Option<Ended> {
+/// the run is stopped. A stop of a `persistent` profile's browser asks it
+/// to close, so it saves the profile, and waits up to [`CLOSE_BOUND`] for
+/// it to close its pipe; a reader still waiting on a pipe some other
+/// process holds open is left to it. Any other profile is removed once the
+/// browser is ended, so its browser is ended at once.
+fn wait_for_end(shared: &Shared, woken: &mpsc::Receiver<Wake>, persistent: bool) -> Option<Ended> {
     if let Ok(Wake::Read(ended)) = woken.recv() {
         return Some(ended);
+    }
+    if !persistent {
+        return None;
     }
     let _ = shared.queue(&cdp::browser_close(), false);
     let deadline = Instant::now() + CLOSE_BOUND;

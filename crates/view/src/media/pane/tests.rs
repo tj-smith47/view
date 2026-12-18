@@ -298,6 +298,21 @@ fn the_slot_answers_only_the_run_it_holds() {
         slot.run.lock().unwrap().is_some(),
         "a stop for another run took this one"
     );
+    let _ = slot.call(
+        MediaCall::Resize {
+            generation: 9,
+            px: (10, 10),
+            fps: 3,
+        },
+        sink(),
+    );
+    let fps = slot
+        .run
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|run| run.shared.fps.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(fps, Some(3), "the run kept its starting frame rate");
     let _ = slot.call(MediaCall::Stop { generation: 9 }, sink());
     assert!(slot.run.lock().unwrap().is_none());
     assert!(rx.try_recv().is_err(), "a stop answered");
@@ -793,6 +808,23 @@ fn frames_above_the_cap_are_dropped_latest_wins() {
         Pace::Render,
         "a frame after a quiet spell waited"
     );
+}
+
+/// A pacer told a lower rate holds the next frame to it, counted from the
+/// frame it drew last.
+#[test]
+fn a_retuned_pacer_holds_frames_to_its_new_rate() {
+    use render::Pace;
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let mut pacer = render::Pacer::new(10);
+    assert_eq!(pacer.take(true, false, t0), Pace::Render);
+    pacer.retune(2);
+    assert_eq!(pacer.take(true, false, ms(150)), Pace::Skip);
+    assert_eq!(pacer.wait(ms(150)), Some(Duration::from_millis(350)));
+    assert_eq!(pacer.take(false, false, ms(500)), Pace::Render);
+    pacer.retune(10);
+    assert_eq!(pacer.take(true, false, ms(600)), Pace::Render);
 }
 
 /// A frame the loop's channel refused is drawn and sent again once the

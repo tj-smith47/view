@@ -118,14 +118,6 @@ pub(super) fn paint_panes(
         }
         match pane.kind.native_surface() {
             Some(surface) => {
-                // a picture covers only its fitted box, and its margins
-                // take `Normal` wherever the cursor is, as its transparent
-                // pixels do: the window's own grid holds the scratch
-                // buffer's cells and never the picture's, and the global
-                // grid under the window what nvim drew before it covered it
-                if surface == NativeSurface::Image {
-                    paint_blank(pane_area, ratatui_style(theme.normal()), damage, buf);
-                }
                 paint_native_pane(model, surface, theme, borders, pane_area, damage, buf)
             }
             None => paint_grid(
@@ -281,7 +273,22 @@ fn paint_native_pane(
     damage: &Damage,
     buf: &mut Buffer,
 ) {
-    let Some(kind) = native_pane_content(model, surface, pane_area.height, pane_area.width) else {
+    // a picture covers only its fitted box, a live one's last frame drawn
+    // for the window's size before a resize included, and its margins take
+    // `Normal` wherever the cursor is, as its transparent pixels do: the
+    // window's own grid holds the scratch buffer's cells and never the
+    // picture's, and the global grid under the window what nvim drew before
+    // it covered it. A picture window with nothing to show yet is blanked
+    // all the same
+    let content = native_pane_content(model, surface, pane_area.height, pane_area.width);
+    if surface == NativeSurface::Image
+        || content
+            .as_ref()
+            .is_some_and(|kind| super::image::picture_of(kind).is_some())
+    {
+        paint_blank(pane_area, ratatui_style(theme.normal()), damage, buf);
+    }
+    let Some(kind) = content else {
         return;
     };
     // a picture's window is a window, so it takes `Normal`'s background

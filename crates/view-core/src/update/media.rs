@@ -102,10 +102,6 @@ pub(crate) const MEDIA_KEYS: &[(&str, MediaAction, &str)] = &[
 /// frame on a large tile.
 const FILE_MAX_PIXELS: u64 = 1280 * 720;
 
-/// The frame rate a run is held to where the terminal reads each frame from
-/// a file on this machine.
-const FILE_FPS: u32 = 30;
-
 /// The frame rate a run is held to where each frame is written inline or
 /// drawn in half blocks, which the loop thread writes itself.
 const INLINE_FPS: u32 = 12;
@@ -128,15 +124,15 @@ pub(super) fn open_media(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> 
     let generation = state.generation();
     let paths = state.paths().to_vec();
     super::surfaces::place_tile(model, NativeSurface::Media, OverlayKind::Media(state));
-    let px = tile_px(model);
+    let (px, fps) = (tile_px(model), frame_cap(model));
     if let Some(state) = media_mut(model) {
-        let _ = state.note_px(px);
+        let _ = state.note_video(px, fps);
     }
     effects.push(Effect::Media(MediaCall::Start {
         generation,
         paths,
         px,
-        fps: frame_cap(model),
+        fps,
     }));
     if model.surfaces.windowed(NativeSurface::Media) {
         effects.push(Effect::Rpc(super::surfaces::open_native_window(
@@ -208,26 +204,31 @@ fn picture_cells(
     ))
 }
 
-/// The most frames a second a run sends, by how a frame reaches the
-/// terminal.
+/// The most frames a second a run sends: the cap of the way a frame
+/// reaches the terminal, or the rate the terminal takes live pictures at
+/// where that is lower.
 fn frame_cap(model: &Model) -> u32 {
-    if model.caps.kitty_graphics && model.caps.picture_files {
-        FILE_FPS
+    let cap = if model.caps.kitty_graphics && model.caps.picture_files {
+        crate::model::LIVE_FILE_FPS
     } else {
         INLINE_FPS
-    }
+    };
+    model.live_fps.map_or(cap, |fps| cap.min(fps.max(1)))
 }
 
-/// Tells the run the tile's size when it differs from the size the run was
-/// last told: a window resized or placed, a ring move, a terminal resize.
+/// Tells the run the tile's size and its frame cap when either differs
+/// from what the run was last told: a window resized or placed, a ring
+/// move, a terminal resize, a late capability answer, a terminal that takes
+/// frames slower or faster than before.
 pub(super) fn resize(model: &mut Model) -> Option<Effect> {
     media(model)?;
-    let px = tile_px(model);
+    let (px, fps) = (tile_px(model), frame_cap(model));
     let state = media_mut(model)?;
-    state.note_px(px).then(|| {
+    state.note_video(px, fps).then(|| {
         Effect::Media(MediaCall::Resize {
             generation: state.generation(),
             px,
+            fps,
         })
     })
 }

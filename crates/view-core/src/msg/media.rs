@@ -75,12 +75,16 @@ pub enum MediaCall {
         /// What the key asks for.
         cmd: MediaCommand,
     },
-    /// Tells the run the tile is now `px` pixels wide and high.
+    /// Tells the run the tile is now `px` pixels wide and high, and its
+    /// frames are held to `fps` a second.
     Resize {
         /// The run it is for.
         generation: u64,
         /// The tile's size in pixels, width then height.
         px: (u32, u32),
+        /// The most frames a second the run sends, as on
+        /// [`MediaCall::Start`].
+        fps: u32,
     },
     /// Stops the run. It answers no [`crate::msg::Msg::MediaEnded`], since
     /// the tile that asked has already closed or moved on to another run.

@@ -644,6 +644,7 @@ crates/view-test-support/src/lib.rs 2 the two process-table probes off Linux, ea
 crates/view-test-support/src/reap.rs 3 the process-table reads and the kill a guard sends, each waited on to completion
 crates/view-tui/src/terminal.rs 1 the keyboard reader thread, not a process
 crates/view-tui/src/terminal/graphics.rs 1 the picture scaler thread, not a process
+crates/view-tui/src/tiers/picture_files.rs 1 the sweep of picture files a crashed view left, a thread and not a process
 crates/view/src/browser/run.rs 1 the browser, tied, ended and reaped when its tile closes
 crates/view/src/clipboard/tmux.rs 1 the tmux display-message that decides where copies go, the load-buffer a copy goes through, the refresh-client and save-buffer a paste reads and the display-message, list-clients and show-messages the pictures read asks in one call, run through view_proc::output_within_feeding, view_proc::output_within and view_proc::output_within_capped, tied and in its own process group or job, bounded by its own deadline and ended whole on it
 crates/view/src/doctor/facts/tmux.rs 1 a tmux display-message, list-clients and show-messages in one call, run through view_proc::output_within_capped, tied and in its own process group or job, bounded by its own deadline and ended whole on it
@@ -789,6 +790,7 @@ crates/view-proc/src/lib.rs 1 spawn_thread itself, which catches the unwind
 crates/view-test-support/src/lib.rs 1 the test watchdog, which aborts the test binary on a wedge
 crates/view-tui/src/terminal.rs 1 the keyboard reader, which catches the unwind and ends the session through Msg::InputLost
 crates/view-tui/src/terminal/graphics.rs 1 a picture scaler, whose panic drops its channel, and the picture is then left unsent and logged
+crates/view-tui/src/tiers/picture_files.rs 1 the sweep of picture files a crashed view left, whose panic leaves those files for the next session to sweep
 '
 THREAD_SPAWN_PATTERN='thread::(spawn|Builder|scope)([^A-Za-z0-9_]|$)|tokio::spawn|(^|[^A-Za-z0-9_])task::(spawn|Builder)|spawn_blocking|rayon::|ThreadPoolBuilder|new_multi_thread|new_current_thread|tokio::main|(^|[^A-Za-z0-9_])(Runtime::new|Handle::(try_)?current|(JoinSet|LocalSet)(::<.*>)?::(new|default))([^A-Za-z0-9_]|$)'
 # a use of std::thread, tokio or tokio::task that names a spawner, a

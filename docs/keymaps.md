@@ -217,6 +217,14 @@ read again each time the terminal is resized, a font size change included.
 A terminal that reports no pixel size keeps the size view read when it
 started.
 
+A video plays at up to 30 frames a second on a terminal that reads picture
+files from this machine. Inside an ssh login, and on a terminal that shows
+pictures but reads no picture files, it plays at up to 12 frames a second,
+each at most 49,152 pixels large, about 295 by 166 at 16:9. On a terminal
+slow to take each frame, such as one at the far end of a slow link, the
+video plays at fewer frames a second, and the keys you type reach the
+editor while it plays.
+
 The player needs libmpv, on Linux or macOS. `[media] mode` says where audio
 and video play. `"auto"` plays them in the player when libmpv is installed
 and `[media] player` is `"mpv"`. `"pane"` plays them in the player whenever

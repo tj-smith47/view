@@ -734,6 +734,12 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.dirty = true;
             Vec::new()
         }
+        Msg::LiveRate(fps) => {
+            // `update` tells the playing video and the page once the fold
+            // returns, the way it tells them a new size
+            model.live_fps = fps;
+            Vec::new()
+        }
         Msg::TerminalReturned(outcome) => open::returned(model, outcome),
         Msg::TmuxClients(clients) => {
             // read every second while pictures draw, so only a change repaints

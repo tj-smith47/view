@@ -163,6 +163,10 @@ pub enum Msg {
     /// What tmux said about every terminal attached to its server, `None`
     /// when the read failed (see [`crate::model::TmuxGraphics::clients`]).
     TmuxClients(Option<crate::model::TmuxClients>),
+    /// The most frames a second the terminal now takes a live picture at,
+    /// `None` where it takes them at any rate the medium allows. Sent when
+    /// the rate changes, and the playing video and the page are told it.
+    LiveRate(Option<u32>),
     /// The terminal said view's window gained focus: a tmux window switched
     /// back to, or the terminal's own window raised.
     FocusGained,

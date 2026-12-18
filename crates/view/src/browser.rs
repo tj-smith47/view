@@ -34,12 +34,6 @@ pub(crate) fn configure(binary: Option<PathBuf>, profile: BrowserProfile) {
     let _ = CONFIG.set((binary, profile));
 }
 
-/// How long quitting waits for every browser still ending to be ended,
-/// reaped and its profile removed. The browser is tied to view, so one that
-/// takes longer ends with it.
-#[cfg(unix)]
-const STOP_BOUND: std::time::Duration = std::time::Duration::from_millis(500);
-
 /// The browser the tile shows, and the ones stopped that have not finished
 /// ending.
 #[cfg(unix)]
@@ -99,6 +93,7 @@ pub(crate) fn answer(call: BrowserCall, loop_tx: Option<LoopSender>) -> Option<M
             frame,
             cells,
             dark,
+            fps,
         } => {
             runs.retire();
             let geometry = run::Geometry { page, frame, cells };
@@ -107,6 +102,7 @@ pub(crate) fn answer(call: BrowserCall, loop_tx: Option<LoopSender>) -> Option<M
                 url,
                 geometry,
                 dark,
+                fps,
                 Box::new(find),
                 sink(loop_tx),
             ) {
@@ -151,18 +147,23 @@ pub(crate) fn answer(call: BrowserCall, _loop_tx: Option<LoopSender>) -> Option<
 }
 
 /// Stops the tile's browser when dropped, on every way out of the loop,
-/// waiting on unix up to `STOP_BOUND` for it and every browser stopped
-/// before it to be reaped and their profiles removed.
+/// waiting on unix for it and every browser stopped before it to save a
+/// kept profile, be reaped and have an ephemeral profile removed, up to
+/// `run::quit_bound`. The browser is tied to view, so one that takes
+/// longer ends with it.
 pub(crate) struct StopsTheBrowser;
 
 impl Drop for StopsTheBrowser {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
+            let persistent = CONFIG
+                .get()
+                .is_some_and(|(_, profile)| *profile == BrowserProfile::Persistent);
             let _ = RUNS
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .finish(STOP_BOUND);
+                .finish(run::quit_bound(persistent));
         }
     }
 }
@@ -291,6 +292,7 @@ mod tests {
                 frame: (8, 8),
                 cells: (1, 1),
             },
+            None,
             None,
             Box::new(move || {
                 let _ = released.recv();

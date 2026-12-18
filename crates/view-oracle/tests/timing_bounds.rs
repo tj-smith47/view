@@ -58,6 +58,13 @@ struct DeclaredAbsolute {
 
 const DECLARED_ABSOLUTES: &[DeclaredAbsolute] = &[
     DeclaredAbsolute {
+        file: "view/tests/browser_pipe.rs",
+        line: "taken[1].duration_since(taken[0]) >= interval,",
+        grounds: "it is a floor: the deliverer must wait at least one frame interval \
+                  of the rate it was given before its next offer, and a loaded host \
+                  only makes the measured gap longer",
+    },
+    DeclaredAbsolute {
         file: "view-proc/src/bounded.rs",
         line: "let deadline = Instant::now() + Duration::from_secs(10);",
         grounds: "it turns a child that never exits, or a tied child that outlives \

@@ -436,6 +436,12 @@ pub struct InputSource {
     /// longest length were not dropped with its head, and until when its
     /// end is still dropped where it arrives.
     late_tail: Option<(usize, std::time::Instant)>,
+    /// When the terminal answered a status question, until
+    /// [`take_status_answer`](Self::take_status_answer) takes it.
+    status_answer: Option<std::time::Instant>,
+    /// Whether a status question is waiting for its answer, which is the
+    /// only time the head of one is waited on past the key timeout.
+    status_asked: bool,
 }
 
 /// The state behind [`InputSource::open_after_probe`]: how long the terminal is
@@ -818,6 +824,8 @@ impl InputSource {
             through_tmux: None,
             cut_answer: None,
             late_tail: None,
+            status_answer: None,
+            status_asked: false,
             pending: None,
             escape_timeout: DEFAULT_ESCAPE_TIMEOUT,
             registered: Vec::new(),
@@ -940,6 +948,11 @@ impl InputSource {
         if replies.all_answered() {
             guard.owed_picture.release();
         }
+        // the terminal answers in the order it was asked, so a DA1 behind
+        // the probe's own fence answers a status question
+        if replies.da1 && !guard.fence_owed {
+            self.status_answer.get_or_insert(guard.last_read);
+        }
         guard.fence_owed &= !replies.da1;
         guard.fence_proxied |= replies.da1_conpty;
         let due = guard.held_until(self.escape_timeout);
@@ -956,6 +969,21 @@ impl InputSource {
     fn queue_residue(&mut self, bytes: &[u8]) {
         self.guard_msgs
             .extend(crate::keys::decode_residue_forced(bytes, &self.registered));
+    }
+
+    /// When the terminal answered the status question
+    /// [`Term`](crate::terminal::Term) sends behind a live picture, if it
+    /// has since the last call. The answer itself reaches no key.
+    pub fn take_status_answer(&mut self) -> Option<std::time::Instant> {
+        self.status_answer.take()
+    }
+
+    /// Tells the source whether a status question is waiting for its
+    /// answer. Bytes that open such an answer are held for the rest of it
+    /// only while one is, so the same bytes typed by a person are read at
+    /// the key timeout.
+    pub fn expect_status_answer(&mut self, asked: bool) {
+        self.status_asked = asked;
     }
 
     /// The terminal read fd, for readiness polling only.
@@ -1176,10 +1204,14 @@ impl InputSource {
             .as_ref()
             .filter(|guard| !guard.buf.is_empty())
             .map(|guard| guard.held_until(self.escape_timeout));
-        escape_deadline(self.pending.as_ref(), self.escape_timeout)
-            .into_iter()
-            .chain(held)
-            .min()
+        escape_deadline(
+            self.pending.as_ref(),
+            self.escape_timeout,
+            self.status_asked,
+        )
+        .into_iter()
+        .chain(held)
+        .min()
     }
 
     /// Drains everything ready without blocking: empties the SIGWINCH
@@ -1296,6 +1328,10 @@ impl InputSource {
                 None => crate::keys::decode_residue(&buf, &self.registered),
             };
             let still_cut = cut.take().filter(|_| decoded.unfinished == buf.len());
+            if decoded.status_answered {
+                self.status_answer
+                    .get_or_insert_with(std::time::Instant::now);
+            }
             let tail = buf.split_off(buf.len() - decoded.unfinished);
             for msg in decoded.msgs {
                 emit(msg, sink);
@@ -1337,7 +1373,8 @@ impl InputSource {
         opened: std::time::Instant,
         sink: &mut impl FnMut(Msg),
     ) {
-        if opened + self.escape_timeout <= std::time::Instant::now()
+        if opened + held_for(&tail, self.escape_timeout, self.status_asked)
+            <= std::time::Instant::now()
             && crate::keys::forceable(&tail)
         {
             for msg in crate::keys::decode_residue_forced(&tail, &self.registered) {
@@ -1395,9 +1432,29 @@ fn emit(msg: Msg, sink: &mut impl FnMut(Msg)) {
 fn escape_deadline(
     pending: Option<&(Vec<u8>, std::time::Instant)>,
     within: Duration,
+    asked: bool,
 ) -> Option<std::time::Instant> {
     let (bytes, since) = pending?;
-    crate::keys::forceable(bytes).then(|| *since + within)
+    crate::keys::forceable(bytes).then(|| *since + held_for(bytes, within, asked))
+}
+
+/// How long the unfinished run `bytes` waits for the rest of itself: a key
+/// code `within` the key timeout, and the head of a status answer as long
+/// as the probe's own late answers are waited for while a question is
+/// `asked`, since a slow link can cut that answer between two reads.
+#[cfg(unix)]
+fn held_for(bytes: &[u8], within: Duration, asked: bool) -> Duration {
+    if asked && status_answer_head(bytes) {
+        within.max(crate::tiers::PROBE_HARD_CAP)
+    } else {
+        within
+    }
+}
+
+/// Whether `bytes` opens an answer to the status question and no key code.
+#[cfg(unix)]
+fn status_answer_head(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x1b[?") && crate::tiers::is_terminal_only_remainder(bytes)
 }
 
 /// Translates one crossterm event into the core [`Msg`] the runtime loop
@@ -1725,31 +1782,42 @@ mod tests {
         let now = std::time::Instant::now();
         let unfinished = (b"\x1b[".to_vec(), now);
         assert_eq!(
-            escape_deadline(Some(&unfinished), Duration::from_millis(120)),
+            escape_deadline(Some(&unfinished), Duration::from_millis(120), false),
             Some(now + Duration::from_millis(120))
         );
         assert_eq!(
-            escape_deadline(Some(&unfinished), Duration::ZERO),
+            escape_deadline(Some(&unfinished), Duration::ZERO, false),
             Some(now),
             "both of nvim's sentinels arrive as zero, which is due at once"
         );
         assert_eq!(
-            escape_deadline(None, DEFAULT_ESCAPE_TIMEOUT),
+            escape_deadline(None, DEFAULT_ESCAPE_TIMEOUT, false),
             None,
             "nothing is waiting, so nothing bounds the loop's sleep"
         );
         let paste = (b"\x1b[200~half a file".to_vec(), now);
         assert_eq!(
-            escape_deadline(Some(&paste), DEFAULT_ESCAPE_TIMEOUT),
+            escape_deadline(Some(&paste), DEFAULT_ESCAPE_TIMEOUT, false),
             None,
             "a paste slower than the wait must never be typed as commands"
         );
         let folded = (b"\x1b\x1b[200~half a file".to_vec(), now);
         assert_eq!(
-            escape_deadline(Some(&folded), DEFAULT_ESCAPE_TIMEOUT),
+            escape_deadline(Some(&folded), DEFAULT_ESCAPE_TIMEOUT, false),
             None,
             "an Escape in front of an opener does not make the paste a run \
              a keystroke timeout may flush"
+        );
+        let head = (b"\x1b[?62;".to_vec(), now);
+        assert_eq!(
+            escape_deadline(Some(&head), Duration::from_millis(120), false),
+            Some(now + Duration::from_millis(120)),
+            "typed with no question waiting, it is a person's keys"
+        );
+        assert_eq!(
+            escape_deadline(Some(&head), Duration::from_millis(120), true),
+            Some(now + crate::tiers::PROBE_HARD_CAP),
+            "the head of an answer view asked for waits for its end"
         );
     }
 }

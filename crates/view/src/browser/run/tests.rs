@@ -163,6 +163,31 @@ fn a_kept_profile_is_used_only_as_a_folder_this_user_owns() {
     );
 }
 
+/// The kept profile is one browser's at a time: a run waits for the one
+/// before it to let go, starts once it has, and gives up while it holds on.
+#[test]
+fn the_kept_profile_waits_for_the_browser_before_it() {
+    let dir = ScratchDir::new("browser-kept-wait").unwrap();
+    let mut before = Some(profile::Profile::make(dir.path(), true, &mut |_| true).unwrap());
+    let held = profile::Profile::make(dir.path(), true, &mut |_| false);
+    assert!(
+        held.as_ref().is_err_and(|why| why.contains("in use")),
+        "a second browser was handed a profile in use: {:?}",
+        held.as_ref().err()
+    );
+    let mut waits = 0;
+    let after = profile::Profile::make(dir.path(), true, &mut |_| {
+        waits += 1;
+        if let Some(before) = before.take() {
+            before.finish();
+        }
+        true
+    });
+    assert!(after.is_ok(), "{:?}", after.as_ref().err());
+    assert_eq!(waits, 1);
+    assert!(dir.join("profile").is_dir(), "the kept profile was removed");
+}
+
 /// Makes the run folder `name` under `root`, its lock file free.
 fn run_folder(root: &Path, name: &str) -> std::path::PathBuf {
     let dir = root.join(name);

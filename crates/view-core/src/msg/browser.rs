@@ -31,6 +31,9 @@ pub enum BrowserCall {
         /// a light look are asked to follow, or `None` while the theme's
         /// background is not known, when pages are asked nothing.
         dark: Option<bool>,
+        /// The most frames a second the tile shows, or `None` for as many
+        /// as the browser draws.
+        fps: Option<u32>,
     },
     /// Goes to `url`, already admitted.
     Navigate {
@@ -127,7 +130,8 @@ pub enum BrowserCall {
         generation: u64,
     },
     /// Tells the browser the tile now lays its page out at `page` pixels,
-    /// shows frames no larger than `frame`, over `cells` cells.
+    /// shows frames no larger than `frame`, over `cells` cells, and at most
+    /// `fps` of them a second.
     Resize {
         /// The browser it is for.
         generation: u64,
@@ -137,6 +141,9 @@ pub enum BrowserCall {
         frame: (u32, u32),
         /// The cells the page stands in, columns then rows.
         cells: (u16, u16),
+        /// The most frames a second the tile shows, as on
+        /// [`BrowserCall::Start`].
+        fps: Option<u32>,
     },
     /// Stops the browser. It answers no [`crate::msg::Msg::BrowserEnded`],
     /// since the tile that asked has already closed or moved on.

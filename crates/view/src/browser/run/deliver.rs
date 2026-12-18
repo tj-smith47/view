@@ -1,9 +1,12 @@
 //! The run's deliverer: offers the page, whether the browser draws it,
 //! each frame, each hint answer and each click that found its element gone
 //! to the loop, newest first, and acks every frame the browser sent exactly
-//! once, when the loop took it or as soon as it was dropped.
+//! once, when the loop took it or as soon as it was dropped. Frames are
+//! offered no faster than the rate the tile shows them at, and the browser
+//! draws the next one only once the last is acked.
 
 use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
 
 use view_core::model::LiveFrame;
 use view_core::msg::Msg;
@@ -79,6 +82,18 @@ pub(super) fn post_gone(shared: &Shared) {
     shared.offered.notify_all();
 }
 
+/// Tells the deliverer the rate it offers frames at changed.
+pub(super) fn retuned(shared: &Shared) {
+    let _outbox = lock(&shared.outbox);
+    shared.offered.notify_all();
+}
+
+/// When the frame after one the loop took at `taken` may be offered, at
+/// most `fps` frames a second, or `None` where nothing holds it.
+fn next_offer(taken: Option<Instant>, fps: Option<u32>) -> Option<Instant> {
+    Some(taken? + Duration::from_secs(1) / fps?.max(1))
+}
+
 /// Tells the deliverer the run is over.
 pub(super) fn close(shared: &Shared) {
     lock(&shared.outbox).closed = true;
@@ -97,21 +112,36 @@ pub(super) fn spawn(shared: &Arc<Shared>) -> std::io::Result<()> {
 fn deliver(shared: &Shared) {
     let stream = view_native::image::fresh_id();
     let mut seq = 0_u64;
+    let mut taken = None;
     loop {
         let (page, visible, hints, gone, frame) = {
             let mut outbox = lock(&shared.outbox);
-            while outbox.page.is_none()
-                && outbox.visible.is_none()
-                && outbox.hints.is_none()
-                && !outbox.gone
-                && outbox.frame.is_none()
-                && !outbox.closed
-                && !shared.stopped()
-            {
-                outbox = shared
-                    .offered
-                    .wait(outbox)
-                    .unwrap_or_else(PoisonError::into_inner);
+            loop {
+                let held = next_offer(taken, *lock(&shared.fps))
+                    .filter(|&at| at > Instant::now() && outbox.frame.is_some());
+                if outbox.page.is_some()
+                    || outbox.visible.is_some()
+                    || outbox.hints.is_some()
+                    || outbox.gone
+                    || (outbox.frame.is_some() && held.is_none())
+                    || outbox.closed
+                    || shared.stopped()
+                {
+                    break;
+                }
+                outbox = match held {
+                    Some(at) => {
+                        shared
+                            .offered
+                            .wait_timeout(outbox, at.saturating_duration_since(Instant::now()))
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                    }
+                    None => shared
+                        .offered
+                        .wait(outbox)
+                        .unwrap_or_else(PoisonError::into_inner),
+                };
             }
             if outbox.closed || shared.stopped() {
                 let left = outbox.frame.take();
@@ -130,7 +160,12 @@ fn deliver(shared: &Shared) {
             // here behind a message the loop keeps refusing would stall
             // the browser's frames
             let others = page.is_some() || visible.is_some() || hints.is_some() || gone;
-            let frame = if others { None } else { outbox.frame.take() };
+            let due = next_offer(taken, *lock(&shared.fps)).is_none_or(|at| at <= Instant::now());
+            let frame = if others || !due {
+                None
+            } else {
+                outbox.frame.take()
+            };
             (page, visible, hints, gone, frame)
         };
         if let Some((url, title)) = page {
@@ -198,6 +233,9 @@ fn deliver(shared: &Shared) {
                     })
                 },
             );
+            // counted from when the loop took it, so the next is offered a
+            // whole interval after the loop could draw this one
+            taken = Some(Instant::now());
         }
         ack(shared, id);
     }

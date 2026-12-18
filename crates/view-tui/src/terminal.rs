@@ -18,7 +18,9 @@ use view_core::model::{Model, TermCaps, Tier};
 use view_core::msg::Msg;
 use view_surface::{CursorShape, Surface};
 
+mod frame_write;
 mod graphics;
+mod live_pace;
 
 pub use graphics::cell_pixels;
 
@@ -854,9 +856,13 @@ pub struct Term {
     plain_peak: usize,
     /// The live pictures' bytes a frame writes after its cells.
     live_buf: Vec<u8>,
+    /// How long the writes that carried a live picture took.
+    live_pace: live_pace::LivePace,
     /// Where a live picture's pixels are written for the terminal to read,
     /// used once the terminal has said it reads files this machine writes.
     picture_dir: Option<std::path::PathBuf>,
+    /// Why no folder could be made for picture files, until it is logged.
+    picture_refusal: Option<String>,
     /// Whether this session asked the terminal to report focus, which
     /// every session that reads keys does: nvim is told of each change, and
     /// a window switched back to draws its pictures.
@@ -915,6 +921,7 @@ impl Term {
         }
         let frame_buf = Rc::new(RefCell::new(Vec::new()));
         let inner = ratatui::backend::CrosstermBackend::new(FrameBuf(Rc::clone(&frame_buf)));
+        let (picture_dir, picture_refusal) = graphics::picture_folder();
         Ok(Self {
             guard,
             inner,
@@ -940,7 +947,9 @@ impl Term {
             transmitted: graphics::Transmitted::for_terminal(),
             plain_peak: 0,
             live_buf: Vec::new(),
-            picture_dir: Some(std::env::temp_dir()),
+            live_pace: live_pace::LivePace::default(),
+            picture_dir,
+            picture_refusal,
             focus_reports,
         })
     }
@@ -1173,57 +1182,6 @@ impl Term {
         Ok(wrote)
     }
 
-    /// Writes the queued frame to `out`: its cells in one write, then the
-    /// pixels of the live pictures it re-sends in a second, so a frame that
-    /// answers a key reaches the terminal before any picture's bytes do.
-    fn write_frame<W: Write>(&mut self, out: &mut W) -> std::io::Result<()> {
-        let frame = self.frame_buf.borrow_mut();
-        let cells = !frame.is_empty();
-        if cells {
-            out.write_all(&frame)?;
-            out.flush()?;
-            #[cfg(all(unix, feature = "bench-taps"))]
-            crate::tap::tap(crate::tap::TAG_TERM_WRITTEN);
-        }
-        drop(frame);
-        let pictures = !self.live_buf.is_empty();
-        if pictures {
-            // the pictures' write is a live picture's next frame whatever
-            // the cells before it answered, so the bench rows count it
-            // apart and never pair it with a keystroke
-            #[cfg(all(unix, feature = "bench-taps"))]
-            crate::tap::tap(crate::tap::TAG_LIVE_PAINT);
-            out.write_all(&self.live_buf)?;
-            out.flush()?;
-            #[cfg(all(unix, feature = "bench-taps"))]
-            crate::tap::tap(crate::tap::TAG_TERM_WRITTEN);
-        }
-        if cells || pictures {
-            self.frame_written(std::time::Instant::now());
-        }
-        Ok(())
-    }
-
-    /// Empties the frame buffer once its bytes reached the terminal at
-    /// `now`. A frame that carried a picture gives the buffer back down to
-    /// the longest frame that carried none, so one picture's megabytes are
-    /// not held for the rest of the session.
-    fn frame_written(&mut self, now: std::time::Instant) {
-        let mut frame = self.frame_buf.borrow_mut();
-        if self.transmitted.take_sent() {
-            frame.clear();
-            frame.shrink_to(self.plain_peak);
-        } else {
-            self.plain_peak = self.plain_peak.max(frame.len());
-            frame.clear();
-        }
-        drop(frame);
-        // kept at its size: a live picture's bytes are bounded and come
-        // again with the next frame of it
-        self.live_buf.clear();
-        self.transmitted.flushed(now);
-    }
-
     /// Queues one frame's whole byte stream into `frame_buf`, leaving the
     /// write to [`draw_surface`](Self::draw_surface).
     ///
@@ -1313,6 +1271,8 @@ impl Term {
         // the cells that actually changed against what the terminal already
         // shows; no full-buffer copy runs, because the shadow's buffers swap
         self.shadow.compose(model, surface, &damage);
+        self.live_pace
+            .note_shown(surface, !crate::paint::draws_pixels(model.caps));
         #[cfg(all(unix, feature = "bench-taps"))]
         self.note_repaint_cause(model, surface, area, grid_damage);
         #[cfg(all(unix, feature = "bench-taps"))]
@@ -1331,6 +1291,10 @@ impl Term {
                 area,
                 model.caps.picture_cell_px(),
             );
+            #[cfg(unix)]
+            if let Some(dir) = self.picture_dir.as_deref().filter(|_| !shown.is_empty()) {
+                tiers::sweep_once(dir);
+            }
             let files = self
                 .picture_dir
                 .as_deref()
@@ -1619,6 +1583,7 @@ impl Term {
         // still one `resume` undoes and an exit in between does not write a
         // second one over the borrower's screen
         SUSPENDED.store(true, Ordering::Relaxed);
+        self.live_pace.lent();
         let mut out = std::io::stdout().lock();
         self.release_held_state(&mut out)?;
         suspend_to(&mut out, rows, KITTY_KBD_PUSHED.load(Ordering::Relaxed))?;
@@ -1651,11 +1616,16 @@ impl Term {
         }
     }
 
-    /// Why a picture's scaled copy could not be built, the first time one
-    /// fails in the session, for the caller's log. The picture stays unsent,
-    /// and its copy is not tried again while it is shown at the same cells.
+    /// Why no folder could be made for the pictures a terminal reads from
+    /// files, and then why a picture's scaled copy could not be built, the
+    /// first time one fails in the session, for the caller's log. Pictures
+    /// with no folder are written inline. A picture whose copy failed stays
+    /// unsent, and its copy is not tried again while it is shown at the same
+    /// cells.
     pub fn take_picture_failure(&mut self) -> Option<String> {
-        self.transmitted.take_failure()
+        self.picture_refusal
+            .take()
+            .or_else(|| self.transmitted.take_failure())
     }
 
     /// Asks the terminal to render again once the frame that gave it its
@@ -1823,7 +1793,9 @@ impl Term {
             transmitted: graphics::Transmitted::default(),
             plain_peak: 0,
             live_buf: Vec::new(),
+            live_pace: live_pace::LivePace::default(),
             picture_dir: None,
+            picture_refusal: None,
             focus_reports: false,
         })
     }

@@ -229,6 +229,18 @@ pub(crate) fn tmux_answer(run: &[u8]) -> TmuxAnswer {
     }
 }
 
+/// How many bytes the DA1 answer `run` opens with runs to, or `None` where
+/// it opens with none, whole.
+pub(crate) fn da1_answer_len(run: &[u8]) -> Option<usize> {
+    match answer_head(run, false) {
+        AnswerHead::Complete {
+            len,
+            kind: AnswerKind::Da1(_),
+        } => Some(len),
+        _ => None,
+    }
+}
+
 /// `known` plus what `answer`, one whole answer to a wrapped query, adds to
 /// it.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -250,7 +262,10 @@ const DCS_ANSWER_HEADS: [&[u8]; 3] = [b"\x1bP>|", b"\x1bP0$r", b"\x1bP1$r"];
 /// P to Y.
 const QUERY_XTVERSION: &[u8] = b"\x1b[>0q";
 
-const QUERY_DA1_FENCE: &[u8] = b"\x1b[c";
+/// DA1, which every terminal answers, behind every other question it was
+/// asked: the probe's fence, and the status question that times a live
+/// picture's bytes on their way to the terminal.
+pub(crate) const QUERY_DA1_FENCE: &[u8] = b"\x1b[c";
 
 mod picture_files;
 #[cfg(unix)]
@@ -260,6 +275,8 @@ pub(crate) use picture_files::PICTURE_FILE_MARK;
 #[cfg(test)]
 use picture_files::PICTURE_FILE_PIXEL;
 use picture_files::{local_picture_dir, picture_file_query, write_picture_file, PictureFile};
+#[cfg(unix)]
+pub(crate) use picture_files::{made_picture_dir, sweep_once};
 
 /// The SGR parameters [`QUERY_TRUECOLOR`] sets, as the DECRQSS reply must
 /// echo them back for the terminal to count as truecolor: a 24-bit
@@ -470,9 +487,10 @@ pub struct EnvHints {
     /// from a terminal named here as one that draws no placeholder cells
     /// shows no pictures.
     pub term_program: Option<String>,
-    /// The directory the temporary-file query writes its picture into, or
-    /// `None` where it is not asked: inside an ssh login, whose terminal
-    /// runs on another machine, and off unix.
+    /// The directory the temporary-file query writes its picture into, this
+    /// user's own under the system's temporary directory, or `None` where it
+    /// is not asked: inside an ssh login, whose terminal runs on another
+    /// machine, off unix, and where that directory could not be made safe.
     pub picture_dir: Option<std::path::PathBuf>,
     /// Whether `TMUX` and `TMUX_PANE` say view runs in a tmux pane, where
     /// the graphics queries also go out wrapped for tmux to pass on. A bare
@@ -495,12 +513,26 @@ impl EnvHints {
                 .into_iter()
                 .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty())),
             term_program: std::env::var("TERM_PROGRAM").ok(),
-            picture_dir: local_picture_dir(|name| std::env::var_os(name).is_some()),
+            picture_dir: local_picture_dir(|name| std::env::var_os(name).is_some())
+                .and_then(|temp| private_dir(&temp)),
             tmux: ["TMUX", "TMUX_PANE"]
                 .iter()
                 .all(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())),
         }
     }
+}
+
+/// This user's own folder for picture files under `temp`, or `None` where
+/// it could not be made safe, for the terminal to log why.
+#[cfg(unix)]
+fn private_dir(temp: &std::path::Path) -> Option<std::path::PathBuf> {
+    picture_files::private_picture_dir(temp).ok()
+}
+
+/// Off unix no picture is read from a file.
+#[cfg(not(unix))]
+fn private_dir(_temp: &std::path::Path) -> Option<std::path::PathBuf> {
+    None
 }
 
 /// A source of capability-probe reply bytes, abstracting the real terminal

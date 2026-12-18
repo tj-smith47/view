@@ -1547,6 +1547,12 @@ pub fn run(
         }
         let held = paint_gate::held(&model);
         paint_gate::pictures(term, &mut model, held);
+        if let Some(msg) = paint_gate::live_rate(term, &mut *input, &model) {
+            let stop = || engine_stop(engine);
+            if let Some(code) = step(&mut model, &executor, follow_ups, &mut state, stop, msg) {
+                return Ok((model, code, dvr));
+            }
+        }
         if model.dirty && !backlog && !held {
             let live = |term: &mut Term, model: &mut Model| {
                 // the three startup milestones a timeline needs and only this

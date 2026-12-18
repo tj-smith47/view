@@ -16,6 +16,10 @@ pub const LIVE_BASE64_BUDGET: u64 = 256 * 1024;
 /// RGBA that [`LIVE_BASE64_BUDGET`] holds once encoded.
 pub const MAX_LIVE_PIXELS: u64 = LIVE_BASE64_BUDGET / 4 * 3 / 4;
 
+/// The most frames a second a live picture is drawn at where the terminal
+/// reads each frame from a file on this machine.
+pub const LIVE_FILE_FPS: u32 = 30;
+
 /// `width` by `height` scaled down with its shape kept until it covers at
 /// most `max` pixels, each side at least one; a size within `max` comes
 /// back as it is.

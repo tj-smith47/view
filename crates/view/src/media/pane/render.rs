@@ -10,6 +10,7 @@
 //! paused picture is never lost to a full channel.
 
 use std::marker::PhantomData;
+use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -146,6 +147,16 @@ impl Pacer {
         }
     }
 
+    /// Holds frames to `fps` a second from here on, the next one counted
+    /// from the frame drawn last.
+    pub(super) fn retune(&mut self, fps: u32) {
+        let interval = Duration::from_secs(1) / fps.max(1);
+        if let Some(next) = self.next {
+            self.next = next.checked_sub(self.interval).map(|last| last + interval);
+        }
+        self.interval = interval;
+    }
+
     /// Notes that the frame just drawn was refused by the loop's channel,
     /// so it is drawn again once the cap allows.
     pub(super) fn refused(&mut self) {
@@ -247,7 +258,6 @@ pub(super) struct Renderer<'p> {
 /// What a render thread sends its frames as.
 pub(super) struct Job {
     pub(super) generation: u64,
-    pub(super) fps: u32,
     pub(super) shared: Arc<Shared>,
     pub(super) sink: Arc<Sink>,
 }
@@ -292,7 +302,6 @@ impl Drop for Renderer<'_> {
 fn draw(source: Source, job: Job, made: &mpsc::Sender<Result<(), String>>) {
     let Job {
         generation,
-        fps,
         shared,
         sink,
     } = job;
@@ -307,8 +316,14 @@ fn draw(source: Source, job: Job, made: &mpsc::Sender<Result<(), String>>) {
     let _ = made.send(Ok(()));
     let mut frames = Frames::new(view_native::image::fresh_id());
     let mut target = SwTarget::default();
+    let mut fps = shared.fps.load(Ordering::Relaxed);
     let mut pacer = Pacer::new(fps);
     loop {
+        let told = shared.fps.load(Ordering::Relaxed);
+        if told != fps {
+            fps = told;
+            pacer.retune(fps);
+        }
         let wakes = shared.picture.wait(pacer.wait(Instant::now()));
         if wakes.stop {
             break;

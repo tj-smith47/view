@@ -375,7 +375,7 @@ fn libmpv_video_frames_reach_the_loop() {
     assert!(colourful, "every frame was one colour");
 
     // 90 pixels is 360 bytes a row, which the renderer's 64-byte rows pad
-    run.resize((90, 40));
+    run.resize((90, 40), small.fps);
     let resized = frame("a frame at the new size", &mut |f| {
         (f.image.width, f.image.height) == (90, 40)
     });

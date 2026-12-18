@@ -443,9 +443,14 @@ fn frame_file_name(id: u32, seq: u64) -> String {
 }
 
 /// Writes `rgba` to a new file at `path`, readable by this user alone.
+///
+/// Whatever sits under the name is removed first and the file is created
+/// exclusively, so a symlink planted there is removed itself and never
+/// followed.
 fn write_frame_file(path: &Path, rgba: &[u8]) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(path);
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)?.write_all(rgba)
@@ -508,6 +513,25 @@ mod tests {
             .map(|layer| (layer.rect.width, layer.rect.height))
             .expect("the frame is not on screen");
         (image, area)
+    }
+
+    /// A frame file is this user's alone, and a symlink planted under its
+    /// name is replaced and never written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_file_is_private_and_follows_no_symlink() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = view_test_support::ScratchDir::new("live-frame-file").unwrap();
+        let target = scratch.path().join("target");
+        std::fs::write(&target, b"kept").unwrap();
+        let name = scratch.path().join(frame_file_name(7, 3));
+        std::os::unix::fs::symlink(&target, &name).unwrap();
+        write_frame_file(&name, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+        let meta = std::fs::symlink_metadata(&name).unwrap();
+        assert!(meta.file_type().is_file(), "{meta:?}");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&name).unwrap(), [1, 2, 3, 4]);
     }
 
     /// On each medium the frame the player draws at the size the model asks

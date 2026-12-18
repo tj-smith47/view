@@ -9,6 +9,7 @@
 //! cold. Startup only looks for its file ([`installed`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -376,6 +377,9 @@ struct Shared {
     /// The pixels frames are drawn at, `(0, 0)` while the tile is off
     /// screen, when each frame is taken undrawn.
     px: Mutex<(u32, u32)>,
+    /// The most frames a second the run sends, which the render thread
+    /// reads before each frame.
+    fps: AtomicU32,
     /// Wakes the render thread, once the run has one.
     picture: render::Signal,
 }
@@ -457,6 +461,7 @@ pub(crate) fn start(
     let (finished, done) = mpsc::channel();
     let shared = Arc::new(Shared {
         px: Mutex::new(video.px),
+        fps: AtomicU32::new(video.fps),
         ..Shared::default()
     });
     let worker = Arc::clone(&shared);
@@ -464,7 +469,6 @@ pub(crate) fn start(
     view_proc::spawn_thread("media-pane", move || {
         let run = Run {
             generation,
-            fps: video.fps,
             options,
             shared: &worker,
             sink: &sink,
@@ -508,14 +512,22 @@ impl PaneRun {
         }
     }
 
-    /// Tells the run the tile is now `px` pixels wide and high.
-    pub(crate) fn resize(&self, px: (u32, u32)) {
-        *self
-            .shared
-            .px
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = px;
-        self.shared.picture.redraw();
+    /// Tells the run the tile is now `px` pixels wide and high, and its
+    /// frames are held to `fps` a second. A frame rate alone draws nothing
+    /// again: the next frame the player has is held to it.
+    pub(crate) fn resize(&self, px: (u32, u32), fps: u32) {
+        self.shared.fps.store(fps, Ordering::Relaxed);
+        let moved = std::mem::replace(
+            &mut *self
+                .shared
+                .px
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            px,
+        ) != px;
+        if moved {
+            self.shared.picture.redraw();
+        }
     }
 
     /// Stops the run without waiting for its player to go.
@@ -610,9 +622,13 @@ impl PlayerSlot {
             }
             // a run this slot no longer holds is already stopped
             MediaCall::Stop { .. } => {}
-            MediaCall::Resize { generation, px } => {
+            MediaCall::Resize {
+                generation,
+                px,
+                fps,
+            } => {
                 if let Some(run) = held.as_ref().filter(|run| run.generation == generation) {
-                    run.resize(px);
+                    run.resize(px, fps);
                 }
             }
             // a kind of call this player does not know asks nothing of it
@@ -673,7 +689,6 @@ impl Drop for StopsThePlayer {
 /// What a run's worker plays with.
 struct Run<'a> {
     generation: u64,
-    fps: u32,
     options: PaneOptions,
     shared: &'a Arc<Shared>,
     sink: &'a Arc<Sink>,
@@ -772,7 +787,6 @@ fn play(run: &Run<'_>, paths: &[PathBuf], orders: &mpsc::Receiver<Order>) -> Opt
 fn show_pictures<'p>(run: &Run<'_>, player: &'p Player) -> Option<render::Renderer<'p>> {
     let job = render::Job {
         generation: run.generation,
-        fps: run.fps,
         shared: Arc::clone(run.shared),
         sink: Arc::clone(run.sink),
     };

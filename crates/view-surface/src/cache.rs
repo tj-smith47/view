@@ -114,7 +114,8 @@ impl Frame {
 ///   only when the UI goes on, and the frame that follows is what flips
 ///   `chrome_painted`, which is here), `stdin_relay` (an attach option
 ///   the session was started with), `open` and `media_pane_available`
-///   (read only when a path is opened, to sort it), `browser` (read only
+///   (read only when a path is opened, to sort it), `live_fps` (read only
+///   when a run is told its frame rate), `browser` (read only
 ///   when the browser tile is asked for), `pictures` (a picture
 ///   reaches a layer only through the overlay that shows it),
 ///   `tabline_follows_look` (it decides whether a look flip moves
