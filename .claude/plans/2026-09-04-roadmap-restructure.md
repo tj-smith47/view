@@ -464,6 +464,25 @@ code change).
 - *Next lever.* Measure a frame with one tile open against one without, then
   key the cache on the tile and media state the painters read.
 
+**Frames shown for an instant around a tile opening or a restart** (demo
+recordings 2026-12-18; 0 h spent).
+
+- *State.* Four moments put a frame on screen that a person can catch at ten
+  frames a second. A picture tile and a video tile each show their frame empty
+  once before the first picture is drawn. Opening a picture or a video with
+  `:e` shows the code window empty once before the tile appears, and closing a
+  video tile shows an empty window titled `view-media` once. After a restart
+  the layout leaves room for a window the config opens for three frames
+  before that window is drawn. Evidence: `docs/live-frames-wire-capture.md`
+  and the frame notes kept with the recordings.
+- *State, restart.* An engine restarted with swap files off, beside a swap
+  file the stopped engine left, lands in the engine's swap-file dialog under
+  a notice saying no swap file existed. It takes swap files turned off
+  between the two engines, which the tape did by setting the option late.
+- *Next lever.* Hold the paint of an opening tile until its first picture is
+  ready, bounded the way the close is; decide the swap question from the swap
+  file on disk as well as the option.
+
 ## Execution discipline (binding from S1 on)
 
 - **One streak per session.** The harness list carries only the active
