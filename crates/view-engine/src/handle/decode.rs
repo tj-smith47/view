@@ -200,6 +200,9 @@ fn decode_layout(params: &[Value]) -> Option<Msg> {
 /// tabpage's tiled windows as [`decode_layout`] reads them,
 /// `handed_back` the module names a late hand-back pass turned off, `open`
 /// the full path of a picture or a video nvim was asked to edit,
+/// `open_settled` that path once the window it was edited in shows its
+/// buffer again, read for its arrival alone, `native_window_closed` the
+/// window a close of view's ran on,
 /// `open_pattern_skipped` the `(event, pattern, group)` of an autocmd the
 /// hand-off could not match, and `float` the twelve positional fields
 /// [`decode_float_observed`] names.
@@ -254,6 +257,7 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
         "open" => Some(Msg::OpenHandedOver {
             path: std::path::PathBuf::from(first.as_str()?),
         }),
+        "open_settled" => Some(Msg::OpenSettled),
         "open_pattern_skipped" => Some(Msg::OpenPatternSkipped {
             event: first.as_str()?.to_owned(),
             pattern: rest.first()?.as_str()?.to_owned(),
@@ -306,6 +310,10 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
         // the window view opened for one of its own surfaces holding a
         // buffer view did not put there: the surface id and the window
         // taken, and one that names no surface decodes to nothing
+        // a close view asked for has run, whatever it did
+        "native_window_closed" => Some(Msg::NativeWindowClosed {
+            win: view_core::events::WinHandle(first.as_u64()?),
+        }),
         "native_window_taken" => Some(Msg::NativeWindowTaken {
             surface: view_core::native::geometry::NativeSurface::from_id(first.as_str()?)?,
             win: view_core::events::WinHandle(rest.first()?.as_u64()?),

@@ -1,11 +1,13 @@
 # Wire capture: a live-frames tile on kitty
 
 Captured live on 2026-12-17 against kitty 0.45.0 under Xvfb on Linux, with
-nvim 0.12.4 and the user's own config, at commit `905c06dc`. Source of truth
-for the bytes view writes to a terminal that shows pictures while a media
-tile plays frames: the probe that picks the medium, the placeholder cells,
-each frame's transmission and placement, and the delete when the tile
-closes. The writer is `crates/view-tui/src/terminal/graphics/live.rs`.
+nvim 0.12.4 and the user's own config, from a build of commit `2215ea76`
+with the change that holds a tile's paint until nvim has closed its window.
+Source of truth for the bytes view writes to a terminal that shows pictures
+while a media tile plays frames: the probe that picks the medium, the
+placeholder cells, each frame's transmission and placement, and the delete
+when the tile closes. The writer is
+`crates/view-tui/src/terminal/graphics/live.rs`.
 
 ## Capture method
 
@@ -21,7 +23,7 @@ Every byte view wrote was kept twice:
 
 - **kitty's dump.** `kitty --dump-bytes`, the bytes kitty parsed.
 - **script's log.** view ran under `script -q -f --log-out --log-timing`,
-  whose timing file stamps each write. The two files hold the same 203047
+  whose timing file stamps each write. The two files hold the same 179769
   bytes of view's output.
 
 Two files made from those logs sit beside this page:
@@ -44,7 +46,7 @@ file under `/tmp` whose name holds `tty-graphics-protocol`.
 ```
 \e_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\e\
 \e_Gi=32,s=1,v=1,a=q,t=t,f=24;<path>\e\
-  path = /tmp/view-tty-graphics-protocol-3185701-probe
+  path = /tmp/view-tty-graphics-protocol-25086-probe
 ```
 
 The session's log recorded both answers in time:
@@ -78,7 +80,7 @@ placeholder cells.
 ```
 \e[?2026h
 \e_Ga=t,f=32,s=918,v=980,i=1,t=t,q=2;<path>\e\
-  path = /tmp/view-tty-graphics-protocol-3185701-1-1
+  path = /tmp/view-tty-graphics-protocol-26977-1-1
 \e_Ga=p,U=1,i=1,p=8300,c=102,r=49,q=2\e\
 \e[?2026l
 ```
@@ -95,12 +97,12 @@ Empty synchronized blocks (`\e[?2026h\e[?2026l`) sit between some frames.
 
 ## Thirty frames a second
 
-script's timing file stamps 95 transmissions over 3.133 seconds:
+script's timing file stamps 94 transmissions over 3.097 seconds:
 
 ```
-transmissions 95 placements 95
-first 4.015s last 7.148s span 3.133s
-gap p50 33.5 ms p90 34.8 ms max 40.3 ms
+transmissions 94 placements 94
+first 3.923s last 7.021s span 3.097s
+gap p50 33.3 ms p90 35.0 ms max 37.4 ms
 rate 30.0 per second
 ```
 
@@ -118,9 +120,9 @@ image 1 and its placements, in a block of its own.
 ...
 ```
 
-The rest of that block draws the tile's window as an empty frame titled
-`view-media`, its filetype. The next block, 20 ms later, draws the Rust file
-at the full width. No placeholder cell is written after the delete.
+The rest of that block draws the Rust file at the full width: on its tenth
+row the frame's sides stand in columns 2 and 210 of 211. No placeholder
+cell is written after the delete.
 
 ## The medium on a slow start
 

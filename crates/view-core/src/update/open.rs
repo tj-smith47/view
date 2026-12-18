@@ -40,19 +40,26 @@ pub(super) fn open_paths(model: &mut Model, paths: Vec<PathBuf>) -> Vec<Effect> 
     dispatch(model, targets, OpenIn::Current)
 }
 
-/// Opens the picture or video the engine handed over. A path this session
-/// opens as text is dropped: the edit [`dispatch`] answers it with fires
-/// the hand-off again. A remote session opens everything as text, so a
-/// stray hand-off opens nothing.
+/// Opens the picture or video the engine handed over. A tile it opens holds
+/// paint over the redraw of the window the edit was made in until that
+/// window shows its own buffer again. A path this session opens as text is
+/// dropped: the edit [`dispatch`] answers it with fires the hand-off again.
+/// A remote session opens everything as text, so a stray hand-off opens
+/// nothing.
 pub(super) fn handed_over(model: &mut Model, path: PathBuf) -> Vec<Effect> {
     if open_kind(model, &path) == OpenKind::Text {
         return Vec::new();
     }
-    dispatch(
+    let mut effects = dispatch(
         model,
         vec![OpenTarget { path, line: None }],
         OpenIn::Current,
-    )
+    );
+    // a player lent the terminal draws over the window itself
+    if super::image::viewer(model).is_some() || super::media::media(model).is_some() {
+        effects.extend(super::tile_settle::hold_handed_over(model));
+    }
+    effects
 }
 
 /// The registration that hands nvim's own edit of a picture or a video to

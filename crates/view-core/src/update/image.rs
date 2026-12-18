@@ -270,6 +270,7 @@ pub(super) fn close_viewer(model: &mut Model) -> Vec<Effect> {
     let win = model.engine.grids().native_window(NativeSurface::Image);
     if let Some(win) = win {
         model.engine.grids_mut().release_native_window(win);
+        super::tile_settle::note_close(model, win);
     }
     if model.surfaces.pending_open(NativeSurface::Image) {
         // an open still in flight would claim a window this close no

@@ -1448,3 +1448,54 @@ fn a_run_with_no_sound_device_says_so_once() {
         [super::NO_SOUND_NOTICE, super::NO_SOUND_NOTICE]
     );
 }
+
+fn inputs(effects: &[Effect]) -> Vec<&str> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Rpc(RpcCall::Input { notation }) => Some(notation.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The tile's own `<Esc>` leaves at once where the user maps a sequence
+/// that begins with it (a common `<Esc><Esc>` that dismisses
+/// notifications), in either placement, and the key typed next goes where
+/// the keyboard went: to nvim once nvim has answered the leave from a
+/// window of its own.
+#[test]
+fn esc_leaves_at_once_where_a_mapping_begins_with_it() {
+    let mut m = focused_windowed_tile(&["a.flac"]);
+    m.submit_hold.learn_user_keys(
+        &["<Esc><Esc>".to_string()],
+        Some(crate::msg::DEFAULT_TIMEOUTLEN),
+    );
+    let effects = press(&mut m, "<Esc>");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::FocusPreviousWindow))),
+        "the <Esc> waited for a second key: {effects:?}"
+    );
+    assert!(media(&m).is_some(), "<Esc> closed a windowed tile");
+    let effects = press(&mut m, "O");
+    assert!(effects.is_empty(), "ahead of the leave: {effects:?}");
+    let effects = update(
+        &mut m,
+        Msg::WindowLeft {
+            win: Some(crate::events::WinHandle(1)),
+        },
+    );
+    assert_eq!(inputs(&effects), ["O"], "{effects:?}");
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Media(_))));
+
+    let (mut m, generation) = floating_tile();
+    m.submit_hold.learn_user_keys(
+        &["<Esc><Esc>".to_string()],
+        Some(crate::msg::DEFAULT_TIMEOUTLEN),
+    );
+    let effects = press(&mut m, "<Esc>");
+    assert!(stops(&effects, generation), "{effects:?}");
+    assert!(media(&m).is_none());
+}

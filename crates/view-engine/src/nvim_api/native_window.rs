@@ -407,7 +407,10 @@ return result"
 );
 
 /// The lua chunk [`EngineHandle::close_native_window`] runs inside nvim,
-/// taking the window handle as its single vararg.
+/// taking the window handle and view's channel as its varargs. Whatever
+/// the close did, refused or raised, it ends by telling that channel
+/// `native_window_closed` with the window handle, so view knows nvim has
+/// run it even when no `win_close` follows.
 ///
 /// Guarded for the reason
 /// [`SELECT_TAB_CHUNK`](super::buffers::SELECT_TAB_CHUNK) is: the window
@@ -472,7 +475,7 @@ return result"
 ///
 /// [`EngineHandle::close_native_window`]: super::EngineHandle::close_native_window
 pub(crate) const CLOSE_NATIVE_WINDOW_CHUNK: &str = concat!(
-    "local win = ...\n",
+    "local win, channel = ...\n",
     native_window_helpers!(),
     "\
 local ok, err = pcall(function()
@@ -542,7 +545,8 @@ local ok, err = pcall(function()
 end)
 if not ok then
   vim.api.nvim_echo({ { tostring(err), 'ErrorMsg' } }, true, {})
-end"
+end
+pcall(vim.rpcnotify, channel, 'view_bridge', 'native_window_closed', win)"
 );
 
 /// `put_rows(node, want)` sets each row under `node` that holds two or
@@ -3112,7 +3116,8 @@ impl super::EngineHandle {
 
     /// Closes a window view opened for a surface of its own. A notify on
     /// [`select_tab`](Self::select_tab)'s terms: the answer a caller wants
-    /// is the `win_close` nvim sends.
+    /// is the `win_close` nvim sends, and `Msg::NativeWindowClosed` once
+    /// the close has run whatever it did.
     ///
     /// # Errors
     ///
@@ -3123,7 +3128,7 @@ impl super::EngineHandle {
             "nvim_exec_lua",
             vec![
                 Value::from(CLOSE_NATIVE_WINDOW_CHUNK),
-                Value::Array(vec![Value::from(win)]),
+                Value::Array(vec![Value::from(win), Value::from(self.channel_id)]),
             ],
         )
     }
@@ -3522,12 +3527,20 @@ pub(crate) mod tests {
             .find("vim.api.nvim_echo({ { tostring(err), 'ErrorMsg' } }, true, {})")
             .expect("a refusal reaches the screen");
         assert!(
-            body < echo && CLOSE_NATIVE_WINDOW_CHUNK.matches("pcall(").count() == 3,
+            body < echo && CLOSE_NATIVE_WINDOW_CHUNK.matches("pcall(").count() == 4,
             "an arm outside the body's pcall reports its refusal to nvim's \
              log alone, which is where this chunk's errors are invisible, \
-             and the wipe and the augroup delete keep one each so a \
-             refusal there says nothing after a close the person watched \
-             succeed"
+             the wipe and the augroup delete keep one each so a refusal \
+             there says nothing after a close the person watched succeed, \
+             and the word to view that the close ran keeps one so a channel \
+             gone raises nothing"
+        );
+        let told = CLOSE_NATIVE_WINDOW_CHUNK
+            .rfind("pcall(vim.rpcnotify, channel, 'view_bridge', 'native_window_closed', win)")
+            .expect("the close tells view it ran");
+        assert!(
+            told > echo,
+            "the word that the close ran is skipped by a close that raised"
         );
         assert!(
             CLOSE_NATIVE_WINDOW_CHUNK

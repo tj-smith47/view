@@ -26,6 +26,7 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
             height,
         } => {
             let before = model.engine.grids().global().size();
+            super::tile_settle::note_grid_resize(model, GridId(grid));
             // clamp untrusted wire dimensions: a desynced or malformed
             // grid_resize must not allocate unboundedly, and a plain `as
             // u16` cast would silently truncate 65536 to 0
@@ -286,6 +287,8 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
                 model.submit_hold.forget_line();
             }
             effects.extend(model.settle_held(true));
+            super::tile_settle::note_flush(model);
+            model.submit_hold.leave_unflushed = false;
             effects
         }
         UiEvent::ModeInfoSet {

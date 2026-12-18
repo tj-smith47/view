@@ -467,6 +467,12 @@ const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[
     ),
     (
         "view/tests/media_pane.rs",
+        "esc_then_typing_in_a_windowed_tile_types_into_the_code_and_q_from_it_reflows",
+        "the engine's socket is in the runtime directory, a socket scratch of \
+         its own, and the home scratch holds config, state and the audio file",
+    ),
+    (
+        "view/tests/media_pane.rs",
         "played_saying_no_device",
         "the engine's socket is in the runtime directory, a socket scratch of \
          its own, and the home scratch holds config, state and the audio file",

@@ -20,8 +20,10 @@ reads its channel id from `nvim_get_api_info` and registers the chunk with
 that id and the patterns of both classes. It changes into a directory
 holding `A.txt` and `pic.png`, edits `A.txt`, then sends `nvim_command`
 with `edit pic.png` and keeps every byte it reads until the reply to that
-request. The last line is a read taken once nvim has run the callbacks the
-edit queued.
+request. It then asks nvim for the current buffer's name and the number
+of listed buffers, keeping the notifications that arrive ahead of that
+reply. The last line is that read, taken once nvim has run the callbacks
+the edit queued.
 
 The shipped chunk, verbatim `OPEN_HANDOFF_CHUNK`:
 
@@ -744,32 +746,38 @@ vim.api.nvim_create_autocmd('BufReadCmd', {
     leaving[buf] = { back = back, alt = alt }
     send('view_bridge', 'open', file)
     vim.schedule(function()
-      local shown = vim.api.nvim_win_is_valid(win)
-        and vim.api.nvim_win_get_buf(win) == buf
-      if shown and not made and valid_buf(back) then
-        vim.api.nvim_win_call(win, function()
-          vim.cmd('keepalt buffer ' .. back)
-        end)
-      end
-      leaving[buf] = nil
-      pcall(vim.api.nvim_buf_delete, buf, { force = true })
-      if shown and made then
-        if tabbed and tab and vim.api.nvim_tabpage_is_valid(tab) then
-          vim.api.nvim_set_current_tabpage(tab)
-        elseif vim.api.nvim_win_is_valid(home) then
-          vim.api.nvim_set_current_win(home)
+      local ok, err = pcall(function()
+        local shown = vim.api.nvim_win_is_valid(win)
+          and vim.api.nvim_win_get_buf(win) == buf
+        if shown and not made and valid_buf(back) then
+          vim.api.nvim_win_call(win, function()
+            vim.cmd('keepalt buffer ' .. back)
+          end)
         end
-      end
-      local here = vim.api.nvim_win_is_valid(home)
-        and vim.api.nvim_win_get_buf(home)
-      if here and alt == here then
-        alt = vim.b[here].view_open_alt
-      end
-      if here and valid_buf(alt) and alt ~= here then
-        vim.api.nvim_win_call(home, function()
-          vim.fn.setreg('#', alt)
-          vim.w.view_open_alt = alt
-        end)
+        leaving[buf] = nil
+        pcall(vim.api.nvim_buf_delete, buf, { force = true })
+        if shown and made then
+          if tabbed and tab and vim.api.nvim_tabpage_is_valid(tab) then
+            vim.api.nvim_set_current_tabpage(tab)
+          elseif vim.api.nvim_win_is_valid(home) then
+            vim.api.nvim_set_current_win(home)
+          end
+        end
+        local here = vim.api.nvim_win_is_valid(home)
+          and vim.api.nvim_win_get_buf(home)
+        if here and alt == here then
+          alt = vim.b[here].view_open_alt
+        end
+        if here and valid_buf(alt) and alt ~= here then
+          vim.api.nvim_win_call(home, function()
+            vim.fn.setreg('#', alt)
+            vim.w.view_open_alt = alt
+          end)
+        end
+      end)
+      send('view_bridge', 'open_settled', file)
+      if not ok then
+        error(err, 0)
       end
     end)
   end,
@@ -781,16 +789,21 @@ vim.api.nvim_create_autocmd('BufReadCmd', {
 ```
 channel 1
 register None
-RAW 9302ab766965775f62726964676592a46f70656ed9302f726f6f742f2e636c617564652f746d702f7335622f7431352f776972652f726f6f742d564761762f7069632e706e67940105c0c0
-MSG [2, 'view_bridge', ['open', '/root/.claude/tmp/s5b/t15/wire/root-VGav/pic.png']]
-MSG [1, 5, None, None]
+RAW 9302ab766965775f62726964676592a46f70656ed93c2f726f6f742f2e636c617564652f746d702f73372f6d656469612f6669782f68616e646f66662f726f6f742d3436373631706d762f7069632e706e67940104c0c0
+MSG [2, 'view_bridge', ['open', '/root/.claude/tmp/s7/media/fix/handoff/root-46761pmv/pic.png']]
+MSG [1, 4, None, None]
+MSG [2, 'view_bridge', ['open_settled', '/root/.claude/tmp/s7/media/fix/handoff/root-46761pmv/pic.png']]
 after ['A.txt', 1]
 ```
 
-- `RAW` is the bytes read off the channel, as hex. The decode test in
-  `crates/view-engine/src/handle.rs` reads them back.
-- The notification arrives ahead of the reply to the edit. Its params are
-  the event name and the file's full path.
+- `RAW` is the bytes read off the channel up to the reply to the edit, as
+  hex. The decode test in `crates/view-engine/src/handle.rs` reads them
+  back.
+- The `open` notification arrives ahead of the reply to the edit. Its
+  params are the event name and the file's full path.
+- The `open_settled` notification comes once the queued callback has put
+  the window's own buffer back, after the reply to the edit and ahead of
+  the reply to the next request. It carries the same full path.
 - Once the queued callbacks have run, the window shows `A.txt` again and
   one buffer is listed, so `pic.png` is gone from `:ls`.
 

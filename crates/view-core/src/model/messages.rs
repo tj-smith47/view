@@ -502,6 +502,18 @@ fn keep_within(items: &[(u8, usize)], budget: usize) -> Vec<bool> {
 }
 
 impl Messages {
+    /// The number the next message is stamped with.
+    pub(crate) const fn next_number(&self) -> u64 {
+        self.next_message_id
+    }
+
+    /// Whether an error came in stamped `from` or later.
+    pub(crate) fn error_since(&self, from: u64) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.id.0 >= from && matches!(entry.level, NoticeLevel::Error))
+    }
+
     /// Whether `other` holds the same stack, apart from the clock
     /// (`Self::set_now`) and the offset (`Self::set_utc_offset`) the
     /// runtime sets before every fold. Neither reaches a toast: the clock

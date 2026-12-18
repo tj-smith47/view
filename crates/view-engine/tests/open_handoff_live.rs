@@ -3149,3 +3149,71 @@ fn a_redirect_open_across_an_edit_receives_what_the_chunk_doc_names() {
     }
     reading.nothing_handed_over();
 }
+
+/// A typed edit of a picture reaches view as the hand-off, then nvim draws
+/// the window with the edited buffer before its queued callback puts the
+/// buffer it had back, and the callback says so once it has, with a flush
+/// behind it that draws the window with that buffer. The flush between the
+/// hand-off and the callback's word is the one view holds paint over.
+#[test]
+fn a_typed_edit_says_when_the_window_has_its_buffer_back() {
+    let root = scratch_root("settled");
+    let (engine, rx, pump) = spawn_with(
+        &root,
+        Some((true, true)),
+        view_engine::UI_EXT_OPTIONS,
+        (80, 24),
+    );
+    handed(&rx, QUIET);
+    let _ = pump.take_damage();
+    engine.handle.input(":edit pic.png<CR>").unwrap();
+    let mut seen = Vec::new();
+    while let Ok(msg) = rx.recv_timeout(view_test_support::host_deadline(QUIET)) {
+        match msg {
+            Msg::OpenHandedOver { .. } => seen.push("open"),
+            Msg::OpenSettled => seen.push("settled"),
+            Msg::RedrawReady
+                if pump
+                    .take_damage()
+                    .iter()
+                    .any(|e| matches!(e, UiEvent::Flush)) =>
+            {
+                seen.push("flush");
+            }
+            _ => {}
+        }
+    }
+    let at = |what: &str| seen.iter().position(|name| *name == what);
+    let (Some(open), Some(settled)) = (at("open"), at("settled")) else {
+        panic!("{seen:?}");
+    };
+    assert!(open < settled, "{seen:?}");
+    assert!(
+        seen[open..settled].contains(&"flush"),
+        "no frame drawn between the hand-off and the callback: {seen:?}"
+    );
+    assert!(
+        seen[settled..].contains(&"flush"),
+        "no frame drawn once the buffer is back: {seen:?}"
+    );
+    assert_eq!(shown(&engine), as_it_was());
+}
+
+/// The callback still says it is done when it raises on the way, here at
+/// the call that puts the window's buffer back.
+#[test]
+fn a_hand_off_callback_that_raises_still_says_it_is_done() {
+    let root = scratch_root("settled-raise");
+    let (engine, rx) = spawn(&root, true, true);
+    handed(&rx, QUIET);
+    engine
+        .handle
+        .command(":lua vim.api.nvim_win_call = function() error('raised') end")
+        .unwrap();
+    engine.handle.input(":edit pic.png<CR>").unwrap();
+    let mut settled = false;
+    while let Ok(msg) = rx.recv_timeout(view_test_support::host_deadline(QUIET)) {
+        settled |= matches!(msg, Msg::OpenSettled);
+    }
+    assert!(settled, "the callback raised and said nothing");
+}

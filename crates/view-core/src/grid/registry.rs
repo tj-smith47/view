@@ -377,6 +377,8 @@ pub struct GridRegistry {
     /// The window grids the cursor last stood in, newest first: the second
     /// is where nvim's `wincmd p` goes from the first.
     windows: [Option<GridId>; 2],
+    /// The windows nvim has yet to settle for a surface of view's own.
+    pub(crate) settle: super::settle::TileSettle,
 }
 
 /// A grid holding a size other than the one its last `grid_resize` named,
@@ -406,6 +408,7 @@ impl GridRegistry {
             announced: std::collections::HashMap::new(),
             left: None,
             windows: [None; 2],
+            settle: super::settle::TileSettle::default(),
         }
     }
 

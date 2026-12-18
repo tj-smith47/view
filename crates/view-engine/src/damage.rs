@@ -924,13 +924,15 @@ impl PumpShared {
             // row, escape wait or surface stale until the user acts
             Msg::ShowTablineChanged { .. }
             | Msg::EscapeTimeout(_)
-            | Msg::NativeWindowTaken { .. } => self.route_queued(msg),
+            | Msg::NativeWindowTaken { .. }
+            | Msg::NativeWindowClosed { .. } => self.route_queued(msg),
             // once per scheme switch, hand-off, skipped autocmd, failed
             // apply, launch settle or channel set back, and a layout report
             // sends nothing while the layout matches the last one sent
             Msg::ColorSchemeChanged { .. }
             | Msg::ColorSchemeMissing { .. }
             | Msg::OpenHandedOver { .. }
+            | Msg::OpenSettled
             | Msg::OpenPatternSkipped { .. }
             | Msg::EngineSettled { .. }
             | Msg::ChannelHeld { .. }

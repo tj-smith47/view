@@ -111,6 +111,8 @@ impl SubmitHold {
         self.armed_line.clear();
         self.armed_unshown = false;
         self.entering = None;
+        self.leaves_unanswered = 0;
+        self.leaving = false;
     }
 
     /// Whether `line` is the report of a timed-out line by its text.

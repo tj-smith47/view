@@ -778,6 +778,109 @@ fn a_windowed_tile_plays_on_through_a_typed_restart_and_detach() {
     );
 }
 
+/// `<Esc>` in a windowed tile, under a config mapping `<Esc><Esc>`, leaves
+/// for the code at once, and a line typed right behind it lands in the
+/// code.
+/// Back in the tile from the code, `q` closes it and the code takes the
+/// whole width back.
+#[cfg(target_os = "linux")]
+#[test]
+fn esc_then_typing_in_a_windowed_tile_types_into_the_code_and_q_from_it_reflows() {
+    use common::{view_command_with, wait_until};
+    use view_oracle::PtySession;
+    use view_test_support::reap::Stray;
+
+    if skipped() {
+        return;
+    }
+    let home = ScratchDir::new("media-esc").unwrap();
+    let runtime = ScratchDir::for_sockets("media-esc-run").unwrap();
+    tone(home.path(), "song.flac", "Song", 120);
+    let config = home.join("view.toml");
+    std::fs::write(&config, "[ui.surfaces.media]\nplacement = \"windowed\"\n").unwrap();
+    let init = home.join("init.lua");
+    std::fs::write(
+        &init,
+        "vim.keymap.set('n', '<Esc><Esc>', '<Cmd>echo \"twice\"<CR>')\n\
+         vim.api.nvim_create_autocmd('VimEnter', { once = true, callback = function()\n  \
+         vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'ESC MARKER' })\n  \
+         vim.bo.modified = false\nend })\n",
+    )
+    .unwrap();
+    let mut cmd = view_command_with(&home, &init, &["--config", config.to_str().unwrap()]);
+    cmd.env("XDG_RUNTIME_DIR", runtime.path());
+    without_sound(&mut cmd);
+    let servers = Stray::holding_dir(runtime.path());
+    let mut session = PtySession::spawn_configured(cmd, 120, 30).unwrap();
+    let shows = |session: &mut PtySession, text: &str| {
+        wait_until(session, BUDGET, |s| s.screen().contains(text))
+    };
+    assert!(shows(&mut session, "ESC MARKER"), "{}", session.screen());
+    let _ = servers.held();
+
+    session.send(b":e song.flac\r").unwrap();
+    assert!(
+        shows(&mut session, "vol 100%"),
+        "the tile never played:\n{}",
+        session.screen()
+    );
+    // wider than the half the code keeps beside the tile
+    let typed = format!("typed{}", "x".repeat(90));
+    session.send(b"\x1b").unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    session.send(format!("O{typed}\x1b").as_bytes()).unwrap();
+    assert!(
+        shows(&mut session, "typedxxx"),
+        "the line never reached the code:\n{}",
+        session.screen()
+    );
+    let screen = session.screen();
+    assert!(
+        !screen.contains("E21"),
+        "the keys reached the tile:\n{screen}"
+    );
+    assert!(screen.contains("vol 100%"), "the tile closed:\n{screen}");
+
+    // the tile's frame takes the accent and the caret goes once the
+    // keyboard is in the tile
+    let frame = |s: &vt100::Screen| {
+        let (rows, cols) = s.size();
+        (0..rows).find_map(|row| {
+            (cols / 2..cols).find_map(|col| {
+                s.cell(row, col)
+                    .filter(|cell| cell.contents() == "\u{256d}")
+                    .map(vt100::Cell::fgcolor)
+            })
+        })
+    };
+    let unfocused = session.with_screen(frame);
+    assert!(unfocused.is_some(), "no tile frame:\n{}", session.screen());
+    session.send(b"\x17l").unwrap();
+    assert!(
+        wait_until(&mut session, BUDGET, |s| s.with_screen(|screen| screen
+            .hide_cursor()
+            && frame(screen) != unfocused)),
+        "the keyboard never reached the tile:\n{}",
+        session.screen()
+    );
+    session.send(b"q").unwrap();
+    assert!(
+        wait_until(&mut session, BUDGET, |s| {
+            let screen = s.screen();
+            !screen.contains("vol 100%") && screen.contains(&typed)
+        }),
+        "the code did not take the width back:\n{}",
+        session.screen()
+    );
+
+    session.send(b":qa!\r").unwrap();
+    assert!(
+        session.wait_for_exit(host_deadline(BUDGET)).is_some(),
+        "view did not exit:\n{}",
+        session.screen()
+    );
+}
+
 /// The colours of every half-block cell on the screen, top to bottom.
 #[cfg(target_os = "linux")]
 fn half_blocks(screen: &vt100::Screen) -> Vec<(vt100::Color, vt100::Color)> {

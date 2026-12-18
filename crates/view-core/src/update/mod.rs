@@ -86,6 +86,7 @@ mod surface_conflict;
 pub(crate) mod surfaces;
 mod theme;
 mod thread_ends;
+mod tile_settle;
 mod toast_exit;
 mod tree_far;
 pub(crate) mod tree_keys;
@@ -267,6 +268,7 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
     effects.extend(fleet::open_held(model));
     fleet::note_front(model, front);
     hand_off::note_focus_hand_off(model, &mut effects);
+    tile_settle::note_update(model, &mut effects);
     image::close_unheld_hover(model);
     effects.extend(media::resize(model));
     effects.extend(browser::resize(model));
@@ -329,10 +331,13 @@ fn update_input(model: &mut Model, msg: Msg) -> Vec<Effect> {
 }
 
 /// Ends the standing hold and routes what it kept, behind a hold for a
-/// window being entered that the ended one stood in the way of.
+/// window being entered or a leave nvim has not answered that the ended one
+/// stood in the way of.
 fn release_held(model: &mut Model) -> Vec<Effect> {
     let held = model.submit_hold.take_held();
     let mut effects = crate::native::submit_hold::hold_for_window(model);
+    effects.extend(crate::native::submit_hold::hold_for_owed_leave(model));
+    effects.extend(model.submit_hold.take_deferred());
     for msg in held {
         effects.extend(update(model, msg));
     }
@@ -981,6 +986,8 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::OpenPaths { paths } => open::open_paths(model, paths),
         Msg::OpenHandedOver { path } => open::handed_over(model, path),
+        Msg::OpenSettled => tile_settle::open_settled(model),
+        Msg::TileSettleExpired { generation } => tile_settle::expired(model, generation),
         Msg::OpenPatternSkipped { .. } => Vec::new(),
         Msg::ExternalWritesDetected { paths } => on_external_writes_detected(model, paths),
         Msg::ConfirmExternalRemoval { path } => on_confirm_external_removal(model, path),
@@ -1042,10 +1049,12 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             generation,
             surface,
         } => surfaces::native_window_open_failed(model, generation, surface),
+        Msg::NativeWindowClosed { win } => tile_settle::close_ran(model, win),
         Msg::NativeWindowTaken { surface, win } => {
             surfaces::native_window_taken(model, surface, win)
         }
         Msg::WindowLeft { win } => {
+            model.submit_hold.note_leave_answered();
             model.engine.grids_mut().settle_hand_off(win);
             Vec::new()
         }

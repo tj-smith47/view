@@ -239,7 +239,8 @@ pub(super) fn resize(model: &mut Model) -> Option<Effect> {
 /// [`super::image::pane_chord`]). One of its keys that begins a key
 /// sequence nvim maps waits for the keys after it, and comes back to
 /// [`held_key`] when none follows: `<Space>` is pause here and the leader
-/// in most configs.
+/// in most configs. `<Esc>` never waits: it leaves at once, as it leaves
+/// every other surface.
 pub(super) fn media_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>> {
     let windowed = model.surfaces.windowed(NativeSurface::Media);
     if windowed && notation != "<Esc>" {
@@ -248,7 +249,9 @@ pub(super) fn media_key(model: &mut Model, notation: &str) -> Option<Vec<Effect>
         }
     }
     let action = action(notation)?;
-    if super::route::begins_a_sequence(model, notation) {
+    // a held `<Esc>` would leave only after the user's `'timeoutlen'`, or
+    // with the key that parted it sent behind the leave in one burst
+    if action != MediaAction::Leave && super::route::begins_a_sequence(model, notation) {
         return None;
     }
     Some(act(model, action, windowed))
@@ -312,6 +315,7 @@ fn release_window(model: &mut Model) -> Option<Effect> {
     let win = model.engine.grids().native_window(NativeSurface::Media);
     if let Some(win) = win {
         model.engine.grids_mut().release_native_window(win);
+        super::tile_settle::note_close(model, win);
     }
     if model.surfaces.pending_open(NativeSurface::Media) {
         // an open still in flight would claim a window this close no

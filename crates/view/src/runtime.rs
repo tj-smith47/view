@@ -49,6 +49,7 @@ use view_engine::stall::OutboxStallWatch;
 use view_tui::terminal::Term;
 
 mod executor;
+mod paint_gate;
 
 use executor::reprobe_unscheduled;
 pub use executor::{Executor, Flow};
@@ -1653,14 +1654,8 @@ pub fn run(
             let refused = dvr.poll(&mut model);
             run_in_wire_order(&executor, refused, false);
         }
-        // a lent terminal shows another program's screen, and a branch's
-        // replay shows the person nothing until nvim has run all of it
-        let held = view_tui::input::is_lent() || model.dvr.holds_paint();
-        term.park_pictures(held, Instant::now());
-        term.owe_built_pictures(&mut model);
-        if let Some(why) = term.take_picture_failure() {
-            crate::vlog::log("picture", &why);
-        }
+        let held = paint_gate::held(&model);
+        paint_gate::pictures(term, &mut model, held);
         if model.dirty && !backlog && !held {
             let live = |term: &mut Term, model: &mut Model| {
                 // the three startup milestones a timeline needs and only this
@@ -2008,10 +2003,11 @@ mod tests {
         );
     }
 
-    /// The loop paints and writes nothing while the terminal is lent or a
-    /// branch's replay drains, carries out every loan it is handed, keeps consuming its channel
-    /// while a player runs, and takes the terminal back when the player's
-    /// exit arrives. `run()` needs a real terminal, so the walk is over the
+    /// The loop paints and writes nothing while the terminal is lent, a
+    /// branch's replay drains or a tile settles, carries
+    /// out every loan it is handed, keeps consuming its channel while a
+    /// player runs, and takes the terminal back when the player's exit
+    /// arrives. `run()` needs a real terminal, so the walk is over the
     /// source.
     #[test]
     fn the_paint_gate_holds_while_lent() {
@@ -2021,13 +2017,17 @@ mod tests {
             .expect("the loop this walk is about");
         let (body, _) = rest.split_once("\n}").expect("the loop's own end");
         assert!(
-            body.contains("let held = view_tui::input::is_lent() || model.dvr.holds_paint();")
+            body.contains("let held = paint_gate::held(&model);")
                 && body.contains("if model.dirty && !backlog && !held {"),
-            "the loop paints over the screen of the program the terminal is \
-             lent to, or over a branch's replay before nvim has run it"
+            "the loop paints whatever `paint_gate::held` says: over the screen \
+             of the program the terminal is lent to, over a branch's replay \
+             before nvim has run it, or over a frame nvim drew while a tile \
+             settles"
         );
         assert!(
-            body.contains("term.park_pictures(held, Instant::now());"),
+            body.contains("paint_gate::pictures(term, &mut model, held);")
+                && include_str!("runtime/paint_gate.rs")
+                    .contains("term.park_pictures(held, Instant::now());"),
             "a picture timer that comes due while paint is held is written \
              by no pass, so the loop wakes for it at once, every pass"
         );

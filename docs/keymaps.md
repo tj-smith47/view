@@ -205,6 +205,10 @@ length, the title, the volume and the file's place in the list.
 Apart from `n`, `p` and `<Esc>`, the keys are mpv's own. `n` and `p` step
 through the list as they do in the picture viewer.
 
+A key of the player's that also starts a key sequence your config maps,
+such as `<Space>` as the leader, waits for the next key as nvim would.
+`<Esc>` acts at once.
+
 The player is a float by default. Under `[ui.surfaces.media]`,
 `placement = "windowed"` opens it in a window of its own, and the resize
 keys under [Resizing the sidebars](#resizing-the-sidebars) work there too.

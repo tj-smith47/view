@@ -95,3 +95,56 @@ pub(crate) fn hold_for_window(model: &mut Model) -> Vec<Effect> {
         },
     )
 }
+
+impl SubmitHold {
+    /// Notes a `ConfirmWindowLeave` going out, which nvim answers once
+    /// everything sent ahead of it has run.
+    pub(crate) fn note_leave_confirming(&mut self) {
+        self.leaves_unanswered = self.leaves_unanswered.saturating_add(1);
+    }
+
+    /// Keeps `effects`, keys an update sent behind a leave, to go out when
+    /// the hold that leave arms ends.
+    pub(crate) fn defer(&mut self, effects: Vec<Effect>) {
+        self.deferred.extend(effects);
+    }
+
+    /// The keys kept behind a leave, once no hold stands, marking them as
+    /// read in the window nvim moved to.
+    pub(crate) fn take_deferred(&mut self) -> Vec<Effect> {
+        if self.held.is_some() {
+            return Vec::new();
+        }
+        if !self.deferred.is_empty() {
+            self.leave_unflushed = true;
+        }
+        std::mem::take(&mut self.deferred)
+    }
+
+    /// Notes nvim's answer to the oldest `ConfirmWindowLeave` it owes.
+    pub(crate) fn note_leave_answered(&mut self) {
+        self.leaves_unanswered = self.leaves_unanswered.saturating_sub(1);
+    }
+}
+
+/// Holds the input behind a request that moves nvim's cursor to another
+/// window, or closes the window it is in, until nvim answers the
+/// `ConfirmWindowLeave` sent behind it, on [`arm`]'s bound. Where another
+/// hold stands the leave waits for it to end (see [`hold_for_owed_leave`]).
+pub(crate) fn hold_for_leave(model: &mut Model) -> Vec<Effect> {
+    if model.submit_hold.held.is_some() {
+        model.submit_hold.leaving = true;
+        return Vec::new();
+    }
+    arm(model, Armed::Leave)
+}
+
+/// Holds again, behind a leave that went out while the hold just ended
+/// stood, the keys that hold released, while nvim still owes its answer.
+pub(crate) fn hold_for_owed_leave(model: &mut Model) -> Vec<Effect> {
+    let hold = &mut model.submit_hold;
+    if hold.held.is_some() || !std::mem::take(&mut hold.leaving) || hold.leaves_unanswered == 0 {
+        return Vec::new();
+    }
+    arm(model, Armed::Leave)
+}

@@ -1090,6 +1090,11 @@ fn fold_keystroke(model: &mut Model, notation: &str, now: SpecStamp) {
         fold_invalidation(model);
         return;
     };
+    // a key a leave held is read in the window nvim moved to, which the
+    // cursor reaches only on the flush after the answer that released it
+    if model.submit_hold.leave_unflushed {
+        return;
+    }
     let registry = model.engine.grids();
     // `cursor_local` falls back to grid 1 when the pane holding the cursor
     // is hidden or gone, which suits painting a caret but not placing a

@@ -17,7 +17,11 @@ use crate::native::mappings::Rhs;
 /// Folds the window moves `effects` ask nvim for into the focus the next key
 /// reads: the first one made while a native window holds the keyboard hands
 /// the keyboard to nvim and asks nvim where its cursor ended up, and a
-/// request entering the window left takes the keyboard back.
+/// request entering the window left takes the keyboard back. A request that
+/// moves the cursor or closes the window it is in holds the keys behind it,
+/// those among `effects` and those typed later, until nvim answers where
+/// the cursor is, since nvim reads a key ahead of any request still waiting
+/// to run.
 pub(super) fn note_focus_hand_off(model: &mut Model, effects: &mut Vec<Effect>) {
     let mut confirm = false;
     for effect in effects.iter() {
@@ -37,17 +41,72 @@ pub(super) fn note_focus_hand_off(model: &mut Model, effects: &mut Vec<Effect>) 
             confirm = true;
         }
     }
+    // a confirmation already among the effects closes the leaves an update
+    // nested inside this one folded
+    let folded = effects
+        .iter()
+        .rposition(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave)))
+        .map_or(0, |at| at + 1);
+    let is_barrier =
+        |effect: &Effect| matches!(effect, Effect::Rpc(call) if moves_ahead_of_keys(model, call));
+    let barrier = effects[folded..].iter().position(is_barrier);
+    // the keys behind a leave a nested update folded are kept with it too
+    let first = effects.iter().position(is_barrier);
+    let mut behind = Vec::new();
+    if let Some(at) = first {
+        let mut next = at + 1;
+        while next < effects.len() {
+            if matches!(
+                effects[next],
+                Effect::Rpc(
+                    RpcCall::Input { .. } | RpcCall::InputMouse { .. } | RpcCall::Paste { .. }
+                )
+            ) {
+                behind.push(effects.remove(next));
+            } else {
+                next += 1;
+            }
+        }
+    }
     // behind everything else the update sends, so nvim answers once a key
     // passed on after the leave has moved the cursor too
-    if let Some(at) = effects
+    let moved = effects
         .iter()
         .position(|effect| matches!(effect, Effect::Rpc(RpcCall::ConfirmWindowLeave)))
-    {
-        confirm = true;
-        effects.remove(at);
-    }
-    if confirm {
+        .map(|at| effects.remove(at))
+        .is_some();
+    if confirm || moved || barrier.is_some() {
+        if !moved {
+            model.submit_hold.note_leave_confirming();
+        }
         effects.push(Effect::Rpc(RpcCall::ConfirmWindowLeave));
+    }
+    model.submit_hold.defer(behind);
+    if barrier.is_some() {
+        effects.extend(crate::native::submit_hold::hold_for_leave(model));
+    }
+}
+
+/// Whether `call` goes to nvim as a request that moves the cursor to
+/// another window, or closes the window the cursor is in, so a key sent
+/// behind it would be read first. A window command typed as keys is read
+/// in order with the keys behind it, and an entry into a surface's window
+/// holds them on its own (`submit_hold::hold_for_window`).
+fn moves_ahead_of_keys(model: &Model, call: &RpcCall) -> bool {
+    match call {
+        RpcCall::FocusPreviousWindow
+        | RpcCall::MoveWindowToTabpage { .. }
+        | RpcCall::SelectTab { .. }
+        | RpcCall::SelectBuffer { .. }
+        | RpcCall::ShowReport { .. } => true,
+        RpcCall::CloseNativeWindow { win } => {
+            let grids = model.engine.grids();
+            grids
+                .cursor_grid()
+                .and_then(|grid| grids.window_handle(grid))
+                .is_some_and(|cursor| cursor.0 == *win)
+        }
+        _ => false,
     }
 }
 
@@ -298,3 +357,6 @@ fn inputs(count: &str, keys: &[&str]) -> Vec<Effect> {
         notation: window_keys(count, keys).collect(),
     })]
 }
+
+#[cfg(test)]
+mod tests;

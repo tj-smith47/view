@@ -1714,3 +1714,30 @@ fn an_unknown_background_tells_the_page_nothing() {
     assert!(schemes(&press(&mut m, "j")).is_empty());
     assert_eq!(schemes(&update(&mut m, colors(0x101010))), [true]);
 }
+
+/// The tile's `<Esc>` leaves its window at once where the user maps a
+/// sequence that begins with it, and the key typed next goes to nvim once
+/// nvim has answered the leave.
+#[test]
+fn esc_leaves_the_tile_at_once_where_a_mapping_begins_with_it() {
+    let mut m = windowed();
+    m.submit_hold.learn_user_keys(
+        &["<Esc><Esc>".to_string()],
+        Some(crate::msg::DEFAULT_TIMEOUTLEN),
+    );
+    let effects = press(&mut m, "<Esc>");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::FocusPreviousWindow))),
+        "{effects:?}"
+    );
+    assert!(!reaches_nvim(&press(&mut m, "O")), "ahead of the leave");
+    let answered = update(
+        &mut m,
+        Msg::WindowLeft {
+            win: Some(crate::events::WinHandle(1)),
+        },
+    );
+    assert!(reaches_nvim(&answered), "{answered:?}");
+}

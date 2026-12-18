@@ -771,32 +771,38 @@ vim.api.nvim_create_autocmd('BufReadCmd', {
     leaving[buf] = { back = back, alt = alt }
     send('view_bridge', 'open', file)
     vim.schedule(function()
-      local shown = vim.api.nvim_win_is_valid(win)
-        and vim.api.nvim_win_get_buf(win) == buf
-      if shown and not made and valid_buf(back) then
-        vim.api.nvim_win_call(win, function()
-          vim.cmd('keepalt buffer ' .. back)
-        end)
-      end
-      leaving[buf] = nil
-      pcall(vim.api.nvim_buf_delete, buf, { force = true })
-      if shown and made then
-        if tabbed and tab and vim.api.nvim_tabpage_is_valid(tab) then
-          vim.api.nvim_set_current_tabpage(tab)
-        elseif vim.api.nvim_win_is_valid(home) then
-          vim.api.nvim_set_current_win(home)
+      local ok, err = pcall(function()
+        local shown = vim.api.nvim_win_is_valid(win)
+          and vim.api.nvim_win_get_buf(win) == buf
+        if shown and not made and valid_buf(back) then
+          vim.api.nvim_win_call(win, function()
+            vim.cmd('keepalt buffer ' .. back)
+          end)
         end
-      end
-      local here = vim.api.nvim_win_is_valid(home)
-        and vim.api.nvim_win_get_buf(home)
-      if here and alt == here then
-        alt = vim.b[here].view_open_alt
-      end
-      if here and valid_buf(alt) and alt ~= here then
-        vim.api.nvim_win_call(home, function()
-          vim.fn.setreg('#', alt)
-          vim.w.view_open_alt = alt
-        end)
+        leaving[buf] = nil
+        pcall(vim.api.nvim_buf_delete, buf, { force = true })
+        if shown and made then
+          if tabbed and tab and vim.api.nvim_tabpage_is_valid(tab) then
+            vim.api.nvim_set_current_tabpage(tab)
+          elseif vim.api.nvim_win_is_valid(home) then
+            vim.api.nvim_set_current_win(home)
+          end
+        end
+        local here = vim.api.nvim_win_is_valid(home)
+          and vim.api.nvim_win_get_buf(home)
+        if here and alt == here then
+          alt = vim.b[here].view_open_alt
+        end
+        if here and valid_buf(alt) and alt ~= here then
+          vim.api.nvim_win_call(home, function()
+            vim.fn.setreg('#', alt)
+            vim.w.view_open_alt = alt
+          end)
+        end
+      end)
+      send('view_bridge', 'open_settled', file)
+      if not ok then
+        error(err, 0)
       end
     end)
   end,

@@ -47,7 +47,9 @@ pub(crate) use user_run::canonical_typed;
 
 use commands::names_view;
 use line_report::{same_line, submitted_line, TYPES_TEXT};
-pub(crate) use open::{hold_for_open, hold_for_window, released_by_open};
+pub(crate) use open::{
+    hold_for_leave, hold_for_open, hold_for_owed_leave, hold_for_window, released_by_open,
+};
 
 use crate::events::UiEvent;
 use crate::model::{CmdlineState, Model};
@@ -102,6 +104,11 @@ enum Armed {
         /// within it for any other window.
         answered: Option<Option<NativeSurface>>,
     },
+    /// A request that moves nvim's cursor to another window or closes the
+    /// window it is in. A key typed behind it goes to nvim as
+    /// `nvim_input`, which nvim reads ahead of the request, so it waits for
+    /// nvim's answer to the `ConfirmWindowLeave` sent behind the request.
+    Leave,
 }
 
 /// What view knows of a `:` command line it has sent the engine.
@@ -331,6 +338,17 @@ pub struct SubmitHold {
     /// The surface whose window an open is entering while another hold
     /// stands, which the keys that hold releases wait for in turn.
     entering: Option<NativeSurface>,
+    /// The `ConfirmWindowLeave` requests nvim has not answered yet.
+    leaves_unanswered: u32,
+    /// Whether a leave went out while another hold stood, so the keys that
+    /// hold releases wait for nvim's answer to it in turn.
+    leaving: bool,
+    /// Keys an update sent behind a leave, kept until the hold it arms
+    /// ends.
+    deferred: Vec<Effect>,
+    /// Whether keys a leave held went out since nvim's last flush, which
+    /// may still show the cursor in the window left.
+    pub(crate) leave_unflushed: bool,
     /// The line a command hold waits for nvim to report.
     armed_line: String,
     /// Whether nvim had not shown that line open by its `<CR>`, so its `:`
@@ -956,8 +974,10 @@ impl SubmitHold {
     /// answers a key sent at or after the `<CR>`, even in the one batch
     /// that answered the `<CR>` too soon to settle the hold. A hold an open
     /// armed ends on its bound here, and
-    /// otherwise as [`released_by_open`] states. Every hold ends when the
-    /// engine is replaced, since the old one answers nothing more.
+    /// otherwise as [`released_by_open`] states. A hold a leave armed ends
+    /// on nvim's answer to the last `ConfirmWindowLeave` still owed, which
+    /// nvim runs behind the leave. Every hold ends when the engine is
+    /// replaced, since the old one answers nothing more.
     ///
     /// A report of another text ends a command hold too where it names a
     /// view command and no line kept unreported is owed before it, since
@@ -982,6 +1002,7 @@ impl SubmitHold {
                         || names_view(line) && !self.owes_unreported())
             }
             Msg::SubmitHoldExpired { generation } => *generation == self.generation,
+            Msg::WindowLeft { .. } => *armed == Armed::Leave && self.leaves_unanswered <= 1,
             Msg::SubmitHoldSettle { generation } => {
                 *armed == Armed::Command
                     && *generation == self.generation
@@ -1011,7 +1032,7 @@ impl SubmitHold {
                             || self.armed_unshown
                                 && self.settled_out_of_normal(reads(&|m| TYPES_TEXT.contains(&m)))
                     }
-                    Armed::Open { .. } => false,
+                    Armed::Open { .. } | Armed::Leave => false,
                 }
             }
             _ => false,
@@ -1058,6 +1079,9 @@ impl SubmitHold {
     /// a later invocation is never logged with them.
     pub fn take_held(&mut self) -> Vec<Msg> {
         let _ = self.log.take_invoked();
+        if matches!(self.held, Some((Armed::Leave, ref held)) if !held.is_empty()) {
+            self.leave_unflushed = true;
+        }
         self.held.take().map(|(_, held)| held).unwrap_or_default()
     }
 

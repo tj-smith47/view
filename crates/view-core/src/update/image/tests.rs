@@ -273,10 +273,19 @@ fn a_windowed_viewer_escape_returns_to_the_previous_window() {
         "{effects:?}"
     );
     assert!(viewer(&m).is_some(), "<Esc> closed a windowed viewer");
-    // a key behind the `<Esc>` is nvim's, and the viewer's own keys come
-    // back once the cursor is in its window again
+    // a key behind the `<Esc>` is nvim's once nvim has answered the
+    // leave, and the viewer's own keys come back once the cursor is in its
+    // window again
+    assert!(press(&mut m, "n").is_empty());
+    let answered = update(
+        &mut m,
+        Msg::WindowLeft {
+            win: Some(WinHandle(1)),
+        },
+    );
     assert!(
-        matches!(&press(&mut m, "n")[..], [Effect::Rpc(RpcCall::Input { notation })] if notation == "n")
+        matches!(&answered[..], [Effect::Rpc(RpcCall::Input { notation })] if notation == "n"),
+        "{answered:?}"
     );
     let _ = update(
         &mut m,
@@ -1163,4 +1172,34 @@ fn a_branch_a_connect_or_a_detach_closes_a_windowed_viewer() {
         };
         assert!(viewer(&m).is_none(), "{leave:?}");
     }
+}
+
+/// The viewer's `<Esc>` leaves its window at once where the user maps a
+/// sequence that begins with it, and the key typed next goes to nvim once
+/// nvim has answered the leave.
+#[test]
+fn esc_leaves_the_viewer_at_once_where_a_mapping_begins_with_it() {
+    let mut m = focused_windowed_viewer(&["a.png", "b.png"]);
+    m.submit_hold.learn_user_keys(
+        &["<Esc><Esc>".to_string()],
+        Some(crate::msg::DEFAULT_TIMEOUTLEN),
+    );
+    let effects = press(&mut m, "<Esc>");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Rpc(RpcCall::FocusPreviousWindow))),
+        "{effects:?}"
+    );
+    assert!(press(&mut m, "O").is_empty(), "ahead of the leave");
+    let answered = update(
+        &mut m,
+        Msg::WindowLeft {
+            win: Some(WinHandle(1)),
+        },
+    );
+    assert!(
+        matches!(&answered[..], [Effect::Rpc(RpcCall::Input { notation })] if notation == "O"),
+        "{answered:?}"
+    );
 }

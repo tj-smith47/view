@@ -5,6 +5,7 @@
 //! [`registry`] addresses many of them by the id nvim gives each one.
 
 pub mod registry;
+pub(crate) mod settle;
 
 /// A single grid cell: display text and the highlight group it was painted with.
 #[derive(Debug, PartialEq, Eq)]

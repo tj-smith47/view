@@ -518,6 +518,7 @@ pub(super) fn fold_replayed(
 /// screen with none of them open.
 pub(super) fn close_view_surfaces(model: &mut Model) -> Vec<Effect> {
     let _ = model.submit_hold.take_held();
+    let _ = model.submit_hold.take_deferred();
     let mut effects = Vec::new();
     if model.close_tree() {
         effects.push(Effect::TreeClose);

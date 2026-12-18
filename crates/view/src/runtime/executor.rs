@@ -973,6 +973,10 @@ impl<E: EngineOps> Executor<E> {
                 self.one_shot(after, Msg::LayoutHoldExpired { generation });
                 Flow::Continue
             }
+            Effect::ScheduleTileSettle { after, generation } => {
+                self.one_shot(after, Msg::TileSettleExpired { generation });
+                Flow::Continue
+            }
             // the same timer thread, and the degrade `msg.rs` states
             Effect::ScheduleChordHold { after, generation } => {
                 self.one_shot(after, Msg::ChordHoldExpired { generation });

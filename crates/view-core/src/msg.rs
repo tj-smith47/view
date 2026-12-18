@@ -651,6 +651,12 @@ pub enum Msg {
     LayoutHoldExpired {
         generation: u64,
     },
+    /// The bound on paint held while a tile's window settles elapsed
+    /// ([`Effect::ScheduleTileSettle`]). Paints again when `generation` is
+    /// still the hold's.
+    TileSettleExpired {
+        generation: u64,
+    },
     /// The bound on held input elapsed ([`Effect::ScheduleChordHold`]): input
     /// that could begin a key not yet registered, and everything typed
     /// behind it. Arms the bound again while the
@@ -983,6 +989,13 @@ pub enum Msg {
         /// The surface whose open failed.
         surface: crate::native::geometry::NativeSurface,
     },
+    /// nvim has run a close of one of view's own windows
+    /// ([`RpcCall::CloseNativeWindow`]), whether it closed the window or
+    /// left it standing.
+    NativeWindowClosed {
+        /// The window the close named.
+        win: crate::events::WinHandle,
+    },
     /// A window view opened for a surface of its own now holds something
     /// else: nvim put a buffer there (a plugin autocommand, a quickfix
     /// jump, `:edit` typed inside it), and the window is the person's from
@@ -1241,6 +1254,10 @@ pub enum Msg {
     OpenHandedOver {
         path: std::path::PathBuf,
     },
+    /// nvim has put back the buffer of the window an edit it handed over
+    /// ([`Msg::OpenHandedOver`]) was made in. The redraw that shows it
+    /// follows.
+    OpenSettled,
     /// A pattern of another group's autocmd that the hand-off
     /// ([`RpcCall::RegisterOpenHandoff`]) cannot compile, and so leaves out
     /// of the plugins that keep a picture or a video in nvim. Sent once per
@@ -1742,6 +1759,15 @@ pub enum Effect {
     /// same timer thread as [`Effect::ScheduleStartupHold`]. Dropped, the
     /// layout is held until the replacement's own windows settle.
     ScheduleLayoutHold {
+        after: Duration,
+        generation: u64,
+    },
+    /// Arms the bound on paint held while a tile's window settles: after
+    /// `after` the timer worker sends [`Msg::TileSettleExpired`] carrying
+    /// `generation`. The same timer thread as
+    /// [`Effect::ScheduleStartupHold`]. Dropped, paint waits for nvim's
+    /// answer however long it takes.
+    ScheduleTileSettle {
         after: Duration,
         generation: u64,
     },

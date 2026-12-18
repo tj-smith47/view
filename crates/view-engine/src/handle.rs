@@ -4412,6 +4412,12 @@ pub(crate) mod tests {
             ),
             ("settled", v(&[s("settled"), s(10), s(false)]), true),
             ("open", v(&[s("open"), s("/a.png")]), true),
+            ("open_settled", v(&[s("open_settled"), s("/a.png")]), true),
+            (
+                "native_window_closed",
+                v(&[s("native_window_closed"), s(1000)]),
+                true,
+            ),
             (
                 "open_pattern_skipped",
                 v(&[s("open_pattern_skipped"), s("BufWinEnter"), s("["), s("g")]),
@@ -4571,8 +4577,9 @@ pub(crate) mod tests {
     /// bytes read off the channel.
     #[test]
     fn a_captured_bridge_open_event_decodes_to_the_path_it_names() {
-        const CAPTURED: &str = "9302ab766965775f62726964676592a46f70656ed9302f726f6f742f2e\
-            636c617564652f746d702f7335622f7431352f776972652f726f6f742d564761762f7069632e706e67";
+        const CAPTURED: &str = "9302ab766965775f62726964676592a46f70656ed93c2f726f6f742f2e\
+            636c617564652f746d702f73372f6d656469612f6669782f68616e646f66662f\
+            726f6f742d3436373631706d762f7069632e706e67";
         let bytes: Vec<u8> = (0..CAPTURED.len())
             .step_by(2)
             .map(|at| u8::from_str_radix(&CAPTURED[at..at + 2], 16).unwrap())
@@ -4591,7 +4598,7 @@ pub(crate) mod tests {
                 &decoded,
                 Some(Msg::OpenHandedOver { path })
                     if path == std::path::Path::new(
-                        "/root/.claude/tmp/s5b/t15/wire/root-VGav/pic.png"
+                        "/root/.claude/tmp/s7/media/fix/handoff/root-46761pmv/pic.png"
                     )
             ),
             "got {decoded:?}"
