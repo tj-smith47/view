@@ -5,13 +5,17 @@
 # either one, with nothing to say the other exists
 # (view-oracle's shell_guards.rs, no_two_scripts_define_the_same_function_body).
 #
-# Sourced, never executed. The caller defines SOCKET before sourcing this
-# file; the trap armed at the bottom is what pairs record_gif's mktemp
+# Sourced, never executed. A tmux capture defines SOCKET before sourcing
+# this file, and a pixel tape (pixels.sh) runs no tmux and defines none;
+# the trap armed at the bottom is what pairs record_gif's mktemp
 # with its removal (check-style.sh's check_temp_traps reads both from the
 # same file), so a caller never arms its own.
 cleanup() {
-  editor_pid=$(tmux -L "$SOCKET" list-panes -a -F '#{pane_pid}' 2>/dev/null | head -1) || editor_pid=
-  tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  editor_pid=
+  if [ -n "${SOCKET:-}" ]; then
+    editor_pid=$(tmux -L "$SOCKET" list-panes -a -F '#{pane_pid}' 2>/dev/null | head -1) || editor_pid=
+    tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  fi
   if [ -n "${TAPE:-}" ]; then
     rm -f -- "$TAPE"
   fi
@@ -71,7 +75,7 @@ new_cap_session() {
 # The tape sets a Nerd Font because vhs's bundled font has no icon
 # glyphs, and every tree icon, pill separator and statusline symbol under
 # a person's config recorded as a box. RECORD_GIF_FONT names another
-# family; the cell constants below hold for the default only. The tape
+# family; the cell constants in tape_canvas hold for the default only. The tape
 # sets Padding 0, so the gif is the terminal with no blank rim around it,
 # and at FontSize 14 in that font vhs 0.11.0's grid then measures out to
 # `cols = floor((Width - 25) / 9)` and `rows = floor((Height - 10) / 18)`:
@@ -133,30 +137,10 @@ Sleep ${seconds}s"}
       "needs tmux 3.7 or later" >&2
     return 2
   fi
-  font=${RECORD_GIF_FONT:-JetBrainsMono Nerd Font}
-  command -v fc-list >/dev/null 2>&1 || {
-    echo "record_gif: fc-list is not on PATH, so the tape font cannot be" \
-      "checked (install fontconfig)" >&2
-    return 2
-  }
-  # vhs draws in a headless browser that falls back to its bundled font
-  # without a word, so a missing family is caught before the recording
-  if [ -z "$(fc-list "$font" family 2>/dev/null)" ]; then
-    echo "record_gif: font \"$font\" is not installed (fc-list lists no" \
-      "such family). Install JetBrainsMono Nerd Font: brew install --cask" \
-      "font-jetbrains-mono-nerd-font, or JetBrainsMono.zip from" \
-      "github.com/ryanoasis/nerd-fonts/releases unpacked into" \
-      "$HOME/.local/share/fonts and fc-cache -f" >&2
-    return 2
-  fi
-  cell_w=9
-  cell_h=18
-  pad_w=25
-  pad_h=10
-  margin_cols=2
-  margin_rows=1
-  width=$(( (cols + margin_cols) * cell_w + pad_w ))
-  height=$(( (rows + margin_rows) * cell_h + pad_h ))
+  font=$(tape_font record_gif) || return 2
+  tape_canvas "$cols" "$rows"
+  width=$CANVAS_WIDTH
+  height=$CANVAS_HEIGHT
   if [ -n "$out" ]; then
     mkdir -p -- "$(dirname -- "$out")"
   fi
@@ -190,6 +174,43 @@ Sleep ${seconds}s"}
   TAPE=
 }
 
+# WHY: a recorder that falls back to another font draws every tree icon,
+# pill separator and statusline symbol as a box without a word, so a
+# missing family is caught before the recording. Prints the family, or
+# fails naming CALLER. Usage: tape_font CALLER
+tape_font() {
+  font=${RECORD_GIF_FONT:-JetBrainsMono Nerd Font}
+  command -v fc-list >/dev/null 2>&1 || {
+    echo "$1: fc-list is not on PATH, so the tape font cannot be" \
+      "checked (install fontconfig)" >&2
+    return 2
+  }
+  if [ -z "$(fc-list "$font" family 2>/dev/null)" ]; then
+    echo "$1: font \"$font\" is not installed (fc-list lists no" \
+      "such family). Install JetBrainsMono Nerd Font: brew install --cask" \
+      "font-jetbrains-mono-nerd-font, or JetBrainsMono.zip from" \
+      "github.com/ryanoasis/nerd-fonts/releases unpacked into" \
+      "$HOME/.local/share/fonts and fc-cache -f" >&2
+    return 2
+  fi
+  printf '%s' "$font"
+}
+
+# WHY: every gif beside the README is drawn on the canvas record_gif sizes
+# for a tmux session of COLS by ROWS, so the pixel tapes take the same one
+# and the pictures line up on the page. Sets CANVAS_WIDTH and
+# CANVAS_HEIGHT. Usage: tape_canvas COLS ROWS
+tape_canvas() {
+  cell_w=9
+  cell_h=18
+  pad_w=25
+  pad_h=10
+  margin_cols=2
+  margin_rows=1
+  CANVAS_WIDTH=$(( ($1 + margin_cols) * cell_w + pad_w ))
+  CANVAS_HEIGHT=$(( ($2 + margin_rows) * cell_h + pad_h ))
+}
+
 # WHY: a still shows one scene the driver builds after the editor has
 # settled, and how long that takes depends on the config and the agent, so
 # the frame is taken when the driver raises the settled mark a second
@@ -220,42 +241,48 @@ wait_for_recorder() {
 # WHY: the user's config opens nvim-tree on every start, a moment after
 # its plugins load, and a tape shows the files it opened, or view's own
 # tree, and never a sidebar its subject did not ask for. The config is
-# left as it is; the tree is closed once it is on the pane, or after the
-# wait ends with no tree shown, and either way before the tape shows.
-# Usage: close_config_tree SOCKET
-close_config_tree() {
+# left as it is; the tree is closed once it is on the screen, or after
+# the wait ends with no tree shown, and either way before the tape shows.
+# READER is a screen reader as tmux_screen below describes, so a tmux
+# tape and a pixel tape close the tree the same way.
+# Usage: close_tree_on READER
+close_tree_on() {
   tenths=0
   while [ "$tenths" -lt 50 ]; do
-    case "$(tmux -L "$1" capture-pane -p -t cap)" in
+    case "$("$1" plain)" in
       (*NvimTree*) break ;;
     esac
     sleep 0.1
     tenths=$((tenths + 1))
   done
-  tmux -L "$1" send-keys -t cap ':silent! NvimTreeClose' Enter
+  "$1" command ':silent! NvimTreeClose'
+}
+
+# Usage: close_config_tree SOCKET
+close_config_tree() {
+  SCREEN_SOCKET=$1
+  close_tree_on tmux_screen
 }
 
 # WHY: the start of a tape takes as long as the editor, the config and an
 # ssh connection take that day, so the recording shows from a condition
-# and never from a clock. The pane is read at the recording's frame rate:
-# a launch notice is dismissed as it appears (a first launch under a
+# and never from a clock. The screen is read at the recording's frame
+# rate: a launch notice is dismissed as it appears (a first launch under a
 # config leaves a "your config also draws ..." notice standing, and the
 # next takes the top slot once the one ahead has cleared), and the editor
-# is settled once the pane, colours included, has held still for a
-# second with TEXT on it when TEXT is given. Then the mark record_gif's
-# tape waits for is flashed on tmux's message line, and this returns once
-# the mark has cleared, at the moment the tape shows. A pane that never
-# settles fails here by name, and the recorder fails after it.
-# Usage: show_when_settled SOCKET [TEXT]
-show_when_settled() {
+# is settled once the screen, colours included, has held still for a
+# second with TEXT on it when TEXT is given. READER is a screen reader as
+# tmux_screen below describes. Status 1 when the screen never settles.
+# Usage: settle_on READER [TEXT]
+settle_on() {
   last=
   still=0
   tenths=0
   while [ "$tenths" -lt "$SETTLE_CEILING_TENTHS" ]; do
-    pane=$(tmux -L "$1" capture-pane -p -t cap) || pane=
+    pane=$("$1" plain) || pane=
     case "$pane" in
       (*'which view owns'*|*'gives it back'*|*'give them back'*)
-        tmux -L "$1" send-keys -t cap ':View notifications dismiss' Enter
+        "$1" command ':View notifications dismiss'
         sleep 0.8
         tenths=$((tenths + 8))
         still=0
@@ -263,7 +290,7 @@ show_when_settled() {
         continue
         ;;
     esac
-    styled=$(tmux -L "$1" capture-pane -p -e -t cap) || styled=
+    styled=$("$1" styled) || styled=
     case "$pane" in
       (*"${2:-}"*)
         if [ -n "$styled" ] && [ "$styled" = "$last" ]; then
@@ -275,14 +302,40 @@ show_when_settled() {
       (*) still=0 ;;
     esac
     if [ "$still" -ge 10 ]; then
-      tmux -L "$1" display-message -d "$SETTLED_MARK_SHOWN_MS" "$SETTLED_MARK"
-      sleep "$(awk -v ms="$SETTLED_MARK_CLEARS_MS" 'BEGIN { print ms / 1000 }')"
       return 0
     fi
     last=$styled
     sleep 0.1
     tenths=$((tenths + 1))
   done
+  return 1
+}
+
+# WHY: the tmux tapes and the pixel tapes read their screens through
+# different programs, so the waits above take a reader. `plain` prints the
+# screen's text, `styled` the same with its colours, and `command TEXT`
+# runs TEXT as an editor command line. This one reads the capture session
+# on $SCREEN_SOCKET. Usage: tmux_screen plain|styled|command TEXT
+tmux_screen() {
+  case "$1" in
+    (plain) tmux -L "$SCREEN_SOCKET" capture-pane -p -t cap ;;
+    (styled) tmux -L "$SCREEN_SOCKET" capture-pane -p -e -t cap ;;
+    (command) tmux -L "$SCREEN_SOCKET" send-keys -t cap "$2" Enter ;;
+  esac
+}
+
+# WHY: once the editor has settled, the mark record_gif's tape waits for is
+# flashed on tmux's message line, and this returns once the mark has
+# cleared, at the moment the tape shows. A pane that never settles fails
+# here by name, and the recorder fails after it.
+# Usage: show_when_settled SOCKET [TEXT]
+show_when_settled() {
+  SCREEN_SOCKET=$1
+  if settle_on tmux_screen "${2:-}"; then
+    tmux -L "$1" display-message -d "$SETTLED_MARK_SHOWN_MS" "$SETTLED_MARK"
+    sleep "$(awk -v ms="$SETTLED_MARK_CLEARS_MS" 'BEGIN { print ms / 1000 }')"
+    return 0
+  fi
   echo "show_when_settled: the pane on socket $1 did not hold still" \
     "${2:+with \"$2\" on it }for a second within" \
     "$((SETTLE_CEILING_TENTHS / 10)) s, so the tape has no settled editor" \
@@ -317,6 +370,14 @@ tape_body_opens_on_show() {
 # read it.
 # shellcheck disable=SC2034
 QUIET_LAZY='lua vim.api.nvim_create_autocmd("User", { pattern = "LazyDone", once = true, callback = function() require("lazy.core.config").options.checker.notify = false end })'
+
+# WHY: nvim-cmp opens its menu over the command line and over a line typed
+# in insert mode, and a tape that types shows that menu standing over the
+# text it typed. A tape hands view this as `--cmd "$NO_CMP"` the way it
+# hands QUIET_LAZY, and a config without nvim-cmp is left as it is. The
+# tape scripts that source this file read it.
+# shellcheck disable=SC2034
+NO_CMP='lua vim.api.nvim_create_autocmd("User", { pattern = "VeryLazy", once = true, callback = function() pcall(function() require("cmp").setup({ enabled = false }) end) end })'
 
 # WHY: lazy.nvim fetches into the person's plugin clones whenever its last
 # check is older than its frequency. Each tape runs against a copy of the

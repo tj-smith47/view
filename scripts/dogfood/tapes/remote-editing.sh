@@ -1,9 +1,14 @@
 #!/bin/sh
 # WHY: the moment README's "Remote editing" bullet promises: view editing a
 # file on another machine over SSH, where the characters you type appear
-# as you press them. REMOTE names the machine and file, since this repo
-# ships no host to demonstrate on; REMOTE_NVIM_BIN names the remote nvim
-# when it is not on the PATH a non-login ssh resolves.
+# as you press them. REMOTE_HOST names the machine, since this repo ships
+# no host to demonstrate on; REMOTE_NVIM_BIN names the remote nvim when it
+# is not on the PATH a non-login ssh resolves. The file opened is this
+# repository's own README.md, copied to the far host for the recording, so
+# the gif shows the page as it stands today. Everything the tape writes
+# there sits under ~/.cache/view-dogfood-tapes/ and is removed when it
+# ends, and the far engine runs niced, since that host is often someone's
+# working machine.
 #
 # The remote nvim runs under remote-clean-init.lua, a fixture shipped
 # beside this script, through a wrapper forwarded as --nvim-bin that runs
@@ -21,15 +26,14 @@
 # tape table names a gif, so this drives its own tmux session and hands it
 # to record_gif in lib.sh.
 #
-# Usage: REMOTE=host:path [REMOTE_NVIM_BIN=/path/to/nvim] \
+# Usage: REMOTE_HOST=host [REMOTE_NVIM_BIN=/path/to/nvim] \
 #          scripts/dogfood/tapes/remote-editing.sh [outfile]
 set -eu
 
 HERE=$(cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(cd -- "$HERE/../../.." && pwd)
-: "${REMOTE:?set REMOTE=host:path to the machine and file this tape opens}"
+: "${REMOTE_HOST:?set REMOTE_HOST to the machine this tape edits on}"
 OUT="${1:-$ROOT/assets/tapes/remote-editing.gif}"
-REMOTE_HOST=${REMOTE%%:*}
 
 SOCKET=view-cap-remote-$$
 . "$HERE/../lib.sh"
@@ -43,7 +47,8 @@ command -v scp >/dev/null 2>&1 || { echo "remote-editing.sh: scp is not on PATH"
 recording_state_home
 
 REMOTE_REAL_NVIM="${REMOTE_NVIM_BIN:-nvim}"
-REMOTE_DIR=/tmp/view-dogfood-remote-$$
+# relative to the far home, where every ssh command starts
+REMOTE_DIR=.cache/view-dogfood-tapes/remote-$$
 cachedir="${XDG_CACHE_HOME:-$HOME/.cache}/view-dogfood-tapes"
 mkdir -p -- "$cachedir"
 WRAPPER="$cachedir/remote-nvim-$$.sh"
@@ -83,6 +88,7 @@ fi
 
 ssh "$REMOTE_HOST" "mkdir -p -- '$REMOTE_DIR/theme/colors'"
 scp -q -- "$HERE/remote-clean-init.lua" "$REMOTE_HOST:$REMOTE_DIR/init.lua"
+scp -q -- "$ROOT/README.md" "$REMOTE_HOST:$REMOTE_DIR/README.md"
 theme_dir=
 if [ -n "$theme_file" ]; then
   plugin_root=$(dirname -- "$(dirname -- "$theme_file")")
@@ -117,7 +123,7 @@ if [ -n "$theme_file" ]; then
         scp -q -- "$theme_file" \
           "$REMOTE_HOST:$REMOTE_DIR/theme/colors/$(basename -- "$theme_file")"
       fi
-      theme_dir=$REMOTE_DIR/theme
+      theme_dir=theme
       ;;
   esac
 fi
@@ -128,10 +134,18 @@ if [ "$background" = transparent ]; then
 fi
 {
   printf '#!/bin/sh\n'
-  printf "VIEW_DOGFOOD_THEME='%s' VIEW_DOGFOOD_THEME_DIR='%s'\n" "$theme" "$theme_dir"
+  # the engine may start anywhere, so the wrapper names its files from the
+  # far home
+  printf 'dir="$HOME/%s"\n' "$REMOTE_DIR"
+  printf "VIEW_DOGFOOD_THEME='%s'\n" "$theme"
+  if [ -n "$theme_dir" ]; then
+    printf 'VIEW_DOGFOOD_THEME_DIR="$dir/%s"\n' "$theme_dir"
+  else
+    printf 'VIEW_DOGFOOD_THEME_DIR=\n'
+  fi
   printf "VIEW_DOGFOOD_TRANSPARENT='%s'\n" "$transparent"
   printf 'export VIEW_DOGFOOD_THEME VIEW_DOGFOOD_THEME_DIR VIEW_DOGFOOD_TRANSPARENT\n'
-  printf "exec '%s' -u '%s' \"\$@\"\n" "$REMOTE_REAL_NVIM" "$REMOTE_DIR/init.lua"
+  printf "exec nice -n 15 '%s' -u \"\$dir/init.lua\" \"\$@\"\n" "$REMOTE_REAL_NVIM"
 } >"$WRAPPER"
 scp -q -- "$WRAPPER" "$REMOTE_HOST:$REMOTE_DIR/nvim.sh"
 # macOS chmod takes no `--`, and the path is one this script chose
@@ -149,12 +163,12 @@ fi
 
 cd -- "$ROOT"
 new_cap_session "$SOCKET" 220 50 -- \
-  "$BIN" --nvim-bin "$REMOTE_DIR/nvim.sh" --remote "$REMOTE"
+  "$BIN" --nvim-bin "$REMOTE_DIR/nvim.sh" --remote "$REMOTE_HOST:$REMOTE_DIR/README.md"
 
 SENTENCE='Every key you press shows up at once, on a file on another machine.'
 (
   wait_for_recorder "$SOCKET"
-  show_when_settled "$SOCKET" "$(basename -- "${REMOTE#*:}")"
+  show_when_settled "$SOCKET" README.md
   sleep 1
   tmux -L "$SOCKET" send-keys -t cap O
   sleep 0.4

@@ -1,7 +1,7 @@
 # Tapes
 
-The gif beside each README feature block lands here, one file per feature,
-named after the recording script that produced it:
+The gif beside each README feature block is kept here, one file per feature,
+named after the script that records it:
 
 | file | recorded by |
 | --- | --- |
@@ -11,6 +11,9 @@ named after the recording script that produced it:
 | `tiled-panes.gif` | `scripts/dogfood/tapes/tiled-panes.sh` |
 | `key-log.gif` | `scripts/dogfood/tapes/key-log.sh` |
 | `session-rewind.gif` | `scripts/dogfood/tapes/session-rewind.sh` |
+| `pictures.gif` | `scripts/dogfood/tapes/pictures.sh` |
+| `videos.gif` | `scripts/dogfood/tapes/videos.sh` |
 
-Recorded on an idle box under the user's own config, never checked in from a
-fixture or a plugin-free run.
+Each one is recorded on an idle box under the user's own config.
+`pictures.gif` and `videos.gif` are recorded in kitty, so they show the pictures
+and the video as kitty draws them.

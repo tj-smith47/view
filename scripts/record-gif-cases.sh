@@ -6,7 +6,8 @@
 # recorder and then for the settled editor before it types into or resizes
 # the pane. A tape that broke any of the three recorded its own setup, or
 # showed nothing for its whole length, and no check short of reading the
-# gif frame by frame saw it.
+# gif frame by frame saw it. A pixel tape (pixels.sh) keeps the same
+# contract in its own shape, and the walk grades it there.
 #
 # record_gif runs against stand-ins for vhs, tmux and fc-list, so no
 # recording is made and no terminal is needed.
@@ -229,6 +230,10 @@ fi
 # time after its last key.
 grade_tape() {
     local tape=$1 calls body wait_at settle_at verb_at settles last_settle last_verb
+    if grep -q '^start_pixel_recording ' "$tape"; then
+        grade_pixel_tape "$tape"
+        return
+    fi
     calls=$(grep -cE '^record_(gif|still) ' "$tape" || true)
     if [ "$calls" = 0 ]; then
         echo "no record_gif or record_still call"
@@ -270,6 +275,34 @@ grade_tape() {
         elif [ -n "$last_verb" ] && [ "$last_settle" -lt "$last_verb" ]; then
             echo "its driver types or resizes at line $last_verb, after the mark the still is taken at"
         fi
+    fi
+}
+
+# Grades one pixel tape (pixels.sh): the driver waits for the settled
+# editor, the grab starts after that and before the first key, every key
+# goes through pixel_keys, pixel_type or pixel_press, and the grab is
+# written to "$OUT" after the last key. A grab started early opens the gif
+# on the editor starting up, and a key sent ahead of it changes the scene
+# no frame shows.
+grade_pixel_tape() {
+    local tape=$1 settle_at rec_at key_first key_last finish_at
+    settle_at=$(grep -n '^pixel_show_when_settled' "$tape" | head -1 | cut -d: -f1) || true
+    rec_at=$(grep -n '^start_pixel_recording ' "$tape" | head -1 | cut -d: -f1) || true
+    key_first=$(grep -nE '^pixel_(keys|type|press)[a-z_]* ' "$tape" | head -1 | cut -d: -f1) || true
+    key_last=$(grep -nE '^pixel_(keys|type|press)[a-z_]* ' "$tape" | tail -1 | cut -d: -f1) || true
+    finish_at=$(grep -n '^finish_pixel_recording "\$OUT"$' "$tape" | tail -1 | cut -d: -f1) || true
+    if grep -q 'kitten @' "$tape"; then
+        echo "it drives kitten directly, past the pixel_keys the walk reads"
+    elif [ -z "$settle_at" ]; then
+        echo "its driver never waits for the settled editor"
+    elif [ "$rec_at" -lt "$settle_at" ]; then
+        echo "its grab starts at line $rec_at, before the settled editor"
+    elif [ -n "$key_first" ] && [ "$key_first" -lt "$rec_at" ]; then
+        echo "its driver types at line $key_first, before the grab starts"
+    elif [ -z "$finish_at" ]; then
+        echo "it never writes the grab to \"\$OUT\""
+    elif [ -n "$key_last" ] && [ "$finish_at" -lt "$key_last" ]; then
+        echo "its driver types at line $key_last, after the grab is written"
     fi
 }
 
@@ -407,8 +440,38 @@ plant still-body "(
 ) &
 BODY='Show'
 record_still \"\$SOCKET\" \"\$OUT\" 220 50 \"\$BODY\""
+plant pixel-no-settle 'start_pixel_session -- view
+start_pixel_recording 5
+pixel_keys q
+finish_pixel_recording "$OUT"'
+plant pixel-grab-first 'start_pixel_session -- view
+start_pixel_recording 5
+pixel_show_when_settled
+pixel_keys q
+finish_pixel_recording "$OUT"'
+plant pixel-keys-first 'start_pixel_session -- view
+pixel_show_when_settled
+pixel_keys q
+start_pixel_recording 5
+finish_pixel_recording "$OUT"'
+plant pixel-no-finish 'start_pixel_session -- view
+pixel_show_when_settled
+start_pixel_recording 5
+pixel_keys q'
+plant pixel-keys-after-finish 'start_pixel_session -- view
+pixel_show_when_settled
+start_pixel_recording 5
+finish_pixel_recording "$OUT"
+pixel_type x'
+plant pixel-raw-kitten 'start_pixel_session -- view
+pixel_show_when_settled
+start_pixel_recording 5
+kitten @ send-text q
+finish_pixel_recording "$OUT"'
 for planted in keys-first no-settle settle-before-attach hidden-body inline-body \
-    still-one-mark still-mark-before-keys still-body; do
+    still-one-mark still-mark-before-keys still-body pixel-no-settle \
+    pixel-grab-first pixel-keys-first pixel-no-finish pixel-keys-after-finish \
+    pixel-raw-kitten; do
     finding=$(grade_tape "$WORK/$planted.sh")
     if [ -n "$finding" ]; then
         report ok "planted $planted is refused: $finding"

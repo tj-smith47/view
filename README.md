@@ -111,7 +111,7 @@ view, it is interrupted or restarted with your buffers restored, and the
 screen never goes blank. Unsaved changes come back when swap files are on,
 as they are by default.
 
-![the hang banner, then the same buffer back after a restart](assets/tapes/engine-restart.gif)
+![a line typed and left unsaved, the hang banner, then the same buffer back after a restart with the typed line in it](assets/tapes/engine-restart.gif)
 
 **Rewind the session.** Turn it on with `[dvr] enabled = true`, then
 `<leader>fv` scrubs back through what the screen showed. Branch the editor
@@ -125,12 +125,16 @@ on kitty, ghostty and other terminals that show pictures, blocky elsewhere.
 Inside tmux they stay sharp once tmux lets pictures through, and
 `view doctor` names the tmux line that does it.
 
+![a picture opened beside a script, sharp in a tile of its own, then closed with q and the script as it was](assets/tapes/pictures.gif)
+
 **Video and audio beside your code.** `view talk.mp4`, or a song or a video
 picked in the tree or the picker, plays in a tile next to the file you are
 editing. Sharp on kitty, ghostty and other terminals that show pictures, in
 blocks elsewhere. `[media] mode = "handoff"` gives the player the whole
 terminal. Install `mpv` with libmpv. view tells you when `mpv` is missing,
 and without libmpv a video plays full screen.
+
+![a video playing in a tile beside a script while a line is typed into the script](assets/tapes/videos.gif)
 
 **A web page beside your code.** `:View browser open docs.rs` opens a page
 in a tile you drive with vim keys: `j` and `k` scroll, `f` puts a short

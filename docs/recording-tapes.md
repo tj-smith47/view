@@ -1,8 +1,9 @@
 # Recording the README pictures
 
 Each animation and the screenshot on the README is recorded by one script under
-`scripts/dogfood/tapes/`. The script runs view under your own config inside
-tmux and records the pane with vhs.
+`scripts/dogfood/tapes/`. Each script runs view under your own config. Most of
+them run it inside tmux and record the pane with vhs, and `pictures.sh` and
+`videos.sh` record kitty as the section on pictures and video says.
 
 ## What a recording needs
 
@@ -25,6 +26,20 @@ scripts/dogfood/vhs/build.sh
 `~/.local/bin` goes ahead of any other vhs on your `PATH`. A tape stops before
 it records when its vhs reports another version or its tmux is older than 3.7,
 and it names the binary and the version it found.
+
+## Pictures and video
+
+`pictures.sh` and `videos.sh` run view in kitty on an X display of their own
+and grab that display with ffmpeg, so the gif shows the pictures kitty draws.
+They run on Linux and need these beside the font above:
+
+| tool | used for |
+|---|---|
+| Xvfb | the X display |
+| kitty | the terminal |
+| ffmpeg | the grab, the gif and the video `videos.sh` plays |
+| magick | the picture `pictures.sh` opens |
+| mpv with libmpv | the player `videos.sh` opens |
 
 ## Recording one
 

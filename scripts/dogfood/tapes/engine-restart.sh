@@ -1,7 +1,14 @@
 #!/bin/sh
-# WHY: the moment README's "Your work survives a crash" bullet promises: the
-# hang banner, <F5> answering it, and README back in a fresh engine with a
-# notice naming what came back. cap.sh
+# WHY: the moment README's "Your work survives a crash" bullet promises: a
+# line typed and left unsaved, the hang banner, <F5> answering it, and
+# README back in a fresh engine with the typed line in it. README says the
+# unsaved line comes back when swap files are on, and a config may turn
+# them off, so for this recording alone the editor and the one that
+# replaces it turn swap files on once the config has loaded ($SWAP_ON
+# below). The person's config is left as it is, and so is the file tree
+# it opens: the config opens the tree again in the editor a restart
+# starts, so a tree closed for the tape would come back mid-recording.
+# cap.sh
 # cannot pause the engine mid-session, so this script drives its own tmux
 # session and SIGSTOPs the nvim child to stand in for a real wedge.
 #
@@ -29,15 +36,22 @@ command -v tmux >/dev/null 2>&1 || { echo "engine-restart.sh: tmux is not on PAT
 
 recording_state_home
 
+# the config's init.lua has finished when this fires, ahead of the files
+# named on the command line, so the setting outlasts a config that turns
+# swap files off and every buffer opens with one, in the first editor and
+# in the one a restart starts
+SWAP_ON='lua vim.api.nvim_create_autocmd("SourcePost", { pattern = "*/init.lua", once = true, callback = function() vim.o.swapfile = true end })'
+
 cd -- "$ROOT"
-new_cap_session "$SOCKET" 220 50 -- "$BIN" README.md --cmd "$QUIET_LAZY"
+new_cap_session "$SOCKET" 220 50 -- "$BIN" README.md --cmd "$QUIET_LAZY" \
+  --cmd "$SWAP_ON"
 (
   wait_for_recorder "$SOCKET"
   show_when_settled "$SOCKET" README.md
   sleep 0.5
   tmux -L "$SOCKET" send-keys -t cap O 'A line typed before the engine hangs.' Escape
-  # past the config's 'updatetime', so a config that keeps swap files has
-  # flushed the line before the engine stops
+  # past the config's 'updatetime', so the swap file holds the line before
+  # the engine stops
   sleep 3
   VIEW_PID=$(tmux -L "$SOCKET" list-panes -t cap -F '#{pane_pid}')
   NVIM_PID=$(pgrep -P "$VIEW_PID" -f nvim | head -1) || true
