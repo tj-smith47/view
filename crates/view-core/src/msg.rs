@@ -2191,12 +2191,23 @@ pub struct HunkMark {
     /// hunks and leave. Empty on every other hunk -- one copy on screen,
     /// at the decision the user is making.
     ///
-    /// Several rows rather than one because nvim's grid keeps its full
-    /// width under the panel: the panel covers the right third of every
-    /// header row, so a hint that fits on one line in a wide terminal
-    /// loses its tail -- the way out of the review first -- at the width a
-    /// laptop opens.
-    pub header: Vec<String>,
+    /// Every way the header can be drawn, widest first: the engine draws
+    /// the first one whose [`LegendFit::width`] fits the text area of the
+    /// narrowest window showing the buffer, or the last one where none
+    /// does, and draws it again when a window's width changes. Only nvim
+    /// knows that width at the moment it draws, since the sign and number
+    /// columns it subtracts are the user's own options.
+    pub header: Vec<LegendFit>,
+}
+
+/// One way a key legend can be drawn: its rows, and the cells the widest
+/// of them takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegendFit {
+    /// The widest row's width in terminal cells.
+    pub width: u16,
+    /// The rows, top first.
+    pub rows: Vec<String>,
 }
 
 /// Where a proposal's file is shown when no window already has it open.
@@ -3280,6 +3291,15 @@ pub enum RpcCall {
     /// with [`RpcCall::BufAttach`]: a buffer left decorated after its
     /// review is gone would offer keys that answer nothing.
     ReviewClear {
+        buf: BufferHandle,
+    },
+    /// Draws the key legend [`RpcCall::ReviewShow`] last sent for `buf`
+    /// again, fitted to the width each window showing it has now. Sent
+    /// when a window grid view sizes inside nvim's layout changes width,
+    /// which raises no event inside nvim. Changes nothing where the fit
+    /// each window draws is the same, and does nothing for a buffer with no
+    /// review drawn. Fire-and-forget, on [`RpcCall::ReviewShow`]'s terms.
+    ReviewRefit {
         buf: BufferHandle,
     },
     /// Reads `buf`'s text for an agent's `fs/read_text_file`, answering

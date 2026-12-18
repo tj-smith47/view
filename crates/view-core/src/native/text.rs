@@ -150,6 +150,50 @@ pub fn cut_with_mark(text: &str, budget: u16) -> String {
     String::new()
 }
 
+/// What separates two entries of a key legend.
+pub const LEGEND_GAP: &str = "  ";
+
+/// The leading run of `entries` that fits whole in `room` cells, set
+/// [`LEGEND_GAP`] apart. The run ends at the first entry that does not fit,
+/// so the order a legend lists its keys in is the order they are dropped
+/// in, last first, and no entry is ever cut.
+#[must_use]
+pub fn fitting<'a>(entries: &[&'a str], room: u16) -> Vec<&'a str> {
+    let gap = text_width(LEGEND_GAP);
+    let mut used = 0_u16;
+    let mut kept = Vec::new();
+    for entry in entries {
+        let width = text_width(entry);
+        let next = if kept.is_empty() {
+            width
+        } else {
+            used.saturating_add(gap).saturating_add(width)
+        };
+        if next > room {
+            break;
+        }
+        used = next;
+        kept.push(*entry);
+    }
+    kept
+}
+
+/// `entries` as one legend row of at most `room` cells: the last entry,
+/// the way out, always, and before it as many of the others, first to
+/// last, as fit whole. A dropped entry leaves no part of itself behind.
+#[must_use]
+pub fn legend(entries: &[&str], room: u16) -> String {
+    let Some((way_out, rest)) = entries.split_last() else {
+        return String::new();
+    };
+    let room = room
+        .saturating_sub(text_width(way_out))
+        .saturating_sub(text_width(LEGEND_GAP));
+    let mut kept = fitting(rest, room);
+    kept.push(way_out);
+    kept.join(LEGEND_GAP)
+}
+
 /// The end of `text` that fits in `room` cells, led by [`TRUNCATION_MARK`]
 /// when it is cut, or empty when not even the mark fits. The mark stands a
 /// space clear of a first word kept whole, as [`cut_with_mark`] places it.

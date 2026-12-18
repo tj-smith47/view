@@ -26,6 +26,8 @@ mod open_at;
 mod open_handoff;
 mod picked;
 mod report;
+#[macro_use]
+mod review_marks;
 mod window_status;
 
 pub use lifecycle::{
@@ -2213,9 +2215,14 @@ if not _G.view_review_derived then
   derive()
   local group = vim.api.nvim_create_augroup('view_review', { clear = true })
   vim.api.nvim_create_autocmd('ColorScheme',
-    { group = group, callback = derive })
-end
+    { group = group, callback = derive })\n",
+    review_legend_autocmds_lua!(),
+    "end\n",
+    review_fits_clear_lua!(),
+    review_legend_lua!(),
+    "\
 vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+clear_fits(buf)
 for _, m in ipairs(marks) do
   if m.end_row > m.row then
     vim.api.nvim_buf_set_extmark(buf, ns, m.row, 0, {
@@ -2226,23 +2233,24 @@ for _, m in ipairs(marks) do
     })
   end
   local virt = {}
-  for _, line in ipairs(m.header or {}) do
-    virt[#virt + 1] = { { line, 'ViewReviewHeader' } }
-  end
   for _, line in ipairs(m.added) do
     virt[#virt + 1] = { { '+' .. line, 'ViewReviewAdded' } }
   end
-  if #virt > 0 then
+  if m.header ~= nil then
+    legend[buf] = { fits = m.header, added = virt,
+      above = m.end_row == m.row,
+      id = vim.api.nvim_buf_set_extmark(buf, ns, m.anchor, 0,
+        { strict = false }) }
+  elseif #virt > 0 then
     vim.api.nvim_buf_set_extmark(buf, ns, m.anchor, 0, {
       virt_lines = virt,
       virt_lines_above = m.end_row == m.row,
-      sign_text = m.current and '\u{25b6}' or nil,
-      sign_hl_group = 'ViewReviewSign',
       priority = 100,
       strict = false,
     })
   end
 end
+pcall(_G.view_review_refit, buf)
 local displaced = _G.view_review_displaced or {}
 _G.view_review_displaced = displaced
 local before = nil
@@ -2314,9 +2322,13 @@ end"
 const REVIEW_CLEAR_CHUNK: &str = concat!(
     "local buf, keys = ...\n",
     review_ns_lua!(),
+    review_fits_clear_lua!(),
     "\
 local displaced = _G.view_review_displaced
 local restore = nil
+if _G.view_review_legend ~= nil then
+  _G.view_review_legend[buf] = nil
+end
 if displaced ~= nil then
   restore = displaced[buf]
   displaced[buf] = nil
@@ -2327,6 +2339,7 @@ if not vim.api.nvim_buf_is_valid(buf) then
   return
 end
 vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+clear_fits(buf)
 for _, k in ipairs(keys) do
   pcall(vim.keymap.del, 'n', k.lhs, { buffer = buf })
 end
@@ -4034,30 +4047,7 @@ impl EngineHandle {
         focus: bool,
         open_target: ReviewOpenTarget,
     ) -> Result<(), EngineError> {
-        let marks = marks
-            .iter()
-            .map(|mark| {
-                let mut fields = vec![
-                    (Value::from("row"), Value::from(mark.row)),
-                    (Value::from("end_row"), Value::from(mark.end_row)),
-                    (Value::from("anchor"), Value::from(mark.anchor)),
-                    (
-                        Value::from("added"),
-                        Value::Array(mark.added.iter().map(|l| Value::from(l.as_str())).collect()),
-                    ),
-                    (Value::from("stale"), Value::from(mark.stale)),
-                    (Value::from("current"), Value::from(mark.current)),
-                ];
-                // absent rather than nil: msgpack's nil decodes to `vim.NIL`
-                // in Lua, which `ipairs` cannot walk -- a header sent that
-                // way would throw inside the chunk that draws every hunk
-                if !mark.header.is_empty() {
-                    let rows = mark.header.iter().map(|l| Value::from(l.as_str()));
-                    fields.push((Value::from("header"), Value::Array(rows.collect())));
-                }
-                Value::Map(fields)
-            })
-            .collect();
+        let marks = review_marks::marks_value(marks);
         let keys = review_keys()
             .iter()
             .map(|key| {
@@ -4224,6 +4214,7 @@ mod tests {
     use super::*;
     use crate::rpc::RpcMessage;
     use std::io::{BufReader, Write};
+    use view_core::msg::LegendFit;
 
     /// The chunks a `docs/*-wire-capture.md` fence publishes and the chunks
     /// this crate ships are the same bytes. The doc is the source: it is
@@ -4247,6 +4238,7 @@ mod tests {
             ("NOTIFY_SINK_CHUNK", NOTIFY_SINK_CHUNK),
             ("RENAME_CHUNK", RENAME_CHUNK),
             ("REVIEW_CLEAR_CHUNK", REVIEW_CLEAR_CHUNK),
+            ("REVIEW_REFIT_CHUNK", review_marks::REVIEW_REFIT_CHUNK),
             ("REVIEW_SHOW_CHUNK", REVIEW_SHOW_CHUNK),
         ];
         // the const a fence names, out of `... verbatim `NAME`:` -- the one
@@ -4484,7 +4476,16 @@ mod tests {
                 added: vec!["B".to_string()],
                 stale: false,
                 current: true,
-                header: vec!["hunk 1/2".to_string(), "]c next".to_string()],
+                header: vec![
+                    LegendFit {
+                        width: 8,
+                        rows: vec!["hunk 1/2".to_string(), "]c next".to_string()],
+                    },
+                    LegendFit {
+                        width: 7,
+                        rows: vec!["hunk 1/2".to_string(), "]c".to_string()],
+                    },
+                ],
             },
             HunkMark {
                 row: 6,
@@ -4521,9 +4522,24 @@ mod tests {
         assert!(
             first.contains(&(
                 Value::from("header"),
-                Value::Array(vec![Value::from("hunk 1/2"), Value::from("]c next")]),
+                Value::Array(vec![
+                    Value::Map(vec![
+                        (Value::from("width"), Value::from(8)),
+                        (
+                            Value::from("rows"),
+                            Value::Array(vec![Value::from("hunk 1/2"), Value::from("]c next")]),
+                        ),
+                    ]),
+                    Value::Map(vec![
+                        (Value::from("width"), Value::from(7)),
+                        (
+                            Value::from("rows"),
+                            Value::Array(vec![Value::from("hunk 1/2"), Value::from("]c")]),
+                        ),
+                    ]),
+                ]),
             )),
-            "every header row crosses, in order: {first:?}"
+            "every fit of the header crosses, widest first, each with its rows in order: {first:?}"
         );
         assert!(
             first.contains(&(Value::from("added"), Value::Array(vec![Value::from("B")]))),

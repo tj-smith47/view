@@ -1325,6 +1325,12 @@ mod tests {
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
+        fn review_refit(
+            &self,
+            _buf: view_core::msg::BufferHandle,
+        ) -> Result<(), view_engine::handle::EngineError> {
+            Ok(())
+        }
         fn checktime(
             &self,
             _request_id: u64,

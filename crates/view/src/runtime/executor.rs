@@ -780,6 +780,7 @@ impl<E: EngineOps> Executor<E> {
                         .ops
                         .review_show(buf, &marks, cursor_row, focus, open_target),
                     RpcCall::ReviewClear { buf } => self.ops.review_clear(buf),
+                    RpcCall::ReviewRefit { buf } => self.ops.review_refit(buf),
                     // The second call whose outcome is not just ok-or-lost:
                     // a path the engine refuses outright (blank, relative,
                     // or ending in a separator) never reaches the wire, so

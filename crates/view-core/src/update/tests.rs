@@ -16763,6 +16763,116 @@ fn open_review_from(m: &mut Model, agent: AgentId) {
     assert_eq!(m.ai_panel().pending_diff.as_ref().unwrap().hunks.len(), 2);
 }
 
+/// A window grid showing the reviewed buffer that changes width refits the
+/// key legend with one small call and no full redraw: the agent panel
+/// closing widens the code window's grid inside a layout slot that does not
+/// move, and nvim raises no `WinResized` for that. A batch resizing the grid
+/// several times sends one call; a height change, another buffer's window,
+/// a float over the buffer and the global grid send none, and neither does
+/// a model with no review.
+#[test]
+fn a_review_window_that_changes_width_refits_its_legend_once_per_batch() {
+    let mut m = live_review_model();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            grid_resize(4, 60, 20),
+            win_pos(4, 1001, 0, 60, 20),
+            grid_resize(5, 40, 20),
+            win_pos(5, 1002, 61, 40, 20),
+            UiEvent::Flush,
+        ]),
+    );
+    for (win, buf) in [(1001, REVIEW_BUF.0), (1002, 9), (1005, REVIEW_BUF.0)] {
+        let _ = update(
+            &mut m,
+            Msg::WindowStatus {
+                win: crate::events::WinHandle(win),
+                status: crate::model::WindowStatus {
+                    buf,
+                    ..crate::model::WindowStatus::default()
+                },
+            },
+        );
+    }
+    let refits = |m: &mut Model, mut events: Vec<UiEvent>| {
+        events.push(UiEvent::Flush);
+        rpc_calls(&update(m, Msg::Redraw(events)))
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    RpcCall::ReviewRefit { .. } | RpcCall::ReviewShow { .. }
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let once = [RpcCall::ReviewRefit { buf: REVIEW_BUF }];
+    assert_eq!(
+        refits(&mut m, vec![grid_resize(4, 50, 20)]),
+        once,
+        "the reviewed window's new width refits the legend"
+    );
+    assert_eq!(
+        refits(
+            &mut m,
+            vec![
+                grid_resize(4, 44, 20),
+                grid_resize(4, 46, 20),
+                grid_resize(4, 48, 20),
+            ]
+        ),
+        once,
+        "one call for a batch that resizes the window three times"
+    );
+    assert_eq!(
+        refits(&mut m, vec![grid_resize(4, 48, 12)]),
+        [],
+        "a height change leaves the legend's width alone"
+    );
+    assert_eq!(
+        refits(&mut m, vec![grid_resize(5, 30, 20)]),
+        [],
+        "another buffer's window"
+    );
+    let float = |width| {
+        vec![
+            grid_resize(8, width, 6),
+            UiEvent::WinFloatPos {
+                grid: 8,
+                win: crate::events::WinHandle(1005),
+                anchor: crate::events::FloatAnchor::NorthWest,
+                anchor_grid: 4,
+                zindex: 50,
+                compindex: 0,
+                screen_row: 2,
+                screen_col: 4,
+            },
+        ]
+    };
+    assert_eq!(
+        refits(&mut m, float(20)),
+        [],
+        "a float opening over the buffer"
+    );
+    assert_eq!(
+        refits(&mut m, float(30)),
+        [],
+        "a float over the buffer resized"
+    );
+    assert_eq!(
+        refits(&mut m, vec![grid_resize(1, 100, 30)]),
+        [],
+        "the global grid is no window the review is drawn in"
+    );
+    let mut bare = entered_ai_panel_model();
+    assert_eq!(
+        refits(&mut bare, vec![grid_resize(4, 70, 20)]),
+        [],
+        "no review"
+    );
+}
+
 /// Whether any effect here would put bytes in a buffer -- the one thing a
 /// refused decision must never do.
 fn wrote_anything(effects: &[Effect]) -> bool {
@@ -17177,7 +17287,7 @@ fn a_second_edit_that_takes_a_stale_hunks_anchor_repaints_without_the_re_diff_ke
                 !focus,
                 "a fold repaints under the reader, it does not move them"
             );
-            marks[0].header.join("\n")
+            marks[0].header[0].rows.join("\n")
         }
         other => panic!("the fold that unanchors a hunk must redraw it, got {other:?}"),
     };

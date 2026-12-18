@@ -381,6 +381,9 @@ pub trait EngineOps {
     /// Takes the review's decoration and its keys back off `buf` (see
     /// `RpcCall::ReviewClear`).
     fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError>;
+    /// Fits the review legend drawn in `buf` to each window's width again
+    /// (see `RpcCall::ReviewRefit`). Fire-and-forget.
+    fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError>;
     /// Loads `path` into an unlisted hidden buffer (reusing an already-open
     /// one for the same path) and takes a hold on it, tagged `generation`;
     /// never blocks, and answers `Msg::HiddenBufferLoaded` (see
@@ -777,6 +780,9 @@ impl EngineOps for EngineHandle {
     fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
         self.review_clear(buf)
     }
+    fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
+        self.review_refit(buf)
+    }
     fn load_hidden(&self, path: &str, generation: u64) -> Result<(), EngineError> {
         self.load_hidden(path, generation)
     }
@@ -1140,6 +1146,9 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
     }
     fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
         (**self).review_clear(buf)
+    }
+    fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
+        (**self).review_refit(buf)
     }
     fn load_hidden(&self, path: &str, generation: u64) -> Result<(), EngineError> {
         (**self).load_hidden(path, generation)
@@ -1601,6 +1610,9 @@ impl EngineOps for FakeOps {
     fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
         self.record(format!("review_clear({})", buf.0))
     }
+    fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
+        self.record(format!("review_refit({})", buf.0))
+    }
     fn load_hidden(&self, path: &str, generation: u64) -> Result<(), EngineError> {
         if let Some(reason) = view_engine::nvim_api::hidden_path_refusal(path) {
             return Err(EngineError::UnusablePath {
@@ -2015,6 +2027,9 @@ impl EngineOps for SlowOps {
         Ok(())
     }
     fn review_clear(&self, _buf: BufferHandle) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn review_refit(&self, _buf: BufferHandle) -> Result<(), EngineError> {
         Ok(())
     }
     fn load_hidden(&self, _path: &str, _generation: u64) -> Result<(), EngineError> {

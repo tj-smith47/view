@@ -338,6 +338,9 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     fn review_clear(&self, buf: BufferHandle) -> Result<(), EngineError> {
         (**self).review_clear(buf)
     }
+    fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
+        (**self).review_refit(buf)
+    }
     fn load_hidden(&self, path: &str, generation: u64) -> Result<(), EngineError> {
         (**self).load_hidden(path, generation)
     }

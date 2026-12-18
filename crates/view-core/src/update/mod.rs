@@ -577,11 +577,13 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         Msg::Mouse(input) => mouse::route(model, input),
         Msg::Redraw(events) => {
             let flushed = matches!(events.last(), Some(crate::events::UiEvent::Flush));
+            let resized = review::resized_window_widths(model, &events);
             let mut effects = Vec::new();
             for ev in events {
                 effects.extend(apply_ui_event(model, ev));
             }
             model.engine.note_batch(flushed);
+            effects.extend(review::on_window_grids_resized(model, &resized));
             effects
         }
         // loop plumbing tokens: the loop resolves the damage behind

@@ -3003,7 +3003,10 @@ mod tests {
                 added: vec!["B".to_string()],
                 stale: false,
                 current: true,
-                header: vec!["hunk 1/1".to_string()],
+                header: vec![view_core::msg::LegendFit {
+                    width: 8,
+                    rows: vec!["hunk 1/1".to_string()],
+                }],
             }],
             cursor_row: 1,
             focus: true,

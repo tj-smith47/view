@@ -21,8 +21,9 @@ use std::path::{Path, PathBuf};
 
 use super::super::ai_event::AgentId;
 use super::super::diff::{rebase, BufTextChangedEvent, Hunk, HunkStatus};
+use super::super::text::{cut_with_mark, fitting, legend, text_width, LEGEND_GAP};
 use super::super::views::Span;
-use crate::msg::{BufferHandle, Effect, HunkMark, ReviewOpenTarget, RpcCall};
+use crate::msg::{BufferHandle, Effect, HunkMark, LegendFit, ReviewOpenTarget, RpcCall};
 
 /// What the review's buffer is still able to tell this session.
 ///
@@ -589,8 +590,9 @@ impl DiffReviewState {
 
     /// Every open hunk as its buffer draws it, the ones [`Self::marks`]
     /// draws: the first row it replaces, one past the last, how many
-    /// virtual lines hang off it (the header on the current hunk, then the
-    /// added lines), and whether it is the current hunk.
+    /// virtual lines hang off it (the header on the current hunk, at the
+    /// most rows any of its fits takes, then the added lines), and whether
+    /// it is the current hunk.
     #[must_use]
     pub fn open_hunk_rows(&self) -> Vec<(u32, u32, u32, bool)> {
         self.hunks
@@ -599,7 +601,7 @@ impl DiffReviewState {
             .filter(|(_, hunk)| hunk.status.is_open())
             .map(|(index, hunk)| {
                 let current = index == self.cursor;
-                let header = if current { HEADER_ROWS } else { 0 };
+                let header = if current { HEADER_ROWS_MOST } else { 0 };
                 let virt = header.saturating_add(hunk.new_lines.len());
                 (
                     hunk.old_range.0,
@@ -640,7 +642,7 @@ impl DiffReviewState {
                     stale: hunk.status == HunkStatus::Stale,
                     current: index == self.cursor,
                     header: if index == self.cursor {
-                        self.header(index).to_vec()
+                        self.header(index)
                     } else {
                         Vec::new()
                     },
@@ -649,19 +651,19 @@ impl DiffReviewState {
             .collect()
     }
 
-    /// The current hunk's header: where the user is in the review, then
-    /// either the keys that decide this hunk or the reason nothing here
-    /// can be decided any more, and last the keys that leave it.
+    /// The current hunk's header at every width it can be drawn in, widest
+    /// first: where the user is in the review, then either the keys that
+    /// decide this hunk or the reason nothing here can be decided any more,
+    /// and last the keys that leave it.
     ///
-    /// Two rows rather than one -- see [`HunkMark::header`] for the width
-    /// this is about. The split is by kind, so which row a key is on does
-    /// not move with the hunk's state: what decides *this* hunk on the
-    /// first, what moves between hunks and out of the review on the
-    /// second.
-    fn header(&self, index: usize) -> [String; HEADER_ROWS] {
+    /// Split by kind, so which row a key is on does not move with the
+    /// hunk's state: what decides *this* hunk on the first row, what moves
+    /// between hunks and out of the review on the last. See
+    /// [`header_rows`] for what a narrow window gives up, and in what order.
+    fn header(&self, index: usize) -> Vec<LegendFit> {
         let position = format!("hunk {}/{}", index + 1, self.hunks.len());
         if let Some(notice) = self.sync.notice() {
-            return [format!("{position} -- {notice}"), LEAVE_HINT.to_string()];
+            return legend_fits(&position, Status::Notice(notice), "", LEAVE_HINT);
         }
         let hunk = self.hunks.get(index);
         let stale = hunk.is_some_and(|hunk| hunk.status == HunkStatus::Stale);
@@ -674,12 +676,12 @@ impl DiffReviewState {
         // be pressed with must stop being advertised in the same fold that
         // takes the anchor (see [`Self::presentation_stamp`], which is
         // what re-issues this).
-        let keys = match (stale, anchored) {
-            (false, _) => KEY_HINT,
-            (true, true) => STALE_KEY_HINT,
-            (true, false) => UNANCHORED_KEY_HINT,
+        let (status, keys) = match (stale, anchored) {
+            (false, _) => (Status::Keys, KEY_HINT),
+            (true, true) => (Status::Label(STALE_LABEL), STALE_KEY_HINT),
+            (true, false) => (Status::Label(UNANCHORED_LABEL), UNANCHORED_KEY_HINT),
         };
-        [format!("{position} -- {keys}"), NAV_HINT.to_string()]
+        legend_fits(&position, status, keys, NAV_HINT)
     }
 
     /// The call that draws this review in its buffer, or `None` for a
@@ -801,6 +803,114 @@ fn count(hunks: &[Hunk], status: HunkStatus) -> usize {
     hunks.iter().filter(|hunk| hunk.status == status).count()
 }
 
+/// A hint's entries, in the order it lists them.
+fn entries(hint: &str) -> Vec<&str> {
+    hint.split(LEGEND_GAP)
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// What follows the position on the header's first row.
+#[derive(Debug, Clone, Copy)]
+enum Status<'a> {
+    /// The decision keys, straight after the position.
+    Keys,
+    /// A word naming the hunk's state, then its keys: shown whole or not
+    /// at all.
+    Label(&'a str),
+    /// The reason the review can no longer be acted on: prose, cut to end
+    /// in the mark where it runs past the row.
+    Notice(&'a str),
+}
+
+/// The header's rows at `room` cells, at most [`HEADER_ROWS_MOST`] of them.
+///
+/// Wide, the first row is the position, the status and as many of `keys`,
+/// first to last, as fit whole, and the second is `nav` with its last
+/// entry, the way out, always kept. Where not even the first key fits
+/// beside the position (or a label does not fit beside it whole), the keys
+/// take a row of their own under the position, as many as fit whole, and
+/// a room narrower than the first key shows its key over its word on two
+/// rows. A room narrower than the way out shows the way out's key over its
+/// word the same way. A row is wider than `room` only where the position,
+/// or one half of the first key or the way out, alone is.
+fn header_rows(position: &str, status: Status, keys: &str, nav: &str, room: u16) -> Vec<String> {
+    let lead = match status {
+        Status::Keys => None,
+        Status::Label(label) => {
+            Some(format!("{position} -- {label}")).filter(|lead| text_width(lead) <= room)
+        }
+        Status::Notice(notice) => {
+            let head = format!("{position} -- ");
+            Some(cut_with_mark(
+                notice,
+                room.saturating_sub(text_width(&head)),
+            ))
+            .filter(|cut| !cut.is_empty())
+            .map(|cut| format!("{head}{cut}"))
+        }
+    };
+    // a label that did not fit leaves its keys off the position's row, so
+    // no key ever stands where the word explaining it was dropped
+    let keys_beside = lead.is_some() || matches!(status, Status::Keys);
+    let (first, sep) = match lead {
+        Some(lead) => (lead, " "),
+        None => (position.to_owned(), " -- "),
+    };
+    let keys = entries(keys);
+    let beside = if keys_beside {
+        fitting(
+            &keys,
+            room.saturating_sub(text_width(&first).saturating_add(text_width(sep))),
+        )
+    } else {
+        Vec::new()
+    };
+    let mut rows = Vec::with_capacity(HEADER_ROWS_MOST);
+    if beside.is_empty() {
+        rows.push(first);
+        let own = fitting(&keys, room);
+        if !own.is_empty() {
+            rows.push(own.join(LEGEND_GAP));
+        } else if let Some((key, word)) = keys.first().and_then(|first| first.split_once(' ')) {
+            rows.extend([key.to_owned(), word.to_owned()]);
+        }
+    } else {
+        rows.push(format!("{first}{sep}{}", beside.join(LEGEND_GAP)));
+    }
+    let nav = legend(&entries(nav), room);
+    match nav.split_once(' ') {
+        Some((key, word)) if text_width(&nav) > room => {
+            rows.extend([key.to_owned(), word.to_owned()]);
+        }
+        _ => rows.push(nav),
+    }
+    rows
+}
+
+/// The header at every width it can be drawn in, widest first: each entry
+/// is what [`header_rows`] draws for every room from its own width up to
+/// the previous entry's, so the first one that fits a window is the fit
+/// for that window, and the last is what a window too narrow for any of
+/// them draws.
+fn legend_fits(position: &str, status: Status, keys: &str, nav: &str) -> Vec<LegendFit> {
+    let mut fits: Vec<LegendFit> = Vec::new();
+    let mut room = u16::MAX;
+    loop {
+        let rows = header_rows(position, status, keys, nav, room);
+        let width = rows.iter().map(|row| text_width(row)).max().unwrap_or(0);
+        let floor = width > room;
+        if fits.last().is_none_or(|last| last.rows != rows) {
+            fits.push(LegendFit { width, rows });
+        }
+        match width.checked_sub(1) {
+            Some(narrower) if !floor => room = narrower,
+            _ => break,
+        }
+    }
+    fits
+}
+
 /// The review's own keys, on the current hunk's header in the buffer.
 /// Buffer-local nvim mappings rather than
 /// panel keys (see `docs/keymaps.md`): a reviewed buffer stays editable,
@@ -808,29 +918,42 @@ fn count(hunks: &[Hunk], status: HunkStatus) -> usize {
 /// break the one contract -- ordinary nvim keys do ordinary nvim things --
 /// that everything else here is built on.
 ///
+/// Entries are set [`LEGEND_GAP`] apart and listed in the order a narrow
+/// window drops them, last first: accept all goes before reject, since
+/// rejecting one hunk at a time still decides every one.
+///
 /// One line rather than a continuation on purpose: `ai-conformance.sh`
 /// reads this constant out of the source to know what to look for on
 /// screen, and its reader takes the value from a single `const` line. The
 /// same holds for every hint beside it.
-const KEY_HINT: &str = "<leader>ha accept  <leader>hA accept all  <leader>hx reject";
+const KEY_HINT: &str = "<leader>ha accept  <leader>hx reject  <leader>hA accept all";
+
+/// The word that says a hunk's buffer has moved under it, before
+/// [`STALE_KEY_HINT`].
+const STALE_LABEL: &str = "stale:";
 
 /// [`KEY_HINT`] for a hunk the buffer has moved under: re-diff in place of
 /// the accept that would be refused.
-const STALE_KEY_HINT: &str = "stale: <leader>hR re-diff  <leader>hx reject";
+const STALE_KEY_HINT: &str = "<leader>hR re-diff  <leader>hx reject";
+
+/// The words that say a stale hunk's anchor is gone, before
+/// [`UNANCHORED_KEY_HINT`].
+const UNANCHORED_LABEL: &str = "stale, anchor gone:";
 
 /// [`STALE_KEY_HINT`] for a stale hunk whose anchor the user's own later
 /// edits have taken with them: `re_diff` refuses that hunk for good, so the
 /// header stops naming the key rather than offering one whose only answer
 /// is a refusal notice.
-const UNANCHORED_KEY_HINT: &str = "stale, anchor gone: <leader>hx reject";
+const UNANCHORED_KEY_HINT: &str = "<leader>hx reject";
 
 /// The row under every [`KEY_HINT`] variant: moving between hunks and
-/// leaving, which no hunk's own state can take away.
+/// leaving, which no hunk's own state can take away. The last entry is the
+/// way out, which every width keeps.
 const NAV_HINT: &str = "]c next  [c prev  <leader>hq leave";
 
-/// The rows of the current hunk's header: the keys that decide it, then
-/// the keys that move and leave.
-const HEADER_ROWS: usize = 2;
+/// The most rows any fit of a header takes: the position, then the first
+/// decision key and the way out, each as its key over its word.
+const HEADER_ROWS_MOST: usize = 5;
 
 /// The one key a review whose buffer can no longer be trusted still has,
 /// standing in for [`NAV_HINT`] under the sync notice that says why nothing
@@ -851,6 +974,243 @@ mod tests {
             Effect::Rpc(call) => call,
             other => panic!("expected an Rpc effect, got {other:?}"),
         }
+    }
+
+    /// The rows a window wide enough for every entry shows.
+    fn widest(mark: &HunkMark) -> Vec<String> {
+        mark.header
+            .first()
+            .map(|fit| fit.rows.clone())
+            .unwrap_or_default()
+    }
+
+    /// The fit a window whose text area is `room` cells wide draws: the
+    /// first one that fits, else the narrowest, which is the choice the
+    /// engine makes.
+    fn drawn(fits: &[LegendFit], room: u16) -> &LegendFit {
+        fits.iter()
+            .find(|fit| fit.width <= room)
+            .or_else(|| fits.last())
+            .expect("a header carries at least one fit")
+    }
+
+    /// Every header the review draws, at every width from 1 to 140 cells:
+    /// the first row is the position, alone or followed by its whole
+    /// status; the keys on any row are whole entries and a leading run of
+    /// their hint in its own order; the first decision key is shown
+    /// wherever a row can hold it; the way out ends the last row, or its
+    /// key and its word take the last two; no fit takes more than
+    /// [`HEADER_ROWS_MOST`] rows; and no row is wider than the window
+    /// unless the position or half of the way out alone is.
+    #[test]
+    fn the_header_keeps_whole_entries_the_position_and_the_way_out_at_every_width() {
+        let cases: [(Status, &str, &str); 5] = [
+            (Status::Keys, KEY_HINT, NAV_HINT),
+            (Status::Label(STALE_LABEL), STALE_KEY_HINT, NAV_HINT),
+            (
+                Status::Label(UNANCHORED_LABEL),
+                UNANCHORED_KEY_HINT,
+                NAV_HINT,
+            ),
+            (
+                Status::Notice(ReviewSync::Detached.notice().expect("a notice")),
+                "",
+                LEAVE_HINT,
+            ),
+            (
+                Status::Notice(ReviewSync::Unbindable.notice().expect("a notice")),
+                "",
+                LEAVE_HINT,
+            ),
+        ];
+        let position = "hunk 1/12";
+        for (status, keys, nav) in cases {
+            let fits = legend_fits(position, status, keys, nav);
+            assert!(
+                fits.windows(2).all(|pair| pair[0].width > pair[1].width),
+                "widest first, each narrower than the last: {fits:?}"
+            );
+            let want = entries(keys);
+            let most = fits.iter().map(|fit| fit.rows.len()).max().unwrap_or(0);
+            assert!(
+                most <= HEADER_ROWS_MOST && (want.is_empty() || most == HEADER_ROWS_MOST),
+                "the most rows a fit takes is the count the keep-clear span uses: {fits:?}"
+            );
+            for room in 1..=140_u16 {
+                let fit = drawn(&fits, room);
+                let rows = &fit.rows;
+                assert!(rows.len() <= HEADER_ROWS_MOST, "at {room}: {fit:?}");
+                let first = &rows[0];
+                let after = match status {
+                    Status::Keys => first.strip_prefix("hunk 1/12 -- "),
+                    Status::Label(label) => first
+                        .strip_prefix(&format!("hunk 1/12 -- {label}"))
+                        .map(|rest| rest.trim_start_matches(' ')),
+                    Status::Notice(notice) => {
+                        let rest = first.strip_prefix("hunk 1/12 -- ");
+                        assert!(
+                            rest.is_none_or(|rest| rest == notice
+                                || rest.ends_with(crate::native::text::TRUNCATION_MARK)),
+                            "at {room} a notice is whole or ends in the mark: {first:?}"
+                        );
+                        rest.map(|_| "")
+                    }
+                };
+                assert!(
+                    after.is_some() || first == position,
+                    "at {room} the first row starts with the whole lead or is the position: {first:?}"
+                );
+                let (way_out_rows, middle) =
+                    if rows.len() >= 2 && rows[rows.len() - 2..] == ["<leader>hq", "leave"] {
+                        assert!(room < text_width(LEAVE_HINT), "at {room}: {fit:?}");
+                        (2, &rows[1..rows.len() - 2])
+                    } else {
+                        (1, &rows[1..rows.len() - 1])
+                    };
+                let mut shown = entries(after.unwrap_or_default());
+                match middle {
+                    [] => {}
+                    [row] => {
+                        assert!(shown.is_empty(), "at {room} keys on two rows: {fit:?}");
+                        shown = entries(row);
+                    }
+                    [key, word] => {
+                        assert!(
+                            shown.is_empty() && room < text_width(want[0]),
+                            "at {room} the first key is split with room for it whole: {fit:?}"
+                        );
+                        assert_eq!(
+                            format!("{key} {word}"),
+                            want[0],
+                            "at {room} the first key over its word: {fit:?}"
+                        );
+                        shown = vec![want[0]];
+                    }
+                    _ => panic!("at {room} too many rows between: {fit:?}"),
+                }
+                assert_eq!(
+                    shown,
+                    want[..shown.len()],
+                    "at {room} the decision keys are not a leading run of whole entries: {fit:?}"
+                );
+                if let Some(&first_key) = want.first() {
+                    let (key, _) = first_key.split_once(' ').expect("a key and its word");
+                    assert!(
+                        room < text_width(key) || shown.first() == Some(&first_key),
+                        "at {room} a row can hold {key:?}, so {first_key:?} is shown: {fit:?}"
+                    );
+                }
+                if way_out_rows == 1 {
+                    let last = rows.last().expect("a last row");
+                    let nav_want = entries(nav);
+                    let nav_got = entries(last);
+                    let (way_out, rest) = nav_got.split_last().expect("the way out");
+                    assert_eq!(*way_out, LEAVE_HINT, "at {room}: {last:?}");
+                    assert_eq!(
+                        rest,
+                        &nav_want[..rest.len()],
+                        "at {room} the moving keys are not a leading run of whole entries: {last:?}"
+                    );
+                }
+                let floor = text_width(position).max(text_width("<leader>hq"));
+                assert!(
+                    fit.width <= room.max(floor),
+                    "at {room} the header is {} wide: {fit:?}",
+                    fit.width
+                );
+            }
+            let wide = drawn(&fits, 140);
+            assert!(
+                wide.rows.len() == 2 && wide.rows[0].ends_with(keys) && wide.rows[1] == nav,
+                "a wide window shows every entry on two rows: {wide:?}"
+            );
+        }
+    }
+
+    /// A window narrower than the decision keys drops them last first, so
+    /// accept and reject outlast accept all, and the moving keys go before
+    /// the way out. Where accept no longer fits beside the position it
+    /// takes a row of its own, and narrower still its key over its word.
+    #[test]
+    fn a_narrow_header_drops_accept_all_first_and_keeps_accept_and_the_way_out() {
+        let fits = legend_fits("hunk 1/1", Status::Keys, KEY_HINT, NAV_HINT);
+        assert_eq!(
+            drawn(&fits, 50).rows,
+            [
+                "hunk 1/1 -- <leader>ha accept  <leader>hx reject",
+                "]c next  [c prev  <leader>hq leave",
+            ]
+        );
+        assert_eq!(
+            drawn(&fits, 30).rows,
+            ["hunk 1/1 -- <leader>ha accept", "]c next  <leader>hq leave"]
+        );
+        assert_eq!(
+            drawn(&fits, 28).rows,
+            ["hunk 1/1", "<leader>ha accept", "]c next  <leader>hq leave"],
+            "accept takes a row of its own before it is dropped"
+        );
+        assert_eq!(
+            drawn(&fits, 17).rows,
+            ["hunk 1/1", "<leader>ha accept", "<leader>hq leave"]
+        );
+        assert_eq!(
+            drawn(&fits, 16).rows,
+            ["hunk 1/1", "<leader>ha", "accept", "<leader>hq leave"],
+            "a window narrower than accept shows its key over its word"
+        );
+        assert_eq!(
+            drawn(&fits, 15).rows,
+            ["hunk 1/1", "<leader>ha", "accept", "<leader>hq", "leave"],
+            "a window narrower than the way out takes a row before it cuts it"
+        );
+        assert_eq!(
+            drawn(&fits, 4).rows,
+            ["hunk 1/1", "<leader>ha", "accept", "<leader>hq", "leave"]
+        );
+    }
+
+    /// A label is a word and is shown whole or not at all: where it does
+    /// not fit beside the position, the row is the position alone and the
+    /// keys take the row under it.
+    #[test]
+    fn a_label_too_wide_for_the_header_is_dropped_whole() {
+        let fits = legend_fits(
+            "hunk 1/12",
+            Status::Label(STALE_LABEL),
+            STALE_KEY_HINT,
+            NAV_HINT,
+        );
+        assert_eq!(
+            drawn(&fits, 20).rows,
+            [
+                "hunk 1/12 -- stale:",
+                "<leader>hR re-diff",
+                "<leader>hq leave"
+            ]
+        );
+        assert_eq!(
+            drawn(&fits, 18).rows,
+            ["hunk 1/12", "<leader>hR re-diff", "<leader>hq leave"],
+            "no cut label: {fits:?}"
+        );
+    }
+
+    /// The reason a review can no longer be acted on is prose: past the
+    /// window's edge it ends in the mark, the position before it intact.
+    #[test]
+    fn a_notice_too_wide_for_the_header_ends_in_the_mark() {
+        let notice = ReviewSync::Detached.notice().expect("a notice");
+        let fits = legend_fits("hunk 1/1", Status::Notice(notice), "", LEAVE_HINT);
+        let row = &drawn(&fits, 30).rows[0];
+        assert!(row.starts_with("hunk 1/1 -- this buffer"), "{row:?}");
+        assert!(
+            row.ends_with(crate::native::text::TRUNCATION_MARK),
+            "{row:?}"
+        );
+        assert!(text_width(row) <= 30, "{row:?}");
+        assert_eq!(drawn(&fits, 13).rows[0], "hunk 1/1", "no room for a word");
+        assert_eq!(drawn(&fits, 13).rows[1..], ["<leader>hq", "leave"]);
     }
 
     fn review() -> DiffReviewState {
@@ -1242,7 +1602,7 @@ mod tests {
             let headers: Vec<String> = state
                 .marks()
                 .into_iter()
-                .flat_map(|mark| mark.header)
+                .flat_map(|mark| widest(&mark))
                 .collect();
             for hint in [
                 KEY_HINT,
@@ -1392,7 +1752,7 @@ mod tests {
         assert_eq!(marks[0].added, vec!["B".to_string()]);
         assert!(!marks[0].stale);
         assert!(marks[0].current);
-        let header = marks[0].header.clone();
+        let header = widest(&marks[0]);
         assert_eq!(
             header.len(),
             2,
@@ -1453,7 +1813,11 @@ mod tests {
         state.hunks[0].status = HunkStatus::Stale;
         let marks = state.marks();
         assert!(marks[0].stale);
-        let header = marks[0].header.join("\n");
+        let header = marks[0]
+            .header
+            .first()
+            .map(|fit| fit.rows.join("\n"))
+            .unwrap_or_default();
         assert!(header.contains("<leader>hR re-diff"), "{header}");
         assert!(!header.contains("<leader>ha accept"), "{header}");
     }
@@ -1464,7 +1828,11 @@ mod tests {
     fn a_broken_review_replaces_the_keys_with_the_reason_and_the_way_out() {
         let mut state = review();
         state.sync = ReviewSync::Detached;
-        let header = state.marks()[0].header.join("\n");
+        let header = state.marks()[0]
+            .header
+            .first()
+            .map(|fit| fit.rows.join("\n"))
+            .unwrap_or_default();
         assert!(header.contains("edit stream ended"), "{header}");
         assert!(header.contains(LEAVE_HINT), "{header}");
     }
@@ -1537,7 +1905,11 @@ mod tests {
         let mut state = review();
         state.hunks[0].status = HunkStatus::Stale;
         state.hunks[0].anchor_intact = false;
-        let header = state.marks()[0].header.join("\n");
+        let header = state.marks()[0]
+            .header
+            .first()
+            .map(|fit| fit.rows.join("\n"))
+            .unwrap_or_default();
         assert!(!header.contains("<leader>hR"), "{header}");
         assert!(header.contains("<leader>hx reject"), "{header}");
         assert!(header.contains("<leader>hq leave"), "{header}");

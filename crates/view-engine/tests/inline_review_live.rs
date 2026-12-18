@@ -15,7 +15,9 @@ mod common;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::time::Duration;
 
-use view_core::msg::{BufferHandle, HunkMark, Msg, ReviewOpenTarget};
+use view_core::msg::{BufferHandle, HunkMark, LegendFit, Msg, ReviewOpenTarget};
+use view_core::native::ai_panel::DiffReviewState;
+use view_core::native::diff::hunk;
 use view_core::native::mappings::review_keys;
 use view_engine::process::{Engine, EngineConfig};
 
@@ -104,15 +106,45 @@ impl Session {
         .to_owned()
     }
 
-    /// Every extmark view's own namespace holds, one string per mark:
+    /// Every extmark view's own namespaces hold that draws anything, the
+    /// review's own first and then each window's legend fit, ordered by
+    /// row, one string per mark:
     /// `row:end_row:line_hl_group:sign_text:above:virt|lines`.
     fn decoration(&self, buf: BufferHandle) -> Vec<String> {
         self.strings(
             "local buf = ...
-local ns = vim.api.nvim_create_namespace('view_review')
+local marks = {}
+local spaces = { vim.api.nvim_create_namespace('view_review') }
+local names = {}
+for name, id in pairs(vim.api.nvim_get_namespaces()) do
+  if name:find('view_review_fit_', 1, true) == 1 then
+    names[#names + 1] = name
+  end
+end
+table.sort(names)
+for _, name in ipairs(names) do
+  spaces[#spaces + 1] = vim.api.nvim_get_namespaces()[name]
+end
+for _, ns in ipairs(spaces) do
+  for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1,
+    { details = true })) do
+    local d = m[4]
+    if d.virt_lines or d.line_hl_group or d.sign_text then
+      marks[#marks + 1] = m
+    end
+  end
+end
+for i, m in ipairs(marks) do
+  m.order = i
+end
+table.sort(marks, function(a, b)
+  if a[2] ~= b[2] then
+    return a[2] < b[2]
+  end
+  return a.order < b.order
+end)
 local out = {}
-for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1,
-  { details = true })) do
+for _, m in ipairs(marks) do
   local d = m[4]
   local virt = {}
   for _, line in ipairs(d.virt_lines or {}) do
@@ -178,8 +210,182 @@ fn replacement(row: u32, added: &[&str], header: &[&str]) -> HunkMark {
         added: added.iter().map(|l| (*l).to_string()).collect(),
         stale: false,
         current: !header.is_empty(),
-        header: header.iter().map(|l| (*l).to_string()).collect(),
+        header: if header.is_empty() {
+            Vec::new()
+        } else {
+            vec![LegendFit {
+                width: 0,
+                rows: header.iter().map(|l| (*l).to_string()).collect(),
+            }]
+        },
     }
+}
+
+/// The marks the review view-core builds draws for a proposal replacing
+/// row 1 (`two`) with `TWO`, bound to `buf`: the header carries every fit
+/// of the key legend, widest first.
+fn reviewed(buf: BufferHandle) -> Vec<HunkMark> {
+    let old = LINES.join("\n") + "\n";
+    let new = old.replacen("two", "TWO", 1);
+    let mut review =
+        DiffReviewState::new(1, "/tmp/legend.txt".into(), 3, hunk::diff(Some(&old), &new));
+    let _attach = review.bind(3, Some(buf), 1);
+    review.marks()
+}
+
+impl Session {
+    /// Window `win`'s text area in cells, `0` for the current window: its
+    /// width less the sign, number and fold columns nvim draws virtual
+    /// lines past.
+    fn text_cells_in(&self, win: u64) -> usize {
+        let cells = self
+            .lua(
+                "local win = ...
+if win == 0 then
+  win = vim.api.nvim_get_current_win()
+end
+local info = vim.fn.getwininfo(win)[1]
+return info.width - info.textoff",
+                vec![rmpv::Value::from(win)],
+            )
+            .as_u64()
+            .expect("a width");
+        usize::try_from(cells).expect("a width fits")
+    }
+
+    /// The header rows as the current window's screen shows them, read
+    /// cell by cell across its text area and trimmed at the end: what a
+    /// person reads, whatever the extmark stores. The header hangs under
+    /// buffer row 2, so it starts on the window's third screen row and ends
+    /// above the proposed line.
+    fn header_on_screen(&self) -> Vec<String> {
+        self.header_in(0)
+    }
+
+    /// [`Self::header_on_screen`] for window `win`, `0` for the current one.
+    fn header_in(&self, win: u64) -> Vec<String> {
+        self.rows_in(win, 6)
+            .into_iter()
+            .take_while(|row| !row.starts_with('+'))
+            .collect()
+    }
+
+    /// `rows` screen rows of the current window from its third, read the
+    /// way [`Self::header_on_screen`] reads them.
+    fn rows_on_screen(&self, rows: u32) -> Vec<String> {
+        self.rows_in(0, rows)
+    }
+
+    /// [`Self::rows_on_screen`] for window `win`, `0` for the current one.
+    fn rows_in(&self, win: u64, rows: u32) -> Vec<String> {
+        self.strings(
+            "vim.cmd('redraw')
+local win, rows = ...
+if win == 0 then
+  win = vim.api.nvim_get_current_win()
+end
+local info = vim.fn.getwininfo(win)[1]
+local top, left = info.winrow, info.wincol + info.textoff
+local out = {}
+for row = top + 2, top + 1 + rows do
+  local text = ''
+  for col = left, info.wincol + info.width - 1 do
+    text = text .. vim.fn.screenstring(row, col)
+  end
+  out[#out + 1] = (text:gsub('%s+$', ''))
+end
+return out",
+            vec![rmpv::Value::from(win), rmpv::Value::from(rows)],
+        )
+    }
+
+    /// The current window's handle.
+    fn window(&self) -> u64 {
+        self.lua("return vim.api.nvim_get_current_win()", vec![])
+            .as_u64()
+            .expect("a window")
+    }
+}
+
+/// The decision keys the first header row offers, in the order a narrow
+/// window drops them, last first.
+const DECIDE: [&str; 3] = [
+    "<leader>ha accept",
+    "<leader>hx reject",
+    "<leader>hA accept all",
+];
+
+/// The moving keys and the way out the second row offers, the way out last.
+const NAV: [&str; 3] = ["]c next", "[c prev", "<leader>hq leave"];
+
+/// What a person reads on the header at the current window's width:
+/// [`assert_header_fits_in`] for the current window.
+fn assert_header_fits(s: &Session, at: &str) -> Vec<String> {
+    assert_header_fits_in(s, 0, at)
+}
+
+/// What a person reads on the header in window `win`: the position leading
+/// the first row; a leading run of whole decision keys beside it or on the
+/// row under it, accept among them wherever a row can hold it; a leading
+/// run of whole moving keys and always the way out on the last row, or the
+/// way out's key over its word; and no row wider than the text area.
+fn assert_header_fits_in(s: &Session, win: u64, at: &str) -> Vec<String> {
+    let cells = s.text_cells_in(win);
+    let rows = s.header_in(win);
+    assert!((2..=5).contains(&rows.len()), "{at}: {rows:?}");
+    let beside = rows[0]
+        .strip_prefix("hunk 1/1")
+        .unwrap_or_else(|| panic!("{at}: the position leads the first row: {rows:?}"))
+        .trim_start_matches(" -- ");
+    let split = rows[rows.len() - 2..] == ["<leader>hq", "leave"];
+    let middle = &rows[1..rows.len() - if split { 2 } else { 1 }];
+    let shown = match middle {
+        [] => beside.to_owned(),
+        [row] if beside.is_empty() => row.clone(),
+        [key, word] if beside.is_empty() => format!("{key} {word}"),
+        _ => panic!("{at}: {rows:?}"),
+    };
+    let keys: Vec<&str> = shown
+        .split("  ")
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            DECIDE
+                .iter()
+                .copied()
+                .find(|key| *key == entry)
+                .unwrap_or("?")
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        DECIDE[..keys.len()],
+        "{at} ({cells} cells): the decision keys are whole and in order: {rows:?}"
+    );
+    assert!(
+        cells < "<leader>ha".len() || keys.first() == Some(&DECIDE[0]),
+        "{at} ({cells} cells): a row can hold accept: {rows:?}"
+    );
+    if !split {
+        let last = rows.last().expect("a last row");
+        let nav: Vec<&str> = last.split("  ").collect();
+        let (way_out, rest) = nav.split_last().expect("a last row");
+        assert_eq!(
+            *way_out, "<leader>hq leave",
+            "{at}: the way out stays: {rows:?}"
+        );
+        assert_eq!(
+            rest,
+            &NAV[..rest.len()],
+            "{at}: the moving keys are whole: {rows:?}"
+        );
+    }
+    for row in &rows {
+        assert!(
+            row.chars().count() <= cells,
+            "{at}: {row:?} is wider than the {cells}-cell text area"
+        );
+    }
+    rows
 }
 
 /// The whole presentation, read back out of nvim: the replaced row carries
@@ -190,6 +396,7 @@ fn replacement(row: u32, added: &[&str], header: &[&str]) -> HunkMark {
 fn a_shown_review_decorates_the_rows_it_replaces_and_nothing_else() {
     let s = start();
     let buf = s.buffer();
+    s.show_in_current_window(buf);
 
     s.show(
         buf,
@@ -286,6 +493,7 @@ fn a_wiped_buffer_is_neither_drawn_nor_an_error() {
     s.barrier();
 
     let live = s.buffer();
+    s.show_in_current_window(live);
     s.show(live, &[replacement(1, &["TWO"], &["hunk 1/1"])], 1, false);
     assert_eq!(
         s.decoration(live).len(),
@@ -541,6 +749,7 @@ vim.keymap.set('n', '\\\\hR', function() vim.g.view_test_hit = 'user' end,
 fn a_second_show_replaces_the_first_and_a_clear_without_one_is_harmless() {
     let s = start();
     let buf = s.buffer();
+    s.show_in_current_window(buf);
 
     s.show(buf, &[replacement(1, &["TWO"], &["hunk 1/2"])], 1, false);
     s.show(buf, &[replacement(1, &["TWO"], &["hunk 1/2"])], 1, false);
@@ -1294,5 +1503,249 @@ return string.format('%s/%s', tostring(_G.view_review_derived),
         s.group("ViewReviewAdded").split('/').next(),
         Some("123456"),
         "and the review after it derives again, against the scheme now loaded"
+    );
+}
+
+/// The key legend is drawn at the width the window it is in has: in a
+/// window too narrow for the whole legend, nvim shows whole entries, the
+/// position, accept and the way out, and nothing cut at the edge. Widened,
+/// it shows every key; narrowed again, it gives them back up. nvim raises
+/// `WinResized` for the layout changes, and the legend follows it.
+#[test]
+fn the_key_legend_fits_the_window_it_is_drawn_in_and_follows_its_width() {
+    let s = start();
+    let buf = s.buffer();
+    s.show_in_current_window(buf);
+    // the window beside it shows another buffer, so the review's window is
+    // the only one whose width the legend answers to
+    s.lua(
+        "vim.cmd('vnew') vim.cmd('wincmd p') vim.api.nvim_win_set_width(0, 36)",
+        vec![],
+    );
+    s.show(buf, &reviewed(buf), 1, false);
+
+    let narrow = assert_header_fits(&s, "a 36-column window");
+    assert!(
+        !narrow[0].contains("accept all"),
+        "the window is too narrow for every key, so the test reads a fit: {narrow:?}"
+    );
+
+    s.lua("vim.api.nvim_win_set_width(0, 76)", vec![]);
+    s.barrier();
+    let wide = assert_header_fits(&s, "widened to 76 columns");
+    assert_eq!(
+        wide,
+        [
+            "hunk 1/1 -- <leader>ha accept  <leader>hx reject  <leader>hA accept all",
+            "]c next  [c prev  <leader>hq leave",
+        ],
+        "a window wide enough shows every key"
+    );
+
+    s.lua("vim.api.nvim_win_set_width(0, 22)", vec![]);
+    s.barrier();
+    let narrower = assert_header_fits(&s, "narrowed to 22 columns");
+    assert_eq!(
+        narrower,
+        ["hunk 1/1", "<leader>ha accept", "<leader>hq leave"],
+        "a narrow window keeps the position, accept on a row of its own, and the way out"
+    );
+
+    s.lua("vim.api.nvim_win_set_width(0, 15)", vec![]);
+    s.barrier();
+    assert_eq!(
+        s.rows_on_screen(6),
+        [
+            "hunk 1/1",
+            "<leader>ha",
+            "accept",
+            "<leader>hq",
+            "leave",
+            "+TWO"
+        ],
+        "a text area narrower than accept and the way out shows each key over its word"
+    );
+}
+
+/// A refit, the call view sends when a window grid it sized changes width,
+/// draws the fit for the width the window has then, with no full redraw of
+/// the review.
+#[test]
+fn a_refit_draws_the_legend_for_the_width_the_window_has_now() {
+    let s = start();
+    let buf = s.buffer();
+    s.show_in_current_window(buf);
+    s.show(buf, &reviewed(buf), 1, false);
+    let wide = assert_header_fits(&s, "the whole 80-column screen");
+    assert!(wide[0].ends_with("<leader>hA accept all"), "{wide:?}");
+
+    // the engine's own refits are taken away, so only the call can move
+    // the legend
+    s.lua(
+        "vim.api.nvim_clear_autocmds({ group = 'view_review' })
+vim.cmd('vnew') vim.cmd('wincmd p') vim.api.nvim_win_set_width(0, 30)",
+        vec![],
+    );
+    s.barrier();
+    assert_eq!(
+        s.header_on_screen()[0],
+        "hunk 1/1 -- <leader>ha accep",
+        "with no refit the legend is cut at the edge, which is what the call fixes"
+    );
+    s.engine.handle.review_refit(buf).unwrap();
+    s.barrier();
+    let narrow = assert_header_fits(&s, "a 30-column window, refitted");
+    assert!(!narrow[0].contains("accept all"), "{narrow:?}");
+}
+
+/// Two windows of different widths on the reviewed buffer each draw the
+/// fit for their own width, once each. Closing the narrow one changes
+/// nothing in the wide one, and a float over the buffer changes nothing in
+/// either. A split, a tabpage left and come back to, and the buffer hidden
+/// and shown again in a window each leave every window with its own fit.
+#[test]
+fn each_window_on_the_reviewed_buffer_draws_the_legend_for_its_own_width() {
+    let s = start();
+    let buf = s.buffer();
+    s.show_in_current_window(buf);
+    let wide = s.window();
+    s.lua(
+        "vim.wo.winfixwidth = true
+vim.cmd('vnew')
+vim.cmd('vsplit')
+vim.api.nvim_win_set_buf(0, ...)
+vim.api.nvim_win_set_width(0, 24)",
+        vec![rmpv::Value::from(buf.0)],
+    );
+    let narrow = s.window();
+    s.lua(
+        "vim.api.nvim_win_set_width(..., 44)",
+        vec![rmpv::Value::from(wide)],
+    );
+    s.show(buf, &reviewed(buf), 1, false);
+    let wide_rows = [
+        "hunk 1/1 -- <leader>ha accept",
+        "]c next  [c prev  <leader>hq leave",
+    ];
+    let narrow_rows = ["hunk 1/1", "<leader>ha accept", "<leader>hq leave"];
+    assert_eq!(
+        assert_header_fits_in(&s, wide, "the wide window"),
+        wide_rows
+    );
+    assert_eq!(
+        assert_header_fits_in(&s, narrow, "the narrow window"),
+        narrow_rows
+    );
+    assert_eq!(
+        s.rows_in(wide, 3)[2],
+        "+TWO",
+        "the wide window draws one header and no second one under it"
+    );
+
+    s.lua(
+        "local float = vim.api.nvim_open_win(..., false, { relative = 'editor',
+  row = 14, col = 2, width = 12, height = 6 })
+vim.g.view_test_float = float",
+        vec![rmpv::Value::from(buf.0)],
+    );
+    s.barrier();
+    assert_eq!(assert_header_fits_in(&s, wide, "under a float"), wide_rows);
+    assert_eq!(
+        assert_header_fits_in(&s, narrow, "under a float"),
+        narrow_rows
+    );
+    s.lua(
+        "vim.api.nvim_win_close(vim.g.view_test_float, true)",
+        vec![],
+    );
+    s.barrier();
+    assert_eq!(assert_header_fits_in(&s, wide, "float closed"), wide_rows);
+    assert_eq!(
+        assert_header_fits_in(&s, narrow, "float closed"),
+        narrow_rows
+    );
+
+    s.lua(
+        "vim.api.nvim_win_close(..., true)",
+        vec![rmpv::Value::from(narrow)],
+    );
+    s.barrier();
+    s.barrier();
+    assert_eq!(
+        assert_header_fits_in(&s, wide, "the narrow window closed"),
+        wide_rows,
+        "closing the narrow window changes nothing in the wide one"
+    );
+
+    s.lua(
+        "vim.api.nvim_set_current_win(...) vim.cmd('tab split')",
+        vec![rmpv::Value::from(wide)],
+    );
+    s.barrier();
+    let tab = assert_header_fits(&s, "a new tabpage's window");
+    assert!(tab[0].ends_with("<leader>hA accept all"), "{tab:?}");
+    s.lua("vim.cmd('tabprevious')", vec![]);
+    s.barrier();
+    assert_eq!(
+        assert_header_fits_in(&s, wide, "back from the tabpage"),
+        wide_rows
+    );
+
+    s.lua("vim.cmd('split')", vec![]);
+    s.barrier();
+    let split = s.window();
+    assert_ne!(split, wide, "the split is a window of its own");
+    assert_eq!(assert_header_fits_in(&s, split, "a split"), wide_rows);
+    assert_eq!(assert_header_fits_in(&s, wide, "beside a split"), wide_rows);
+
+    s.lua("vim.cmd('enew')", vec![]);
+    s.barrier();
+    s.lua(
+        "vim.api.nvim_win_set_buf(0, ...)",
+        vec![rmpv::Value::from(buf.0)],
+    );
+    s.barrier();
+    assert_eq!(
+        assert_header_fits_in(&s, split, "the buffer shown again"),
+        wide_rows
+    );
+}
+
+/// The line count crossing a power of ten widens the number column with no
+/// window event, and the edit that does it fits the legend to the
+/// narrower text area.
+#[test]
+fn an_edit_that_widens_the_number_column_refits_the_legend() {
+    let s = start();
+    let buf = s.buffer();
+    s.show_in_current_window(buf);
+    s.lua(
+        "local buf = ...
+local lines = {}
+for i = 1, 992 do
+  lines[i] = 'filler'
+end
+vim.api.nvim_buf_set_lines(buf, -1, -1, false, lines)
+vim.wo.number = true
+vim.cmd('vnew') vim.cmd('wincmd p')",
+        vec![rmpv::Value::from(buf.0)],
+    );
+    s.show(buf, &reviewed(buf), 1, false);
+    // the window set so its text area holds the two-row fit exactly
+    s.lua(
+        "local info = vim.fn.getwininfo(vim.api.nvim_get_current_win())[1]
+vim.api.nvim_win_set_width(0, info.textoff + 29)",
+        vec![],
+    );
+    s.barrier();
+    assert_eq!(
+        assert_header_fits(&s, "999 lines"),
+        ["hunk 1/1 -- <leader>ha accept", "]c next  <leader>hq leave"]
+    );
+    s.press(":$t$<CR>gg");
+    assert_eq!(
+        assert_header_fits(&s, "1000 lines"),
+        ["hunk 1/1", "<leader>ha accept", "]c next  <leader>hq leave"],
+        "the wider number column takes a cell from the text area"
     );
 }

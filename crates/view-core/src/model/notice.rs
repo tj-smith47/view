@@ -313,7 +313,9 @@ impl Model {
     /// the two is one row, and so is every virtual line an open hunk hangs
     /// between them. A hunk's virtual lines sit above its first row for an
     /// insertion and under its last row for a replacement, and only the
-    /// hunk under review carries the header. A fold or a wrapped line
+    /// hunk under review carries the header, counted at the most rows any
+    /// of its fits takes: which fit a window draws depends on its sign and
+    /// number columns, which only nvim knows. A fold or a wrapped line
     /// between the cursor and the hunk moves the span by the rows it hides
     /// or adds.
     fn hunk_rows(&self, grid: GridId, cursor_row: u16, window: Cells) -> Option<(u16, u16)> {
@@ -1230,8 +1232,13 @@ pub(crate) mod tests {
     /// the stack stands before any cursor has had its say: the column, the
     /// rows the stack takes, and the grid row the tile's first line is on.
     fn stacked(anchor: Anchor) -> (Scene, Cells, u16, u16) {
+        stacked_on(anchor, 24)
+    }
+
+    /// [`stacked`] on a screen `height` rows tall.
+    fn stacked_on(anchor: Anchor, height: u16) -> (Scene, Cells, u16, u16) {
         let look = Look::new(Panes::Tiles, true);
-        let mut scene = scene((80, 24), look, &[], 1).expect("an 80x24 tile");
+        let mut scene = scene((80, height), look, &[], 1).expect("an 80-column tile");
         anchor_at(&mut scene.model, anchor);
         for text in ["saved", "2 matches", "linted"] {
             scene
@@ -1365,10 +1372,11 @@ pub(crate) mod tests {
             (0..6).map(|n| format!("new {n}\n")).collect::<String>(),
             &lines(40)[lines(11).len()..]
         );
-        let cursor = rect.0 + 4;
+        let cursor = rect.0 + 3;
         review_at(&mut scene, &old, &new, 10, cursor - origin);
-        // the replaced row, the header and the six added lines
-        let last = cursor + 8;
+        // the replaced row, the five rows a header can take and the six
+        // added lines
+        let last = cursor + 11;
         let column = scene.model.notice_column();
         let (top, _, _, height) = column.rect;
         assert!(height >= 3, "the column keeps room for a box: {column:?}");
@@ -1428,7 +1436,10 @@ pub(crate) mod tests {
     #[test]
     fn the_step_past_the_region_needs_exactly_the_stacks_height() {
         for anchor in [Anchor::TopRight, Anchor::BottomRight] {
-            let (mut scene, rect, stack, origin) = stacked(anchor);
+            // taller than the other scenes, since the smallest hunk under
+            // review keeps six rows clear: its row and the five a header
+            // can take
+            let (mut scene, rect, stack, origin) = stacked_on(anchor, 27);
             let home = anchor.is_top_corner();
             let bottom = rect.0 + rect.3;
             let old = lines(40);
@@ -1489,7 +1500,7 @@ pub(crate) mod tests {
             (0..6).map(|n| format!("new {n}\n")).collect::<String>(),
             &lines(40)[lines(11).len()..]
         );
-        review_at(&mut scene, &old, &new, 10, rect.0 + 4 - origin);
+        review_at(&mut scene, &old, &new, 10, rect.0 + 3 - origin);
         let shrunk = scene.model.notice_column();
         assert!(
             shrunk.rect.0 > rect.0 + stack,

@@ -7,8 +7,10 @@
 //! review is read and decided in the file itself, so its vocabulary lives
 //! in nvim's key stream on that buffer and never in the panel's.
 
+use crate::events::UiEvent;
+use crate::grid::registry::{GridId, GLOBAL_GRID};
 use crate::model::Model;
-use crate::msg::{BufferHandle, Effect};
+use crate::msg::{BufferHandle, Effect, RpcCall};
 use crate::native::ai_panel::{Refusal, ReviewSync};
 use crate::native::diff::BufTextChangedEvent;
 
@@ -37,6 +39,66 @@ pub(super) fn on_buf_text_changed(model: &mut Model, change: BufTextChangedEvent
         return Vec::new();
     }
     review.show_effect(false, target).into_iter().collect()
+}
+
+/// The width every window grid `events` resizes has before the batch
+/// applies, empty with no review open: what
+/// [`on_window_grids_resized`] compares against once it has.
+pub(super) fn resized_window_widths(
+    model: &Model,
+    events: &[UiEvent],
+) -> Vec<(GridId, Option<u16>)> {
+    if model.ai_panel().pending_diff.is_none() {
+        return Vec::new();
+    }
+    let grids = model.engine.grids();
+    events
+        .iter()
+        .filter_map(|event| match event {
+            UiEvent::GridResize { grid, .. } if GridId(*grid) != GLOBAL_GRID => {
+                let grid = GridId(*grid);
+                Some((grid, grids.grid(grid).map(|cells| cells.size().0)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// After a redraw batch: one [`RpcCall::ReviewRefit`] when a window grid
+/// it resized shows the review's buffer at a width other than the one
+/// `before` holds for it, and nothing otherwise. A grid view sizes inside
+/// its layout slot (the agent panel opening or closing beside the code)
+/// changes no window's layout width, so nvim raises no `WinResized` for it
+/// and only view knows the legend has a new width to fit. Floats, height
+/// changes and other buffers' windows send nothing, and a batch sends one
+/// call however many grids it resizes.
+pub(super) fn on_window_grids_resized(
+    model: &Model,
+    before: &[(GridId, Option<u16>)],
+) -> Vec<Effect> {
+    let Some(buf) = model
+        .ai_panel()
+        .pending_diff
+        .as_ref()
+        .and_then(|review| review.buffer)
+    else {
+        return Vec::new();
+    };
+    let grids = model.engine.grids();
+    let shows_review = |grid| {
+        grids
+            .window_handle(grid)
+            .and_then(|win| model.painted_status(win))
+            .is_some_and(|status| status.buf == buf.0)
+    };
+    let refit = before.iter().any(|&(grid, width)| {
+        grids.grid(grid).map(|cells| cells.size().0) != width && shows_review(grid)
+    });
+    if refit {
+        vec![Effect::Rpc(RpcCall::ReviewRefit { buf })]
+    } else {
+        Vec::new()
+    }
 }
 
 /// nvim ended the subscription on its own initiative, so no further edit

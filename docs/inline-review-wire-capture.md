@@ -1,10 +1,11 @@
 # Wire capture: drawing an agent's proposed diff inside the file it edits
 
 Captured live against the pinned engine: every value below reflects an actual
-run of the pinned binary. Source of truth for `REVIEW_SHOW_CHUNK` and
-`REVIEW_CLEAR_CHUNK`, the two `nvim_exec_lua` chunks `RpcCall::ReviewShow` and
-`RpcCall::ReviewClear` issue to put a whole open review into the buffer it
-proposes to change, and to take it back off.
+run of the pinned binary. Source of truth for `REVIEW_SHOW_CHUNK`,
+`REVIEW_CLEAR_CHUNK` and `REVIEW_REFIT_CHUNK`, the three `nvim_exec_lua` chunks
+`RpcCall::ReviewShow`, `RpcCall::ReviewClear` and `RpcCall::ReviewRefit` issue
+to put a whole open review into the buffer it proposes to change, to take it
+back off, and to fit its key legend to each window again.
 
 Both are notifications, distinct from requests: nothing view holds depends on
 an answer, and the loop that emits them is the loop that paints. What is
@@ -41,7 +42,14 @@ The editor is read back through `nvim_buf_get_extmarks(details = true)`,
 `nvim_buf_get_keymap`, `nvim_buf_get_changedtick`, `vim.fn.screenattr` and
 `vim.fn.execute('messages')`. The capture harness is the live test's own
 (`crates/view-engine/tests/inline_review_live.rs`), so the session shape here
-and the session shape the assertions run in cannot drift apart.
+and the session shape the assertions run in cannot drift apart. The mark dumps
+in sections 1, 2, 3 and 6 and the header fits in section 6 are printed by
+`crates/view-engine/tests/inline_review_wire_capture.rs`, an ignored test run
+with:
+
+```
+cargo test -p view-engine --test inline_review_wire_capture -- --ignored --nocapture
+```
 
 The channel id in the capture is `1`; this embedded connection's own, learned
 at the `nvim_get_api_info` handshake and carried on `EngineHandle`. A real
@@ -54,27 +62,37 @@ and so carries the header rows, a pure insertion before row 3, and a stale
 replacement of row 5 that proposes nothing. `cursor_row = 1`, `focus = true`,
 `open_target = 'current'`.
 
-Read back as `row:end_row:line_hl_group:sign_text:virt_lines_above:virt|lines`:
+Read back as `row:end_row:line_hl_group:sign_text:virt_lines_above:virt|lines`,
+from the review's namespace and every legend namespace, ordered by row. A mark
+in a legend namespace is followed by that namespace and the windows it is
+scoped to:
 
 ```
 MARK 1:1:ViewReviewRemoved:nil:nil:
-MARK 1:nil:nil:▶ :false:hunk 1/3 -- <leader>ha accept  <leader>hA accept all  <leader>hx reject/ViewReviewHeader|]c next  [c prev  <leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+MARK 1:nil:nil:▶ :false:hunk 1/3 -- <leader>ha accept  <leader>hx reject  <leader>hA accept all/ViewReviewHeader|]c next  [c prev  <leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+  in view_review_fit_2_1 wins=1000
 MARK 3:nil:nil:nil:true:+inserted/ViewReviewAdded
 MARK 5:5:ViewReviewStale:nil:nil:
+WINDOW 1000 width=80 textoff=2
 ```
 
 Four extmarks for three hunks. A hunk that replaces rows gets a range mark
-carrying the row highlight; `ViewReviewRemoved`, or `ViewReviewStale` once the
-buffer has moved under it (mark 4); and a hunk with anything to propose gets a
-second mark carrying the virtual lines. The pure insertion (mark 3) has only
-the second kind, and it is the one mark with `virt_lines_above = true`: it
-replaces no row, so its lines are drawn above the row it inserts before,
-distinct from under the rows it would replace. The header and the `▶` sign
-appear on the current hunk alone, which is what makes "which hunk am I about to
-accept" answerable without the panel. The header spans two virtual lines, well
-beyond one: nvim's grid keeps its full width under view's panel, so a hint on a
-single line loses its tail; `<leader>hq leave` first; at the widths a laptop
-opens.
+carrying the row highlight: `ViewReviewRemoved`, or `ViewReviewStale` once the
+buffer has moved under it (row 5). A hunk with anything to propose gets a
+second mark carrying the virtual lines. The pure insertion (row 3) has only the
+second kind, and it is the one mark with `virt_lines_above = true`: it replaces
+no row, so its lines are drawn above the row it inserts before. The header and
+the `▶` sign appear on the current hunk alone, which is what makes "which hunk
+am I about to accept" answerable without the panel. The header spans two
+virtual lines here: the position and the keys that decide the hunk on the
+first, the keys that move and `<leader>hq leave` on the second.
+
+The current hunk's mark lives in `view_review_fit_2_1`, a namespace named for
+the buffer (2) and the fit (the first, the widest), scoped with
+`nvim__ns_set` to window 1000. nvim draws a scoped namespace's marks only in the
+windows it is scoped to. The review's own namespace holds an undecorated mark
+at the same row, which the dump leaves out, and the legend mark is set at the
+row that mark has moved to.
 
 The groups are the review's own, derived from the colorscheme's
 `DiffDelete`/`DiffChange`/`DiffAdd`/`DiffText`, distinct from being them; once,
@@ -216,9 +234,11 @@ attributes above look correct in both versions.
 
 ```
 MARK 3:3:ViewReviewRemoved:nil:nil:
-MARK 3:nil:nil:▶ :false:hunk 1/3 -- <leader>ha accept  <leader>hA accept all  <leader>hx reject/ViewReviewHeader|]c next  [c prev  <leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+MARK 3:nil:nil:▶ :false:hunk 1/3 -- <leader>ha accept  <leader>hx reject  <leader>hA accept all/ViewReviewHeader|]c next  [c prev  <leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+  in view_review_fit_2_1 wins=1000
 MARK 5:nil:nil:nil:true:+inserted/ViewReviewAdded
 MARK 7:7:ViewReviewStale:nil:nil:
+WINDOW 1000 width=80 textoff=2
 ```
 
 Every mark moved down by exactly two, with no call from view. Extmarks track
@@ -232,8 +252,13 @@ The buffer is cut to one line, then a payload naming row 40 is shown.
 
 ```
 line_count=1 keys=7
+```
+
+```
 MARK 1:40:ViewReviewRemoved:nil:nil:
 MARK 1:nil:nil:▶ :false:hunk 1/1/ViewReviewHeader|+late/ViewReviewAdded
+  in view_review_fit_2_1 wins=1000
+WINDOW 1000 width=80 textoff=2
 ```
 
 `strict = false` does load-bearing work, beyond mere defense: the row is
@@ -282,6 +307,74 @@ whatever was being read stays on screen beside it. Either way the cursor ends
 in the proposal, which is what `focus = true` asked for. A file some window
 already shows is drawn where it already is: neither target moves it or splits
 anything.
+
+## 6. The header in a narrower window
+
+The section 1 review again. Its header crosses as eight fits, widest first,
+each the widest row's width in cells and the rows it draws:
+
+```
+FIT 71 ["hunk 1/3 -- <leader>ha accept  <leader>hx reject  <leader>hA accept all", "]c next  [c prev  <leader>hq leave"]
+FIT 48 ["hunk 1/3 -- <leader>ha accept  <leader>hx reject", "]c next  [c prev  <leader>hq leave"]
+FIT 34 ["hunk 1/3 -- <leader>ha accept", "]c next  [c prev  <leader>hq leave"]
+FIT 29 ["hunk 1/3 -- <leader>ha accept", "]c next  <leader>hq leave"]
+FIT 25 ["hunk 1/3", "<leader>ha accept", "]c next  <leader>hq leave"]
+FIT 17 ["hunk 1/3", "<leader>ha accept", "<leader>hq leave"]
+FIT 16 ["hunk 1/3", "<leader>ha", "accept", "<leader>hq leave"]
+FIT 10 ["hunk 1/3", "<leader>ha", "accept", "<leader>hq", "leave"]
+```
+
+A `:vnew` beside the review, then the review's window set to 36 columns, then
+to 22, then to 15, then `:only`. The header mark after each:
+
+```
+MARK 1:nil:nil:▶ :false:hunk 1/3 -- <leader>ha accept/ViewReviewHeader|]c next  [c prev  <leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+  in view_review_fit_2_3 wins=1000
+WINDOW 1000 width=36 textoff=2
+MARK 1:nil:nil:▶ :false:hunk 1/3/ViewReviewHeader|<leader>ha accept/ViewReviewHeader|<leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+  in view_review_fit_2_6 wins=1000
+WINDOW 1000 width=22 textoff=2
+MARK 1:nil:nil:▶ :false:hunk 1/3/ViewReviewHeader|<leader>ha/ViewReviewHeader|accept/ViewReviewHeader|<leader>hq/ViewReviewHeader|leave/ViewReviewHeader|+TWO/ViewReviewAdded
+  in view_review_fit_2_8 wins=1000
+WINDOW 1000 width=15 textoff=2
+MARK 1:nil:nil:▶ :false:hunk 1/3 -- <leader>ha accept  <leader>hx reject  <leader>hA accept all/ViewReviewHeader|]c next  [c prev  <leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+  in view_review_fit_2_1 wins=1000
+WINDOW 1000 width=80 textoff=2
+```
+
+The drawn fit is the first whose width is at most the window's width less its
+`textoff`: 34 cells hold the third fit, 20 cells the sixth, 13 cells the
+eighth, and 78 cells the first. The mark moved with no call from view. The
+chunk installs autocmds in the `view_review` augroup that draw the fits again
+on `WinResized`, `WinNew`, `WinClosed`, `BufWinEnter`, `DiffUpdated` and an
+`OptionSet` of the number, sign, fold and status columns, and on
+`TextChanged`, `TextChangedI` and `DiagnosticChanged` in the reviewed buffer.
+
+Then a `:vsplit` of the review, the new window set to 24 columns:
+
+```
+MARK 1:nil:nil:▶ :false:hunk 1/3 -- <leader>ha accept  <leader>hx reject/ViewReviewHeader|]c next  [c prev  <leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+  in view_review_fit_2_2 wins=1000
+MARK 1:nil:nil:▶ :false:hunk 1/3/ViewReviewHeader|<leader>ha accept/ViewReviewHeader|<leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+  in view_review_fit_2_6 wins=1002
+WINDOW 1000 width=55 textoff=2
+WINDOW 1002 width=24 textoff=2
+```
+
+Each window holds its own mark, in a namespace scoped to it alone: the 53-cell
+text area draws the second fit and the 22-cell one the sixth. Closing the
+24-column window gives its columns back to window 1000, which draws the first
+fit again:
+
+```
+MARK 1:nil:nil:▶ :false:hunk 1/3 -- <leader>ha accept  <leader>hx reject  <leader>hA accept all/ViewReviewHeader|]c next  [c prev  <leader>hq leave/ViewReviewHeader|+TWO/ViewReviewAdded
+  in view_review_fit_2_1 wins=1000
+WINDOW 1000 width=80 textoff=2
+```
+
+A grid view resizes inside its layout slot leaves `nvim_win_get_width` where it
+was and raises no `WinResized`. view sends `REVIEW_REFIT_CHUNK` for it, which
+calls the refit the show installed.
 
 ## Production chunk shape: review_show
 
@@ -371,8 +464,96 @@ if not _G.view_review_derived then
   local group = vim.api.nvim_create_augroup('view_review', { clear = true })
   vim.api.nvim_create_autocmd('ColorScheme',
     { group = group, callback = derive })
+  local function refit_all()
+    for b in pairs(_G.view_review_legend or {}) do
+      pcall(_G.view_review_refit, b)
+    end
+  end
+  vim.api.nvim_create_autocmd(
+    { 'WinResized', 'WinNew', 'BufWinEnter', 'DiffUpdated' },
+    { group = group, callback = refit_all })
+  vim.api.nvim_create_autocmd('WinClosed', { group = group,
+    callback = function() vim.schedule(refit_all) end })
+  vim.api.nvim_create_autocmd('OptionSet', { group = group,
+    pattern = { 'number', 'relativenumber', 'numberwidth', 'signcolumn',
+      'foldcolumn', 'statuscolumn' },
+    callback = refit_all })
 end
+local function clear_fits(b)
+  for name, id in pairs(vim.api.nvim_get_namespaces()) do
+    if name:find('view_review_fit_' .. b .. '_', 1, true) == 1 then
+      vim.api.nvim_buf_clear_namespace(b, id, 0, -1)
+    end
+  end
+end
+local legend = _G.view_review_legend or {}
+_G.view_review_legend = legend
+legend[buf] = nil
+function _G.view_review_refit(b)
+  local entry = legend[b]
+  if entry == nil then
+    return
+  end
+  if not vim.api.nvim_buf_is_valid(b) then
+    legend[b] = nil
+    return
+  end
+  local scopes, key = {}, {}
+  for _, win in ipairs(vim.fn.win_findbuf(b)) do
+    local info = vim.fn.getwininfo(win)[1]
+    local cells = info.width - info.textoff
+    if cells > 0 and vim.api.nvim_win_get_config(win).relative == '' then
+      local at = #entry.fits
+      for i, fit in ipairs(entry.fits) do
+        if fit.width <= cells then
+          at = i
+          break
+        end
+      end
+      scopes[at] = scopes[at] or {}
+      table.insert(scopes[at], win)
+      key[#key + 1] = win .. '=' .. at
+    end
+  end
+  key = table.concat(key, ' ')
+  if key == entry.key then
+    return
+  end
+  local pos = vim.api.nvim_buf_get_extmark_by_id(b, ns, entry.id, {})
+  if pos[1] == nil then
+    legend[b] = nil
+    return
+  end
+  entry.key = key
+  clear_fits(b)
+  for at, wins in pairs(scopes) do
+    local scoped =
+      vim.api.nvim_create_namespace('view_review_fit_' .. b .. '_' .. at)
+    vim.api.nvim__ns_set(scoped, { wins = wins })
+    local virt = {}
+    for _, line in ipairs(entry.fits[at].rows) do
+      virt[#virt + 1] = { { line, 'ViewReviewHeader' } }
+    end
+    for _, line in ipairs(entry.added) do
+      virt[#virt + 1] = line
+    end
+    vim.api.nvim_buf_set_extmark(b, scoped, pos[1], 0, {
+      virt_lines = virt,
+      virt_lines_above = entry.above,
+      sign_text = '▶',
+      sign_hl_group = 'ViewReviewSign',
+      priority = 100,
+      strict = false,
+    })
+  end
+end
+vim.api.nvim_clear_autocmds({ group = 'view_review', buffer = buf })
+vim.api.nvim_create_autocmd(
+  { 'TextChanged', 'TextChangedI', 'DiagnosticChanged' },
+  { group = 'view_review', buffer = buf,
+    callback = function(args) pcall(_G.view_review_refit, args.buf) end })
 vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+clear_fits(buf)
 for _, m in ipairs(marks) do
   if m.end_row > m.row then
     vim.api.nvim_buf_set_extmark(buf, ns, m.row, 0, {
@@ -383,23 +564,24 @@ for _, m in ipairs(marks) do
     })
   end
   local virt = {}
-  for _, line in ipairs(m.header or {}) do
-    virt[#virt + 1] = { { line, 'ViewReviewHeader' } }
-  end
   for _, line in ipairs(m.added) do
     virt[#virt + 1] = { { '+' .. line, 'ViewReviewAdded' } }
   end
-  if #virt > 0 then
+  if m.header ~= nil then
+    legend[buf] = { fits = m.header, added = virt,
+      above = m.end_row == m.row,
+      id = vim.api.nvim_buf_set_extmark(buf, ns, m.anchor, 0,
+        { strict = false }) }
+  elseif #virt > 0 then
     vim.api.nvim_buf_set_extmark(buf, ns, m.anchor, 0, {
       virt_lines = virt,
       virt_lines_above = m.end_row == m.row,
-      sign_text = m.current and '▶' or nil,
-      sign_hl_group = 'ViewReviewSign',
       priority = 100,
       strict = false,
     })
   end
 end
+pcall(_G.view_review_refit, buf)
 local displaced = _G.view_review_displaced or {}
 _G.view_review_displaced = displaced
 local before = nil
@@ -444,10 +626,10 @@ if focus then
 end
 ```
 
-`m.header` is omitted from the payload entirely, distinct from being sent as
-nil, for a hunk that carries no header: msgpack nil decodes to `vim.NIL`, which
-`ipairs` cannot walk, so a present-but-nil key would throw inside the loop that
-draws every hunk.
+`m.header`, a list of `{ width, rows }` fits, is left out of the payload for a
+hunk that carries no header: msgpack nil decodes to `vim.NIL`, which `ipairs`
+cannot walk, so a key sent as nil would throw inside the loop that draws every
+hunk.
 
 ## Production chunk shape: review_clear
 
@@ -456,8 +638,18 @@ Verbatim `REVIEW_CLEAR_CHUNK`:
 ```lua
 local buf, keys = ...
 local ns = vim.api.nvim_create_namespace('view_review')
+local function clear_fits(b)
+  for name, id in pairs(vim.api.nvim_get_namespaces()) do
+    if name:find('view_review_fit_' .. b .. '_', 1, true) == 1 then
+      vim.api.nvim_buf_clear_namespace(b, id, 0, -1)
+    end
+  end
+end
 local displaced = _G.view_review_displaced
 local restore = nil
+if _G.view_review_legend ~= nil then
+  _G.view_review_legend[buf] = nil
+end
 if displaced ~= nil then
   restore = displaced[buf]
   displaced[buf] = nil
@@ -468,6 +660,7 @@ if not vim.api.nvim_buf_is_valid(buf) then
   return
 end
 vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+clear_fits(buf)
 for _, k in ipairs(keys) do
   pcall(vim.keymap.del, 'n', k.lhs, { buffer = buf })
 end
@@ -479,3 +672,18 @@ if restore ~= nil then
   end)
 end
 ```
+
+## Production chunk shape: review_refit
+
+Verbatim `REVIEW_REFIT_CHUNK`:
+
+```lua
+local buf = ...
+if _G.view_review_refit ~= nil then
+  pcall(_G.view_review_refit, buf)
+end
+```
+
+The refit returns before touching a mark when every window would draw the fit
+it already draws. Before the first show no refit exists, and the chunk does
+nothing.

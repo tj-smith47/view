@@ -198,6 +198,7 @@ fn leaves_window(model: &Model, call: &RpcCall) -> bool {
         | RpcCall::BufDetach { .. }
         | RpcCall::ReviewShow { .. }
         | RpcCall::ReviewClear { .. }
+        | RpcCall::ReviewRefit { .. }
         | RpcCall::AiFsRead { .. }
         | RpcCall::AiFsWrite { .. }
         | RpcCall::Checktime { .. }

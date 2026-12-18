@@ -298,7 +298,7 @@ it would put there, and puts your cursor on the first hunk.
 ```
   alpha
 ▶ beta                                    <- what the agent would remove
-  hunk 1/1 -- <leader>ha accept  <leader>hA accept all  <leader>hx reject
+  hunk 1/1 -- <leader>ha accept  <leader>hx reject  <leader>hA accept all
   ]c next  [c prev  <leader>hq leave      <- the keys, on the hunk itself
   +BETA                                   <- what it would put there
   gamma
@@ -324,7 +324,15 @@ colors and the row under it keeps its own syntax highlighting. The review is
 drawn in the window the file is already in, and it scrolls, folds and wraps the
 way the rest of the buffer does. Nothing is written until you accept something.
 The `▶` on the current hunk needs a sign column to land in; with `signcolumn=no`
-it is simply absent, and the keys are still named. The header takes two rows.
+it is simply absent, and the keys are still named. The header takes two rows
+in a wide window. In a window too narrow for every key, each row drops whole
+keys from its end, and `<leader>hA accept all` goes first. The hunk's position
+and the way out, `<leader>hq leave`, stay at every width. Where
+`<leader>ha accept` no longer fits beside the position it takes a row of its
+own. A window narrower than a key shows the key over its word, `<leader>hq`
+over `leave`. The header follows the window as it is resized or split, and as
+the agent panel opens and closes beside it. Two windows showing the file each
+show the header for their own width.
 
 The reviewed buffer stays an ordinary editable buffer, where every nvim key
 still does what it always did, so the review's own vocabulary is mapped out

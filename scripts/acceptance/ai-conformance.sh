@@ -69,10 +69,10 @@ NVIM_API_RS=$REPO_ROOT/crates/view-engine/src/nvim_api.rs
 # instead (each such assertion says so where it stands).
 COLS=140
 ROWS=44
-# The width the review's own way out has to survive: nvim's grid keeps its
-# full width under the panel, so the panel covers the right 30% of every
-# header row, and this is the narrowest terminal the header is asserted
-# readable end to end in.
+# The width the review's own way out has to survive: the header is fitted to
+# the code window beside the panel, which at this width is too narrow for
+# every key, so the header drops keys from its end and has to keep the way
+# out whole.
 NARROW_COLS=120
 # The start of an `ai` log line, in ERE. A line for one agent's event or
 # command carries that agent's number after the topic (`ai agent=1 ...`).
@@ -670,10 +670,9 @@ gamma' 'an abandoned review changed the buffer'
         "the agent's proposed line, drawn in the file" >/dev/null
     wait_in_buffer "$REVIEW_KEY_HINT" "$WAIT_SECS" \
         "the current hunk's own header, at the hunk rather than in the panel" >/dev/null
-    # Narrowed, because the header's width is the whole risk: the panel
-    # covers the right of every row it is drawn on, and a header on one
-    # line loses its tail there -- the way out first, which is the one key
-    # a reader who wants no part of the proposal needs.
+    # Narrowed, because the header's width is the whole risk: a header too
+    # wide for the code window drops keys, and the way out is the one key a
+    # reader who wants no part of the proposal needs.
     tmux resize-window -t "$SESSION" -x "$NARROW_COLS" -y "$ROWS"
     wait_in_buffer "$REVIEW_LEAVE_HINT" "$WAIT_SECS" \
         "the review's way out, still readable at $NARROW_COLS columns" >/dev/null
