@@ -11,6 +11,7 @@ use crate::engine_ops::EngineOps;
 use crate::osc52::Osc52Job;
 use std::sync::mpsc;
 use view_core::msg::{Effect, Msg, RpcCall};
+use view_engine::handle::EngineError;
 use view_engine::nvim_api::BufWriteOutcome;
 
 mod timer;
@@ -761,7 +762,17 @@ impl<E: EngineOps> Executor<E> {
                             });
                             Ok(())
                         }
-                        Err(err) => Err(err),
+                        // a late answer or an error raised part way may
+                        // have left the write in the buffer, so the review
+                        // reads it again. A closed connection routes
+                        // nothing: the engine's replacement unbinds the
+                        // review, and its next bind reads the same
+                        Err(err) => {
+                            if matches!(err, EngineError::Timeout { .. } | EngineError::Remote(_)) {
+                                self.route_loop_msg(Msg::BufWriteUnconfirmed { buf, generation });
+                            }
+                            Err(err)
+                        }
                     },
                     RpcCall::BufAttach { buf, generation } => self.ops.buf_attach(buf, generation),
                     RpcCall::BufDetach { buf } => self.ops.buf_detach(buf),
@@ -790,20 +801,24 @@ impl<E: EngineOps> Executor<E> {
                     // unbindable instead of waiting for a reply nobody
                     // sent -- and, crucially, so a refusal of one path is
                     // never mistaken for the connection itself being gone.
-                    RpcCall::LoadHidden { path, generation } => {
-                        match self.ops.load_hidden(&path, generation) {
-                            Err(view_engine::handle::EngineError::UnusablePath { .. }) => {
-                                self.route_loop_msg(Msg::HiddenBufferLoaded {
-                                    generation,
-                                    buf: None,
-                                    created: false,
-                                    changedtick: 0,
-                                });
-                                Ok(())
-                            }
-                            other => other,
+                    RpcCall::LoadHidden {
+                        path,
+                        generation,
+                        rows,
+                    } => match self.ops.load_hidden(&path, generation, &rows) {
+                        Err(view_engine::handle::EngineError::UnusablePath { .. }) => {
+                            self.route_loop_msg(Msg::HiddenBufferLoaded {
+                                generation,
+                                buf: None,
+                                created: false,
+                                changedtick: 0,
+                                rows: Vec::new(),
+                                format: view_core::msg::BufFormat::default(),
+                            });
+                            Ok(())
                         }
-                    }
+                        other => other,
+                    },
                     RpcCall::ReleaseHidden { path } => self.ops.release_hidden(&path),
                     RpcCall::AiFsRead {
                         request_id,

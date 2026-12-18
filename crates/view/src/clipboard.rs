@@ -1278,6 +1278,7 @@ mod tests {
             &self,
             _path: &str,
             _generation: u64,
+            _rows: &[(u32, u32)],
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }
@@ -1299,7 +1300,7 @@ mod tests {
             _buf: view_core::msg::BufferHandle,
             _lines: &[String],
             _eol: bool,
-            _expected_changedtick: u64,
+            _expected_changedtick: Option<u64>,
         ) -> Result<(), view_engine::handle::EngineError> {
             Ok(())
         }

@@ -42,13 +42,14 @@ use view_core::native::ai_event::{
     PlanEntryPriority, PlanEntryStatus, StopReason, ToolCallStatus,
 };
 
-use self::diff::{fingerprint, tool_call_content, ToolCallContent};
+use self::diff::{tool_call_content, ToolCallContent};
 use crate::acp::fs::PendingReply;
 use crate::acp::locations::decode_locations;
 use crate::acp::permission::{permission_option, permission_outcome};
 use crate::acp::session::{
     reap, signal_and_collect, signal_stop, AgentStdin, AgentStdout, ChildSlot, SessionShared,
 };
+use crate::acp::stderr_tail::StderrWatch;
 use crate::acp::wire::{
     Incoming, JsonRpcCodec, JsonRpcError, JsonRpcMessage, RequestId, AUTH_REQUIRED, INTERNAL_ERROR,
     INVALID_PARAMS, METHOD_NOT_FOUND, REQUEST_CANCELLED, RESOURCE_NOT_FOUND,
@@ -84,9 +85,10 @@ pub(crate) enum SessionEnd {
     Refused(String),
 }
 
-/// Runs one session to completion, reporting why it ended.
+/// Runs one session to completion, reporting why it ended, with the last
+/// lines the agent wrote to its stderr.
 pub(crate) async fn run_session(
-    child: ChildSlot,
+    (child, stderr): (ChildSlot, StderrWatch),
     codec: JsonRpcCodec<AgentStdout, AgentStdin>,
     commands: mpsc::UnboundedReceiver<AiCommand>,
     shared: Arc<SessionShared>,
@@ -149,6 +151,10 @@ pub(crate) async fn run_session(
             format!("the agent stopped accepting input: {reason}")
         }
         SessionEnd::Refused(reason) => reason,
+    };
+    let detail = match stderr.last_lines().await {
+        Some(last) => format!("{detail}. Its last output: {last}"),
+        None => detail,
     };
     shared.emit(AiEvent::SessionCrashed { message: detail });
 }
@@ -258,6 +264,9 @@ struct KnownToolCall {
     /// so a proposal the panel could not take stops being deduplicated
     /// against.
     proposed: Vec<(u64, u64)>,
+    /// The hunks of the diff items the call's latest `content` carried,
+    /// by fingerprint, so a restated diff is not diffed again.
+    diffs: Vec<(u64, Vec<view_core::native::diff::Hunk>)>,
 }
 
 /// The correlation state one session accumulates.
@@ -623,12 +632,22 @@ impl Driver {
         // An explicit JSON `null` is omission too, not a present-but-empty
         // value -- the same distinction `emit_usage_update` draws for
         // `cost`.
-        let ToolCallContent { rows, proposals } =
-            tool_call_content(update, &self.cwd, self.home.as_deref());
-        let content = update
-            .get("content")
-            .is_some_and(|c| !c.is_null())
-            .then_some(rows);
+        let ToolCallContent { rows, proposals } = tool_call_content(
+            update,
+            &self.cwd,
+            self.home.as_deref(),
+            known.map(|k| k.diffs.as_slice()).unwrap_or_default(),
+        );
+        let has_content = update.get("content").is_some_and(|c| !c.is_null());
+        let diffs = if has_content {
+            proposals
+                .iter()
+                .map(|proposal| (proposal.fingerprint, proposal.hunks.clone()))
+                .collect()
+        } else {
+            known.map(|k| k.diffs.clone()).unwrap_or_default()
+        };
+        let content = has_content.then_some(rows);
         let mut proposed = known.map(|k| k.proposed.clone()).unwrap_or_default();
         self.shared.emit(AiEvent::ToolCallUpdate {
             tool_call_id: tool_call_id.to_string(),
@@ -641,7 +660,7 @@ impl Driver {
         // so the call the proposal belongs to is already on screen when the
         // review opens over it.
         for proposal in proposals {
-            let fingerprint = fingerprint(&proposal);
+            let fingerprint = proposal.fingerprint;
             if proposed.iter().any(|(_, seen)| *seen == fingerprint) {
                 continue;
             }
@@ -649,9 +668,10 @@ impl Driver {
             proposed.push((request_id, fingerprint));
             self.shared.emit(AiEvent::DiffProposed {
                 request_id,
-                path: proposal.path,
-                old_text: proposal.old_text,
-                new_text: proposal.new_text,
+                tool_call_id: tool_call_id.into(),
+                path: proposal.path.into(),
+                resolved: proposal.resolved.into_boxed_path(),
+                hunks: proposal.hunks,
                 outside: proposal.outside,
             });
         }
@@ -661,6 +681,7 @@ impl Driver {
                 title,
                 status,
                 proposed,
+                diffs,
             },
         );
     }
@@ -817,9 +838,11 @@ impl Driver {
             .pending()
             .register(request_id, PendingReply::Write(tx));
         spawn_fs_reply(self.out.clone(), id, rx, |()| json!({}));
+        let resolved = diff::resolved_path(&path, &self.cwd);
         self.shared.emit(AiEvent::FsWriteRequested {
             request_id,
             path,
+            resolved: resolved.into_boxed_path(),
             content,
         });
     }
@@ -2284,6 +2307,7 @@ mod tests {
             request_id,
             path,
             content,
+            ..
         }) = next_emitted(&events_rx, "FsWriteRequested was emitted")
         else {
             panic!("expected FsWriteRequested")
@@ -2554,19 +2578,38 @@ mod tests {
         }
     }
 
+    /// A diff that runs out of time offers the whole file as one hunk, and
+    /// the transcript row shows the hunks it was handed.
+    #[test]
+    fn a_diff_past_its_budget_is_offered_as_one_whole_file_hunk() {
+        let old = "a\nb\nc\nd\ne\n";
+        let new = "a\nB\nc\nD\ne\n";
+        assert_eq!(super::diff::bounded_diff(Some(old), new).len(), 2);
+
+        let hunks = super::diff::bounded_diff_within(Some(old), new, std::time::Duration::ZERO);
+        assert_eq!(
+            hunks,
+            view_core::native::diff::hunk::whole_file(Some(old), new)
+        );
+        assert_eq!(hunks.len(), 1);
+
+        let rows = super::diff::diff_preview_of("f.rs", Some(old), &hunks);
+        assert!(
+            rows.iter().any(|row| row.contains('a')),
+            "the preview shows the one hunk it was handed: {rows:?}"
+        );
+    }
+
     /// Every `AiEvent::DiffProposed` a receiver holds, in emission order.
     fn proposals(
         events_rx: &std::sync::mpsc::Receiver<view_core::msg::Msg>,
-    ) -> Vec<(std::path::PathBuf, Option<String>, String)> {
+    ) -> Vec<(std::path::PathBuf, Vec<view_core::native::diff::Hunk>)> {
         events_rx
             .try_iter()
             .filter_map(|msg| match msg {
-                view_core::msg::Msg::Ai(AiEvent::DiffProposed {
-                    path,
-                    old_text,
-                    new_text,
-                    ..
-                }) => Some((path, old_text, new_text)),
+                view_core::msg::Msg::Ai(AiEvent::DiffProposed { path, hunks, .. }) => {
+                    Some((path.into_path_buf(), hunks))
+                }
                 _ => None,
             })
             .collect()
@@ -2650,8 +2693,10 @@ mod tests {
             proposals(&events_rx),
             vec![(
                 main,
-                Some("fn main() {}\n".to_string()),
-                "fn main() { run() }\n".to_string(),
+                view_core::native::diff::hunk::diff(
+                    Some("fn main() {}\n"),
+                    "fn main() { run() }\n"
+                ),
             )]
         );
     }
@@ -2758,8 +2803,7 @@ mod tests {
             proposals(&events_rx),
             vec![(
                 std::path::PathBuf::from(abs("new.rs")),
-                None,
-                "fn new() {}\n".to_string(),
+                view_core::native::diff::hunk::diff(None, "fn new() {}\n"),
             )]
         );
     }
@@ -2895,6 +2939,55 @@ mod tests {
         );
     }
 
+    /// A proposal and a write naming one file by two spellings, one
+    /// through a symlink inside the project, carry the same resolved path,
+    /// which is what holds the write behind the review.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_spellings_of_one_file_carry_one_resolved_path() {
+        let cwd = fs_scratch_dir("resolved-spelling");
+        std::fs::create_dir_all(cwd.join("src")).unwrap();
+        std::fs::write(cwd.join("src/lib.rs"), "a\n").unwrap();
+        std::os::unix::fs::symlink(cwd.join("src"), cwd.join("alias")).unwrap();
+        let real = std::fs::canonicalize(cwd.join("src/lib.rs")).unwrap();
+        let (mut driver, events_rx, _out_rx) = fs_driver(cwd.clone());
+
+        driver.on_notification(
+            "session/update",
+            &diff_update(
+                "c1",
+                json!([{ "type": "diff", "path": cwd.join("alias/lib.rs"), "oldText": "a\n", "newText": "b\n" }]),
+            ),
+        );
+        driver.on_fs_write(
+            RequestId::Num(3),
+            &json!({ "path": cwd.join("src/./lib.rs"), "content": "b\n" }),
+        );
+        let mut resolved = Vec::new();
+        for msg in events_rx.try_iter() {
+            match msg {
+                view_core::msg::Msg::Ai(AiEvent::DiffProposed {
+                    path, resolved: at, ..
+                }) => {
+                    assert_eq!(
+                        path,
+                        cwd.join("alias/lib.rs").into(),
+                        "the review names the agent's spelling"
+                    );
+                    resolved.push(at);
+                }
+                view_core::msg::Msg::Ai(AiEvent::FsWriteRequested { resolved: at, .. }) => {
+                    resolved.push(at);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            resolved,
+            [real.clone().into_boxed_path(), real.into_boxed_path()]
+        );
+    }
+
     /// A proposal reaching outside the session directory, through a `..`
     /// or a symlink, is named by the absolute path it resolves to and
     /// flagged outside; one inside keeps the path the agent wrote.
@@ -2933,7 +3026,7 @@ mod tests {
         for msg in events_rx.try_iter() {
             match msg {
                 view_core::msg::Msg::Ai(AiEvent::DiffProposed { path, outside, .. }) => {
-                    proposed.push((path, outside));
+                    proposed.push((path.into_path_buf(), outside));
                 }
                 view_core::msg::Msg::Ai(AiEvent::ToolCallUpdate {
                     content: Some(content),
@@ -3003,7 +3096,7 @@ mod tests {
         for msg in events_rx.try_iter() {
             match msg {
                 view_core::msg::Msg::Ai(AiEvent::DiffProposed { path, outside, .. }) => {
-                    proposed.push((path, outside));
+                    proposed.push((path.into_path_buf(), outside));
                 }
                 view_core::msg::Msg::Ai(AiEvent::ToolCallUpdate {
                     content: Some(content),
@@ -3079,8 +3172,7 @@ mod tests {
             proposals(&events_rx),
             vec![(
                 std::path::PathBuf::from(abs("./new.rs")),
-                None,
-                "kept\n".to_string(),
+                view_core::native::diff::hunk::diff(None, "kept\n"),
             )]
         );
     }

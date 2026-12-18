@@ -1335,7 +1335,8 @@ mod tests {
         let mut review = DiffReviewState::new(1, PathBuf::from("proposal.txt"), 3, hunks);
         // a tick this buffer has never held, so the write the accept below
         // issues is one nvim refuses outright
-        let _ = review.bind(3, Some(BufferHandle(buf)), tick.saturating_add(1000));
+        let rows = review.proposed_rows();
+        let _ = review.bind(3, Some(BufferHandle(buf)), tick.saturating_add(1000), &rows);
         let effects = review.accept(0).expect("accepting the review's first hunk");
         session.model.ai_panel_mut().pending_diff = Some(review);
 

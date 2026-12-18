@@ -13,18 +13,21 @@ workspace = true
 # key-dispatch path, against buffer-truth data the pure core already holds,
 # so it cannot live behind an async boundary in `view-ai`. A hand-rolled
 # line diff on a path that writes bytes into a user's buffer is avoidable
-# correctness risk. `default-features = false` drops `text`/`std`/`serde`
-# and leaves a pure algorithm crate with no transitive dependencies at all
-# -- `scripts/audit-deps.sh` names every other workspace member in a
-# `check_absent similar` loop, so a second crate acquiring it fails the
-# audit rather than passing silently.
+# correctness risk. `default-features = false` drops `text`/`serde`.
+# `std` is what makes the deadline the agent session passes a real clock
+# time; it builds no other crate, though it lists the optional `bstr` under
+# `similar` in `Cargo.lock` because `std` names `bstr?/std`. The deadline
+# is read by the agent session through this crate's re-export, so nothing
+# here reads a clock. `scripts/audit-deps.sh` names every other workspace
+# member in a `check_absent similar` loop, so a second crate acquiring it
+# fails the audit.
 # The cell measure: `native::text` answers how many terminal columns a
 # name takes, and both the painter that writes it and the model that says
 # which name a column names spend that one answer. Two pure table crates
 # with no transitive dependencies; a second measure living beside the
 # painter is what let a fit check and a run disagree about a name's width.
 [dependencies]
-similar = { version = "3.1.2", default-features = false }
+similar = { version = "3.1.2", default-features = false, features = ["std"] }
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.2"
 

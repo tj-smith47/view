@@ -86,7 +86,7 @@ fn next_read_reply(rx: &mpsc::Receiver<Msg>) -> (u64, Result<String, FsError>) {
     }
 }
 
-fn next_write_reply(rx: &mpsc::Receiver<Msg>) -> (u64, Result<(), FsError>) {
+fn next_write_reply(rx: &mpsc::Receiver<Msg>) -> (u64, Result<u64, FsError>) {
     let deadline = Instant::now() + common::rpc_deadline();
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -95,7 +95,9 @@ fn next_write_reply(rx: &mpsc::Receiver<Msg>) -> (u64, Result<(), FsError>) {
             "no Msg::AiFsWriteReply arrived within 5s"
         );
         match rx.recv_timeout(remaining) {
-            Ok(Msg::AiFsWriteReply { request_id, result }) => return (request_id, result),
+            Ok(Msg::AiFsWriteReply {
+                request_id, result, ..
+            }) => return (request_id, result),
             Ok(_other) => continue,
             Err(err) => panic!("channel closed before an AiFsWriteReply arrived: {err}"),
         }
@@ -297,7 +299,7 @@ fn a_write_with_no_trailing_newline_reaches_disk_without_one() {
             BufferHandle(buf),
             &["no".to_owned(), "trailing".to_owned()],
             false,
-            tick,
+            Some(tick),
         )
         .expect("issue the write");
 
@@ -337,7 +339,7 @@ fn a_write_to_a_path_with_neither_file_nor_directory_creates_both() {
             BufferHandle(buf),
             &["created".to_owned(), "by the agent".to_owned()],
             true,
-            tick,
+            Some(tick),
         )
         .expect("issue the write");
 
@@ -391,7 +393,7 @@ fn a_crlf_file_survives_an_agent_read_modify_write_byte_for_byte() {
             BufferHandle(buf),
             &["alpha".to_owned(), "bravo".to_owned(), "CHARLIE".to_owned()],
             true,
-            tick,
+            Some(tick),
         )
         .expect("issue the write");
     let (_, written) = next_write_reply(&rx);
@@ -429,7 +431,7 @@ fn a_write_lands_in_the_buffer_and_on_disk_through_nvim() {
             BufferHandle(buf),
             &["after".to_owned(), "and more".to_owned()],
             true,
-            tick,
+            Some(tick),
         )
         .expect("issue the write");
 
@@ -482,7 +484,13 @@ fn a_write_against_a_moved_buffer_is_refused_and_says_so() {
 
     engine
         .handle
-        .ai_fs_write(9, BufferHandle(buf), &["agent text".to_owned()], true, tick)
+        .ai_fs_write(
+            9,
+            BufferHandle(buf),
+            &["agent text".to_owned()],
+            true,
+            Some(tick),
+        )
         .expect("issue the stale write");
 
     let (_, result) = next_write_reply(&rx);
@@ -497,6 +505,187 @@ fn a_write_against_a_moved_buffer_is_refused_and_says_so() {
         "before\n",
         "a refused write must not touch disk either"
     );
+
+    engine.handle.release_hidden(&name).expect("release");
+}
+
+fn set_buffer_lines(engine: &Engine, buf: u64, lines: &[&str]) {
+    engine
+        .handle
+        .request(
+            "nvim_buf_set_lines",
+            vec![
+                rmpv::Value::from(buf),
+                rmpv::Value::from(0),
+                rmpv::Value::from(-1),
+                rmpv::Value::from(false),
+                rmpv::Value::Array(lines.iter().map(|l| rmpv::Value::from(*l)).collect()),
+            ],
+        )
+        .expect("set the buffer's lines");
+}
+
+fn current_tick(engine: &Engine, buf: u64) -> u64 {
+    engine
+        .handle
+        .request("nvim_buf_get_changedtick", vec![rmpv::Value::from(buf)])
+        .expect("read changedtick")
+        .as_u64()
+        .expect("changedtick is an integer")
+}
+
+/// Moves `path`'s modification time a minute back: nvim allows a second
+/// of slack either side of the time it recorded at load, so a file
+/// rewritten in the same second reads as unchanged.
+fn age(path: &std::path::Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)))
+        .expect("age the file");
+}
+
+/// Writes `lines` as an agent would and returns the refusal it answers with.
+fn refused_write(
+    engine: &Engine,
+    rx: &mpsc::Receiver<Msg>,
+    buf: u64,
+    expected: Option<u64>,
+) -> String {
+    engine
+        .handle
+        .ai_fs_write(
+            4,
+            BufferHandle(buf),
+            &["agent text".to_owned()],
+            true,
+            expected,
+        )
+        .expect("issue the write");
+    match next_write_reply(rx).1 {
+        Err(FsError::Other { message }) => message,
+        other => panic!("expected the write to be refused, got {other:?}"),
+    }
+}
+
+/// A buffer holding changes the person has not saved refuses an agent's
+/// write, whether or not the agent read it since: saving the agent's text
+/// would also save, or throw away, the person's.
+#[test]
+fn a_write_to_a_buffer_with_unsaved_changes_is_refused() {
+    let root = scratch_root("unsaved");
+    let path = root.join("unsaved.rs");
+    std::fs::write(&path, "before\n").expect("write fixture");
+    let name = path.to_string_lossy().into_owned();
+
+    let mut engine = spawn();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+
+    let (buf, _) = resolve(&engine, &rx, &name, 1);
+    set_buffer_lines(&engine, buf, &["the person typed this"]);
+    let tick = current_tick(&engine, buf);
+
+    for expected in [None, Some(tick)] {
+        let message = refused_write(&engine, &rx, buf, expected);
+        assert_eq!(message, "the buffer has changes that are not saved");
+    }
+    assert_eq!(
+        lines_of(&engine, buf),
+        vec!["the person typed this".to_string()]
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
+
+    engine.handle.release_hidden(&name).expect("release");
+}
+
+/// A read-only buffer refuses an agent's write and says so, with the file
+/// left as it was.
+#[test]
+fn a_write_to_a_read_only_buffer_is_refused() {
+    let root = scratch_root("readonly");
+    let path = root.join("readonly.rs");
+    std::fs::write(&path, "before\n").expect("write fixture");
+    let name = path.to_string_lossy().into_owned();
+
+    let mut engine = spawn();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+
+    let (buf, tick) = resolve(&engine, &rx, &name, 1);
+    engine
+        .handle
+        .request(
+            "nvim_exec_lua",
+            vec![
+                rmpv::Value::from("vim.bo[...].readonly = true"),
+                rmpv::Value::Array(vec![rmpv::Value::from(buf)]),
+            ],
+        )
+        .expect("mark the buffer read-only");
+
+    let message = refused_write(&engine, &rx, buf, Some(tick));
+    assert_eq!(message, "the file is read-only");
+    assert_eq!(lines_of(&engine, buf), vec!["before".to_string()]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
+
+    engine.handle.release_hidden(&name).expect("release");
+}
+
+/// A file changed on disk since nvim loaded it refuses an agent's write at
+/// once. A plain `:write` would stop on nvim's overwrite prompt and hold
+/// the editor until someone answered it.
+#[test]
+fn a_write_to_a_file_changed_on_disk_is_refused_without_waiting_on_a_prompt() {
+    let root = scratch_root("changed-on-disk");
+    let path = root.join("changed.rs");
+    std::fs::write(&path, "before\n").expect("write fixture");
+    let name = path.to_string_lossy().into_owned();
+
+    let mut engine = spawn();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+
+    let (buf, tick) = resolve(&engine, &rx, &name, 1);
+    std::fs::write(&path, "another program wrote this\n").expect("change the file on disk");
+    age(&path);
+
+    let message = refused_write(&engine, &rx, buf, Some(tick));
+    assert_eq!(message, "the file changed on disk");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "another program wrote this\n"
+    );
+    assert_eq!(
+        engine.handle.eval_str("1+1").expect("nvim still answers"),
+        "2"
+    );
+
+    engine.handle.release_hidden(&name).expect("release");
+}
+
+/// A buffer that already holds exactly the agent's text is saved as it is,
+/// unsaved or not: the person accepted the same change in a review, and the
+/// agent's own write of it only puts it on disk.
+#[test]
+fn a_write_of_the_text_the_buffer_already_holds_saves_it() {
+    let root = scratch_root("same-text");
+    let path = root.join("same.rs");
+    std::fs::write(&path, "before\n").expect("write fixture");
+    let name = path.to_string_lossy().into_owned();
+
+    let mut engine = spawn();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+
+    let (buf, _) = resolve(&engine, &rx, &name, 1);
+    set_buffer_lines(&engine, buf, &["agent text"]);
+    engine
+        .handle
+        .ai_fs_write(5, BufferHandle(buf), &["agent text".to_owned()], true, None)
+        .expect("issue the write");
+    next_write_reply(&rx).1.expect("the write saves the buffer");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "agent text\n");
 
     engine.handle.release_hidden(&name).expect("release");
 }
@@ -608,4 +797,107 @@ fn a_read_against_an_invalid_handle_answers_a_refusal() {
         matches!(result, Err(FsError::NotFound)),
         "an unusable handle must answer as a path that named nothing"
     );
+}
+
+/// A file nvim writes in another form than its rows (a byte order mark, a
+/// latin1 encoding, `\r\n` or `\r` line ends) takes an agent's write once
+/// nvim has loaded it, and keeps that form on disk.
+#[test]
+fn a_write_to_a_file_nvim_transcodes_is_saved_in_the_files_own_form() {
+    let cases: [(&str, &[u8], &[u8]); 4] = [
+        ("bom", b"\xef\xbb\xbfbefore\n", b"\xef\xbb\xbfagent text\n"),
+        ("latin1", b"caf\xe9\n", b"agent text\n"),
+        ("dos", b"before\r\n", b"agent text\r\n"),
+        ("mac", b"before\r", b"agent text\r"),
+    ];
+    let mut engine = spawn();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+    for (index, (label, before, after)) in cases.into_iter().enumerate() {
+        let root = scratch_root(&format!("transcoded-{label}"));
+        let path = root.join(format!("{label}.txt"));
+        std::fs::write(&path, before).expect("write fixture");
+        let name = path.to_string_lossy().into_owned();
+        if label == "latin1" || label == "mac" {
+            let option = if label == "latin1" {
+                "set fileencodings=utf-8,latin1"
+            } else {
+                "set fileformats=unix,dos,mac"
+            };
+            engine.handle.command(option).expect("set the read options");
+        }
+        let generation = 1 + index as u64;
+        let (buf, tick) = resolve(&engine, &rx, &name, generation);
+        engine
+            .handle
+            .ai_fs_write(
+                10 + index as u64,
+                BufferHandle(buf),
+                &["agent text".to_owned()],
+                true,
+                Some(tick),
+            )
+            .expect("issue the write");
+        let (_, result) = next_write_reply(&rx);
+        assert!(result.is_ok(), "{label}: {result:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), after, "{label}");
+        engine.handle.release_hidden(&name).expect("release");
+    }
+}
+
+/// A buffer that already holds the agent's text still refuses the write
+/// when the file changed on disk since nvim loaded it, and the other
+/// program's bytes stay.
+#[test]
+fn a_write_of_the_text_the_buffer_holds_is_refused_when_the_file_changed_on_disk() {
+    let root = scratch_root("same-changed");
+    let path = root.join("same.rs");
+    std::fs::write(&path, "agent text\n").expect("write fixture");
+    let name = path.to_string_lossy().into_owned();
+
+    let mut engine = spawn();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+
+    let (buf, tick) = resolve(&engine, &rx, &name, 1);
+    std::fs::write(&path, "another program wrote this, longer\n").expect("change the file");
+    age(&path);
+    let message = refused_write(&engine, &rx, buf, Some(tick));
+    assert_eq!(message, "the file changed on disk");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "another program wrote this, longer\n"
+    );
+
+    engine.handle.release_hidden(&name).expect("release");
+}
+
+/// A saved write answers the tick it left the buffer at.
+#[test]
+fn a_saved_write_answers_the_buffers_tick() {
+    let root = scratch_root("tick");
+    let path = root.join("tick.rs");
+    std::fs::write(&path, "before\n").expect("write fixture");
+    let name = path.to_string_lossy().into_owned();
+
+    let mut engine = spawn();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+
+    let (buf, tick) = resolve(&engine, &rx, &name, 1);
+    engine
+        .handle
+        .ai_fs_write(
+            7,
+            BufferHandle(buf),
+            &["agent text".to_owned()],
+            true,
+            Some(tick),
+        )
+        .expect("issue the write");
+    let (_, result) = next_write_reply(&rx);
+    assert_eq!(result, Ok(current_tick(&engine, buf)));
+    assert!(result.unwrap() > tick);
+
+    engine.handle.release_hidden(&name).expect("release");
 }

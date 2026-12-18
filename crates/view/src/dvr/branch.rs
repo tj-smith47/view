@@ -2101,19 +2101,33 @@ mod tests {
         );
     }
 
-    /// A pending review of two hunks in buffer 1, ready to accept, so a
-    /// decided hunk leaves the review open.
-    fn pending_review(rig: &mut Rig) -> view_core::native::ai_panel::DiffReviewState {
+    /// A pending review of two hunks against `path`, bound to buffer 1 and
+    /// ready to accept, so a decided hunk leaves the review open. The file
+    /// holds the text the hunks were computed against, so the review binds
+    /// to it again in an engine a branch starts.
+    fn pending_review(rig: &mut Rig, path: &std::path::Path) {
         use view_core::native::ai_panel::{DiffReviewState, ReviewSync};
-        use view_core::native::diff::Hunk;
-        let hunks = [0, 2].map(|at| Hunk::new((at, at + 1), keys(&["new"]), at, keys(&[""])));
+        let old = "a\nb\nc\n";
+        std::fs::write(path, old).unwrap();
+        let hunks = view_core::native::diff::hunk::diff(Some(old), "A\nb\nC\n");
         let generation = rig.model.next_hidden_generation();
-        let path = PathBuf::from("/w/a.rs");
-        let mut review = DiffReviewState::new(4, path, generation, hunks.to_vec());
+        let mut review = DiffReviewState::new(4, path.to_path_buf(), generation, hunks);
         review.buffer = Some(view_core::msg::BufferHandle(1));
         review.sync = ReviewSync::Live;
-        rig.model.ai_panel_mut().pending_diff = Some(review.clone());
-        review
+        rig.model.ai_panel_mut().pending_diff = Some(review);
+    }
+
+    /// Whether the review is bound again, to the file's own buffer in the
+    /// engine the branch started and no longer to the one it was opened on.
+    fn review_live(rig: &Rig) -> bool {
+        rig.model
+            .ai_panel()
+            .pending_diff
+            .as_ref()
+            .is_some_and(|review| {
+                review.sync == view_core::native::ai_panel::ReviewSync::Live
+                    && review.buffer != Some(view_core::msg::BufferHandle(1))
+            })
     }
 
     fn statuses(rig: &Rig) -> Vec<view_core::native::diff::HunkStatus> {
@@ -2130,9 +2144,11 @@ mod tests {
                 .with_arg("nnoremap ga <Cmd>View review accept<CR>")
         };
         let respawn = |_: &[String]| mapped();
+        let scratch = view_test_support::ScratchDir::new("dvr-branch-review").unwrap();
+        let path = scratch.path().join("a.rs");
         let mut rig = Rig::new();
         let (mut engine, pump, route, ai_route, executor) = rig.launch(mapped());
-        let _ = pending_review(&mut rig);
+        pending_review(&mut rig, &path);
         typed(&mut rig, &executor, &keys(&["g", "a"]));
         rig.settle(&engine, &pump, &executor, "the mapping accepts", |r, _| {
             statuses(r).first() != Some(&HunkStatus::Fresh)
@@ -2140,7 +2156,7 @@ mod tests {
         typed(&mut rig, &executor, &keys(&["x"]));
         let at = rig.frames;
         rig.model.ai_panel_mut().pending_diff = None;
-        let other = pending_review(&mut rig);
+        pending_review(&mut rig, &path);
 
         let fresh = rig.branch(
             &mut engine,
@@ -2149,10 +2165,22 @@ mod tests {
             at,
             |_, e| answers(e),
         );
+        rig.settle(
+            &fresh.engine,
+            &fresh.pump,
+            &fresh.executor,
+            "the review binds again in the engine the branch started",
+            |r, _| review_live(r),
+        );
         assert_eq!(
-            rig.model.ai_panel().pending_diff.as_ref(),
-            Some(&other),
+            statuses(&rig),
+            [HunkStatus::Fresh, HunkStatus::Fresh],
             "the replayed key accepts nothing in the pending review"
+        );
+        let entries = format!("{:?}", rig.model.engine.messages.entries);
+        assert!(
+            !entries.contains("can no longer be written"),
+            "the replayed key reached no review: {entries}"
         );
 
         let mut line = keys(&[":"]);
@@ -2178,9 +2206,11 @@ mod tests {
             )
         };
         let respawn = |_: &[String]| mapped();
+        let scratch = view_test_support::ScratchDir::new("dvr-branch-review").unwrap();
+        let path = scratch.path().join("a.rs");
         let mut rig = Rig::new();
         let (mut engine, pump, route, ai_route, executor) = rig.launch(mapped());
-        let _ = pending_review(&mut rig);
+        pending_review(&mut rig, &path);
         typed(&mut rig, &executor, &keys(&["g", "a"]));
         rig.settle(&engine, &pump, &executor, "the mapping accepts", |r, _| {
             statuses(r).first() != Some(&HunkStatus::Fresh)
@@ -2188,7 +2218,7 @@ mod tests {
         typed(&mut rig, &executor, &keys(&["x"]));
         let at = rig.frames;
         rig.model.ai_panel_mut().pending_diff = None;
-        let _ = pending_review(&mut rig);
+        pending_review(&mut rig, &path);
 
         let fresh = rig.branch(
             &mut engine,
@@ -2201,6 +2231,13 @@ mod tests {
         assert!(
             told.contains("do nothing until the branch's replay finishes; press it again after"),
             "{told}"
+        );
+        rig.settle(
+            &fresh.engine,
+            &fresh.pump,
+            &fresh.executor,
+            "the review binds again in the engine the branch started",
+            |r, _| review_live(r),
         );
 
         // nvim sends the scheduled verb ahead of this line's, so a verb

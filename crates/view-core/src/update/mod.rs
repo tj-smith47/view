@@ -139,6 +139,8 @@ pub fn forget_native_windows(model: &mut Model) -> Vec<Effect> {
     surfaces::forget_native_windows(model)
 }
 
+pub use review::on_engine_replaced as forget_engine_reviews;
+
 /// Readies the model for a DVR branch, returning what it owes the
 /// executor: the scrub and every surface view had open close, and none
 /// reopens at the replacement's `VimEnter`, since the replayed input opens
@@ -266,6 +268,7 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Effect> {
     let front = fleet::front_mark(model);
     let mut effects = dvr::flush_behind(model, |model| update_input(model, msg));
     effects.extend(fleet::open_held(model));
+    effects.extend(review::rebind_owed(model));
     fleet::note_front(model, front);
     hand_off::note_focus_hand_off(model, &mut effects);
     tile_settle::note_update(model, &mut effects);
@@ -967,25 +970,15 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             },
         ),
         Msg::BufDetached { buf, generation } => review::on_buf_detached(model, buf, generation),
-        // One counter numbers every hidden-buffer resolve this crate issues
-        // (see `Model::next_hidden_generation`), so exactly one of the two
-        // owners below ever claims a given reply: the agent's filesystem
-        // requests answer first and hand the message on untouched when the
-        // generation is not one of theirs.
-        Msg::HiddenBufferLoaded {
-            generation,
-            buf,
-            changedtick,
-            created: _,
-        } => ai_fs::on_hidden_buffer_loaded(model, generation, buf, changedtick).unwrap_or_else(
-            || review::on_hidden_buffer_loaded(model, generation, buf, changedtick),
-        ),
+        msg @ Msg::HiddenBufferLoaded { .. } => review::on_load_answer(model, msg),
         Msg::AiFsReadReply { request_id, result } => {
             ai_fs::on_read_reply(model, request_id, result)
         }
-        Msg::AiFsWriteReply { request_id, result } => {
-            ai_fs::on_write_reply(model, request_id, result)
-        }
+        Msg::AiFsWriteReply {
+            request_id,
+            result,
+            applied,
+        } => ai_fs::on_write_reply(model, request_id, result, applied),
         Msg::OpenPaths { paths } => open::open_paths(model, paths),
         Msg::OpenHandedOver { path } => open::handed_over(model, path),
         Msg::OpenSettled => tile_settle::open_settled(model),
@@ -1016,14 +1009,9 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             request_id,
             results,
         } => on_checktime_reply(model, request_id, results),
-        Msg::BufWriteRefused { buf, generation } => {
-            review::on_buf_write_refused(model, buf, generation)
-        }
-        Msg::BufWriteApplied {
-            buf,
-            generation,
-            changedtick,
-        } => review::on_buf_write_applied(model, buf, generation, changedtick),
+        msg @ (Msg::BufWriteRefused { .. }
+        | Msg::BufWriteUnconfirmed { .. }
+        | Msg::BufWriteApplied { .. }) => review::on_buf_write_answer(model, msg),
         Msg::PickerResults { generation, items } => {
             let Some(p) = model.picker_mut() else {
                 return Vec::new();

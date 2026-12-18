@@ -9,7 +9,11 @@
 //! does not render badly, it writes the wrong bytes into a user's buffer.
 
 use crate::msg::TextEdit;
-use similar::{capture_diff_slices, Algorithm, DiffOp};
+use similar::capture_diff_slices;
+/// Re-exported for a caller that bounds a diff by time: it computes the
+/// ops itself and hands them to [`hunks_from_ops`], so the clock is read
+/// outside this crate.
+pub use similar::{capture_diff_slices_deadline, Algorithm, DiffOp};
 
 /// Where a hunk stands in the review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,8 +360,33 @@ pub fn diff(old_text: Option<&str>, new_text: &str) -> Vec<Hunk> {
     let old_rows = old_text.map(split_lines).unwrap_or_default();
     let new_rows = split_lines(new_text);
     let ops = capture_diff_slices(Algorithm::Myers, &old_rows, &new_rows);
+    hunks_from_ops(&ops, &old_rows, &new_rows)
+}
+
+/// The whole proposal as one hunk replacing every row, or nothing when the
+/// two texts hold the same rows. What a diff too slow to finish offers.
+#[must_use]
+pub fn whole_file(old_text: Option<&str>, new_text: &str) -> Vec<Hunk> {
+    let old_rows = old_text.map(split_lines).unwrap_or_default();
+    let new_rows = split_lines(new_text);
+    if old_rows == new_rows {
+        return Vec::new();
+    }
+    let ops = [DiffOp::Replace {
+        old_index: 0,
+        old_len: old_rows.len(),
+        new_index: 0,
+        new_len: new_rows.len(),
+    }];
+    hunks_from_ops(&ops, &old_rows, &new_rows)
+}
+
+/// The hunks `ops` describe between `old_rows` and `new_rows`, the
+/// [`split_lines`] rows of the two texts the ops were computed over.
+#[must_use]
+pub fn hunks_from_ops(ops: &[DiffOp], old_rows: &[&str], new_rows: &[&str]) -> Vec<Hunk> {
     let mut hunks = Vec::new();
-    for op in &ops {
+    for op in ops {
         if matches!(op, DiffOp::Equal { .. }) {
             continue;
         }
@@ -370,12 +399,16 @@ pub fn diff(old_text: Option<&str>, new_text: &str) -> Vec<Hunk> {
                 u32::try_from(old.start).unwrap_or(u32::MAX),
                 u32::try_from(old.end).unwrap_or(u32::MAX),
             ),
-            new_rows[new.start..new.end]
+            new_rows
+                .get(new.start..new.end)
+                .unwrap_or_default()
                 .iter()
                 .map(|line| (*line).to_string())
                 .collect(),
             u32::try_from(anchor_lo).unwrap_or(u32::MAX),
-            old_rows[anchor_lo..anchor_hi.max(anchor_lo)]
+            old_rows
+                .get(anchor_lo..anchor_hi.max(anchor_lo))
+                .unwrap_or_default()
                 .iter()
                 .map(|line| (*line).to_string())
                 .collect(),

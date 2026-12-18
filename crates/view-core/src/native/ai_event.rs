@@ -110,14 +110,20 @@ pub enum AiEvent {
         tool_kind: Option<String>,
         options: Vec<PermissionOption>,
     },
-    /// A file modification the agent proposes, carried as content rather
-    /// than applied: `old_text` is `None` for a file that does not exist
-    /// yet, which is the one case where there is nothing to diff against.
+    /// A file modification the agent proposes, carried as the hunks the
+    /// review decides. The session computes them once,
+    /// off the editor's loop, from the agent's before and after text; an
+    /// empty list is a proposal that changes nothing.
     DiffProposed {
         request_id: u64,
-        path: PathBuf,
-        old_text: Option<String>,
-        new_text: String,
+        /// The tool call that carried the proposal, which is the one an
+        /// open permission request for the same change names.
+        tool_call_id: Box<str>,
+        path: Box<std::path::Path>,
+        /// `path` with every symlink and `..` resolved by the agent
+        /// session, which a write the agent makes is compared with.
+        resolved: Box<std::path::Path>,
+        hunks: Vec<crate::native::diff::Hunk>,
         /// Whether `path` resolves outside the session directory, in which
         /// case it is the resolved absolute path.
         outside: bool,
@@ -153,6 +159,9 @@ pub enum AiEvent {
     FsWriteRequested {
         request_id: u64,
         path: PathBuf,
+        /// `path` with every symlink and `..` resolved by the agent
+        /// session, which a review's file is compared with.
+        resolved: Box<std::path::Path>,
         content: String,
     },
     /// The agent replaced its execution plan. Per the wire's own
@@ -452,9 +461,10 @@ pub(crate) fn one_of_each_event() -> Vec<AiEvent> {
         },
         AiEvent::DiffProposed {
             request_id: 6,
-            path: PathBuf::from("/tmp/a.rs"),
-            old_text: None,
-            new_text: "fn main() {}".to_string(),
+            tool_call_id: "call_1".into(),
+            path: PathBuf::from("/tmp/a.rs").into(),
+            resolved: std::path::Path::new("/tmp/a.rs").into(),
+            hunks: crate::native::diff::hunk::diff(None, "fn main() {}"),
             outside: false,
         },
         AiEvent::TurnEnded {
@@ -472,6 +482,7 @@ pub(crate) fn one_of_each_event() -> Vec<AiEvent> {
         AiEvent::FsWriteRequested {
             request_id: 8,
             path: PathBuf::from("/tmp/a.rs"),
+            resolved: std::path::Path::new("/tmp/a.rs").into(),
             content: "fn main() {}".to_string(),
         },
         AiEvent::PlanUpdated {

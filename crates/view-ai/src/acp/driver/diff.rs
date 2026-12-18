@@ -5,12 +5,43 @@ use std::path::Path;
 
 use serde_json::Value;
 use view_core::native::ai_panel::display_proposed_path;
-use view_core::native::diff::hunk::{diff, split_lines};
+use view_core::native::diff::hunk::{
+    capture_diff_slices_deadline, hunks_from_ops, split_lines, whole_file, Algorithm,
+};
+use view_core::native::diff::Hunk;
+
+/// How long one proposal's diff may run before it gives up and the whole
+/// file is offered as one hunk. A file rewritten end to end can take Myers
+/// seconds, and a review of one hunk is still a review.
+const DIFF_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The hunks between `old_text` and `new_text`, or the whole file as one
+/// hunk when the diff runs past [`DIFF_BUDGET`].
+pub(super) fn bounded_diff(old_text: Option<&str>, new_text: &str) -> Vec<Hunk> {
+    bounded_diff_within(old_text, new_text, DIFF_BUDGET)
+}
+
+/// [`bounded_diff`] with its budget given. The clock is read here, in the
+/// agent session, so the pure core that builds the hunks never reads one.
+pub(super) fn bounded_diff_within(
+    old_text: Option<&str>,
+    new_text: &str,
+    budget: std::time::Duration,
+) -> Vec<Hunk> {
+    let old_rows = old_text.map(split_lines).unwrap_or_default();
+    let new_rows = split_lines(new_text);
+    let deadline = std::time::Instant::now() + budget;
+    let ops = capture_diff_slices_deadline(Algorithm::Myers, &old_rows, &new_rows, Some(deadline));
+    if std::time::Instant::now() >= deadline {
+        return whole_file(old_text, new_text);
+    }
+    hunks_from_ops(&ops, &old_rows, &new_rows)
+}
 
 /// A tool call's whole `content` array, decoded once: the transcript rows
 /// and the proposals raised for review.
 pub(super) struct ToolCallContent {
-    /// A `"diff"` item as its [`diff_preview`], with its path written as
+    /// A `"diff"` item as its [`diff_preview_of`], with its path written as
     /// [`display_proposed_path`] writes it, and every other item as the
     /// one row [`tool_call_content_item`] decodes. Empty (not dropped) when
     /// the update carries no `content` array at all.
@@ -25,11 +56,15 @@ pub(super) struct ToolCallContent {
 
 /// Decodes `update`'s `content` array against the session directory `cwd`.
 /// Each diff item's path is resolved once, for its row and its proposal
-/// alike.
+/// alike, and its hunks are computed once, for the row's counts and the
+/// review alike. A diff item whose fingerprint is in `known` reuses the
+/// hunks held there, so an update restating an unchanged diff runs no
+/// second diff.
 pub(super) fn tool_call_content(
     update: &Value,
     cwd: &Path,
     home: Option<&Path>,
+    known: &[(u64, Vec<Hunk>)],
 ) -> ToolCallContent {
     let mut decoded = ToolCallContent {
         rows: Vec::new(),
@@ -41,17 +76,26 @@ pub(super) fn tool_call_content(
     for item in items {
         match diff_item(item) {
             Some((path, old_text, new_text)) => {
-                let (resolved, outside) = proposed_path(path, cwd);
-                let shown = display_proposed_path(&resolved, outside, cwd, home);
+                let (named, outside) = proposed_path(path, cwd);
+                let shown = display_proposed_path(&named, outside, cwd, home);
+                let fingerprint = fingerprint(&named, old_text, new_text);
+                let hunks = known
+                    .iter()
+                    .find(|(seen, _)| *seen == fingerprint)
+                    .map_or_else(
+                        || bounded_diff(old_text, new_text),
+                        |(_, hunks)| hunks.clone(),
+                    );
                 decoded
                     .rows
-                    .extend(diff_preview(&shown, old_text, new_text));
+                    .extend(diff_preview_of(&shown, old_text, &hunks));
                 if usable_path(path, cwd) {
                     decoded.proposals.push(DiffProposal {
-                        path: resolved,
+                        resolved: resolved_path(Path::new(path), cwd),
+                        path: named,
                         outside,
-                        old_text: old_text.map(ToString::to_string),
-                        new_text: new_text.to_string(),
+                        fingerprint,
+                        hunks,
                     });
                 }
             }
@@ -61,17 +105,23 @@ pub(super) fn tool_call_content(
     decoded
 }
 
+/// [`diff_preview_of`] the hunks [`bounded_diff`] computes.
+#[cfg(test)]
+pub(super) fn diff_preview(path: &str, old_text: Option<&str>, new_text: &str) -> Vec<String> {
+    diff_preview_of(path, old_text, &bounded_diff(old_text, new_text))
+}
+
 /// The rows a proposed diff shows in the transcript: `path +N -M`, then at
 /// most [`DIFF_PREVIEW_ROWS`] removed and added lines, hunk by hunk, then
 /// how many lines were left out.
 ///
-/// The hunks are the ones the review opens with (`hunk::diff`), so the
-/// counts here are the counts the review decides on.
-pub(super) fn diff_preview(path: &str, old_text: Option<&str>, new_text: &str) -> Vec<String> {
+/// `hunks` are the ones the review opens with, so the counts here are the
+/// counts the review decides on.
+pub(super) fn diff_preview_of(path: &str, old_text: Option<&str>, hunks: &[Hunk]) -> Vec<String> {
     let old_lines = old_text.map(split_lines).unwrap_or_default();
     let mut body = Vec::new();
     let (mut added, mut removed) = (0_usize, 0_usize);
-    for hunk in diff(old_text, new_text) {
+    for hunk in hunks {
         let (start, end) = hunk.old_range;
         let gone = old_lines
             .get(start as usize..end as usize)
@@ -140,11 +190,15 @@ pub(super) fn tool_call_content_item(item: &Value) -> String {
 /// exist yet.
 pub(super) struct DiffProposal {
     pub(super) path: std::path::PathBuf,
+    /// Where `path` lands, as [`resolved_path`] resolves it.
+    pub(super) resolved: std::path::PathBuf,
     /// Whether `path` resolves outside the session directory, in which
     /// case `path` is the resolved absolute path.
     pub(super) outside: bool,
-    pub(super) old_text: Option<String>,
-    pub(super) new_text: String,
+    /// The item's [`fingerprint`].
+    pub(super) fingerprint: u64,
+    /// The hunks the review decides, computed once from the two texts.
+    pub(super) hunks: Vec<Hunk>,
 }
 
 /// A proposal's `path` as the review names it, and whether it resolves
@@ -161,6 +215,16 @@ pub(super) fn proposed_path(path: &str, root: &Path) -> (std::path::PathBuf, boo
         Ok((resolved, true)) => (view_core::path::without_verbatim_prefix(resolved), true),
         Err(_) => (given, true),
     }
+}
+
+/// The absolute path `path` reaches from `root`, symlinks followed, which
+/// two spellings of one file share. A path the filesystem cannot resolve
+/// is joined to `root` as written.
+pub(super) fn resolved_path(path: &Path, root: &Path) -> std::path::PathBuf {
+    let joined = root.join(path);
+    crate::trust::resolve_against(root, &joined).map_or(joined, |(resolved, _)| {
+        view_core::path::without_verbatim_prefix(resolved)
+    })
 }
 
 /// Whether a proposal's `path` is one the wire actually promised.
@@ -205,11 +269,11 @@ pub(super) fn usable_path(path: &str, root: &Path) -> bool {
 /// carries: a tool call restating an unchanged diff must not open a second
 /// review, and remembering the file bodies to compare them would hold a
 /// copy of every proposed file for the life of the session.
-pub(super) fn fingerprint(proposal: &DiffProposal) -> u64 {
+pub(super) fn fingerprint(path: &Path, old_text: Option<&str>, new_text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    proposal.path.hash(&mut hasher);
-    proposal.old_text.hash(&mut hasher);
-    proposal.new_text.hash(&mut hasher);
+    path.hash(&mut hasher);
+    old_text.hash(&mut hasher);
+    new_text.hash(&mut hasher);
     hasher.finish()
 }

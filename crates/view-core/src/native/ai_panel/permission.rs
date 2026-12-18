@@ -20,6 +20,9 @@ pub struct PermissionPrompt {
     /// Correlates an answer back to this request; echoed verbatim into
     /// `AiCommand::AnswerPermission`.
     pub request_id: u64,
+    /// The tool call the request asks about, matched against the review of
+    /// the change that call proposed.
+    pub tool_call_id: String,
     pub prompt: String,
     /// The request's own `toolCall.kind`, verbatim from the wire (see
     /// [`crate::native::ai_event::AiEvent::PermissionRequested`]'s field
@@ -58,6 +61,7 @@ impl PermissionPrompt {
         let name = title.unwrap_or_else(|| tool_call_id.to_string());
         Self {
             request_id,
+            tool_call_id: tool_call_id.to_string(),
             prompt: format!("Permission requested for {name}"),
             tool_kind,
             options,

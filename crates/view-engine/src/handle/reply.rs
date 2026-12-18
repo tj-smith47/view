@@ -9,7 +9,10 @@ use super::decode::{
 };
 use super::{encode_message, EngineError, Waiter};
 use crate::damage::PumpShared;
-use crate::hidden_buffers::{decode_load_hidden_reply, resolve_hidden_hold, Created, HiddenHold};
+use crate::hidden_buffers::{
+    decode_load_hidden_format, decode_load_hidden_reply, decode_load_hidden_rows,
+    resolve_hidden_hold, Created, HiddenHold,
+};
 use crate::rpc::RpcMessage;
 use rmpv::Value;
 use std::collections::HashMap;
@@ -274,6 +277,14 @@ pub(super) fn resolve(
             } else {
                 (None, Created::No, 0)
             };
+            let (rows, format) = if buf.is_some() {
+                (
+                    decode_load_hidden_rows(&result),
+                    decode_load_hidden_format(&result),
+                )
+            } else {
+                (Vec::new(), view_core::msg::BufFormat::default())
+            };
             // path's hold already exists -- load_hidden
             // takes it at issue time, not here -- so this
             // only ever fills it in. A Some return means
@@ -304,6 +315,8 @@ pub(super) fn resolve(
                     buf,
                     created: matches!(created, Created::Yes),
                     changedtick,
+                    rows,
+                    format,
                 });
             }
         }

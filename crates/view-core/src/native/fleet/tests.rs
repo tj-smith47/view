@@ -31,8 +31,10 @@ fn working() -> AiPanelState {
 
 fn proposal(request_id: u64, path: &str) -> HeldProposal {
     HeldProposal {
+        tool_call_id: String::new(),
         request_id,
         path: PathBuf::from(path),
+        resolved: PathBuf::from(path).into_boxed_path(),
         hunks: Vec::new(),
         outside: false,
     }
@@ -383,6 +385,7 @@ fn every_store_the_fleet_keeps_for_an_agent_is_emptied_when_it_ends() {
         edges: _,
         revision: _,
         landing,
+        accepted_calls: _,
     } = &fleet;
     assert_ne!(*focused, ended, "focused");
     assert!(parked.iter().all(|entry| entry.id != ended), "parked");

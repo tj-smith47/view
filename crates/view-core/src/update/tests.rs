@@ -16722,6 +16722,16 @@ const REVIEW_BUF: BufferHandle = BufferHandle(7);
 /// The `b:changedtick` nvim reports for `REVIEW_BUF` when it resolves.
 const REVIEW_TICK: u64 = 4;
 
+/// What the open review's bind reads back from a buffer that still holds
+/// the text the agent proposed against.
+fn review_rows(m: &Model) -> Vec<Vec<String>> {
+    m.ai_panel()
+        .pending_diff
+        .as_ref()
+        .map(crate::native::ai_panel::DiffReviewState::proposed_rows)
+        .unwrap_or_default()
+}
+
 /// The reviewed file's path, in this platform's own shape: an agent read of
 /// it is refused unless the path is absolute, and a POSIX-rooted literal is
 /// not absolute on windows.
@@ -16760,20 +16770,27 @@ fn open_review_from(m: &mut Model, agent: AgentId) {
             agent,
             event: crate::native::ai_event::AiEvent::DiffProposed {
                 request_id: 1,
-                path: std::path::PathBuf::from(REVIEW_FILE),
-                old_text: Some(REVIEW_OLD.to_string()),
-                new_text: REVIEW_NEW.to_string(),
+                path: std::path::PathBuf::from(REVIEW_FILE).into(),
+                resolved: std::path::Path::new(REVIEW_FILE).into(),
+                tool_call_id: "".into(),
+                hunks: crate::native::diff::hunk::diff(
+                    Option::<String>::as_deref(&Some(REVIEW_OLD.to_string())),
+                    REVIEW_NEW,
+                ),
                 outside: false,
             },
         },
     );
     let generation = match rpc_calls(&effects).as_slice() {
-        [RpcCall::LoadHidden { path, generation }] => {
+        [RpcCall::LoadHidden {
+            path, generation, ..
+        }] => {
             assert_eq!(path, REVIEW_FILE);
             *generation
         }
         other => panic!("expected one LoadHidden, got {other:?}"),
     };
+    let rows = review_rows(m);
     let effects = update(
         m,
         Msg::HiddenBufferLoaded {
@@ -16781,6 +16798,8 @@ fn open_review_from(m: &mut Model, agent: AgentId) {
             buf: Some(REVIEW_BUF),
             created: true,
             changedtick: REVIEW_TICK,
+            rows,
+            format: crate::msg::BufFormat::default(),
         },
     );
     assert!(
@@ -16946,6 +16965,15 @@ fn review_generation(m: &Model) -> u64 {
     m.ai_panel().pending_diff.as_ref().unwrap().generation
 }
 
+/// nvim's answer that the review's write landed and produced `changedtick`.
+fn write_applied(m: &Model, changedtick: u64) -> Msg {
+    Msg::BufWriteApplied {
+        buf: REVIEW_BUF,
+        generation: review_generation(m),
+        changedtick,
+    }
+}
+
 /// One edit inside the first hunk's anchor, as nvim reports it: the old
 /// row range is half-open and `linedata` is what now stands there.
 fn buf_text_changed(m: &Model, firstline: u64, lastline: u64, linedata: &[&str]) -> Msg {
@@ -16999,22 +17027,47 @@ fn accepting_through_the_key_path_writes_the_hunk_and_joins_the_next() {
         1,
         "the cursor follows the work onto the next undecided hunk"
     );
+    let applied = write_applied(&m, REVIEW_TICK + 1);
+    assert_eq!(rpc_calls(&update(&mut m, applied)), Vec::new());
 
     let effects = update(&mut m, review_msg("accept"));
     match rpc_calls(&effects).as_slice() {
-        [RpcCall::BufSetText { undojoin, .. }, RpcCall::ReviewClear { .. }, RpcCall::BufDetach { buf }, RpcCall::ReleaseHidden { path }] =>
-        {
+        [RpcCall::BufSetText {
+            undojoin,
+            expected_changedtick,
+            ..
+        }, RpcCall::ReviewShow { focus: false, .. }] => {
             assert!(
                 undojoin,
                 "the second hunk joins the first so one undo retracts the review"
             );
+            assert_eq!(
+                *expected_changedtick,
+                Some(REVIEW_TICK + 1),
+                "the second write names the tick the first one produced"
+            );
+        }
+        other => {
+            panic!("expected the last write and nothing that ends the review, got {other:?}")
+        }
+    }
+    assert!(
+        m.ai_panel().pending_diff.is_some(),
+        "the review waits for its last write's answer before it closes"
+    );
+
+    let applied = write_applied(&m, REVIEW_TICK + 2);
+    let effects = update(&mut m, applied);
+    match rpc_calls(&effects).as_slice() {
+        [RpcCall::ReviewClear { .. }, RpcCall::BufDetach { buf }, RpcCall::ReleaseHidden { path }] =>
+        {
             assert_eq!(*buf, REVIEW_BUF);
             assert_eq!(path, REVIEW_FILE);
         }
         other => {
             panic!(
-                "expected the last write, the detach, and the hidden-buffer \
-                 release that end the review, got {other:?}"
+                "expected the detach and the hidden-buffer release that end \
+                 the review once its last write is applied, got {other:?}"
             )
         }
     }
@@ -17046,7 +17099,10 @@ fn an_agent_read_of_a_reviewed_path_neither_folds_nor_ends_the_review() {
         }),
     );
     let calls = rpc_calls(&started);
-    let [RpcCall::LoadHidden { path, generation }] = calls.as_slice() else {
+    let [RpcCall::LoadHidden {
+        path, generation, ..
+    }] = calls.as_slice()
+    else {
         panic!("expected the read's own resolve, got {started:?}")
     };
     assert_eq!(path, REVIEW_FILE);
@@ -17056,6 +17112,7 @@ fn an_agent_read_of_a_reviewed_path_neither_folds_nor_ends_the_review() {
     );
     let generation = *generation;
 
+    let rows = review_rows(&m);
     let resolved = update(
         &mut m,
         Msg::HiddenBufferLoaded {
@@ -17063,6 +17120,8 @@ fn an_agent_read_of_a_reviewed_path_neither_folds_nor_ends_the_review() {
             buf: Some(REVIEW_BUF),
             created: false,
             changedtick: REVIEW_TICK,
+            rows,
+            format: crate::msg::BufFormat::default(),
         },
     );
     assert!(
@@ -17113,21 +17172,30 @@ fn accept_all_through_the_key_path_writes_bottom_of_buffer_first() {
     let effects = update(&mut m, review_msg("accept_all"));
 
     let calls = rpc_calls(&effects);
+    let [RpcCall::BufSetText { edits, .. }, RpcCall::ReviewShow { .. }] = calls.as_slice() else {
+        panic!("expected one batched write and nothing that ends the review, got {calls:?}")
+    };
+    let applied = write_applied(&m, REVIEW_TICK + 1);
+    let closed = rpc_calls(&update(&mut m, applied));
     assert_eq!(
-        calls.last(),
+        closed.last(),
         Some(&RpcCall::ReleaseHidden {
             path: REVIEW_FILE.to_string()
         }),
-        "accepting the last hunk ends the review: {calls:?}"
+        "the applied answer to the last write ends the review: {closed:?}"
     );
-    let [RpcCall::BufSetText { edits, .. }, RpcCall::ReviewClear { .. }, RpcCall::BufDetach { .. }, RpcCall::ReleaseHidden { .. }] =
-        calls.as_slice()
-    else {
-        panic!(
-            "expected one batched write, the undecoration, the detach and \
-             the hidden-buffer release, got {calls:?}"
-        )
-    };
+    assert!(
+        matches!(
+            closed.as_slice(),
+            [
+                RpcCall::ReviewClear { .. },
+                RpcCall::BufDetach { .. },
+                RpcCall::ReleaseHidden { .. }
+            ]
+        ),
+        "expected the undecoration, the detach and the hidden-buffer \
+         release, got {closed:?}"
+    );
     let rows: Vec<u32> = edits.iter().map(|edit| edit.start_row).collect();
     assert_eq!(rows.len(), 2);
     assert!(
@@ -17568,9 +17636,13 @@ fn an_unresolvable_path_leaves_the_review_unbindable() {
         &mut m,
         Msg::Ai(crate::native::ai_event::AiEvent::DiffProposed {
             request_id: 1,
-            path: std::path::PathBuf::from("/tmp/nope.rs"),
-            old_text: Some(REVIEW_OLD.to_string()),
-            new_text: REVIEW_NEW.to_string(),
+            path: std::path::PathBuf::from("/tmp/nope.rs").into(),
+            resolved: std::path::Path::new("/tmp/nope.rs").into(),
+            tool_call_id: "".into(),
+            hunks: crate::native::diff::hunk::diff(
+                Option::<String>::as_deref(&Some(REVIEW_OLD.to_string())),
+                REVIEW_NEW,
+            ),
             outside: false,
         }),
     );
@@ -17579,6 +17651,7 @@ fn an_unresolvable_path_leaves_the_review_unbindable() {
         other => panic!("expected one LoadHidden, got {other:?}"),
     };
 
+    let rows = review_rows(&m);
     let effects = update(
         &mut m,
         Msg::HiddenBufferLoaded {
@@ -17586,6 +17659,8 @@ fn an_unresolvable_path_leaves_the_review_unbindable() {
             buf: None,
             created: false,
             changedtick: 0,
+            rows,
+            format: crate::msg::BufFormat::default(),
         },
     );
 
@@ -17625,9 +17700,13 @@ fn an_unresolvable_path_leaves_the_review_unbindable() {
 fn diff_proposed(request_id: u64, path: &str, old: Option<&str>, new: &str) -> Msg {
     Msg::Ai(crate::native::ai_event::AiEvent::DiffProposed {
         request_id,
-        path: std::path::PathBuf::from(path),
-        old_text: old.map(ToString::to_string),
-        new_text: new.to_string(),
+        path: std::path::PathBuf::from(path).into(),
+        resolved: std::path::Path::new(path).into(),
+        tool_call_id: "".into(),
+        hunks: crate::native::diff::hunk::diff(
+            Option::<String>::as_deref(&old.map(ToString::to_string)),
+            new,
+        ),
         outside: false,
     })
 }
@@ -17640,9 +17719,10 @@ fn a_notice_naming_a_proposal_outside_the_project_says_so() {
     let outside = |request_id: u64, path: &str, new: &str| {
         Msg::Ai(crate::native::ai_event::AiEvent::DiffProposed {
             request_id,
-            path: std::path::PathBuf::from(path),
-            old_text: Some(REVIEW_OLD.to_string()),
-            new_text: new.to_string(),
+            path: std::path::PathBuf::from(path).into(),
+            resolved: std::path::Path::new(path).into(),
+            tool_call_id: "".into(),
+            hunks: crate::native::diff::hunk::diff(Some(REVIEW_OLD), new),
             outside: true,
         })
     };
@@ -17792,13 +17872,16 @@ fn the_promoted_proposal_announces_itself_and_focuses_its_own_buffer() {
         "the promotion is announced: {rows:?}"
     );
     let generation = match rpc_calls(&effects).into_iter().find_map(|call| match call {
-        RpcCall::LoadHidden { path, generation } if path == "/tmp/second.rs" => Some(generation),
+        RpcCall::LoadHidden {
+            path, generation, ..
+        } if path == "/tmp/second.rs" => Some(generation),
         _ => None,
     }) {
         Some(generation) => generation,
         None => panic!("the queued proposal never bound: {effects:?}"),
     };
 
+    let rows = review_rows(&m);
     let effects = update(
         &mut m,
         Msg::HiddenBufferLoaded {
@@ -17806,6 +17889,8 @@ fn the_promoted_proposal_announces_itself_and_focuses_its_own_buffer() {
             buf: Some(BufferHandle(9)),
             created: true,
             changedtick: 1,
+            rows,
+            format: crate::msg::BufFormat::default(),
         },
     );
 
@@ -18197,6 +18282,7 @@ fn a_refusal_notice_never_swallows_the_detach_the_same_key_produced() {
         generation,
         Vec::new(),
     ));
+    let rows = review_rows(&m);
     let _ = update(
         &mut m,
         Msg::HiddenBufferLoaded {
@@ -18204,6 +18290,8 @@ fn a_refusal_notice_never_swallows_the_detach_the_same_key_produced() {
             buf: Some(REVIEW_BUF),
             created: true,
             changedtick: REVIEW_TICK,
+            rows,
+            format: crate::msg::BufFormat::default(),
         },
     );
 
@@ -31043,6 +31131,8 @@ fn two_agents_reading_with_the_same_request_id_get_their_own_replies() {
                 buf: Some(BufferHandle(buf)),
                 created: true,
                 changedtick: 1,
+                rows: Vec::new(),
+                format: crate::msg::BufFormat::default(),
             },
         );
         match rpc_calls(&effects).as_slice() {
@@ -31260,6 +31350,8 @@ fn an_unbindable_review_is_discarded_at_the_agent_that_proposed_it() {
             buf: None,
             created: false,
             changedtick: 0,
+            rows: Vec::new(),
+            format: crate::msg::BufFormat::default(),
         },
     );
 
@@ -31435,6 +31527,8 @@ fn a_parked_agents_unbindable_review_is_recorded_in_its_conversation() {
             buf: None,
             created: false,
             changedtick: 0,
+            rows: Vec::new(),
+            format: crate::msg::BufFormat::default(),
         },
     );
 
@@ -31513,6 +31607,7 @@ fn a_parked_agents_write_and_refused_read_are_answered_at_that_agent() {
             AiEvent::FsWriteRequested {
                 request_id: 4,
                 path: std::path::PathBuf::from(FLEET_FILE_A),
+                resolved: std::path::Path::new(FLEET_FILE_A).into(),
                 content: "a\n".to_string(),
             },
         ),
@@ -31529,13 +31624,16 @@ fn a_parked_agents_write_and_refused_read_are_answered_at_that_agent() {
             buf: Some(BufferHandle(1)),
             created: true,
             changedtick: 1,
+            rows: Vec::new(),
+            format: crate::msg::BufFormat::default(),
         },
     );
     let written = update(
         &mut m,
         Msg::AiFsWriteReply {
             request_id: write,
-            result: Ok(()),
+            result: Ok(1),
+            applied: true,
         },
     );
     let refused = update(
@@ -31545,6 +31643,8 @@ fn a_parked_agents_write_and_refused_read_are_answered_at_that_agent() {
             buf: None,
             created: false,
             changedtick: 0,
+            rows: Vec::new(),
+            format: crate::msg::BufFormat::default(),
         },
     );
 
@@ -31844,6 +31944,8 @@ fn a_file_read_in_flight_is_answered_at_its_agent_after_new_agent() {
             buf: Some(BufferHandle(3)),
             created: true,
             changedtick: 1,
+            rows: Vec::new(),
+            format: crate::msg::BufFormat::default(),
         },
     );
     let read = match rpc_calls(&effects).as_slice() {
@@ -32077,6 +32179,7 @@ mod fleet_end;
 mod fleet_list;
 mod focus;
 mod list_movement;
+mod review_integrity;
 
 /// Everything about the agent in front that an event from another agent
 /// could reach.

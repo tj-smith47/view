@@ -869,7 +869,8 @@ fn reviewing_ai_panel(width: u16, height: u16) -> LayerKind {
     state.agent_name = Some("Stub".to_string());
     let hunks = view_core::native::diff::hunk::diff(Some("alpha\nbeta\n"), "alpha\nBETA\n");
     let mut review = DiffReviewState::new(1, PathBuf::from("/home/me/work/src/main.rs"), 1, hunks);
-    let _ = review.bind(1, Some(view_core::msg::BufferHandle(9)), 1);
+    let rows = review.proposed_rows();
+    let _ = review.bind(1, Some(view_core::msg::BufferHandle(9)), 1, &rows);
     state.pending_diff = Some(review);
     state.pending_diff_next = Some(DiffReviewState::new(
         2,

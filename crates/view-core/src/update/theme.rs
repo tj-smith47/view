@@ -49,6 +49,9 @@ pub(super) fn on_vim_enter(model: &mut Model, token: ReplyToken) -> Vec<Effect> 
     // a replacement engine's `VimEnter`: the surfaces the restart closed out
     // of the dead engine's windows. Empty on the first launch
     effects.extend(super::surfaces::reopen_after_restart(model));
+    // and the review it took the buffer of, which binds from `update` once
+    // any branch replay is done
+    super::review::note_engine_started(model);
     effects
 }
 

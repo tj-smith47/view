@@ -575,6 +575,39 @@ pub(super) fn decode_buf_lines_event(
     }
 }
 
+/// Decodes one `nvim_buf_changedtick_event` (`[buf, changedtick]`) into the
+/// empty edit it amounts to: the tick moved and no text did, which an undo
+/// back to the same text or a save of a modified buffer does. A review folds
+/// it like any edit, so its next write names the tick the buffer now has.
+/// The first one after an attach is the attach's own announcement, which
+/// carries the buffer's tick at the attach: a review compares it with the
+/// tick it bound at, so an edit made between the two is not missed.
+pub(super) fn decode_buf_changedtick_event(
+    params: &[Value],
+    attached: &Mutex<HashMap<u64, AttachedBuf>>,
+) -> Option<Msg> {
+    let [buf, changedtick, ..] = params else {
+        return None;
+    };
+    let buf = crate::ui_events::decode_ext_handle(buf)?;
+    let mut guard = attached.lock().ok()?;
+    let entry = guard.get_mut(&buf)?;
+    let Some(changedtick) = changedtick.as_u64() else {
+        entry.desynced = true;
+        return None;
+    };
+    let desynced = std::mem::replace(&mut entry.desynced, false);
+    Some(Msg::BufTextChanged {
+        buf: view_core::msg::BufferHandle(buf),
+        generation: entry.generation,
+        firstline: 0,
+        lastline: 0,
+        linedata: Vec::new(),
+        changedtick,
+        desynced,
+    })
+}
+
 /// What one mapping registration answered: the claims, and its reading of
 /// whether `:` carries a user mapping.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

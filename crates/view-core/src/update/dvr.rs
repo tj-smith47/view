@@ -1582,8 +1582,10 @@ mod tests {
         assert!(m.dvr.draining(), "drains until nvim answers");
         let front = m.fleet().focused();
         let held = crate::native::fleet::HeldProposal {
+            tool_call_id: String::new(),
             request_id: 4,
             path: std::path::PathBuf::from("/w/held.rs"),
+            resolved: std::path::Path::new("/w/held.rs").into(),
             hunks: Vec::new(),
             outside: false,
         };
@@ -1613,8 +1615,10 @@ mod tests {
         };
         let _ = update(&mut m, ai("new"));
         let held = crate::native::fleet::HeldProposal {
+            tool_call_id: String::new(),
             request_id: 4,
             path: std::path::PathBuf::from("/w/held.rs"),
+            resolved: std::path::Path::new("/w/held.rs").into(),
             hunks: Vec::new(),
             outside: false,
         };
@@ -1679,9 +1683,13 @@ mod tests {
                 agent: crate::native::ai_event::AgentId::FIRST,
                 event: crate::native::ai_event::AiEvent::DiffProposed {
                     request_id: 7,
-                    path: std::path::PathBuf::from("/w/held.rs"),
-                    old_text: Some("a\n".to_owned()),
-                    new_text: "b\n".to_owned(),
+                    path: std::path::PathBuf::from("/w/held.rs").into(),
+                    resolved: std::path::Path::new("/w/held.rs").into(),
+                    tool_call_id: "".into(),
+                    hunks: crate::native::diff::hunk::diff(
+                        Option::<String>::as_deref(&Some("a\n".to_owned())),
+                        "b\n",
+                    ),
                     outside: false,
                 },
             },

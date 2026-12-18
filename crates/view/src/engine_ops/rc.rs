@@ -341,8 +341,13 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
     fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
         (**self).review_refit(buf)
     }
-    fn load_hidden(&self, path: &str, generation: u64) -> Result<(), EngineError> {
-        (**self).load_hidden(path, generation)
+    fn load_hidden(
+        &self,
+        path: &str,
+        generation: u64,
+        rows: &[(u32, u32)],
+    ) -> Result<(), EngineError> {
+        (**self).load_hidden(path, generation, rows)
     }
     fn release_hidden(&self, path: &str) -> Result<(), EngineError> {
         (**self).release_hidden(path)
@@ -362,7 +367,7 @@ impl<T: EngineOps + ?Sized> EngineOps for std::rc::Rc<T> {
         buf: BufferHandle,
         lines: &[String],
         eol: bool,
-        expected_changedtick: u64,
+        expected_changedtick: Option<u64>,
     ) -> Result<(), EngineError> {
         (**self).ai_fs_write(request_id, buf, lines, eol, expected_changedtick)
     }

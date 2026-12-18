@@ -23,7 +23,9 @@ use super::super::ai_event::AgentId;
 use super::super::diff::{rebase, BufTextChangedEvent, Hunk, HunkStatus};
 use super::super::text::{cut_with_mark, fitting, legend, text_width, LEGEND_GAP};
 use super::super::views::Span;
-use crate::msg::{BufferHandle, Effect, HunkMark, LegendFit, ReviewOpenTarget, RpcCall};
+use crate::msg::{
+    BufFormat, BufferHandle, Effect, FileFormat, HunkMark, LegendFit, ReviewOpenTarget, RpcCall,
+};
 
 /// What the review's buffer is still able to tell this session.
 ///
@@ -39,6 +41,10 @@ pub enum ReviewSync {
     Binding,
     /// Bound and attached: edits arrive and hunks rebase against them.
     Live,
+    /// The bind waits until the engine has started and no replay is
+    /// running: the engine the review was bound to was replaced, or the
+    /// review has just opened.
+    Rebinding,
     /// The engine could not give the path a buffer handle at all. Terminal:
     /// there is nowhere to write and nothing to attach to.
     Unbindable,
@@ -68,6 +74,7 @@ impl ReviewSync {
     pub fn notice(self) -> Option<&'static str> {
         match self {
             Self::Binding => Some("resolving the file's buffer"),
+            Self::Rebinding => Some("waiting for the editor to be ready"),
             Self::Live => None,
             Self::Unbindable => Some("no buffer for this path, so nothing can be applied"),
             Self::Desynced => Some("lost track of this buffer's edits. Re-open the review"),
@@ -124,6 +131,9 @@ pub struct DiffReviewState {
     pub request_id: u64,
     /// The file the agent proposed changes to.
     pub path: PathBuf,
+    /// [`Self::path`] as the agent session resolved it, which a write the
+    /// agent makes is compared with.
+    pub resolved: PathBuf,
     /// Stamped on this review's own `LoadHidden`/`BufAttach` and matched
     /// against every reply, on the `PickerState::generation` precedent: a
     /// reply for a review a later proposal has superseded must never bind
@@ -177,6 +187,30 @@ pub struct DiffReviewState {
     /// which case it is the resolved absolute path and the summary row says
     /// so.
     pub outside: bool,
+    /// The tool call the proposal came on, matched against an open
+    /// permission request for the same change.
+    pub tool_call_id: String,
+    /// Set once the person leaves the review. A leave with a write still
+    /// on the wire closes when that write's answer lands.
+    pub leaving: bool,
+    /// The tick the last write started from and the tick it produced once
+    /// nvim confirmed it. An edit inside that span is the write's own; any
+    /// other edit is the person's, and the next accept opens an undo entry
+    /// of its own.
+    own_ticks: Option<(u64, Option<u64>)>,
+    /// Whether the attach's own announcement, the first event after a
+    /// bind, has been folded. It carries the buffer's tick at the attach,
+    /// and a tick other than the bound one is an edit made between the two
+    /// that no event reported.
+    announced: bool,
+    /// Set when the announcement showed such an edit, so the caller binds
+    /// this review again.
+    moved_unseen: bool,
+    /// A write still on the wire when the review was unbound. The next
+    /// bind reads from the buffer whether it landed.
+    unconfirmed: Option<InFlight>,
+    /// The accepted hunks the last bind found missing from the buffer.
+    lost: Vec<usize>,
 }
 
 /// One issued [`RpcCall::BufSetText`]'s undo state, kept until nvim either
@@ -189,6 +223,110 @@ pub struct InFlight {
     /// refusal: a write that never applied must not leave the next one
     /// joining its undo entry onto whatever the user's own last edit was.
     pub written_before: bool,
+    /// The highest tick of an edit folded while the write was on the wire.
+    /// Whether that edit was the write's own is known only from the answer.
+    pub seen: Option<u64>,
+    /// The hunks as they stood before the write marked them accepted, one
+    /// per entry of [`Self::hunks`], rebased like open hunks while the
+    /// write is on the wire so a refusal can put them back where they are.
+    pub before: Vec<Hunk>,
+}
+
+/// The rows `hunk` expects the buffer to hold from its anchor's first row:
+/// its anchor, or with `applied` the anchor's edge rows around the lines
+/// it wrote.
+fn expected_rows(hunk: &Hunk, applied: bool) -> Vec<String> {
+    if !applied {
+        return hunk.anchor_context.clone();
+    }
+    let lead = hunk
+        .anchor_context
+        .first()
+        .filter(|_| hunk.has_leading_context());
+    let trail = hunk
+        .anchor_context
+        .last()
+        .filter(|_| hunk.has_trailing_context());
+    lead.into_iter()
+        .chain(&hunk.new_lines)
+        .chain(trail)
+        .cloned()
+        .collect()
+}
+
+/// The span read to check `expected` from row `start`: one row past it,
+/// so a buffer with more rows where the agent's file ended reads as
+/// different, and two for an empty expectation, so a buffer whose first
+/// row is empty but which goes on does too.
+fn check_span(start: u32, expected: &[String]) -> (u32, u32) {
+    let len = u32::try_from(expected.len()).unwrap_or(u32::MAX);
+    let past = if expected.is_empty() { 2 } else { 1 };
+    (start, start.saturating_add(len).saturating_add(past))
+}
+
+/// Whether `rows`, read over [`check_span`], hold `expected`. With
+/// `trailing` context the row past it may be anything; without, the
+/// buffer must end there. An empty expectation matches an empty buffer,
+/// which nvim holds as one empty row.
+fn rows_match(expected: &[String], trailing: bool, rows: &[String]) -> bool {
+    if expected.is_empty() {
+        return rows.is_empty() || rows == [String::new()];
+    }
+    if trailing {
+        rows.get(..expected.len()) == Some(expected)
+    } else {
+        rows == expected
+    }
+}
+
+/// How many rows `hunk`'s write adds, or removes when negative.
+fn row_delta(hunk: &Hunk) -> i64 {
+    let added = i64::try_from(hunk.new_lines.len()).unwrap_or(i64::MAX);
+    added - i64::from(hunk.old_range.1.saturating_sub(hunk.old_range.0))
+}
+
+fn shifted(row: u32, delta: i64) -> u32 {
+    u32::try_from((i64::from(row) + delta).max(0)).unwrap_or(u32::MAX)
+}
+
+/// Brings every hunk's text to the form nvim holds the rows in. Text an
+/// agent took from a `'fileformat'` dos file's bytes ends each row with
+/// `\r`, and a file with a byte order mark starts its first row with one;
+/// nvim holds neither in the rows. A mac file's rows split on `\r`, which
+/// no row of the agent's text was split on, so its hunks match nothing and
+/// open stale.
+fn normalise(hunks: &mut [Hunk], format: BufFormat) {
+    for hunk in hunks {
+        if format.fileformat == FileFormat::Dos {
+            for row in hunk
+                .anchor_context
+                .iter_mut()
+                .chain(hunk.new_lines.iter_mut())
+            {
+                if row.ends_with('\r') {
+                    row.pop();
+                }
+            }
+        }
+        if format.bomb {
+            if let Some(first) = hunk.anchor_context.first_mut() {
+                if hunk.anchor_start == 0 {
+                    strip_bom(first);
+                }
+            }
+            if let Some(first) = hunk.new_lines.first_mut() {
+                if hunk.old_range.0 == 0 {
+                    strip_bom(first);
+                }
+            }
+        }
+    }
+}
+
+fn strip_bom(row: &mut String) {
+    if let Some(rest) = row.strip_prefix('\u{feff}') {
+        *row = rest.to_owned();
+    }
 }
 
 impl DiffReviewState {
@@ -197,6 +335,7 @@ impl DiffReviewState {
     pub fn new(request_id: u64, path: PathBuf, generation: u64, hunks: Vec<Hunk>) -> Self {
         Self {
             request_id,
+            resolved: path.clone(),
             path,
             generation,
             buffer: None,
@@ -208,7 +347,29 @@ impl DiffReviewState {
             in_flight: None,
             agent: AgentId::FIRST,
             outside: false,
+            tool_call_id: String::new(),
+            leaving: false,
+            own_ticks: None,
+            announced: false,
+            moved_unseen: false,
+            unconfirmed: None,
+            lost: Vec::new(),
         }
+    }
+
+    /// This review, of a proposal carried on tool call `tool_call_id`.
+    #[must_use]
+    pub fn with_tool_call(self, tool_call_id: String) -> Self {
+        Self {
+            tool_call_id,
+            ..self
+        }
+    }
+
+    /// This review, of a file the agent session resolved to `resolved`.
+    #[must_use]
+    pub fn with_resolved(self, resolved: PathBuf) -> Self {
+        Self { resolved, ..self }
     }
 
     /// This review, proposed by `agent`.
@@ -222,6 +383,16 @@ impl DiffReviewState {
     #[must_use]
     pub fn with_outside(self, outside: bool) -> Self {
         Self { outside, ..self }
+    }
+
+    /// This review, waiting for the gate every bind passes before it binds
+    /// (see [`Self::take_rebind`]).
+    #[must_use]
+    pub fn waiting(self) -> Self {
+        Self {
+            sync: ReviewSync::Rebinding,
+            ..self
+        }
     }
 
     /// The agent session that proposed this review.
@@ -242,23 +413,152 @@ impl DiffReviewState {
     /// engine side, not by nvim itself: a buffer any window still shows, or
     /// one this connection never created, is never deleted regardless of
     /// what this review's own count reaches.
+    ///
+    /// The same call reads back the buffer's text over every hunk the bind
+    /// checks, which [`Self::bind_with_format`] checks them against: an
+    /// open hunk's anchor, and an accepted hunk's written lines. With a
+    /// write left unconfirmed by an unbind, a second set of spans follows,
+    /// read as if that write had landed.
     #[must_use]
     pub fn bind_effect(&self) -> Effect {
+        let mut rows = self.check_spans(false);
+        if self.two_readings() {
+            rows.extend(self.check_spans(true));
+        }
         Effect::Rpc(RpcCall::LoadHidden {
             path: self.path.to_string_lossy().into_owned(),
             generation: self.generation,
+            rows,
         })
     }
 
-    /// Folds one `Msg::HiddenBufferLoaded` in, returning the attach that
-    /// follows a successful bind. A reply whose generation is not this
-    /// review's is dropped and answers no effects.
+    /// What [`Self::bind_effect`] reads back from a buffer that still holds
+    /// the text the agent proposed against and every accepted hunk.
+    #[must_use]
+    pub fn proposed_rows(&self) -> Vec<Vec<String>> {
+        (0..self.hunks.len())
+            .map(|index| self.expectation(index, false).unwrap_or_default())
+            .collect()
+    }
+
+    /// The rows the bind expects for the hunk at `index`, or `None` for a
+    /// hunk it does not check: a rejected one, and a stale one whose anchor
+    /// is already lost. `applied` says whether an unconfirmed write is
+    /// taken to have landed.
+    fn expectation(&self, index: usize, applied: bool) -> Option<Vec<String>> {
+        let hunk = self.hunks.get(index)?;
+        match hunk.status {
+            HunkStatus::Accepted => Some(expected_rows(
+                hunk,
+                applied || !self.two_readings() || !self.is_unconfirmed(index),
+            )),
+            HunkStatus::Fresh => Some(expected_rows(hunk, false)),
+            HunkStatus::Stale if hunk.anchor_intact => Some(expected_rows(hunk, false)),
+            HunkStatus::Stale | HunkStatus::Rejected => None,
+        }
+    }
+
+    /// Whether a write left unconfirmed by an unbind waits for the next
+    /// bind to read whether it landed.
+    #[must_use]
+    pub fn has_unconfirmed_write(&self) -> bool {
+        self.unconfirmed.is_some()
+    }
+
+    fn is_unconfirmed(&self, index: usize) -> bool {
+        self.unconfirmed
+            .as_ref()
+            .is_some_and(|write| write.hunks.contains(&index))
+    }
+
+    /// Whether the bind reads the buffer twice, as if the unconfirmed write
+    /// had not landed and as if it had. Only while no edit was folded
+    /// during that write: every hunk is then where it stood before it, and
+    /// the write's own rows decide. Once an edit was folded, the hunks
+    /// already follow whatever it was, and the unconfirmed hunks are read
+    /// once, as landed where they stand.
+    fn two_readings(&self) -> bool {
+        self.unconfirmed
+            .as_ref()
+            .is_some_and(|write| write.seen.is_none())
+    }
+
+    /// How far the rows of the hunk at `index` move when the unconfirmed
+    /// write landed: the rows each unconfirmed hunk above it added.
+    fn shift(&self, index: usize, applied: bool) -> i64 {
+        let Some(hunk) = self.hunks.get(index).filter(|_| applied) else {
+            return 0;
+        };
+        let Some(write) = self.unconfirmed.as_ref() else {
+            return 0;
+        };
+        write
+            .hunks
+            .iter()
+            .filter(|other| **other != index)
+            .filter_map(|other| self.hunks.get(*other))
+            .filter(|other| other.old_range.1 <= hunk.old_range.0)
+            .map(row_delta)
+            .sum()
+    }
+
+    fn check_spans(&self, applied: bool) -> Vec<(u32, u32)> {
+        (0..self.hunks.len())
+            .map(|index| {
+                let start = self.hunks.get(index).map_or(0, |hunk| hunk.anchor_start);
+                self.expectation(index, applied).map_or((0, 0), |expected| {
+                    check_span(shifted(start, self.shift(index, applied)), &expected)
+                })
+            })
+            .collect()
+    }
+
+    fn holds(&self, index: usize, applied: bool, rows: Option<&Vec<String>>) -> bool {
+        let Some(expected) = self.expectation(index, applied) else {
+            return true;
+        };
+        let trailing = self
+            .hunks
+            .get(index)
+            .is_some_and(Hunk::has_trailing_context);
+        rows.is_some_and(|rows| rows_match(&expected, trailing, rows))
+    }
+
+    /// [`Self::bind_with_format`] for a buffer whose file is written with
+    /// `\n` and no byte order mark.
     #[must_use]
     pub fn bind(
         &mut self,
         generation: u64,
         buf: Option<BufferHandle>,
         changedtick: u64,
+        rows: &[Vec<String>],
+    ) -> Vec<Effect> {
+        self.bind_with_format(generation, buf, changedtick, rows, BufFormat::default())
+    }
+
+    /// Folds one `Msg::HiddenBufferLoaded` in, returning the attach that
+    /// follows a successful bind. A reply whose generation is not this
+    /// review's is dropped and answers no effects.
+    ///
+    /// `rows` is the buffer's text over each span [`Self::bind_effect`]
+    /// asked for, and `format` how nvim writes the buffer's file; the
+    /// hunks' text is first brought to the form nvim holds the rows in. An
+    /// open hunk whose rows are not the text the agent proposed against
+    /// opens stale with no anchor to re-diff against, so nothing is written
+    /// over text the agent never saw. A stale hunk whose carried anchor is
+    /// gone loses it. An accepted hunk whose written lines are gone is
+    /// listed in [`Self::lost`]. A write left unconfirmed counts as landed
+    /// when the buffer holds every one of its hunks' lines, and its hunks
+    /// are offered again otherwise.
+    #[must_use]
+    pub fn bind_with_format(
+        &mut self,
+        generation: u64,
+        buf: Option<BufferHandle>,
+        changedtick: u64,
+        rows: &[Vec<String>],
+        format: BufFormat,
     ) -> Vec<Effect> {
         if generation != self.generation || self.sync != ReviewSync::Binding {
             return Vec::new();
@@ -267,13 +567,79 @@ impl DiffReviewState {
             self.sync = ReviewSync::Unbindable;
             return Vec::new();
         };
+        normalise(&mut self.hunks, format);
         self.buffer = Some(buf);
         self.changedtick = changedtick;
         self.sync = ReviewSync::Live;
+        self.announced = false;
+        self.moved_unseen = false;
+        let count = self.hunks.len();
+        let doubled = self.two_readings() && rows.len() == count * 2;
+        let applied = doubled
+            && self.unconfirmed.as_ref().is_some_and(|write| {
+                write
+                    .hunks
+                    .iter()
+                    .all(|index| self.holds(*index, true, rows.get(count + index)))
+            });
+        let answered = rows.len() == count || doubled;
+        let offset = if applied { count } else { 0 };
+        let held: Vec<bool> = (0..count)
+            .map(|index| answered && self.holds(index, applied, rows.get(offset + index)))
+            .collect();
+        let shifts: Vec<i64> = (0..count).map(|index| self.shift(index, applied)).collect();
+        let unconfirmed = self.unconfirmed.take();
+        let pending = unconfirmed
+            .as_ref()
+            .map(|write| write.hunks.as_slice())
+            .unwrap_or_default();
+        self.lost.clear();
+        for (index, hunk) in self.hunks.iter_mut().enumerate() {
+            let delta = shifts.get(index).copied().unwrap_or(0);
+            hunk.old_range = (
+                shifted(hunk.old_range.0, delta),
+                shifted(hunk.old_range.1, delta),
+            );
+            hunk.anchor_start = shifted(hunk.anchor_start, delta);
+            let holds = held.get(index).copied().unwrap_or(false);
+            match hunk.status {
+                HunkStatus::Accepted if pending.contains(&index) && !doubled && !holds => {
+                    if let Some(before) = unconfirmed.as_ref().and_then(|write| {
+                        let at = write.hunks.iter().position(|pending| *pending == index)?;
+                        write.before.get(at)
+                    }) {
+                        hunk.clone_from(before);
+                    }
+                    hunk.status = HunkStatus::Stale;
+                    hunk.anchor_intact = false;
+                }
+                HunkStatus::Accepted if pending.contains(&index) && doubled && !applied => {
+                    hunk.status = HunkStatus::Fresh;
+                    if !holds {
+                        hunk.status = HunkStatus::Stale;
+                        hunk.anchor_intact = false;
+                    }
+                }
+                HunkStatus::Accepted if !holds => self.lost.push(index),
+                HunkStatus::Fresh if !holds => {
+                    hunk.status = HunkStatus::Stale;
+                    hunk.anchor_intact = false;
+                }
+                HunkStatus::Stale if !holds => hunk.anchor_intact = false,
+                _ => {}
+            }
+        }
         vec![Effect::Rpc(RpcCall::BufAttach {
             buf,
             generation: self.generation,
         })]
+    }
+
+    /// The accepted hunks, by index, that the last bind found missing from
+    /// the buffer: an engine that came back without the text they wrote.
+    #[must_use]
+    pub fn lost(&self) -> &[usize] {
+        &self.lost
     }
 
     /// The effects that end this review: the detach that stops its
@@ -288,8 +654,14 @@ impl DiffReviewState {
     /// is `None`): `bind_effect` and this are the one acquire/release pair
     /// per review, so a review abandoned before its resolve ever answered
     /// still owes the release its bind already sent.
+    ///
+    /// A review unbound from a replaced engine and not yet bound again has
+    /// taken nothing from the engine now running, so it owes nothing.
     #[must_use]
     pub fn close_effects(&self) -> Vec<Effect> {
+        if self.sync == ReviewSync::Rebinding {
+            return Vec::new();
+        }
         let detach = self
             .buffer
             .filter(|_| matches!(self.sync, ReviewSync::Live | ReviewSync::Desynced));
@@ -319,15 +691,43 @@ impl DiffReviewState {
         if self.buffer != Some(change.buf) || change.generation != self.generation {
             return;
         }
-        rebase(&mut self.hunks, change);
-        self.changedtick = change.changedtick;
-        // The edit that lands after a write is that write's own
-        // confirmation: nothing is left to roll back once the buffer has
-        // moved to a tick this review has seen.
-        self.in_flight = None;
+        // a tick that moved with no text (an undo back to the same text)
+        // shifts no row and answers no write; a desynced one still retires
+        // every hunk, since edits were lost before it
+        let text_moved = change.firstline != change.lastline || !change.linedata.is_empty();
+        if !std::mem::replace(&mut self.announced, true) && !text_moved && !change.desynced {
+            if change.changedtick != self.changedtick {
+                self.moved_unseen = true;
+            }
+            return;
+        }
+        if text_moved || change.desynced {
+            rebase(&mut self.hunks, change);
+        }
+        let tick = change.changedtick;
+        if let Some(in_flight) = self.in_flight.as_mut() {
+            if text_moved || change.desynced {
+                rebase(&mut in_flight.before, change);
+            }
+            in_flight.seen = Some(in_flight.seen.map_or(tick, |seen| seen.max(tick)));
+        } else if !self
+            .own_ticks
+            .is_some_and(|(from, to)| tick > from && to.is_some_and(|to| tick <= to))
+        {
+            self.written = false;
+        }
+        self.changedtick = self.changedtick.max(tick);
         if change.desynced {
             self.sync = ReviewSync::Desynced;
         }
+    }
+
+    /// Whether the attach's announcement showed an edit made between the
+    /// bind and the attach, which no event reported: the caller binds the
+    /// review again with [`Self::rebind_here`].
+    #[must_use]
+    pub fn moved_unseen(&self) -> bool {
+        self.moved_unseen
     }
 
     /// Folds one `Msg::BufDetached` in: the subscription died on nvim's own
@@ -345,6 +745,71 @@ impl DiffReviewState {
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.hunks.iter().any(|hunk| hunk.status.is_open())
+    }
+
+    /// Whether the review is done: nothing is left to decide, or the person
+    /// left it, and no write is waiting for nvim's answer. A write's answer
+    /// can still put its hunks back, so the review and its outcome line
+    /// wait for it.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        (self.leaving || !self.is_open()) && self.in_flight.is_none()
+    }
+
+    /// Whether the bind found every hunk stale: the buffer no longer holds
+    /// the text the agent proposed against anywhere the proposal touches.
+    #[must_use]
+    pub fn all_stale(&self) -> bool {
+        !self.hunks.is_empty()
+            && self
+                .hunks
+                .iter()
+                .all(|hunk| hunk.status == HunkStatus::Stale)
+    }
+
+    /// Puts the review back to waiting for a bind under `generation` after
+    /// the engine it was bound to was replaced. A write still on the wire
+    /// is left unconfirmed, and the next bind reads whether it landed. The
+    /// new engine has none of the old buffer's undo history, so the next
+    /// write opens an entry of its own.
+    pub fn unbind(&mut self, generation: u64) {
+        if let Some(in_flight) = self.in_flight.take() {
+            self.unconfirmed = Some(in_flight);
+        }
+        self.generation = generation;
+        self.buffer = None;
+        self.sync = ReviewSync::Rebinding;
+        self.written = false;
+        self.own_ticks = None;
+        self.changedtick = 0;
+    }
+
+    /// Binds the review again under `generation` on the engine it is bound
+    /// to, when the buffer moved in a way it cannot account for: the
+    /// subscription and decoration end, the bind's read is asked, and the
+    /// hold is released only after the new one is taken, so the buffer is
+    /// never let go of between the two.
+    #[must_use]
+    pub fn rebind_here(&mut self, generation: u64) -> Vec<Effect> {
+        let mut effects = self.close_effects();
+        let release = effects.pop();
+        self.unbind(generation);
+        self.sync = ReviewSync::Binding;
+        effects.push(self.bind_effect());
+        effects.extend(release);
+        effects
+    }
+
+    /// The bind owed by a review waiting for one, or `None` for a review
+    /// that owes none. The caller asks only once the engine has started
+    /// and no replay is running.
+    #[must_use]
+    pub fn take_rebind(&mut self) -> Option<Effect> {
+        if self.sync != ReviewSync::Rebinding {
+            return None;
+        }
+        self.sync = ReviewSync::Binding;
+        Some(self.bind_effect())
     }
 
     /// Moves the cursor to the next still-open hunk, wrapping. The review's
@@ -416,20 +881,25 @@ impl DiffReviewState {
     /// only the first could carry an expectation at all.
     fn write(&mut self, buf: BufferHandle, indices: &[usize]) -> Vec<Effect> {
         let mut edits = Vec::new();
+        let mut before = Vec::with_capacity(indices.len());
         for index in indices {
             let Some(hunk) = self.hunks.get_mut(*index) else {
                 continue;
             };
             edits.extend(hunk.edits());
+            before.push(hunk.clone());
             hunk.status = HunkStatus::Accepted;
         }
         if edits.is_empty() {
             return Vec::new();
         }
         let undojoin = self.written;
+        self.own_ticks = Some((self.changedtick, None));
         self.in_flight = Some(InFlight {
             hunks: indices.to_vec(),
             written_before: self.written,
+            seen: None,
+            before,
         });
         self.written = true;
         vec![Effect::Rpc(RpcCall::BufSetText {
@@ -444,22 +914,31 @@ impl DiffReviewState {
     /// Folds one `Msg::BufWriteApplied` in: the write landed, so there is
     /// nothing left to roll back and the next write names the tick this
     /// one produced -- never the tick from before it, which the buffer has
-    /// already moved past.
+    /// already moved past. An edit folded while the write was on the wire
+    /// with a later tick than the write produced was someone else's, so
+    /// the next accept opens an undo entry of its own.
     pub fn note_write_applied(&mut self, buf: BufferHandle, generation: u64, changedtick: u64) {
         if self.buffer != Some(buf) || generation != self.generation {
             return;
         }
-        self.in_flight = None;
-        self.changedtick = changedtick;
+        if let Some(in_flight) = self.in_flight.take() {
+            if in_flight.seen.is_some_and(|seen| seen > changedtick) {
+                self.written = false;
+            }
+        }
+        self.changedtick = self.changedtick.max(changedtick);
+        if let Some((_, to)) = self.own_ticks.as_mut() {
+            *to = Some(changedtick);
+        }
     }
 
     /// Folds one `Msg::BufWriteRefused` in: the write never applied, so the
-    /// hunks it claimed go back to being decisions the user owes, and the
-    /// undo state goes back to what it was. They come back
-    /// [`HunkStatus::Stale`] rather than `Fresh` because the buffer
-    /// provably moved under them -- the edit that moved it is on its way
-    /// here and re-anchors them, and re-diff (`R`) is what makes them
-    /// writable again.
+    /// hunks it claimed go back to being decisions the user owes, where
+    /// the edits folded meanwhile have moved them, and the undo state goes
+    /// back to what it was. They come back [`HunkStatus::Stale`] rather
+    /// than `Fresh` because the buffer provably moved under them, and
+    /// re-diff (`R`) is what makes them writable again. Any edit folded
+    /// while the write was on the wire was someone else's.
     pub fn note_write_refused(&mut self, buf: BufferHandle, generation: u64) {
         if self.buffer != Some(buf) || generation != self.generation {
             return;
@@ -467,14 +946,24 @@ impl DiffReviewState {
         let Some(in_flight) = self.in_flight.take() else {
             return;
         };
-        self.written = in_flight.written_before;
-        for index in in_flight.hunks {
+        self.own_ticks = None;
+        self.written = in_flight.written_before && in_flight.seen.is_none();
+        for (index, before) in in_flight.hunks.into_iter().zip(in_flight.before) {
             if let Some(hunk) = self.hunks.get_mut(index) {
                 if hunk.status == HunkStatus::Accepted {
+                    *hunk = before;
                     hunk.status = HunkStatus::Stale;
                 }
             }
         }
+    }
+
+    /// Whether `buf` and `generation` name this review's write still on the
+    /// wire, whose answer is lost: the caller binds again with
+    /// [`Self::rebind_here`], which reads whether it landed.
+    #[must_use]
+    pub fn write_unconfirmed(&self, buf: BufferHandle, generation: u64) -> bool {
+        self.buffer == Some(buf) && generation == self.generation && self.in_flight.is_some()
     }
 
     /// Accepts every [`HunkStatus::Fresh`] hunk as one write, bottom of the
@@ -769,10 +1258,13 @@ impl DiffReviewState {
     pub fn outcome(&self, cwd: &Path, home: Option<&Path>) -> String {
         let open = self.hunks.iter().filter(|h| h.status.is_open()).count();
         let path = display_proposed_path(&self.path, self.outside, cwd, home);
+        let accepted = count(&self.hunks, HunkStatus::Accepted);
+        if open > 0 && accepted > 0 {
+            return format!("accepted {accepted} hunks in {path} and left {open} undecided");
+        }
         if open > 0 {
             return format!("discarded the proposal for {path}. {open} hunks were left undecided");
         }
-        let accepted = count(&self.hunks, HunkStatus::Accepted);
         let rejected = count(&self.hunks, HunkStatus::Rejected);
         format!("accepted {accepted} and rejected {rejected} hunks in {path}")
     }
@@ -1250,7 +1742,12 @@ mod tests {
             3,
             hunk::diff(Some("a\nb\nc\nd\ne\nf\ng\n"), "a\nB\nc\nd\ne\nF\ng\n"),
         );
-        assert_eq!(state.bind(3, Some(BufferHandle(9)), 11).len(), 1);
+        assert_eq!(
+            state
+                .bind(3, Some(BufferHandle(9)), 11, &state.proposed_rows())
+                .len(),
+            1
+        );
         state
     }
 
@@ -1275,9 +1772,10 @@ mod tests {
             &RpcCall::LoadHidden {
                 path: "/tmp/a.rs".to_string(),
                 generation: 3,
+                rows: Vec::new(),
             }
         );
-        let effects = state.bind(3, Some(BufferHandle(9)), 11);
+        let effects = state.bind(3, Some(BufferHandle(9)), 11, &state.proposed_rows());
         assert_eq!(effects.len(), 1);
         assert_eq!(
             rpc(&effects[0]),
@@ -1292,7 +1790,9 @@ mod tests {
     #[test]
     fn a_bind_reply_for_a_superseded_generation_is_dropped() {
         let mut state = DiffReviewState::new(1, PathBuf::from("/tmp/a.rs"), 3, Vec::new());
-        assert!(state.bind(2, Some(BufferHandle(9)), 11).is_empty());
+        assert!(state
+            .bind(2, Some(BufferHandle(9)), 11, &state.proposed_rows())
+            .is_empty());
         assert_eq!(state.buffer, None);
         assert_eq!(state.sync, ReviewSync::Binding);
     }
@@ -1300,7 +1800,7 @@ mod tests {
     #[test]
     fn a_path_with_no_buffer_leaves_the_review_unbindable() {
         let mut state = DiffReviewState::new(1, PathBuf::from("/tmp/a.rs"), 3, Vec::new());
-        assert!(state.bind(3, None, 0).is_empty());
+        assert!(state.bind(3, None, 0, &state.proposed_rows()).is_empty());
         assert_eq!(state.sync, ReviewSync::Unbindable);
         assert!(!state.sync.can_apply());
     }
@@ -1422,11 +1922,47 @@ mod tests {
     /// The edit event that lands after a write is that write's own
     /// confirmation: there is nothing left to roll back, and the tick the
     /// next write names is the one that event carried.
+    /// An edit folded while a write is on the wire is not taken as the
+    /// write's own: nvim refusing the write afterwards puts the hunk back,
+    /// rebased over that edit, and the next accept opens its own undo
+    /// entry.
     #[test]
-    fn a_folded_edit_confirms_the_write_and_advances_the_stamp() {
+    fn an_edit_folded_before_a_refusal_leaves_the_write_unaccepted() {
         let mut state = review();
         let _ = state.accept(0).unwrap();
+        state.written = true;
+        if let Some(in_flight) = state.in_flight.as_mut() {
+            in_flight.written_before = true;
+        }
         state.apply_change(&BufTextChangedEvent {
+            buf: BufferHandle(9),
+            generation: 3,
+            firstline: 0,
+            lastline: 0,
+            linedata: vec!["new top".to_string()],
+            changedtick: 12,
+            desynced: false,
+        });
+        assert!(state.in_flight.is_some(), "only the answer settles a write");
+        state.note_write_refused(BufferHandle(9), 3);
+        assert_eq!(state.hunks[0].status, HunkStatus::Stale);
+        assert_eq!(
+            state.hunks[0].old_range,
+            (2, 3),
+            "the hunk comes back where the edit moved it"
+        );
+        assert!(!state.written, "the edit was someone else's");
+        assert!(state.is_open());
+        assert!(state
+            .outcome(Path::new("/tmp"), None)
+            .contains("hunks were left undecided"));
+    }
+
+    /// An edit folded before the applied answer, with a tick the write
+    /// produced, was the write's own; one past it was someone else's.
+    #[test]
+    fn the_applied_answer_decides_which_folded_edits_were_the_writes() {
+        let own = BufTextChangedEvent {
             buf: BufferHandle(9),
             generation: 3,
             firstline: 1,
@@ -1434,15 +1970,42 @@ mod tests {
             linedata: vec!["B".to_string()],
             changedtick: 12,
             desynced: false,
-        });
+        };
+        let mut state = review();
+        let _ = state.accept(0).unwrap();
+        state.apply_change(&own);
+        state.note_write_applied(BufferHandle(9), 3, 12);
+        assert_eq!(state.hunks[0].status, HunkStatus::Accepted);
+        assert!(state.written);
         assert_eq!(state.in_flight, None);
-        assert_eq!(state.changedtick, 12);
-        state.note_write_refused(BufferHandle(9), 3);
+
+        let mut state = review();
+        let _ = state.accept(0).unwrap();
+        state.apply_change(&own);
+        state.apply_change(&BufTextChangedEvent {
+            firstline: 3,
+            lastline: 4,
+            linedata: vec!["typed".to_string()],
+            changedtick: 13,
+            ..own.clone()
+        });
+        state.note_write_applied(BufferHandle(9), 3, 12);
+        assert!(!state.written, "tick 13 was not the write's");
         assert_eq!(
-            state.hunks[0].status,
-            HunkStatus::Accepted,
-            "a confirmed write is not rolled back by a later stray refusal"
+            state.changedtick, 13,
+            "the next write names the newest tick"
         );
+    }
+
+    /// A refusal arriving after the review moved on to a later write is not
+    /// that write's, and leaves it alone.
+    #[test]
+    fn a_stray_refusal_after_a_confirmed_write_rolls_nothing_back() {
+        let mut state = review();
+        let _ = state.accept(0).unwrap();
+        state.note_write_applied(BufferHandle(9), 3, 12);
+        state.note_write_refused(BufferHandle(9), 3);
+        assert_eq!(state.hunks[0].status, HunkStatus::Accepted);
     }
 
     #[test]
@@ -1915,7 +2478,12 @@ mod tests {
             3,
             hunk::diff(Some("a\nb\nc\nd\ne\nf\ng\nh\n"), "a\nB\nc\nd\ne\nf\ng\nh\n"),
         );
-        assert_eq!(state.bind(3, Some(BufferHandle(9)), 11).len(), 1);
+        assert_eq!(
+            state
+                .bind(3, Some(BufferHandle(9)), 11, &state.proposed_rows())
+                .len(),
+            1
+        );
         let before = state.presentation_stamp();
         state.apply_change(&BufTextChangedEvent {
             buf: BufferHandle(9),
@@ -2061,5 +2629,345 @@ mod tests {
             state.outcome(Path::new("/work"), None),
             "accepted 1 and rejected 1 hunks in /tmp/a.rs"
         );
+    }
+
+    fn undojoin_of(effects: &[Effect]) -> Option<bool> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::Rpc(RpcCall::BufSetText { undojoin, .. }) => Some(*undojoin),
+            _ => None,
+        })
+    }
+
+    /// An accept after the person's own edit opens an undo entry of its
+    /// own: a single `u` then takes back the accept and leaves their edit.
+    #[test]
+    fn an_accept_after_the_persons_own_edit_does_not_join_it() {
+        let mut state = review();
+        assert_eq!(undojoin_of(&state.accept(0).unwrap()), Some(false));
+        state.apply_change(&BufTextChangedEvent {
+            buf: BufferHandle(9),
+            generation: 3,
+            firstline: 1,
+            lastline: 2,
+            linedata: vec!["B".to_string()],
+            changedtick: 12,
+            desynced: false,
+        });
+        state.note_write_applied(BufferHandle(9), 3, 12);
+        state.apply_change(&BufTextChangedEvent {
+            buf: BufferHandle(9),
+            generation: 3,
+            firstline: 3,
+            lastline: 4,
+            linedata: vec!["typed".to_string()],
+            changedtick: 13,
+            desynced: false,
+        });
+        assert_eq!(undojoin_of(&state.accept(1).unwrap()), Some(false));
+    }
+
+    /// The review's own write folded back keeps the next accept joined.
+    #[test]
+    fn an_accept_after_only_the_reviews_own_write_joins_it() {
+        let mut state = review();
+        let _ = state.accept(0).unwrap();
+        state.note_write_applied(BufferHandle(9), 3, 12);
+        state.apply_change(&BufTextChangedEvent {
+            buf: BufferHandle(9),
+            generation: 3,
+            firstline: 1,
+            lastline: 2,
+            linedata: vec!["B".to_string()],
+            changedtick: 12,
+            desynced: false,
+        });
+        assert_eq!(undojoin_of(&state.accept(1).unwrap()), Some(true));
+    }
+
+    /// A hunk running to the end of the agent's file reads one row past it,
+    /// so a buffer the person added rows to below it opens the hunk stale,
+    /// and no write lands in the middle of their line.
+    #[test]
+    fn a_hunk_at_the_end_of_the_agents_file_is_stale_when_the_buffer_runs_on() {
+        let hunks = hunk::diff(
+            Some(
+                "a
+b
+",
+            ),
+            "a
+B
+",
+        );
+        let mut state = DiffReviewState::new(1, PathBuf::from("/tmp/a.rs"), 3, hunks);
+        assert!(matches!(
+            rpc(&state.bind_effect()),
+            RpcCall::LoadHidden { rows, .. } if rows == &[(0, 3)]
+        ));
+        let rows = vec![vec!["a".to_string(), "b".to_string(), "typed".to_string()]];
+        let _ = state.bind(3, Some(BufferHandle(9)), 11, &rows);
+        assert_eq!(state.hunks[0].status, HunkStatus::Stale);
+        assert!(matches!(state.accept(0), Err(Refusal::NotFresh)));
+    }
+
+    /// A tick that moved with no text, after the attach's announcement,
+    /// shifts no hunk and leaves the write on the wire waiting.
+    #[test]
+    fn a_tick_that_moved_with_no_text_shifts_nothing_and_answers_no_write() {
+        let mut state = DiffReviewState::new(
+            1,
+            PathBuf::from("/w/a.rs"),
+            7,
+            hunk::diff(Some("a\nb\nc\n"), "A\nb\nC\n"),
+        );
+        let rows = state.proposed_rows();
+        let _ = state.bind(7, Some(BufferHandle(3)), 10, &rows);
+        state.apply_change(&tick_only(3, 7, 10));
+        let _ = state.accept(0).unwrap_or_default();
+        state.apply_change(&tick_only(3, 7, 11));
+        assert_eq!(state.changedtick, 11);
+        assert_eq!(state.hunks[1].status, HunkStatus::Fresh);
+        assert_eq!(state.hunks[1].old_range, (2, 3));
+        assert!(
+            !state.is_finished(),
+            "the write is still waiting for its answer"
+        );
+    }
+
+    /// A write on the wire when the engine went is left for the next bind
+    /// to read, and the review owes that bind once.
+    #[test]
+    fn unbinding_leaves_an_unanswered_write_unconfirmed_and_owes_one_bind() {
+        let mut state = review();
+        let _ = state.accept(0).unwrap();
+        state.unbind(8);
+        assert_eq!(state.hunks[0].status, HunkStatus::Accepted);
+        assert_eq!(state.buffer, None);
+        assert!(matches!(state.accept(1), Err(Refusal::NotLive)));
+        assert!(
+            state.close_effects().is_empty(),
+            "nothing was taken from the engine the review now waits for"
+        );
+        let bind = state.take_rebind();
+        let Some(RpcCall::LoadHidden {
+            generation: 8,
+            rows,
+            ..
+        }) = bind.as_ref().map(rpc)
+        else {
+            panic!("the bind is asked once")
+        };
+        assert_eq!(
+            rows.len(),
+            state.hunks.len() * 2,
+            "the buffer is read as if the write had not landed and as if it had"
+        );
+        assert!(state.take_rebind().is_none(), "one bind, not one per frame");
+    }
+
+    fn tick_only(buf: u64, generation: u64, changedtick: u64) -> BufTextChangedEvent {
+        BufTextChangedEvent {
+            buf: BufferHandle(buf),
+            generation,
+            firstline: 0,
+            lastline: 0,
+            linedata: Vec::new(),
+            changedtick,
+            desynced: false,
+        }
+    }
+
+    fn spans(effect: &Effect) -> Vec<(u32, u32)> {
+        match rpc(effect) {
+            RpcCall::LoadHidden { rows, .. } => rows.clone(),
+            other => panic!("expected LoadHidden, got {other:?}"),
+        }
+    }
+
+    fn owned(rows: &[&str]) -> Vec<String> {
+        rows.iter().map(|row| (*row).to_string()).collect()
+    }
+
+    /// The attach's announcement at the bound tick changes nothing; one at
+    /// a later tick is an edit no event reported, and the review binds
+    /// again: decoration and subscription end, the read is asked, and the
+    /// old hold goes only after the new one is taken.
+    #[test]
+    fn an_edit_between_the_bind_and_the_attach_binds_the_review_again() {
+        let mut state = review();
+        state.apply_change(&tick_only(9, 3, 11));
+        assert!(!state.moved_unseen());
+        assert_eq!(state.sync, ReviewSync::Live);
+
+        let mut state = review();
+        state.apply_change(&tick_only(9, 3, 12));
+        assert!(state.moved_unseen());
+        assert_eq!(state.changedtick, 11, "the unseen edit is not adopted");
+        let effects = state.rebind_here(4);
+        let calls: Vec<&RpcCall> = effects.iter().map(rpc).collect();
+        assert!(
+            matches!(
+                calls.as_slice(),
+                [
+                    RpcCall::ReviewClear { .. },
+                    RpcCall::BufDetach { .. },
+                    RpcCall::LoadHidden { generation: 4, .. },
+                    RpcCall::ReleaseHidden { .. },
+                ]
+            ),
+            "{calls:?}"
+        );
+        assert_eq!(state.sync, ReviewSync::Binding);
+        assert!(matches!(state.accept(0), Err(Refusal::NotLive)));
+    }
+
+    /// After an engine replacement a stale hunk keeps its carried anchor
+    /// only while the new engine's buffer still holds it.
+    #[test]
+    fn a_stale_hunk_loses_its_anchor_when_the_new_engine_does_not_hold_it() {
+        for (rows, intact) in [(["a", "bb", "c"], true), (["a", "b", "c"], false)] {
+            let mut state = review();
+            state.apply_change(&BufTextChangedEvent {
+                buf: BufferHandle(9),
+                generation: 3,
+                firstline: 1,
+                lastline: 2,
+                linedata: vec!["bb".to_string()],
+                changedtick: 12,
+                desynced: false,
+            });
+            assert_eq!(state.hunks[0].status, HunkStatus::Stale);
+            assert!(state.hunks[0].anchor_intact);
+            state.unbind(5);
+            let bind = state.take_rebind().unwrap();
+            assert_eq!(spans(&bind)[0], (0, 4));
+            let mut read = state.proposed_rows();
+            read[0] = owned(&rows);
+            let _ = state.bind(5, Some(BufferHandle(9)), 2, &read);
+            assert_eq!(state.hunks[0].anchor_intact, intact, "{rows:?}");
+            assert_eq!(state.re_diff(0).err() == Some(Refusal::AnchorLost), !intact);
+        }
+    }
+
+    /// A new file's hunk matches an empty buffer only: a buffer whose first
+    /// row is empty but which goes on is a file that exists.
+    #[test]
+    fn a_new_file_hunk_does_not_match_a_buffer_that_goes_on_past_an_empty_row() {
+        for (rows, fresh) in [
+            (Vec::new(), true),
+            (owned(&[""]), true),
+            (owned(&["", "kept"]), false),
+        ] {
+            let mut state =
+                DiffReviewState::new(1, PathBuf::from("/w/new.rs"), 3, hunk::diff(None, "x\n"));
+            assert_eq!(spans(&state.bind_effect()), vec![(0, 2)]);
+            let _ = state.bind(3, Some(BufferHandle(9)), 1, std::slice::from_ref(&rows));
+            assert_eq!(
+                state.hunks[0].status == HunkStatus::Fresh,
+                fresh,
+                "{rows:?}"
+            );
+        }
+    }
+
+    /// A rebind reads every accepted hunk's written lines, and lists the
+    /// ones the buffer no longer holds.
+    #[test]
+    fn a_rebind_lists_the_accepted_hunks_the_buffer_no_longer_holds() {
+        for (first, lost) in [(["a", "B", "c"], Vec::new()), (["a", "b", "c"], vec![0])] {
+            let mut state = review();
+            let _ = state.accept(0).unwrap();
+            state.note_write_applied(BufferHandle(9), 3, 12);
+            state.unbind(5);
+            let bind = state.take_rebind().unwrap();
+            assert_eq!(spans(&bind).len(), 2, "nothing is left unconfirmed");
+            let mut read = state.proposed_rows();
+            read[0] = owned(&first);
+            let _ = state.bind(5, Some(BufferHandle(9)), 2, &read);
+            assert_eq!(state.lost(), lost.as_slice(), "{first:?}");
+        }
+    }
+
+    /// A write left unconfirmed counts as landed when the buffer holds its
+    /// lines, which moves the hunks below it, and is offered again when
+    /// the buffer holds the text it was computed against.
+    #[test]
+    fn an_unconfirmed_write_is_read_back_from_the_buffer() {
+        let proposal = || {
+            DiffReviewState::new(
+                1,
+                PathBuf::from("/tmp/a.rs"),
+                3,
+                hunk::diff(Some("a\nb\nc\nd\ne\nf\ng\n"), "a\nB\nB2\nc\nd\ne\nF\ng\n"),
+            )
+        };
+        let mut landed = proposal();
+        let _ = landed.bind(3, Some(BufferHandle(9)), 11, &landed.proposed_rows());
+        let _ = landed.accept(0).unwrap();
+        landed.unbind(5);
+        let bind = landed.take_rebind().unwrap();
+        assert_eq!(spans(&bind)[3], (5, 9), "hunk 2 read one row lower");
+        let mut read = landed.proposed_rows();
+        read.push(owned(&["a", "B", "B2", "c"]));
+        read.push(owned(&["e", "f", "g"]));
+        let _ = landed.bind(5, Some(BufferHandle(9)), 2, &read);
+        assert_eq!(landed.hunks[0].status, HunkStatus::Accepted);
+        assert_eq!(landed.hunks[1].status, HunkStatus::Fresh);
+        assert_eq!(landed.hunks[1].old_range, (6, 7));
+        assert!(landed.lost().is_empty());
+
+        let mut refused = proposal();
+        let _ = refused.bind(3, Some(BufferHandle(9)), 11, &refused.proposed_rows());
+        let _ = refused.accept(0).unwrap();
+        refused.unbind(5);
+        let _ = refused.take_rebind().unwrap();
+        let mut read = refused.proposed_rows();
+        read[0] = owned(&["a", "b", "c"]);
+        read.push(owned(&["a", "b", "c", "d"]));
+        read.push(owned(&["d", "e", "f"]));
+        let _ = refused.bind(5, Some(BufferHandle(9)), 2, &read);
+        assert_eq!(refused.hunks[0].status, HunkStatus::Fresh);
+        assert_eq!(refused.hunks[1].old_range, (5, 6));
+    }
+
+    /// A proposal taken from a dos file's bytes, or one starting with a
+    /// byte order mark, matches the rows nvim holds once the bind's format
+    /// is applied, and writes rows without the carriage returns or mark.
+    #[test]
+    fn a_proposal_from_a_dos_or_bom_file_matches_the_rows_nvim_holds() {
+        let cases = [
+            (
+                "a\r\nb\r\nc\r\n",
+                "a\r\nB\r\nc\r\n",
+                BufFormat {
+                    fileformat: FileFormat::Dos,
+                    bomb: false,
+                },
+                ["a", "b", "c"],
+                "B",
+            ),
+            (
+                "\u{feff}a\nb\nc\n",
+                "\u{feff}A\nb\nc\n",
+                BufFormat {
+                    fileformat: FileFormat::Unix,
+                    bomb: true,
+                },
+                ["a", "b", ""],
+                "A",
+            ),
+        ];
+        for (old, new, format, rows, written) in cases {
+            let mut state =
+                DiffReviewState::new(1, PathBuf::from("/w/a.rs"), 3, hunk::diff(Some(old), new));
+            let read: Vec<String> = owned(&rows).into_iter().filter(|r| !r.is_empty()).collect();
+            let read = vec![read];
+            let mut unix = state.clone();
+            let _ = unix.bind(3, Some(BufferHandle(9)), 1, &read);
+            assert_eq!(unix.hunks[0].status, HunkStatus::Stale, "{old:?}");
+            let _ = state.bind_with_format(3, Some(BufferHandle(9)), 1, &read, format);
+            assert_eq!(state.hunks[0].status, HunkStatus::Fresh, "{old:?}");
+            assert_eq!(state.hunks[0].new_lines, vec![written.to_string()]);
+        }
     }
 }

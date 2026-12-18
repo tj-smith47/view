@@ -359,6 +359,9 @@ pub struct Model {
     /// [`crate::msg::ReviewOpenTarget`] for why the default is the current
     /// window.
     pub ai_review_open_target: crate::msg::ReviewOpenTarget,
+    /// Set from an engine's replacement until the replacement's `VimEnter`:
+    /// no review binds to an engine that has not started.
+    pub reviews_wait_for_engine: bool,
     /// The tree sidebar's share of the terminal width, in percent, on the
     /// same terms as [`Model::ai_panel_width_pct`]: seeded from
     /// `[native] tree_width` and stepped by the sidebar's resize keys.
@@ -541,6 +544,7 @@ impl Model {
             ai_enabled: true,
             ai_panel_width_pct: geometry::DEFAULT_PANEL_WIDTH_PCT,
             ai_review_open_target: crate::msg::ReviewOpenTarget::default(),
+            reviews_wait_for_engine: false,
             tree_width_pct: geometry::DEFAULT_PANEL_WIDTH_PCT,
             surfaces: crate::native::placement::SurfaceState::default(),
             key_bindings: crate::native::keys::KeyBindings::default(),

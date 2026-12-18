@@ -21,7 +21,7 @@
 use crate::model::Model;
 use crate::msg::{BufferHandle, Effect, RpcCall};
 use crate::native::ai_event::{AgentId, AiCommand, FsError};
-use crate::native::ai_fs::{split_content, FsIntent, PendingFsOp};
+use crate::native::ai_fs::{split_content, FsIntent, HeldWrite, PendingFsOp};
 use std::path::PathBuf;
 
 /// Answers `agent`'s `AiEvent::FsReadRequested` by starting its round
@@ -46,13 +46,36 @@ pub(super) fn on_read_requested(
 
 /// Answers `agent`'s `AiEvent::FsWriteRequested` by starting its round
 /// trip, or refuses it outright.
+///
+/// A write to a path one of `agent`'s reviews is still deciding waits for
+/// that review to close, so the person's decision lands first and the
+/// write is then checked against the buffer the decision left.
 pub(super) fn on_write_requested(
     model: &mut Model,
     agent: AgentId,
     request_id: u64,
-    path: PathBuf,
+    (path, resolved): (PathBuf, PathBuf),
     content: &str,
 ) -> Vec<Effect> {
+    if model.ai_trusted && model.reviews_path(agent, &resolved) {
+        let held = HeldWrite {
+            agent,
+            request_id,
+            path,
+            resolved,
+            content: content.to_owned(),
+        };
+        if model.ai_fs.hold(held) {
+            return Vec::new();
+        }
+        return vec![write_refusal(
+            agent,
+            request_id,
+            FsError::Other {
+                message: "too many filesystem requests are already in flight".to_owned(),
+            },
+        )];
+    }
     let (lines, eol) = split_content(content);
     start(
         model,
@@ -115,6 +138,7 @@ fn start(
         path: path.clone(),
         intent,
         agent,
+        resolved: None,
     };
     if !model.ai_fs.open(op) {
         return vec![refuse(
@@ -128,6 +152,7 @@ fn start(
     vec![Effect::Rpc(RpcCall::LoadHidden {
         path: path.to_string_lossy().into_owned(),
         generation,
+        rows: Vec::new(),
     })]
 }
 
@@ -143,8 +168,12 @@ pub(super) fn on_hidden_buffer_loaded(
     buf: Option<BufferHandle>,
     changedtick: u64,
 ) -> Option<Vec<Effect>> {
-    let op = model.ai_fs.by_generation(generation)?;
+    let op = model.ai_fs.by_generation_mut(generation)?;
+    if let Some(buf) = buf {
+        op.resolved = Some((buf, changedtick));
+    }
     let intent = op.intent.clone();
+    let (agent, path) = (op.agent, op.path.clone());
     let Some(buf) = buf else {
         // nvim named no buffer: the path is a directory, unreadable, or a
         // spelling the engine refuses. The hold still has to come back --
@@ -174,7 +203,7 @@ pub(super) fn on_hidden_buffer_loaded(
             buf,
             lines,
             eol,
-            expected_changedtick: changedtick,
+            expected_changedtick: model.ai_fs.read_tick(agent, &path, buf),
         },
     })])
 }
@@ -189,6 +218,9 @@ pub(super) fn on_read_reply(
     let Some(op) = model.ai_fs.take_by_generation(generation) else {
         return Vec::new();
     };
+    if let (Ok(_), Some((buf, tick))) = (&result, op.resolved) {
+        model.ai_fs.note_read(op.agent, op.path.clone(), buf, tick);
+    }
     let command = AiCommand::FsReadReply {
         request_id: op.request_id,
         result,
@@ -204,25 +236,111 @@ pub(super) fn on_read_reply(
 
 /// Answers the write whose resolve carried `generation` and gives back the
 /// hold it rode. A reply nothing is waiting on is dropped.
+///
+/// A saved write counts as that agent's read of the buffer at the tick the
+/// save left, since the buffer then holds what the agent wrote. A refused
+/// or failed one leaves the last read as it was, so a retry is checked
+/// against the same tick. `applied` says whether the buffer's text was
+/// replaced before the save failed.
 pub(super) fn on_write_reply(
     model: &mut Model,
     generation: u64,
-    result: Result<(), FsError>,
+    result: Result<u64, FsError>,
+    applied: bool,
 ) -> Vec<Effect> {
     let Some(op) = model.ai_fs.take_by_generation(generation) else {
         return Vec::new();
     };
+    let mut effects = Vec::new();
+    match (&result, op.resolved) {
+        (Ok(tick), Some((buf, _))) => {
+            model.ai_fs.note_read(op.agent, op.path.clone(), buf, *tick);
+        }
+        (Ok(_), None) => {}
+        (Err(error), _) => effects.extend(write_refused_notice(model, &op.path, error, applied)),
+    }
     let command = AiCommand::FsWriteReply {
         request_id: op.request_id,
-        result,
+        result: result.map(|_| ()),
     };
-    vec![
-        release(&op),
-        Effect::AiTo {
-            agent: op.agent,
-            command,
-        },
-    ]
+    effects.push(release(&op));
+    effects.push(Effect::AiTo {
+        agent: op.agent,
+        command,
+    });
+    effects
+}
+
+/// Tells the person an agent's write to `path` did not land, and why.
+fn write_refused_notice(
+    model: &mut Model,
+    path: &std::path::Path,
+    error: &FsError,
+    applied: bool,
+) -> Vec<Effect> {
+    let shown = model.ai_panel().display_path(path);
+    let why = match error {
+        FsError::Other { message } => crate::printable::clean(message),
+        FsError::NotFound => "the file could not be found".into(),
+        FsError::PermissionDenied => "this project is not trusted".into(),
+    };
+    let after = if applied {
+        "The buffer holds the agent's text, and it is not saved"
+    } else {
+        "Nothing was saved"
+    };
+    model.dirty = true;
+    model.engine.record_native_notice(
+        format!("An agent's write to {shown} was refused: {why}. {after}"),
+        false,
+    )
+}
+
+/// Starts every write held for the file `resolved` names whose agent no
+/// longer has a review open, queued or held for it.
+pub(super) fn release_held_writes(model: &mut Model, resolved: &std::path::Path) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    for write in model.ai_fs.take_held(resolved) {
+        if model.reviews_path(write.agent, &write.resolved) {
+            // a write just taken out always fits back
+            let _ = model.ai_fs.hold(write);
+            continue;
+        }
+        effects.extend(on_write_requested(
+            model,
+            write.agent,
+            write.request_id,
+            (write.path, write.resolved),
+            &write.content,
+        ));
+    }
+    effects
+}
+
+/// Answers every request still on the wire to an engine that was replaced
+/// with an error, frees its slot, and forgets every read: the replacement
+/// holds none of those buffers. No release goes with them, since the holds
+/// were the old engine's.
+pub(super) fn on_engine_replaced(model: &mut Model) -> Vec<Effect> {
+    model
+        .ai_fs
+        .drain_engine()
+        .into_iter()
+        .map(|op| {
+            let refuse = match op.intent {
+                FsIntent::Read { .. } => read_refusal,
+                FsIntent::Write { .. } => write_refusal,
+            };
+            refuse(
+                op.agent,
+                op.request_id,
+                FsError::Other {
+                    message: "the editor's engine was replaced before the request finished"
+                        .to_owned(),
+                },
+            )
+        })
+        .collect()
 }
 
 /// Gives back every hold `agent` still has outstanding when its session
@@ -308,6 +426,7 @@ mod tests {
         Msg::Ai(AiEvent::FsWriteRequested {
             request_id,
             path: PathBuf::from(path),
+            resolved: std::path::Path::new(path).into(),
             content: content.to_owned(),
         })
     }
@@ -318,6 +437,8 @@ mod tests {
             buf: Some(BufferHandle(buf)),
             created: true,
             changedtick,
+            rows: Vec::new(),
+            format: crate::msg::BufFormat::default(),
         }
     }
 
@@ -366,6 +487,7 @@ mod tests {
             vec![RpcCall::LoadHidden {
                 path: FILE_A.to_owned(),
                 generation,
+                rows: Vec::new(),
             }]
         );
 
@@ -439,7 +561,7 @@ mod tests {
     /// with, and the tick the resolve observed, which is what lets nvim
     /// refuse a write against a buffer that moved underneath it.
     #[test]
-    fn a_write_carries_the_split_content_the_eol_flag_and_the_observed_tick() {
+    fn a_write_to_a_file_the_agent_never_read_names_no_tick() {
         let mut model = trusted();
 
         let started = update(&mut model, write_request(3, FILE_A, "one\ntwo\n"));
@@ -453,7 +575,7 @@ mod tests {
                 buf: BufferHandle(9),
                 lines: vec!["one".to_owned(), "two".to_owned()],
                 eol: true,
-                expected_changedtick: 42,
+                expected_changedtick: None,
             }]
         );
 
@@ -461,7 +583,8 @@ mod tests {
             &mut model,
             Msg::AiFsWriteReply {
                 request_id: generation,
-                result: Ok(()),
+                result: Ok(1),
+                applied: true,
             },
         );
         assert_eq!(
@@ -561,6 +684,8 @@ mod tests {
                 buf: None,
                 created: false,
                 changedtick: 0,
+                rows: Vec::new(),
+                format: crate::msg::BufFormat::default(),
             },
         );
 

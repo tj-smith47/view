@@ -11,6 +11,7 @@ use view_core::native::ai_event::{AiCommand, AiEvent};
 
 use crate::acp::driver::run_session;
 use crate::acp::fs::PendingFsReplies;
+use crate::acp::stderr_tail::StderrWatch;
 use crate::acp::wire::JsonRpcCodec;
 use crate::{AgentLaunch, AiError};
 
@@ -33,6 +34,12 @@ pub(crate) type AgentChild = tokio::process::Child;
 pub(crate) type AgentStdout = tokio::net::unix::pipe::Receiver;
 #[cfg(not(unix))]
 pub(crate) type AgentStdout = tokio::process::ChildStdout;
+
+/// The child's standard error, read into the crash message's tail.
+#[cfg(unix)]
+pub(crate) type AgentStderr = tokio::net::unix::pipe::Receiver;
+#[cfg(not(unix))]
+pub(crate) type AgentStderr = tokio::process::ChildStderr;
 
 /// The child's standard input, as the session's writer writes it.
 #[cfg(unix)]
@@ -239,6 +246,7 @@ impl AiSession {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_io()
+            .enable_time()
             .thread_name("view-ai")
             .build()
             .map_err(AiError::Runtime)?;
@@ -246,10 +254,11 @@ impl AiSession {
         let mut child = spawn_agent(&cfg)?;
         // adopting a descriptor registers it with the reactor, which only
         // exists inside the runtime context
-        let (stdout, stdin) = {
+        let (stdout, stdin, stderr) = {
             let _guard = runtime.enter();
             agent_pipes(&mut child)?
         };
+        let stderr = StderrWatch::start(&runtime, stderr);
 
         let shared = Arc::new(SessionShared {
             emit,
@@ -266,7 +275,7 @@ impl AiSession {
         let requires_auth = cfg.requires_auth;
         runtime.spawn(async move {
             run_session(
-                task_child,
+                (task_child, stderr),
                 JsonRpcCodec::new(stdout, stdin),
                 command_rx,
                 task_shared,
@@ -329,11 +338,11 @@ impl AiSession {
     }
 }
 
-/// Starts the agent with its stdio piped and its stderr discarded.
+/// Starts the agent with all three of its stdio streams piped.
 ///
 /// The transport says an agent MAY log to stderr and a client MAY ignore it;
 /// inheriting it would paint agent logs over the alternate screen, so it is
-/// discarded until there is a panel to route it into.
+/// read into a short tail that a crash message quotes.
 fn spawn_agent(cfg: &AgentLaunch) -> Result<AgentChild, AiError> {
     let failed = |source| AiError::Spawn {
         command: cfg.command.clone(),
@@ -347,7 +356,7 @@ fn spawn_agent(cfg: &AgentLaunch) -> Result<AgentChild, AiError> {
             .current_dir(&cfg.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         view_proc::spawn_tied_to_this_process(command).map_err(failed)
     }
     #[cfg(not(unix))]
@@ -360,7 +369,7 @@ fn spawn_agent(cfg: &AgentLaunch) -> Result<AgentChild, AiError> {
             .current_dir(&cfg.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(failed)?;
@@ -381,9 +390,12 @@ fn spawn_agent(cfg: &AgentLaunch) -> Result<AgentChild, AiError> {
 ///
 /// Must be called inside the session runtime's context: adopting a
 /// descriptor registers it with that runtime's reactor.
-fn agent_pipes(child: &mut AgentChild) -> Result<(AgentStdout, AgentStdin), AiError> {
+fn agent_pipes(
+    child: &mut AgentChild,
+) -> Result<(AgentStdout, AgentStdin, Option<AgentStderr>), AiError> {
     let stdout = child.stdout.take().ok_or(AiError::ChildPipeMissing)?;
     let stdin = child.stdin.take().ok_or(AiError::ChildPipeMissing)?;
+    let stderr = child.stderr.take();
     #[cfg(unix)]
     {
         use std::os::fd::OwnedFd;
@@ -392,11 +404,14 @@ fn agent_pipes(child: &mut AgentChild) -> Result<(AgentStdout, AgentStdin), AiEr
         Ok((
             AgentStdout::from_owned_fd(OwnedFd::from(stdout)).map_err(adopt)?,
             AgentStdin::from_owned_fd(OwnedFd::from(stdin)).map_err(adopt)?,
+            // a stderr that cannot be adopted only costs the crash message
+            // its quote, so the session goes on without it
+            stderr.and_then(|stderr| AgentStderr::from_owned_fd(OwnedFd::from(stderr)).ok()),
         ))
     }
     #[cfg(not(unix))]
     {
-        Ok((stdout, stdin))
+        Ok((stdout, stdin, stderr))
     }
 }
 

@@ -37,6 +37,35 @@ impl Model {
         .find(|review| review.agent() == agent)
     }
 
+    /// Whether a review of `agent`'s for the file `resolved` names is open,
+    /// queued or held. `resolved` is the path as the agent session resolved
+    /// it, so two spellings of one file are one file.
+    #[must_use]
+    pub fn reviews_path(&self, agent: AgentId, resolved: &Path) -> bool {
+        [
+            &self.ai_panel.pending_diff,
+            &self.ai_panel.pending_diff_next,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|review| review.agent() == agent && review.resolved == resolved)
+            || self.fleet.holds_path(agent, resolved)
+    }
+
+    /// Whether a review of a proposal `agent` made on tool call
+    /// `tool_call_id` is open, queued or held.
+    #[must_use]
+    pub fn reviews_tool_call(&self, agent: AgentId, tool_call_id: &str) -> bool {
+        [
+            &self.ai_panel.pending_diff,
+            &self.ai_panel.pending_diff_next,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|review| review.agent() == agent && review.tool_call_id == tool_call_id)
+            || self.fleet.holds_tool_call(agent, tool_call_id)
+    }
+
     /// The agent session's persistent state: transcript, pending
     /// permission, pending edits, stats. Always present -- session lifetime
     /// is model lifetime, not overlay lifetime (see [`Model::ai_panel`]'s

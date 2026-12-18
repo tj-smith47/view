@@ -189,7 +189,8 @@ Fixture `multibyte.txt` holds `"héllo wörld\nsecond\n"`, resolved at
 
 ```
 AI_FS_WRITE_CHUNK(5, 42, ['nope'], true)
-  -> { applied = false, saved = false, message = 'the buffer changed' }
+  -> { applied = false, saved = false,
+       message = 'the buffer changed since the agent read it' }
   -- disk unchanged: 'héllo wörld\nsecond\n'
 
 AI_FS_WRITE_CHUNK(5, 2, ['réwritten', 'second line'], true)
@@ -359,3 +360,50 @@ spelling available (`unix`) would rewrite every CRLF file an agent touched.
 `endofline`/`fixendofline` are set because the trailing newline *is*
 expressible in `content` (case 7) and is otherwise lost; `fileformat` is not,
 and is therefore left where nvim put it.
+
+## 13. The checks a write makes before it replaces anything
+
+`:write` without its `!` on a file changed on disk since nvim loaded it stops on
+nvim's overwrite prompt, and the request waits on that prompt until someone
+answers it:
+
+```
+:write        (file rewritten on disk after the load)
+  -> no reply within 5 s; nvim's main loop waits on the prompt
+:write        (buffer with 'readonly' set)
+  -> E45: 'readonly' option is set (add ! to override)
+```
+
+So the chunk keeps `write!` and makes the checks itself, before the first
+`nvim_buf_set_lines`. Each refusal leaves the buffer and the file as they were:
+
+```
+buffer with unsaved changes, tick 2 or nil
+  -> { applied = false, saved = false,
+       message = 'the buffer has changes that are not saved' }
+buffer with 'readonly' set
+  -> { applied = false, saved = false, message = 'the file is read-only' }
+file rewritten on disk after the load, its time a minute older
+  -> { applied = false, saved = false, message = 'the file changed on disk' }
+the same, in a buffer that already holds the agent's lines
+  -> { applied = false, saved = false, message = 'the file changed on disk' }
+buffer with unsaved changes that already holds the agent's lines
+  -> { applied = true, saved = true, changedtick = ... }
+```
+
+The disk check is `:checktime` for the one buffer. An unmodified buffer with
+`'autoread'` reloads, which moves its tick; any other buffer fires
+`FileChangedShell`, which the chunk answers so nvim asks nothing. Either one
+refuses the write. nvim allows a second either side of the time it recorded
+at the load, so a file rewritten within that second reads as unchanged. A
+file with a byte order mark, a latin1 encoding, or `\r\n` or `\r` line ends
+takes the write and keeps its form:
+
+```
+b'\xef\xbb\xbfbefore\n'  -> b'\xef\xbb\xbfagent text\n'
+b'caf\xe9\n'               -> b'agent text\n'      ('fileencodings' utf-8,latin1)
+b'before\r\n'             -> b'agent text\r\n'
+b'before\r'               -> b'agent text\r'      ('fileformats' unix,dos,mac)
+```
+`crates/view-engine/tests/ai_fs_live.rs` reruns each case on the pinned
+engine.

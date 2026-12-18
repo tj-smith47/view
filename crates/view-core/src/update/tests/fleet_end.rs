@@ -77,9 +77,13 @@ fn proposed(agent: AgentId, request_id: u64, path: &str) -> Msg {
         agent,
         AiEvent::DiffProposed {
             request_id,
-            path: std::path::PathBuf::from(path),
-            old_text: Some("a\n".to_string()),
-            new_text: "b\n".to_string(),
+            path: std::path::PathBuf::from(path).into(),
+            resolved: std::path::Path::new(path).into(),
+            tool_call_id: "".into(),
+            hunks: crate::native::diff::hunk::diff(
+                Option::<String>::as_deref(&Some("a\n".to_string())),
+                "b\n",
+            ),
             outside: false,
         },
     )

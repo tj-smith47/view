@@ -101,8 +101,9 @@ pub(super) fn decode_buf_set_text_reply(reply: &Value) -> BufWriteOutcome {
     BufWriteOutcome::Applied { changedtick }
 }
 
-/// Decodes an [`super::AI_FS_READ_CHUNK`] or [`super::AI_FS_WRITE_CHUNK`] reply into the
-/// message the reader thread routes back, correlated on `request_id`.
+/// Decodes an [`super::ai_fs::AI_FS_READ_CHUNK`] or
+/// [`super::ai_fs::AI_FS_WRITE_CHUNK`] reply into the message the reader
+/// thread routes back, correlated on `request_id`.
 ///
 /// Every failure becomes an [`FsError`] rather than a dropped reply: an
 /// agent's request is one this client owes an answer to, and a reply lost
@@ -124,9 +125,11 @@ pub(crate) fn decode_ai_fs_reply(
     result: &Value,
 ) -> Msg {
     if write {
+        let (result, applied) = decode_ai_fs_write(error, result);
         return Msg::AiFsWriteReply {
             request_id,
-            result: decode_ai_fs_write(error, result),
+            result,
+            applied,
         };
     }
     Msg::AiFsReadReply {
@@ -162,24 +165,29 @@ pub(super) fn decode_ai_fs_read(error: &Value, result: &Value) -> Result<String,
     Ok(content)
 }
 
-pub(super) fn decode_ai_fs_write(error: &Value, result: &Value) -> Result<(), FsError> {
+/// The write's answer: the buffer's tick once it was saved, or why it was
+/// not, beside whether the buffer's text was replaced.
+pub(super) fn decode_ai_fs_write(error: &Value, result: &Value) -> (Result<u64, FsError>, bool) {
     if let Some(failure) = remote_failure(error) {
-        return Err(failure);
+        return (Err(failure), false);
     }
-    let pairs = result.as_map().ok_or_else(|| FsError::Other {
-        message: "the write produced no answer".to_owned(),
-    })?;
+    let Some(pairs) = result.as_map() else {
+        let message = "the write produced no answer".to_owned();
+        return (Err(FsError::Other { message }), false);
+    };
     let applied = crate::wire::map_find(pairs, "applied").and_then(Value::as_bool) == Some(true);
     let saved = crate::wire::map_find(pairs, "saved").and_then(Value::as_bool) == Some(true);
     if applied && saved {
-        return Ok(());
+        let tick = crate::wire::map_find(pairs, "changedtick")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        return (Ok(tick), true);
     }
-    Err(FsError::Other {
-        message: crate::wire::map_find(pairs, "message")
-            .and_then(Value::as_str)
-            .unwrap_or("the write could not be carried out")
-            .to_owned(),
-    })
+    let message = crate::wire::map_find(pairs, "message")
+        .and_then(Value::as_str)
+        .unwrap_or("the write could not be carried out")
+        .to_owned();
+    (Err(FsError::Other { message }), applied)
 }
 
 /// The chunk's own thrown error, as the refusal that crosses back, or
@@ -455,6 +463,44 @@ pub(super) fn decode_quickfix_entries_reply(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+
+    /// A saved write answers the tick it left; one replaced but not saved
+    /// says the buffer holds the text; a refusal says nothing was replaced.
+    #[test]
+    fn a_write_reply_decodes_its_tick_and_whether_the_buffer_was_replaced() {
+        let reply = |pairs: Vec<(&str, Value)>| {
+            Value::Map(
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| (Value::from(k), v))
+                    .collect(),
+            )
+        };
+        let saved = reply(vec![
+            ("applied", Value::from(true)),
+            ("saved", Value::from(true)),
+            ("changedtick", Value::from(9u64)),
+        ]);
+        assert_eq!(decode_ai_fs_write(&Value::Nil, &saved), (Ok(9), true));
+        let unsaved = reply(vec![
+            ("applied", Value::from(true)),
+            ("saved", Value::from(false)),
+            ("message", Value::from("E212: no")),
+        ]);
+        assert!(matches!(
+            decode_ai_fs_write(&Value::Nil, &unsaved),
+            (Err(_), true)
+        ));
+        let refused = reply(vec![
+            ("applied", Value::from(false)),
+            ("saved", Value::from(false)),
+            ("message", Value::from("the file is read-only")),
+        ]);
+        assert!(matches!(
+            decode_ai_fs_write(&Value::Nil, &refused),
+            (Err(_), false)
+        ));
+    }
 
     /// Every outcome the wire can describe, decoded from the exact reply
     /// entries `docs/checktime-wire-capture.md` captured. The forced pair is

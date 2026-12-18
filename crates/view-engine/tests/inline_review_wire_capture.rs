@@ -117,7 +117,8 @@ return buf",
     let old = LINES.join("\n") + "\n";
     let new = "one\nTWO\nthree\ninserted\nfour\nfive\nSIX\nseven\n";
     let mut review = DiffReviewState::new(1, "/tmp/c.txt".into(), 3, hunk::diff(Some(&old), new));
-    let _attach = review.bind(3, Some(buf), 1);
+    let rows = review.proposed_rows();
+    let _attach = review.bind(3, Some(buf), 1, &rows);
     let header = review.marks()[0].header.clone();
     println!("== the header's fits");
     for fit in &header {

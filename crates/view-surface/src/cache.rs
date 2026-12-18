@@ -80,6 +80,8 @@ impl Frame {
 ///   `probes_in_flight`, `focus_check_owed`, `speculate`,
 ///   `submit_hold` (input kept from routing reaches a layer only once it
 ///   is replayed),
+///   `reviews_wait_for_engine` (read when a message is folded, to hold a
+///   review's bind until the replacement editor has started),
 ///   `supervision`, `claimed_keys` (read by the agent panel's hint row,
 ///   which is drawn in an overlay or in the agent window, both painted off
 ///   the `Model` each frame), `key_bindings`, `key_profile_override`,

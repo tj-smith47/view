@@ -133,11 +133,63 @@ fn assert_no_further_buf_text_changed(rx: &mpsc::Receiver<Msg>, window: Duration
     }
 }
 
+/// Attaches `buf` under `generation` and takes the attach's announcement,
+/// which carries the buffer's tick at the attach and no text.
+fn attach(engine: &Engine, rx: &mpsc::Receiver<Msg>, buf: u64, generation: u64) {
+    engine
+        .handle
+        .buf_attach(BufferHandle(buf), generation)
+        .expect("attach the buffer");
+    let Msg::BufTextChanged {
+        buf: event_buf,
+        generation: event_generation,
+        firstline,
+        lastline,
+        linedata,
+        changedtick,
+        desynced,
+    } = next_buf_text_changed(rx)
+    else {
+        unreachable!("next_buf_text_changed only returns this variant")
+    };
+    assert_eq!(
+        (event_buf, event_generation, firstline, lastline, desynced),
+        (BufferHandle(buf), generation, 0, 0, false)
+    );
+    assert!(linedata.is_empty(), "the announcement carries no text");
+    assert_eq!(changedtick, tick_of(engine, buf));
+}
+
+fn tick_of(engine: &Engine, buf: u64) -> u64 {
+    engine
+        .handle
+        .request("nvim_buf_get_changedtick", vec![rmpv::Value::from(buf)])
+        .expect("read changedtick")
+        .as_u64()
+        .expect("changedtick is an integer")
+}
+
+/// The attach announces the buffer's tick, so a review that bound at an
+/// older tick learns of an edit made between its bind and the attach.
+#[test]
+fn the_attach_announces_the_tick_an_edit_moved_since_the_bind() {
+    let mut engine = spawn();
+    set_lines(&engine, 0, &["line1"]);
+    let buf = current_buf(&engine);
+    let bound = tick_of(&engine, buf);
+    set_lines(&engine, buf, &["moved before the attach"]);
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+    attach(&engine, &rx, buf, 5);
+    assert!(tick_of(&engine, buf) > bound);
+}
+
 /// Attaching a buffer and editing one line produces exactly one
 /// `Msg::BufTextChanged` bounding that line, never the whole buffer --
 /// the falsifiable check the brief states directly. `send_buffer: false`
-/// means the attach itself fires no initial event, so the only event this
-/// test can observe is the one the edit below produces.
+/// means the attach itself sends no text, only its tick announcement, so
+/// the only text event this test can observe is the one the edit below
+/// produces.
 #[test]
 fn attach_then_one_edit_produces_one_event_bounding_only_the_edited_line() {
     let mut engine = spawn();
@@ -146,10 +198,7 @@ fn attach_then_one_edit_produces_one_event_bounding_only_the_edited_line() {
     let (tx, rx) = mpsc::sync_channel(64);
     let (_pump, _cutover) = engine.start_pump(tx);
 
-    engine
-        .handle
-        .buf_attach(BufferHandle(buf), 7)
-        .expect("attach to the current buffer");
+    attach(&engine, &rx, buf, 7);
 
     engine
         .handle
@@ -191,6 +240,50 @@ fn attach_then_one_edit_produces_one_event_bounding_only_the_edited_line() {
     );
 }
 
+/// A tick that moves with no text arrives as an edit of nothing, carrying
+/// the tick: nvim follows an undo's line events with one, and a review
+/// whose next write named the older tick would be refused.
+#[test]
+fn a_tick_that_moves_with_no_text_arrives_as_an_empty_edit() {
+    let mut engine = spawn();
+    set_lines(&engine, 0, &["line1", "line2", "line3"]);
+    let buf = current_buf(&engine);
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+    attach(&engine, &rx, buf, 7);
+
+    engine
+        .handle
+        .request("nvim_command", vec![rmpv::Value::from("normal! ggxu")])
+        .expect("edit and undo");
+
+    let tick = || tick_of(&engine, buf);
+    let deadline = Instant::now() + common::rpc_deadline();
+    loop {
+        assert!(Instant::now() < deadline, "no tick-only edit arrived");
+        let Msg::BufTextChanged {
+            generation,
+            firstline,
+            lastline,
+            linedata,
+            changedtick,
+            ..
+        } = next_buf_text_changed(&rx)
+        else {
+            unreachable!("next_buf_text_changed only returns this variant")
+        };
+        assert_eq!(generation, 7);
+        if firstline == 0 && lastline == 0 && linedata.is_empty() {
+            assert_eq!(
+                changedtick,
+                tick(),
+                "the event carries the tick the buffer has"
+            );
+            break;
+        }
+    }
+}
+
 /// `buf_detach` stops delivery: an edit issued after detaching produces no
 /// `Msg::BufTextChanged`, proven by an edit that would otherwise be
 /// unmistakable (a distinct line count change) never showing up within a
@@ -203,10 +296,7 @@ fn detach_stops_further_events() {
     let (tx, rx) = mpsc::sync_channel(64);
     let (_pump, _cutover) = engine.start_pump(tx);
 
-    engine
-        .handle
-        .buf_attach(BufferHandle(buf), 3)
-        .expect("attach to the current buffer");
+    attach(&engine, &rx, buf, 3);
     engine
         .handle
         .request(
@@ -275,10 +365,7 @@ fn buf_detach_stops_delivery_on_the_wire_itself() {
     let (tx, rx) = mpsc::sync_channel(64);
     let (_pump, _cutover) = engine.start_pump(tx);
 
-    engine
-        .handle
-        .buf_attach(BufferHandle(buf), 11)
-        .expect("attach to the current buffer");
+    attach(&engine, &rx, buf, 11);
     engine
         .handle
         .request(
@@ -335,14 +422,8 @@ fn two_concurrently_attached_buffers_never_cross_deliver_generations() {
     let (tx, rx) = mpsc::sync_channel(64);
     let (_pump, _cutover) = engine.start_pump(tx);
 
-    engine
-        .handle
-        .buf_attach(BufferHandle(buf_a), 101)
-        .expect("attach buffer A");
-    engine
-        .handle
-        .buf_attach(BufferHandle(buf_b), 202)
-        .expect("attach buffer B");
+    attach(&engine, &rx, buf_a, 101);
+    attach(&engine, &rx, buf_b, 202);
 
     engine
         .handle

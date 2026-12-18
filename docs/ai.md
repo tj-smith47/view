@@ -218,7 +218,8 @@ the list too.
 
 An agent that starts waiting while you are talking to another says
 `Agent 2 is waiting on you` in a notice. One that crashes says
-`Agent 3 crashed:` and the error.
+`Agent 3 crashed:` and the error, followed by the last few lines the agent
+wrote to its error output.
 
 `<leader>ax`, `:View ai end` and `x` in the list end an agent: its process
 stops and its slot is free. An agent that is waiting on your answer, has
@@ -232,9 +233,9 @@ Agent 2 has changes you have not reviewed. Press again to end it
 Any other key you press in between drops the request. Ending it says
 `Agent 2 ended`.
 
-Two reviews can be open at once. A change an agent proposes while both are
-taken waits for one to close, and its row reads `waiting` with the file. For
-the agent in front a notice says so:
+One review is open at a time, and one more waits behind it. A change an agent
+proposes while both places are taken waits for one to free, and its row reads
+`waiting` with the file. For the agent in front a notice says so:
 
 ```
 AI agent's changes to src/lib.rs wait until a review closes
@@ -243,6 +244,7 @@ AI agent's changes to src/lib.rs wait until a review closes
 The front agent's change opens when a review closes. Another agent's change
 opens when you pick that agent from the list while a review is free. An
 agent holds two such changes at most, and a third is dropped with a notice.
+The changes an agent holds this way are dropped when that agent crashes.
 
 To run one agent and have no list:
 
@@ -368,6 +370,31 @@ are still undecided), so a scroll away from every hunk does not lose you the
 review. The keys are on the current hunk's header in the buffer, and only
 there, so a proposal is read and decided with no panel on screen at all.
 
+A hunk whose rows the file no longer holds when the review opens is stale
+from the start and cannot be accepted. When that is every hunk, a notice says
+the change can no longer be applied, and `<leader>hx` or `<leader>hq` are what
+is left. A file with `\r\n` line ends or a byte order mark is compared the
+way nvim holds its lines.
+
+When the file changes between the review opening and view starting to follow
+its edits, the review reads the file again before you can accept anything.
+
+When the reviews of one tool call have all closed and none of them accepted
+a hunk, the agent's permission request for that call is answered with a
+rejection for this one call. A request that offers no such option is
+cancelled. Accepting any hunk leaves the request for you to answer.
+
+When the editor does not confirm an accepted hunk in time, a notice says so
+and the review reads the file again. A hunk the file holds counts as
+accepted, and one it does not hold is offered again.
+
+If the editor restarts while a review is open, the review opens again on the
+same file in the new editor once it has started. A hunk whose write had not
+been confirmed counts as accepted when the file holds it, and is offered again
+otherwise. When the file no longer holds a hunk you accepted, the review
+closes and the transcript names the hunk. If the file cannot be opened there,
+the review closes and the transcript says nothing more was written.
+
 A file the agent names is written relative to your working directory, or
 to `~` when it is outside it. The transcript row for the agent's edit shows
 the file and how many lines it adds and removes, then the first changed
@@ -398,9 +425,19 @@ beside it and leaves the window you were reading in where it was.
 An agent can touch a file two ways, and view treats them differently:
 
 - **Routed through ACP** (`fs/write_text_file`): the agent asks, view
-  applies the change to the buffer nvim already holds (so unsaved edits
-  elsewhere in that buffer are never clobbered) and saves it. You see this
-  the same way you see any other buffer change.
+  replaces the text of the buffer nvim holds for that file and saves it. You
+  see this the same way you see any other buffer change. The write is
+  refused when the buffer has changes you have not saved, when the buffer
+  changed since the agent last read it, when the file is read-only, or when
+  the file changed on disk by the same test `:checktime` uses. The agent
+  gets an error and a notice names the file. A buffer that already holds
+  exactly the agent's text is saved as it is, unless the file changed on
+  disk. A file with a byte order mark, another encoding or other line ends
+  keeps them.
+- While a review of a file is open or waiting, an agent's write to that same
+  file, by any path that reaches it, waits until the review closes. It is
+  then saved as it is when it matches what the buffer holds after your
+  accepts, and otherwise goes through the checks above.
 - **Out-of-band**: an agent's own shell tool (`sed`, `cat >`, a build
   script, `git checkout`) writing or removing a file directly. No ACP
   message describes this, and no client can see it as it happens. While

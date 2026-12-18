@@ -397,7 +397,15 @@ pub trait EngineOps {
     /// buffer-less `Msg::HiddenBufferLoaded`. Every implementation owes
     /// that refusal, fakes included, or the caller cannot be tested against
     /// the contract the real handle enforces.
-    fn load_hidden(&self, path: &str, generation: u64) -> Result<(), EngineError>;
+    ///
+    /// The reply also carries the buffer's text over each `[start, end)`
+    /// span in `rows`, read at the tick it names.
+    fn load_hidden(
+        &self,
+        path: &str,
+        generation: u64,
+        rows: &[(u32, u32)],
+    ) -> Result<(), EngineError>;
     /// Releases one hold taken by `load_hidden` on `path`; deletes the
     /// hidden buffer only when its hold count reaches zero, and never on a
     /// buffer a window still shows or that still has unsaved edits (see
@@ -419,7 +427,9 @@ pub trait EngineOps {
     ) -> Result<(), EngineError>;
     /// Replaces `buf`'s text with `lines` and saves it to answer an agent's
     /// `fs/write_text_file`, refusing if `buf` has changed past
-    /// `expected_changedtick`; never blocks, and answers
+    /// `expected_changedtick` (the tick of the agent's last read, when it
+    /// read one), has unsaved changes, is read-only, or changed on disk;
+    /// never blocks, and answers
     /// `Msg::AiFsWriteReply` (see `RpcCall::AiFsWrite`).
     ///
     /// `eol` carries the one thing a line list cannot: whether the file
@@ -431,7 +441,7 @@ pub trait EngineOps {
         buf: BufferHandle,
         lines: &[String],
         eol: bool,
-        expected_changedtick: u64,
+        expected_changedtick: Option<u64>,
     ) -> Result<(), EngineError>;
     /// Drives nvim's own out-of-band-write disposition for every path in
     /// `paths`; never blocks, and answers `Msg::CheckTimeReply` (see
@@ -783,8 +793,13 @@ impl EngineOps for EngineHandle {
     fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
         self.review_refit(buf)
     }
-    fn load_hidden(&self, path: &str, generation: u64) -> Result<(), EngineError> {
-        self.load_hidden(path, generation)
+    fn load_hidden(
+        &self,
+        path: &str,
+        generation: u64,
+        rows: &[(u32, u32)],
+    ) -> Result<(), EngineError> {
+        self.load_hidden_reading(path, generation, rows)
     }
     fn release_hidden(&self, path: &str) -> Result<(), EngineError> {
         self.release_hidden(path)
@@ -804,7 +819,7 @@ impl EngineOps for EngineHandle {
         buf: BufferHandle,
         lines: &[String],
         eol: bool,
-        expected_changedtick: u64,
+        expected_changedtick: Option<u64>,
     ) -> Result<(), EngineError> {
         self.ai_fs_write(request_id, buf, lines, eol, expected_changedtick)
     }
@@ -1150,8 +1165,13 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
     fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
         (**self).review_refit(buf)
     }
-    fn load_hidden(&self, path: &str, generation: u64) -> Result<(), EngineError> {
-        (**self).load_hidden(path, generation)
+    fn load_hidden(
+        &self,
+        path: &str,
+        generation: u64,
+        rows: &[(u32, u32)],
+    ) -> Result<(), EngineError> {
+        (**self).load_hidden(path, generation, rows)
     }
     fn release_hidden(&self, path: &str) -> Result<(), EngineError> {
         (**self).release_hidden(path)
@@ -1171,7 +1191,7 @@ impl<T: EngineOps + ?Sized> EngineOps for &T {
         buf: BufferHandle,
         lines: &[String],
         eol: bool,
-        expected_changedtick: u64,
+        expected_changedtick: Option<u64>,
     ) -> Result<(), EngineError> {
         (**self).ai_fs_write(request_id, buf, lines, eol, expected_changedtick)
     }
@@ -1210,6 +1230,8 @@ pub(crate) struct FakeOps {
     /// refusing a write whose named tick the buffer has moved past, which
     /// is a routed message rather than a failure.
     pub(crate) refuse_next_write: std::cell::RefCell<bool>,
+    /// Makes the next `set_buf_text` time out waiting for its answer.
+    pub(crate) time_out_next_write: std::cell::RefCell<bool>,
     /// Fails `reply` and leaves every other call succeeding: the connection
     /// dying between a pass's last effect and the answer nvim is blocked
     /// on, which `fail_next` cannot express because it fails the pass from
@@ -1581,6 +1603,12 @@ impl EngineOps for FakeOps {
             buf.0,
             edits.len()
         ))?;
+        if *self.time_out_next_write.borrow() {
+            return Err(EngineError::Timeout {
+                method: "nvim_exec_lua".to_owned(),
+                timeout: std::time::Duration::from_secs(1),
+            });
+        }
         if *self.refuse_next_write.borrow() {
             Ok(BufWriteOutcome::BufferAdvanced)
         } else {
@@ -1613,7 +1641,12 @@ impl EngineOps for FakeOps {
     fn review_refit(&self, buf: BufferHandle) -> Result<(), EngineError> {
         self.record(format!("review_refit({})", buf.0))
     }
-    fn load_hidden(&self, path: &str, generation: u64) -> Result<(), EngineError> {
+    fn load_hidden(
+        &self,
+        path: &str,
+        generation: u64,
+        _rows: &[(u32, u32)],
+    ) -> Result<(), EngineError> {
         if let Some(reason) = view_engine::nvim_api::hidden_path_refusal(path) {
             return Err(EngineError::UnusablePath {
                 path: path.to_owned(),
@@ -1643,12 +1676,13 @@ impl EngineOps for FakeOps {
         buf: BufferHandle,
         lines: &[String],
         eol: bool,
-        expected_changedtick: u64,
+        expected_changedtick: Option<u64>,
     ) -> Result<(), EngineError> {
         self.record(format!(
-            "ai_fs_write({request_id},{},{},{eol},{expected_changedtick})",
+            "ai_fs_write({request_id},{},{},{eol},{})",
             buf.0,
-            lines.len()
+            lines.len(),
+            expected_changedtick.map_or_else(|| "none".to_owned(), |tick| tick.to_string())
         ))
     }
     fn checktime(&self, request_id: u64, paths: &[String], force: bool) -> Result<(), EngineError> {
@@ -2032,7 +2066,12 @@ impl EngineOps for SlowOps {
     fn review_refit(&self, _buf: BufferHandle) -> Result<(), EngineError> {
         Ok(())
     }
-    fn load_hidden(&self, _path: &str, _generation: u64) -> Result<(), EngineError> {
+    fn load_hidden(
+        &self,
+        _path: &str,
+        _generation: u64,
+        _rows: &[(u32, u32)],
+    ) -> Result<(), EngineError> {
         Ok(())
     }
     fn release_hidden(&self, _path: &str) -> Result<(), EngineError> {
@@ -2053,7 +2092,7 @@ impl EngineOps for SlowOps {
         _buf: BufferHandle,
         _lines: &[String],
         _eol: bool,
-        _expected_changedtick: u64,
+        _expected_changedtick: Option<u64>,
     ) -> Result<(), EngineError> {
         Ok(())
     }

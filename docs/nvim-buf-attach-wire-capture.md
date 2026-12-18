@@ -88,8 +88,9 @@ Method name: `"nvim_buf_lines_event"`. Positional params, in order:
 ## 3. One edit produces exactly one event, bounding only the changed range
 
 Buffer reset to `["one", "two", "three", "four"]`, attached with
-`send_buffer: false` (the changedtick_event from attach drained and discarded
-first).
+`send_buffer: false` (the changedtick_event from attach read first; view
+delivers it as an edit of no rows carrying the tick, which a review compares
+with the tick it bound at).
 
 Single-line replace (`nvim_buf_set_lines(0, 1, 2, false, ["TWO-EDITED"])`):
 

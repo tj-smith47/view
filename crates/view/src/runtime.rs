@@ -2262,6 +2262,7 @@ mod tests {
         let flow = executor.run(Effect::Rpc(RpcCall::LoadHidden {
             path: String::new(),
             generation: 9,
+            rows: Vec::new(),
         }));
 
         assert!(
@@ -2284,7 +2285,9 @@ mod tests {
                     buf: None,
                     created: false,
                     changedtick: 0,
-                })
+                    ref rows,
+                    ..
+                }) if rows.is_empty()
             ),
             "the review that asked must be told it cannot bind, got {msg:?}"
         );
@@ -2357,6 +2360,7 @@ mod tests {
         let flow = executor.run(Effect::Rpc(RpcCall::LoadHidden {
             path: path.to_owned(),
             generation: 9,
+            rows: Vec::new(),
         }));
 
         assert!(matches!(flow, Flow::Continue));
@@ -2425,6 +2429,8 @@ mod tests {
                 buf: Some(BufferHandle(7)),
                 created: true,
                 changedtick: 1,
+                rows: Vec::new(),
+                format: view_core::msg::BufFormat::default(),
             },
         );
         let _ = dispatch(
@@ -2469,6 +2475,7 @@ mod tests {
         let flow = executor.run(Effect::Rpc(RpcCall::LoadHidden {
             path: path.to_owned(),
             generation: 9,
+            rows: Vec::new(),
         }));
 
         assert!(
@@ -3174,7 +3181,7 @@ mod tests {
             buf: BufferHandle(3),
             lines: vec!["one".into(), "two".into()],
             eol: true,
-            expected_changedtick: 12,
+            expected_changedtick: Some(12),
         }));
 
         assert!(matches!(read, Flow::Continue));
@@ -3254,6 +3261,49 @@ mod tests {
                 })
             ),
             "expected the refusal routed back to the review, got {msg:?}"
+        );
+    }
+
+    /// A write whose answer timed out may have landed, so the review hears
+    /// it as unconfirmed and reads the buffer again; one lost with the
+    /// connection is left to the engine's replacement.
+    #[test]
+    fn a_timed_out_buf_set_text_is_routed_as_unconfirmed_and_a_closed_one_not_at_all() {
+        let write = || {
+            Effect::Rpc(RpcCall::BufSetText {
+                buf: BufferHandle(3),
+                edits: Vec::new(),
+                undojoin: false,
+                expected_changedtick: Some(12),
+                generation: 4,
+            })
+        };
+        let ops = FakeOps::default();
+        *ops.time_out_next_write.borrow_mut() = true;
+        let (msg_tx, msg_rx) = mpsc::sync_channel(4);
+        let executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(msg_tx));
+        let _ = executor.run(write());
+        let msg = msg_rx.try_recv().ok();
+        assert!(
+            matches!(
+                msg,
+                Some(Msg::BufWriteUnconfirmed {
+                    buf: BufferHandle(3),
+                    generation: 4,
+                })
+            ),
+            "a write that may have landed is read again, got {msg:?}"
+        );
+
+        let ops = FakeOps::default();
+        *ops.fail_next.borrow_mut() = true;
+        let (msg_tx, msg_rx) = mpsc::sync_channel(4);
+        let executor = Executor::new(&ops).with_toast_timer(crate::wake::LoopSender::new(msg_tx));
+        let _ = executor.run(write());
+        let msg = msg_rx.try_recv().ok();
+        assert!(
+            msg.is_none(),
+            "a closed connection leaves the review to the engine's replacement, got {msg:?}"
         );
     }
 

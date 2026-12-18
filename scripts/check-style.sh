@@ -618,6 +618,7 @@ crates/view-tui/tests/terminfo_dirs_follow_the_engine.rs 1 a wrapper whose one l
 # leave a stray.
 TIED_SPAWN_SITES='
 crates/view-ai/src/acp/session.rs 4 the agent adapter, tied through view-proc on unix and by the job object it joins on windows, where tokio owns the pipes and the spawn; plus the task that drives one
+crates/view-ai/src/acp/stderr_tail.rs 1 a tokio task reading the stderr of the agent adapter, which ends when that pipe closes or the session runtime is dropped
 crates/view-ai/src/provision.rs 2 an npm install, bounded by its own deadline and killed on it
 crates/view-ai/src/watch.rs 2 a git ls-files and a git config read, waited on with a deadline and killed on it
 crates/view-bench/src/remote_ui.rs 1 the headless control server, tied: it has no pty to hang up and no controlling terminal

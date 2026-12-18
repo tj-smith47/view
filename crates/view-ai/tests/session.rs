@@ -191,6 +191,29 @@ fn an_agent_that_dies_mid_turn_is_reported_not_swallowed() {
     }
 }
 
+/// An agent that dies says why on its stderr; the crash message carries the
+/// last of those lines, cleaned, and not the whole log.
+#[test]
+fn an_agent_that_dies_leaves_its_last_stderr_lines_in_the_crash() {
+    let (session, rx) = session();
+    ready(&rx);
+    session.send(AiCommand::Prompt {
+        text: "die-loud".to_string(),
+        context: Vec::new(),
+    });
+    match next_event(&rx, "SessionCrashed") {
+        AiEvent::SessionCrashed { message } => {
+            assert!(message.contains("exited"), "{message}");
+            assert!(message.contains("out of tokens"), "{message}");
+            assert!(message.contains("stub log line 11"), "{message}");
+            assert!(!message.contains("stub log line 1;"), "{message}");
+            assert!(!message.contains("stub log line 2"), "{message}");
+            assert!(!message.contains('\x1b'), "{message:?}");
+        }
+        other => panic!("expected SessionCrashed, got {other:?}"),
+    }
+}
+
 /// The falsifiable half of "never stalls paint" this crate owns: from the
 /// command that kills the stub child to `SessionCrashed` reaching the
 /// caller's channel is process exit detection (the child is already dead,
@@ -500,6 +523,7 @@ fn an_agent_write_crosses_out_and_its_answer_crosses_back() {
         request_id,
         path,
         content,
+        ..
     } = next_event(&rx, "FsWriteRequested")
     else {
         panic!("expected FsWriteRequested")

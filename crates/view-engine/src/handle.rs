@@ -19,8 +19,9 @@ mod reply;
 
 pub(crate) use decode::saturate_u32;
 use decode::{
-    decode_bridge_event, decode_buf_lines_event, decode_clipboard_get, decode_clipboard_set,
-    decode_feature_invoke, decode_leader, decode_scheme_reading, reply_value_to_wire,
+    decode_bridge_event, decode_buf_changedtick_event, decode_buf_lines_event,
+    decode_clipboard_get, decode_clipboard_set, decode_feature_invoke, decode_leader,
+    decode_scheme_reading, reply_value_to_wire,
 };
 
 /// Errors produced by [`EngineHandle`] operations.
@@ -731,7 +732,9 @@ impl EngineHandle {
                                         )
                                     }),
                                 }
-                            } else if method == "nvim_buf_lines_event" {
+                            } else if method == "nvim_buf_lines_event"
+                                || method == "nvim_buf_changedtick_event"
+                            {
                                 // nvim is never blocked on this notification
                                 // -- unlike `view_vim_enter` -- so a dropped
                                 // `try_send` here never wedges anything. It
@@ -757,9 +760,12 @@ impl EngineHandle {
                                 // event for `buf` carries `desynced: true`
                                 // and obligates a full resync instead of a
                                 // fold.
-                                if let Some(msg) =
+                                let decoded = if method == "nvim_buf_lines_event" {
                                     decode_buf_lines_event(&params, &reader_attached_bufs)
-                                {
+                                } else {
+                                    decode_buf_changedtick_event(&params, &reader_attached_bufs)
+                                };
+                                if let Some(msg) = decoded {
                                     let buf = if let Msg::BufTextChanged { buf, .. } = &msg {
                                         Some(buf.0)
                                     } else {
@@ -2921,6 +2927,7 @@ pub(crate) mod tests {
             buf,
             created,
             changedtick,
+            ..
         } = msg
         else {
             unreachable!("expected HiddenBufferLoaded, got {msg:?}");

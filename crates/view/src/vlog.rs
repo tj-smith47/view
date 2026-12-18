@@ -638,20 +638,23 @@ fn ai_payload(event: &view_core::native::ai_event::AiEvent) -> String {
         ),
         AiEvent::DiffProposed {
             request_id,
+            tool_call_id,
             path,
-            old_text,
-            new_text,
+            hunks,
             outside,
+            ..
         } => format!(
-            "DiffProposed {{ request_id: {request_id}, path: {path:?}, outside: {outside}, \
-             old_bytes: {}, new_bytes: {} }}",
-            old_text.as_ref().map_or(0, String::len),
-            new_text.len()
+            "DiffProposed {{ request_id: {request_id}, tool_call_id: {}, path: {path:?}, \
+             outside: {outside}, hunks: {}, new_rows: {} }}",
+            capped(tool_call_id),
+            hunks.len(),
+            hunks.iter().map(|hunk| hunk.new_lines.len()).sum::<usize>()
         ),
         AiEvent::FsWriteRequested {
             request_id,
             path,
             content,
+            ..
         } => format!(
             "FsWriteRequested {{ request_id: {request_id}, path: {path:?}, bytes: {} }}",
             content.len()
@@ -1864,19 +1867,21 @@ mod tests {
         let huge = "x".repeat(200_000);
         let proposal = ai_payload(&AiEvent::DiffProposed {
             request_id: 1,
-            path: std::path::PathBuf::from("/tmp/big.rs"),
-            old_text: None,
-            new_text: huge.clone(),
+            path: std::path::PathBuf::from("/tmp/big.rs").into(),
+            resolved: std::path::Path::new("/tmp/big.rs").into(),
+            tool_call_id: "c1".into(),
+            hunks: view_core::native::diff::hunk::diff(None, &"x\n".repeat(100_000)),
             outside: false,
         });
         assert!(
-            proposal.len() < PAYLOAD_CAP * 4 && proposal.contains("new_bytes: 200000"),
+            proposal.len() < PAYLOAD_CAP * 4 && proposal.contains("new_rows: 100000"),
             "a proposal must log its size, not its text: {proposal}"
         );
 
         let write = ai_payload(&AiEvent::FsWriteRequested {
             request_id: 2,
             path: std::path::PathBuf::from("/tmp/big.rs"),
+            resolved: std::path::Path::new("/tmp/big.rs").into(),
             content: huge.clone(),
         });
         assert!(

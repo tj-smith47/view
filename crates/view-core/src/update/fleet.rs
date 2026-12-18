@@ -569,21 +569,23 @@ fn fold_parked(model: &mut Model, agent: AgentId, event: AiEvent) -> Vec<Effect>
     with_parked(model, agent, |model, parked| match event {
         AiEvent::DiffProposed {
             request_id,
+            tool_call_id,
             path,
-            old_text,
-            new_text,
+            resolved,
+            hunks,
             outside,
         } => {
-            let hunks =
-                match proposal_hunks(model, (&path, outside), old_text.as_deref(), &new_text) {
-                    Ok(hunks) => hunks,
-                    Err(notice) => return notice,
-                };
+            let hunks = match proposal_hunks(model, (&path, outside), hunks) {
+                Ok(hunks) => hunks,
+                Err(notice) => return notice,
+            };
             let proposal = HeldProposal {
                 request_id,
-                path,
+                path: path.into_path_buf(),
+                resolved,
                 hunks,
                 outside,
+                tool_call_id: tool_call_id.into_string(),
             };
             match model.fleet_mut().hold(agent, proposal) {
                 Ok(()) => Vec::new(),

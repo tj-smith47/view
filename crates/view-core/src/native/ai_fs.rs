@@ -10,9 +10,11 @@
 //! file, and `path` is a value carried forward for the release, never
 //! something opened.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::ai_event::AgentId;
+use crate::msg::BufferHandle;
 
 /// How many agent filesystem requests may be part way through at once.
 ///
@@ -63,6 +65,20 @@ pub(crate) struct PendingFsOp {
     pub(crate) intent: FsIntent,
     /// The agent session that asked.
     pub(crate) agent: AgentId,
+    /// The buffer the resolve named and its tick then, once it answered.
+    pub(crate) resolved: Option<(BufferHandle, u64)>,
+}
+
+/// An agent's write to a path one of its reviews is still deciding, kept
+/// until that review closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldWrite {
+    pub(crate) agent: AgentId,
+    pub(crate) request_id: u64,
+    pub(crate) path: PathBuf,
+    /// `path` as the agent session resolved it.
+    pub(crate) resolved: PathBuf,
+    pub(crate) content: String,
 }
 
 /// Every agent filesystem request this session is part way through.
@@ -74,6 +90,9 @@ pub(crate) struct PendingFsOp {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AiFsState {
     open: Vec<PendingFsOp>,
+    held: Vec<HeldWrite>,
+    /// The buffer and tick each agent last read each path at, through view.
+    reads: HashMap<(AgentId, PathBuf), (BufferHandle, u64)>,
 }
 
 impl AiFsState {
@@ -82,7 +101,7 @@ impl AiFsState {
     /// rather than wait for a round trip that was never started.
     #[must_use]
     pub(crate) fn open(&mut self, op: PendingFsOp) -> bool {
-        if self.open.len() >= MAX_IN_FLIGHT {
+        if self.open.len() + self.held.len() >= MAX_IN_FLIGHT {
             return false;
         }
         self.open.push(op);
@@ -91,8 +110,67 @@ impl AiFsState {
 
     /// The request whose resolve carries `generation`, left in flight.
     #[must_use]
+    #[cfg(test)]
     pub(crate) fn by_generation(&self, generation: u64) -> Option<&PendingFsOp> {
         self.open.iter().find(|op| op.generation == generation)
+    }
+
+    /// `by_generation`, to fill in what its resolve answered.
+    pub(crate) fn by_generation_mut(&mut self, generation: u64) -> Option<&mut PendingFsOp> {
+        self.open.iter_mut().find(|op| op.generation == generation)
+    }
+
+    /// Keeps `write` until its path's review closes, or refuses it when as
+    /// many requests are waiting as [`MAX_IN_FLIGHT`] allows.
+    #[must_use]
+    pub(crate) fn hold(&mut self, write: HeldWrite) -> bool {
+        if self.open.len() + self.held.len() >= MAX_IN_FLIGHT {
+            return false;
+        }
+        self.held.push(write);
+        true
+    }
+
+    /// Takes every write held for the file `resolved` names, oldest first.
+    pub(crate) fn take_held(&mut self, resolved: &std::path::Path) -> Vec<HeldWrite> {
+        let (taken, kept) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|write| write.resolved == resolved);
+        self.held = kept;
+        taken
+    }
+
+    /// Notes that `agent` read `path` from `buf` at `tick`.
+    pub(crate) fn note_read(
+        &mut self,
+        agent: AgentId,
+        path: PathBuf,
+        buf: BufferHandle,
+        tick: u64,
+    ) {
+        self.reads.insert((agent, path), (buf, tick));
+    }
+
+    /// The tick `agent` last read `path` at, when that read was of `buf`.
+    #[must_use]
+    pub(crate) fn read_tick(
+        &self,
+        agent: AgentId,
+        path: &std::path::Path,
+        buf: BufferHandle,
+    ) -> Option<u64> {
+        self.reads
+            .get(&(agent, path.to_path_buf()))
+            .filter(|(read, _)| *read == buf)
+            .map(|(_, tick)| *tick)
+    }
+
+    /// Takes every request still on the wire and forgets every read, for an
+    /// engine that was replaced: its buffers and ticks mean nothing to the
+    /// next one.
+    pub(crate) fn drain_engine(&mut self) -> Vec<PendingFsOp> {
+        self.reads.clear();
+        std::mem::take(&mut self.open)
     }
 
     /// Removes and returns the request whose resolve carries `generation`,
@@ -118,6 +196,8 @@ impl AiFsState {
             .into_iter()
             .partition(|op| op.agent == agent);
         self.open = kept;
+        self.held.retain(|write| write.agent != agent);
+        self.reads.retain(|(read_by, _), _| *read_by != agent);
         drained
     }
 
@@ -184,6 +264,7 @@ mod tests {
                 limit: None,
             },
             agent,
+            resolved: None,
         }
     }
 

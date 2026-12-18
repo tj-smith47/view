@@ -30,6 +30,8 @@
 //!   first argument exists. Proves the client's own send path never waits on
 //!   the agent, since a stalled reader fills the pipe.
 //! - `die` -- exit immediately, mid-turn, with the request unanswered.
+//! - `die-loud` -- write a dozen numbered lines to stderr, the last one
+//!   carrying a terminal escape, then exit like `die`.
 //! - `tool-call` -- emit half a message, announce one tool call as
 //!   non-terminal, hold both there until the resume file named by the
 //!   fixture's first argument appears, then emit the rest of the message
@@ -388,6 +390,15 @@ fn main() {
                         stall();
                     }
                     "die" => std::process::exit(9),
+                    "die-loud" => {
+                        let mut stderr = std::io::stderr();
+                        for n in 1..12 {
+                            let _ = writeln!(stderr, "stub log line {n}");
+                        }
+                        let _ = writeln!(stderr, "fatal: \x1b[31mout of tokens\x1b[0m");
+                        let _ = stderr.flush();
+                        std::process::exit(9)
+                    }
                     "garble" => {
                         // a line the reader cannot parse, from a process that
                         // then stays alive: the one ending a well-formed agent

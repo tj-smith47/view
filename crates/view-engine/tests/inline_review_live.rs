@@ -229,7 +229,8 @@ fn reviewed(buf: BufferHandle) -> Vec<HunkMark> {
     let new = old.replacen("two", "TWO", 1);
     let mut review =
         DiffReviewState::new(1, "/tmp/legend.txt".into(), 3, hunk::diff(Some(&old), &new));
-    let _attach = review.bind(3, Some(buf), 1);
+    let rows = review.proposed_rows();
+    let _attach = review.bind(3, Some(buf), 1, &rows);
     review.marks()
 }
 

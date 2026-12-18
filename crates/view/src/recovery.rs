@@ -463,6 +463,10 @@ pub(crate) fn forget_engine(model: &mut Model, executor: &Executor<EngineHandle>
         // answers no flow of its own
         let _ = executor.run(effect);
     }
+    // the agents' answers reach the agent worker, which outlives the engine
+    for effect in view_core::update::forget_engine_reviews(model) {
+        let _ = executor.run(effect);
+    }
     // before the spawn rather than after the attach: the overlays belong to
     // the connection being torn down, and a failed attempt leaves the
     // caller painting with the dead engine's grid, which has no command

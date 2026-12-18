@@ -161,9 +161,14 @@ pub fn attention(panel: &AiPanelState, held: Option<&Path>, reviewing: bool) -> 
 pub struct HeldProposal {
     pub request_id: u64,
     pub path: PathBuf,
+    /// `path` as the agent session resolved it, which a write the agent
+    /// makes is compared with.
+    pub resolved: Box<std::path::Path>,
     pub hunks: Vec<Hunk>,
     /// Whether `path` resolves outside the session directory.
     pub outside: bool,
+    /// The tool call the proposal came on.
+    pub tool_call_id: String,
 }
 
 /// A proposal as the fleet keeps it.
@@ -270,6 +275,9 @@ pub struct Fleet {
     /// The generation of the open that took the keyboard from a question
     /// to show the file it names, until nvim answers it.
     landing: Option<u64>,
+    /// The tool calls, by agent, with a review closed after a hunk of it
+    /// was accepted while another review of the same call was still open.
+    accepted_calls: Vec<(AgentId, String)>,
 }
 
 impl Fleet {
@@ -378,6 +386,21 @@ impl Fleet {
             .map(|entry| &entry.panel)
     }
 
+    /// Mutable counterpart to [`Self::conversation`].
+    pub(crate) fn conversation_mut<'a>(
+        &'a mut self,
+        id: AgentId,
+        live: &'a mut AiPanelState,
+    ) -> Option<&'a mut AiPanelState> {
+        if id == self.focused {
+            return Some(live);
+        }
+        self.parked
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .map(|entry| &mut entry.panel)
+    }
+
     /// Every parked session and its id, in the order they were parked.
     pub(crate) fn parked(&self) -> impl Iterator<Item = (AgentId, &AiPanelState)> {
         self.parked.iter().map(|entry| (entry.id, &entry.panel))
@@ -460,6 +483,47 @@ impl Fleet {
     #[must_use]
     pub(crate) fn first_held(&self, agent: AgentId) -> Option<&HeldProposal> {
         self.held_by(agent).next().map(|held| &held.proposal)
+    }
+
+    /// Whether `agent` holds a proposal for `path`.
+    #[must_use]
+    pub(crate) fn holds_path(&self, agent: AgentId, resolved: &std::path::Path) -> bool {
+        self.held_by(agent)
+            .any(|held| *held.proposal.resolved == *resolved)
+    }
+
+    /// Whether `agent` holds a proposal carried on tool call
+    /// `tool_call_id`.
+    #[must_use]
+    pub(crate) fn holds_tool_call(&self, agent: AgentId, tool_call_id: &str) -> bool {
+        self.held_by(agent)
+            .any(|held| held.proposal.tool_call_id == tool_call_id)
+    }
+
+    /// Remembers that a review of `agent`'s tool call `tool_call_id` closed
+    /// with a hunk accepted.
+    pub(crate) fn note_call_accepted(&mut self, agent: AgentId, tool_call_id: &str) {
+        if !self
+            .accepted_calls
+            .iter()
+            .any(|(of, call)| *of == agent && call == tool_call_id)
+        {
+            self.accepted_calls.push((agent, tool_call_id.to_owned()));
+        }
+    }
+
+    /// Whether a review of `agent`'s tool call `tool_call_id` closed with a
+    /// hunk accepted, forgetting it.
+    pub(crate) fn take_call_accepted(&mut self, agent: AgentId, tool_call_id: &str) -> bool {
+        let before = self.accepted_calls.len();
+        self.accepted_calls
+            .retain(|(of, call)| *of != agent || call != tool_call_id);
+        self.accepted_calls.len() != before
+    }
+
+    /// Forgets every tool call of `agent`'s remembered as accepted.
+    pub(crate) fn forget_calls(&mut self, agent: AgentId) {
+        self.accepted_calls.retain(|(of, _)| *of != agent);
     }
 
     /// Takes the oldest proposal `agent` holds.

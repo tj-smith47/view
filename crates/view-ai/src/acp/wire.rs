@@ -31,6 +31,14 @@ pub enum WireError {
     /// A line arrived that is not JSON, or is JSON of the wrong shape.
     #[error("agent sent a line that is not a JSON-RPC message: {0}")]
     Decode(#[from] serde_json::Error),
+    /// A line that is not JSON at all: something the agent printed to its
+    /// stdout that the protocol never carries. `prefix` is the start of the
+    /// line, cleaned for display and cut short.
+    #[error("the agent printed something that is not part of the protocol: \"{prefix}\"")]
+    NotJson {
+        /// The start of the line, at most [`NOT_JSON_PREFIX_CHARS`] characters.
+        prefix: String,
+    },
     /// A well-formed JSON object that is none of request, notification, or
     /// response. Distinguished from [`Self::Decode`] because the two call
     /// for different answers: bad JSON means the stream is unusable, while
@@ -44,6 +52,20 @@ pub enum WireError {
         "agent sent a frame larger than the {MAX_FRAME_BYTES} byte limit without terminating it"
     )]
     FrameTooLarge,
+}
+
+/// How much of a non-JSON line [`WireError::NotJson`] quotes.
+pub const NOT_JSON_PREFIX_CHARS: usize = 60;
+
+/// The start of `line`, cleaned for display and cut to
+/// [`NOT_JSON_PREFIX_CHARS`] characters.
+fn quoted_prefix(line: &str) -> String {
+    let cleaned = view_core::printable::clean(line.trim());
+    let mut prefix: String = cleaned.chars().take(NOT_JSON_PREFIX_CHARS).collect();
+    if cleaned.chars().count() > NOT_JSON_PREFIX_CHARS {
+        prefix.push_str("...");
+    }
+    prefix
 }
 
 /// The largest single frame this client will accumulate before giving up on
@@ -285,8 +307,9 @@ impl<R: AsyncRead + Unpin> JsonRpcReader<R> {
     ///
     /// # Errors
     ///
-    /// [`WireError::Io`] if the stream fails, [`WireError::Decode`] if a
-    /// line is not a JSON object, [`WireError::FrameTooLarge`] if a line
+    /// [`WireError::Io`] if the stream fails, [`WireError::NotJson`] if a
+    /// line is not JSON, [`WireError::Decode`] if it is JSON but no
+    /// message, [`WireError::FrameTooLarge`] if a line
     /// runs past [`MAX_FRAME_BYTES`] without ending.
     pub async fn next_message(&mut self) -> Result<Option<JsonRpcMessage>, WireError> {
         let mut raw = Vec::new();
@@ -320,7 +343,13 @@ impl<R: AsyncRead + Unpin> JsonRpcReader<R> {
             if line.trim().is_empty() {
                 continue;
             }
-            return Ok(Some(serde_json::from_str(&line)?));
+            return match serde_json::from_str(&line) {
+                Ok(message) => Ok(Some(message)),
+                Err(err) if err.is_syntax() || err.is_eof() => Err(WireError::NotJson {
+                    prefix: quoted_prefix(&line),
+                }),
+                Err(err) => Err(err.into()),
+            };
         }
     }
 }
@@ -655,9 +684,33 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(
-            reader.next_message().await,
-            Err(WireError::Decode(_))
-        ));
+        let err = reader.next_message().await.unwrap_err();
+        assert!(matches!(err, WireError::NotJson { .. }), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "the agent printed something that is not part of the protocol: \"not json\""
+        );
+    }
+
+    /// A long line printed by the agent is quoted only at its start, with
+    /// anything that could steer the terminal taken out.
+    #[tokio::test]
+    async fn a_long_non_json_line_is_quoted_short_and_clean() {
+        let stream = format!("\x1b]0;title\x07{}\n", "x".repeat(500));
+        let mut reader = JsonRpcReader {
+            inner: BufReader::new(stream.as_bytes()),
+        };
+        let Err(WireError::NotJson { prefix }) = reader.next_message().await else {
+            panic!("expected NotJson");
+        };
+        assert!(
+            !prefix.contains('\x1b') && !prefix.contains('\x07'),
+            "{prefix:?}"
+        );
+        assert!(prefix.ends_with("..."), "{prefix:?}");
+        assert!(
+            prefix.chars().count() <= NOT_JSON_PREFIX_CHARS + 3,
+            "{prefix:?}"
+        );
     }
 }

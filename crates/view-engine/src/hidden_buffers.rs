@@ -195,6 +195,51 @@ pub(crate) fn decode_load_hidden_reply(
     )
 }
 
+/// Decodes the `rows` a `LOAD_HIDDEN_CHUNK` reply read over the spans it was
+/// asked for. A missing or malformed list decodes empty, which a review
+/// reads as a buffer it could not check, so nothing it holds is written.
+/// So does a row that is not UTF-8: left out, the rows after it would move
+/// up one and could match by accident.
+pub(crate) fn decode_load_hidden_rows(result: &Value) -> Vec<Vec<String>> {
+    let Some(spans) = result
+        .as_map()
+        .and_then(|pairs| crate::wire::map_find(pairs, "rows"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    spans
+        .iter()
+        .map(|rows| {
+            rows.as_array().map_or(Some(Vec::new()), |rows| {
+                rows.iter()
+                    .map(|row| row.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<String>>>()
+            })
+        })
+        .collect::<Option<Vec<Vec<String>>>>()
+        .unwrap_or_default()
+}
+
+/// Decodes how a `LOAD_HIDDEN_CHUNK` reply says the buffer's rows are
+/// written to its file. A missing field reads as `\n` with no byte order
+/// mark.
+pub(crate) fn decode_load_hidden_format(result: &Value) -> view_core::msg::BufFormat {
+    use view_core::msg::{BufFormat, FileFormat};
+    let Some(pairs) = result.as_map() else {
+        return BufFormat::default();
+    };
+    let fileformat = match crate::wire::map_find(pairs, "fileformat").and_then(Value::as_str) {
+        Some("dos") => FileFormat::Dos,
+        Some("mac") => FileFormat::Mac,
+        _ => FileFormat::Unix,
+    };
+    BufFormat {
+        fileformat,
+        bomb: crate::wire::map_find(pairs, "bomb").and_then(Value::as_bool) == Some(true),
+    }
+}
+
 impl EngineHandle {
     /// Takes one hold on `path`'s hidden buffer, called from
     /// [`crate::handle::EngineHandle::load_hidden`] before its request
@@ -275,6 +320,56 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
     use view_core::msg::BufferHandle;
+
+    /// A row that is not UTF-8 empties the whole read, which a review
+    /// takes as a buffer it could not check; dropping that one row would
+    /// move the rows after it up into its place.
+    #[test]
+    fn a_row_that_is_not_utf8_empties_the_read() {
+        let reply = |second: Value| {
+            Value::Map(vec![(
+                Value::from("rows"),
+                Value::Array(vec![Value::Array(vec![
+                    Value::from("a"),
+                    second,
+                    Value::from("c"),
+                ])]),
+            )])
+        };
+        assert_eq!(
+            decode_load_hidden_rows(&reply(Value::from("b"))),
+            vec![vec!["a".to_string(), "b".to_string(), "c".to_string()]]
+        );
+        assert!(decode_load_hidden_rows(&reply(Value::Binary(vec![0xff]))).is_empty());
+    }
+
+    /// The reply's `fileformat` and `bomb` decode, and a reply naming
+    /// neither reads as unix with no mark.
+    #[test]
+    fn a_load_reply_decodes_how_the_file_writes_its_rows() {
+        use view_core::msg::{BufFormat, FileFormat};
+        let reply = |fileformat: &str, bomb: bool| {
+            Value::Map(vec![
+                (Value::from("fileformat"), Value::from(fileformat)),
+                (Value::from("bomb"), Value::from(bomb)),
+            ])
+        };
+        assert_eq!(
+            decode_load_hidden_format(&Value::Map(Vec::new())),
+            BufFormat::default()
+        );
+        assert_eq!(
+            decode_load_hidden_format(&reply("dos", true)),
+            BufFormat {
+                fileformat: FileFormat::Dos,
+                bomb: true
+            }
+        );
+        assert_eq!(
+            decode_load_hidden_format(&reply("mac", false)).fileformat,
+            FileFormat::Mac
+        );
+    }
 
     fn holds_with(hold: HiddenHold) -> Mutex<HashMap<String, HiddenHold>> {
         Mutex::new(HashMap::from([("/tmp/one.rs".to_owned(), hold)]))

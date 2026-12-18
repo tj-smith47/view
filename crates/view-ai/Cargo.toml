@@ -32,7 +32,7 @@ thiserror = "2.0.18"
 # `net` is what carries `Builder::enable_io` on every platform: on unix the
 # `process` feature above enables the io driver as a side effect, on windows
 # it does not, so a build without it compiles here and fails there
-tokio = { version = "1", features = ["rt-multi-thread", "process", "net", "io-util", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "process", "net", "io-util", "sync", "macros", "time"] }
 # The agent child is spawned through this crate so it cannot outlive an
 # editor killed outright (see acp::session::spawn_agent).
 view-proc = { version = "0.0.1", path = "../view-proc" }

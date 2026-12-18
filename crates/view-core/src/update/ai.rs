@@ -236,21 +236,23 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
         // text, and the proposal names only a path.
         AiEvent::DiffProposed {
             request_id,
+            tool_call_id,
             path,
-            old_text,
-            new_text,
+            resolved,
+            hunks,
             outside,
         } => {
-            let hunks =
-                match proposal_hunks(model, (&path, outside), old_text.as_deref(), &new_text) {
-                    Ok(hunks) => hunks,
-                    Err(notice) => return notice,
-                };
+            let hunks = match proposal_hunks(model, (&path, outside), hunks) {
+                Ok(hunks) => hunks,
+                Err(notice) => return notice,
+            };
             let proposal = crate::native::fleet::HeldProposal {
                 request_id,
-                path,
+                path: path.into_path_buf(),
+                resolved,
                 hunks,
                 outside,
+                tool_call_id: tool_call_id.into_string(),
             };
             return propose(model, agent, proposal);
         }
@@ -263,8 +265,17 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
         AiEvent::FsWriteRequested {
             request_id,
             path,
+            resolved,
             content,
-        } => return super::ai_fs::on_write_requested(model, agent, request_id, path, &content),
+        } => {
+            return super::ai_fs::on_write_requested(
+                model,
+                agent,
+                request_id,
+                (path, resolved.into_path_buf()),
+                &content,
+            )
+        }
         AiEvent::ThoughtChunk { message_id, text } => {
             model.ai_panel_mut().transcript.append_or_extend(
                 message_id.as_deref(),
@@ -305,10 +316,8 @@ fn conversation_on_screen(model: &Model, agent: AgentId) -> bool {
 pub(super) fn proposal_hunks(
     model: &mut Model,
     (path, outside): (&Path, bool),
-    old_text: Option<&str>,
-    new_text: &str,
+    hunks: Vec<Hunk>,
 ) -> Result<Vec<Hunk>, Vec<Effect>> {
-    let hunks = crate::native::diff::hunk::diff(old_text, new_text);
     if !hunks.is_empty() {
         return Ok(hunks);
     }
@@ -340,20 +349,24 @@ pub(super) fn propose(
     let crate::native::fleet::HeldProposal {
         request_id,
         path,
+        resolved,
         hunks,
         outside,
+        tool_call_id,
     } = proposal;
     let review = DiffReviewState::new(request_id, path, generation, hunks)
+        .with_resolved(resolved.into_path_buf())
         .with_agent(agent)
-        .with_outside(outside);
+        .with_outside(outside)
+        .with_tool_call(tool_call_id);
     model.dirty = true;
     // A review the user is part way through is never replaced out from
     // under them: the arriving proposal waits in the queued slot and opens
     // itself the moment that review ends (see
     // `update::review::promote_queued`). Only the review that is actually
-    // opening binds now -- a queued one resolves and attaches when its turn
-    // comes, so nothing is subscribed to a buffer whose review is not on
-    // screen.
+    // opening binds, through the gate every bind passes -- a queued one
+    // resolves and attaches when its turn comes, so nothing is subscribed
+    // to a buffer whose review is not on screen.
     if model.ai_panel().pending_diff.is_some() {
         model.ai_panel_mut().pending_diff_next = Some(review);
         return model.engine.record_native_notice(
@@ -361,9 +374,8 @@ pub(super) fn propose(
             false,
         );
     }
-    let effects = vec![review.bind_effect()];
-    model.ai_panel_mut().pending_diff = Some(review);
-    effects
+    model.ai_panel_mut().pending_diff = Some(review.waiting());
+    Vec::new()
 }
 
 /// Lets go of everything the session of `agent` left waiting on the
@@ -390,6 +402,7 @@ pub(super) fn abandon(model: &mut Model, agent: AgentId) -> Vec<Effect> {
         .pending_diff_next
         .take_if(|queued| queued.agent() == agent);
     let mut effects = super::ai_fs::on_session_ended(model, agent);
+    model.fleet_mut().forget_calls(agent);
     let held = model.fleet_mut().take_held(agent);
     for (request_id, path, outside) in abandoned
         .map(|queued| (queued.request_id, queued.path, queued.outside))
@@ -941,9 +954,13 @@ mod tests {
             },
             AiEvent::DiffProposed {
                 request_id: 1,
-                path: std::path::PathBuf::from("src/lib.rs"),
-                old_text: Some("before\n".to_string()),
-                new_text: "after\n".to_string(),
+                path: std::path::PathBuf::from("src/lib.rs").into(),
+                resolved: std::path::Path::new("src/lib.rs").into(),
+                tool_call_id: "".into(),
+                hunks: crate::native::diff::hunk::diff(
+                    Option::<String>::as_deref(&Some("before\n".to_string())),
+                    "after\n",
+                ),
                 outside: false,
             },
             // The one qualifying arm that returns before setting `dirty`
@@ -952,9 +969,13 @@ mod tests {
             // from the gate.
             AiEvent::DiffProposed {
                 request_id: 2,
-                path: std::path::PathBuf::from("src/lib.rs"),
-                old_text: Some("unchanged\n".to_string()),
-                new_text: "unchanged\n".to_string(),
+                path: std::path::PathBuf::from("src/lib.rs").into(),
+                resolved: std::path::Path::new("src/lib.rs").into(),
+                tool_call_id: "".into(),
+                hunks: crate::native::diff::hunk::diff(
+                    Option::<String>::as_deref(&Some("unchanged\n".to_string())),
+                    "unchanged\n",
+                ),
                 outside: false,
             },
             AiEvent::TurnEnded {
@@ -1044,9 +1065,13 @@ mod tests {
             &mut model,
             Msg::Ai(AiEvent::DiffProposed {
                 request_id: 2,
-                path: std::path::PathBuf::from("src/lib.rs"),
-                old_text: Some("unchanged\n".to_string()),
-                new_text: "unchanged\n".to_string(),
+                path: std::path::PathBuf::from("src/lib.rs").into(),
+                resolved: std::path::Path::new("src/lib.rs").into(),
+                tool_call_id: "".into(),
+                hunks: crate::native::diff::hunk::diff(
+                    Option::<String>::as_deref(&Some("unchanged\n".to_string())),
+                    "unchanged\n",
+                ),
                 outside: false,
             }),
         );

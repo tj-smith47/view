@@ -73,6 +73,7 @@ fn next_hidden_buffer_loaded(rx: &mpsc::Receiver<Msg>) -> (u64, Option<u64>, boo
                 buf,
                 created,
                 changedtick,
+                ..
             }) => return (generation, buf.map(|b| b.0), created, changedtick),
             Ok(_other) => continue,
             Err(err) => panic!("channel closed before a HiddenBufferLoaded arrived: {err}"),
@@ -247,6 +248,58 @@ fn buf_still_listed_as_a_buffer(engine: &Engine, buf: u64) -> bool {
         .iter()
         .filter_map(decode_ext_handle)
         .any(|handle| handle == buf)
+}
+
+/// The reply reads the rows it was asked for at the tick it names, for a
+/// buffer it creates and for one already open alike, so a review checks
+/// its hunks against the buffer with no second request.
+#[test]
+fn a_load_reads_back_the_rows_it_was_asked_for() {
+    let root = scratch_root("rows");
+    let path = root.join("rows.rs");
+    std::fs::write(&path, "a\nb\nc\n").expect("write fixture");
+
+    let mut engine = spawn();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+    let rows_of_reply = |rx: &mpsc::Receiver<Msg>| {
+        let deadline = Instant::now() + common::rpc_deadline();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                remaining > Duration::ZERO,
+                "no Msg::HiddenBufferLoaded arrived"
+            );
+            if let Ok(Msg::HiddenBufferLoaded { rows, .. }) = rx.recv_timeout(remaining) {
+                return rows;
+            }
+        }
+    };
+
+    let spans = [(0, 2), (1, 9), (5, 6)];
+    let path = path.to_string_lossy().into_owned();
+    engine
+        .handle
+        .load_hidden_reading(&path, 3, &spans)
+        .expect("issue the load");
+    let expected = vec![
+        vec!["a".to_string(), "b".to_string()],
+        vec!["b".to_string(), "c".to_string()],
+        Vec::new(),
+    ];
+    assert_eq!(rows_of_reply(&rx), expected, "a created buffer");
+
+    engine
+        .handle
+        .load_hidden_reading(&path, 4, &spans)
+        .expect("issue the second load");
+    assert_eq!(rows_of_reply(&rx), expected, "an already open buffer");
+
+    engine
+        .handle
+        .load_hidden(&path, 5)
+        .expect("issue a load asking for no rows");
+    assert!(rows_of_reply(&rx).is_empty());
 }
 
 /// A path on disk resolves to a real handle whose buffer already holds the
@@ -1385,6 +1438,16 @@ fn buf_attach_and_set_buf_text_operate_unbranched_on_a_hidden_buffer() {
         .handle
         .buf_attach(BufferHandle(buf), 12)
         .expect("attach to the hidden buffer");
+    let Msg::BufTextChanged {
+        linedata,
+        changedtick,
+        ..
+    } = next_buf_text_changed(&rx)
+    else {
+        unreachable!("next_buf_text_changed only returns this variant")
+    };
+    assert!(linedata.is_empty(), "the attach announces its tick first");
+    assert_eq!(changedtick, tick);
 
     let outcome = engine
         .handle
@@ -1792,4 +1855,59 @@ fn a_foreign_buffer_reached_through_a_symlinked_spelling_is_neither_owned_nor_de
         buf_still_listed_as_a_buffer(&engine, foreign_buf),
         "a foreign buffer reached through a symlinked spelling must survive release"
     );
+}
+
+/// The reply says how the buffer's rows are written to its file: the line
+/// ends nvim detected and whether a byte order mark leads it.
+#[test]
+fn a_load_says_how_the_file_writes_its_rows() {
+    use view_core::msg::{BufFormat, FileFormat};
+    let root = scratch_root("format");
+    let cases: [(&str, &[u8], BufFormat); 3] = [
+        ("unix", b"a\nb\n", BufFormat::default()),
+        (
+            "dos",
+            b"a\r\nb\r\n",
+            BufFormat {
+                fileformat: FileFormat::Dos,
+                bomb: false,
+            },
+        ),
+        (
+            "bom",
+            b"\xef\xbb\xbfa\nb\n",
+            BufFormat {
+                fileformat: FileFormat::Unix,
+                bomb: true,
+            },
+        ),
+    ];
+    let mut engine = spawn();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+    for (index, (label, bytes, want)) in cases.into_iter().enumerate() {
+        let path = root.join(format!("{label}.txt"));
+        std::fs::write(&path, bytes).expect("write fixture");
+        engine
+            .handle
+            .load_hidden_reading(&path.to_string_lossy(), 20 + index as u64, &[(0, 2)])
+            .expect("issue the load");
+        let deadline = Instant::now() + common::rpc_deadline();
+        let (rows, format) = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                remaining > Duration::ZERO,
+                "no Msg::HiddenBufferLoaded arrived"
+            );
+            if let Ok(Msg::HiddenBufferLoaded { rows, format, .. }) = rx.recv_timeout(remaining) {
+                break (rows, format);
+            }
+        };
+        assert_eq!(format, want, "{label}");
+        assert_eq!(
+            rows,
+            vec![vec!["a".to_string(), "b".to_string()]],
+            "{label}"
+        );
+    }
 }

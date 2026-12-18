@@ -353,6 +353,19 @@ fn tagged(agent: AgentId, msg: Msg) -> Msg {
     }
 }
 
+/// Whether `command` is view's own bookkeeping toward a session, which the
+/// person never asked for: forgetting a proposal, answering a file
+/// request, or a permission answer a review gave on the person's behalf.
+fn housekeeping(command: &AiCommand) -> bool {
+    matches!(
+        command,
+        AiCommand::DiscardProposal { .. }
+            | AiCommand::FsReadReply { .. }
+            | AiCommand::FsWriteReply { .. }
+            | AiCommand::AnswerPermission { .. }
+    )
+}
+
 /// The crash `agent` reports with `message`.
 fn crashed(agent: AgentId, message: String) -> Msg {
     Msg::AiFrom {
@@ -489,6 +502,13 @@ impl AiWorker {
             }
             None if !closed && matches!(command, AiCommand::Prompt { .. }) => {
                 Some(state.begin_spawn(agent, command))
+            }
+            // view's own bookkeeping toward a session already gone: nobody
+            // asked for it, so nothing is reported
+            None if housekeeping(&command) => {
+                drop(state);
+                drop(ended);
+                return;
             }
             None => {
                 drop(state);
@@ -1566,6 +1586,37 @@ mod tests {
             .collect::<Vec<_>>();
         from.sort();
         assert_eq!(from, [AgentId::FIRST, AgentId(1)]);
+    }
+
+    /// View's own bookkeeping toward a session already gone is dropped
+    /// without a word, so the reason that session died stays on screen.
+    #[test]
+    fn housekeeping_for_a_session_already_gone_reports_nothing() {
+        let (worker, rx) = worker_with(missing_program_spec());
+
+        worker.dispatch_to(AgentId::FIRST, AiCommand::DiscardProposal { request_id: 4 });
+        worker.dispatch_to(
+            AgentId::FIRST,
+            AiCommand::FsWriteReply {
+                request_id: 5,
+                result: Ok(()),
+            },
+        );
+        // an idle agent's report is sent inside the dispatch, so an empty
+        // channel here is the whole of the answer
+        assert!(rx.try_recv().is_err(), "bookkeeping reported something");
+        worker.dispatch_to(AgentId::FIRST, AiCommand::Cancel);
+
+        let msg = next_msg(&rx);
+        assert!(
+            matches!(
+                &msg,
+                Msg::AiFrom { event: AiEvent::SessionCrashed { message }, .. }
+                    if message == "no active AI session for this command"
+            ),
+            "the first report is the person's own cancel, got {msg:?}"
+        );
+        assert!(worker.is_idle(AgentId::FIRST));
     }
 
     /// A command for an agent with nothing running reports against that

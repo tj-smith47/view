@@ -10,9 +10,10 @@
 use crate::events::UiEvent;
 use crate::grid::registry::{GridId, GLOBAL_GRID};
 use crate::model::Model;
-use crate::msg::{BufferHandle, Effect, RpcCall};
-use crate::native::ai_panel::{Refusal, ReviewSync};
-use crate::native::diff::BufTextChangedEvent;
+use crate::msg::{BufFormat, BufferHandle, Effect, Msg, RpcCall};
+use crate::native::ai_event::{AiCommand, PermissionOptionKind, PermissionOutcome};
+use crate::native::ai_panel::{DiffReviewState, Refusal, ReviewSync};
+use crate::native::diff::{BufTextChangedEvent, HunkStatus};
 
 /// Folds one reported buffer change into the open review's hunks, and
 /// nothing else. Work is O(open hunks) and allocation-free for an edit
@@ -35,6 +36,15 @@ pub(super) fn on_buf_text_changed(model: &mut Model, change: BufTextChangedEvent
     // say. See `DiffReviewState::presentation_stamp`.
     let before = review.presentation_stamp();
     review.apply_change(&change);
+    if review.moved_unseen() {
+        let generation = model.next_hidden_generation();
+        return model
+            .ai_panel_mut()
+            .pending_diff
+            .as_mut()
+            .map(|review| review.rebind_here(generation))
+            .unwrap_or_default();
+    }
     if review.presentation_stamp() == before {
         return Vec::new();
     }
@@ -129,18 +139,30 @@ pub(super) fn on_buf_detached(
 /// one when none existed); a successful bind answers the attach that
 /// follows it. `created` is diagnostic only (see [`crate::msg::RpcCall::LoadHidden`]'s
 /// own doc) and plays no part in this fold.
-pub(super) fn on_hidden_buffer_loaded(
+fn on_hidden_buffer_loaded(
     model: &mut Model,
     generation: u64,
     buf: Option<BufferHandle>,
     changedtick: u64,
+    (rows, format): (&[Vec<String>], BufFormat),
 ) -> Vec<Effect> {
     let target = model.ai_review_open_target;
     model.dirty = true;
     let Some(review) = model.ai_panel_mut().pending_diff.as_mut() else {
         return Vec::new();
     };
-    let mut effects = review.bind(generation, buf, changedtick);
+    let was_binding = review.sync == ReviewSync::Binding && review.generation == generation;
+    let read_back = was_binding && review.has_unconfirmed_write();
+    let mut effects = review.bind_with_format(generation, buf, changedtick, rows, format);
+    if was_binding && !review.lost().is_empty() {
+        return super::fleet::closing_reviews(model, lost_changes);
+    }
+    // a bind that found an unconfirmed last write in the buffer leaves
+    // nothing to decide; a review that bound with nothing to decide is
+    // shown, and ends on the person's next key
+    if read_back && review.sync == ReviewSync::Live && review.is_finished() {
+        return super::fleet::closing_reviews(model, finish);
+    }
     if review.sync == ReviewSync::Unbindable {
         // The one case inline review cannot serve: nvim gave the path no
         // buffer, so there is nowhere to draw the diff and nothing to
@@ -153,7 +175,123 @@ pub(super) fn on_hidden_buffer_loaded(
     // moment the file, the decision and the keys that answer it are all in
     // one place.
     effects.extend(review.show_effect(true, target));
+    let stale = (was_binding && review.all_stale()).then(|| (review.path.clone(), review.outside));
     take_panel_focus_off(model);
+    if let Some((path, outside)) = stale {
+        let shown = model.ai_panel().display_proposed(&path, outside);
+        effects.extend(model.engine.record_native_notice(
+            format!(
+                "{shown} changed since the agent proposed this, so none of its changes can be \
+                 applied. Reject them (<leader>hx) or leave the review (<leader>hq)"
+            ),
+            false,
+        ));
+    }
+    effects
+}
+
+/// The bind the open review owes, once the engine has started and no
+/// replay is running. Every bind goes through here: a review that has just
+/// opened, and one whose engine was replaced.
+pub(super) fn rebind_owed(model: &mut Model) -> Vec<Effect> {
+    // a replay's keys may still be reaching the window a review would show
+    // its file in, so the review binds once the replay is done
+    if model.reviews_wait_for_engine || model.dvr.has_replay() || model.dvr.draining() {
+        return Vec::new();
+    }
+    model
+        .ai_panel_mut()
+        .pending_diff
+        .as_mut()
+        .and_then(DiffReviewState::take_rebind)
+        .into_iter()
+        .collect()
+}
+
+/// Readies the agent reviews and file requests for an engine about to be
+/// replaced, returning what that owes the executor, which runs it on the
+/// engine being replaced: the open review's decoration, subscription and
+/// hold are let go there, and every file request it left unanswered is
+/// answered with an error. The open review binds again once the
+/// replacement has started and any branch replay is done; a queued or held
+/// one has bound nothing yet and binds when it opens.
+#[must_use]
+pub fn on_engine_replaced(model: &mut Model) -> Vec<Effect> {
+    let generation = model.next_hidden_generation();
+    model.reviews_wait_for_engine = true;
+    let mut effects = Vec::new();
+    if let Some(review) = model.ai_panel_mut().pending_diff.as_mut() {
+        effects.extend(review.close_effects());
+        review.unbind(generation);
+        model.dirty = true;
+    }
+    effects.extend(super::ai_fs::on_engine_replaced(model));
+    effects
+}
+
+/// Lets a review bind again now that the replacement engine has started.
+pub(super) fn note_engine_started(model: &mut Model) {
+    model.reviews_wait_for_engine = false;
+}
+
+/// A write whose answer was lost: the review says so and binds again, which
+/// reads from the buffer whether the write landed.
+fn on_buf_write_unconfirmed(model: &mut Model, buf: BufferHandle, generation: u64) -> Vec<Effect> {
+    let owns = model
+        .ai_panel()
+        .pending_diff
+        .as_ref()
+        .is_some_and(|review| review.write_unconfirmed(buf, generation));
+    if !owns {
+        return Vec::new();
+    }
+    let generation = model.next_hidden_generation();
+    model.dirty = true;
+    let panel = model.ai_panel_mut();
+    let Some(review) = panel.pending_diff.as_mut() else {
+        return Vec::new();
+    };
+    let mut effects = review.rebind_here(generation);
+    let (path, outside) = (review.path.clone(), review.outside);
+    let shown = panel.display_proposed(&path, outside);
+    effects.extend(model.engine.record_native_notice(
+        format!(
+            "The editor did not confirm a change written to {shown}, so the review is reading \
+             the file again"
+        ),
+        false,
+    ));
+    effects
+}
+
+/// Closes a review whose bind found accepted hunks gone from the buffer:
+/// an engine that came back without the text they wrote. The hunks left
+/// open would sit on rows those hunks shifted.
+fn lost_changes(model: &mut Model) -> Vec<Effect> {
+    let panel = model.ai_panel_mut();
+    let Some(review) = panel.pending_diff.take() else {
+        return Vec::new();
+    };
+    let numbers: Vec<String> = review
+        .lost()
+        .iter()
+        .map(|index| (index + 1).to_string())
+        .collect();
+    let notice = format!(
+        "{} no longer holds the changes accepted from this review (hunk {} of {}), so the \
+         review closed. Nothing more was written",
+        panel.display_proposed(&review.path, review.outside),
+        numbers.join(", "),
+        review.hunks.len()
+    );
+    super::fleet::record_review(model, review.agent(), notice);
+    note_accepted(model, &review);
+    let mut effects = review.close_effects();
+    if review.is_open() {
+        effects.push(super::ai::discard(review.agent(), review.request_id));
+    }
+    effects.extend(super::ai_fs::release_held_writes(model, &review.resolved));
+    effects.extend(promote_queued(model));
     effects
 }
 
@@ -164,19 +302,120 @@ fn unbindable(model: &mut Model) -> Vec<Effect> {
     let Some(review) = panel.pending_diff.take() else {
         return Vec::new();
     };
+    let written = if review
+        .hunks
+        .iter()
+        .any(|hunk| hunk.status == HunkStatus::Accepted)
+    {
+        "Nothing more was written"
+    } else {
+        "Nothing was written"
+    };
     let notice = format!(
-        "{} could not be opened: {}",
+        "{} could not be opened: {}. {written}",
         panel.display_proposed(&review.path, review.outside),
         ReviewSync::Unbindable.notice().unwrap_or_default()
     );
     super::fleet::record_review(model, review.agent(), notice);
+    note_accepted(model, &review);
     let mut effects: Vec<Effect> = review
         .close_effects()
         .into_iter()
         .chain(Some(super::ai::discard(review.agent(), review.request_id)))
         .collect();
+    effects.extend(super::ai_fs::release_held_writes(model, &review.resolved));
     effects.extend(promote_queued(model));
     effects
+}
+
+/// Ends the open review: its subscription and hold go, its outcome is
+/// recorded, a proposal left undecided is dropped at its agent, and the
+/// last review of a tool call's proposals answers that call's open
+/// permission request when none had a hunk accepted (see
+/// [`reject_permission`]). Writes the agent made to the path meanwhile are
+/// then let through, and the queued review opens.
+fn finish(model: &mut Model) -> Vec<Effect> {
+    let panel = model.ai_panel_mut();
+    let Some(review) = panel.pending_diff.take() else {
+        return Vec::new();
+    };
+    let outcome = review.outcome(&panel.cwd, panel.home.as_deref());
+    let mut effects = review.close_effects();
+    // Abandoned with decisions still owed, so the session forgets the
+    // proposal was ever raised: an agent restating the same diff later
+    // must reach the person again, and so is not deduplicated against it.
+    if review.is_open() {
+        effects.push(super::ai::discard(review.agent(), review.request_id));
+    }
+    super::fleet::record_review(model, review.agent(), outcome);
+    model.dirty = true;
+    effects.extend(reject_permission(model, &review));
+    effects.extend(super::ai_fs::release_held_writes(model, &review.resolved));
+    effects.extend(promote_queued(model));
+    effects
+}
+
+/// Remembers that `review` had a hunk accepted, for the permission answer
+/// its tool call's last review gives.
+fn note_accepted(model: &mut Model, review: &DiffReviewState) {
+    let accepted = review
+        .hunks
+        .iter()
+        .any(|hunk| hunk.status == HunkStatus::Accepted);
+    if accepted && !review.tool_call_id.is_empty() {
+        model
+            .fleet_mut()
+            .note_call_accepted(review.agent(), &review.tool_call_id);
+    }
+}
+
+/// The answer to the open permission request of the tool call `review`
+/// came on, once the last review of that call's proposals has closed and
+/// none of them had a hunk accepted: the request's reject-once option, or a
+/// cancel when it offered none. An accepted hunk answers nothing, since the
+/// agent's own write still asks.
+fn reject_permission(model: &mut Model, review: &DiffReviewState) -> Vec<Effect> {
+    if review.tool_call_id.is_empty() {
+        return Vec::new();
+    }
+    let agent = review.agent();
+    note_accepted(model, review);
+    if model.reviews_tool_call(agent, &review.tool_call_id) {
+        return Vec::new();
+    }
+    if model
+        .fleet_mut()
+        .take_call_accepted(agent, &review.tool_call_id)
+    {
+        return Vec::new();
+    }
+    let Model {
+        fleet, ai_panel, ..
+    } = model;
+    let Some(prompt) = fleet.conversation_mut(agent, ai_panel).and_then(|panel| {
+        panel
+            .pending_permission
+            .take_if(|prompt| prompt.tool_call_id == review.tool_call_id)
+    }) else {
+        return Vec::new();
+    };
+    let outcome = prompt
+        .options
+        .iter()
+        .find(|option| option.kind == PermissionOptionKind::RejectOnce)
+        .map_or(PermissionOutcome::Cancelled, |option| {
+            PermissionOutcome::Selected {
+                option_id: option.option_id.clone(),
+            }
+        });
+    model.dirty = true;
+    vec![Effect::AiTo {
+        agent,
+        command: AiCommand::AnswerPermission {
+            request_id: prompt.request_id,
+            outcome,
+        },
+    }]
 }
 
 /// Hands the keyboard back to the buffer the review is now drawn in. A
@@ -198,26 +437,64 @@ pub(super) fn take_panel_focus_off(model: &mut Model) {
 /// nvim applied a write. The tick it produced is what the next write
 /// names, so the accept after this one is not a race with the edit event
 /// still on its way here.
-pub(super) fn on_buf_write_applied(
+fn on_buf_write_applied(
     model: &mut Model,
     buf: BufferHandle,
     generation: u64,
     changedtick: u64,
 ) -> Vec<Effect> {
-    if let Some(review) = model.ai_panel_mut().pending_diff.as_mut() {
-        review.note_write_applied(buf, generation, changedtick);
+    let Some(review) = model.ai_panel_mut().pending_diff.as_mut() else {
+        return Vec::new();
+    };
+    review.note_write_applied(buf, generation, changedtick);
+    if review.is_finished() {
+        return super::fleet::closing_reviews(model, finish);
     }
     Vec::new()
+}
+
+/// Folds one hidden-buffer resolve's answer. One counter numbers every
+/// resolve this crate issues (see `Model::next_hidden_generation`), so
+/// exactly one of the two owners ever claims a given reply: the agent's
+/// filesystem requests answer first and hand the message on untouched
+/// when the generation is not one of theirs.
+pub(super) fn on_load_answer(model: &mut Model, msg: Msg) -> Vec<Effect> {
+    let Msg::HiddenBufferLoaded {
+        generation,
+        buf,
+        changedtick,
+        rows,
+        format,
+        ..
+    } = msg
+    else {
+        return Vec::new();
+    };
+    super::ai_fs::on_hidden_buffer_loaded(model, generation, buf, changedtick).unwrap_or_else(
+        || on_hidden_buffer_loaded(model, generation, buf, changedtick, (&rows, format)),
+    )
+}
+
+/// Folds nvim's answer to a review's write: applied, refused, or lost.
+pub(super) fn on_buf_write_answer(model: &mut Model, msg: Msg) -> Vec<Effect> {
+    match msg {
+        Msg::BufWriteRefused { buf, generation } => on_buf_write_refused(model, buf, generation),
+        Msg::BufWriteUnconfirmed { buf, generation } => {
+            on_buf_write_unconfirmed(model, buf, generation)
+        }
+        Msg::BufWriteApplied {
+            buf,
+            generation,
+            changedtick,
+        } => on_buf_write_applied(model, buf, generation, changedtick),
+        _ => Vec::new(),
+    }
 }
 
 /// nvim refused a write because the buffer had moved past the tick the
 /// review named. Nothing was written, so the hunks that write claimed go
 /// back to being decisions the user owes.
-pub(super) fn on_buf_write_refused(
-    model: &mut Model,
-    buf: BufferHandle,
-    generation: u64,
-) -> Vec<Effect> {
+fn on_buf_write_refused(model: &mut Model, buf: BufferHandle, generation: u64) -> Vec<Effect> {
     let target = model.ai_review_open_target;
     model.dirty = true;
     let Some(review) = model.ai_panel_mut().pending_diff.as_mut() else {
@@ -225,6 +502,9 @@ pub(super) fn on_buf_write_refused(
     };
     let before = review.presentation_stamp();
     review.note_write_refused(buf, generation);
+    if review.is_finished() {
+        return super::fleet::closing_reviews(model, finish);
+    }
     if review.presentation_stamp() == before {
         return Vec::new();
     }
@@ -294,22 +574,15 @@ fn decide(model: &mut Model, verb: &str) -> Vec<Effect> {
             Ok(Vec::new())
         }
         LEAVE => {
-            let closing = review.close_effects();
-            let outcome = review.outcome(&panel.cwd, panel.home.as_deref());
-            // Abandoned with decisions still owed, so the session forgets
-            // the proposal was ever raised: the user dismissed it unread,
-            // and an agent restating the same diff later must reach them
-            // again rather than be deduplicated against this one.
-            let abandoned = review
-                .is_open()
-                .then(|| super::ai::discard(review.agent(), review.request_id));
-            let agent = review.agent();
-            model.ai_panel_mut().pending_diff = None;
-            super::fleet::record_review(model, agent, outcome);
+            review.leaving = true;
+            let finished = review.is_finished();
             model.dirty = true;
-            let mut effects: Vec<Effect> = closing.into_iter().chain(abandoned).collect();
-            effects.extend(promote_queued(model));
-            return effects;
+            // a write still on the wire is answered first, so the outcome
+            // line says what reached the buffer
+            if finished {
+                return finish(model);
+            }
+            return Vec::new();
         }
         // unreachable: `VERBS` is checked above, and this match answers
         // every word in it
@@ -344,15 +617,9 @@ fn decide(model: &mut Model, verb: &str) -> Vec<Effect> {
         .ai_panel()
         .pending_diff
         .as_ref()
-        .is_some_and(|review| !review.is_open())
+        .is_some_and(DiffReviewState::is_finished)
     {
-        let panel = model.ai_panel_mut();
-        if let Some(finished) = panel.pending_diff.take() {
-            effects.extend(finished.close_effects());
-            let outcome = finished.outcome(&panel.cwd, panel.home.as_deref());
-            super::fleet::record_review(model, finished.agent(), outcome);
-        }
-        effects.extend(promote_queued(model));
+        effects.extend(finish(model));
     } else if let Some(review) = model.ai_panel().pending_diff.as_ref() {
         // Still open, so what is drawn in the buffer no longer matches
         // what the review holds. `focus` follows the gesture: a jump is
@@ -406,8 +673,9 @@ pub(super) const VERBS: [&str; 8] = [
 /// Opens the proposal that was waiting behind the review that just ended,
 /// if there is one, and says in the transcript that it has the floor now.
 ///
-/// A queued proposal binds here rather than when it arrived: nothing is
-/// subscribed to a buffer whose review is not the one on screen. It
+/// A queued proposal opens here rather than when it arrived, and binds
+/// through [`rebind_owed`]: nothing is subscribed to a buffer whose review
+/// is not the one on screen. It
 /// announces itself because the review it was waiting behind has just
 /// disappeared out of the buffer the user was looking at, and the next one
 /// decorates a different file -- without a line saying so, the jump reads
@@ -420,13 +688,12 @@ fn promote_queued(model: &mut Model) -> Vec<Effect> {
     let Some(queued) = panel.pending_diff_next.take() else {
         return Vec::new();
     };
-    let effects = vec![queued.bind_effect()];
     let shown = panel.display_proposed(&queued.path, queued.outside);
     let agent = queued.agent();
-    panel.pending_diff = Some(queued);
+    panel.pending_diff = Some(queued.waiting());
     super::fleet::record_review(model, agent, format!("now reviewing {shown}"));
     model.dirty = true;
-    effects
+    Vec::new()
 }
 
 /// What the user is told when a verb is refused. Names the state that

@@ -336,7 +336,22 @@ impl ReviewDriver {
             )));
         }
         let mut review = DiffReviewState::new(1, PathBuf::from(REVIEW_PATH), GENERATION, hunks);
-        let _ = review.bind(GENERATION, Some(BufferHandle(buf)), changedtick);
+        // the rows the bind reply would carry, read from the same text
+        let old_rows: Vec<String> = old.split('\n').map(str::to_string).collect();
+        let rows: Vec<Vec<String>> = match review.bind_effect() {
+            Effect::Rpc(RpcCall::LoadHidden { rows, .. }) => rows
+                .iter()
+                .map(|&(start, end)| {
+                    let end = (end as usize).min(old_rows.len());
+                    old_rows
+                        .get((start as usize).min(end)..end)
+                        .unwrap_or_default()
+                        .to_vec()
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let _ = review.bind(GENERATION, Some(BufferHandle(buf)), changedtick, &rows);
         self.review = Some(review);
         Ok(())
     }
@@ -381,6 +396,18 @@ impl ReviewDriver {
         session: &mut EngineSession,
         text: &'static str,
     ) -> Result<(), OracleError> {
+        // an agent's write is refused over unsaved text and over a file
+        // changed on disk, and this buffer holds typed text under a name an
+        // earlier run may have written. Clearing both sets up a buffer
+        // production would refuse to write into, so the case shows how a
+        // review folds an agent's write that lands mid-review, and says
+        // nothing about when such a write is allowed. Blocking calls, so
+        // both land before the write
+        session
+            .engine
+            .handle
+            .command("call delete(expand('%:p'))")?;
+        session.engine.handle.command("setlocal nomodified")?;
         let buf = probe_u64(session, "bufnr('%')")?;
         let changedtick = probe_u64(session, "b:changedtick")?;
         let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
@@ -389,7 +416,7 @@ impl ReviewDriver {
             BufferHandle(buf),
             &lines,
             true,
-            changedtick,
+            Some(changedtick),
         )?;
         let now = session.eval_str(BUFFER_TEXT_EXPR)?;
         if now != text {

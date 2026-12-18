@@ -930,9 +930,13 @@ fn a_parked_agents_queued_review_lists_it_as_waiting() {
             agent: AgentId::FIRST,
             event: crate::native::ai_event::AiEvent::DiffProposed {
                 request_id: 7,
-                path: std::path::PathBuf::from("/w/queued.rs"),
-                old_text: Some("a\n".to_string()),
-                new_text: "b\n".to_string(),
+                path: std::path::PathBuf::from("/w/queued.rs").into(),
+                resolved: std::path::Path::new("/w/queued.rs").into(),
+                tool_call_id: "".into(),
+                hunks: crate::native::diff::hunk::diff(
+                    Option::<String>::as_deref(&Some("a\n".to_string())),
+                    "b\n",
+                ),
                 outside: false,
             },
         },
@@ -1365,9 +1369,13 @@ fn proposed(agent: AgentId, request_id: u64, path: &str) -> Msg {
         agent,
         AiEvent::DiffProposed {
             request_id,
-            path: std::path::PathBuf::from(path),
-            old_text: Some("a\n".to_string()),
-            new_text: "b\n".to_string(),
+            path: std::path::PathBuf::from(path).into(),
+            resolved: std::path::Path::new(path).into(),
+            tool_call_id: "".into(),
+            hunks: crate::native::diff::hunk::diff(
+                Option::<String>::as_deref(&Some("a\n".to_string())),
+                "b\n",
+            ),
             outside: false,
         },
     )
@@ -1460,7 +1468,24 @@ fn a_held_proposal_opens_when_a_review_closes_with_its_agent_in_front() {
         let _ = reach(&mut m, AgentId::FIRST);
         let edge = listed_row(&m, AgentId::FIRST).edge;
 
-        let effects = update(&mut m, review_msg(verb));
+        let mut effects = update(&mut m, review_msg(verb));
+        // an accept closes the review once nvim confirms the write
+        let written = effects.iter().find_map(|effect| match effect {
+            Effect::Rpc(RpcCall::BufSetText {
+                buf, generation, ..
+            }) => Some((*buf, *generation)),
+            _ => None,
+        });
+        if let Some((buf, generation)) = written {
+            effects.extend(update(
+                &mut m,
+                Msg::BufWriteApplied {
+                    buf,
+                    generation,
+                    changedtick: 99,
+                },
+            ));
+        }
 
         assert_eq!(queued(&m), Some((AgentId::FIRST, 4)), "{verb}: {effects:?}");
         waits_on_held(&m, AgentId::FIRST);

@@ -11,6 +11,7 @@ pub(crate) mod fs;
 mod locations;
 mod permission;
 pub(crate) mod session;
+mod stderr_tail;
 pub(crate) mod wire;
 
 pub use driver::PROTOCOL_VERSION;

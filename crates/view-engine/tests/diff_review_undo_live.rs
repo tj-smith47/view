@@ -116,7 +116,8 @@ fn undo(engine: &Engine) {
 /// Binds the review to `buf` and carries out the attach it answers with, so
 /// the edit events the tests fold have a subscription to arrive on.
 fn bind(engine: &Engine, review: &mut DiffReviewState, buf: u64) {
-    let effects = review.bind(7, Some(BufferHandle(buf)), changedtick(engine, buf));
+    let rows = review.proposed_rows();
+    let effects = review.bind(7, Some(BufferHandle(buf)), changedtick(engine, buf), &rows);
     let Some(Effect::Rpc(RpcCall::BufAttach { buf: attach, .. })) = effects.first() else {
         panic!("binding answers the attach, got {effects:?}")
     };

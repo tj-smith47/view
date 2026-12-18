@@ -543,3 +543,24 @@ a hidden buffer. It buys a refusal set that does not vary by which host the
 agent runs on; an ACP `path` string crosses process (and potentially machine)
 boundaries, so a rule keyed to *this* build's separator would refuse different
 spellings on either side of the wire.
+
+## 22. The reply reads back the row spans it was asked for
+
+A second argument lists `[start, end)` row spans, and the reply's `rows` holds
+the buffer's lines over each, read at the tick the reply names. A span past the
+end of the buffer reads what is there. With no spans, `rows` is empty:
+
+```
+file 'a\nb\nc\n'
+LOAD_HIDDEN_CHUNK(path, {{0, 2}, {1, 9}, {5, 6}})
+  -> { buf = 2, created = true, changedtick = 2,
+       rows = { {'a', 'b'}, {'b', 'c'}, {} } }
+LOAD_HIDDEN_CHUNK(path, {{0, 2}, {1, 9}, {5, 6}})
+  -> { buf = 2, created = false, changedtick = 2,
+       rows = { {'a', 'b'}, {'b', 'c'}, {} } }
+```
+
+A review sends the rows each hunk was computed against, so it learns whether
+the buffer still holds them in the same request that binds it.
+`crates/view-engine/tests/hidden_buffer_live.rs` reruns this on the pinned
+engine.
