@@ -81,6 +81,15 @@ use rows::run_cell;
 mod replicates;
 use replicates::measure_pass;
 
+// Cell selection and the class line, split out for headroom under the
+// god-file ceiling.
+#[path = "bench/selection.rs"]
+mod selection;
+
+#[cfg(test)]
+#[path = "bench/doc_invocations.rs"]
+mod doc_invocations;
+
 use view_bench::session::{NvimSpec, SpawnSpec, ViewSpec};
 use view_harness::baselines::{self, CellId, CellMetrics};
 use view_harness::budgets;
@@ -216,8 +225,14 @@ struct Cli {
     /// refused rather than gated against incomparable numbers. A
     /// "controlled-" name prefix opts the class into tail-metric gating
     /// (ratio_p99, paired-delta p99); any other name records tails without
-    /// gating them
-    #[arg(long, required_unless_present = "list", default_value = "")]
+    /// gating them. Read from the CLASS environment variable where the
+    /// flag is not given
+    #[arg(
+        long,
+        env = "CLASS",
+        required_unless_present = "list",
+        default_value = ""
+    )]
     class: String,
     /// Record measured values into `baselines/<class>.toml`
     #[arg(long, conflicts_with = "gate")]
@@ -276,6 +291,17 @@ struct Cli {
     /// and replaced rather than folded into the band
     #[arg(long, default_value_t = MAX_CAMPAIGN_LOAD, requires = "campaign")]
     max_load: f64,
+}
+
+/// Refuses a class this host cannot measure under, naming where the class
+/// came from: `--class`, or the `CLASS` environment variable standing in
+/// for it.
+fn require_class(class: &str, matches: &clap::ArgMatches) -> Result<()> {
+    let source = match matches.value_source("class") {
+        Some(clap::parser::ValueSource::EnvVariable) => "the CLASS environment variable",
+        _ => "--class",
+    };
+    baselines::require_host_platform(class).with_context(|| format!("the class named by {source}"))
 }
 
 /// Where one machine class's baselines live, inside the repo so recorded
@@ -884,7 +910,13 @@ fn main() -> Result<()> {
     // and the per-platform metric names inside it, so a class from
     // another platform can only ever produce a verdict about numbers
     // this host does not measure
-    baselines::require_host_platform(&cli.class)?;
+    require_class(&cli.class, &matches)?;
+    let class_line = selection::class_line(
+        &cli.class,
+        matches.value_source("class"),
+        std::env::var("CLASS").ok().as_deref(),
+    );
+    println!("{class_line}");
 
     let pin = current_engine_pin()?;
     let nvim_bin = cli
@@ -928,73 +960,7 @@ fn main() -> Result<()> {
     let controlled = baselines::is_controlled_class(&cli.class);
 
     let under_gha = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
-    let mut skipped: Vec<CellId> = Vec::new();
-    let cells: Vec<CellId> = if cli.all {
-        let mut selected = Vec::new();
-        for &(scenario, fixture) in MATRIX {
-            let blocked = platform_block(scenario)
-                .map(ToOwned::to_owned)
-                .or_else(|| class_block(scenario, &cli.class));
-            if let Some(reason) = blocked {
-                for line in skip_announcements(scenario, fixture, &reason, under_gha) {
-                    println!("{line}");
-                }
-                skipped.push(CellId::new(scenario, fixture));
-            } else {
-                selected.push(CellId::new(scenario, fixture));
-            }
-        }
-        selected
-    } else {
-        let scenario = cli
-            .scenario
-            .clone()
-            .context("--scenario is required unless --all is given")?;
-        let fixture = cli
-            .fixture
-            .clone()
-            .context("--fixture is required unless --all is given")?;
-        let cell_named = |cells: &[(&str, &str)]| {
-            cells
-                .iter()
-                .any(|(s, f)| *s == scenario.as_str() && *f == fixture.as_str())
-        };
-        if !cell_named(MATRIX) && !cell_named(DIAGNOSTIC_MATRIX) {
-            bail!(
-                "no matrix cell {scenario}/{fixture}; cells: {}",
-                MATRIX
-                    .iter()
-                    .chain(DIAGNOSTIC_MATRIX)
-                    .map(|(s, f)| format!("{s}/{f}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-        }
-        if cell_named(DIAGNOSTIC_MATRIX) && (cli.record || cli.gate || cli.campaign.is_some()) {
-            bail!(
-                "{scenario}/{fixture} is a report-only diagnostic cell: it decomposes another \
-                 row and holds no bar of its own, so it can be neither recorded nor gated, \
-                 and a campaign over it would propose a seat for a bar that does not exist"
-            );
-        }
-        if let Some(reason) = platform_block(&scenario) {
-            bail!("{scenario}/{fixture} cannot run on this platform: {reason}");
-        }
-        // named by hand rather than by --all, so this is a refusal rather
-        // than a skip: a run that asked for one cell and silently measured
-        // nothing reports success having done no work
-        if cli.record || cli.gate || cli.campaign.is_some() {
-            if let Some(reason) = class_block(&scenario, &cli.class) {
-                bail!("{scenario}/{fixture} cannot be recorded or gated on this class: {reason}");
-            }
-        }
-        vec![CellId { scenario, fixture }]
-    };
-
-    // before any measurement, for the same reason the class and the
-    // baseline path are resolved early: a binary the selected rows would
-    // never have read is a run whose numbers describe a different build
-    require_named_bins_reach_their_rows(&cli, &cells)?;
+    let (cells, skipped) = selection::select_cells(&cli, platform_block, under_gha)?;
 
     let protocol = Protocol {
         samples: cli.samples,
@@ -1200,6 +1166,7 @@ fn main() -> Result<()> {
         for line in report.info {
             println!("{line}");
         }
+        println!("{class_line}");
         for line in &report.alerts {
             eprintln!("{line}");
         }
@@ -2133,14 +2100,14 @@ mod tests {
         }
     }
 
-    /// `--list` stands alone, and every other run still names its class:
-    /// the empty default exists only so the listing parses. A flag beside
-    /// `--list` is refused by name.
+    /// `--list` stands alone: the empty default exists only so the listing
+    /// parses. A flag beside `--list` is refused by name. That every other
+    /// run still names its class reads the environment, so
+    /// `doc_invocations` holds it in a run of its own.
     #[test]
     fn list_needs_no_class_and_a_run_still_does() {
         use clap::{CommandFactory as _, Parser as _};
         assert!(Cli::try_parse_from(["bench", "--list"]).is_ok_and(|cli| cli.list));
-        assert!(Cli::try_parse_from(["bench", "--all"]).is_err());
         let refusal = |args: &[&str]| {
             let matches = Cli::command().try_get_matches_from(args).unwrap();
             rows::listing_refusal(&matches)

@@ -5,7 +5,7 @@
 # copies of the same binary reported as a difference.
 #
 #   bash scripts/ab-build.sh <before-ref> <after-ref> [-- extra cargo args]
-#   VIEW_BIN=~/.cache/view-ab/before/target/release/view task bench -- ...
+#   task bench -- ... --view-bin ~/.cache/view-ab/before/target/release/view
 #
 # Two target directories, not one. A pair built from two source trees at
 # different paths through a single target dir came out byte-identical once:

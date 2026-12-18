@@ -376,7 +376,7 @@ The four session cells add ~3 min on top of that, both legs.
 
 Under the committed 15-plugin lazy.nvim fixture, the same standard workload,
 recorded diagnostically and outside the CI gate
-(`task bench -- --scenario memory --fixture heavy`):
+(`task bench -- --scenario memory --fixture heavy --class dev-linux`):
 
 | reading | PSS |
 |---|---|
@@ -460,8 +460,10 @@ revisions is built by `scripts/ab-build.sh`:
 $ bash scripts/ab-build.sh 6ed8bc9 f63f7d0
 before: ~/.cache/view-ab/before/target/release/view
 after:  ~/.cache/view-ab/after/target/release/view
-$ VIEW_BIN=~/.cache/view-ab/before/target/release/view task bench -- \
-      --scenario echo --fixture minimal
+$ task bench -- --scenario scroll --fixture minimal --class dev-linux \
+      --view-bin ~/.cache/view-ab/before/target/release/view
+$ task bench -- --scenario scroll --fixture minimal --class dev-linux \
+      --view-bin ~/.cache/view-ab/after/target/release/view
 ```
 
 Each side is exported with `git archive` into its own tree and built with
@@ -489,10 +491,12 @@ against the design spec's own budget as well as the last recorded value.
 A machine's class is declared by whoever runs it:
 `CLASS=controlled-linux task bench` (and the same word on `task perf-audit` and
 `task acceptance`) says this host is quiet enough for the tail metrics and the
-controlled-only budget rows. Undeclared, a host is `dev-<platform>`, and the
-acceptance legs whose bound is armed on a controlled class alone (today the
-RTT-injection proof, `scripts/acceptance/remote-rtt.sh`) announce a skip and
-pass, since no bar was recorded for them.
+controlled-only budget rows. `task bench` refuses a run that declares no
+class. Undeclared, `task acceptance` takes a host as `dev-<platform>` and
+`task perf-audit` takes it as `dev-linux`. The acceptance legs whose bound is
+armed on a controlled class alone (today the RTT-injection proof,
+`scripts/acceptance/remote-rtt.sh`) announce a skip and pass, since no bar was
+recorded for them.
 
 Where a metric does not yet meet its spec budget, it is listed in
 `crates/view-bench/budgets.toml` with the value it was accepted at and a
