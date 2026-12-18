@@ -46,6 +46,17 @@ fn kitty_answers(picture: &Path) -> Vec<Vec<u8>> {
     .collect()
 }
 
+/// The answers of a terminal that keeps 256 colours and draws the box
+/// glyph two cells wide: `docs/terminal-probe-wire-capture.md` section E's
+/// column-3 report and fence, behind a colour readback answered with a
+/// 256-colour background.
+fn quantizing_answers(_picture: &Path) -> Vec<Vec<u8>> {
+    [&b"\x1bP1$r0;48;5;17m\x1b\\"[..], b"\x1b[1;3R", b"\x1b[?62c"]
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
 /// The answers a terminal gives the probe in batch order, read off the
 /// file at the path it is handed when it reaches the temporary-file query.
 type Answers = fn(&Path) -> Vec<Vec<u8>>;
@@ -120,11 +131,14 @@ fn session_caps(answers: Answers, hints: &EnvHints, in_time: usize) -> TermCaps 
 
 /// Every split of a terminal's answers between the probe's window and the
 /// input path ends on the capabilities all of them in time give: kitty's
-/// yes to every question, the medium of a live frame included.
+/// yes to every question, the medium of a live frame included, and a
+/// terminal's no to colour and box drawing that the environment had
+/// claimed.
 ///
 /// Disconfirm: the settle removing the temporary-file query's picture
 /// while its answer is still owed fails kitty's splits at or before that
-/// answer, on `picture_files`.
+/// answer, on `picture_files`; a late no read as no answer fails the
+/// quantizing terminal's first split, on `truecolor` and `unicode_boxes`.
 #[test]
 fn every_answer_given_late_ends_where_it_ends_in_time() {
     let claimed = EnvHints {
@@ -132,9 +146,14 @@ fn every_answer_given_late_ends_where_it_ends_in_time() {
         locale: Some("en_US.UTF-8".to_owned()),
         ..EnvHints::default()
     };
-    let terminals: [(&str, Answers, EnvHints); 2] = [
+    let terminals: [(&str, Answers, EnvHints); 3] = [
         ("kitty", kitty_answers, EnvHints::default()),
-        ("kitty under claiming hints", kitty_answers, claimed),
+        ("kitty under claiming hints", kitty_answers, claimed.clone()),
+        (
+            "a quantizing screen under claiming hints",
+            quantizing_answers,
+            claimed,
+        ),
     ];
     for (label, answers, hints) in terminals {
         let count = answers(Path::new("")).len();
@@ -151,6 +170,11 @@ fn every_answer_given_late_ends_where_it_ends_in_time() {
     assert!(
         kitty.kitty_graphics && kitty.picture_files && kitty.kitty_kbd && kitty.sync,
         "the in-time arm resolves kitty: {kitty:?}"
+    );
+    let quantizing = session_caps(quantizing_answers, &EnvHints::default(), 3);
+    assert!(
+        !quantizing.truecolor && !quantizing.unicode_boxes,
+        "the in-time arm resolves the screen's no: {quantizing:?}"
     );
 }
 

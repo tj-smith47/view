@@ -65,7 +65,7 @@ fn a_reply_arriving_after_the_probe_gave_up_never_reaches_the_engine() {
     assert!(
         matches!(
             drained.as_slice(),
-            [Msg::CapsUpgraded(caps), Msg::Key(key)]
+            [Msg::CapsAnsweredLate(caps), Msg::Key(key)]
                 if *caps == TermCaps::from_probe(true, true, true) && key.notation == "a"
         ),
         "the burst must leave the key path carrying one keystroke and no \

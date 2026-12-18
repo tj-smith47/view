@@ -86,7 +86,7 @@ fn the_head_of_an_answer_still_arriving_at_the_settle_crosses_the_handover() {
     let mut after = Vec::new();
     input.drain(&size, |msg| after.push(msg));
     assert!(
-        matches!(after.as_slice(), [Msg::CapsUpgraded(caps)] if caps.sync),
+        matches!(after.as_slice(), [Msg::CapsAnsweredLate(caps)] if caps.sync),
         "the tail must complete the answer the probe half-heard, reaching the \
          session as the capability it reports rather than as `1`, `$`, `y`: \
          {after:?}"

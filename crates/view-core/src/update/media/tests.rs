@@ -333,7 +333,7 @@ fn a_caps_upgrade_keeps_the_cell_size() {
     let mut m = model(MediaMode::Pane, true);
     m.caps = m.caps.with_cell_px(Some((9, 19)));
     let upgraded = crate::model::TermCaps::from_probe(true, true, true).with_kitty_graphics(true);
-    let _ = update(&mut m, Msg::CapsUpgraded(upgraded));
+    let _ = update(&mut m, Msg::CapsAnsweredLate(upgraded));
     assert!(m.caps.kitty_graphics);
     assert_eq!(m.caps.cell_px, Some((9, 19)));
 }

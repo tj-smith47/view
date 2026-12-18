@@ -67,7 +67,7 @@ fn a_keystroke_ahead_of_a_split_reply_does_not_hand_the_rest_of_it_to_crossterm(
     let mut after = Vec::new();
     input.drain(&size, |msg| after.push(msg));
     assert!(
-        matches!(after.as_slice(), [Msg::CapsUpgraded(caps)] if caps.sync),
+        matches!(after.as_slice(), [Msg::CapsAnsweredLate(caps)] if caps.sync),
         "the tail of the split reply must complete the answer -- reaching the \
          session as the capability it reports, never decoded into `;`, `1`, \
          `$` and `y` keystrokes: {after:?}"

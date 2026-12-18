@@ -471,7 +471,8 @@ struct LateReplyGuard {
     /// question rather than being a keypress that looks like one.
     ///
     /// Inherited from the probe and cleared for good by the first CPR any
-    /// sweep consumes, because `scan_replies` starts over on a buffer this
+    /// sweep consumes or by the terminal's own fence, behind which no CPR
+    /// answer can come, because `scan_replies` starts over on a buffer this
     /// guard drains between sweeps and would otherwise re-ask a question
     /// already answered on every read for the rest of the cap. `\x1b[1;2R`
     /// is tmux's `Shift-F3`; once the answer is in, those six bytes are the
@@ -689,10 +690,10 @@ impl InputSource {
     /// (`scan_replies`). A run that completes
     /// one is the terminal's: its bytes are kept off the key path, and what
     /// it answered is folded into `settled` and handed to the loop as
-    /// [`Msg::CapsUpgraded`] whenever
+    /// [`Msg::CapsAnsweredLate`] whenever
     /// that changes the session's capabilities. This is what lets the probe
     /// stop waiting: the answer it would have blocked the first frame for
-    /// arrives here instead, and upgrades a session that is already
+    /// arrives here instead, and revises a session that is already
     /// editable. A run that is still a live
     /// prefix of one waits for the read that finishes it, and so does a
     /// keypress whose own sequence is half arrived, whether or not the
@@ -783,7 +784,7 @@ impl InputSource {
             caps: outcome.caps,
             fence_owed: !outcome.fence_seen,
             fence_proxied: outcome.fence_from_conpty,
-            cpr_wanted: !outcome.cpr_seen,
+            cpr_wanted: !outcome.cpr_seen && !(outcome.fence_seen && !outcome.fence_from_conpty),
             pictures_refused: outcome.pictures_refused,
             asked_through_tmux: outcome.asked_through_tmux,
             owed_picture: outcome.owed_picture.clone(),
@@ -842,7 +843,7 @@ impl InputSource {
 
     /// Reads whatever the terminal still owes the capability probe,
     /// keeping its bytes off the key path and its answer as a capability
-    /// upgrade. A no-op unless armed, which is the
+    /// revision. A no-op unless armed, which is the
     /// whole cost on every session whose terminal answered the fence.
     fn sweep_late_replies(&mut self) {
         let Some(mut guard) = self.guard.take() else {
@@ -902,18 +903,18 @@ impl InputSource {
         let mut replies = crate::tiers::scan_replies(&guard.buf, guard.cpr_wanted);
         // a question answered stays answered, whichever sweep answered it:
         // the buffer is drained below, so nothing else remembers
-        guard.cpr_wanted &= replies.unicode_boxes.is_none();
+        guard.cpr_wanted &= replies.unicode_boxes.is_none() && !replies.all_answered();
         // the same for the terminal's name: a later sweep's graphics `OK`
         // is decided by the name an earlier one read
         guard.pictures_refused = replies.pictures_refused(guard.pictures_refused);
         // the answer's payload, not only its bytes: this is the whole
         // reason the probe may hand the terminal over before the fence --
         // what it would have waited for is recognized here instead, and
-        // reaches the loop as the one message that upgrades the tier
+        // reaches the loop as the one message that revises the tier
         let upgraded = replies.upgraded(guard.caps, guard.pictures_refused);
         if upgraded != guard.caps {
             guard.caps = upgraded;
-            self.guard_msgs.push_back(Msg::CapsUpgraded(upgraded));
+            self.guard_msgs.push_back(Msg::CapsAnsweredLate(upgraded));
         }
         if lapsed > 0
             && replies.residue.starts_with(&guard.buf[..lapsed])

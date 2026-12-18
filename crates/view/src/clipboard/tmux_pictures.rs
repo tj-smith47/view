@@ -166,7 +166,7 @@ fn reads_again(msg: &Msg, caps: &TermCaps) -> bool {
         Msg::FocusGained | Msg::Resized { .. } => caps.tmux.answered,
         // the read at launch can find the terminal before tmux has its
         // name, and nothing reads again while no picture draws
-        Msg::CapsUpgraded(upgraded) => upgraded.tmux.answered && !caps.tmux.answered,
+        Msg::CapsAnsweredLate(upgraded) => upgraded.tmux.answered && !caps.tmux.answered,
         _ => false,
     }
 }
@@ -289,12 +289,15 @@ mod tests {
     fn a_graphics_answer_through_tmux_that_comes_after_launch_is_followed_by_a_read() {
         let unanswered = TermCaps::default();
         let answered = unanswered.with_tmux(true, false);
-        assert!(reads_again(&Msg::CapsUpgraded(answered), &unanswered));
+        assert!(reads_again(&Msg::CapsAnsweredLate(answered), &unanswered));
         assert!(
-            !reads_again(&Msg::CapsUpgraded(answered), &answered),
+            !reads_again(&Msg::CapsAnsweredLate(answered), &answered),
             "an upgrade of something else read tmux again"
         );
-        assert!(!reads_again(&Msg::CapsUpgraded(unanswered), &unanswered));
+        assert!(!reads_again(
+            &Msg::CapsAnsweredLate(unanswered),
+            &unanswered
+        ));
         for msg in [
             Msg::FocusGained,
             Msg::Resized {

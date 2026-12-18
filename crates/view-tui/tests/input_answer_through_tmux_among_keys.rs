@@ -74,7 +74,7 @@ fn pass(input: &mut InputSource) -> Vec<String> {
         .map(|msg| match msg {
             Msg::Key(key) => key.notation,
             Msg::Paste(text) => format!("paste {text:?}"),
-            Msg::CapsUpgraded(caps) => format!(
+            Msg::CapsAnsweredLate(caps) => format!(
                 "upgrade answered={} placeholders={}",
                 caps.tmux.answered, caps.tmux.placeholders
             ),

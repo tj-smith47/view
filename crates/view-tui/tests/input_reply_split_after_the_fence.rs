@@ -75,7 +75,7 @@ fn a_tail_left_behind_an_answered_fence_still_arms_the_guard() {
     let mut after = Vec::new();
     input.drain(&size, |msg| after.push(msg));
     assert!(
-        matches!(after.as_slice(), [Msg::CapsUpgraded(caps)] if caps.sync),
+        matches!(after.as_slice(), [Msg::CapsAnsweredLate(caps)] if caps.sync),
         "a fence that arrived is not permission to drop what is still \
          arriving behind it: the tail must complete the answer rather than \
          reach the parser as `1`, `$`, `y`: {after:?}"

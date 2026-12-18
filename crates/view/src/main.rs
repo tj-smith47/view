@@ -1323,7 +1323,7 @@ fn start() -> Result<()> {
     };
     // what the probe's first window resolved, and what every frame is
     // painted at until the terminal says otherwise: a terminal slower than
-    // that window revises this upward through `Msg::CapsUpgraded`, on
+    // that window revises this through `Msg::CapsAnsweredLate`, on
     // whatever frame its answer reaches the input path
     model.caps = term.caps().with_cell_px(view_tui::terminal::cell_pixels());
     // opts into startup's shell frame (a themed statusline bar over an
@@ -1530,7 +1530,7 @@ fn start() -> Result<()> {
     // outcome whole rather than from fields picked out here: a missing
     // fence, a reply cut in half by the settle, a box-glyph question the
     // probe already had answered. Whatever the terminal does answer reaches
-    // the loop as `Msg::CapsUpgraded` rather than being waited for.
+    // the loop as `Msg::CapsAnsweredLate` rather than being waited for.
     #[cfg(unix)]
     let mut input_source = view_tui::input::InputSource::open_after_probe(&probe)
         .context("failed to open the pollable terminal input handle")?;

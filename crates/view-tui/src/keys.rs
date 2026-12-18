@@ -291,7 +291,7 @@ fn answer_through_tmux(run: &[u8], caps: &mut TermCaps, msgs: &mut Vec<Msg>) -> 
             let upgraded = crate::tiers::tmux_answer_upgraded(&run[..len], *caps);
             if upgraded != *caps {
                 *caps = upgraded;
-                msgs.push(Msg::CapsUpgraded(upgraded));
+                msgs.push(Msg::CapsAnsweredLate(upgraded));
             }
             AtEscape::Past(len)
         }
@@ -3141,7 +3141,7 @@ mod tests {
             .map(|msg| match msg {
                 Msg::Key(key) => key.notation,
                 Msg::Paste(_) => "paste".to_string(),
-                Msg::CapsUpgraded(caps) if caps.tmux.answered => "upgrade".to_string(),
+                Msg::CapsAnsweredLate(caps) if caps.tmux.answered => "upgrade".to_string(),
                 other => format!("{other:?}"),
             })
             .collect();

@@ -893,7 +893,7 @@ impl PreAttach {
             // last `caps tier=` line is the session's record of what it
             // settled at, and a reader cannot be asked to know which side
             // of the attach the answer happened to land on.
-            Msg::CapsUpgraded(caps) => {
+            Msg::CapsAnsweredLate(caps) => {
                 crate::vlog::log_msg(&msg);
                 model.caps = caps
                     .with_cell_px(model.caps.cell_px.or(caps.cell_px))
@@ -1466,7 +1466,7 @@ mod tests {
     fn a_capability_answer_inside_the_attach_window_still_reaches_the_model() {
         let (tx, rx) = std::sync::mpsc::sync_channel(MSG_CHANNEL_CAPACITY);
         let full = view_core::model::TermCaps::from_probe(true, true, true);
-        tx.send(Msg::CapsUpgraded(full)).unwrap();
+        tx.send(Msg::CapsAnsweredLate(full)).unwrap();
         tx.send(Msg::EngineReady).unwrap();
 
         let mut model = Model::with_term_size(80, 24);

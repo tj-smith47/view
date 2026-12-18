@@ -1,6 +1,6 @@
 //! Live-nvim proof of `REGISTER_MAPPINGS_CHUNK`'s restore-then-set contract
 //! across two runs: a second `register_mappings` call is what a
-//! `Stage::CapsUpgraded`/`Stage::ProfileFlip` reissue sends
+//! `Stage::CapsAnsweredLate`/`Stage::ProfileFlip` reissue sends
 //! (`crates/view/src/native.rs`'s `reissue_mappings`), and only a live nvim
 //! can say what `maparg` reads after it.
 //!

@@ -244,7 +244,7 @@ pub fn log_msg(msg: &view_core::msg::Msg) {
         // the second `caps tier=` line a session can write, and the one that
         // records what it settled on: the line at startup states only what
         // the probe had heard before it handed the terminal over
-        Msg::CapsUpgraded(caps) => {
+        Msg::CapsAnsweredLate(caps) => {
             log_with("startup", || {
                 format!(
                     "caps tier={:?} {} answered late",

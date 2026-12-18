@@ -81,7 +81,7 @@ fn an_answer_through_tmux_after_the_guard_upgrades_the_session_and_types_nothing
     assert!(
         matches!(
             msgs.as_slice(),
-            [Msg::CapsUpgraded(caps), Msg::Key(key)]
+            [Msg::CapsAnsweredLate(caps), Msg::Key(key)]
                 if caps.tmux.answered && !caps.tmux.placeholders && key.notation == "a"
         ),
         "{msgs:?}"
@@ -98,7 +98,7 @@ fn an_answer_through_tmux_after_the_guard_upgrades_the_session_and_types_nothing
     assert!(
         matches!(
             msgs.as_slice(),
-            [Msg::CapsUpgraded(caps)] if caps.tmux.answered && caps.tmux.placeholders
+            [Msg::CapsAnsweredLate(caps)] if caps.tmux.answered && caps.tmux.placeholders
         ),
         "{msgs:?}"
     );

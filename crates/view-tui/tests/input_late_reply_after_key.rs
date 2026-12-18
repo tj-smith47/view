@@ -60,7 +60,7 @@ fn a_reply_that_lands_whole_after_the_first_keystroke_still_answers_the_probe() 
     let mut after = Vec::new();
     input.drain(&size, |msg| after.push(msg));
     assert!(
-        matches!(after.as_slice(), [Msg::CapsUpgraded(caps)] if caps.sync),
+        matches!(after.as_slice(), [Msg::CapsAnsweredLate(caps)] if caps.sync),
         "a keystroke ahead of it makes the terminal's own answer neither \
          typeable nor lost: the reply leaves the key path carrying nothing, \
          and the capability it reports reaches the session: {after:?}"

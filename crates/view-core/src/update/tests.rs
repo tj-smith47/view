@@ -3963,7 +3963,7 @@ fn a_late_capability_answer_repaints_at_the_tier_it_resolved() {
     m.caps = crate::model::TermCaps::from_probe(false, false, false);
     m.dirty = false;
     let full = crate::model::TermCaps::from_probe(true, true, true);
-    let effects = update(&mut m, Msg::CapsUpgraded(full));
+    let effects = update(&mut m, Msg::CapsAnsweredLate(full));
     assert_eq!(
         m.caps, full,
         "the capabilities the terminal finally answered for are the ones every \
@@ -32059,7 +32059,7 @@ fn the_tmux_client_verdict_survives_a_late_capability_answer() {
     // the probe's late answer knows nothing of the clients, and the read
     // that came first still decides the pictures it proves passable
     let late = TermCaps::default().with_tmux(true, false);
-    let _ = update(&mut m, Msg::CapsUpgraded(late));
+    let _ = update(&mut m, Msg::CapsAnsweredLate(late));
     assert!(
         m.caps.tmux.answered && m.caps.kitty_graphics,
         "{:?}",

@@ -104,7 +104,7 @@ fn answers_behind_a_fence_answered_on_the_terminals_behalf_type_nothing() {
         "the front terminal's answers type nothing: {seen:?}"
     );
     assert!(
-        matches!(seen.first(), Some(Msg::CapsUpgraded(caps)) if caps.kitty_kbd),
+        matches!(seen.first(), Some(Msg::CapsAnsweredLate(caps)) if caps.kitty_kbd),
         "the keyboard flags read behind the fence upgrade the session: {seen:?}"
     );
 
@@ -175,7 +175,7 @@ fn answers_behind_a_fence_answered_on_the_terminals_behalf_type_nothing() {
         }
         let pictures = seen
             .iter()
-            .any(|msg| matches!(msg, Msg::CapsUpgraded(caps) if caps.kitty_graphics));
+            .any(|msg| matches!(msg, Msg::CapsAnsweredLate(caps) if caps.kitty_graphics));
         assert_eq!(pictures, shows, "{name:?} then `OK`: {seen:?}");
         assert!(keys(&seen).is_empty(), "{name:?} typed keys: {seen:?}");
     }

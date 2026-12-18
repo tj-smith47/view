@@ -77,7 +77,7 @@ fn a_cpr_shaped_keypress_after_the_probes_own_answer_never_upgrades_the_session(
 
     let upgraded: Vec<&Msg> = seen
         .iter()
-        .filter(|msg| matches!(msg, Msg::CapsUpgraded(caps) if caps.unicode_boxes))
+        .filter(|msg| matches!(msg, Msg::CapsAnsweredLate(caps) if caps.unicode_boxes))
         .collect();
     assert!(
         upgraded.is_empty(),

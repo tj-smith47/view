@@ -970,7 +970,7 @@ impl Term {
     /// caller opens
     /// `InputSource::open_after_probe`
     /// so a reply still in flight is recognized on the input path and delivered as
-    /// [`Msg::CapsUpgraded`] instead.
+    /// [`Msg::CapsAnsweredLate`] instead.
     /// Waiting here is what put an ssh session's first frame behind
     /// [`PROBE_HARD_CAP`](crate::tiers::PROBE_HARD_CAP) -- 400ms of empty
     /// editor for a decision no frame needs to be blocked on.
@@ -1042,9 +1042,9 @@ impl Term {
     /// alternate screen may have gone up without, and the full repaint a
     /// capability change owes the frame already on screen.
     ///
-    /// Both callers are upgrades of the same decision -- the probe's settle
-    /// and, for an answer that arrived after it,
-    /// [`draw_surface`](Self::draw_surface) following `Model::caps`.
+    /// Both callers revise the same decision -- the probe's settle and, for
+    /// an answer that arrived after it, [`draw_surface`](Self::draw_surface)
+    /// following `Model::caps`.
     fn adopt_caps(&mut self, caps: TermCaps) -> std::io::Result<()> {
         // a decision that arrives after the alternate screen is already up
         // still owes the terminal the push `push_keyboard_protocol`
@@ -1054,9 +1054,9 @@ impl Term {
         // is never pushed the protocol, since its teardown writes no pop
         let pushed = cfg!(unix) && caps.kitty_kbd && self.guard.0;
         push_kitty_keyboard(&mut std::io::stdout(), self.caps.kitty_kbd, pushed)?;
-        // set true and never false, mirroring the push this guards: a
-        // capability only ever upgrades here, so a false would claim a pop
-        // nothing wrote
+        // set true and never false, mirroring the push this guards: no
+        // late answer withdraws the keyboard protocol, so a false would
+        // claim a pop nothing wrote
         if pushed {
             set_kitty_keyboard_pushed(true);
         }
@@ -2195,10 +2195,11 @@ pub(crate) mod tests {
 
     /// A column-2 answer arriving after the settle measures box drawing
     /// even where the UTF-8 hint had already chosen the box charset, and a
-    /// column-3 one does not.
+    /// column-3 one takes the box charset away, as either does in time.
     ///
     /// Disconfirm: `Replies::upgraded` leaving `boxes_measured` at `known`
-    /// fails the first assertion.
+    /// fails the first assertion; leaving `unicode_boxes` at the hint fails
+    /// the second.
     #[test]
     fn a_late_one_cell_answer_under_a_utf8_hint_is_a_measurement() {
         for (late, measured) in [(&b"\x1b[1;2R"[..], true), (b"\x1b[1;3R", false)] {
@@ -2207,9 +2208,9 @@ pub(crate) mod tests {
             assert!(hinted.unicode_boxes && !term.shadow.boxes_one_cell);
             let upgraded = tiers::scan_replies(late, true).upgraded(hinted, false);
             assert_eq!(
-                upgraded != hinted,
-                measured,
-                "only a measurement is news to the loop"
+                (upgraded.boxes_measured, upgraded.unicode_boxes),
+                (measured, measured),
+                "an answer is news to the loop either way"
             );
             term.adopt_caps(upgraded).unwrap();
             assert_eq!(

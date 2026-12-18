@@ -717,12 +717,12 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             // has to answer the variant, and the answer is a still frame
             Vec::new()
         }
-        Msg::CapsUpgraded(caps) => {
-            // an upgrade is only ever sent for capabilities that actually
-            // changed, and the frame already on screen was painted at the
+        Msg::CapsAnsweredLate(caps) => {
+            // sent only for capabilities that actually changed, in either
+            // direction, and the frame already on screen was painted at the
             // ones it replaces -- borders, palette and the synchronized
             // bracket all read off these. The cell size is read where the
-            // terminal's size is, after the probe the upgrade answers
+            // terminal's size is, after the probe the late answer finishes
             model.caps = caps
                 .with_cell_px(model.caps.cell_px.or(caps.cell_px))
                 .with_tmux_clients(model.caps.tmux.clients);

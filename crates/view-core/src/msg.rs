@@ -141,16 +141,19 @@ pub enum Msg {
         width: u16,
         height: u16,
     },
-    /// The terminal admitted to a capability after the startup probe had
-    /// already handed the tty over: a reply that arrived late (an ssh hop,
-    /// a multiplexer) and was recognized on the input path instead.
+    /// The capabilities after the terminal answered a capability question
+    /// once the startup probe had already handed the tty over: a reply that
+    /// arrived late (an ssh hop, a multiplexer, a busy host) and was
+    /// recognized on the input path instead. They are what the same answer
+    /// given in time resolves to, so a "no" to something the environment
+    /// claimed lowers them as well.
     ///
     /// The frame on screen was painted at the capabilities this one
     /// supersedes, so the fold repaints. The terminal-side half of the
-    /// upgrade -- the keyboard-protocol push, the shadow's forced full
+    /// change -- the keyboard-protocol push, the shadow's forced full
     /// repaint -- is the frontend's, and follows `Model::caps` on that
     /// repaint rather than needing a seam of its own.
-    CapsUpgraded(crate::model::TermCaps),
+    CapsAnsweredLate(crate::model::TermCaps),
     /// The terminal an [`Effect::LendTerminal`] lent is back, and how the
     /// loan ended. The frame on screen is whatever the borrower left, so
     /// the fold repaints.

@@ -1041,14 +1041,25 @@ impl Replies {
         self.da1 && !self.da1_conpty
     }
 
-    /// `known` plus everything this scan proves on top of it.
+    /// `known` with everything this scan answers folded in, so a session
+    /// ends on what the same answers given inside the probe's window
+    /// resolve to.
     ///
-    /// Only ever adds: a capability the terminal already answered for is
-    /// not withdrawn by a later read that says nothing about it, and
-    /// `known` carries the hints no reply restates (see [`EnvHints`]). A
-    /// late answer of "no" therefore cannot demote a session mid-flight --
-    /// what it can do is arrive as an upgrade, which is the whole reason
-    /// the probe may hand the terminal over before the fence.
+    /// A capability the terminal already answered for is not withdrawn by
+    /// a later read that says nothing about it, and `known` carries the
+    /// hints no reply restates (see [`EnvHints`]). An answer beats a hint
+    /// here as it does in the window: a late "no" to 24-bit colour or to
+    /// one-cell box drawing replaces what `COLORTERM` or the locale
+    /// claimed, and the session is repainted without them. Each question
+    /// is asked once, so no later read answers it again.
+    ///
+    /// One keypress can stand in for an answer. A legacy `Alt-F3` is
+    /// `ESC [ 1 ; 3 R`, a column-3 CPR byte for byte. Pressed after the
+    /// startup window and before the terminal's own CPR arrives, it is
+    /// taken as the terminal's answer and borders are drawn in ASCII for
+    /// the rest of the session. The terminal's own fence ends that window,
+    /// since a terminal answers in the order it was asked and the fence is
+    /// asked last (see `answer_head`).
     ///
     /// A graphics `OK` upgrades nothing where the terminal is refused
     /// pictures (see [`Replies::pictures_refused`]).
@@ -1061,10 +1072,10 @@ impl Replies {
         let through_tmux = !direct && (known.tmux.answered || self.tmux_graphics);
         TermCaps::from_probe(
             known.sync || self.sync,
-            known.truecolor || self.truecolor == Some(true),
+            self.truecolor.unwrap_or(known.truecolor),
             known.kitty_kbd || self.kitty,
         )
-        .with_unicode_boxes(known.unicode_boxes || self.unicode_boxes == Some(true))
+        .with_unicode_boxes(self.unicode_boxes.unwrap_or(known.unicode_boxes))
         .with_boxes_measured(known.boxes_measured || self.unicode_boxes == Some(true))
         .with_kitty_graphics(
             (known.kitty_graphics && !known.tmux.answered)
@@ -1186,16 +1197,16 @@ enum AnswerHead {
 /// `docs/terminal-probe-wire-capture.md`, "A keypress that is a CPR reply".
 /// Nothing in the byte stream separates them, so two things outside the
 /// stream do. `cpr_wanted` is true only inside a probe window that asked
-/// the question and only until it has been answered once -- a fact that
-/// travels from the probe to the late-reply guard on
-/// [`ProbeOutcome::cpr_seen`], so the bound is one answer per session and
-/// not one per read. And the column has to be one the glyph could have
+/// the question and only until it has been answered once or the terminal's
+/// own fence has arrived -- a fact that travels from the probe to the
+/// late-reply guard on [`ProbeOutcome::cpr_seen`], so the bound is one
+/// answer per session and not one per read. And the column has to be one the glyph could have
 /// produced ([`BOX_GLYPH_ANSWERED_COLUMNS`]), which is what keeps
 /// `Ctrl-F3` (`\x1b[1;5R`) a keypress.
 ///
 /// What is left is exact: a `Shift-F3` (column 2) or an `Alt-F3`
-/// (column 3) pressed under tmux before the terminal's own CPR arrives, in
-/// the first moments of a launch. That keypress is lost and answers the
+/// (column 3) in the legacy encoding pressed before the terminal's own CPR
+/// arrives, in the first moments of a launch. That keypress is lost and answers the
 /// question in the terminal's place. kitty does not encode modified `F3`
 /// in this grammar at all (`\x1b[13;2~`), so the collision is a property
 /// of the terminal's key encoding rather than of CPR.
@@ -1479,6 +1490,9 @@ pub(crate) fn scan_replies(buf: &[u8], cpr_wanted: bool) -> Replies {
                     AnswerKind::Da1(conpty) => {
                         da1 = true;
                         da1_conpty |= conpty;
+                        // the fence is asked behind the glyph, so a CPR
+                        // after the terminal's own fence is a keypress
+                        cpr_wanted &= conpty;
                     }
                     // first answer wins, for both: a terminal answers each
                     // query in the batch once, and a second run of the same
@@ -3246,6 +3260,36 @@ mod tests {
             residue, b"\x1b[1;2R",
             "the second one is a keypress and must reach the engine whole"
         );
+    }
+
+    /// A CPR is taken while it is owed, and only once: never behind the
+    /// terminal's own fence, which is asked after the glyph, and still
+    /// behind a fence a ConPTY answered for the terminal in front of it.
+    ///
+    /// Disconfirm: the scan ignoring the fence reads the legacy `Alt-F3`
+    /// behind it as a column-3 answer.
+    #[test]
+    fn a_cpr_is_an_answer_only_while_it_is_owed() {
+        let conpty = [b"\x1b[?".as_slice(), CONPTY_DA1_PARAMS, b"c\x1b[1;3R"].concat();
+        for (buf, answer, residue, label) in [
+            (
+                b"\x1b[?62;52;c\x1b[1;3R".as_slice(),
+                None,
+                b"\x1b[1;3R".as_slice(),
+                "behind the terminal's own fence",
+            ),
+            (
+                b"\x1b[1;2R\x1b[1;3R\x1b[?62;52;c",
+                Some(true),
+                b"\x1b[1;3R",
+                "a second one ahead of the fence",
+            ),
+            (&conpty, Some(false), b"", "behind a ConPTY's fence"),
+        ] {
+            let replies = scan_replies(buf, true);
+            assert_eq!(replies.unicode_boxes, answer, "{label}");
+            assert_eq!(replies.residue, residue, "{label}");
+        }
     }
 
     #[test]

@@ -46,7 +46,7 @@ pub(crate) enum Stage {
     /// takeover already ran with `kitty_kbd` unknown (assumed `false`): the
     /// chords it registered may be spelled with the wrong modifier now that
     /// the true answer is in.
-    CapsUpgraded,
+    CapsAnsweredLate,
     /// `Msg::FeatureInvoke { feature: "keys", .. }` reached `update()`,
     /// which may have moved `model.key_profile_override`.
     ProfileFlip,
@@ -81,7 +81,7 @@ pub(crate) fn stage(msg: &Msg) -> Stage {
     match msg {
         Msg::EngineRequest(EngineRequest::VimEnter { .. }) => Stage::VimEnter,
         Msg::MappingsClaimed { .. } => Stage::Claims,
-        Msg::CapsUpgraded(_) => Stage::CapsUpgraded,
+        Msg::CapsAnsweredLate(_) => Stage::CapsAnsweredLate,
         Msg::FeatureInvoke { feature, .. } if feature == "keys" => Stage::ProfileFlip,
         Msg::FeatureInvoke { feature, .. } if feature == "doctor" => Stage::Doctor,
         Msg::ChordHoldExpired { generation } => Stage::HoldExpired {
@@ -778,7 +778,7 @@ impl NativeSession {
                 }
                 effects
             }
-            Stage::CapsUpgraded | Stage::ProfileFlip => self.reissue_mappings(model, stage),
+            Stage::CapsAnsweredLate | Stage::ProfileFlip => self.reissue_mappings(model, stage),
             Stage::HoldExpired { .. } => Vec::new(),
             Stage::Doctor => self.report_doctor(model),
         }
@@ -812,7 +812,7 @@ impl NativeSession {
     /// A no-op once `Self::chords_pending` is false: nothing to send for a
     /// session with every key off (`Self::take_over` never sets it), and
     /// nothing left to send once this has already fired once, or a
-    /// [`Stage::CapsUpgraded`]/[`Stage::ProfileFlip`] reissue beat it to it.
+    /// [`Stage::CapsAnsweredLate`]/[`Stage::ProfileFlip`] reissue beat it to it.
     fn follow_up_chords(&mut self, model: &mut Model) -> Vec<Effect> {
         if !std::mem::take(&mut self.chords_pending) {
             return Vec::new();
@@ -825,7 +825,7 @@ impl NativeSession {
     /// Rebuilds and resends this session's default-map registration outside
     /// the one-shot takeover, for the two moments the plan `take_over` sent
     /// can go stale after `VimEnter`: the kitty keyboard protocol probe
-    /// answering late (`Stage::CapsUpgraded`), and a live `:View keys
+    /// answering late (`Stage::CapsAnsweredLate`), and a live `:View keys
     /// profile` flip (`Stage::ProfileFlip`, which also moves
     /// [`Self::profile`] first). Nothing to redo before the takeover has
     /// run once, since no registration exists yet for either to correct.
@@ -2409,7 +2409,7 @@ dvr_scrub = \"<F5>\"
         let mut m = model();
         let _ = session.follow_up(&mut m, Stage::VimEnter);
         assert!(session.holds_input());
-        let reissue = session.follow_up(&mut m, Stage::CapsUpgraded);
+        let reissue = session.follow_up(&mut m, Stage::CapsAnsweredLate);
         assert!(
             reissue
                 .iter()
@@ -2777,7 +2777,7 @@ dvr_scrub = \"<F5>\"
             });
         }
         assert!(!session.holds_input(), "the ceiling lifts the hold");
-        let reissue = session.follow_up(&mut m, Stage::CapsUpgraded);
+        let reissue = session.follow_up(&mut m, Stage::CapsAnsweredLate);
         assert!(reissue.iter().any(answers_with_claims), "{reissue:?}");
 
         let _ = session.follow_up(&mut m, Stage::Claims);
@@ -3014,7 +3014,7 @@ dvr_scrub = \"<F5>\"
     }
 
     /// The kitty keyboard protocol probe answers after the takeover already
-    /// spelled the desktop chords under the Alt fallback. `Stage::CapsUpgraded`
+    /// spelled the desktop chords under the Alt fallback. `Stage::CapsAnsweredLate`
     /// must reissue the same chords respelled with the terminal's real
     /// answer, without moving `profile` -- only the modifier changed.
     #[test]
@@ -3029,7 +3029,7 @@ dvr_scrub = \"<F5>\"
         };
         let mut m = model();
         m.caps.kitty_kbd = true;
-        let effects = unbatched(session.follow_up(&mut m, Stage::CapsUpgraded));
+        let effects = unbatched(session.follow_up(&mut m, Stage::CapsAnsweredLate));
         let specs = effects
             .iter()
             .find_map(|e| match e {
@@ -3177,7 +3177,7 @@ dvr_scrub = \"<F5>\"
     /// A session under the editor profile registers no desktop chord at
     /// all, so a `Super` choice with no protocol has nothing to fall back
     /// for -- the notice must not fire on a call that carries no chord,
-    /// which is what every `Stage::CapsUpgraded`/`Stage::ProfileFlip`
+    /// which is what every `Stage::CapsAnsweredLate`/`Stage::ProfileFlip`
     /// reissue after the first would otherwise repeat it on.
     #[test]
     fn a_super_choice_under_the_editor_profile_notices_nothing() {
@@ -3359,7 +3359,7 @@ dvr_scrub = \"<F5>\"
             }),
             ("modifier", |model| {
                 model.caps.kitty_kbd = true;
-                Stage::CapsUpgraded
+                Stage::CapsAnsweredLate
             }),
         ];
         let action = Action::ResizeMode;
@@ -3372,7 +3372,7 @@ dvr_scrub = \"<F5>\"
             let mut model = recording_model();
             model.caps.kitty_kbd = false;
             model.key_bindings = session.key_bindings.clone();
-            let _ = session.reissue_mappings(&mut model, Stage::CapsUpgraded);
+            let _ = session.reissue_mappings(&mut model, Stage::CapsAnsweredLate);
             assert_eq!(
                 model.key_bindings.spellings(action),
                 KeyBindings::default().spellings(action),
@@ -3399,7 +3399,7 @@ dvr_scrub = \"<F5>\"
         session.note_vim_enter(&leader_vim_enter(" "));
         session.ui_keys_lhs[at] = "<Space>fv".into();
         let mut model = recording_model();
-        let _ = session.reissue_mappings(&mut model, Stage::CapsUpgraded);
+        let _ = session.reissue_mappings(&mut model, Stage::CapsAnsweredLate);
         let entries = &model.engine.messages.entries;
         let told: Vec<_> = entries
             .iter()
@@ -3429,7 +3429,7 @@ dvr_scrub = \"<F5>\"
         let mut model = recording_model();
         model.caps.kitty_kbd = false;
         for _ in 0..2 {
-            let _ = session.reissue_mappings(&mut model, Stage::CapsUpgraded);
+            let _ = session.reissue_mappings(&mut model, Stage::CapsAnsweredLate);
         }
         let told = |text: &str| {
             model

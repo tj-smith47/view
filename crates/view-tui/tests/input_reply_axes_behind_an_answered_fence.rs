@@ -752,7 +752,7 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
         );
         let on = seen
             .iter()
-            .any(|m| matches!(m, Msg::CapsUpgraded(c) if c.kitty_graphics));
+            .any(|m| matches!(m, Msg::CapsAnsweredLate(c) if c.kitty_graphics));
         eprintln!("NAME {label}: pictures {on}, keys {:?}", keys(&seen));
         if on != shows || !keys(&seen).is_empty() {
             failures.push(format!("late name, {label}: pictures {on}, {seen:?}"));

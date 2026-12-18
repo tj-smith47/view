@@ -79,7 +79,7 @@ fn a_late_answer_cut_inside_its_first_bytes_types_nothing() {
                 );
             } else {
                 assert!(
-                    matches!(answered.as_slice(), [Msg::CapsUpgraded(caps)] if caps.truecolor),
+                    matches!(answered.as_slice(), [Msg::CapsAnsweredLate(caps)] if caps.truecolor),
                     "{head:?}: the readback is an answer and types nothing: {answered:?}"
                 );
             }
