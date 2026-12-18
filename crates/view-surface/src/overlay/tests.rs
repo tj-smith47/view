@@ -2404,3 +2404,27 @@ fn the_interior_height_is_computed_in_one_place() {
         "a second copy of the border arithmetic in overlay.rs: {copies:?}"
     );
 }
+
+#[test]
+fn a_withheld_character_in_overlay_text_is_one_blank_cell() {
+    assert_eq!(sanitized("a\x1b[2Jb\u{202e}c"), "a [2Jb c");
+}
+
+#[test]
+fn overlay_text_measures_what_it_paints() {
+    for text in [
+        "a\u{202e}b",
+        "photo\u{202e}gpj.exe",
+        "a\u{200b}b\u{ad}c",
+        "\u{1f468}\u{200d}\u{1f469}",
+        "flag\u{1f3f4}\u{e0067}\u{e007f}",
+        "x\r\ny",
+    ] {
+        assert_eq!(
+            cells(text),
+            view_core::native::text::text_width(&sanitized(text)),
+            "{text:?}"
+        );
+    }
+    assert_eq!(cells("a\u{202e}b"), 3);
+}

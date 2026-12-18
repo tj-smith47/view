@@ -42,6 +42,12 @@ const NOT_A_GIT_COMMAND: &[(&str, &str, &str)] = &[
         "the name of the bridge event carrying the branch",
     ),
     (
+        "view-engine/src/nvim_api/far_picker.rs",
+        "tried[#tried + 1] = 'git'",
+        "the name a search lists among the programs it tried, when the \
+         config read that guards every git it runs failed",
+    ),
+    (
         "view-core/src/native/devicons.rs",
         "(\"git\", \"\\u{e702}\", 0x00f1_4c28),",
         "the icon for a file named `git`",

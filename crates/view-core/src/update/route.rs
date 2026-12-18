@@ -6,7 +6,7 @@ use crate::model::{Focus, Model, OverlayKind};
 use crate::msg::{Effect, Msg, RpcCall, TerminalLoan};
 use crate::native::ai_panel::TranscriptScroll;
 use crate::native::geometry::NativeSurface;
-use crate::native::keys::{Action, Resolved};
+use crate::native::keys::{notation_char, Action, Resolved};
 use crate::native::submit_hold::Sequence;
 use crate::native::toast::HoldOutcome;
 
@@ -318,7 +318,10 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
                 if let Some(project_root) = p.ai_trust_project_root() {
                     let project_root = project_root.to_path_buf();
                     let verb = p.ai_trust_verb().unwrap_or_default().to_string();
-                    let trusted = p.accepted_is_default(&notation);
+                    // trust is given by `y` alone: `<CR>` takes the
+                    // default, which is `No`
+                    let trusted =
+                        notation_char(&notation).is_some_and(|c| c.eq_ignore_ascii_case(&'y'));
                     model.pop_focused_overlay();
                     model.dirty = true;
                     return vec![Effect::AiTrustSet {

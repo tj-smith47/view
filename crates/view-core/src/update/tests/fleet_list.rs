@@ -933,6 +933,7 @@ fn a_parked_agents_queued_review_lists_it_as_waiting() {
                 path: std::path::PathBuf::from("/w/queued.rs"),
                 old_text: Some("a\n".to_string()),
                 new_text: "b\n".to_string(),
+                outside: false,
             },
         },
     );
@@ -1367,6 +1368,7 @@ fn proposed(agent: AgentId, request_id: u64, path: &str) -> Msg {
             path: std::path::PathBuf::from(path),
             old_text: Some("a\n".to_string()),
             new_text: "b\n".to_string(),
+            outside: false,
         },
     )
 }

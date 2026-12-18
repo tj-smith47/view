@@ -754,6 +754,15 @@ mod tests {
     /// session prints for the config file `toml` and the environment
     /// `vars`, resolved the way a run resolves them.
     fn printed(toml: &str, vars: &[(&str, String)]) -> [String; 3] {
+        printed_reaching(toml, vars, None)
+    }
+
+    /// [`printed`], with `remote` the report's Remote facts.
+    fn printed_reaching(
+        toml: &str,
+        vars: &[(&str, String)],
+        remote: Option<RemoteFacts>,
+    ) -> [String; 3] {
         use view_native::config::{resolve_with, Overrides, ViewConfig};
         let dir = ScratchDir::new("doctor-planted").unwrap();
         let path = dir.join("view.toml");
@@ -806,7 +815,7 @@ mod tests {
             media: Some(tiles::media(&machine, &resolved, Libmpv::Absent)),
             browser: Some(tiles::browser(&machine, &resolved)),
             variables: variables::variables(&os_env),
-            remote: None,
+            remote,
             session: None,
         };
         let launch = Launch {
@@ -858,6 +867,24 @@ mod tests {
                 assert!(!text.contains(MARKER), "{toml} {vars:?}:\n{text}");
             }
         }
+        let spec = view_engine::process::RemoteSpec::new("ada@mbp")
+            .with_ssh_opt(format!("ProxyCommand=ssh -W %h:%p jump --token {MARKER}"))
+            .with_ssh_opt(format!("Match exec \"{MARKER}\""));
+        let slow = remote::FarAnswer::NoEditor;
+        let far = remote::far(
+            &spec,
+            Chosen::Path,
+            Some((slow, std::time::Duration::from_secs(600))),
+        );
+        let reaching = RemoteFacts {
+            client: PathBuf::from("ssh"),
+            found: Some(PathBuf::from("/usr/bin/ssh")),
+            far: Some(far),
+        };
+        let [full, ..] = printed_reaching("", &[], Some(reaching));
+        assert!(!full.contains(MARKER), "{full}");
+        assert!(full.contains("ProxyCommand=..."), "{full}");
+        assert_eq!(full.matches("is shown as KEY=...").count(), 1, "{full}");
         let [full, keys, live] = printed(&file, &[]);
         assert!(live.contains("my-agent (and 2 arguments)"), "{live}");
         assert!(full.contains("my-agent (and 2 arguments)"), "{full}");

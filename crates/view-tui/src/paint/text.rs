@@ -17,16 +17,17 @@ pub(super) use view_core::native::text::{cluster_width, clusters, group_width};
 /// how a combining mark reaches the terminal in the cell its base
 /// character stands in.
 ///
-/// A cluster carrying a control character is written as a blank:
-/// `ratatui::buffer::Cell::set_symbol` computes the width itself and
-/// panics on one in a debug build. The cell is reset before its style is
-/// set because `set_style` patches, so a chrome cell painted over the grid
-/// would otherwise keep whatever background and modifiers the layer
-/// beneath left in it.
+/// A cluster carrying a character `view_core::printable::withheld` names
+/// is written as a blank: a file name or an agent's words can carry an
+/// escape or a reordering mark, and `ratatui::buffer::Cell::set_symbol`
+/// computes the width itself and panics on a control in a debug build. The
+/// cell is reset before its style is set because `set_style` patches, so a
+/// chrome cell painted over the grid would otherwise keep whatever
+/// background and modifiers the layer beneath left in it.
 pub(super) fn set_cluster(buf: &mut Buffer, x: u16, y: u16, cluster: &str, style: Style) {
     let cell = &mut buf[(x, y)];
     cell.reset();
-    if cluster.chars().any(char::is_control) {
+    if cluster.chars().any(view_core::printable::withheld) {
         cell.set_symbol(" ");
     } else {
         cell.set_symbol(cluster);
@@ -47,4 +48,19 @@ pub(super) fn tint(theme: &Theme, role: StyleRole, style: Style) -> Style {
 pub(super) fn role_fg(theme: &Theme, role: StyleRole) -> Option<u32> {
     role.chrome_group()
         .map_or_else(|| theme.role_fg(role), |group| theme.chrome(group).fg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::layout::Rect;
+
+    #[test]
+    fn a_name_carrying_an_override_or_an_invisible_paints_a_blank_cell() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 3, 1));
+        for (x, cluster) in (0..).zip(["\u{202e}", "\u{200b}", "\x1b"]) {
+            set_cluster(&mut buf, x, 0, cluster, Style::default());
+            assert_eq!(buf[(x, 0)].symbol(), " ", "{cluster:?}");
+        }
+    }
 }

@@ -293,6 +293,47 @@ fn without_rg_git_searches_a_work_tree_tracked_and_untracked_leaving_hidden_file
     );
 }
 
+/// A search by git runs no program the repository's own `core.fsmonitor`
+/// names. A search finding nothing asks git whether the root is ignored,
+/// and that question reads the index where `git grep --untracked` does not.
+#[test]
+fn a_git_search_runs_no_program_the_repository_config_names() {
+    let scratch = ScratchDir::new("far-grep-fsmonitor").unwrap();
+    let root = scratch.path().join("repo");
+    tree(&root);
+    let hook = format!("sh '{}'", fixture("fsmonitor-marker").display());
+    git(&root, &["config", "core.fsmonitor", &hook]);
+    let marker = root.join("fsmonitor-ran");
+    let ignored = std::process::Command::new("git")
+        .args(["-C", root_str(&root), "check-ignore", "-q", "."])
+        .status()
+        .unwrap();
+    assert!(!ignored.success());
+    assert!(
+        marker.exists(),
+        "the fixture never ran, so this shows nothing"
+    );
+    std::fs::remove_file(&marker).unwrap();
+    let path = bin(
+        scratch.path(),
+        &[("git", host_program("git")), ("sh", host_program("sh"))],
+    );
+    let live = live();
+    live.path_only(&path);
+    live.engine
+        .handle
+        .far_grep(1, root_str(&root), "absent-from-every-file")
+        .unwrap();
+    let found = live.search(1);
+
+    assert!(
+        !marker.exists(),
+        "a git search ran the program core.fsmonitor names"
+    );
+    assert_eq!(found.failure, None);
+    assert!(found.items.is_empty(), "{:?}", sites(&found.items));
+}
+
 #[test]
 fn without_rg_or_a_work_tree_grep_searches_everything_but_hidden_files() {
     let scratch = ScratchDir::new("far-grep-grep").unwrap();

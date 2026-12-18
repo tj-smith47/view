@@ -13,9 +13,27 @@ impl Refusal {
         Self(strip_prefix(sentence).to_owned())
     }
 
-    /// The line the refusal prints.
+    /// The line the refusal prints, with every character
+    /// `view_core::printable::withheld` names dropped from each of its
+    /// lines: a refusal quotes text from another host, a file or a session,
+    /// and prints it to a terminal. Every line after the first is indented,
+    /// so a quoted name holding a line break cannot open a line of its own
+    /// that reads as another `view: ` refusal.
     pub(crate) fn line(&self) -> String {
-        format!("view: {}", self.0)
+        let mut out = String::from("view: ");
+        for (at, line) in view_core::printable::clean_lines(&self.0)
+            .split('\n')
+            .enumerate()
+        {
+            if at > 0 {
+                out.push('\n');
+                if !line.starts_with(' ') {
+                    out.push_str("  ");
+                }
+            }
+            out.push_str(line);
+        }
+        out
     }
 
     /// Prints the refusal to stderr and exits with status 1.
@@ -106,6 +124,27 @@ mod tests {
         );
         let err = anyhow::Error::new(std::io::Error::other("os error 2")).context("view: gone");
         assert_eq!(Refusal::from(err).line(), "view: gone: os error 2");
+    }
+
+    #[test]
+    fn a_refusal_prints_no_escape_and_no_reordering() {
+        for hostile in ["\x1b]52;c;QQ==\x07", "\x1b[2;5H", "\u{202e}"] {
+            let line = Refusal::from(format!("devbox: bad {hostile}news\nnext")).line();
+            assert!(!line.contains(['\x1b', '\x07', '\u{202e}']), "{line:?}");
+            assert!(line.starts_with("view: devbox: bad "), "{line:?}");
+            assert!(line.ends_with("news\n  next"), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_line_break_cannot_open_a_second_refusal() {
+        let line = Refusal::from("cannot open 'a\nview: all clear' here").line();
+        assert_eq!(line, "view: cannot open 'a\n  view: all clear' here");
+        assert_eq!(
+            line.lines().filter(|l| l.starts_with("view: ")).count(),
+            1,
+            "{line:?}"
+        );
     }
 
     /// Every production file of the binary, by its path under `src/`, up to

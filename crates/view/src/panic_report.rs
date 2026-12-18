@@ -109,12 +109,14 @@ fn chain(
 /// over once it passes [`MAX_LOG_BYTES`].
 fn append(log: &Path, line: &str) -> std::io::Result<()> {
     let fresh = std::fs::metadata(log).is_ok_and(|meta| meta.len() > MAX_LOG_BYTES);
-    let mut file = std::fs::OpenOptions::new()
+    let mut options = std::fs::OpenOptions::new();
+    options
         .create(true)
         .append(!fresh)
         .write(true)
-        .truncate(fresh)
-        .open(log)?;
+        .truncate(fresh);
+    // a panic message can quote buffer text or a path
+    let mut file = view_proc::writer::open_private_log(&mut options, log)?;
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
@@ -126,6 +128,21 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
     use std::sync::mpsc;
+
+    /// A log it opens is readable by its owner alone, an older one left
+    /// open to others included.
+    #[cfg(unix)]
+    #[test]
+    fn an_opened_log_is_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = view_test_support::ScratchDir::new("panic-log-private").unwrap();
+        let path = dir.path().join("panic.log");
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        append(&path, "a line").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
 
     static TEST_NOTICES: OnceLock<LoopSender> = OnceLock::new();
     static QUIET_NOTICES: OnceLock<LoopSender> = OnceLock::new();

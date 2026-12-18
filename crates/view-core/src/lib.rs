@@ -10,6 +10,7 @@ pub mod msg;
 pub mod native;
 pub mod osc52;
 pub mod path;
+pub mod printable;
 pub mod sink;
 pub mod theme;
 pub mod update;

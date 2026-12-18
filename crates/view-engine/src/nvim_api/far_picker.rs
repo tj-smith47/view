@@ -16,7 +16,7 @@ use view_core::native::picker::{
     grep_line, PickerItem, GREP_MATCH_LIMIT, PREVIEW_LINE_BYTES, PREVIEW_WINDOW_LINES,
 };
 
-use super::far_tree::{decode_far_tree, millis, reaper, resolve, text};
+use super::far_tree::{decode_far_tree, git_lead, millis, reaper, resolve, text};
 use crate::handle::{EngineError, EngineHandle};
 
 /// How long a far search runs before nvim ends its program and keeps what
@@ -189,6 +189,7 @@ local function run(cmd, on_exit, untried)
   local err = ''
   -- detached, the program leads a process group of its own for stop
   local opts = { cwd = root, detach = true, text = false, stdout = read,
+    env = { GIT_NO_LAZY_FETCH = '1' },
     stderr = function(_, data)
       if data and #err < 512 then
         err = err .. data:sub(1, 512 - #err)
@@ -209,7 +210,9 @@ local function run(cmd, on_exit, untried)
     groups[pid] = true
   end
   return ok
-end
+end\n",
+    git_lead!(),
+    "\
 local function done(program)
   return function(code, err)
     if code > 1 and count == 0 then
@@ -228,10 +231,10 @@ local function grep()
     finish(tried)
   end
 end
-local function git()
-  return run({ 'git', '--no-optional-locks', '-C', root, 'grep', '-z',
-      '-n', '-I', '--untracked', '--fixed-strings', '--no-color', '-e', needle,
-      '--', ':(exclude,glob)**/.*', ':(exclude,glob)**/.*/**' },
+local function search(lead)
+  return run(git_cmd(lead, '-C', root, 'grep', '-z', '-n', '-I', '--untracked',
+      '--fixed-strings', '--no-color', '-e', needle, '--',
+      ':(exclude,glob)**/.*', ':(exclude,glob)**/.*/**'),
     function(code)
       if count > 0 or code == 0 then
         return finish()
@@ -244,8 +247,8 @@ local function git()
       -- git answers with no match for a root inside a folder it ignores,
       -- where the files are still there to search
       vim.schedule(function()
-        if not run({ 'git', '--no-optional-locks', '-C', root,
-          'check-ignore', '-q', '.' }, function(ignored)
+        if not run(git_cmd(lead, '-C', root, 'check-ignore', '-q', '.'),
+          function(ignored)
             if ignored == 0 then
               return vim.schedule(grep)
             end
@@ -255,6 +258,18 @@ local function git()
         end
       end)
     end)
+end
+local function git()
+  git_lead(root, function(lead)
+    if not lead then
+      tried[#tried + 1] = 'git'
+      return grep()
+    end
+    if not search(lead) then
+      grep()
+    end
+  end)
+  return true
 end
 local start
 function start(stat)

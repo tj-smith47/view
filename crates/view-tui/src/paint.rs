@@ -1060,26 +1060,6 @@ fn paint_span_row(
     }
 }
 
-/// Replaces a control character with a plain space, otherwise passes `ch`
-/// through unchanged.
-///
-/// `ratatui::buffer::Cell::set_symbol` is a low-level API that, unlike
-/// `Buffer::set_stringn`/`Span::styled_graphemes`, does not filter control
-/// characters before computing cell width, and panics (in a debug build) on
-/// one that slips through. Every renderer in this module calls
-/// `set_symbol` directly (needed for per-cell placement, not just
-/// left-to-right string layout), so every one of them routes through this
-/// first. Reachable from live content, not just hostile input: an `emsg`
-/// from a real nvim plugin's autocommand error carried a raw control byte
-/// during manual verification of this module's overlay renderers.
-fn sanitized_char(ch: char) -> char {
-    if ch.is_control() {
-        ' '
-    } else {
-        ch
-    }
-}
-
 /// Renders the command line: first a full-row clear to the cmdline's own
 /// style (so no glyph the grid layer painted underneath -- a statusline,
 /// most commonly -- survives past the end of the typed text), then
@@ -1618,19 +1598,31 @@ fn paint_speculated(
     }
 }
 
-/// Like [`sanitized_char`], but over a whole grid cell's (possibly
-/// multi-char grapheme) text, and substituting a single space for an empty
-/// cell the same way the pre-sanitization code always did. Only allocates
-/// when a control character is actually present; the common case (an
-/// ordinary printable grapheme) borrows straight through.
+/// A grid cell's text as it may reach the terminal. An empty cell is a
+/// space. A character `view_core::printable::withheld_from_grid` names is
+/// a space when it is the cell's only character, which keeps the cell nvim
+/// laid out filled, and is dropped from a cell of several characters, which
+/// keeps that cell one cell wide. Only allocates when such a character is
+/// present; an ordinary grapheme borrows straight through.
+///
+/// `ratatui::buffer::Cell::set_symbol` is a low-level API that, unlike
+/// `Buffer::set_stringn`/`Span::styled_graphemes`, does not filter control
+/// characters before computing cell width, and panics (in a debug build) on
+/// one that slips through. Reachable from live content: an `emsg` from a
+/// real nvim plugin's autocommand error carried a raw control byte.
 fn sanitized_symbol(text: &str) -> std::borrow::Cow<'_, str> {
+    use view_core::printable::withheld_from_grid;
     if text.is_empty() {
         return std::borrow::Cow::Borrowed(" ");
     }
-    if text.chars().any(char::is_control) {
-        std::borrow::Cow::Owned(text.chars().map(sanitized_char).collect())
+    if !text.chars().any(withheld_from_grid) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let kept: String = text.chars().filter(|&c| !withheld_from_grid(c)).collect();
+    if kept.is_empty() {
+        std::borrow::Cow::Borrowed(" ")
     } else {
-        std::borrow::Cow::Borrowed(text)
+        std::borrow::Cow::Owned(kept)
     }
 }
 
@@ -2853,8 +2845,8 @@ mod tests {
             "the caret row is the input line:\n{shown}"
         );
         assert!(
-            screen[2].contains("> Yes") && screen[2].contains("No"),
-            "both choices sit under the input line:\n{shown}"
+            screen[2].contains("Yes") && screen[2].contains("> No"),
+            "both choices sit under the input line, the default marked:\n{shown}"
         );
     }
 
@@ -4003,7 +3995,13 @@ mod tests {
         model.engine.apply_grid(GridOp::PutLine {
             row: 0,
             col_start: 0,
-            cells: vec![("\u{7}".into(), 0, 1)],
+            cells: vec![
+                ("\u{7}".into(), 0, 1),
+                ("\u{202e}".into(), 0, 1),
+                ("a\u{200f}".into(), 0, 1),
+                ("b".into(), 0, 1),
+                ("c\u{200d}".into(), 0, 1),
+            ],
         });
         let surface = view_surface::render(&model);
         let backend = TestBackend::new(10, 1);
@@ -4011,6 +4009,17 @@ mod tests {
         terminal.draw(|f| composite(&model, &surface, f)).unwrap();
         let buf = terminal.backend().buffer().clone();
         assert_eq!(&buf[(0, 0)].symbol(), &" ");
+        assert_eq!(&buf[(1, 0)].symbol(), &" ", "a bidi override is no glyph");
+        assert_eq!(
+            (buf[(2, 0)].symbol(), buf[(3, 0)].symbol()),
+            ("a", "b"),
+            "a mark inside a cell is dropped and the cell stays one wide"
+        );
+        assert_eq!(
+            buf[(4, 0)].symbol(),
+            "c\u{200d}",
+            "a joiner nvim put in a cell is what nvim shows"
+        );
     }
 
     #[test]

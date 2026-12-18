@@ -746,13 +746,13 @@ pub fn display_url(url: &str) -> String {
     display_text(url).collect()
 }
 
-/// The characters of `text` a page may show on view's screen: every C0 and
-/// C1 control and every bidirectional formatting character dropped, so a
-/// page cannot move the cursor, restyle the terminal or reverse the reading
-/// order of the text around what it controls.
+/// The characters of `text` a page may show on view's screen: every
+/// character `view_core::printable::withheld` names dropped and a tab shown
+/// as a space, so a page cannot move the cursor, restyle the terminal,
+/// reverse the reading order or hide text behind characters that draw
+/// nothing.
 fn display_text(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars()
-        .filter(|&c| !c.is_control() && !crate::remote_guard::reorders_display(c))
+    text.chars().filter_map(view_core::printable::shown)
 }
 
 /// `Page.enable`, which turns on the `Page.frameNavigated` and

@@ -359,10 +359,12 @@ pub(super) fn read_off<R: Read + Send + 'static>(
     rx
 }
 
-/// The last line of `text` holding anything but blanks.
+/// The last line of `text` holding anything but blanks, with every
+/// character `view_core::printable::withheld` names dropped, since it is
+/// quoted to the local terminal.
 pub(super) fn last_line(text: &str) -> Option<String> {
     let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
-    Some(line.to_owned())
+    Some(view_core::printable::clean(line))
 }
 
 /// How often [`run_far`] looks whether the client has exited.
@@ -383,9 +385,23 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
         .map(|(_, v)| v)
 }
 
-/// The sessions of a remote host and the far user's home, read off what
-/// [`FAR_SESSIONS_LUA`] wrote.
-fn decode_list(out: &[u8]) -> Option<(String, Vec<Listed>)> {
+/// What [`decode_list`] says of a far list it cannot use.
+const UNREADABLE: &str = "the far list was unreadable";
+
+/// The sessions of a remote host, the far user's home, and how many rows
+/// were left out, read off what [`FAR_SESSIONS_LUA`] wrote. A row naming a
+/// session outside the name characters is left out, since a name is
+/// printed and typed back.
+fn decode_list(out: &[u8]) -> Result<(String, Vec<Listed>, usize), &'static str> {
+    let (home, mut listed) = decode_list_shape(out).ok_or(UNREADABLE)?;
+    let rows = listed.len();
+    listed.retain(|one| crate::sessions::valid_name(one.name()));
+    let skipped = rows - listed.len();
+    Ok((home, listed, skipped))
+}
+
+/// [`decode_list`] before its names are checked.
+fn decode_list_shape(out: &[u8]) -> Option<(String, Vec<Listed>)> {
     let value = rmpv::decode::read_value(&mut &out[..]).ok()?;
     let home = field(&value, "home")?.as_str()?.to_owned();
     let mut listed = Vec::new();
@@ -411,18 +427,22 @@ fn decode_list(out: &[u8]) -> Option<(String, Vec<Listed>)> {
 
 /// The sessions running on the host `cfg`'s remote spec names, each probed
 /// within `within` by the far host's own editor through one ssh command,
-/// and the far user's home directory.
+/// the far user's home directory, and how many sessions were left out for
+/// a name outside the name characters.
 ///
 /// # Errors
 ///
 /// One line naming the host and what went wrong.
-pub fn list_remote(cfg: &EngineConfig, within: Duration) -> Result<(String, Vec<Listed>), String> {
+pub fn list_remote(
+    cfg: &EngineConfig,
+    within: Duration,
+) -> Result<(String, Vec<Listed>, usize), String> {
     let Some(remote) = cfg.remote() else {
         return Err("a remote list needs a host".to_owned());
     };
     let line = far_sessions_line(cfg, remote, Op::List, within)?;
     let out = run_far(remote, line, bound(cfg, within))?;
-    decode_list(&out).ok_or_else(|| format!("{}: the far list was unreadable", remote.target))
+    decode_list(&out).map_err(|why| format!("{}: {why}", remote.target))
 }
 
 /// Stops the session `name` on the host `cfg`'s remote spec names, as
@@ -674,7 +694,7 @@ mod tests {
                 Some(want.clone()),
                 "{out:?}"
             );
-            let (_, listed) = listed.unwrap();
+            let (_, listed, _) = listed.unwrap();
             assert_eq!(
                 listed.iter().map(Listed::socket).collect::<Vec<_>>(),
                 [want.as_path()]
@@ -697,7 +717,7 @@ mod tests {
         let pid = servers.start(&sessions, "work");
         drop(std::os::unix::net::UnixListener::bind(sessions.join("dead.sock")).unwrap());
         std::fs::write(sessions.join("dead.pid"), "1\n").unwrap();
-        let (home, listed) = decode_list(&far(scratch.path(), Op::List)).unwrap();
+        let (home, listed, _) = decode_list(&far(scratch.path(), Op::List)).unwrap();
         assert_eq!(home, "/view/far-home");
         let [work] = listed.as_slice() else {
             panic!("one session expected: {listed:?}");
@@ -724,7 +744,7 @@ mod tests {
         let mut servers = Servers(Vec::new());
         let pid = servers.start(&sessions, "wedged");
         signal(pid, "STOP");
-        let listed = decode_list(&far(scratch.path(), Op::List)).map(|(_, listed)| listed);
+        let listed = decode_list(&far(scratch.path(), Op::List)).map(|(_, listed, _)| listed);
         signal(pid, "CONT");
         let listed = listed.unwrap();
         assert_eq!(
@@ -930,6 +950,62 @@ mod tests {
         let cmd = far_sessions_cmd(Op::List, Duration::ZERO).unwrap();
         let stale = super::super::session::FAR_START_STALE_MINUTES * 60;
         assert!(cmd.contains(&format!(", {stale}, nil, ")), "{cmd}");
+    }
+
+    const HOSTILE: [&str; 3] = ["\x1b]52;c;QQ==\x07", "\x1b[2;5H", "\u{202e}"];
+
+    #[test]
+    fn a_far_stderr_line_reaches_no_terminal_raw() {
+        for hostile in HOSTILE {
+            let line = last_line(&format!("banner\nbad {hostile}news\n\n")).unwrap();
+            assert!(!line.contains(['\x1b', '\x07', '\u{202e}']), "{line:?}");
+            assert!(
+                line.starts_with("bad ") && line.ends_with("news"),
+                "{line:?}"
+            );
+        }
+    }
+
+    fn list_reply(name: &str, cwd: &str) -> Vec<u8> {
+        let info = Value::Map(vec![
+            (Value::from("pid"), Value::from(7)),
+            (Value::from("cwd"), Value::from(cwd)),
+            (Value::from("unsaved"), Value::Array(Vec::new())),
+            (Value::from("uis"), Value::from(0)),
+        ]);
+        let one = Value::Map(vec![
+            (Value::from("name"), Value::from(name)),
+            (Value::from("sock"), Value::from("/far/s.sock")),
+            (Value::from("pid"), Value::from(7)),
+            (Value::from("info"), info),
+        ]);
+        let reply = Value::Map(vec![
+            (Value::from("home"), Value::from("/far/home")),
+            (Value::from("sessions"), Value::Array(vec![one])),
+        ]);
+        let mut out = Vec::new();
+        rmpv::encode::write_value(&mut out, &reply).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_far_list_row_naming_a_session_outside_the_name_characters_is_left_out() {
+        let (_, listed, skipped) = decode_list(&list_reply("work", "/far/src")).unwrap();
+        assert_eq!(listed.first().map(Listed::name), Some("work"));
+        assert_eq!(skipped, 0);
+        for hostile in HOSTILE
+            .into_iter()
+            .map(|h| format!("w{h}"))
+            .chain([String::new()])
+        {
+            let (home, listed, skipped) = decode_list(&list_reply(&hostile, "/far/src")).unwrap();
+            assert_eq!(
+                (home.as_str(), listed.len(), skipped),
+                ("/far/home", 0, 1),
+                "{hostile:?}"
+            );
+        }
+        assert_eq!(decode_list(b"\xc1").err(), Some(UNREADABLE));
     }
 
     #[test]

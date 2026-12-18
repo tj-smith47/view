@@ -574,9 +574,10 @@ local function send_branch(name)
   pcall(vim.rpcnotify, channel, 'view_bridge', 'git', name)
 end
 local function git(args, on_exit)
-  local cmd = { 'git', '--no-optional-locks', unpack(args) }
+  local cmd = { 'git', '--no-optional-locks', '-c',
+    'safe.bareRepository=explicit', unpack(args) }
   local ok, started = pcall(vim.system, cmd, { text = true,
-    timeout = 3000 }, on_exit)
+    timeout = 3000, env = { GIT_NO_LAZY_FETCH = '1' } }, on_exit)
   if not ok then
     branch.error = tostring(started)
     return nil

@@ -393,6 +393,12 @@ Under `nerd` a folder inside `.git` draws the plain folder glyph. `auto`
 picks `nerd` on a terminal that draws box glyphs and `none` on one that
 does not.
 
+Git states are read with the filters and the file monitor a repository's
+own config names turned off. A repository that turns on Git LFS with
+`git lfs install --local` shows its LFS files as changed. Set LFS up with
+`git lfs install` to see their real state. A submodule is marked when its
+commit moves or it is new, and edits inside it leave it unmarked.
+
 The notification stream's `anchor` is the toast stack's own corner: the
 near box sits flush against it and every later box sits farther away. A
 dismissed box leaves by sliding toward that corner, or by shrinking where

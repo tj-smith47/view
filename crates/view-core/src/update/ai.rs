@@ -239,12 +239,20 @@ pub(super) fn on_ai_event(model: &mut Model, agent: AgentId, event: AiEvent) -> 
             path,
             old_text,
             new_text,
+            outside,
         } => {
-            let hunks = match proposal_hunks(model, &path, old_text.as_deref(), &new_text) {
-                Ok(hunks) => hunks,
-                Err(notice) => return notice,
+            let hunks =
+                match proposal_hunks(model, (&path, outside), old_text.as_deref(), &new_text) {
+                    Ok(hunks) => hunks,
+                    Err(notice) => return notice,
+                };
+            let proposal = crate::native::fleet::HeldProposal {
+                request_id,
+                path,
+                hunks,
+                outside,
             };
-            return propose(model, agent, request_id, path, hunks);
+            return propose(model, agent, proposal);
         }
         AiEvent::FsReadRequested {
             request_id,
@@ -296,7 +304,7 @@ fn conversation_on_screen(model: &Model, agent: AgentId) -> bool {
 /// review that never opened would otherwise look like a lost proposal.
 pub(super) fn proposal_hunks(
     model: &mut Model,
-    path: &Path,
+    (path, outside): (&Path, bool),
     old_text: Option<&str>,
     new_text: &str,
 ) -> Result<Vec<Hunk>, Vec<Effect>> {
@@ -304,7 +312,7 @@ pub(super) fn proposal_hunks(
     if !hunks.is_empty() {
         return Ok(hunks);
     }
-    let shown = model.ai_panel().display_path(path);
+    let shown = model.ai_panel().display_proposed(path, outside);
     Err(model.engine.record_native_notice(
         format!("AI agent proposed no change to {shown}. The file already matches"),
         false,
@@ -318,25 +326,26 @@ pub(super) fn proposal_hunks(
 pub(super) fn propose(
     model: &mut Model,
     agent: AgentId,
-    request_id: u64,
-    path: std::path::PathBuf,
-    hunks: Vec<Hunk>,
+    proposal: crate::native::fleet::HeldProposal,
 ) -> Vec<Effect> {
     let panel = model.ai_panel_mut();
-    let shown = panel.display_path(&path);
+    let shown = panel.display_proposed(&proposal.path, proposal.outside);
     if panel.pending_diff.is_some() && panel.pending_diff_next.is_some() {
-        let held = crate::native::fleet::HeldProposal {
-            request_id,
-            path,
-            hunks,
-        };
-        return match model.fleet_mut().hold(agent, held) {
+        return match model.fleet_mut().hold(agent, proposal) {
             Ok(()) => Vec::new(),
-            Err(refused) => dropped_for_full_slots(model, agent, request_id, &refused.path),
+            Err(refused) => dropped_for_full_slots(model, agent, &refused),
         };
     }
     let generation = model.next_hidden_generation();
-    let review = DiffReviewState::new(request_id, path, generation, hunks).with_agent(agent);
+    let crate::native::fleet::HeldProposal {
+        request_id,
+        path,
+        hunks,
+        outside,
+    } = proposal;
+    let review = DiffReviewState::new(request_id, path, generation, hunks)
+        .with_agent(agent)
+        .with_outside(outside);
     model.dirty = true;
     // A review the user is part way through is never replaced out from
     // under them: the arriving proposal waits in the queued slot and opens
@@ -382,12 +391,20 @@ pub(super) fn abandon(model: &mut Model, agent: AgentId) -> Vec<Effect> {
         .take_if(|queued| queued.agent() == agent);
     let mut effects = super::ai_fs::on_session_ended(model, agent);
     let held = model.fleet_mut().take_held(agent);
-    for (request_id, path) in abandoned
-        .map(|queued| (queued.request_id, queued.path))
+    for (request_id, path, outside) in abandoned
+        .map(|queued| (queued.request_id, queued.path, queued.outside))
         .into_iter()
-        .chain(held.into_iter().map(|held| (held.request_id, held.path)))
+        .chain(
+            held.into_iter()
+                .map(|held| (held.request_id, held.path, held.outside)),
+        )
     {
-        effects.extend(dropped_with_session(model, agent, request_id, &path));
+        effects.extend(dropped_with_session(
+            model,
+            agent,
+            request_id,
+            (&path, outside),
+        ));
     }
     effects
 }
@@ -398,15 +415,16 @@ pub(super) fn abandon(model: &mut Model, agent: AgentId) -> Vec<Effect> {
 pub(super) fn dropped_for_full_slots(
     model: &mut Model,
     agent: AgentId,
-    request_id: u64,
-    path: &Path,
+    refused: &crate::native::fleet::HeldProposal,
 ) -> Vec<Effect> {
-    let shown = model.ai_panel().display_path(path);
+    let shown = model
+        .ai_panel()
+        .display_proposed(&refused.path, refused.outside);
     let mut effects = model.engine.record_native_notice(
         format!("AI agent proposed changes to {shown} and dropped them. Two reviews are already waiting"),
         false,
     );
-    effects.push(discard(agent, request_id));
+    effects.push(discard(agent, refused.request_id));
     effects
 }
 
@@ -417,9 +435,9 @@ pub(super) fn dropped_with_session(
     model: &mut Model,
     agent: AgentId,
     request_id: u64,
-    path: &Path,
+    (path, outside): (&Path, bool),
 ) -> Vec<Effect> {
-    let shown = model.ai_panel().display_path(path);
+    let shown = model.ai_panel().display_proposed(path, outside);
     let mut effects = model.engine.record_native_notice(
         format!(
             "AI agent's queued changes to {shown} were dropped. The session ended before that \
@@ -926,6 +944,7 @@ mod tests {
                 path: std::path::PathBuf::from("src/lib.rs"),
                 old_text: Some("before\n".to_string()),
                 new_text: "after\n".to_string(),
+                outside: false,
             },
             // The one qualifying arm that returns before setting `dirty`
             // itself (its proposal is a no-op against the file on disk), so
@@ -936,6 +955,7 @@ mod tests {
                 path: std::path::PathBuf::from("src/lib.rs"),
                 old_text: Some("unchanged\n".to_string()),
                 new_text: "unchanged\n".to_string(),
+                outside: false,
             },
             AiEvent::TurnEnded {
                 stop_reason: crate::native::ai_event::StopReason::EndTurn,
@@ -1027,6 +1047,7 @@ mod tests {
                 path: std::path::PathBuf::from("src/lib.rs"),
                 old_text: Some("unchanged\n".to_string()),
                 new_text: "unchanged\n".to_string(),
+                outside: false,
             }),
         );
 

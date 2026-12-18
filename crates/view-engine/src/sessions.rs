@@ -432,7 +432,7 @@ pub(crate) fn allocate_in(dir: &Path, base: &str) -> Result<SessionSlot, Session
 ///
 /// [`SessionError::BadName`] naming the name refused.
 pub fn check_session_name(name: &str) -> Result<(), SessionError> {
-    if name.is_empty() || !name.chars().all(name_char) {
+    if !valid_name(name) {
         return Err(SessionError::BadName {
             name: name.to_string(),
         });
@@ -695,6 +695,11 @@ pub enum StopError {
     /// serves the session's socket, so no signal was sent.
     #[error("its far host cannot confirm which process serves it")]
     Unconfirmed,
+}
+
+/// Whether `name` is a session name: not empty, and only [`name_char`]s.
+pub(crate) fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(name_char)
 }
 
 pub(crate) fn name_char(c: char) -> bool {

@@ -1481,7 +1481,12 @@ fn a_view_that_dies_inside_an_autocommand_leaves_nothing_of_its_own() {
         &live,
         &format!("vim.g.view_channels = {{ {kept}, {gone} }}"),
     );
-    let watchers = lua(&live, "return vim.on_key()").as_u64().unwrap();
+    // the dead view registers over its own connection, which nvim reads in
+    // no fixed order with this one
+    until("both key watchers to be registered", || {
+        lua(&live, "return vim.on_key()").as_u64() == Some(2)
+    });
+    let watchers = 2;
     busy_until_uis(&live, 1);
     drop(dead);
     until("the autocommand never returned", || {

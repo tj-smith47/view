@@ -1,0 +1,7 @@
+#!/bin/sh
+# A git whose global config is global.gitconfig in the .git folder of the
+# folder it starts in, so a test can give one repository a global config of
+# its own without touching the environment its sibling tests share.
+GIT_CONFIG_GLOBAL="$(pwd -P)/.git/global.gitconfig"
+export GIT_CONFIG_GLOBAL
+exec git "$@"

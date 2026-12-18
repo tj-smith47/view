@@ -1585,6 +1585,7 @@ mod tests {
             request_id: 4,
             path: std::path::PathBuf::from("/w/held.rs"),
             hunks: Vec::new(),
+            outside: false,
         };
         assert_eq!(m.fleet_mut().hold(front, held), Ok(()));
 
@@ -1615,6 +1616,7 @@ mod tests {
             request_id: 4,
             path: std::path::PathBuf::from("/w/held.rs"),
             hunks: Vec::new(),
+            outside: false,
         };
         assert_eq!(m.fleet_mut().hold(AgentId::FIRST, held), Ok(()));
         let mut parked = m.fleet.take_parked(AgentId::FIRST, false).unwrap();
@@ -1680,6 +1682,7 @@ mod tests {
                     path: std::path::PathBuf::from("/w/held.rs"),
                     old_text: Some("a\n".to_owned()),
                     new_text: "b\n".to_owned(),
+                    outside: false,
                 },
             },
         );

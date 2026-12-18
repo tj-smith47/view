@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::{Model, OverlayKind};
 use crate::native::ai_event::AgentId;
-use crate::native::ai_panel::AiPanelState;
+use crate::native::ai_panel::{AiPanelState, DiffReviewState};
 use crate::native::ai_registry::AiStatus;
 use crate::native::fleet::{AgentRow, Fleet};
 
@@ -14,14 +14,20 @@ impl Model {
     /// first.
     #[must_use]
     pub fn agent_rows(&self) -> Vec<AgentRow> {
-        self.fleet
-            .rows(&self.ai_panel, &|agent| self.review_path_of(agent))
+        self.fleet.rows(&self.ai_panel, &|agent| {
+            self.review_of(agent)
+                .map(|review| (review.path.as_path(), review.outside))
+        })
     }
 
     /// The file of the editor's review, open or queued, that `agent`
     /// proposed.
     #[must_use]
     pub fn review_path_of(&self, agent: AgentId) -> Option<&Path> {
+        self.review_of(agent).map(|review| review.path.as_path())
+    }
+
+    fn review_of(&self, agent: AgentId) -> Option<&DiffReviewState> {
         [
             &self.ai_panel.pending_diff,
             &self.ai_panel.pending_diff_next,
@@ -29,7 +35,6 @@ impl Model {
         .into_iter()
         .flatten()
         .find(|review| review.agent() == agent)
-        .map(|review| review.path.as_path())
     }
 
     /// The agent session's persistent state: transcript, pending

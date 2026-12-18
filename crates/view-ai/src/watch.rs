@@ -595,8 +595,27 @@ fn decide(matcher: &ignore::gitignore::Gitignore, path: &Path, is_dir: bool) -> 
 /// nowhere: a root that is not a checkout is an ordinary project this watch
 /// still covers, not a message to print over a running editor's screen.
 fn index_listing(root: &Path) -> Option<Vec<u8>> {
+    let (config, code) = git_read(root, &view_core::native::git_guard::READ)?;
+    let guard = view_core::native::git_guard::guard(&config).filter(|_| code == Some(0))?;
+    let mut args: Vec<&str> = guard.options.iter().map(String::as_str).collect();
+    args.extend(["ls-files", "-z"]);
+    let (listing, code) = git_read(root, &args)?;
+    (code == Some(0)).then_some(listing)
+}
+
+/// What `git` run in `root` with `args` wrote to stdout, and its exit code,
+/// or `None` when it could not start or gave no answer in
+/// [`INDEX_READ_TIMEOUT`]. Every git command this module runs is started
+/// here, the listing with the options `git_guard::guard` builds from the
+/// config read first (see `view_core::native::git_guard`), and the config
+/// is read afresh on every listing so a filter the repository adds later
+/// is turned off too.
+fn git_read(root: &Path, args: &[&str]) -> Option<(Vec<u8>, Option<i32>)> {
+    let (lazy_fetch, off) = view_core::native::git_guard::NO_LAZY_FETCH;
     let mut child = std::process::Command::new("git")
-        .args(["--no-optional-locks", "ls-files", "-z"])
+        .arg("--no-optional-locks")
+        .env(lazy_fetch, off)
+        .args(args)
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -623,11 +642,11 @@ fn index_listing(root: &Path) -> Option<Vec<u8>> {
         return None;
     };
     // reaped here rather than abandoned: the pipe reached end of file, so
-    // git has written everything it has and its exit is what the status
-    // below reads -- and the status is what tells a root that is not a
-    // checkout apart from a checkout holding nothing
-    child.wait().ok().filter(|status| status.success())?;
-    Some(listing)
+    // git has written everything it has and its exit is what the caller
+    // reads -- and the status is what tells a root that is not a checkout
+    // apart from a checkout holding nothing
+    let status = child.wait().ok()?;
+    Some((listing, status.code()))
 }
 
 /// A stand-in for a whole index listing, so the comparison that decides
@@ -2507,6 +2526,64 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         out.stdout
+    }
+
+    /// Reading the index runs no program the repository's own
+    /// `core.fsmonitor` names.
+    #[cfg(unix)]
+    #[test]
+    fn reading_the_index_runs_no_program_the_repository_config_names() {
+        let root = tempdir();
+        git(&root, &["init", "-q"]);
+        std::fs::write(root.join("a.txt"), b"one").unwrap();
+        git(&root, &["add", "a.txt"]);
+        let hook = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-fixtures/fsmonitor-marker")
+            .canonicalize()
+            .unwrap();
+        git(
+            &root,
+            &[
+                "config",
+                "core.fsmonitor",
+                &format!("sh '{}'", hook.display()),
+            ],
+        );
+        let marker = root.join("fsmonitor-ran");
+        git(&root, &["ls-files"]);
+        assert!(
+            marker.exists(),
+            "the fixture never ran, so this shows nothing"
+        );
+        std::fs::remove_file(&marker).unwrap();
+
+        let listing = index_listing(&root);
+
+        assert!(
+            !marker.exists(),
+            "reading the index ran the program core.fsmonitor names"
+        );
+        assert_eq!(listing.as_deref(), Some(&b"a.txt\0"[..]));
+    }
+
+    /// A root shaped like a bare repository, its config giving it a work
+    /// tree, is read as no checkout at all.
+    #[test]
+    fn a_root_shaped_like_a_bare_repository_has_no_index_to_read() {
+        let root = tempdir();
+        git(&root, &["init", "-q", "--bare", "."]);
+        git(&root, &["config", "core.bare", "false"]);
+        git(&root, &["config", "core.worktree", "."]);
+        std::fs::write(root.join("a.txt"), b"one").unwrap();
+        let explicit = format!("--git-dir={}", root.display());
+        git(&root, &[explicit.as_str(), "add", "a.txt"]);
+        let read = git(&root, &["-c", "safe.bareRepository=all", "ls-files"]);
+        assert_eq!(
+            read, b"a.txt\n",
+            "git read no repository here, so this shows nothing"
+        );
+
+        assert_eq!(index_listing(&root), None);
     }
 
     /// A file force-added inside an ignored directory is tracked, and git

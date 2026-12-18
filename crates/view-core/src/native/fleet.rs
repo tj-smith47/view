@@ -162,6 +162,8 @@ pub struct HeldProposal {
     pub request_id: u64,
     pub path: PathBuf,
     pub hunks: Vec<Hunk>,
+    /// Whether `path` resolves outside the session directory.
+    pub outside: bool,
 }
 
 /// A proposal as the fleet keeps it.
@@ -568,22 +570,29 @@ impl Fleet {
 
     /// One row per agent session, the one waiting longest on the person
     /// first. `live` is the conversation in front, and `reviewing_by` names
-    /// the file of the editor's review an agent proposed, if any.
+    /// the file of the editor's review an agent proposed, if any, with
+    /// whether it resolves outside the session directory.
     #[must_use]
     pub fn rows<'a>(
         &self,
         live: &AiPanelState,
-        reviewing_by: &dyn Fn(AgentId) -> Option<&'a Path>,
+        reviewing_by: &dyn Fn(AgentId) -> Option<(&'a Path, bool)>,
     ) -> Vec<AgentRow> {
         let mut rows: Vec<AgentRow> = std::iter::once((self.focused, live))
             .chain(self.parked.iter().map(|entry| (entry.id, &entry.panel)))
             .map(|(id, panel)| {
+                let held = self.first_held(id);
+                let review = reviewing_by(id);
+                let outside = |path: &Path| {
+                    held.is_some_and(|held| held.outside && held.path == path)
+                        || review.is_some_and(|(at, outside)| outside && at == path)
+                };
                 row(
                     id,
                     panel,
                     self.first_held_path(id),
-                    reviewing_by(id),
-                    &|path| live.display_path(path),
+                    review.map(|(at, _)| at),
+                    &|path| live.display_proposed(path, outside(path)),
                 )
             })
             .collect();

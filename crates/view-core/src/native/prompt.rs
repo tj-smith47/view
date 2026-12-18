@@ -157,7 +157,8 @@ impl PromptState {
     /// The per-project AI trust confirm: view raises this itself the first
     /// time a session invokes an AI feature with `Model::ai_trusted` still
     /// `false`, rather than relaying an nvim `msg_show`. Its choices are
-    /// known up front (`Yes`/`No`, `Yes` bracketed as the default), unlike
+    /// known up front (`Yes`/`No`, `No` bracketed as the default, so a
+    /// stray `<CR>` declines and trust is given by `y` alone), unlike
     /// [`PromptState::from_entry`]'s `Answer::Pending` start, since there is
     /// no paired `cmdline_show` to learn them from. `message` is the
     /// question text; owned by the caller (`update/mod.rs`'s
@@ -173,12 +174,12 @@ impl PromptState {
                 Choice {
                     key: 'y',
                     label: "Yes".to_string(),
-                    default: true,
+                    default: false,
                 },
                 Choice {
                     key: 'n',
                     label: "No".to_string(),
-                    default: false,
+                    default: true,
                 },
             ]),
             origin: Origin::AiTrust { project_root, verb },
@@ -341,8 +342,7 @@ impl PromptState {
 
     /// Whether an already-[`accepts`](Self::accepts)-ed `notation` selects
     /// this prompt's bracketed default choice, for a caller resolving a
-    /// [`PromptState::ai_trust_project_root`] prompt to the trusted/declined
-    /// bool `Effect::AiTrustSet` carries. `<CR>` follows the default the
+    /// two-choice confirm to the bool its effect carries. `<CR>` follows the default the
     /// same way [`PromptState::view`] reads it; every other accepted key --
     /// including `<Esc>` -- is the non-default answer, since a two-choice
     /// confirm has exactly one alternative to its default. `false` for a

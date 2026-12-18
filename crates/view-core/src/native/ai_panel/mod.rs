@@ -23,7 +23,7 @@ mod review;
 mod transcript;
 
 pub use permission::PermissionPrompt;
-pub use review::{display_path, DiffReviewState, Refusal, ReviewSync};
+pub use review::{display_path, display_proposed_path, DiffReviewState, Refusal, ReviewSync};
 pub use transcript::{
     Transcript, TranscriptAnchor, TranscriptEntry, TranscriptEntryKind, TranscriptRole,
     SPINNER_INTERVAL,
@@ -473,6 +473,13 @@ impl AiPanelState {
         display_path(path, &self.cwd, self.home.as_deref())
     }
 
+    /// The file a proposal changes, as this panel prints it (see
+    /// [`display_proposed_path`]).
+    #[must_use]
+    pub fn display_proposed(&self, path: &Path, outside: bool) -> String {
+        display_proposed_path(path, outside, &self.cwd, self.home.as_deref())
+    }
+
     /// The agent's name as the panel shows it: its own, else the
     /// configured one, else `None` when neither is known.
     #[must_use]
@@ -858,7 +865,7 @@ impl AiPanelState {
             if let Some(queued) = &self.pending_diff_next {
                 rows.push(vec![Span::plain(format!(
                     "{} is queued and opens when this review ends",
-                    self.display_path(&queued.path)
+                    self.display_proposed(&queued.path, queued.outside)
                 ))]);
             }
             // the overlay gives header rows priority over the transcript, so

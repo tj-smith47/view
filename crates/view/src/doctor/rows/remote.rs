@@ -273,6 +273,7 @@ mod tests {
             flags: " --ssh-port 2222".to_owned(),
             hand_connect: CONNECT.to_owned(),
             hand_editor: EDITOR.to_owned(),
+            hidden: false,
             editor: "nvim".to_owned(),
             chosen: Chosen::Path,
             took: answer

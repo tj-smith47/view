@@ -388,7 +388,10 @@ fn navigation_and_title_events_are_bounded() {
 
 #[test]
 fn display_title_drops_controls_and_cuts() {
-    assert_eq!(display_title("Docs\u{1b}[31m\nhere\t"), "Docs[31mhere");
+    assert_eq!(
+        display_title("Docs\u{1b}[31m\nhere\tnow"),
+        "Docs[31mhere now"
+    );
     assert_eq!(display_title("plain"), "plain");
     let cut = display_title(&"漢".repeat(TITLE_MAX_CHARS + 1));
     assert_eq!(cut.chars().count(), TITLE_MAX_CHARS);

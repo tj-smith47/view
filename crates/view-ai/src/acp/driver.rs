@@ -28,8 +28,9 @@
 //! Every method name and every enum string below is pinned in
 //! `docs/acp-v1-wire-capture.md`; none is recalled.
 
+mod diff;
+
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
 use serde_json::{json, Value};
@@ -40,9 +41,8 @@ use view_core::native::ai_event::{
     AiCommand, AiEvent, ContextBlock, Cost, FsError, PermissionOption, PlanEntry,
     PlanEntryPriority, PlanEntryStatus, StopReason, ToolCallStatus,
 };
-use view_core::native::ai_panel::display_path;
-use view_core::native::diff::hunk::{diff, split_lines};
 
+use self::diff::{fingerprint, tool_call_content, ToolCallContent};
 use crate::acp::fs::PendingReply;
 use crate::acp::locations::decode_locations;
 use crate::acp::permission::{permission_option, permission_outcome};
@@ -623,10 +623,12 @@ impl Driver {
         // An explicit JSON `null` is omission too, not a present-but-empty
         // value -- the same distinction `emit_usage_update` draws for
         // `cost`.
+        let ToolCallContent { rows, proposals } =
+            tool_call_content(update, &self.cwd, self.home.as_deref());
         let content = update
             .get("content")
             .is_some_and(|c| !c.is_null())
-            .then(|| tool_call_content(update, &self.cwd, self.home.as_deref()));
+            .then_some(rows);
         let mut proposed = known.map(|k| k.proposed.clone()).unwrap_or_default();
         self.shared.emit(AiEvent::ToolCallUpdate {
             tool_call_id: tool_call_id.to_string(),
@@ -638,7 +640,7 @@ impl Driver {
         // the user decides on. The transcript entry above is emitted first
         // so the call the proposal belongs to is already on screen when the
         // review opens over it.
-        for proposal in diff_proposals(update, &self.cwd) {
+        for proposal in proposals {
             let fingerprint = fingerprint(&proposal);
             if proposed.iter().any(|(_, seen)| *seen == fingerprint) {
                 continue;
@@ -650,6 +652,7 @@ impl Driver {
                 path: proposal.path,
                 old_text: proposal.old_text,
                 new_text: proposal.new_text,
+                outside: proposal.outside,
             });
         }
         self.tool_calls.insert(
@@ -1147,204 +1150,10 @@ fn agent_name(result: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// A tool call's whole `content` array, decoded to transcript rows: a
-/// `"diff"` item as its [`diff_preview`], with its path written relative to
-/// `cwd` or `home` (see [`display_path`]), and every other item as the one
-/// row [`tool_call_content_item`] decodes. Empty (not dropped) when the
-/// update carries no `content` array at all.
-fn tool_call_content(update: &Value, cwd: &Path, home: Option<&Path>) -> Vec<String> {
-    let Some(items) = update.get("content").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut rows = Vec::new();
-    for item in items {
-        match diff_item(item) {
-            Some((path, old_text, new_text)) => {
-                let shown = display_path(Path::new(path), cwd, home);
-                rows.extend(diff_preview(&shown, old_text, new_text));
-            }
-            None => rows.push(tool_call_content_item(item)),
-        }
-    }
-    rows
-}
-
-/// The rows a proposed diff shows in the transcript: `path +N -M`, then at
-/// most [`DIFF_PREVIEW_ROWS`] removed and added lines, hunk by hunk, then
-/// how many lines were left out.
-///
-/// The hunks are the ones the review opens with (`hunk::diff`), so the
-/// counts here are the counts the review decides on.
-fn diff_preview(path: &str, old_text: Option<&str>, new_text: &str) -> Vec<String> {
-    let old_lines = old_text.map(split_lines).unwrap_or_default();
-    let mut body = Vec::new();
-    let (mut added, mut removed) = (0_usize, 0_usize);
-    for hunk in diff(old_text, new_text) {
-        let (start, end) = hunk.old_range;
-        let gone = old_lines
-            .get(start as usize..end as usize)
-            .unwrap_or_default();
-        removed += gone.len();
-        added += hunk.new_lines.len();
-        body.extend(gone.iter().map(|line| format!("-{line}")));
-        body.extend(hunk.new_lines.iter().map(|line| format!("+{line}")));
-    }
-    let mut rows = vec![format!("{path} +{added} -{removed}")];
-    let more = body.len().saturating_sub(DIFF_PREVIEW_ROWS);
-    rows.extend(body.into_iter().take(DIFF_PREVIEW_ROWS));
-    if more > 0 {
-        rows.push(format!("... {more} more lines"));
-    }
-    rows
-}
-
-/// The most changed lines one diff shows in the transcript. The review in
-/// the file holds all of them.
-const DIFF_PREVIEW_ROWS: usize = 8;
-
-/// The `path`, `oldText` and `newText` of a `"diff"` item, read the way
-/// [`diff_proposal`] reads them, with any path the wire sent.
-fn diff_item(item: &Value) -> Option<(&str, Option<&str>, &str)> {
-    if item.get("type").and_then(Value::as_str) != Some("diff") {
-        return None;
-    }
-    Some((
-        item.get("path").and_then(Value::as_str)?,
-        item.get("oldText").and_then(Value::as_str),
-        item.get("newText").and_then(Value::as_str)?,
-    ))
-}
-
-/// One `ToolCallContent` item, decoded per `docs/acp-v1-wire-capture.md`'s
-/// `Content`/`Terminal` pin. A `"content"`-typed item wrapping a `"text"`
-/// `ContentBlock` becomes its own text; every other `ContentBlock` kind
-/// (`image`/`audio`/`resource_link`/`resource`), `ToolCallContent`'s
-/// `"terminal"` variant, and a `"diff"` item missing a field
-/// [`diff_item`] needs become the labeled placeholder `"[<kind> content]"`.
-/// A client that saw content arrive and showed nothing for it looks like
-/// the call produced no output.
-/// Never guesses at unpinned field names for the placeholder kinds: it only
-/// ever reads the `type` discriminant already pinned for each of them.
-fn tool_call_content_item(item: &Value) -> String {
-    let Some(kind) = item.get("type").and_then(Value::as_str) else {
-        return "[content]".to_string();
-    };
-    if kind != "content" {
-        return format!("[{kind} content]");
-    }
-    let block = item.get("content");
-    let block_kind = block.and_then(|c| c.get("type")).and_then(Value::as_str);
-    if block_kind == Some("text") {
-        if let Some(text) = block.and_then(|c| c.get("text")).and_then(Value::as_str) {
-            return text.to_string();
-        }
-    }
-    format!("[{} content]", block_kind.unwrap_or("content"))
-}
-
-/// One `ToolCallContent` `"diff"` item, decoded per
-/// `docs/acp-v1-wire-capture.md`'s pinned shape: `path` and `newText` are
-/// required, `oldText` is nullable and absent for a file that does not
-/// exist yet.
-struct DiffProposal {
-    path: std::path::PathBuf,
-    old_text: Option<String>,
-    new_text: String,
-}
-
-/// Whether a proposal's `path` is one the wire actually promised.
-/// `docs/acp-v1-wire-capture.md`'s `Diff` schema documents `path` as "The
-/// absolute file path being modified," and the spellings refused here are
-/// the ones that resolve to a buffer nobody meant:
-///
-/// - not absolute -- resolved against nvim's cwd, which the user moves with
-///   `:cd` and view's own process never observes
-///   (`docs/hidden-buffer-wire-capture.md` case 19). A blank path is
-///   refused by this same test (nothing blank is absolute) and is the worst
-///   of the class: nvim resolves an empty name onto its own `[No Name]`
-///   scratch buffer, which a review would attach to and write its hunks
-///   into (case 17);
-/// - ending in `/` or `\` -- a directory's spelling, which nvim binds to a
-///   *second* buffer over the same file (case 18). Both characters count on
-///   every platform: the engine and its Lua both refuse the pair
-///   unconditionally, and this string crossed a process boundary from an
-///   agent whose host need not be view's (case 21);
-/// - on Windows, a share other than the one the session's root is on, or a
-///   device, which nvim would reach over the network or open as a device
-///   the moment the review loads its buffer (see
-///   [`view_core::path::is_on_root_volume`]).
-///
-/// Refused here, at the boundary the agent's text crosses, rather than
-/// normalized into something plausible: a proposal names a file the user is
-/// about to accept edits into, and guessing which file an off-contract
-/// spelling meant is exactly the guess that must not be made.
-///
-/// Deliberately not [`crate::trust::path_is_contained`], which every `fs/*`
-/// request must pass: a proposal edits nothing on its own. It opens a review
-/// naming the file on screen, and no byte reaches any buffer until the user
-/// accepts a hunk, so containment is enforced by a person reading the path
-/// rather than by the workspace root. An `fs/*` call has no such reader --
-/// it is the agent acting directly -- which is why that path takes the
-/// stricter test and this one does not.
-fn usable_path(path: &str, root: &Path) -> bool {
-    !path.ends_with(['/', '\\']) && view_core::path::is_on_root_volume(Path::new(path), root)
-}
-
-/// Every decodable `"diff"` item of one tool call's content, in wire
-/// order. An item missing a required field, or naming a path the wire's own
-/// absolute-path contract rules out (see [`usable_path`]), is skipped
-/// rather than degraded to a placeholder the way rendered content is: a
-/// proposal is something the user writes into a buffer, and there is no
-/// partial version of it that is safe to offer.
-fn diff_proposals(update: &Value, root: &Path) -> Vec<DiffProposal> {
-    update
-        .get("content")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| diff_proposal(item, root))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn diff_proposal(item: &Value, root: &Path) -> Option<DiffProposal> {
-    if item.get("type").and_then(Value::as_str) != Some("diff") {
-        return None;
-    }
-    let path = item
-        .get("path")
-        .and_then(Value::as_str)
-        .filter(|path| usable_path(path, root))?;
-    let new_text = item.get("newText").and_then(Value::as_str)?;
-    Some(DiffProposal {
-        path: std::path::PathBuf::from(path),
-        old_text: item
-            .get("oldText")
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
-        new_text: new_text.to_string(),
-    })
-}
-
-/// Identifies a proposal by content rather than by the whole text it
-/// carries: a tool call restating an unchanged diff must not open a second
-/// review, and remembering the file bodies to compare them would hold a
-/// copy of every proposed file for the life of the session.
-fn fingerprint(proposal: &DiffProposal) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    proposal.path.hash(&mut hasher);
-    proposal.old_text.hash(&mut hasher);
-    proposal.new_text.hash(&mut hasher);
-    hasher.finish()
-}
-
 /// One `PlanEntry`, degraded to a labeled placeholder rather than dropped
 /// when a required field is missing or its `priority`/`status` string is
 /// not one the wire pins -- the same "never drop, always render something"
-/// policy [`tool_call_content_item`]'s doc states for tool-call content,
+/// policy [`diff::tool_call_content_item`]'s doc states for tool-call content,
 /// applied here so a task the agent believes it announced never silently
 /// vanishes from the rendered plan. `priority`/`status` are closed,
 /// wire-pinned enums with no "unknown" member by design (see their own
@@ -1498,6 +1307,7 @@ mod tests {
     };
     use view_core::native::ai_event::PermissionOutcome;
 
+    use super::diff::{diff_preview, DIFF_PREVIEW_ROWS};
     use super::*;
 
     /// `context::assemble`'s output reaches `session/prompt`'s wire content
@@ -1796,7 +1606,8 @@ mod tests {
     }
 
     /// The home `drive()` is handed reaches the transcript: a diff under it
-    /// and outside the workspace is written from `~`.
+    /// and outside the workspace is written from `~`, and said to be
+    /// outside.
     #[tokio::test]
     async fn a_session_driven_with_a_home_writes_a_path_under_it_from_the_tilde() {
         let (agent_out, client_in) = tokio::io::duplex(4096);
@@ -1851,7 +1662,7 @@ mod tests {
             .expect("send the diff");
 
         let shown = format!(
-            "{} +1 -1",
+            "{}, outside this project +1 -1",
             std::path::Path::new("~").join("notes.txt").display()
         );
         let rows = tokio::task::spawn_blocking(move || loop {
@@ -2730,7 +2541,7 @@ mod tests {
         }))
     }
 
-    /// An absolute path in this platform's own spelling: `diff_proposal`
+    /// An absolute path in this platform's own spelling: a proposal
     /// refuses anything the wire's absolute-path contract rules out, and a
     /// leading `/` is *not* absolute on Windows (no drive prefix), so a
     /// hard-coded POSIX path would silently turn every proposal test below
@@ -2762,7 +2573,7 @@ mod tests {
     }
 
     /// A path outside the workspace and under the home the session was
-    /// handed is written from `~`.
+    /// handed is written from `~`, and said to be outside.
     #[test]
     fn a_diff_under_the_home_directory_is_written_from_the_tilde() {
         let (mut driver, events_rx) = diff_driver();
@@ -2795,7 +2606,7 @@ mod tests {
         let shown = std::path::Path::new("~").join("notes.txt");
         assert_eq!(
             content.and_then(|rows| rows.into_iter().next()),
-            Some(format!("{} +1 -1", shown.display()))
+            Some(format!("{}, outside this project +1 -1", shown.display()))
         );
     }
 
@@ -2805,8 +2616,10 @@ mod tests {
     #[test]
     fn a_diff_content_item_is_raised_as_a_proposal() {
         let (mut driver, events_rx) = diff_driver();
-        driver.cwd = std::path::PathBuf::from(abs(""));
+        let scratch = view_test_support::ScratchDir::new("driver-inside").unwrap();
+        driver.cwd = scratch.path().to_path_buf();
         driver.home = None;
+        let main = scratch.path().join("main.rs");
 
         driver.on_notification(
             "session/update",
@@ -2814,7 +2627,7 @@ mod tests {
                 "c1",
                 json!([{
                     "type": "diff",
-                    "path": abs("main.rs"),
+                    "path": main,
                     "oldText": "fn main() {}\n",
                     "newText": "fn main() { run() }\n",
                 }]),
@@ -2836,7 +2649,7 @@ mod tests {
         assert_eq!(
             proposals(&events_rx),
             vec![(
-                std::path::PathBuf::from(abs("main.rs")),
+                main,
                 Some("fn main() {}\n".to_string()),
                 "fn main() { run() }\n".to_string(),
             )]
@@ -3082,6 +2895,137 @@ mod tests {
         );
     }
 
+    /// A proposal reaching outside the session directory, through a `..`
+    /// or a symlink, is named by the absolute path it resolves to and
+    /// flagged outside; one inside keeps the path the agent wrote.
+    #[cfg(unix)]
+    #[test]
+    fn a_diff_item_resolving_outside_the_project_is_named_by_where_it_lands() {
+        let scratch = view_test_support::ScratchDir::new("driver-outside").unwrap();
+        let project = scratch.path().join("proj");
+        let secret = scratch.path().join("secret");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(&secret).unwrap();
+        std::os::unix::fs::symlink(&secret, project.join("link")).unwrap();
+        let secret = std::fs::canonicalize(&secret).unwrap();
+        let (events_tx, events_rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(SessionShared::detached(Box::new(move |msg| {
+            let _ = events_tx.send(msg);
+        })));
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let mut driver = Driver::new(shared, out_tx, project.clone(), None, false);
+        let at = |tail: &str| project.join(tail).display().to_string();
+
+        driver.on_notification(
+            "session/update",
+            &diff_update(
+                "c1",
+                json!([
+                    { "type": "diff", "path": at("docs/../../secret/keys"), "newText": "a\n" },
+                    { "type": "diff", "path": at("link/keys"), "newText": "b\n" },
+                    { "type": "diff", "path": at("src/lib.rs"), "newText": "c\n" },
+                ]),
+            ),
+        );
+
+        let mut proposed = Vec::new();
+        let mut transcript = Vec::new();
+        for msg in events_rx.try_iter() {
+            match msg {
+                view_core::msg::Msg::Ai(AiEvent::DiffProposed { path, outside, .. }) => {
+                    proposed.push((path, outside));
+                }
+                view_core::msg::Msg::Ai(AiEvent::ToolCallUpdate {
+                    content: Some(content),
+                    ..
+                }) => transcript.extend(content),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            proposed,
+            [
+                (secret.join("keys"), true),
+                (secret.join("keys"), true),
+                (project.join("src/lib.rs"), false),
+            ]
+        );
+        let outside = format!("{}, outside this project", secret.join("keys").display());
+        assert_eq!(
+            transcript
+                .iter()
+                .filter(|row| row.starts_with(&outside))
+                .count(),
+            2,
+            "{transcript:?}"
+        );
+        assert!(
+            transcript.iter().any(|row| row.starts_with("src/lib.rs")),
+            "{transcript:?}"
+        );
+    }
+
+    /// A relative path climbing out of the project, and a path through a
+    /// link whose target is gone, are said to be outside on their
+    /// transcript rows: where the link lands cannot be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_climbing_relative_path_or_a_dangling_link_is_said_to_be_outside() {
+        let scratch = view_test_support::ScratchDir::new("driver-dangling").unwrap();
+        let project = scratch.path().join("proj");
+        std::fs::create_dir_all(project.join("docs")).unwrap();
+        std::os::unix::fs::symlink(
+            scratch.path().join("gone/authorized_keys"),
+            project.join("docs/notes"),
+        )
+        .unwrap();
+        let (events_tx, events_rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(SessionShared::detached(Box::new(move |msg| {
+            let _ = events_tx.send(msg);
+        })));
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let mut driver = Driver::new(shared, out_tx, project.clone(), None, false);
+        let dangling = project.join("docs/notes/x").display().to_string();
+
+        driver.on_notification(
+            "session/update",
+            &diff_update(
+                "c1",
+                json!([
+                    { "type": "diff", "path": "../../x", "newText": "a\n" },
+                    { "type": "diff", "path": dangling, "newText": "b\n" },
+                ]),
+            ),
+        );
+
+        let mut proposed = Vec::new();
+        let mut transcript = Vec::new();
+        for msg in events_rx.try_iter() {
+            match msg {
+                view_core::msg::Msg::Ai(AiEvent::DiffProposed { path, outside, .. }) => {
+                    proposed.push((path, outside));
+                }
+                view_core::msg::Msg::Ai(AiEvent::ToolCallUpdate {
+                    content: Some(content),
+                    ..
+                }) => transcript.extend(content),
+                _ => {}
+            }
+        }
+        let headers: Vec<&String> = transcript
+            .iter()
+            .filter(|row| row.ends_with("+1 -0"))
+            .collect();
+        assert_eq!(headers.len(), 2, "{transcript:?}");
+        assert!(
+            headers
+                .iter()
+                .all(|row| row.contains(", outside this project")),
+            "{headers:?}"
+        );
+        assert_eq!(proposed, [(std::path::PathBuf::from(&dangling), true)]);
+    }
+
     /// A device, or a share other than the root's, names no file the
     /// session reaches, and a review over one reaches another host or a
     /// device the moment its buffer is loaded. A drive path, and a path on
@@ -3089,6 +3033,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_diff_item_naming_a_device_or_foreign_share_is_not_proposed() {
+        use super::diff::usable_path;
+        use std::path::Path;
         use view_test_support::{
             WINDOWS_DEVICE_PATHS, WINDOWS_DRIVE_PATHS, WINDOWS_OTHER_SHARE_PATHS,
             WINDOWS_SHARE_PATHS, WINDOWS_SHARE_ROOT,

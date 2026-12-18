@@ -696,11 +696,10 @@ mod tests {
     }
 
     /// The default remote line, placed and unplaced, is byte for byte the
-    /// one built before the startup chunk could travel over standard input:
-    /// the two lines, each ended by a newline, keep the length and FNV-1a
-    /// hash they had then.
+    /// one pinned here: the two lines, each ended by a newline, keep this
+    /// length and FNV-1a hash, so a change to either is made on purpose.
     #[test]
-    fn the_default_remote_line_is_the_one_built_before() {
+    fn the_default_remote_line_keeps_its_pinned_length_and_hash() {
         use super::super::EngineConfig;
         use super::{remote_command_line, RemoteSpec};
         let remote = RemoteSpec::new("host");
@@ -714,7 +713,7 @@ mod tests {
             text.push(b'\n');
         }
         let hash = view_core::hash::fnv1a(&text);
-        assert_eq!((text.len(), hash), (83_188, 0xe2bc_5c12_c48a_bc8e));
+        assert_eq!((text.len(), hash), (83_600, 0xa157_c262_3a2b_9f60));
     }
 
     /// A remote launch from Windows that carries a startup chunk is refused

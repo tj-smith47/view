@@ -45,16 +45,21 @@ pub(crate) const SOCKET_PATH_MAX: usize = 104;
 /// Past either, every directory still holding a socket is kept unchecked, so
 /// an editor that hangs costs the spawn one second for the whole sweep. A
 /// directory with no socket is removed without a check. A path too long for
-/// a socket, a directory that cannot be made, or a parent this user does not
-/// own starts the editor on its own default address.
+/// a socket, a directory that cannot be made, or a parent that is a link,
+/// that this user does not own or that others can write to starts the editor
+/// on its own default address, with nothing made or removed in it.
 ///
 /// The second it gives the checks is [`REMOTE_SWEEP_BOUND`], and the tenth
 /// is [`REMOTE_SWEEP_POLL`].
 pub(super) const REMOTE_LISTEN_SCRIPT: &str = "\
 b=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}/nvim.${USER:-$(id -un)}}/view; \
 s=$b/$$/nvim.sock; \
-if [ ${#s} -lt 104 ] && (umask 077 && mkdir -p \"$b/$$\") 2>/dev/null \
-&& [ -O \"${b%/view}\" ] && [ -O \"$b\" ]; then \
+if [ ${#s} -lt 104 ] && (umask 077 && mkdir -p \"${b%/view}\") 2>/dev/null \
+&& [ -O \"${b%/view}\" ] \
+&& case $(ls -ld \"${b%/view}\") in (d????-??-*) ;; (*) false;; esac \
+&& (umask 077 && mkdir -p \"$b\") 2>/dev/null && [ -O \"$b\" ] \
+&& case $(ls -ld \"$b\") in (d????-??-*) ;; (*) false;; esac \
+&& (umask 077 && mkdir -p \"$b/$$\") 2>/dev/null; then \
 t=$b/$$/late; d=; \
 for e in \"$b\"/*; do p=${e##*/}; [ \"$p\" != sessions ] || continue; \
 kill -0 \"${p%%.*}\" 2>/dev/null || { [ -S \"$e/nvim.sock\" ] && { \
@@ -203,11 +208,21 @@ impl SocketDir {
         if dir.join(SOCKET_NAME).as_os_str().len() >= SOCKET_PATH_MAX {
             return None;
         }
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&views)
-            .ok()?;
+        let owner = rustix::process::geteuid().as_raw();
+        let private = |path: &std::path::Path| {
+            std::fs::metadata(path)
+                .is_ok_and(|meta| meta.uid() == owner && meta.mode() & 0o022 == 0)
+        };
+        // each parent is this user's own and closed to others before
+        // anything is made or removed under it
+        let mut parents = std::fs::DirBuilder::new();
+        parents.recursive(true).mode(0o700);
+        for parent in [&root, &views] {
+            parents.create(parent).ok()?;
+            if !private(parent) {
+                return None;
+            }
+        }
         // a directory of this name was left by an earlier process that held
         // this pid, since this process never names one twice
         let _ = std::fs::remove_dir_all(&dir);
@@ -217,16 +232,6 @@ impl SocketDir {
             defaults: (!nested).then(|| root.clone()),
             link: None,
         };
-        // the directory just made is this user's own, so its owner is the
-        // uid every parent has to carry
-        let owner = std::fs::metadata(&made.dir).ok()?.uid();
-        let private = |path: &std::path::Path| {
-            std::fs::metadata(path)
-                .is_ok_and(|meta| meta.uid() == owner && meta.mode() & 0o022 == 0)
-        };
-        if !(private(&root) && private(&views)) {
-            return None;
-        }
         swept.call_once(|| {
             sweep(&views);
             sweep_default_sockets(&root, nested);
@@ -645,6 +650,48 @@ mod tests {
         );
     }
 
+    /// A far runtime root that is a link, or that others can write to,
+    /// gets nothing made in it and nothing swept from it: the far editor
+    /// starts on its own default address.
+    #[test]
+    fn the_far_side_refuses_a_runtime_root_that_is_a_link_or_open_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = view_test_support::ScratchDir::for_sockets("far-root").unwrap();
+        let target = scratch.path().join("target");
+        let link = scratch.path().join("link");
+        let open = scratch.path().join("open");
+        let dead_name = view_test_support::unholdable_pid().to_string();
+        for (root, mode) in [(&target, 0o700), (&open, 0o777)] {
+            let dead = root.join("view").join(&dead_name);
+            std::fs::create_dir_all(&dead).unwrap();
+            dead_socket(&dead.join(SOCKET_NAME));
+            std::fs::set_permissions(root.join("view"), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        for (runtime, held) in [(&link, &target), (&open, &open)] {
+            let status = std::process::Command::new("sh")
+                .args(["-c", REMOTE_LISTEN_SCRIPT, "sh"])
+                .arg(EngineConfig::default().nvim_bin)
+                .args(["--clean", "--headless", "-c", "qa!"])
+                .env("XDG_RUNTIME_DIR", runtime)
+                .stdin(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "the far side's editor failed: {status}");
+            let left: Vec<_> = std::fs::read_dir(held.join("view"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(
+                left,
+                [std::ffi::OsString::from(&dead_name)],
+                "the far side made or swept a directory under {runtime:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_sweep_removes_a_dead_pids_directory_and_keeps_a_live_ones() {
         let scratch = view_test_support::ScratchDir::for_sockets("sweep-views").unwrap();
@@ -996,6 +1043,24 @@ mod tests {
             refused_after(300_000).as_deref(),
             Some(said),
             "a refusal after 300 kB of standard error was missed"
+        );
+    }
+
+    /// A root other users can write to is refused before anything is made
+    /// under it.
+    #[test]
+    fn a_root_open_to_others_is_refused_before_anything_is_made_in_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = view_test_support::ScratchDir::new("socket-open-root").unwrap();
+        let root = scratch.path().join("run");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let swept = std::sync::Once::new();
+
+        assert!(SocketDir::create_under((root.clone(), true), &swept).is_none());
+        assert!(
+            !root.join("view").exists(),
+            "a directory was made in an open root"
         );
     }
 

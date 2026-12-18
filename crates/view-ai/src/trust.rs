@@ -374,6 +374,34 @@ pub fn path_is_contained(root: &Path, candidate: &Path) -> Result<Option<PathBuf
     Ok(full.starts_with(&root).then_some(full))
 }
 
+/// Where `candidate` lands, resolved as [`path_is_contained`] resolves it,
+/// and whether that is outside `root`. A `..` in the part of `candidate`
+/// that has no filesystem entry yet is taken lexically, where
+/// [`path_is_contained`] refuses it.
+///
+/// # Errors
+///
+/// [`TrustError::Canonicalize`] when `root` or the deepest existing
+/// ancestor of `candidate` cannot be resolved.
+pub fn resolve_against(root: &Path, candidate: &Path) -> Result<(PathBuf, bool), TrustError> {
+    let root = std::fs::canonicalize(root).map_err(|source| TrustError::Canonicalize {
+        path: root.to_path_buf(),
+        source,
+    })?;
+    let (mut full, tail) = resolve_deepest_existing_ancestor(candidate)?;
+    for component in &tail {
+        match component {
+            std::path::Component::ParentDir => {
+                full.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => full.push(other.as_os_str()),
+        }
+    }
+    let outside = !full.starts_with(&root);
+    Ok((full, outside))
+}
+
 /// Splits `path` into its deepest existing ancestor, canonicalized, paired
 /// with the literal trailing components beyond it that have no filesystem
 /// entry yet -- the walk [`path_is_contained`] needs to answer for a

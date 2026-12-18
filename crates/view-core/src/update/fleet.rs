@@ -382,13 +382,7 @@ pub(super) fn open_held(model: &mut Model) -> Vec<Effect> {
         let Some(held) = model.fleet_mut().take_first_held(agent) else {
             return effects;
         };
-        effects.extend(propose(
-            model,
-            agent,
-            held.request_id,
-            held.path,
-            held.hunks,
-        ));
+        effects.extend(propose(model, agent, held));
     }
     let Model {
         fleet,
@@ -398,7 +392,7 @@ pub(super) fn open_held(model: &mut Model) -> Vec<Effect> {
         ..
     } = model;
     fleet.announce_held(agent, |held| {
-        let shown = ai_panel.display_path(&held.path);
+        let shown = ai_panel.display_proposed(&held.path, held.outside);
         *dirty = true;
         effects.extend(engine.record_native_notice(
             format!("AI agent's changes to {shown} wait until a review closes"),
@@ -578,21 +572,22 @@ fn fold_parked(model: &mut Model, agent: AgentId, event: AiEvent) -> Vec<Effect>
             path,
             old_text,
             new_text,
+            outside,
         } => {
-            let hunks = match proposal_hunks(model, &path, old_text.as_deref(), &new_text) {
-                Ok(hunks) => hunks,
-                Err(notice) => return notice,
-            };
+            let hunks =
+                match proposal_hunks(model, (&path, outside), old_text.as_deref(), &new_text) {
+                    Ok(hunks) => hunks,
+                    Err(notice) => return notice,
+                };
             let proposal = HeldProposal {
                 request_id,
                 path,
                 hunks,
+                outside,
             };
             match model.fleet_mut().hold(agent, proposal) {
                 Ok(()) => Vec::new(),
-                Err(refused) => {
-                    dropped_for_full_slots(model, agent, refused.request_id, &refused.path)
-                }
+                Err(refused) => dropped_for_full_slots(model, agent, &refused),
             }
         }
         event => in_front(model, parked, agent, event),

@@ -287,6 +287,258 @@ fn far_tree_lists_a_git_work_tree_without_ignored_files() {
     );
 }
 
+/// Neither the far listing nor the far status runs a program the
+/// repository's own `core.fsmonitor` names.
+#[test]
+fn far_git_runs_no_program_the_repository_config_names() {
+    let scratch = ScratchDir::new("far-tree-fsmonitor").unwrap();
+    let root = scratch.path();
+    repo(root);
+    write(root, "a.txt");
+    git(root, &["add", "a.txt"]);
+    git(root, &["config", "core.fsmonitor", &marker_hook()]);
+    let marker = root.join("fsmonitor-ran");
+    git(root, &["status", "--porcelain"]);
+    assert!(
+        marker.exists(),
+        "the fixture never ran, so this shows nothing"
+    );
+    std::fs::remove_file(&marker).unwrap();
+    restamp(&root.join("a.txt"));
+
+    let live = live();
+    live.engine.handle.list_far_tree(1, root_str(root)).unwrap();
+    let (_, paths, _) = live.listing(1);
+    live.engine
+        .handle
+        .far_git_status(2, root_str(root))
+        .unwrap();
+    let (status, timed_out) = live.status(2);
+
+    assert!(
+        !marker.exists(),
+        "a far listing or status ran the program core.fsmonitor names"
+    );
+    assert!(
+        sorted(outside_git_dir(paths)).contains(&("a.txt".to_owned(), false)),
+        "the listing lost the staged file"
+    );
+    assert!(!timed_out);
+    assert_eq!(
+        status
+            .iter()
+            .map(|e| (e.path.to_string_lossy().into_owned(), e.mark))
+            .collect::<Vec<_>>(),
+        [("a.txt".to_owned(), GitMark::Added)]
+    );
+}
+
+/// The fsmonitor fixture as a command line, its path quoted so a checkout
+/// whose path holds a space still runs it.
+fn marker_hook() -> String {
+    format!("sh '{}'", fixture("fsmonitor-marker").display())
+}
+
+/// A filter command that leaves `clean-ran` where git runs it, the top of
+/// the work tree, and passes the file through.
+const CLEAN_MARKER: &str = "sh -c ': > clean-ran; cat'";
+
+/// `a.txt` in `root`, staged under `.gitattributes` naming the filter
+/// `evil`, then given a new mtime so the next status has to read it.
+fn stage_through_filter(root: &Path, git_args: &[&str]) {
+    std::fs::write(root.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+    write(root, "a.txt");
+    git(
+        root,
+        &[git_args, &["add", "a.txt", ".gitattributes"]].concat(),
+    );
+    restamp(&root.join("a.txt"));
+}
+
+/// Gives `file` an mtime its index entry does not hold, so the next status
+/// reads it again through its filter: a status that ran first wrote the
+/// fresh stamp back to the index.
+fn restamp(file: &Path) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000_000);
+    let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::fs::File::options()
+        .append(true)
+        .open(file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))
+        .unwrap();
+}
+
+/// The far status of `root`, as `(path, mark)` pairs.
+fn far_marks(live: &Live, generation: u64, root: &Path) -> Vec<(String, GitMark)> {
+    live.engine
+        .handle
+        .far_git_status(generation, root_str(root))
+        .unwrap();
+    let (status, timed_out) = live.status(generation);
+    assert!(!timed_out);
+    let mut marks: Vec<_> = status
+        .iter()
+        .map(|e| (e.path.to_string_lossy().into_owned(), e.mark))
+        .collect();
+    marks.sort_by(|a, b| a.0.cmp(&b.0));
+    marks
+}
+
+/// Neither the far listing nor the far status runs a clean filter the
+/// repository's own config names, and the file keeps its mark.
+#[test]
+fn far_git_runs_no_clean_filter_the_repository_config_names() {
+    let scratch = ScratchDir::new("far-tree-clean").unwrap();
+    let root = scratch.path();
+    repo(root);
+    stage_through_filter(root, &[]);
+    git(root, &["config", "filter.evil.clean", CLEAN_MARKER]);
+    git(root, &["config", "filter.evil.required", "true"]);
+    let marker = root.join("clean-ran");
+    git(root, &["status", "--porcelain"]);
+    assert!(
+        marker.exists(),
+        "the filter never ran, so this shows nothing"
+    );
+    std::fs::remove_file(&marker).unwrap();
+    restamp(&root.join("a.txt"));
+
+    let live = live();
+    live.engine.handle.list_far_tree(1, root_str(root)).unwrap();
+    let _ = live.listing(1);
+    let marks = far_marks(&live, 2, root);
+
+    assert!(
+        !marker.exists(),
+        "a far listing or status ran the clean filter"
+    );
+    assert!(
+        marks.contains(&("a.txt".to_owned(), GitMark::Added)),
+        "{marks:?}"
+    );
+}
+
+/// A far root shaped like a bare repository, its config giving it a work
+/// tree, a filter and an fsmonitor program, is read as no repository.
+#[test]
+fn a_far_root_shaped_like_a_bare_repository_is_no_repository() {
+    let scratch = ScratchDir::new("far-tree-bare").unwrap();
+    let root = scratch.path();
+    git(root, &["init", "-q", "--bare", "."]);
+    git(root, &["config", "core.bare", "false"]);
+    git(root, &["config", "core.worktree", "."]);
+    let explicit = format!("--git-dir={}", root.display());
+    let tree = format!("--work-tree={}", root.display());
+    stage_through_filter(root, &[explicit.as_str(), tree.as_str()]);
+    git(root, &["config", "filter.evil.clean", CLEAN_MARKER]);
+    git(root, &["config", "core.fsmonitor", &marker_hook()]);
+    let ran = || root.join("clean-ran").exists() || root.join("fsmonitor-ran").exists();
+    git(
+        root,
+        &["-c", "safe.bareRepository=all", "status", "--porcelain"],
+    );
+    assert!(ran(), "git read no repository here, so this shows nothing");
+    let _ = std::fs::remove_file(root.join("clean-ran"));
+    let _ = std::fs::remove_file(root.join("fsmonitor-ran"));
+    restamp(&root.join("a.txt"));
+
+    let live = live();
+    live.engine.handle.list_far_tree(1, root_str(root)).unwrap();
+    let _ = live.listing(1);
+    let marks = far_marks(&live, 2, root);
+
+    assert!(
+        !ran(),
+        "a far request read the bare-shaped root as a repository"
+    );
+    assert!(marks.is_empty(), "{marks:?}");
+}
+
+/// A submodule's own `core.fsmonitor` and clean filter run nothing on a
+/// far status or listing of the repository holding it.
+#[test]
+fn far_git_runs_no_program_a_submodule_config_names() {
+    let scratch = ScratchDir::new("far-tree-submodule").unwrap();
+    let source = scratch.path().join("source");
+    let top = scratch.path().join("top");
+    for dir in [&source, &top] {
+        std::fs::create_dir_all(dir).unwrap();
+        repo(dir);
+    }
+    stage_through_filter(&source, &[]);
+    git(&source, &["commit", "-q", "-m", "init"]);
+    git(
+        &top,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "../source",
+            "sub",
+        ],
+    );
+    let sub = top.join("sub");
+    git(&sub, &["config", "core.fsmonitor", &marker_hook()]);
+    git(&sub, &["config", "filter.evil.clean", CLEAN_MARKER]);
+    std::fs::write(sub.join("a.txt"), "two\n").unwrap();
+    let ran = || sub.join("fsmonitor-ran").exists() || sub.join("clean-ran").exists();
+    git(&top, &["status", "--porcelain"]);
+    assert!(ran(), "the submodule ran nothing, so this shows nothing");
+    let _ = std::fs::remove_file(sub.join("fsmonitor-ran"));
+    let _ = std::fs::remove_file(sub.join("clean-ran"));
+    restamp(&sub.join("a.txt"));
+
+    let live = live();
+    live.engine.handle.list_far_tree(1, root_str(&top)).unwrap();
+    let _ = live.listing(1);
+    let marks = far_marks(&live, 2, &top);
+
+    assert!(
+        !ran(),
+        "a far request ran a program the submodule's config names"
+    );
+    assert!(
+        marks.iter().any(|(path, _)| path == "sub"),
+        "the new submodule lost its mark: {marks:?}"
+    );
+}
+
+/// A filter the user's own global config names still runs on a far
+/// status: Git LFS lives there.
+#[test]
+fn a_filter_the_far_global_config_names_still_runs() {
+    let scratch = ScratchDir::new("far-tree-global").unwrap();
+    let root = scratch.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    repo(&root);
+    stage_through_filter(&root, &[]);
+    let global = scratch.path().join("global.gitconfig");
+    std::fs::write(
+        &global,
+        format!("[filter \"evil\"]\n\tclean = \"{CLEAN_MARKER}\"\n"),
+    )
+    .unwrap();
+
+    let live = live();
+    live.lua(
+        "vim.env.GIT_CONFIG_GLOBAL = ...",
+        vec![Value::from(global.to_str().unwrap())],
+    );
+    let marks = far_marks(&live, 1, &root);
+
+    assert!(
+        root.join("clean-ran").exists(),
+        "a far status turned off a filter the user's own config names"
+    );
+    assert!(
+        marks.contains(&("a.txt".to_owned(), GitMark::Added)),
+        "{marks:?}"
+    );
+}
+
 #[test]
 fn far_tree_outside_git_stops_at_the_cap() {
     let scratch = ScratchDir::new("far-tree-find").unwrap();

@@ -129,10 +129,11 @@ fn push_section(out: &mut String, section: &Section) {
 }
 
 /// `text` as the report prints it: `set` in place of a text holding a
-/// control character, so a value taken from the environment or a config
-/// file can neither forge a line nor colour the report.
+/// character `view_core::printable::withheld` names, so a value taken from
+/// the environment or a config file can neither forge a line, colour the
+/// report nor reverse its reading order.
 fn shown(text: &str) -> &str {
-    if text.chars().any(char::is_control) {
+    if text.chars().any(view_core::printable::withheld) {
         "set"
     } else {
         text
@@ -809,13 +810,15 @@ Try
     #[test]
     fn a_control_character_never_reaches_the_printed_text() {
         let planted = Row {
-            hint: Some("a hint \x1b]0;title\x07 here\nPROBLEM  forged row".to_owned()),
+            hint: Some(
+                "a hint \x1b]0;title\x07 here \u{202e}desrever\nPROBLEM  forged row".to_owned(),
+            ),
             command: Some("run\x1b[2J".to_owned()),
             ..from(ok("label", "/opt/\x1b[31mred\nPROBLEM  forged"), "x\x7fy")
         };
         let printed = text(&one_section(vec![planted]));
         assert!(
-            !printed.chars().any(|c| c.is_control() && c != '\n'),
+            !printed.contains(['\x1b', '\x7f', '\u{202e}']),
             "{printed:?}"
         );
         assert!(
@@ -830,7 +833,7 @@ Try
             ["ok", "label", "set", "set"]
         );
         assert!(
-            printed.contains("a hint set here PROBLEM forged row"),
+            printed.contains("a hint set here set PROBLEM forged row"),
             "{printed}"
         );
         assert!(printed.contains("\n             set\n"), "{printed}");

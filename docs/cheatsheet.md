@@ -209,7 +209,8 @@ Alt+Shift+2 reaches `<M-@>`, the shifted 2 on a US keyboard.
 ## The agent panel
 
 `[ai] enabled = false` turns the panel and its keys off. The first time you open
-the panel in a project, view asks whether you trust that project.
+the panel in a project, view asks whether you trust that project. Press `y` to
+trust it. `<CR>` declines.
 
 | Key or command | What it does |
 | --- | --- |

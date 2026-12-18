@@ -21,6 +21,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use view_core::native::git_guard;
 use view_core::native::tree::GitEntry;
 
 /// How long a `git status` child is given before this module gives up on it
@@ -63,16 +64,17 @@ pub fn status_bounded(root: &Path) -> (Vec<GitEntry>, bool) {
 /// untimed-out result a clean tree reports, since the tree renders
 /// undecorated either way.
 fn status_bounded_with(root: &Path, program: &Path, timeout: Duration) -> (Vec<GitEntry>, bool) {
-    #[cfg(windows)]
-    keep_the_file_watcher_outside_view(root, program, timeout);
     run_git_status(root, program, timeout).unwrap_or((Vec::new(), false))
 }
 
 /// A `git` command run in `root` with `args` after its global options, its
-/// standard input empty and its standard output piped.
+/// standard input empty and its standard output piped. Every git command
+/// this module runs is built here.
 fn git_in(root: &Path, program: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(program);
+    let (lazy_fetch, off) = git_guard::NO_LAZY_FETCH;
     cmd.current_dir(root)
+        .env(lazy_fetch, off)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -84,8 +86,39 @@ fn git_in(root: &Path, program: &Path, args: &[&str]) -> Command {
     cmd
 }
 
-/// The repositories whose file-watching daemon has been seen to, keyed by
-/// [`repository_key`].
+/// The options every other git command in `root` carries (see
+/// [`git_guard::guard`]), read afresh on each refresh within `deadline`.
+/// Nothing is kept between refreshes: a filter the repository adds after a
+/// read would otherwise run on the next one. A repository whose config
+/// cannot be guarded is refused.
+///
+/// # Errors
+///
+/// A spawn that fails, a wait that fails, or a `git` a signal ended.
+fn read_guard(
+    root: &Path,
+    program: &Path,
+    deadline: Instant,
+) -> std::io::Result<Answer<git_guard::Guard>> {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    let read = git_in(root, program, &git_guard::READ);
+    let Some(out) = view_proc::output_within(read, timeout)? else {
+        return Ok(Answer::TimedOut);
+    };
+    let config = match out.status.code() {
+        Some(0) => out.stdout,
+        Some(_) => return Ok(Answer::Refused),
+        None => {
+            return Err(std::io::Error::other(format!(
+                "git did not exit on its own: {}",
+                out.status
+            )))
+        }
+    };
+    Ok(git_guard::guard(&config).map_or(Answer::Refused, Answer::Wrote))
+}
+
+/// The canonical roots whose file-watching daemon has been seen to.
 #[cfg(windows)]
 static FILE_WATCHER_SEEN: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
@@ -99,14 +132,23 @@ static FILE_WATCHER_SEEN: std::sync::Mutex<std::collections::BTreeSet<std::path:
 /// deadline, and with view when view exits, and the user's next git would
 /// start it again cold.
 ///
-/// The setting, the daemon's status and the start run once per repository
-/// per session, and the start is waited on until `timeout` at most. A
-/// daemon that ends later is started again by the user's next git, as it
-/// would be from a shell.
+/// The daemon's status and the start run once per canonical root per
+/// session, and the start is waited on until `timeout` at most. A daemon
+/// that ends later is started again by the user's next git, as it would be
+/// from a shell. Only git's own daemon is started here, so a stale entry
+/// costs a cold start and runs nothing the repository names.
 #[cfg(windows)]
-fn keep_the_file_watcher_outside_view(root: &Path, program: &Path, timeout: Duration) {
-    // outside the lock: canonicalize and the `.git` probes can block on a slow drive
-    let key = repository_key(root);
+fn keep_the_file_watcher_outside_view(
+    root: &Path,
+    program: &Path,
+    timeout: Duration,
+    guard: &git_guard::Guard,
+) {
+    if !guard.daemon {
+        return;
+    }
+    // outside the lock: canonicalize can block on a slow drive
+    let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let first = FILE_WATCHER_SEEN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -114,25 +156,19 @@ fn keep_the_file_watcher_outside_view(root: &Path, program: &Path, timeout: Dura
     if !first {
         return;
     }
-    let set = git_answer(
-        root,
-        program,
-        timeout,
-        &["config", "--type=bool", "--get", "core.fsmonitor"],
-    )
-    .is_some_and(|out| out.status.success() && out.stdout.trim_ascii() == b"true");
-    let running = || {
-        git_answer(root, program, timeout, &["fsmonitor--daemon", "status"])
-            .is_some_and(|out| out.status.success())
+    let guarded = |args: &[&str]| {
+        let mut all: Vec<&str> = guard.options.iter().map(String::as_str).collect();
+        all.extend_from_slice(args);
+        git_in(root, program, &all)
     };
-    if !set || running() {
+    let running = view_proc::output_within(guarded(&["fsmonitor--daemon", "status"]), timeout)
+        .ok()
+        .flatten()
+        .is_some_and(|out| out.status.success());
+    if running {
         return;
     }
-    let mut start = git_in(
-        root,
-        program,
-        &["fsmonitor--daemon", "start", "--start-timeout=5"],
-    );
+    let mut start = guarded(&["fsmonitor--daemon", "start", "--start-timeout=5"]);
     start.stdout(std::process::Stdio::null());
     // untied and in no job of view's, so the daemon it starts outlives view;
     // a starter still running at the deadline is left to finish on its own
@@ -143,34 +179,6 @@ fn keep_the_file_watcher_outside_view(root: &Path, program: &Path, timeout: Dura
     while matches!(starter.try_wait(), Ok(None)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-/// The canonical top level of the repository holding `root`: the nearest
-/// directory at or above it that holds a `.git`, or `root` itself, canonical
-/// where it can be, when none does. Every spelling of one repository maps to
-/// one key: a subdirectory, another case of the same path, a junction.
-#[cfg(windows)]
-fn repository_key(root: &Path) -> std::path::PathBuf {
-    let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let top = canonical
-        .ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .map(Path::to_path_buf);
-    top.unwrap_or(canonical)
-}
-
-/// What a short `git` query in `root` answered, run tied and in its own job
-/// and ended at `timeout`. `None` where it could not run or did not finish.
-#[cfg(windows)]
-fn git_answer(
-    root: &Path,
-    program: &Path,
-    timeout: Duration,
-    args: &[&str],
-) -> Option<std::process::Output> {
-    view_proc::output_within(git_in(root, program, args), timeout)
-        .ok()
-        .flatten()
 }
 
 /// `status`'s implementation, taking the program to run so a test can prove
@@ -201,9 +209,22 @@ fn run_git_status(
     timeout: Duration,
 ) -> std::io::Result<(Vec<GitEntry>, bool)> {
     let deadline = Instant::now() + timeout;
+    let guard = match read_guard(root, program, deadline)? {
+        Answer::TimedOut => return Ok((Vec::new(), true)),
+        Answer::Refused => return Ok((Vec::new(), false)),
+        Answer::Wrote(guard) => guard,
+    };
+    #[cfg(windows)]
+    keep_the_file_watcher_outside_view(root, program, timeout, &guard);
+    let lead: Vec<&str> = guard.options.iter().map(String::as_str).collect();
     // porcelain names a path from the top of the work tree, and the tree's
     // rows name it from `root`
-    let prefix = match git_output(root, program, deadline, &["rev-parse", "--show-prefix"])? {
+    let prefix = match git_output(
+        root,
+        program,
+        deadline,
+        &[&lead[..], &["rev-parse", "--show-prefix"]].concat(),
+    )? {
         Answer::TimedOut => return Ok((Vec::new(), true)),
         Answer::Refused => return Ok((Vec::new(), false)),
         Answer::Wrote(out) => String::from_utf8_lossy(&out).trim_end().to_owned(),
@@ -213,20 +234,28 @@ fn run_git_status(
         program,
         deadline,
         &[
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--untracked-files=all",
-            // scopes the report to `root` itself: without this, a `root` that
-            // is not a repository's own top level (a subdirectory tree, or --
-            // the case this module's own tests caught -- a scratch directory
-            // that resolves upward to an unrelated enclosing repository) gets
-            // back the WHOLE repository's status, with paths climbing back out
-            // of `root` via `../` that can never match a `TreeEntry` this tree
-            // ever lists
-            "--",
-            ".",
-        ],
+            &lead[..],
+            &[
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--untracked-files=all",
+                // a submodule's own status would run under its own config,
+                // which the guard read here never saw; its moved commit is
+                // still read from this repository
+                "--ignore-submodules=dirty",
+                // scopes the report to `root` itself: without this, a `root` that
+                // is not a repository's own top level (a subdirectory tree, or --
+                // the case this module's own tests caught -- a scratch directory
+                // that resolves upward to an unrelated enclosing repository) gets
+                // back the WHOLE repository's status, with paths climbing back out
+                // of `root` via `../` that can never match a `TreeEntry` this tree
+                // ever lists
+                "--",
+                ".",
+            ],
+        ]
+        .concat(),
     )? {
         Answer::TimedOut => return Ok((Vec::new(), true)),
         Answer::Refused => return Ok((Vec::new(), false)),
@@ -245,13 +274,13 @@ fn run_git_status(
 }
 
 /// How one bounded `git` run ended.
-enum Answer {
+enum Answer<T> {
     /// The deadline passed first, and the run was ended.
     TimedOut,
     /// `git` exited with a failure code.
     Refused,
-    /// `git` succeeded and wrote this to its standard output.
-    Wrote(Vec<u8>),
+    /// `git` succeeded and wrote this, or what it wrote reads as this.
+    Wrote(T),
 }
 
 /// Runs `git args` in `root` in a process group of its own, ended at
@@ -265,7 +294,7 @@ fn git_output(
     program: &Path,
     deadline: Instant,
     args: &[&str],
-) -> std::io::Result<Answer> {
+) -> std::io::Result<Answer<Vec<u8>>> {
     let timeout = deadline.saturating_duration_since(Instant::now());
     let Some(output) = view_proc::output_within(git_in(root, program, args), timeout)? else {
         return Ok(Answer::TimedOut);
@@ -327,6 +356,222 @@ mod tests {
         git(root, &["init", "-q"]);
         git(root, &["config", "user.email", "test@example.com"]);
         git(root, &["config", "user.name", "test"]);
+    }
+
+    /// A program the repository's own `core.fsmonitor` names is never run
+    /// by a refresh: opening a folder is no consent to run its config.
+    #[cfg(unix)]
+    #[test]
+    fn a_refresh_runs_no_program_the_repository_config_names() {
+        let root = scratch("fsmonitor-program");
+        init_repo(&root);
+        std::fs::write(root.join("a.txt"), "one\n").expect("write a.txt");
+        git(&root, &["add", "a.txt"]);
+        git(&root, &["config", "core.fsmonitor", &marker_hook()]);
+        let marker = root.join("fsmonitor-ran");
+        git(&root, &["status", "--porcelain"]);
+        assert!(
+            marker.exists(),
+            "the fixture never ran, so this shows nothing"
+        );
+        std::fs::remove_file(&marker).expect("remove the marker");
+
+        let entries = status(&root);
+        let ran = marker.exists();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(!ran, "a tree refresh ran the program core.fsmonitor names");
+        assert!(!entries.is_empty(), "the staged file lost its decoration");
+    }
+
+    /// The fsmonitor fixture as a command line, its path quoted so a
+    /// checkout whose path holds a space still runs it.
+    #[cfg(unix)]
+    fn marker_hook() -> String {
+        format!("sh '{}'", fixture("fsmonitor-marker").display())
+    }
+
+    /// A filter command that leaves `clean-ran` where git runs it, the top
+    /// of the work tree, and passes the file through.
+    #[cfg(unix)]
+    const CLEAN_MARKER: &str = "sh -c ': > clean-ran; cat'";
+
+    /// `a.txt` in `root`, staged under `.gitattributes` naming the filter
+    /// `evil`, then given a new mtime so the next status has to read it.
+    #[cfg(unix)]
+    fn stage_through_filter(git_args: &[&str], root: &Path) {
+        std::fs::write(root.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(
+            root,
+            &[git_args, &["add", "a.txt", ".gitattributes"]].concat(),
+        );
+        restamp(&root.join("a.txt"));
+    }
+
+    /// Gives `file` an mtime its index entry does not hold, so the next
+    /// status reads it again through its filter: a status that ran first
+    /// wrote the fresh stamp back to the index.
+    #[cfg(unix)]
+    fn restamp(file: &Path) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000_000);
+        let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::fs::File::options()
+            .append(true)
+            .open(file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    }
+
+    /// A clean filter the repository's own config names is never run by a
+    /// refresh, and the file it would filter keeps its mark.
+    #[cfg(unix)]
+    #[test]
+    fn a_refresh_runs_no_clean_filter_the_repository_config_names() {
+        let root = scratch("clean-filter");
+        init_repo(&root);
+        stage_through_filter(&[], &root);
+        git(&root, &["config", "filter.evil.clean", CLEAN_MARKER]);
+        git(&root, &["config", "filter.evil.required", "true"]);
+        let marker = root.join("clean-ran");
+        git(&root, &["status", "--porcelain"]);
+        assert!(
+            marker.exists(),
+            "the filter never ran, so this shows nothing"
+        );
+        std::fs::remove_file(&marker).unwrap();
+        restamp(&root.join("a.txt"));
+
+        let entries = status(&root);
+        let ran = marker.exists();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(
+            !ran,
+            "a tree refresh ran the clean filter the repository names"
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.path == Path::new("a.txt") && e.mark == GitMark::Added),
+            "{entries:?}"
+        );
+    }
+
+    /// A root shaped like a bare repository whose config gives it a work
+    /// tree and a filter is read as no repository at all.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_shaped_like_a_bare_repository_is_no_repository() {
+        let root = scratch("bare-shaped");
+        git(&root, &["init", "-q", "--bare", "."]);
+        git(&root, &["config", "core.bare", "false"]);
+        git(&root, &["config", "core.worktree", "."]);
+        let explicit = format!("--git-dir={}", root.display());
+        let tree = format!("--work-tree={}", root.display());
+        stage_through_filter(&[explicit.as_str(), tree.as_str()], &root);
+        git(&root, &["config", "filter.evil.clean", CLEAN_MARKER]);
+        git(&root, &["config", "core.fsmonitor", &marker_hook()]);
+        let marker = root.join("clean-ran");
+        git(
+            &root,
+            &["-c", "safe.bareRepository=all", "status", "--porcelain"],
+        );
+        assert!(
+            marker.exists(),
+            "git read no repository here, so this shows nothing"
+        );
+        std::fs::remove_file(&marker).unwrap();
+        let _ = std::fs::remove_file(root.join("fsmonitor-ran"));
+        restamp(&root.join("a.txt"));
+
+        let entries = status(&root);
+        let ran = marker.exists() || root.join("fsmonitor-ran").exists();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(!ran, "a refresh read the bare-shaped root as a repository");
+        assert!(entries.is_empty(), "{entries:?}");
+    }
+
+    /// A submodule's own `core.fsmonitor` and clean filter run nothing on
+    /// a refresh of the repository holding it.
+    #[cfg(unix)]
+    #[test]
+    fn a_submodule_runs_no_program_its_own_config_names() {
+        let scratch_root = scratch("submodule");
+        let source = scratch_root.join("source");
+        let top = scratch_root.join("top");
+        for repo in [&source, &top] {
+            std::fs::create_dir_all(repo).unwrap();
+            init_repo(repo);
+        }
+        stage_through_filter(&[], &source);
+        git(&source, &["commit", "-q", "-m", "init"]);
+        git(
+            &top,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                "../source",
+                "sub",
+            ],
+        );
+        let sub = top.join("sub");
+        git(&sub, &["config", "core.fsmonitor", &marker_hook()]);
+        git(&sub, &["config", "filter.evil.clean", CLEAN_MARKER]);
+        std::fs::write(sub.join("a.txt"), "two\n").unwrap();
+        let ran = || sub.join("fsmonitor-ran").exists() || sub.join("clean-ran").exists();
+        git(&top, &["status", "--porcelain"]);
+        assert!(ran(), "the submodule ran nothing, so this shows nothing");
+        let _ = std::fs::remove_file(sub.join("fsmonitor-ran"));
+        let _ = std::fs::remove_file(sub.join("clean-ran"));
+        restamp(&sub.join("a.txt"));
+
+        let entries = status(&top);
+        let after = ran();
+        let _ = std::fs::remove_dir_all(&scratch_root);
+
+        assert!(
+            !after,
+            "a refresh ran a program the submodule's config names"
+        );
+        assert!(
+            entries.iter().any(|e| e.path == Path::new("sub")),
+            "the new submodule lost its mark: {entries:?}"
+        );
+    }
+
+    /// A filter set in the user's own global config still runs on a
+    /// refresh: Git LFS lives there.
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_the_global_config_names_still_runs() {
+        let root = scratch("global-filter");
+        init_repo(&root);
+        stage_through_filter(&[], &root);
+        std::fs::write(
+            root.join(".git/global.gitconfig"),
+            format!("[filter \"evil\"]\n\tclean = \"{CLEAN_MARKER}\"\n"),
+        )
+        .unwrap();
+
+        let (entries, timed_out) = status_bounded_with(
+            &root,
+            &fixture("git-global-in-git-dir"),
+            view_test_support::host_deadline(GIT_STATUS_TIMEOUT),
+        );
+        let ran = root.join("clean-ran").exists();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(!timed_out && !entries.is_empty(), "{entries:?}");
+        assert!(
+            ran,
+            "a refresh turned off a filter the user's own config names"
+        );
     }
 
     #[test]
@@ -884,7 +1129,8 @@ mod tests {
     }
 
     /// Two reads of a repository whose daemon is wanted and never comes up
-    /// read the setting, look for the daemon and start it once between them.
+    /// each read the config, and look for the daemon and start it once
+    /// between them.
     #[cfg(windows)]
     #[test]
     fn the_file_watcher_check_runs_once_per_repository() {
@@ -906,7 +1152,7 @@ mod tests {
         assert_eq!(
             runs,
             [
-                ("config", 1),
+                ("config", 2),
                 ("daemon status", 1),
                 ("daemon start", 1),
                 ("status", 2)
@@ -914,9 +1160,10 @@ mod tests {
         );
     }
 
-    /// One repository read through a subdirectory, through another case of
-    /// its root and through a directory junction to it reads the setting,
-    /// looks for the daemon and starts it once between the three reads.
+    /// A root read through another case of its spelling and through a
+    /// directory junction to it looks for the daemon and starts it once
+    /// between the two reads, and a subdirectory, a canonical root of its
+    /// own, once more. Every read reads the config.
     #[cfg(windows)]
     #[test]
     fn the_file_watcher_check_runs_once_however_the_repository_is_spelled() {
@@ -956,9 +1203,9 @@ mod tests {
         assert_eq!(
             runs,
             [
-                ("config", 1),
-                ("daemon status", 1),
-                ("daemon start", 1),
+                ("config", 3),
+                ("daemon status", 2),
+                ("daemon start", 2),
                 ("status", 3)
             ]
         );
@@ -1031,26 +1278,23 @@ mod tests {
 
     /// A status killed at its deadline leaves the user's repository
     /// committable. The status is parked inside the window where git holds
-    /// `index.lock` by construction: the outer repository holds a submodule
-    /// whose stat-dirty file runs a clean filter that waits on a gate, and
-    /// git only reaches a submodule's own status after it takes the outer
-    /// lock. Without `--no-optional-locks` the kill leaves the lock behind.
-    /// The parked filter is ended with the status.
+    /// `index.lock` by construction: a stat-dirty file runs a clean filter
+    /// that waits on a gate, and git re-reads a file through its filter
+    /// while it refreshes the index under the lock. The filter is set in
+    /// the global config the fixture gives the repository, the one scope a
+    /// refresh lets a filter run from. Without `--no-optional-locks` the
+    /// kill leaves the lock behind. The parked filter is ended with the
+    /// status.
     #[cfg(unix)]
     #[test]
     fn a_status_killed_at_its_deadline_leaves_no_index_lock_behind() {
         let _watchdog = view_test_support::watchdog();
         let root = scratch("killed-holding-lock");
-        let sub = root.join("sub");
         let parked = root.join("parked");
         let gate = root.join("gate");
-        std::fs::create_dir_all(&sub).expect("create the submodule");
         init_repo(&root);
-        init_repo(&sub);
-        std::fs::write(sub.join("a.txt"), "one\n").expect("write a.txt");
-        git(&sub, &["add", "a.txt"]);
-        git(&sub, &["commit", "-q", "-m", "init"]);
-        git(&root, &["-c", "advice.addEmbeddedRepo=false", "add", "sub"]);
+        std::fs::write(root.join("a.txt"), "one\n").expect("write a.txt");
+        git(&root, &["add", "a.txt"]);
         git(&root, &["commit", "-q", "-m", "init"]);
 
         // the pid is renamed into place so a reader never sees the file
@@ -1061,26 +1305,29 @@ mod tests {
             gate.display(),
             parked = parked.display(),
         );
-        git(&sub, &["config", "filter.park.clean", &filter]);
-        std::fs::write(sub.join(".gitattributes"), "a.txt filter=park\n")
+        std::fs::write(
+            root.join(".git/global.gitconfig"),
+            format!("[filter \"park\"]\n\tclean = \"{filter}\"\n"),
+        )
+        .expect("write the global config");
+        std::fs::write(root.join(".gitattributes"), "a.txt filter=park\n")
             .expect("write .gitattributes");
         // the same size at another mtime is what makes git re-read the
         // content through the filter
         std::fs::File::options()
             .write(true)
-            .open(sub.join("a.txt"))
+            .open(root.join("a.txt"))
             .and_then(|file| file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86_400)))
             .expect("move a.txt's mtime");
 
         let (_, timed_out) = run_git_status(
             &root,
-            Path::new("git"),
+            &fixture("git-global-in-git-dir"),
             view_test_support::host_deadline(Duration::from_secs(2)),
         )
         .unwrap_or_else(|err| panic!("git must run: {err}"));
-        let reached_the_submodule = wait_for_file(&parked);
+        let reached_the_filter = wait_for_file(&parked);
         let lock_left = root.join(".git/index.lock").exists();
-        let sub_lock_left = sub.join(".git/index.lock").exists();
         let filter_pid = std::fs::read_to_string(&parked).unwrap_or_default();
         let filter_ended = ended_within_deadline(filter_pid.trim());
         std::fs::write(&gate, "").expect("open the gate");
@@ -1090,18 +1337,14 @@ mod tests {
             "the parked status must be killed at its deadline"
         );
         assert!(
-            reached_the_submodule,
-            "the status never reached the submodule, so it was killed \
-             before it took the outer lock and this run shows nothing"
+            reached_the_filter,
+            "the status never reached the filter, so it was killed before \
+             it took the lock and this run shows nothing"
         );
         assert!(
             !lock_left,
             "a status killed at its deadline left .git/index.lock in the \
              repository, which blocks every commit until it is removed"
-        );
-        assert!(
-            !sub_lock_left,
-            "the submodule's own status left its index.lock behind"
         );
         assert!(
             !filter_pid.trim().is_empty(),

@@ -118,6 +118,9 @@ pub enum AiEvent {
         path: PathBuf,
         old_text: Option<String>,
         new_text: String,
+        /// Whether `path` resolves outside the session directory, in which
+        /// case it is the resolved absolute path.
+        outside: bool,
     },
     /// The prompt turn finished, for the reason `stop_reason` names.
     TurnEnded { stop_reason: StopReason },
@@ -452,6 +455,7 @@ pub(crate) fn one_of_each_event() -> Vec<AiEvent> {
             path: PathBuf::from("/tmp/a.rs"),
             old_text: None,
             new_text: "fn main() {}".to_string(),
+            outside: false,
         },
         AiEvent::TurnEnded {
             stop_reason: StopReason::EndTurn,

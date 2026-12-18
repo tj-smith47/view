@@ -34,10 +34,11 @@ fn proposal(request_id: u64, path: &str) -> HeldProposal {
         request_id,
         path: PathBuf::from(path),
         hunks: Vec::new(),
+        outside: false,
     }
 }
 
-fn no_review(_: AgentId) -> Option<&'static Path> {
+fn no_review(_: AgentId) -> Option<(&'static Path, bool)> {
     None
 }
 
@@ -135,7 +136,7 @@ fn a_row_names_what_its_agent_waits_on() {
     let reviewer = fleet.add(AiPanelState::new()).unwrap();
     let finished = fleet.add(done()).unwrap();
     let review = Path::new("/w/src/b.rs");
-    let reviewing = |id: AgentId| (id == reviewer).then_some(review);
+    let reviewing = |id: AgentId| (id == reviewer).then_some((review, false));
 
     let detail = |id: AgentId| {
         fleet
@@ -608,9 +609,26 @@ fn a_blocked_row_names_its_held_proposal_before_its_review() {
     let id = fleet.add(AiPanelState::new()).unwrap();
     assert_eq!(fleet.hold(id, proposal(1, "/w/src/held.rs")), Ok(()));
     let review = Path::new("/w/src/review.rs");
-    let rows = fleet.rows(&live, &|_| Some(review));
+    let rows = fleet.rows(&live, &|_| Some((review, false)));
     let row = rows.iter().find(|row| row.id == id).unwrap();
     assert_eq!(row.place, "src/held.rs");
+}
+
+#[test]
+fn a_row_naming_a_proposal_outside_the_project_says_so() {
+    let mut fleet = Fleet::default();
+    let mut live = AiPanelState::new();
+    live.set_workspace(PathBuf::from("/w"), None);
+    let held = fleet.add(AiPanelState::new()).unwrap();
+    let mut outside = proposal(1, "/etc/passwd");
+    outside.outside = true;
+    assert_eq!(fleet.hold(held, outside), Ok(()));
+    let reviewer = fleet.add(AiPanelState::new()).unwrap();
+    let review = Path::new("/home/u/.ssh/config");
+    let rows = fleet.rows(&live, &|id| (id == reviewer).then_some((review, true)));
+    let place = |id: AgentId| rows.iter().find(|row| row.id == id).unwrap().place.clone();
+    assert_eq!(place(held), "/etc/passwd, outside this project");
+    assert_eq!(place(reviewer), "/home/u/.ssh/config, outside this project");
 }
 
 #[test]

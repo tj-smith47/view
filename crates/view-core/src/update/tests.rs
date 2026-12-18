@@ -5635,6 +5635,37 @@ fn bare_ai_on_an_untrusted_model_opens_the_trust_prompt_and_the_redispatch_opens
     );
 }
 
+/// The trust prompt takes `y` in either case as trust, and `<CR>`, which
+/// picks the default, as no trust.
+#[test]
+fn the_trust_prompt_trusts_on_y_in_either_case_and_not_on_enter() {
+    for (notation, trusts) in [("y", true), ("Y", true), ("<CR>", false), ("n", false)] {
+        let mut m = model();
+        let _ = update(
+            &mut m,
+            Msg::FeatureInvoke {
+                generation: None,
+                feature: "ai".to_string(),
+                verb: String::new(),
+            },
+        );
+        m.note_frame_painted();
+        let effects = update(
+            &mut m,
+            Msg::Key(Key {
+                notation: notation.to_string(),
+            }),
+        );
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::AiTrustSet { trusted, .. }] if *trusted == trusts
+            ),
+            "{notation}: {effects:?}"
+        );
+    }
+}
+
 #[test]
 fn bare_picker_opens_the_files_picker() {
     let mut m = model();
@@ -5962,7 +5993,7 @@ fn answering_yes_on_the_trust_prompt_emits_ai_trust_set_true_and_closes_it() {
 }
 
 #[test]
-fn a_bare_cr_selects_the_bracketed_yes_default() {
+fn a_bare_cr_selects_the_bracketed_no_default() {
     let mut m = model();
     let _ = update(
         &mut m,
@@ -5982,10 +6013,16 @@ fn a_bare_cr_selects_the_bracketed_yes_default() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::AiTrustSet { trusted: true, .. }]
+            [Effect::AiTrustSet { trusted: false, .. }]
         ),
-        "<CR> must select the bracketed Yes default: {effects:?}"
+        "<CR> must select the bracketed No default: {effects:?}"
     );
+    let shown = crate::native::prompt::PromptState::ai_trust_prompt(
+        "/p".into(),
+        String::new(),
+        "Trust?".into(),
+    );
+    assert!(shown.accepted_is_default("n") && !shown.accepted_is_default("y"));
 }
 
 #[test]
@@ -16726,6 +16763,7 @@ fn open_review_from(m: &mut Model, agent: AgentId) {
                 path: std::path::PathBuf::from(REVIEW_FILE),
                 old_text: Some(REVIEW_OLD.to_string()),
                 new_text: REVIEW_NEW.to_string(),
+                outside: false,
             },
         },
     );
@@ -17533,6 +17571,7 @@ fn an_unresolvable_path_leaves_the_review_unbindable() {
             path: std::path::PathBuf::from("/tmp/nope.rs"),
             old_text: Some(REVIEW_OLD.to_string()),
             new_text: REVIEW_NEW.to_string(),
+            outside: false,
         }),
     );
     let generation = match rpc_calls(&effects).as_slice() {
@@ -17589,7 +17628,37 @@ fn diff_proposed(request_id: u64, path: &str, old: Option<&str>, new: &str) -> M
         path: std::path::PathBuf::from(path),
         old_text: old.map(ToString::to_string),
         new_text: new.to_string(),
+        outside: false,
     })
+}
+
+/// Every notice that names a proposal resolving outside the project says
+/// so, the way the review's own summary row does.
+#[test]
+fn a_notice_naming_a_proposal_outside_the_project_says_so() {
+    let mut m = entered_ai_panel_model();
+    let outside = |request_id: u64, path: &str, new: &str| {
+        Msg::Ai(crate::native::ai_event::AiEvent::DiffProposed {
+            request_id,
+            path: std::path::PathBuf::from(path),
+            old_text: Some(REVIEW_OLD.to_string()),
+            new_text: new.to_string(),
+            outside: true,
+        })
+    };
+    let mut said = Vec::new();
+    for (request_id, path, new) in [
+        (1, "/etc/same", REVIEW_OLD),
+        (2, "/etc/first", REVIEW_NEW),
+        (3, "/etc/second", REVIEW_NEW),
+    ] {
+        let _ = update(&mut m, outside(request_id, path, new));
+        said.extend(visible_texts(&m));
+    }
+    for path in ["/etc/same", "/etc/second"] {
+        let named = format!("{path}, outside this project");
+        assert!(said.iter().any(|text| text.contains(&named)), "{said:?}");
+    }
 }
 
 /// A proposal whose "after" is what the file already holds opens nothing
@@ -31295,7 +31364,9 @@ fn a_parked_agent_reviewing_keeps_its_place_when_its_turn_ends() {
     let review = std::path::Path::new(REVIEW_FILE);
     let order: Vec<AgentId> = m
         .fleet()
-        .rows(m.ai_panel(), &|id| (id == PARKED).then_some(review))
+        .rows(m.ai_panel(), &|id| {
+            (id == PARKED).then_some((review, false))
+        })
         .iter()
         .map(|row| row.id)
         .collect();
@@ -31592,7 +31663,7 @@ fn a_review_the_agent_in_front_opens_is_listed_after_an_older_wait() {
     let order: Vec<AgentId> = m
         .fleet()
         .rows(m.ai_panel(), &|agent| {
-            (agent == AgentId::FIRST).then_some(std::path::Path::new(REVIEW_FILE))
+            (agent == AgentId::FIRST).then_some((std::path::Path::new(REVIEW_FILE), false))
         })
         .iter()
         .map(|row| row.id)

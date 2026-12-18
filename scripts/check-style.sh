@@ -619,7 +619,7 @@ crates/view-tui/tests/terminfo_dirs_follow_the_engine.rs 1 a wrapper whose one l
 TIED_SPAWN_SITES='
 crates/view-ai/src/acp/session.rs 4 the agent adapter, tied through view-proc on unix and by the job object it joins on windows, where tokio owns the pipes and the spawn; plus the task that drives one
 crates/view-ai/src/provision.rs 2 an npm install, bounded by its own deadline and killed on it
-crates/view-ai/src/watch.rs 2 a git ls-files, waited on with a deadline and killed on it
+crates/view-ai/src/watch.rs 2 a git ls-files and a git config read, waited on with a deadline and killed on it
 crates/view-bench/src/remote_ui.rs 1 the headless control server, tied: it has no pty to hang up and no controlling terminal
 crates/view-bench/src/scenarios/echo_speculated_rtt.rs 3 an interpreter probe that runs to completion, and the relay fixture the row waits out and kills
 crates/view-bench/src/scenarios/reattach.rs 1 the view --kill that ends a bench session, tied and waited on, bounded by its own probe wait
@@ -724,7 +724,7 @@ check_tied_spawns() {
 REAP_SITES='
 crates/view-ai/src/acp/session.rs 1 the agent adapter on windows, a tokio child the job object ties, where no watcher keeps a record
 crates/view-ai/src/provision.rs 2 an npm install, never tied
-crates/view-ai/src/watch.rs 2 a git ls-files, never tied
+crates/view-ai/src/watch.rs 2 a git ls-files and a git config read, never tied
 crates/view-bench/src/scenarios/echo_speculated_rtt.rs 1 the relay fixture, never tied
 crates/view-native/src/tree/git.rs 1 the starter of the git file-watching daemon on windows, untied so the daemon outlives view
 crates/view-oracle/src/compat.rs 2 probe subprocesses and the plugin-cache bootstrap, never tied

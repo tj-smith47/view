@@ -234,11 +234,17 @@ impl<'a> CellView<'a> {
 }
 
 /// The cell `view` was recorded from, holding the symbol's first grapheme
-/// cluster. A symbol carrying a control character, which only a damaged
-/// clip holds, comes back blank.
+/// cluster. A symbol carrying a character
+/// `view_core::printable::withheld_from_grid` names, which only a damaged
+/// or hostile clip holds, comes back blank. That is the looser of the two
+/// sets painted cells pass, so every cell view painted restores as it was.
 pub(crate) fn restore(view: CellView<'_>) -> Cell {
     let mut cell = Cell::EMPTY;
-    if !view.symbol.chars().any(char::is_control) {
+    if !view
+        .symbol
+        .chars()
+        .any(view_core::printable::withheld_from_grid)
+    {
         if let Some(cluster) = clusters(view.symbol).next() {
             cell.set_symbol(cluster);
         }
@@ -325,5 +331,13 @@ mod tests {
     fn a_restored_cell_holds_one_grapheme_cluster() {
         let view = CellView::new(0, 0, "e\u{301}x", [0; 3], 0);
         assert_eq!(restore(view).symbol(), "e\u{301}");
+    }
+
+    #[test]
+    fn a_clip_cell_holding_an_escape_or_a_reorderer_restores_blank() {
+        for symbol in ["\x1b[2J", "\u{202e}", "a\u{2066}"] {
+            let view = CellView::new(0, 0, symbol, [0; 3], 0);
+            assert_eq!(restore(view).symbol(), " ", "{symbol:?}");
+        }
     }
 }

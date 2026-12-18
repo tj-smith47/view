@@ -166,7 +166,7 @@ fn unbindable(model: &mut Model) -> Vec<Effect> {
     };
     let notice = format!(
         "{} could not be opened: {}",
-        panel.display_path(&review.path),
+        panel.display_proposed(&review.path, review.outside),
         ReviewSync::Unbindable.notice().unwrap_or_default()
     );
     super::fleet::record_review(model, review.agent(), notice);
@@ -421,7 +421,7 @@ fn promote_queued(model: &mut Model) -> Vec<Effect> {
         return Vec::new();
     };
     let effects = vec![queued.bind_effect()];
-    let shown = panel.display_path(&queued.path);
+    let shown = panel.display_proposed(&queued.path, queued.outside);
     let agent = queued.agent();
     panel.pending_diff = Some(queued);
     super::fleet::record_review(model, agent, format!("now reviewing {shown}"));

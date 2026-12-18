@@ -137,11 +137,24 @@ fn command(args: &SessionArgs, cfg: &EngineConfig) -> Result<String, Refusal> {
 #[cfg(unix)]
 fn list_command(far: bool, cfg: &EngineConfig) -> Result<String, String> {
     if far {
-        let (home, listed) =
+        let (home, listed, skipped) =
             view_engine::sessions::list_remote(cfg, view_engine::sessions::PROBE_WAIT)?;
-        return Ok(aligned(&rows(&listed, Some(std::path::Path::new(&home)))));
+        let mut out = aligned(&rows(&listed, Some(std::path::Path::new(&home))));
+        out.push_str(&skipped_note(skipped));
+        return Ok(out);
     }
     Ok(aligned(&rows(&running()?, std::env::home_dir().as_deref())))
+}
+
+/// The line a far list ends with when it left out `skipped` sessions whose
+/// names a session name never holds, or nothing.
+#[cfg(unix)]
+fn skipped_note(skipped: usize) -> String {
+    match skipped {
+        0 => String::new(),
+        1 => "1 far session was left out: its name holds characters a session name never holds\n".to_owned(),
+        n => format!("{n} far sessions were left out: their names hold characters a session name never holds\n"),
+    }
 }
 
 /// Stops the session `name`, or `HOST:NAME` on the host `cfg` names,
@@ -179,7 +192,12 @@ fn stop_refusal(
     match err {
         StopError::Unsaved(names) => format!(
             "session '{name}' has unsaved changes: {}. Use --force to discard them.",
-            names.join(", ")
+            // a buffer name can hold a line break, which the printer keeps
+            names
+                .iter()
+                .map(|name| view_core::printable::clean(name))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         StopError::NotRunning => not_running(name),
         StopError::NotAnswering if force => {
@@ -333,11 +351,21 @@ fn tilde(dir: &std::path::Path, home: Option<&std::path::Path>) -> String {
 
 /// `rows` as lines indented two spaces, each column padded to its widest
 /// cell, three spaces between columns apart from two after the pid. A
-/// row's last cell is written as it is.
+/// row's last cell is written as it is. Every cell has each character
+/// `view_core::printable::withheld` names dropped, since a name or a
+/// directory can come from another host.
 #[cfg(unix)]
 fn aligned(rows: &[Vec<String>]) -> String {
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| view_core::printable::clean(cell))
+                .collect()
+        })
+        .collect();
     let mut widths = Vec::new();
-    for row in rows {
+    for row in &rows {
         // a row's last cell is never padded, so a short row's last cell
         // leaves the longer rows' columns as they are
         let padded = row.len().saturating_sub(1);
@@ -350,7 +378,7 @@ fn aligned(rows: &[Vec<String>]) -> String {
         }
     }
     let mut out = String::new();
-    for row in rows {
+    for row in &rows {
         let mut line = String::from("  ");
         for (at, cell) in row.iter().enumerate() {
             line.push_str(cell);
@@ -494,7 +522,7 @@ impl Session {
         if let Some(remote) = cfg.remote() {
             progress(&format!("reaching {}", remote.target));
         }
-        let (_, listed) = view_engine::sessions::list_remote(&cfg, PROBE_WAIT)?;
+        let (_, listed, _) = view_engine::sessions::list_remote(&cfg, PROBE_WAIT)?;
         let Some(one) = listed.iter().find(|one| one.name() == name) else {
             return Err(not_running(label));
         };
@@ -647,7 +675,8 @@ impl Session {
     /// terminal is restored.
     pub(crate) fn finish(&self, model: &mut Model, leave: &EngineLeave, server: u32) {
         if let Some(note) = model.supervision.take_exit_note() {
-            eprintln!("{note}{}", self.reattach_options());
+            let note = format!("{note}{}", self.reattach_options());
+            eprintln!("{}", view_core::printable::clean_lines(&note));
         }
         #[cfg(unix)]
         if let (Some(slot), EngineLeave::Quit) = (&self.slot, leave) {
@@ -723,6 +752,15 @@ fn refusal(windows: bool, detachable: bool) -> Result<(), Refusal> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_far_list_says_how_many_sessions_it_left_out() {
+        assert_eq!(skipped_note(0), "");
+        assert!(skipped_note(1).starts_with("1 far session was left out:"));
+        assert!(skipped_note(3).starts_with("3 far sessions were left out:"));
+        assert_eq!(skipped_note(3).lines().count(), 1);
+    }
 
     #[test]
     fn windows_refuses_a_detachable_session_and_nothing_else() {
@@ -929,6 +967,54 @@ mod tests {
             "/home/meme"
         );
         assert_eq!(aligned(&[]), "");
+    }
+
+    #[cfg(unix)]
+    const HOSTILE: [&str; 3] = ["\x1b]52;c;QQ==\x07", "\x1b[2;5H", "\u{202e}"];
+
+    #[cfg(unix)]
+    fn printed_clean(text: &str) -> bool {
+        !text.contains(['\x1b', '\x07', '\u{202e}'])
+    }
+
+    /// A far listing's name and directory, and a local directory, print
+    /// with no escape and no reordering.
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_cell_prints_no_escape_and_no_reordering() {
+        let home = std::path::Path::new("/home/me");
+        for hostile in HOSTILE {
+            let cwd = format!("/home/me/x{hostile}y");
+            let rows = [
+                answering(
+                    &format!("far{hostile}"),
+                    7,
+                    &tilde(std::path::Path::new(&cwd), Some(home)),
+                    0,
+                    0,
+                ),
+                silent(&format!("lost{hostile}"), None),
+            ];
+            let out = aligned(&rows);
+            assert!(printed_clean(&out), "{out:?}");
+            assert!(out.contains("~/x"), "{out:?}");
+            let refused = only(&rows).err().unwrap();
+            assert!(printed_clean(&Refusal::from(refused).line()));
+        }
+    }
+
+    /// An unsaved buffer's name prints with no escape, no reordering and no
+    /// line of its own.
+    #[cfg(unix)]
+    #[test]
+    fn an_unsaved_buffer_name_prints_no_escape_and_no_reordering() {
+        use view_engine::sessions::StopError;
+        for hostile in HOSTILE {
+            let names = vec![format!("a{hostile}b"), format!("c\nview: forged{hostile}")];
+            let line =
+                Refusal::from(stop_refusal("work", None, false, StopError::Unsaved(names))).line();
+            assert!(printed_clean(&line) && !line.contains('\n'), "{line:?}");
+        }
     }
 
     #[cfg(unix)]

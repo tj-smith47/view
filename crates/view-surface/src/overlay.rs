@@ -1397,7 +1397,7 @@ fn prefixed(spans: &[Span], marker: &str) -> Vec<Span> {
 /// a golden is not a picture of anything.
 ///
 /// A one-line row is clipped first and sanitized after, which is the same
-/// text either way -- [`cluster_cells`] measures a control character as the
+/// text either way -- [`cluster_cells`] measures a withheld character as the
 /// one column the space it becomes will take -- and copies only the columns
 /// that survive. What a row holds is bounded by the frame; what a span
 /// holds is not, since a pasted prompt echoed into the transcript is as
@@ -1466,12 +1466,18 @@ fn sanitize_spans(spans: &[Span]) -> Vec<Span> {
         .collect()
 }
 
-/// `text` with every control character replaced by a plain space, so it
-/// occupies the one cell a terminal gives it and carries no meaning of its
-/// own.
+/// `text` with every character `view_core::printable::withheld` names
+/// replaced by a plain space, so it occupies the one cell a terminal gives
+/// it and carries no meaning of its own.
 fn sanitized(text: &str) -> String {
     text.chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .map(|ch| {
+            if view_core::printable::withheld(ch) {
+                ' '
+            } else {
+                ch
+            }
+        })
         .collect()
 }
 
@@ -1498,16 +1504,20 @@ fn cells(text: &str) -> u16 {
 }
 
 /// One grapheme cluster's width in terminal display cells, the columns the
-/// painter advances by for it. A cluster holding a control character
-/// occupies one column per character, the spaces [`sanitized`] replaces
-/// them with, so a row measures the same before and after that replacement.
+/// painter advances by for it. Each character
+/// `view_core::printable::withheld` names takes the one column of the space
+/// [`sanitized`] replaces it with, and the rest of the cluster takes its
+/// own width, so a row measures what it paints.
 fn cluster_cells(cluster: &str) -> u16 {
-    // a control character stands in a cluster of its own, or beside the
-    // one other in a CR LF pair
-    if cluster.len() > 1 && cluster.chars().any(char::is_control) {
-        return u16::try_from(cluster.chars().count()).unwrap_or(u16::MAX);
+    use view_core::printable::withheld;
+    if !cluster.chars().any(withheld) {
+        return cluster_width(cluster);
     }
-    cluster_width(cluster)
+    let spaces = cluster.chars().filter(|&c| withheld(c)).count();
+    let rest: String = cluster.chars().filter(|&c| !withheld(c)).collect();
+    u16::try_from(spaces)
+        .unwrap_or(u16::MAX)
+        .saturating_add(view_core::native::text::text_width(&rest))
 }
 
 mod clip;

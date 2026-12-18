@@ -18,6 +18,35 @@ use std::time::Duration;
 /// is a hang.
 pub const QUIT_WAIT: Duration = Duration::from_millis(250);
 
+/// Opens the log at `path` with `options`, readable by its owner alone on
+/// unix, since a log carries what was typed and shown.
+///
+/// A new file is created with mode 0600, and an existing regular file is
+/// narrowed to 0600 on open, so a log an older build left readable by
+/// others is closed too. A device such as `/dev/null` keeps its mode.
+///
+/// # Errors
+///
+/// Returns the error opening the file, reading what it is, or narrowing
+/// its mode.
+pub fn open_private_log(
+    options: &mut std::fs::OpenOptions,
+    path: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        let file = options.open(path)?;
+        if file.metadata()?.is_file() {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    options.open(path)
+}
+
 /// The thread that owns one file's writes, and the queue into it.
 ///
 /// Each item is handed to the thread's `apply` in the order it was queued,

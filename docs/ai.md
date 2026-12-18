@@ -8,6 +8,8 @@ Trust /home/you/project to launch an AI agent? Agents can read and write
 files in this project.
 ```
 
+Press `y` to trust it. `No` is the default, so `<CR>` or `<Esc>` declines.
+
 Trust is per-project and durable. Answer once, and every later session in
 the same root skips the prompt. An agent's file reads and writes are
 confined to that root for as long as the session runs.

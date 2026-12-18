@@ -559,7 +559,14 @@ impl Capture {
             std::process::id(),
             NONCE.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir(&dir).ok()?;
+        // what a client writes to stderr can name hosts, users and keys
+        #[cfg(unix)]
+        let created =
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(&dir);
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir(&dir);
+        created.ok()?;
         let path = dir.join("stderr");
         Some(Self { dir, path })
     }
@@ -590,13 +597,12 @@ impl Drop for Capture {
 /// the guidance it is attached to under a verbose banner or a `-v` trace,
 /// and the line the client ends on is the one carrying its diagnosis.
 ///
-/// What the returned line guarantees, exactly: no C0 or C1 control
-/// character and no bidirectional formatting character
-/// ([`reorders_display`]) survives it, so nothing a remote host wrote can
-/// move the cursor of, or reverse the reading order of, the message it is
-/// quoted into -- this text prints to a terminal that has just been handed
-/// back to a shell, and the host that wrote it is exactly the host that
-/// just refused the connection.
+/// What the returned line guarantees: no character
+/// `view_core::printable::withheld` names survives it, so nothing a remote
+/// host wrote can move the cursor of, or reverse the reading order of, the
+/// message it is quoted into. This text prints to a terminal that has just
+/// been handed back to a shell, and the host that wrote it is the host
+/// that just refused the connection.
 ///
 /// What it does not guarantee: byte fidelity. The line is decoded lossily,
 /// so a banner that is not UTF-8 arrives with replacement characters where
@@ -612,7 +618,7 @@ pub(crate) fn last_line(stderr: &[u8]) -> Option<String> {
         .map(str::trim)
         .rfind(|line| !line.is_empty())?
         .chars()
-        .filter(|c| !c.is_control() && !reorders_display(*c))
+        .filter_map(view_core::printable::shown)
         .collect();
     let line = line.trim();
     if line.is_empty() {
@@ -622,23 +628,6 @@ pub(crate) fn last_line(stderr: &[u8]) -> Option<String> {
         Some((cut, _)) => format!("{}...", &line[..cut]),
         None => line.to_string(),
     })
-}
-
-/// Whether `c` is one of Unicode's bidirectional formatting characters,
-/// which reorder the display of the text around them without being
-/// control characters (`char::is_control` covers C0 and C1 only, and none
-/// of these are in either range).
-///
-/// Enumerated rather than derived from a character-property table: the set
-/// is fixed and small, and a dependency on a Unicode-tables crate would be
-/// a whole new supply chain for one filter in one error message. The marks
-/// (`U+061C`, `U+200E`, `U+200F`), the embedding and override controls
-/// (`U+202A`-`U+202E`) and the isolates (`U+2066`-`U+2069`) are the
-/// complete set as of Unicode 16.
-pub(crate) fn reorders_display(c: char) -> bool {
-    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}')
-        || ('\u{202a}'..='\u{202e}').contains(&c)
-        || ('\u{2066}'..='\u{2069}').contains(&c)
 }
 
 #[cfg(test)]
@@ -1054,18 +1043,6 @@ mod tests {
             "only the reordering characters are dropped; the client's own \
              words stay exactly as it wrote them"
         );
-        for reorderer in [
-            '\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{2066}', '\u{2069}',
-        ] {
-            assert!(
-                reorders_display(reorderer),
-                "{reorderer:?} reorders display and must be filtered"
-            );
-        }
-        assert!(
-            !reorders_display('e') && !reorders_display('\u{2070}'),
-            "the filter must not reach past the bidi controls"
-        );
     }
 
     /// The diagnosis is a real connection through a real client, not a
@@ -1130,6 +1107,20 @@ mod tests {
     /// The parent here is a regular file, which refuses `create_dir` for
     /// every user including the one this suite often runs as; a refusal
     /// spelled with permissions would be bypassed by root.
+    /// What a client wrote is readable by this user alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_capture_directory_is_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = scratch("private-capture");
+        let capture = Capture::open_in(&scratch).unwrap();
+        let mode = std::fs::metadata(&capture.dir)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+    }
+
     #[test]
     fn a_capture_under_a_parent_that_cannot_hold_one_is_never_opened() {
         let scratch = scratch("unusable-capture-parent");

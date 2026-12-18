@@ -99,9 +99,35 @@ pub(crate) fn report(facts: &Facts, part: Option<Part>) -> Report {
     if part.is_none() {
         sections.push(try_section(facts));
     }
+    if far(facts).is_some_and(|far| far.hidden) {
+        say_hidden_options_once(&mut sections);
+    }
     Report {
         title: format!("view {} doctor", facts.version),
         sections,
+    }
+}
+
+/// The sentence under the first section printing a line with an ssh option
+/// shown as `KEY=...`.
+const HIDDEN_OPTION: &str =
+    "An --ssh-opt that runs a command is shown as KEY=...: put your own value there.";
+
+/// Notes [`HIDDEN_OPTION`] under the first of `sections` printing a line
+/// that carries a hidden ssh option.
+fn say_hidden_options_once(sections: &mut [Section]) {
+    let carries = |section: &Section| {
+        section.rows.iter().any(|row| {
+            row.command
+                .as_deref()
+                .is_some_and(|line| line.contains("=..."))
+        })
+    };
+    if let Some(section) = sections.iter_mut().find(|section| carries(section)) {
+        section.note = Some(match section.note.take() {
+            Some(note) => format!("{note} {HIDDEN_OPTION}"),
+            None => HIDDEN_OPTION.to_owned(),
+        });
     }
 }
 

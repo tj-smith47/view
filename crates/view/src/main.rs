@@ -964,7 +964,7 @@ fn print_caps_and_exit(
     // still requires without asserting the one this call site never sees.
     let report = caps_notice(cli, resolved, caps, source, ai, fleet)
         .unwrap_or_else(|| String::from("view: terminal capabilities: unavailable"));
-    println!("{report}");
+    println!("{}", view_core::printable::clean_lines(&report));
     std::process::exit(0);
 }
 
@@ -1750,7 +1750,7 @@ fn start() -> Result<()> {
     // at most the writer's bound
     follow_ups.native.finish_record();
     if let Some(unfinished) = dvr.and_then(crate::dvr::DvrLoop::finish) {
-        eprintln!("{unfinished}");
+        eprintln!("{}", view_core::printable::clean_lines(&unfinished));
     }
     finish_redraw_log();
     persist_theme(&model, &config_path);
@@ -1782,7 +1782,7 @@ fn end_session(
     let code = end_engine(engine, code);
     drop(flight);
     for line in reattach.finish() {
-        eprintln!("{line}");
+        eprintln!("{}", view_core::printable::clean_lines(&line));
     }
     vlog::log("exit", "children stopped");
     code
@@ -1821,7 +1821,7 @@ fn persist_theme(model: &Model, config_path: &Option<std::path::PathBuf>) {
             path,
             model.colorscheme.as_deref(),
         ) {
-            eprintln!("{notice}");
+            eprintln!("{}", view_core::printable::clean_lines(&notice));
         }
     }
 }
@@ -1857,7 +1857,7 @@ fn finish_redraw_log() {
 fn report_fatal_reason(model: &Model) {
     if let Some(reason) = &model.fatal_reason {
         vlog::log("fatal", reason);
-        eprintln!("view: {reason}");
+        eprintln!("view: {}", view_core::printable::clean_lines(reason));
     }
 }
 

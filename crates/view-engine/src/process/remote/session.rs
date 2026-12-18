@@ -53,11 +53,15 @@ d=$b/view/sessions
 x=$3
 command -v "$x" >/dev/null 2>&1 || { echo "view: no $x to run" >&2; exit 127; }
 case $d in (*:*) echo "view: $d has a ':' in it" >&2; exit 1;; esac
-if ! (umask 077 && mkdir -p "$d") 2>/dev/null || [ ! -O "$b" ] || [ ! -O "$b/view" ] || [ ! -O "$d" ]; then
+if ! (umask 077 && mkdir -p "$b") 2>/dev/null || [ ! -O "$b" ]; then
 echo "view: $d cannot be made a directory of this user's own" >&2; exit 1; fi
 case $(ls -ld "$b") in (d????-??-*) ;; (*) echo "view: $b is a link or open to other users" >&2; exit 1;; esac
-case $(ls -ld "$b/view") in (d????-??-*) ;; (*) echo "view: $b/view is open to other users" >&2; exit 1;; esac
-case $(ls -ld "$d") in (drwx------*) ;; (*) echo "view: $d is open to other users" >&2; exit 1;; esac
+if ! (umask 077 && mkdir -p "$b/view") 2>/dev/null || [ ! -O "$b/view" ]; then
+echo "view: $d cannot be made a directory of this user's own" >&2; exit 1; fi
+case $(ls -ld "$b/view") in (d????-??-*) ;; (*) echo "view: $b/view is a link or open to other users" >&2; exit 1;; esac
+if ! (umask 077 && mkdir -p "$d") 2>/dev/null || [ ! -O "$d" ]; then
+echo "view: $d cannot be made a directory of this user's own" >&2; exit 1; fi
+case $(ls -ld "$d") in (drwx------*) ;; (*) echo "view: $d is a link or open to other users" >&2; exit 1;; esac
 n=$1
 case $n in (*[!A-Za-z0-9._-]*) echo "view: a session name holds only letters, digits, '.', '_' and '-'" >&2; exit 1;; esac
 if [ -z "$n" ]; then
@@ -204,9 +208,25 @@ pub fn launch_remote(cfg: &EngineConfig, base: &str, hint: &str) -> Result<FarSe
     let line = far_launch_line(remote, cfg, base, hint).map_err(|err| format!("{host}: {err}"))?;
     let within = far_launch_within(cfg.handshake_timeout);
     let out = super::far_sessions::run_far(remote, line, within)?;
-    let out = String::from_utf8_lossy(&out);
+    launched(remote, &out)
+}
+
+/// Why a far launch answering a name outside the name characters is
+/// refused.
+const BAD_LAUNCH_NAME: &str =
+    "the launch answered a session name with characters a session name never holds";
+
+/// The session the far launch script's reply `out` names: its name, pid
+/// and socket, a line each. A name outside the name characters is refused,
+/// since it is printed to this terminal and typed back in an attach.
+fn launched(remote: &RemoteSpec, out: &[u8]) -> Result<FarSession, String> {
+    let host = &remote.target;
+    let out = String::from_utf8_lossy(out);
     let mut lines = out.lines();
     match (lines.next(), lines.next(), lines.next()) {
+        (Some(name), _, _) if !crate::sessions::valid_name(name) => {
+            Err(format!("{host}: {BAD_LAUNCH_NAME}"))
+        }
         (Some(name), Some(pid), Some(sock)) => match pid.parse() {
             Ok(pid) => Ok(FarSession {
                 remote: remote.clone(),
@@ -228,6 +248,22 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::Output;
+
+    #[test]
+    fn a_far_launch_answering_a_name_outside_the_name_characters_is_refused() {
+        let remote = RemoteSpec::new("devbox");
+        let far = launched(&remote, b"work\n42\n/far/work.sock\n").unwrap();
+        assert_eq!((far.name(), far.pid), ("work", 42));
+        for hostile in ["\x1b]52;c;QQ==\x07", "\x1b[2;5H", "\u{202e}"] {
+            let out = format!("w{hostile}\n42\n/far/work.sock\n");
+            let refused = launched(&remote, out.as_bytes()).err().unwrap();
+            assert!(
+                !refused.contains(['\x1b', '\x07', '\u{202e}']),
+                "{refused:?}"
+            );
+            assert!(refused.starts_with("devbox: "), "{refused}");
+        }
+    }
 
     #[test]
     fn a_far_launch_waits_the_handshake_and_the_far_start_wait() {
@@ -277,6 +313,32 @@ mod tests {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(err.lines().count(), 1, "{err}");
         assert!(err.contains(rt.to_str().unwrap()), "{err}");
+        assert!(
+            !rt.join("view").exists(),
+            "the launch made a directory in it"
+        );
+    }
+
+    /// A state home that is a link is refused before anything is made in
+    /// the directory it points at.
+    #[test]
+    fn the_far_launch_refuses_a_state_home_that_is_a_link() {
+        let scratch = view_test_support::ScratchDir::for_sockets("far-link-root").unwrap();
+        let target = scratch.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let rt = scratch.path().join("rt");
+        std::os::unix::fs::symlink(&target, &rt).unwrap();
+        let nvim = EngineConfig::default().nvim_bin;
+        let out = launch(&rt, "work", "", nvim.to_str().unwrap(), &["--clean"]);
+        let _server = started(&out);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("is a link or open to other users"), "{err}");
+        assert!(
+            !target.join("view").exists(),
+            "the launch made a directory in it"
+        );
     }
 
     /// Asks the server on `sock` to quit and waits for `pid` to go.

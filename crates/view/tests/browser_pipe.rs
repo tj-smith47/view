@@ -28,15 +28,6 @@ mod input;
 #[path = "../src/browser/run.rs"]
 mod run;
 
-/// The display filter `cdp` calls, which the pages here never need: the
-/// filter itself is graded in `cdp`'s own tests.
-#[cfg(unix)]
-mod remote_guard {
-    pub(crate) fn reorders_display(_c: char) -> bool {
-        false
-    }
-}
-
 #[cfg(unix)]
 fn main() {
     view_proc::prepare_to_tie_children();

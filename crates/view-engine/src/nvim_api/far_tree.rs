@@ -78,6 +78,101 @@ root = vim.fs.normalize(vim.fn.fnamemodify(root, ':p'), { expand_env = false })
 }
 pub(super) use resolve;
 
+/// The Lua that guards every git run in a folder, the far twin of
+/// `view_core::native::git_guard`. `git_lead(dir, go)` lists the folder's
+/// config with its scopes, `git_guard::READ`, and hands `go` the options
+/// `git_options` builds from it on the editor's loop, or `nil` when the
+/// read failed, a signal ended it, or the config names a filter no option
+/// can turn off, and then no git runs. `git_cmd(lead, ...)` is the command
+/// line `git --no-optional-locks`, the options, then the arguments. The
+/// config is read afresh for every request, so a filter the repository
+/// adds later is turned off too. Opens after the chunk's own `proc` and
+/// `groups`, so its read is the program the chunk's bound ends and the
+/// editor's exit reaps.
+macro_rules! git_lead {
+    () => {
+        "\
+local function git_true(value)
+  local word = vim.trim(value):lower()
+  return word == 'true' or word == 'yes' or word == 'on'
+    or (word:match('^[+-]?%d+$') ~= nil and tonumber(word) ~= 0)
+end
+local function git_options(listed)
+  local lead = { '-c', 'safe.bareRepository=explicit' }
+  local monitor, named, seen = nil, {}, {}
+  local fields = vim.split(listed, '\\0', { plain = true })
+  for at = 1, #fields - 1, 2 do
+    local scope, entry = fields[at], fields[at + 1]
+    local key, value = entry:match('^([^\\n]*)\\n(.*)$')
+    key = key or entry
+    if key == 'core.fsmonitor' then
+      monitor = { scope = scope, value = value }
+    elseif scope == 'local' or scope == 'worktree' then
+      local name, part = key:match('^filter%.(.*)%.([^.]*)$')
+      if part == 'clean' or part == 'smudge' or part == 'process' then
+        -- a `-c` option splits at the first `=`, so no option names it
+        if name:find('[=\\n]') then
+          return nil
+        end
+        if not seen[name] then
+          seen[name] = true
+          named[#named + 1] = name
+        end
+      end
+    end
+  end
+  local pinned = 'false'
+  if monitor and (monitor.scope == 'global' or monitor.scope == 'system') then
+    pinned = monitor.value or 'true'
+  elseif monitor and (monitor.value == nil or git_true(monitor.value)) then
+    pinned = 'true'
+  end
+  vim.list_extend(lead, { '-c', 'core.fsmonitor=' .. pinned })
+  for _, name in ipairs(named) do
+    local filter = 'filter.' .. name
+    vim.list_extend(lead, { '-c', filter .. '.clean=', '-c',
+      filter .. '.process=', '-c', filter .. '.required=false' })
+  end
+  return lead
+end
+local function git_lead(dir, go)
+  local pid, query
+  local ok, started = pcall(vim.system, { 'git', '--no-optional-locks', '-C',
+    dir, '-c', 'safe.bareRepository=explicit', 'config', '-z', '--show-scope',
+    '--list' },
+    { cwd = dir, detach = true, text = false, stderr = false,
+      env = { GIT_NO_LAZY_FETCH = '1' } },
+    function(out)
+      if pid then
+        groups[pid] = nil
+      end
+      if proc == query then
+        proc = nil
+      end
+      local lead = (out.signal or 0) == 0 and out.code == 0
+        and git_options(out.stdout or '') or nil
+      vim.schedule(function()
+        go(lead)
+      end)
+    end)
+  if ok then
+    query = started
+    proc, pid = started, started.pid
+    groups[pid] = true
+  else
+    go(nil)
+  end
+end
+local function git_cmd(lead, ...)
+  local cmd = { 'git', '--no-optional-locks' }
+  vim.list_extend(cmd, lead)
+  return vim.list_extend(cmd, { ... })
+end
+"
+    };
+}
+pub(super) use git_lead;
+
 /// The Lua both chunks open with. It reads the arguments, resolves the
 /// root, a file naming the folder holding it, as does a file not yet
 /// written in a folder that exists, keeps the root's `stat`, nil for a root
@@ -139,7 +234,8 @@ local function run(cmd, on_record, on_exit)
     return true
   end
   -- detached, the program leads a process group of its own for stop
-  local opts = { cwd = root, detach = true, text = false, stderr = false }
+  local opts = { cwd = root, detach = true, text = false, stderr = false,
+    env = { GIT_NO_LAZY_FETCH = '1' } }
   if on_record then
     local tail = ''
     opts.stdout = function(_, data)
@@ -173,8 +269,8 @@ local function run(cmd, on_record, on_exit)
     groups[pid] = true
   end
   return ok
-end
-"
+end\n",
+            git_lead!(),
         )
     };
 }
@@ -268,8 +364,9 @@ local function git_dir()
 end
 -- `-t` tags a tracked file gone from disk `R` right after its own entry,
 -- and `-s` gives the mode that marks a submodule or a link
-local started = run({ 'git', '--no-optional-locks', '-C', root, 'ls-files',
-  '-z', '-t', '-s', '--cached', '--others', '--deleted', '--exclude-standard' },
+local function listed(lead)
+  return run(git_cmd(lead, '-C', root, 'ls-files', '-z', '-t', '-s', '--cached',
+    '--others', '--deleted', '--exclude-standard'),
   function(record)
     local path = record:match('^%? (.*)$')
     if path then
@@ -306,9 +403,12 @@ local started = run({ 'git', '--no-optional-locks', '-C', root, 'ls-files',
     git_dir()
     reply()
   end)
-if not started then
-  find()
-end"
+end
+git_lead(root, function(lead)
+  if not lead or not listed(lead) then
+    find()
+  end
+end)"
 );
 
 /// Reads `git status --porcelain=v2 -z --untracked-files=all` for a root
@@ -333,9 +433,12 @@ end
 bound(function()
   reply('', true, '')
 end)
+local lead = {}
+-- a submodule's own status would run under its own config, which the
+-- guard read here never saw; its moved commit is still read from here
 local function status(prefix)
-  return run({ 'git', '--no-optional-locks', '-C', root, 'status',
-    '--porcelain=v2', '-z', '--untracked-files=all', '--', '.' }, nil,
+  return run(git_cmd(lead, '-C', root, 'status', '--porcelain=v2', '-z',
+    '--untracked-files=all', '--ignore-submodules=dirty', '--', '.'), nil,
     function(out)
       if out.code == 0 then
         reply(out.stdout or '', false, prefix)
@@ -346,21 +449,27 @@ local function status(prefix)
 end
 -- porcelain names a path from the top of the work tree, and the tree's
 -- rows name it from the root
-local started = run({ 'git', '--no-optional-locks', '-C', root, 'rev-parse',
-  '--show-prefix' }, nil, function(out)
-  if out.code ~= 0 then
+git_lead(root, function(chosen)
+  if not chosen then
     return reply('', false, '')
   end
-  local prefix = (out.stdout or ''):gsub('\\n$', '')
-  vim.schedule(function()
-    if not status(prefix) then
-      reply('', false, '')
-    end
-  end)
-end)
-if not started then
-  reply('', false, '')
-end"
+  lead = chosen
+  local started = run(git_cmd(lead, '-C', root, 'rev-parse', '--show-prefix'),
+    nil, function(out)
+      if out.code ~= 0 then
+        return reply('', false, '')
+      end
+      local prefix = (out.stdout or ''):gsub('\\n$', '')
+      vim.schedule(function()
+        if not status(prefix) then
+          reply('', false, '')
+        end
+      end)
+    end)
+  if not started then
+    reply('', false, '')
+  end
+end)"
 );
 
 impl EngineHandle {
@@ -658,5 +767,29 @@ mod tests {
             [std::path::PathBuf::from("t.txt"), "u/g".into()],
             "{status:?}"
         );
+    }
+
+    /// The far guard reads the config with the arguments the local guard
+    /// reads it with, every git a far chunk runs is built by `git_cmd`
+    /// behind that read, and both the read and the chunk's own runs carry
+    /// `GIT_NO_LAZY_FETCH`.
+    #[test]
+    fn every_far_git_runs_behind_the_guard_read() {
+        let lead = git_lead!();
+        for arg in view_core::native::git_guard::READ {
+            assert!(lead.contains(&format!("'{arg}'")), "{arg}");
+        }
+        for chunk in [
+            FAR_TREE_CHUNK,
+            FAR_GIT_CHUNK,
+            super::super::far_picker::FAR_GREP_CHUNK,
+        ] {
+            assert_eq!(chunk.matches("{ 'git'").count(), 2, "{chunk}");
+            assert_eq!(
+                chunk.matches("GIT_NO_LAZY_FETCH = '1'").count(),
+                2,
+                "{chunk}"
+            );
+        }
     }
 }

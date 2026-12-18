@@ -2743,8 +2743,6 @@ pub(crate) mod tests {
             .count()
     }
 
-    // Serves only the unix-gated enter/restore/suspend byte tests above.
-    #[cfg(unix)]
     fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         haystack
             .windows(needle.len())

@@ -59,6 +59,9 @@ pub(crate) struct FarFacts {
     pub(crate) hand_connect: String,
     /// The line that asks the far editor its version by hand.
     pub(crate) hand_editor: String,
+    /// Whether an ssh option that runs a command is printed as `KEY=...`
+    /// in the three lines above.
+    pub(crate) hidden: bool,
     /// The far editor, as the session names it there.
     pub(crate) editor: String,
     /// Which rule picked the far editor.
@@ -122,25 +125,68 @@ pub(crate) fn remote(cli: &crate::Cli, resolved: &ResolvedConfig, ask: bool) -> 
 
 /// The facts for the host `spec` names, with `asked` what it answered and
 /// how long that took.
-fn far(spec: &RemoteSpec, chosen: Chosen, asked: Option<(FarAnswer, Duration)>) -> FarFacts {
+pub(super) fn far(
+    spec: &RemoteSpec,
+    chosen: Chosen,
+    asked: Option<(FarAnswer, Duration)>,
+) -> FarFacts {
+    let mut shown = spec.clone();
+    let mut hidden = false;
+    for opt in &mut shown.extra_ssh_opts {
+        if let Some(key) = runs_a_command(opt) {
+            *opt = format!("{key}=...");
+            hidden = true;
+        }
+    }
     let mut flags = String::new();
-    if let Some(port) = spec.port {
+    if let Some(port) = shown.port {
         flags.push_str(&format!(" --ssh-port {port}"));
     }
-    for opt in &spec.extra_ssh_opts {
+    for opt in &shown.extra_ssh_opts {
         flags.push_str(&format!(" --ssh-opt {}", local_word(opt)));
     }
     let (answer, took) = asked.unzip();
     FarFacts {
         host: spec.target.clone(),
         flags,
-        hand_connect: by_hand(spec, &["true"]),
-        hand_editor: by_hand(spec, &spec.editor_words(&["--version"])),
+        hand_connect: by_hand(&shown, &["true"]),
+        hand_editor: by_hand(&shown, &shown.editor_words(&["--version"])),
+        hidden,
         editor: spec.remote_nvim_bin.clone(),
         chosen,
         answer,
         took,
     }
+}
+
+/// The ssh options whose value is a command line or an environment, either
+/// of which can hold a credential, in the lower case `ssh_config` keys
+/// match in.
+const COMMAND_OPTIONS: [&str; 5] = [
+    "proxycommand",
+    "localcommand",
+    "remotecommand",
+    "knownhostscommand",
+    "setenv",
+];
+
+/// The key of the ssh option `opt`, `Key=value` or `Key value`, when its
+/// value is hidden: one of [`COMMAND_OPTIONS`], or a `Match` holding
+/// `exec`. ssh reads a keyword or an argument written in double quotes as
+/// the bare word, so each is compared without them.
+fn runs_a_command(opt: &str) -> Option<&str> {
+    let split = |c: char| c == '=' || c.is_whitespace();
+    let mut words = opt
+        .split(split)
+        .filter(|word| !word.is_empty())
+        .map(|word| word.trim_matches('"'));
+    let key = words.next().unwrap_or_default();
+    let command = COMMAND_OPTIONS
+        .iter()
+        .any(|named| key.eq_ignore_ascii_case(named));
+    let match_exec =
+        key.eq_ignore_ascii_case("match") && words.any(|word| word.eq_ignore_ascii_case("exec"));
+    (command || match_exec).then_some(key)
 }
 
 /// What the host `spec` names answers, within `bound`, when its editor is
@@ -358,6 +404,45 @@ mod tests {
             (plain.flags.as_str(), plain.hand_connect.as_str()),
             ("", "ssh -T -o BatchMode=yes mbp true")
         );
+    }
+
+    /// An ssh option whose value runs a command prints as `KEY=...` in the
+    /// flags and in both lines by hand, whatever case its key is written in;
+    /// any other option prints whole.
+    #[test]
+    fn an_option_that_runs_a_command_prints_as_its_key_alone() {
+        for (opt, key) in [
+            (
+                "ProxyCommand=ssh -W %h:%p jump --token s3cret",
+                "ProxyCommand",
+            ),
+            ("localcommand echo s3cret", "localcommand"),
+            ("RemoteCommand=env S=s3cret sh", "RemoteCommand"),
+            ("KNOWNHOSTSCOMMAND /bin/s3cret", "KNOWNHOSTSCOMMAND"),
+            ("Match exec \"s3cret\"", "Match"),
+            ("match=Exec s3cret", "match"),
+            ("SetEnv TOKEN=s3cret", "SetEnv"),
+            ("setenv=TOKEN=s3cret", "setenv"),
+            ("\"ProxyCommand\" nc s3cret 22", "ProxyCommand"),
+            ("Match all \"exec\" s3cret", "Match"),
+        ] {
+            let spec = RemoteSpec::new("ada@mbp").with_ssh_opt(opt);
+            let far = far(&spec, Chosen::Path, None);
+            assert!(far.hidden, "{opt}");
+            for line in [&far.flags, &far.hand_connect, &far.hand_editor] {
+                assert!(!line.contains("s3cret"), "{opt}: {line}");
+                assert!(line.contains(&format!("{key}=...")), "{opt}: {line}");
+            }
+        }
+        for opt in ["ProxyJump bastion", "Match host mbp", "ProxyCommandX=1"] {
+            let far = far(
+                &RemoteSpec::new("mbp").with_ssh_opt(opt),
+                Chosen::Path,
+                None,
+            );
+            assert!(!far.hidden, "{opt}");
+            assert!(far.flags.contains(&local_word(opt)), "{opt}: {}", far.flags);
+        }
     }
 
     #[test]

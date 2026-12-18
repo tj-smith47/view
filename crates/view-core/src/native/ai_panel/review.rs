@@ -173,6 +173,10 @@ pub struct DiffReviewState {
     pub in_flight: Option<InFlight>,
     /// The agent session that proposed it.
     agent: AgentId,
+    /// Whether [`Self::path`] resolves outside the session directory, in
+    /// which case it is the resolved absolute path and the summary row says
+    /// so.
+    pub outside: bool,
 }
 
 /// One issued [`RpcCall::BufSetText`]'s undo state, kept until nvim either
@@ -203,6 +207,7 @@ impl DiffReviewState {
             changedtick: 0,
             in_flight: None,
             agent: AgentId::FIRST,
+            outside: false,
         }
     }
 
@@ -210,6 +215,13 @@ impl DiffReviewState {
     #[must_use]
     pub fn with_agent(self, agent: AgentId) -> Self {
         Self { agent, ..self }
+    }
+
+    /// This review, of a path that resolves outside the session directory
+    /// when `outside`.
+    #[must_use]
+    pub fn with_outside(self, outside: bool) -> Self {
+        Self { outside, ..self }
     }
 
     /// The agent session that proposed this review.
@@ -576,9 +588,9 @@ impl DiffReviewState {
     #[must_use]
     pub fn summary_rows(&self, cwd: &Path, home: Option<&Path>) -> Vec<Vec<Span>> {
         let open = self.hunks.iter().filter(|h| h.status.is_open()).count();
+        let shown = display_proposed_path(&self.path, self.outside, cwd, home);
         let mut rows = vec![vec![Span::plain(format!(
-            "Review {}: hunk {}/{}, {open} open",
-            display_path(&self.path, cwd, home),
+            "Review {shown}: hunk {}/{}, {open} open",
             (self.cursor + 1).min(self.hunks.len().max(1)),
             self.hunks.len()
         ))]];
@@ -756,7 +768,7 @@ impl DiffReviewState {
     #[must_use]
     pub fn outcome(&self, cwd: &Path, home: Option<&Path>) -> String {
         let open = self.hunks.iter().filter(|h| h.status.is_open()).count();
-        let path = display_path(&self.path, cwd, home);
+        let path = display_proposed_path(&self.path, self.outside, cwd, home);
         if open > 0 {
             return format!("discarded the proposal for {path}. {open} hunks were left undecided");
         }
@@ -796,6 +808,24 @@ pub fn display_path(path: &Path, cwd: &Path, home: Option<&Path>) -> String {
         };
     }
     path.display().to_string()
+}
+
+/// The file a proposal changes, as the agent panel prints it: `path` as
+/// [`display_path`] gives it, followed by `, outside this project` when
+/// `outside` says it resolves outside the session directory.
+#[must_use]
+pub fn display_proposed_path(
+    path: &Path,
+    outside: bool,
+    cwd: &Path,
+    home: Option<&Path>,
+) -> String {
+    let shown = display_path(path, cwd, home);
+    if outside {
+        format!("{shown}, outside this project")
+    } else {
+        shown
+    }
 }
 
 /// How many hunks are in `status`.
@@ -1633,6 +1663,31 @@ mod tests {
             assert!(
                 headers.iter().any(|row| row.contains("<leader>hq")),
                 "the way out is on the hunk under {sync:?}: {headers:?}"
+            );
+        }
+    }
+
+    /// A review of a path outside the project says so on its summary row.
+    #[test]
+    fn a_review_outside_the_project_says_so_on_its_summary_row() {
+        let home = Some(Path::new("/home/me"));
+        let cwd = Path::new("/home/me/work");
+        let under_home = Path::new("~").join(".ssh/keys").display().to_string();
+        for (path, shown) in [
+            ("/home/me/.ssh/keys", under_home.as_str()),
+            ("/etc/hosts", "/etc/hosts"),
+        ] {
+            let state =
+                DiffReviewState::new(1, PathBuf::from(path), 3, Vec::new()).with_outside(true);
+            assert_eq!(
+                state.summary_rows(cwd, home)[0],
+                vec![Span::plain(format!(
+                    "Review {shown}, outside this project: hunk 1/0, 0 open"
+                ))]
+            );
+            assert_eq!(
+                state.outcome(cwd, home),
+                format!("accepted 0 and rejected 0 hunks in {shown}, outside this project")
             );
         }
     }

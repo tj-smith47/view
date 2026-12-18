@@ -91,11 +91,13 @@ fn spawn_with(mut file: Box<dyn std::io::Write + Send>, capacity: usize) -> std:
 
 static SINK: OnceLock<Option<Mutex<Log>>> = OnceLock::new();
 
-/// A `VIEW_REDRAW_LOG` path this process could not open for append.
+/// A `VIEW_REDRAW_LOG` path this process could not open for append. The
+/// message prints to a terminal, so the path is shown with every character
+/// `view_core::printable::withheld` names dropped.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "cannot open VIEW_REDRAW_LOG path {}: {source}, redraw logging disabled",
-    path.to_string_lossy()
+    view_core::printable::clean(&path.to_string_lossy())
 )]
 pub struct OpenError {
     path: OsString,
@@ -125,10 +127,8 @@ fn open(path: Option<OsString>) -> Result<Option<Mutex<Log>>, OpenError> {
     let Some(path) = path else {
         return Ok(None);
     };
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
+    // a redraw log carries what the screen showed
+    view_proc::writer::open_private_log(OpenOptions::new().create(true).append(true), path.as_ref())
         .and_then(|file| spawn(Box::new(file)))
         .map(|log| Some(Mutex::new(log)))
         .map_err(|source| OpenError { path, source })
@@ -617,6 +617,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "0 a\n1 b\n2 c\n");
     }
 
+    /// A log it opens is readable by its owner alone, an older one left
+    /// open to others included.
+    #[cfg(unix)]
+    #[test]
+    fn an_opened_log_is_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ScratchDir::new("redraw-log").unwrap();
+        let path = dir.path().join("redraw.log");
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let log = open(Some(path.clone().into())).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        drop(log);
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
+
     /// Disconfirm: `open` answering an unopenable path with no log and no
     /// error fails before the message is read.
     #[test]
@@ -636,5 +652,14 @@ mod tests {
         );
         assert!(shown.ends_with(", redraw logging disabled"), "{shown}");
         assert!(open(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_unopenable_path_prints_no_escape() {
+        let dir = ScratchDir::new("redraw-log").unwrap();
+        let path = dir.path().join("missing\x1b[2J\u{202e}").join("redraw.log");
+        let shown = open(Some(path.into())).err().unwrap().to_string();
+        assert!(!shown.contains(['\x1b', '\u{202e}']), "{shown:?}");
+        assert!(shown.contains("missing[2J"), "{shown:?}");
     }
 }

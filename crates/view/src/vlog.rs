@@ -18,13 +18,19 @@
 //! loop, rather than threading a logger parameter down into library code
 //! that has no other reason to take one.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 static SINK: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
 static START: OnceLock<Instant> = OnceLock::new();
+
+/// `path` opened to append to, readable by its owner alone on unix.
+fn open_private(path: &Path) -> std::io::Result<File> {
+    view_proc::writer::open_private_log(OpenOptions::new().create(true).append(true), path)
+}
 
 /// Initializes the process-wide log sink from `VIEW_LOG`, once, using
 /// `process_start` as the monotonic origin every logged timestamp is
@@ -48,12 +54,12 @@ pub fn init(process_start: Instant) {
     START.get_or_init(|| process_start);
     let sink = SINK.get_or_init(|| match std::env::var_os("VIEW_LOG") {
         None => None,
-        Some(path) => match OpenOptions::new().create(true).append(true).open(&path) {
+        Some(path) => match open_private(Path::new(&path)) {
             Ok(file) => Some(Mutex::new(file)),
             Err(e) => {
                 eprintln!(
                     "view: cannot open VIEW_LOG path {}: {e}, diagnostic logging disabled",
-                    path.to_string_lossy()
+                    view_core::printable::clean(&path.to_string_lossy())
                 );
                 None
             }
@@ -635,9 +641,10 @@ fn ai_payload(event: &view_core::native::ai_event::AiEvent) -> String {
             path,
             old_text,
             new_text,
+            outside,
         } => format!(
-            "DiffProposed {{ request_id: {request_id}, path: {path:?}, old_bytes: {}, \
-             new_bytes: {} }}",
+            "DiffProposed {{ request_id: {request_id}, path: {path:?}, outside: {outside}, \
+             old_bytes: {}, new_bytes: {} }}",
             old_text.as_ref().map_or(0, String::len),
             new_text.len()
         ),
@@ -1615,6 +1622,21 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
+    /// A log it opens is readable by its owner alone, an older one left
+    /// open to others included.
+    #[cfg(unix)]
+    #[test]
+    fn an_opened_log_is_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = view_test_support::ScratchDir::new("vlog-private").unwrap();
+        let path = dir.path().join("view.log");
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_private(&path).unwrap());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
+
     /// `init`/`log` touch process-wide `OnceLock`s, so every test in this
     /// module that calls `init` must run against a distinct process --
     /// `cargo test` isolates each `#[test]` in its own process only when
@@ -1845,6 +1867,7 @@ mod tests {
             path: std::path::PathBuf::from("/tmp/big.rs"),
             old_text: None,
             new_text: huge.clone(),
+            outside: false,
         });
         assert!(
             proposal.len() < PAYLOAD_CAP * 4 && proposal.contains("new_bytes: 200000"),
