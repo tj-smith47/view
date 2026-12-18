@@ -482,6 +482,9 @@ struct LateReplyGuard {
     pictures_refused: bool,
     /// The probe's [`asked_through_tmux`](crate::tiers::ProbeOutcome::asked_through_tmux).
     asked_through_tmux: bool,
+    /// The probe's [`owed_picture`](crate::tiers::ProbeOutcome::owed_picture),
+    /// released when the terminal's own fence arrives.
+    owed_picture: crate::tiers::OwedPicture,
 }
 
 #[cfg(unix)]
@@ -783,6 +786,7 @@ impl InputSource {
             cpr_wanted: !outcome.cpr_seen,
             pictures_refused: outcome.pictures_refused,
             asked_through_tmux: outcome.asked_through_tmux,
+            owed_picture: outcome.owed_picture.clone(),
         }))
     }
 
@@ -932,6 +936,9 @@ impl InputSource {
         guard.buf.drain(..replies.consumed);
         guard.buf.splice(..0, held);
         self.guard_msgs.extend(typed.msgs);
+        if replies.all_answered() {
+            guard.owed_picture.release();
+        }
         guard.fence_owed &= !replies.da1;
         guard.fence_proxied |= replies.da1_conpty;
         let due = guard.held_until(self.escape_timeout);

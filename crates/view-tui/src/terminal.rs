@@ -619,8 +619,10 @@ static ABORT_RESTORE: std::sync::OnceLock<(Vec<u8>, Option<TtySnapshot>)> =
 
 /// Hands the terminal back on `SIGABRT`, which a panic while panicking, a
 /// panic in a drop during unwinding and a panic in a pool that aborts all
-/// end in. Only async-signal-safe calls run in the handler: atomics, one
-/// `write` to stdout and one `tcsetattr`. The cursor is parked on row 1,
+/// end in, and removes the capability probe's picture while its answer is
+/// owed. Only async-signal-safe calls run in the handler: atomics, one
+/// `unlink`, one `write` to stdout and one `tcsetattr`. The cursor is
+/// parked on row 1,
 /// since the terminal's height cannot be asked from a handler.
 ///
 /// Windows has no counterpart. `std::process::abort` there raises
@@ -647,6 +649,9 @@ fn restore_on_abort(alt_screen: bool, cooked: Option<TtySnapshot>) {
 #[cfg(unix)]
 fn restore_from_handler() {
     use std::sync::atomic::Ordering;
+    // first, since a terminal lent to another program still leaves the
+    // file this process wrote
+    tiers::unlink_owed_picture();
     // lent, the terminal and its mode are the borrower's
     if SUSPENDED.load(Ordering::Relaxed) {
         return;
@@ -838,6 +843,10 @@ pub struct Term {
     /// batch to answer at all. [`Term::settle_probe`] takes whatever it has
     /// heard by then; a `--tier` override leaves it `None`.
     probe: Option<tiers::Probe<'static>>,
+    /// The temporary-file query's picture while its answer is still owed,
+    /// which the late-reply guard releases when the fence arrives and the
+    /// teardown releases at the latest.
+    probe_file: tiers::OwedPicture,
     /// The pictures the terminal holds for the placeholder cells on screen.
     transmitted: graphics::Transmitted,
     /// The longest frame written that carried no picture, which a frame
@@ -927,6 +936,7 @@ impl Term {
             #[cfg(all(unix, feature = "bench-taps"))]
             live_seqs: Vec::new(),
             probe,
+            probe_file: tiers::OwedPicture::default(),
             transmitted: graphics::Transmitted::for_terminal(),
             plain_peak: 0,
             live_buf: Vec::new(),
@@ -993,12 +1003,14 @@ impl Term {
                 unprobed: true,
                 fence_from_conpty: false,
                 asked_through_tmux: false,
+                owed_picture: tiers::OwedPicture::default(),
             });
         };
         // zero, not a budget: every byte the terminal has already sent is
         // in the probe's own buffer, and every byte it has not is the
         // guarded input path's to recognize
         let outcome = probe.finish(std::time::Duration::ZERO);
+        self.probe_file = outcome.owed_picture.clone();
         self.adopt_caps(outcome.caps)?;
         // only the unix input path reads an answer once the probe is over
         #[cfg(unix)]
@@ -1762,14 +1774,16 @@ impl Term {
     /// contained [`TerminalGuard`]. Delegates to the guard rather than
     /// calling `ratatui::restore()` directly, which would be a second,
     /// independent teardown path alongside the guard's own. The live
-    /// pictures' frame files the terminal left go with it, since the
-    /// destructor that removes them never runs.
+    /// pictures' frame files the terminal left go with it, and so does the
+    /// capability probe's picture, since the destructors that remove them
+    /// never run.
     pub fn restore_now(&mut self) {
         // ahead of the teardown, through the same writer as every picture:
         // behind tmux the terminal keeps a picture until it is told
         let _ = self.release_held_state(&mut std::io::stdout().lock());
         self.guard.restore_now();
         self.transmitted.end_streams();
+        self.probe_file.release();
     }
 
     /// A terminal whose frames stop at [`FrameBuf`], for the byte-level pins
@@ -1805,6 +1819,7 @@ impl Term {
             #[cfg(all(unix, feature = "bench-taps"))]
             live_seqs: Vec::new(),
             probe: None,
+            probe_file: tiers::OwedPicture::default(),
             transmitted: graphics::Transmitted::default(),
             plain_peak: 0,
             live_buf: Vec::new(),
@@ -2069,6 +2084,9 @@ impl TtySnapshot {
         }
     }
 }
+
+#[cfg(test)]
+mod late_probe_tests;
 
 #[cfg(test)]
 mod live_tests;
@@ -3541,11 +3559,11 @@ pub(crate) mod tests {
         spawn_reader(tx, || {}).unwrap();
     }
 
-    const ABORT_CASE: &str = "VIEW_TUI_ABORT_CASE";
+    pub(super) const ABORT_CASE: &str = "VIEW_TUI_ABORT_CASE";
 
     /// Runs this binary again on `test` alone with [`ABORT_CASE`] set to
     /// `case`, and returns its stdout once it has ended without success.
-    fn aborted_child(test: &str, case: &str) -> Vec<u8> {
+    pub(super) fn aborted_child(test: &str, case: &str) -> Vec<u8> {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(ABORT_CASE, case)
@@ -3557,7 +3575,7 @@ pub(crate) mod tests {
         out.stdout
     }
 
-    fn holds(stdout: &[u8], wanted: &[u8]) -> bool {
+    pub(super) fn holds(stdout: &[u8], wanted: &[u8]) -> bool {
         stdout.windows(wanted.len()).any(|w| w == wanted)
     }
 

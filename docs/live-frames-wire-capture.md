@@ -126,23 +126,51 @@ cell is written after the delete.
 
 ## The medium on a slow start
 
-In another run of the same session on a busy host, kitty answered the probe
-after startup. The log recorded the answers as late:
+On a busy host kitty can reach the startup probe after view has stopped
+waiting for it. Its answers then arrive while the session runs and are
+logged as late. view keeps the file the `t=t` query names until kitty's
+answer to the fence arrives, so kitty finds the file when it reaches the
+query and answers `OK`.
+
+Both runs below were taken under `--clean`, with `TMPDIR` set to a scratch
+directory, in a kitty window of 211x58 cells. A pty relay between kitty and
+view held view's first 150 ms of output back, so kitty received the probe
+after the startup window.
+
+A release build of view from before 2215ea76 logged:
 
 ```
-caps tier=Standard ... kitty_graphics=false picture_files=false ...
-caps tier=Full ... kitty_graphics=true picture_files=false answered late
+59 startup ... caps tier=Standard ... kitty_graphics=false picture_files=false fence_seen=false ...
+147 startup caps tier=Full ... kitty_graphics=false picture_files=false answered late
+148 startup caps tier=Full ... kitty_graphics=true picture_files=false answered late
 ```
 
-That session sent every frame inline (`t=d`, chunked with `m=1`) at
-214x229 pixels and kitty scaled it to the tile:
+All 49 frames of that session went inline at 313x156 pixels, and kitty scaled
+them to the tile:
 
 ```
-\e_Ga=t,f=32,s=214,v=229,i=1,q=2,m=1;<base64>\e\
+\e_Ga=t,f=32,s=313,v=156,i=1,q=2,m=1;<base64>\e\
 \e_Gm=1,q=2;<base64>\e\
 ...
 \e_Gm=0,q=2;<base64>\e\
-\e_Ga=p,U=1,i=1,p=8300,c=102,r=49,q=2\e\
+\e_Ga=p,U=1,i=1,p=45090,c=144,r=36,q=2\e\
+```
+
+A debug build of this change logged:
+
+```
+60 startup ... caps tier=Standard ... kitty_graphics=false picture_files=false fence_seen=false ...
+151 startup caps tier=Full ... kitty_graphics=false picture_files=false answered late
+159 startup caps tier=Full ... kitty_graphics=true picture_files=true answered late
+```
+
+All 104 frames of that session went from temp files at the tile's size, 1296x648
+pixels:
+
+```
+\e_Ga=t,f=32,s=1296,v=648,i=1,t=t,q=2;<path>\e\
+  path = <scratch>/view-tty-graphics-protocol-295838-1-1
+\e_Ga=p,U=1,i=1,p=45090,c=144,r=36,q=2\e\
 ```
 
 ## What the code relies on
@@ -150,6 +178,7 @@ That session sent every frame inline (`t=d`, chunked with `m=1`) at
 | fact | what the writer does |
 | --- | --- |
 | kitty answers the `t=t` probe when it can read the file | it sends frames from temp files when `picture_files` is set, and inline otherwise |
+| kitty reads the `t=t` probe's file when it reaches the query, which on a busy host is after the startup window | it keeps that file until kitty answers the fence, and removes it at exit where that answer never comes |
 | kitty deletes a `t=t` file whose name holds `tty-graphics-protocol` | it writes each frame to a new file under that name, keeps the last few paths, and removes any of them still present as the list moves on and when the stream ends |
 | the placeholder cells stay valid across transmissions of the same id | it writes the cells once and sends only the pixels and the placement per frame |
 | `q=2` silences every reply | nothing kitty writes back reaches the input parser while a tile plays |

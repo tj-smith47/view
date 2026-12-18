@@ -253,10 +253,13 @@ const QUERY_XTVERSION: &[u8] = b"\x1b[>0q";
 const QUERY_DA1_FENCE: &[u8] = b"\x1b[c";
 
 mod picture_files;
+#[cfg(unix)]
+pub(crate) use picture_files::unlink_owed_picture;
+pub use picture_files::OwedPicture;
 pub(crate) use picture_files::PICTURE_FILE_MARK;
 #[cfg(test)]
 use picture_files::PICTURE_FILE_PIXEL;
-use picture_files::{local_picture_dir, picture_file_query, write_picture_file};
+use picture_files::{local_picture_dir, picture_file_query, write_picture_file, PictureFile};
 
 /// The SGR parameters [`QUERY_TRUECOLOR`] sets, as the DECRQSS reply must
 /// echo them back for the terminal to count as truecolor: a 24-bit
@@ -582,6 +585,10 @@ pub struct ProbeOutcome {
     /// answers are taken for as long as the session runs and asked for
     /// again while they stand unanswered.
     pub asked_through_tmux: bool,
+    /// The temporary-file query's picture while the terminal has not yet
+    /// answered every query, which it reads when it reaches that query.
+    /// `InputSource::open_after_probe` releases it when the fence arrives.
+    pub owed_picture: OwedPicture,
 }
 
 /// A capability probe in flight: the query batch is written, the first
@@ -600,18 +607,9 @@ pub struct Probe<'a> {
     buf: Vec<u8>,
     started: Instant,
     hints: EnvHints,
-    /// The file the temporary-file query named, removed when the probe ends
-    /// whether or not the terminal read and deleted it.
-    picture_file: Option<std::path::PathBuf>,
-}
-
-impl Drop for Probe<'_> {
-    fn drop(&mut self) {
-        if let Some(path) = self.picture_file.take() {
-            // the terminal deleting it first is the answer the query hoped for
-            let _ = std::fs::remove_file(path);
-        }
-    }
+    /// The file the temporary-file query named, handed to the outcome while
+    /// its answer is still owed and removed with the probe otherwise.
+    picture_file: Option<PictureFile>,
 }
 
 impl<'a> Probe<'a> {
@@ -654,8 +652,8 @@ impl<'a> Probe<'a> {
             Some(dir) if !refused => write_picture_file(dir).ok(),
             _ => None,
         };
-        if let Some(path) = &picture_file {
-            writer.write_all(&picture_file_query(path))?;
+        if let Some(file) = &picture_file {
+            writer.write_all(&picture_file_query(file.path()))?;
         }
         // behind the truecolor readback's own `ESC [ 0 m`, so the glyph it
         // prints is drawn in the terminal's default colors rather than the
@@ -685,6 +683,9 @@ impl<'a> Probe<'a> {
     }
 
     /// Whether the DA1 fence has arrived, which ends the probe's own wait.
+    /// A fence a ConPTY answered ends it too, since the guard on the input
+    /// path reads whatever the terminal behind it answers later; the owed
+    /// picture waits for the terminal's own fence.
     #[must_use]
     pub fn fence_seen(&self) -> bool {
         scan_replies(&self.buf, true).da1
@@ -758,6 +759,9 @@ impl<'a> Probe<'a> {
         let replies = scan_replies(&self.buf, true);
         let partial_reply = self.buf.split_off(replies.consumed);
         let pictures_refused = replies.pictures_refused(self.env_refuses_pictures());
+        // a terminal reads the file when it reaches the query, which on a
+        // busy host is after the probe has stopped listening
+        let owed = self.picture_file.take().filter(|_| !replies.all_answered());
         ProbeOutcome {
             caps: self.caps_from(&replies),
             fence_seen: replies.da1,
@@ -768,6 +772,7 @@ impl<'a> Probe<'a> {
             unprobed: false,
             fence_from_conpty: replies.da1_conpty,
             asked_through_tmux: self.hints.tmux,
+            owed_picture: OwedPicture::new(owed),
         }
     }
 
@@ -1029,6 +1034,13 @@ pub(crate) struct Replies {
 }
 
 impl Replies {
+    /// Whether the terminal itself answered the fence, which proves it has
+    /// answered every query asked before it. A fence a ConPTY answered
+    /// proves nothing about the terminal behind it.
+    pub(crate) fn all_answered(&self) -> bool {
+        self.da1 && !self.da1_conpty
+    }
+
     /// `known` plus everything this scan proves on top of it.
     ///
     /// Only ever adds: a capability the terminal already answered for is
