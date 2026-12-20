@@ -82,8 +82,8 @@ const VERSION: &str = match (
 /// What a session with no terminal on any descriptor tells the log and the
 /// user, in one place so the two cannot come to say different things.
 #[cfg(unix)]
-const NO_TERMINAL_REFUSAL: &str = "no terminal on stdin, stdout, stderr or /dev/tty: \
-     this session takes no input; start view with a terminal on one of them";
+const NO_TERMINAL_REFUSAL: &str = "no terminal on stdin, stdout, stderr or /dev/tty; \
+     start view with a terminal on one of them";
 
 /// `--tier`'s value vocabulary. A separate `clap`-derived enum rather than
 /// deriving `ValueEnum` on `view_core::model::Tier` directly: `clap` is a
@@ -984,12 +984,10 @@ fn start() -> Result<()> {
     if let Some(code) = sessions::run_command(&cli.sessions, &cfg) {
         std::process::exit(code);
     }
+    // placed ahead of the terminal check: a session that cannot be reached
+    // is the cause a person can act on, with a terminal or without one
     let detachable = resolved.engine.detachable.value;
     let (cfg, session) = sessions::Session::place_or_exit(cfg, &cli.sessions, detachable);
-    // read off the config rather than re-derived from `cli`: the client this
-    // resolves is the client the spawn below runs, and the spec is gone once
-    // `attach_in_background` consumes the config it belongs to
-    let remote = cfg.remote().cloned();
     let cfg = maybe_relay_stdin(cfg, &cli.passthrough);
     // strictly after the relay, which is the one consumer of the piped fd 0
     // this replaces, and strictly before the capability probe, crossterm and
@@ -997,12 +995,16 @@ fn start() -> Result<()> {
     #[cfg(unix)]
     if !view_tui::input::adopt_terminal_stdin() {
         vlog::log("startup", NO_TERMINAL_REFUSAL);
-        // also to stderr, and before the alternate screen exists: a session
-        // shaped this way has no terminal to read the log on, and stderr is
-        // exactly where its redirect puts the one file the user can still
-        // read afterwards
-        refusal::say(NO_TERMINAL_REFUSAL);
+        // ended here, while stderr is still the one file a session shaped
+        // this way can be read on: every later step needs the terminal, and
+        // the one that fails first differs by host, so its error would name
+        // a cause the person cannot act on
+        anyhow::bail!(NO_TERMINAL_REFUSAL);
     }
+    // read off the config rather than re-derived from `cli`: the client this
+    // resolves is the client the spawn below runs, and the spec is gone once
+    // `attach_in_background` consumes the config it belongs to
+    let remote = cfg.remote().cloned();
 
     // after every `is_terminal` question anything has left to ask of fd 2,
     // and before the child below can inherit it: from here the descriptor
@@ -2332,12 +2334,11 @@ mod tests {
                 // a refused `--connect` or an absent ssh client exits before
                 // any engine
                 "sessions::Session::place_or_exit",
-                "remote",
-                "cloned",
                 "maybe_relay_stdin",
                 "view_tui::input::adopt_terminal_stdin",
                 "vlog::log",
-                "refusal::say",
+                "remote",
+                "cloned",
                 "route_stderr_off_the_terminal",
                 "view_tui::terminal::size_now",
                 "context",
@@ -2429,14 +2430,6 @@ mod tests {
         }
     }
 
-    /// fd 2 answers for the log or the null device from the redirect
-    /// onwards, so everything that asks whether a *terminal* is on it has
-    /// to have asked already -- `adopt_terminal_stdin`'s third fallback
-    /// reads exactly that -- and the one notice a session with no terminal
-    /// anywhere can still be read on has to be printed before the sink
-    /// exists, not into it. The far side is the screen: a redirect landing
-    /// after `Term::init` leaves the capability probe's own window open for
-    /// a library to write across.
     /// The table `Term::init` installs reads the directories
     /// `search_terminfo_as` names, so naming them later leaves every key of
     /// the session named from the release build's list.
@@ -2449,6 +2442,14 @@ mod tests {
         );
     }
 
+    /// fd 2 answers for the log or the null device from the redirect
+    /// onwards, so everything that asks whether a *terminal* is on it has
+    /// to have asked already -- `adopt_terminal_stdin`'s third fallback
+    /// reads exactly that -- and the one notice a session with no terminal
+    /// anywhere can still be read on is printed while fd 2 is still the
+    /// file that session's redirect named. The far side is the screen: a
+    /// redirect landing after `Term::init` leaves the capability probe's own
+    /// window open for a library to write across.
     #[test]
     fn stderr_leaves_the_terminal_after_every_probe_of_it_and_before_the_screen() {
         let redirect = offset_of("route_stderr_off_the_terminal()");
@@ -2459,7 +2460,7 @@ mod tests {
                  would adopt the sink",
             ),
             (
-                "refusal::say(NO_TERMINAL_REFUSAL)",
+                "anyhow::bail!(NO_TERMINAL_REFUSAL)",
                 "the notice a terminal-less session is told goes into the \
                  sink nobody has been told about",
             ),

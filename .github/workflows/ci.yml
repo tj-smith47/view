@@ -492,8 +492,8 @@ jobs:
           for tool in tmux xvfb-run kitty kitten xwininfo import perl pgrep python3; do
             command -v "$tool" >/dev/null || { echo "::error::$tool is not on PATH after the install"; exit 1; }
           done
-          # apt's ImageMagick 6 installs convert, and image.sh takes it
-          # where there is no magick
+          # image.sh takes magick where the package ships it and convert
+          # where it ships ImageMagick 6
           command -v magick >/dev/null || command -v convert >/dev/null || {
             echo "::error::neither magick nor convert is on PATH after the install"; exit 1; }
 
@@ -608,8 +608,8 @@ jobs:
           mkdir -m 700 "$d"
           sudo apt-get update
           sudo apt-get install -y openssh-server
-          # the package starts the distribution's own sshd on port 22, which
-          # nothing here uses
+          # the distribution's own sshd listens on port 22, which nothing
+          # here uses
           sudo systemctl disable --now ssh.socket ssh.service
           ssh-keygen -q -t ed25519 -N '' -f "$d/host_key"
           ssh-keygen -q -t ed25519 -N '' -f "$d/id_ed25519"

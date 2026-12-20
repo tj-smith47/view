@@ -2,9 +2,6 @@ schema = 1
 engine_pin = "v0.12.4"
 machine_class = "gh-macos"
 
-[withdrawn.reattach.user]
-settled_ratio_p50 = "not yet recorded: the row was added without a measurement, and its first seat run on this class records it"
-
 [echo.heavy]
 paired_delta_p99_ms = 4.27
 ratio_p50 = 1.148999015425008
@@ -72,6 +69,9 @@ match_paint_p50_ms = 4.80825
 match_paint_p99_ms = 30.797167
 
 [reattach.user]
+first_frame_cold_ms = 55.455666
+first_frame_ratio_p99 = 1.7662821034757836
+settled_ratio_p50 = 1.5527558929590088
 
 [remote_memory.minimal]
 local_phys_footprint_mb = 4.8604736328125

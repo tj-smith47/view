@@ -58,10 +58,6 @@ anyhow = "1.0.103"
 arboard = { version = "3", default-features = false, features = [
     "wayland-data-control",
 ] }
-# The browser tile's debugging protocol is JSON over a pipe, and its
-# screencast frames arrive base64-encoded inside that JSON. Kept in this bin
-# crate because scripts/audit-deps.sh keeps the pure layers free of JSON.
-base64 = "0.22.1"
 clap = { version = "4.6.2", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["raw_value"] }
@@ -82,6 +78,11 @@ view-tui = { version = "0.0.1", path = "../view-tui" }
 # forbidden from depending on directly), so this adds a direct edge to an
 # already-vetted crate rather than a new dependency surface.
 [target.'cfg(unix)'.dependencies]
+# The browser tile's debugging protocol is JSON over a pipe, and its
+# screencast frames arrive base64-encoded inside that JSON. Kept in this bin
+# crate because scripts/audit-deps.sh keeps the pure layers free of JSON.
+# The tile runs on unix alone, so the crate is built there alone.
+base64 = "0.22.1"
 rustix = { version = "1", default-features = false, features = [
     "std",
     "event",

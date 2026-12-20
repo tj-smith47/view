@@ -463,8 +463,9 @@ fn run<E: EngineOps, S: MsgSink, C: ClipboardBackend + Send + 'static>(
                 let _ = store(&mut clip, &connect, &mut shadow, register, text);
             }
             ClipboardJobKind::Query { register } => {
-                // answered on every path and inside `READ_BUDGET` on every
-                // path, which for this job are the same requirement: nvim's
+                // answered on every path and inside `READ_BUDGET`, or
+                // `tmux::PASTE_BUDGET` inside tmux, on every path, which for
+                // this job are the same requirement: nvim's
                 // provider is inside `vim.wait` for one second, so a late
                 // answer costs exactly what silence does
                 let tmux = terminal.paste_source();
@@ -574,8 +575,9 @@ fn read_lines<C: ClipboardBackend + Send + 'static>(
 /// copy made in another pane, in tmux's copy mode or on the outer terminal
 /// as well as view's own. `tmux` is `None` while view's newest copy is not
 /// in that buffer (see [`TerminalCopies::paste_source`]). The shadow
-/// answers when tmux holds no buffer or has not answered within
-/// [`READ_BUDGET`], which bounds the whole read.
+/// answers when tmux holds no buffer. [`tmux::PASTE_BUDGET`] bounds the
+/// whole tmux read, and a read it ends answers the empty string, the same
+/// degrade as a stale read: tmux may hold something newer than the shadow.
 ///
 /// # The [`READ_BUDGET`] and what it costs
 ///
@@ -612,7 +614,7 @@ fn read_text<C: ClipboardBackend + Send + 'static>(
     ensure_clip(clip, connect);
     let Some(mut backend) = clip.take() else {
         return tmux
-            .and_then(|tmux| tmux.paste_within(READ_BUDGET))
+            .and_then(tmux::Tmux::paste_within_budget)
             .unwrap_or_else(from_shadow);
     };
     let (tx, rx) = mpsc::channel();
@@ -2447,7 +2449,8 @@ mod tests {
         assert_eq!(recorded(&record), "");
     }
 
-    /// What a paste behind a copy gets on top of its own [`READ_BUDGET`].
+    /// What a paste gets on top of its own budget, [`READ_BUDGET`] behind a
+    /// copy and [`tmux::PASTE_BUDGET`] for a read of tmux.
     #[cfg(unix)]
     const PASTE_SLACK: std::time::Duration = std::time::Duration::from_millis(150);
 
@@ -2483,10 +2486,34 @@ mod tests {
         let ran = through_worker(Some(tmux), None, Vec::new());
         assert_eq!(pasted(&ran.value), Vec::<String>::new());
         assert!(
-            ran.took < view_test_support::HostBudget::new(READ_BUDGET, PASTE_SLACK).total(),
+            ran.took < view_test_support::HostBudget::new(tmux::PASTE_BUDGET, PASTE_SLACK).total(),
             "the paste took {:?}",
             ran.took
         );
+    }
+
+    /// A tmux paste that runs out of its budget answers nothing, since the
+    /// shadow's copy may be older than what tmux holds.
+    #[cfg(unix)]
+    #[test]
+    fn a_tmux_paste_out_of_its_budget_answers_nothing_and_not_views_own_copy() {
+        let dir = view_test_support::ScratchDir::new("clipboard-tmux-late-read").unwrap();
+        let record = dir.path().join("record");
+        let tmux = tmux_fixture("clipboard-tmux", &record, &[("VIEW_TMUX_READ", "hang")]);
+        let ran = through_worker_after(Some(tmux), None, Vec::from(copy_of("own")), true);
+        assert!(pasted(&ran.value).is_empty(), "{:?}", ran.value);
+        assert_eq!(calls(&record, "load-buffer"), 1, "{}", recorded(&record));
+    }
+
+    /// `tmux` with its paste given the time a loaded host takes for two
+    /// processes and the refresh wait, for a test whose subject is tmux's
+    /// answer: on a loaded host the session's own budget can end the paste
+    /// before tmux answers, and the paste then answers nothing.
+    #[cfg(unix)]
+    fn answering(tmux: tmux::Tmux) -> tmux::Tmux {
+        tmux.reading_within(view_test_support::host_deadline(
+            std::time::Duration::from_secs(5),
+        ))
     }
 
     #[cfg(unix)]
@@ -2499,7 +2526,7 @@ mod tests {
             &record,
             &[("VIEW_TMUX_BUFFER", "from another pane")],
         );
-        let ran = through_worker(Some(tmux), None, Vec::new());
+        let ran = through_worker(Some(answering(tmux)), None, Vec::new());
         assert_eq!(pasted(&ran.value), ["from another pane"]);
     }
 
@@ -2511,7 +2538,7 @@ mod tests {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-refresh").unwrap();
         let record = dir.path().join("record");
         let tmux = tmux_fixture("clipboard-tmux", &record, &[("VIEW_TMUX_BUFFER", "outer")]);
-        let ran = through_worker(Some(tmux), None, Vec::new());
+        let ran = through_worker(Some(answering(tmux)), None, Vec::new());
         assert_eq!(pasted(&ran.value), ["outer"]);
         assert_eq!(
             recorded(&record),
@@ -2527,7 +2554,8 @@ mod tests {
         let dir = view_test_support::ScratchDir::new("clipboard-tmux-after").unwrap();
         let record = dir.path().join("record");
         let tmux = tmux_fixture("clipboard-tmux", &record, &[("VIEW_TMUX_BUFFER", "newer")]);
-        let ran = through_worker_after(Some(tmux), None, Vec::from(copy_of("own")), true);
+        let ran =
+            through_worker_after(Some(answering(tmux)), None, Vec::from(copy_of("own")), true);
         assert_eq!(pasted(&ran.value), ["newer"]);
     }
 

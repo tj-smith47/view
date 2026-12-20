@@ -147,22 +147,17 @@ fn a_config_flag_naming_no_file_is_one_view_line() {
     );
 }
 
-/// A session with no terminal anywhere is told so, and the terminal it
-/// could not open ends it with the cause on the same line. `run_view`
-/// starts view in a session of its own, so it has no `/dev/tty` either.
-#[cfg(target_os = "linux")]
+/// A session with no terminal anywhere is refused with the one line that
+/// says so, whatever the host answers when view goes looking for one.
+/// `run_view` starts view in a session of its own, so it has no `/dev/tty`
+/// either.
 #[test]
-fn no_terminal_at_all_is_view_lines_with_the_cause_joined_on() {
-    let home = ScratchDir::for_sockets("refusals-noterm").unwrap();
-    let args = [OsStr::new("--clean")];
-    assert_lines(
-        &refused_with(&home, None, &args),
-        1,
-        &[
-            "no terminal on stdin, stdout, stderr or /dev/tty: this session takes no input; \
-             start view with a terminal on one of them",
-            "could not take over the terminal: No such device or address (os error 6)",
-        ],
+fn no_terminal_at_all_is_one_view_line() {
+    assert_refused(
+        "noterm",
+        &["--clean"],
+        "no terminal on stdin, stdout, stderr or /dev/tty; start view with a terminal on \
+         one of them",
     );
 }
 

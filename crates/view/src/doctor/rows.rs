@@ -878,6 +878,21 @@ pub(crate) mod tests {
         PathBuf::from(HOME).join(rest)
     }
 
+    /// A home folder as a person on this platform has one. A key's value
+    /// is shortened only when it is an absolute path, and on Windows that
+    /// takes a drive letter.
+    #[cfg(windows)]
+    const NATIVE_HOME: &str = r"C:\Users\ada";
+    #[cfg(not(windows))]
+    const NATIVE_HOME: &str = HOME;
+
+    /// `parts` under [`NATIVE_HOME`], joined with the platform's separator.
+    fn under_native_home(parts: &[&str]) -> PathBuf {
+        parts
+            .iter()
+            .fold(PathBuf::from(NATIVE_HOME), |path, part| path.join(part))
+    }
+
     fn version(major: u64, minor: u64, patch: u64) -> EngineVersion {
         EngineVersion {
             major,
@@ -1088,7 +1103,8 @@ pub(crate) mod tests {
     #[test]
     fn a_key_naming_a_path_under_the_home_folder_writes_it_with_a_tilde() {
         let mut facts = sample();
-        let bin = under_home(".cache/nvim/bin/nvim");
+        facts.home = Some(PathBuf::from(NATIVE_HOME));
+        let bin = under_native_home(&[".cache", "nvim", "bin", "nvim"]);
         let elsewhere = "/opt/nvim/bin/nvim";
         facts.config.keys = vec![
             key("engine.nvim_bin", &bin.display().to_string(), Source::Flag),
@@ -1097,11 +1113,14 @@ pub(crate) mod tests {
         ];
         let report = report(&facts, Some(Part::Config));
         let rows = section(&report, "Config");
-        assert_eq!(
-            labelled(rows, "engine.nvim_bin").value,
-            tilde(&bin, facts.home.as_deref())
-        );
-        assert!(labelled(rows, "engine.nvim_bin").value.starts_with('~'));
+        // `C:\Users\ada\.cache\nvim\bin\nvim` strips to `.cache\nvim\bin\nvim`,
+        // which holds no `/`, so `after_tilde` joins it to `~` with `\`
+        let expected = if cfg!(windows) {
+            r"~\.cache\nvim\bin\nvim"
+        } else {
+            "~/.cache/nvim/bin/nvim"
+        };
+        assert_eq!(labelled(rows, "engine.nvim_bin").value, expected);
         assert_eq!(labelled(rows, "media.player").value, elsewhere);
         assert_eq!(labelled(rows, "ui.panes").value, "tiles");
     }
@@ -1762,10 +1781,16 @@ pub(crate) mod tests {
     #[test]
     fn a_config_file_the_flag_names_and_is_not_there_is_a_problem() {
         let mut facts = sample();
-        facts.config.file = ConfigFile::Missing(under_home("veiw.toml"));
+        facts.home = Some(PathBuf::from(NATIVE_HOME));
+        facts.config.file = ConfigFile::Missing(under_native_home(&["veiw.toml"]));
         let report = report(&facts, None);
         let row = labelled(section(&report, "Config"), "file");
-        assert_eq!(row.value, "~/veiw.toml (not there)");
+        let expected = if cfg!(windows) {
+            r"~\veiw.toml (not there)"
+        } else {
+            "~/veiw.toml (not there)"
+        };
+        assert_eq!(row.value, expected);
         assert_eq!(row.verdict, Some(Verdict::Problem));
         assert_eq!(row.source.as_deref(), Some("--config"));
     }

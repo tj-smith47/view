@@ -42,6 +42,15 @@ pub(crate) const PROBE_BOUND: Duration = Duration::from_secs(1);
 /// on.
 const REFRESH_WAIT: Duration = Duration::from_millis(50);
 
+/// How long a paste through tmux may take before it answers nothing.
+///
+/// The bound covers two process starts, `refresh-client -l` and
+/// `save-buffer -`, with [`REFRESH_WAIT`] between them on a loaded host. It
+/// stays under the one second nvim's own OSC 52 provider waits for an answer
+/// (see `READ_BUDGET` in the clipboard module), with room left for the RPC
+/// hop and the provider's polling.
+pub(crate) const PASTE_BUDGET: Duration = Duration::from_millis(600);
+
 /// The format the probe asks tmux to expand for view's pane.
 const PROBE_FORMAT: &str = "#{version}|#{pane_tty}";
 
@@ -160,13 +169,15 @@ pub(crate) fn in_pane(pane_tty: &str, own_tty: Option<&Path>) -> bool {
 }
 
 /// The tmux a copy goes through, the environment it runs with, the pane
-/// view runs in and the terminal view itself runs in.
+/// view runs in, the terminal view itself runs in and how long a paste
+/// waits on it.
 #[derive(Clone)]
 pub(crate) struct Tmux {
     program: PathBuf,
     env: Vec<(&'static str, OsString)>,
     pane: Option<OsString>,
     own_tty: Option<PathBuf>,
+    read_budget: Duration,
 }
 
 /// Where a copy bound for the terminal goes.
@@ -302,11 +313,13 @@ impl Tmux {
             env: Vec::new(),
             pane: set("TMUX_PANE"),
             own_tty,
+            read_budget: PASTE_BUDGET,
         })
     }
 
     /// The tmux at `program`, run with `env` added to view's environment,
-    /// for a view in `pane` whose own terminal is `own_tty`.
+    /// for a view in `pane` whose own terminal is `own_tty`, read within
+    /// [`PASTE_BUDGET`].
     #[cfg(test)]
     pub(crate) fn at(
         program: PathBuf,
@@ -319,6 +332,16 @@ impl Tmux {
             env,
             pane: pane.map(OsString::from),
             own_tty: own_tty.map(Path::to_path_buf),
+            read_budget: PASTE_BUDGET,
+        }
+    }
+
+    /// This tmux with its paste given `budget`.
+    #[cfg(all(test, unix))]
+    pub(crate) fn reading_within(self, budget: Duration) -> Self {
+        Self {
+            read_budget: budget,
+            ..self
         }
     }
 
@@ -446,11 +469,15 @@ impl Tmux {
     /// [`REFRESH_WAIT`] `save-buffer -` writes that buffer. `refresh-client
     /// -l` came with tmux 2.9, older than any tmux a copy goes through.
     ///
-    /// The read runs on a thread of its own and is given up at `budget`,
-    /// the processes, the wait and the read of their output included; the
-    /// thread is left to end at its processes' own bounds. `None` when tmux
-    /// holds no buffer, fails, or has not answered by `budget`.
-    pub(crate) fn paste_within(&self, budget: Duration) -> Option<String> {
+    /// The read runs on a thread of its own and is given up at this tmux's
+    /// read budget, the processes, the wait and the read of their output
+    /// included; the thread is left to end at its processes' own bounds.
+    /// The budget is [`PASTE_BUDGET`] everywhere outside a test. `None` when
+    /// tmux holds no buffer or fails. A read the budget ends answers the
+    /// empty string: what tmux holds may be newer than any copy of view's,
+    /// so view's own copy would be a stale answer.
+    pub(crate) fn paste_within_budget(&self) -> Option<String> {
+        let budget = self.read_budget;
         let tmux = self.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         if view_proc::spawn_thread("view-clipboard-tmux-read", move || {
@@ -465,9 +492,9 @@ impl Tmux {
             Ok(text) => text,
             Err(_) => {
                 crate::vlog::log_with("clipboard", || {
-                    format!("tmux read exceeded {budget:?}; answering from the shadow register")
+                    format!("tmux read exceeded {budget:?}; answering nothing")
                 });
-                None
+                Some(String::new())
             }
         }
     }

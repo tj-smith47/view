@@ -9,32 +9,21 @@ findings that must be drained before work is called done.
 One line per item, keyed to the run that proves it. A drained item is
 deleted, with the run id going into the commit that deletes it; the history
 of how a red run was fixed lives in the commit subjects.
-- gh-macos `picker.minimal.first_page_p50_ms` back under its 4.5053 bar after the submit-hold fix (94ac8452..ab02753c): the next Bench run on master.
-- gh-linux and gh-macos `reattach.user` `settled_ratio_p50`: the Bench gate legs report GATE COVERAGE FAIL until each cell is seated from its `bench-measured-<class>.toml` artifact (3ad41e7f): the next Bench run on master.
-- S6 CI change (player worker commit): the Linux job installs libmpv2 + ffmpeg and sets VIEW_MEDIA_TEST_REQUIRE_LIBMPV=1; confirm the media_pane live tests RUN (not skip) on gh-linux and skip on macOS/Windows.
+- gh-macos `picker.minimal.first_page_p50_ms` read 12.2843 against its 4.5053 bar in Bench 50649968566, after the submit-hold fix: open as a task.
+- gh-linux and gh-macos `reattach.user`: seated from the artifacts of Bench 50649968566; the gate legs stop reporting GATE COVERAGE FAIL: the next Bench run on master after the seat commit.
+- media_pane live tests skip on macOS and Windows (they ran on gh-linux with libmpv required, run 50683990221): the first run whose macOS and Windows legs reach media_pane.
 
-- The `advisories` job (cargo-audit install, `task advisories`) passes on the hosted runner: the next CI run on master.
-- The Windows CI leg unpacks the engine zip and the shellcheck zip with the system tar (no unzip on the runner): the next CI run on master. The release workflow's Windows bundle does the same in `package-bundle.sh`: the first tag.
+- The release workflow's Windows bundle unpacks the engine zip with the system tar in `package-bundle.sh` (the CI leg did, run 50683990221): the first tag.
 
 ## From the CI and test change (78abbdbf), 2026-12-18
 
-- [ ] ci / ubuntu-latest: `apt-get install kitty-terminfo` succeeds and `infocmp xterm-kitty` passes.
-- [ ] ci / ubuntu-latest: `unshare -rm true` works, directly or after the apparmor sysctl, and terminfo_dirs_follow_the_engine ran and did not skip.
-- [ ] ci / ubuntu-latest: `gh` and a Chrome binary are preinstalled (expected /usr/bin/google-chrome), and browser_pipe's a_real_chrome_draws_a_page_and_reports_its_title ran (no "skipped:" line), got a frame and the title view-real-chrome inside its bound.
-- [ ] ci / ubuntu-latest: the pictures_through_tmux tests and clipboard_through_tmux ran under VIEW_TMUX_TEST_REQUIRE=1 with apt's tmux and did not skip; show-buffer held the line and the outer pty got the OSC 52 escape.
-- [ ] ci / ubuntu-latest: `task lint:cross` passes as one command, including `cargo clippy --workspace --all-targets --all-features --target x86_64-pc-windows-gnu` (criterion's alloca and every dev-dependency under mingw).
+- [ ] ci / ubuntu-latest: terminfo_dirs_follow_the_engine ran and did not skip (the unshare step worked after the apparmor sysctl, run 50683990221; view-tui tests did not run).
+- [ ] ci / ubuntu-latest: `gh` is preinstalled (no step prints it; Chrome 159 at /usr/bin/google-chrome and the real-Chrome test passed in run 50683990221 after timing out once in 50649968565).
 - [ ] ci / all three legs: each finishes inside the 120-minute bound; mappings_live keys_typed_ahead_after_a_users_mapping_never_edit_the_buffer passes with the 4000 ms pause, and media_pane's Esc case passes on the Linux leg with libmpv.
 - [ ] ci / windows-latest: lifecycle_live_windows a_focus_report_fires_its_autocommand_once passes (ConPTY passes \e[I and \e[O on as focus events).
 - [ ] ci / windows-latest: view-tui's every_way_out_stops_focus_reports_before_leaving_the_alternate_screen and taking_the_terminal_back_asks_for_focus_reports_again pass.
 - [ ] ci / windows-latest: trust.rs's path_is_contained_errs_on_a_dangling_symlink is absent from the run, and the rest of view-ai passes.
-- [ ] advisories: `cargo install cargo-audit --locked --version 0.22.1` resolves and reads the current advisory database.
-- [ ] acceptance: apt's `imagemagick` is ImageMagick 6 and installs `convert` and `import` (no `magick`), and image.sh takes `convert`.
-- [ ] acceptance: apt's kitty ships `kitten`, and kitty starts under xvfb-run with Xvfb's GLX on llvmpipe and finds a monospace font.
-- [ ] acceptance: supervision.sh, reattach.sh, media.sh and `image.sh kitty tmux` all pass with VIEW_ACCEPTANCE_REQUIRE=1 inside 45 minutes.
 - [ ] acceptance: a failing install step leaves the four legs skipped, and a deliberately failing leg uploads its evidence directory.
-- [ ] remote-ssh: installing openssh-server starts the distribution's sshd, and `systemctl disable --now ssh.socket ssh.service` succeeds on ubuntu-latest (both units exist there).
-- [ ] remote-ssh: the job's sshd starts on 127.0.0.1:2222 with UsePAM yes and the internal-sftp subsystem, `ssh -o BatchMode=yes localhost true` succeeds, and remote-socket.sh's `scp -q` copies its fixtures.
-- [ ] remote-ssh: remote_host --ignored and remote_real_ssh --ignored both pass against localhost with VIEW_REMOTE_TEST_HOST and VIEW_REMOTE_TEST_NVIM.
 - [ ] Zoom matrix: a workflow_dispatch run finishes the full population inside 360 minutes with --test-threads=4, and no cell fails only because the host is starved.
 - [ ] Zoom matrix: a run with AXES_ONLY set to one action narrows to it, and a misspelled AXES_ONLY fails naming the action.
 - [ ] Release push order: push master, wait for the CI run on the release commit `anodizer tag --changelog` made to pass, then push the tag; ci-passed finds that run through `gh run list --commit` with only `actions: read`.
