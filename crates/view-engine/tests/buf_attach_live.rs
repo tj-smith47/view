@@ -240,6 +240,84 @@ fn attach_then_one_edit_produces_one_event_bounding_only_the_edited_line() {
     );
 }
 
+/// A detach and the next attach sent back to back: nvim confirms the detach
+/// after the new attach is recorded, and that confirmation leaves the new
+/// attach live, so its announcement and the edit after it arrive stamped
+/// with the new generation and nothing reports it detached.
+#[test]
+fn a_detach_then_an_attach_back_to_back_keeps_the_new_attach_live() {
+    let mut engine = spawn();
+    set_lines(&engine, 0, &["line1", "line2"]);
+    let buf = current_buf(&engine);
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+
+    attach(&engine, &rx, buf, 3);
+    engine
+        .handle
+        .buf_detach(BufferHandle(buf))
+        .expect("detach the buffer");
+    engine
+        .handle
+        .buf_attach(BufferHandle(buf), 4)
+        .expect("attach the buffer again");
+    set_lines(&engine, buf, &["EDITED"]);
+    expect_edit_stamped(&rx, 4, "EDITED");
+}
+
+/// nvim confirms nothing for a detach of a buffer it holds no subscription
+/// for. Were a confirmation sent, it would reach the reader after the
+/// attach below is recorded and report that attach detached.
+#[test]
+fn a_detach_of_a_buffer_never_attached_leaves_the_next_attach_live() {
+    let mut engine = spawn();
+    set_lines(&engine, 0, &["line1", "line2"]);
+    let buf = current_buf(&engine);
+    let (tx, rx) = mpsc::sync_channel(64);
+    let (_pump, _cutover) = engine.start_pump(tx);
+
+    engine
+        .handle
+        .buf_detach(BufferHandle(buf))
+        .expect("detach a buffer never attached");
+    engine
+        .handle
+        .buf_attach(BufferHandle(buf), 6)
+        .expect("attach the buffer");
+    set_lines(&engine, buf, &["EDITED"]);
+    expect_edit_stamped(&rx, 6, "EDITED");
+}
+
+/// Waits for the event carrying `line`, failing on any event stamped with
+/// a generation other than `generation` and on any `Msg::BufDetached`.
+fn expect_edit_stamped(rx: &mpsc::Receiver<Msg>, generation: u64, line: &str) {
+    let deadline = Instant::now() + common::rpc_deadline();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            remaining > Duration::ZERO,
+            "the edit after the second attach never arrived"
+        );
+        match rx.recv_timeout(remaining) {
+            Ok(Msg::BufTextChanged {
+                generation: stamped,
+                linedata,
+                ..
+            }) => {
+                assert_eq!(stamped, generation, "an event stamped with another attach");
+                if linedata == [line] {
+                    break;
+                }
+            }
+            Ok(msg @ Msg::BufDetached { .. }) => {
+                panic!("the attach was reported detached: {msg:?}")
+            }
+            Ok(_other) => continue,
+            Err(err) => panic!("channel closed before the edit arrived: {err}"),
+        }
+    }
+}
+
 /// A tick that moves with no text arrives as an edit of nothing, carrying
 /// the tick: nvim follows an undo's line events with one, and a review
 /// whose next write named the older tick would be refused.

@@ -3426,14 +3426,13 @@ impl EngineHandle {
     /// A notify, not a request: nothing here blocks on nvim's boolean
     /// success reply, matching every other fire-and-forget call in this
     /// crate. `generation` is recorded locally
-    /// (`EngineHandle::note_buf_attach`) only after this notify itself
-    /// succeeds, not once nvim's own boolean reply could confirm the attach
-    /// -- there is still nothing to gain by waiting on that reply (a
-    /// rejected attach for a stale `buf` simply means no
-    /// `nvim_buf_lines_event` for it ever arrives to look the entry up), but
-    /// a notify that fails outright (`EngineError::Closed`) must not record
-    /// an entry either: with the writer thread already gone, nothing will
-    /// ever detach it.
+    /// (`EngineHandle::note_buf_attach`) before the notify is sent, since
+    /// nvim announces the attach with the buffer's tick as soon as the
+    /// notify reaches it and the reader drops an event for a buffer with no
+    /// recorded generation. A rejected attach for a stale `buf` leaves an
+    /// entry no event ever looks up. A notify that fails outright
+    /// (`EngineError::Closed`) removes the entry again: with the writer
+    /// thread gone, nothing would ever detach it.
     ///
     /// `buf` must already be the buffer's real, resolved handle -- never
     /// `0` ("current buffer"). Capture #1 in the wire-capture doc attaches
@@ -3451,16 +3450,36 @@ impl EngineHandle {
     /// Returns `EngineError::Closed` if the connection's writer thread has
     /// already exited.
     pub fn buf_attach(&self, buf: BufferHandle, generation: u64) -> Result<(), EngineError> {
-        self.notify(
+        self.buf_attach_then(buf, generation, || {})
+    }
+
+    /// [`buf_attach`](Self::buf_attach), running `sent` once the notify is
+    /// handed to the writer. A test answers the notify from `sent`, the
+    /// earliest moment nvim can answer it.
+    pub(crate) fn buf_attach_then(
+        &self,
+        buf: BufferHandle,
+        generation: u64,
+        sent: impl FnOnce(),
+    ) -> Result<(), EngineError> {
+        // Recorded before the notify leaves: nvim announces the attach as
+        // soon as the notify reaches it, and the reader drops an event for
+        // a buffer it holds no generation for.
+        self.note_buf_attach(buf.0, generation);
+        let result = self.notify(
             "nvim_buf_attach",
             vec![
                 Value::from(buf.0),
                 Value::from(false),
                 Value::Map(Vec::new()),
             ],
-        )?;
-        self.note_buf_attach(buf.0, generation);
-        Ok(())
+        );
+        if result.is_ok() {
+            sent();
+        } else {
+            self.forget_buf_attach(buf.0);
+        }
+        result
     }
 
     /// Unsubscribes from `buf`'s edit stream via `nvim_buf_detach`, for

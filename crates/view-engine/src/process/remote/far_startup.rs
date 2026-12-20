@@ -397,12 +397,34 @@ ls -ld "$VIEW_STARTUP_FILE" "${VIEW_STARTUP_FILE%/*}" | cut -c1-10 | tr '\n' ' '
             stdin.write_all(&[b'y'; 40]).unwrap();
             wait_for_file(tmp.path(), 40);
             let group = format!("-{}", child.id());
-            let sent = Command::new("kill")
-                .args([&format!("-{signal}"), "--", &group])
-                .status()
-                .unwrap();
-            assert!(sent.success());
-            let status = child.wait().unwrap();
+            // a shell runs a trap between two commands, so a signal that
+            // lands as it starts the next read is held until that read
+            // ends, and the read waits on an input this test keeps open.
+            // The signal is sent again until the reader is gone.
+            let deadline =
+                Instant::now() + view_test_support::host_deadline(Duration::from_secs(10));
+            let status = loop {
+                let sent = Command::new("kill")
+                    .args([&format!("-{signal}"), "--", &group])
+                    .status()
+                    .unwrap();
+                let resend =
+                    Instant::now() + view_test_support::host_deadline(Duration::from_millis(200));
+                let exited = loop {
+                    if let Some(status) = child.try_wait().unwrap() {
+                        break Some(status);
+                    }
+                    if Instant::now() >= resend {
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                };
+                if let Some(status) = exited {
+                    break status;
+                }
+                assert!(sent.success(), "{signal}: the reader's group is gone");
+                assert!(Instant::now() < deadline, "{signal}: the reader stayed");
+            };
             drop(stdin);
             let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
             assert!(left.is_empty(), "{signal}: {status:?} left {left:?}");

@@ -420,14 +420,20 @@ pub struct EngineHandle {
     outbox: Arc<crate::outbox::Outbox>,
     /// Each live-attached buffer's [`Msg::BufTextChanged`] generation and
     /// pending desync flag, keyed by the buffer's own unwrapped `Ext`
-    /// handle. Populated by [`buf_attach`](Self::buf_attach) only after the
-    /// `nvim_buf_attach` notify itself succeeds (a `Closed` notify records
-    /// nothing -- see that method's own doc) and removed by
-    /// [`buf_detach`](Self::buf_detach) and by the reader thread itself on
-    /// an observed `nvim_buf_detach_event`, so a stray notification racing
-    /// either kind of detach cannot resurrect an entry this connection no
-    /// longer owes anyone.
+    /// handle. Populated by [`buf_attach`](Self::buf_attach) before the
+    /// `nvim_buf_attach` notify is sent, and a `Closed` notify removes it
+    /// again. Removed by [`buf_detach`](Self::buf_detach) and by the reader
+    /// thread itself on an `nvim_buf_detach_event` nvim sent unasked, so a
+    /// stray notification racing either kind of detach cannot resurrect an
+    /// entry this connection no longer owes anyone.
     attached_bufs: Arc<Mutex<HashMap<u64, AttachedBuf>>>,
+    /// Per buffer, the `nvim_buf_detach_event` confirmations still owed for
+    /// detaches this connection sent. A confirmation can arrive after the
+    /// buffer's next attach is recorded, and it answers the old attach, so
+    /// the reader consumes one here and leaves the new entry live. Locked
+    /// only while `attached_bufs` is held, so a detach and the reader see
+    /// both maps change together.
+    detaches_owed: Arc<Mutex<HashMap<u64, u32>>>,
     /// Every path this connection currently holds a hidden buffer open for,
     /// keyed by [`crate::nvim_api::canonical_hidden_key`] (the same
     /// resolution [`load_hidden`](Self::load_hidden)'s own Lua chunk applies
@@ -473,6 +479,7 @@ impl Clone for EngineHandle {
             settled: Arc::clone(&self.settled),
             outbox: Arc::clone(&self.outbox),
             attached_bufs: Arc::clone(&self.attached_bufs),
+            detaches_owed: Arc::clone(&self.detaches_owed),
             hidden_bufs: Arc::clone(&self.hidden_bufs),
         }
     }
@@ -595,6 +602,7 @@ impl EngineHandle {
         let settled = Arc::new(Condvar::new());
         let attached_bufs: Arc<Mutex<HashMap<u64, AttachedBuf>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let detaches_owed: Arc<Mutex<HashMap<u64, u32>>> = Arc::new(Mutex::new(HashMap::new()));
         let hidden_bufs: Arc<Mutex<HashMap<String, HiddenHold>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let pending: Pending = Arc::new(Mutex::new(PendingState {
@@ -617,6 +625,9 @@ impl EngineHandle {
         let writer_outbox = Arc::downgrade(&outbox);
         let _ = view_proc::spawn_thread("view-rpc-writer", move || {
             let _end = writer_end;
+            // dropped ahead of `_end`, so a send that follows a reported
+            // close finds the queue gone and fails
+            let write_rx = write_rx;
             while let Ok(bytes) = write_rx.recv() {
                 let Some(outbox) = writer_outbox.upgrade() else {
                     break;
@@ -631,6 +642,7 @@ impl EngineHandle {
         let reader_pending = Arc::clone(&pending);
         let reader_outbox = Arc::clone(&outbox);
         let reader_attached_bufs = Arc::clone(&attached_bufs);
+        let reader_detaches_owed = Arc::clone(&detaches_owed);
         let reader_hidden_bufs = Arc::clone(&hidden_bufs);
         let mut reader_end = ReaderEnd {
             pending: Arc::clone(&pending),
@@ -783,30 +795,36 @@ impl EngineHandle {
                                     }
                                 }
                             } else if method == "nvim_buf_detach_event" {
-                                // clears the entry on nvim's own confirmation
-                                // too, not only inside `buf_detach` -- covers
-                                // a buffer nvim detaches unasked (a wipeout,
-                                // `:help api-buffer-updates`), so a stray
-                                // `nvim_buf_lines_event` racing either kind of
-                                // detach can never resurrect an entry this
-                                // connection no longer owes anyone. Only a
-                                // present entry emits `Msg::BufDetached`: a
-                                // detach this connection asked for itself
-                                // already removed the entry proactively
-                                // (`note_buf_detach`, called before the
-                                // notify that produces this very
-                                // confirmation), so finding nothing left here
-                                // means the caller already knows and owes the
-                                // rebase machine nothing further -- only a
-                                // detach nvim initiated on its own leaves an
-                                // entry for this arm to find and report.
+                                // A confirmation of a detach this connection
+                                // sent answers the attach `buf_detach`
+                                // already removed, and the entry it would
+                                // find may be the next attach's. So it
+                                // consumes one owed confirmation and
+                                // reports nothing: the caller of
+                                // `buf_detach` already knows. With none
+                                // owed, nvim detached on its own (a
+                                // wipeout, a reload, `:help
+                                // api-buffer-updates`), and the entry is
+                                // removed and reported.
                                 if let Some(buf) =
                                     params.first().and_then(crate::ui_events::decode_ext_handle)
                                 {
-                                    let removed = reader_attached_bufs
-                                        .lock()
-                                        .ok()
-                                        .and_then(|mut attached| attached.remove(&buf));
+                                    let removed = reader_attached_bufs.lock().ok().and_then(
+                                        |mut attached| {
+                                            let mut owed = reader_detaches_owed.lock().ok()?;
+                                            match owed.get_mut(&buf) {
+                                                Some(count) if *count > 1 => {
+                                                    *count -= 1;
+                                                    None
+                                                }
+                                                Some(_) => {
+                                                    owed.remove(&buf);
+                                                    None
+                                                }
+                                                None => attached.remove(&buf),
+                                            }
+                                        },
+                                    );
                                     if let Some(entry) = removed {
                                         // must-deliver, unlike the
                                         // best-effort `route_msg` calls
@@ -943,6 +961,7 @@ impl EngineHandle {
             settled,
             outbox,
             attached_bufs,
+            detaches_owed,
             hidden_bufs,
         }
     }
@@ -1220,18 +1239,14 @@ impl EngineHandle {
         }
     }
 
-    /// Records `buf`'s attach generation for the reader thread's
-    /// `nvim_buf_lines_event` decode to stamp onto `Msg::BufTextChanged`
-    /// (see [`decode_buf_lines_event`]). Called from
-    /// [`crate::handle::EngineHandle::buf_attach`] only after the
-    /// `nvim_buf_attach` notify itself returns `Ok` -- there is still no
-    /// reply to wait for (a plain notify, like every other fire-and-forget
-    /// call in this crate), but a notify that itself fails
-    /// (`EngineError::Closed`, the writer thread already gone) must not
-    /// record an entry nothing will ever clear: with nobody left to send
-    /// `nvim_buf_detach` (or receive its confirmation), a pre-recorded
-    /// entry from a rejected attach would sit stale for the rest of this
-    /// connection's life rather than costing nothing.
+    /// Records `buf`'s attach generation for the reader thread to stamp onto
+    /// the `Msg::BufTextChanged` it decodes from `nvim_buf_lines_event` and
+    /// `nvim_buf_changedtick_event` (see [`decode_buf_lines_event`] and
+    /// [`decode_buf_changedtick_event`]). Called from
+    /// [`buf_attach_then`](Self::buf_attach_then) before the
+    /// `nvim_buf_attach` notify is sent, so the attach's announcement finds
+    /// the entry however soon nvim answers. A notify that fails
+    /// (`EngineError::Closed`) removes the entry again.
     pub(crate) fn note_buf_attach(&self, buf: u64, generation: u64) {
         if let Ok(mut attached) = self.attached_bufs.lock() {
             attached.insert(
@@ -1259,14 +1274,28 @@ impl EngineHandle {
     }
 
     /// Removes `buf`'s attach generation, called from
-    /// [`crate::handle::EngineHandle::buf_detach`] the moment the
-    /// `nvim_buf_detach` notify is issued -- proactively, on the caller's
-    /// own intent, rather than waiting for nvim's `nvim_buf_detach_event`
-    /// confirmation (the reader thread clears the same entry on that event
-    /// too, covering a buffer nvim detaches unasked; see this module's
-    /// notification-routing match). Either remover reaching an
-    /// already-removed entry first is fine -- both converge on "gone".
+    /// [`crate::handle::EngineHandle::buf_detach`] before the
+    /// `nvim_buf_detach` notify is sent, so an event already in flight for
+    /// the old attach finds no generation to stamp.
+    ///
+    /// A removed entry means nvim holds a subscription and will confirm the
+    /// detach, so one confirmation is counted as owed for the reader to
+    /// consume. nvim confirms nothing for a buffer it holds no subscription
+    /// for (`buf_updates_unregister` returns early), so a detach that finds
+    /// no entry owes nothing.
     pub(crate) fn note_buf_detach(&self, buf: u64) {
+        if let Ok(mut attached) = self.attached_bufs.lock() {
+            if attached.remove(&buf).is_some() {
+                if let Ok(mut owed) = self.detaches_owed.lock() {
+                    *owed.entry(buf).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    /// Removes the entry an attach whose notify was never sent recorded.
+    /// nvim heard of neither the attach nor a detach, so nothing is owed.
+    pub(crate) fn forget_buf_attach(&self, buf: u64) {
         if let Ok(mut attached) = self.attached_bufs.lock() {
             attached.remove(&buf);
         }
@@ -3643,6 +3672,178 @@ pub(crate) mod tests {
         assert!(
             !desynced2,
             "the desync flag must clear once a delivered event has carried it"
+        );
+    }
+
+    /// nvim announces an attach with the buffer's tick as soon as the
+    /// notify reaches it, and a busy host can deliver that announcement
+    /// before the thread that sent the notify runs again. The generation
+    /// has to be recorded by then, or the reader finds no entry and drops
+    /// the announcement, and a review never learns the tick it attached at.
+    #[test]
+    fn an_announcement_answering_the_attach_at_once_is_delivered() {
+        let (h, pump, peer_read, mut peer_write) = pumped_peer();
+        let (tx, rx) = mpsc::sync_channel(64);
+        let _dpump = pump.attach_sink(tx);
+        let mut r = std::io::BufReader::new(peer_read);
+
+        h.buf_attach_then(view_core::msg::BufferHandle(1), 7, || {
+            let notify = RpcMessage::from_value(rmpv::decode::read_value(&mut r).unwrap());
+            assert!(
+                matches!(
+                    notify,
+                    Ok(RpcMessage::Notification { ref method, .. })
+                        if method == "nvim_buf_attach"
+                ),
+                "the attach notify reaches the peer first, got {notify:?}"
+            );
+            let announcement = RpcMessage::Notification {
+                method: "nvim_buf_changedtick_event".into(),
+                params: vec![Value::Ext(0, vec![1]), Value::from(4u64)],
+            };
+            rmpv::encode::write_value(&mut peer_write, &announcement.to_value()).unwrap();
+            peer_write.flush().unwrap();
+            // The reader answers requests in arrival order, so this reply
+            // means the announcement before it has been decoded.
+            write_request(&mut peer_write, 1, "barrier_method");
+            let reply = RpcMessage::from_value(rmpv::decode::read_value(&mut r).unwrap());
+            assert!(
+                matches!(reply, Ok(RpcMessage::Response { msgid: 1, .. })),
+                "the barrier gets its auto-reply, got {reply:?}"
+            );
+        })
+        .unwrap();
+
+        let msg = rx
+            .recv_timeout(view_test_support::host_deadline(Duration::from_secs(2)))
+            .unwrap();
+        assert!(
+            matches!(
+                msg,
+                Msg::BufTextChanged {
+                    generation: 7,
+                    changedtick: 4,
+                    ..
+                }
+            ),
+            "the announcement arrives stamped with the attach's generation, \
+             got {msg:?}"
+        );
+    }
+
+    /// Writes each of `events` as a notification, then a request whose
+    /// reply means the reader has decoded and routed every one of them.
+    fn write_events_then_barrier(
+        r: &mut impl std::io::Read,
+        peer_write: &mut impl Write,
+        events: &[(&str, Vec<Value>)],
+    ) {
+        for (method, params) in events {
+            let notif = RpcMessage::Notification {
+                method: (*method).into(),
+                params: params.clone(),
+            };
+            rmpv::encode::write_value(peer_write, &notif.to_value()).unwrap();
+        }
+        write_request(peer_write, 1, "barrier_method");
+        loop {
+            let v = RpcMessage::from_value(rmpv::decode::read_value(r).unwrap());
+            if matches!(v, Ok(RpcMessage::Response { msgid: 1, .. })) {
+                break;
+            }
+        }
+    }
+
+    /// nvim confirms a detach view sent with `nvim_buf_detach_event`, and
+    /// the confirmation can reach the reader after the next attach of the
+    /// same buffer is recorded. It answers the old attach and leaves the
+    /// new one live.
+    #[test]
+    fn a_detach_confirmation_after_the_next_attach_leaves_that_attach_live() {
+        let (h, pump, peer_read, mut peer_write) = pumped_peer();
+        let (tx, rx) = mpsc::sync_channel(64);
+        let _dpump = pump.attach_sink(tx);
+        let mut r = std::io::BufReader::new(peer_read);
+        let buf = view_core::msg::BufferHandle(1);
+
+        h.note_buf_attach(1, 7);
+        h.buf_detach(buf).unwrap();
+        h.buf_attach(buf, 8).unwrap();
+        write_events_then_barrier(
+            &mut r,
+            &mut peer_write,
+            &[
+                ("nvim_buf_detach_event", vec![Value::Ext(0, vec![1])]),
+                (
+                    "nvim_buf_changedtick_event",
+                    vec![Value::Ext(0, vec![1]), Value::from(5u64)],
+                ),
+            ],
+        );
+
+        let routed: Vec<Msg> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                routed.as_slice(),
+                [Msg::BufTextChanged {
+                    generation: 8,
+                    changedtick: 5,
+                    ..
+                }]
+            ),
+            "only the new attach's announcement arrives, got {routed:?}"
+        );
+    }
+
+    /// nvim sends no confirmation for a detach of a buffer it holds no
+    /// subscription for (`buf_updates_unregister` returns early), so such a
+    /// detach owes nothing and a later detach nvim makes on its own is
+    /// still reported.
+    #[test]
+    fn a_detach_of_a_buffer_never_attached_owes_no_confirmation() {
+        let (h, pump, peer_read, mut peer_write) = pumped_peer();
+        let (tx, rx) = mpsc::sync_channel(64);
+        let _dpump = pump.attach_sink(tx);
+        let mut r = std::io::BufReader::new(peer_read);
+        let buf = view_core::msg::BufferHandle(1);
+
+        h.buf_detach(buf).unwrap();
+        h.buf_attach(buf, 8).unwrap();
+        write_events_then_barrier(
+            &mut r,
+            &mut peer_write,
+            &[("nvim_buf_detach_event", vec![Value::Ext(0, vec![1])])],
+        );
+
+        let routed: Vec<Msg> = rx.try_iter().collect();
+        assert!(
+            matches!(routed.as_slice(), [Msg::BufDetached { generation: 8, .. }]),
+            "nvim's own detach of the new attach is reported, got {routed:?}"
+        );
+    }
+
+    /// An attach whose notify cannot be sent leaves no record: nvim never
+    /// heard of it, so nothing would ever detach it.
+    #[test]
+    fn an_attach_that_cannot_be_sent_records_nothing() {
+        let (h, _pump, peer_read, _peer_write) = pumped_peer();
+        drop(peer_read);
+        let err = h
+            .request("nvim_get_mode", vec![])
+            .expect_err("a request down a pipe with no reader cannot be answered");
+        assert!(matches!(err, EngineError::Closed), "got {err:?}");
+
+        let attached = h.buf_attach_then(view_core::msg::BufferHandle(1), 7, || {
+            panic!("sent on a closed connection")
+        });
+
+        assert!(
+            matches!(attached, Err(EngineError::Closed)),
+            "got {attached:?}"
+        );
+        assert!(
+            !h.attached_bufs.lock().unwrap().contains_key(&1),
+            "the failed attach left its record behind"
         );
     }
 

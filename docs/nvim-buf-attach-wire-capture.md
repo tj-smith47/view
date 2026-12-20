@@ -167,12 +167,15 @@ Method name: `"nvim_buf_detach_event"`, single positional param (`buf`, the
 same `Ext` shape). Confirms `RpcCall::BufDetach`'s contract: once issued,
 further edits to that buffer produce no more `Msg::BufTextChanged`; and
 nvim's own confirmation event fires even for a SELF-initiated detach; it is not
-confined to a detach nvim decides to force. `crate::handle`'s reader thread
-relies on this by removing the local attach-generation entry proactively when
-`buf_detach` is called, ahead of this event and without waiting on it, so a
-self-initiated detach's own confirmation, arriving after the entry is already
-gone, produces no `Msg::BufDetached`; only a detach nvim initiates unasked
-(section 7 below) finds the entry still present and emits one.
+confined to a detach nvim decides to force. `crate::handle` removes the local
+attach-generation entry when `buf_detach` is called, ahead of this event, and
+counts one confirmation as owed. The confirmation consumes that count and
+produces no `Msg::BufDetached`. It leaves alone an entry the buffer's next
+attach recorded before the confirmation arrived. nvim sends no confirmation
+for a detach of a buffer this channel holds no subscription for
+(`buf_updates_unregister` returns early), so such a detach owes nothing. Only a
+detach nvim initiates unasked (section 7 below) finds no confirmation owed and
+emits one.
 
 ## 6. Two attached buffers never cross-deliver events
 
@@ -262,11 +265,11 @@ large edit, a different case from a large edit itself.
   `"nvim_buf_lines_event"` (decoded into `Msg::BufTextChanged`, with `buf`
   resolved via `decode_ext_handle` and `generation` filled from the
   connection's own buf-to-generation map, populated by `BufAttach` and cleared
-  by `BufDetach`) and `"nvim_buf_detach_event"` (clears that map entry so a
-  stray notification racing a detach cannot resurrect it, and emits
-  `Msg::BufDetached` only when the entry was still present; the nvim-initiated
-  case in section 7, and does not fire for the self-initiated case in section
-  5.
+  by `BufDetach`) and `"nvim_buf_detach_event"` (consumes one confirmation
+  owed for a detach this connection sent and emits nothing, the
+  self-initiated case in section 5; with none owed it clears that map entry so
+  a stray notification racing the detach cannot resurrect it and emits
+  `Msg::BufDetached`, the nvim-initiated case in section 7).
 - `firstline`/`lastline` carry through to `Msg::BufTextChanged` exactly as
   received, keeping half-open, old-range semantics; it is never re-derived from
   `linedata.len()`.
