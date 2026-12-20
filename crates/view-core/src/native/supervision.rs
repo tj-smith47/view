@@ -483,14 +483,15 @@ impl EngineBusyState {
     /// that never arrived.
     #[must_use]
     pub fn message(&self) -> String {
+        let notice = self.kind.notice();
         let base = format!(
-            "{} ({}s)",
-            self.kind.notice(),
+            "{} ({}s).",
+            notice.strip_suffix('.').unwrap_or(notice),
             self.kind.quiet_readout(self.since)
         );
         match self.interrupted {
             Some(sent) if self.interrupt_unanswered() => format!(
-                "{base}; interrupt sent {}s ago, nothing has answered since",
+                "{base} Interrupt sent {}s ago; nothing has answered since.",
                 self.since.readout().saturating_sub(sent.readout())
             ),
             _ => base,
@@ -1342,7 +1343,7 @@ mod tests {
     fn an_interrupt_nothing_answered_is_reported_once_a_reply_is_no_longer_pending() {
         let mut busy = EngineBusyState::new(WedgeKind::ReadSide, SinceStamp::new(Duration::ZERO));
         busy.note_interrupt(SinceStamp::new(Duration::from_secs(31)));
-        assert!(!busy.message().contains("interrupt sent"));
+        assert!(!busy.message().contains("Interrupt sent"));
 
         busy.since = SinceStamp::new(
             Duration::from_secs(31) + INTERRUPT_REACTION_WINDOW - Duration::from_millis(1),
@@ -1357,7 +1358,7 @@ mod tests {
         assert!(busy.interrupt_unanswered());
         assert!(
             busy.message()
-                .ends_with("interrupt sent 5s ago, nothing has answered since"),
+                .ends_with("s). Interrupt sent 5s ago; nothing has answered since."),
             "{}",
             busy.message()
         );
@@ -1763,15 +1764,38 @@ mod tests {
         );
     }
 
+    /// Every wording of the busy dialog, with and without an interrupt
+    /// nothing answered, reads as an editor notice.
+    #[test]
+    fn every_busy_message_reads_in_the_editor_voice() {
+        for kind in [WedgeKind::ReadSide, WedgeKind::WriteSide, WedgeKind::Dead] {
+            let mut busy = EngineBusyState::new(kind, SinceStamp::new(Duration::from_secs(42)));
+            let quiet = busy.message();
+            assert_eq!(crate::voice::editor(&quiet), None, "{quiet}");
+            busy.note_interrupt(SinceStamp::new(Duration::from_secs(50)));
+            busy.since = SinceStamp::new(Duration::from_secs(50) + INTERRUPT_REACTION_WINDOW);
+            assert!(busy.interrupt_unanswered(), "{kind:?}");
+            let unanswered = busy.message();
+            assert_eq!(crate::voice::editor(&unanswered), None, "{unanswered}");
+        }
+    }
+
     #[test]
     fn the_message_reports_how_long_the_wedge_has_lasted() {
         let busy = EngineBusyState::new(
             WedgeKind::ReadSide,
             SinceStamp::new(Duration::from_secs(42)),
         );
-        assert!(busy.message().ends_with("(52s)"), "{}", busy.message());
+        assert_eq!(
+            busy.message(),
+            "This session has not seen a reply from the editor (52s)."
+        );
         let gone = EngineBusyState::new(WedgeKind::Dead, SinceStamp::new(Duration::from_secs(42)));
-        assert!(gone.message().ends_with("(42s)"), "{}", gone.message());
+        assert!(
+            gone.message().ends_with("reaches it (42s)."),
+            "{}",
+            gone.message()
+        );
     }
 
     #[test]

@@ -518,6 +518,8 @@ leg_half_block() {
     pass "view quadrants.png at 80x24 under the real config draws $blocks half-blocks with each quadrant colour as foreground and background"
 }
 
+# nothing here is read out of the source
+preflight_done
 if [ "$(uname -s)" != Linux ]; then
     CURRENT_LEG=image
     skip "Linux only, host is $(uname -s)"

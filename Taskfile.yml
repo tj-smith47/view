@@ -148,7 +148,7 @@ tasks:
     cmd: bash scripts/hold-awake.sh cargo test -p view-engine --test open_handoff_population -- {{.CLI_ARGS}}
 
   audit:
-    desc: Enforce crate dependency direction, the pinned engine version, budget drift, the shell spellings both userlands accept, and the drift, hook, portability, reader, quit-loop and tape first-frame case matrices
+    desc: Enforce crate dependency direction, the pinned engine version, budget drift, the shell spellings both userlands accept, the source text every acceptance script asserts, and the drift, hook, portability, reader, quit-loop and tape first-frame case matrices
     cmds:
       - bash scripts/audit-deps.sh
       - bash scripts/check-engine-pin.sh
@@ -161,6 +161,7 @@ tasks:
       - bash scripts/reader-cases.sh
       - bash scripts/qa-respawn-loop-cases.sh
       - bash scripts/record-gif-cases.sh
+      - bash scripts/acceptance-preflight.sh
 
   advisories:
     desc: Fail on any open RustSec advisory, unsound or yanked crate in Cargo.lock (needs cargo-audit and the network)
@@ -244,28 +245,31 @@ tasks:
     # oracle, compat and bench: it drives a real pty through tmux and most
     # of its runtime is spent waiting out the very thresholds it measures,
     # which is minutes a per-commit gate cannot spend
+    # every script runs with VIEW_ACCEPTANCE_PREFLIGHT unset: left exported in
+    # the caller's shell, it stops each script before its first leg with a
+    # pass
     # each script builds the binaries it measures (scripts/acceptance/artifacts.sh)
     # rather than being handed them here: a target that built them and a
     # script that only checked they existed is exactly how a run comes to
     # measure whatever the last build left behind
     cmds:
-      - bash scripts/acceptance/supervision.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/supervision.sh
       # the one leg that reads the escape sequences rather than the glyphs:
       # a paint test asserts on resolved styles in a `ratatui::Buffer`, and
       # every overlay-chrome defect the first dogfood session reported was
       # invisible at that layer and plain in one `capture-pane -e`
       - task: acceptance:visual:matrix
-      - bash scripts/acceptance/remote-reconnect.sh
-      - bash scripts/acceptance/reattach.sh
-      - bash scripts/acceptance/remote-rtt.sh
-      - bash scripts/acceptance/remote-socket.sh
-      - bash scripts/acceptance/media.sh
-      - bash scripts/acceptance/image.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/remote-reconnect.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/reattach.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/remote-rtt.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/remote-socket.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/media.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/image.sh
       # the one leg of this target that reaches the network: its first leg
       # provisions the pinned ACP adapter the way a first-run user does,
       # which is the only way to speak to a real agent rather than this
       # repo's reading of one
-      - bash scripts/acceptance/ai-conformance.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/ai-conformance.sh
 
   acceptance:visual:
     desc: The overlay-chrome visual sweep alone (~1 min; needs tmux and the pinned nvim, no network and no agent credentials -- task acceptance:visual -- 2 runs leg 2 only)
@@ -273,7 +277,7 @@ tasks:
     # checklist can afford to run on its own: no credentials, no controlled
     # host, and it does not wait out any threshold. The full target's other
     # legs want all three, which is how a standing gate comes to be skipped.
-    cmd: bash scripts/acceptance/visual-sweep.sh {{.CLI_ARGS}}
+    cmd: env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/visual-sweep.sh {{.CLI_ARGS}}
 
   acceptance:visual:matrix:
     desc: The overlay-chrome visual sweep over three colorschemes -- the themed fixture, habamax, and this machine's own ~/.config/nvim (~4 min; needs tmux and the pinned nvim, no network)
@@ -287,12 +291,12 @@ tasks:
     # `~/.config/nvim`, and a leg silently reduced to two schemes is how a
     # matrix comes to prove one.
     cmds:
-      - bash scripts/acceptance/visual-sweep.sh
-      - VIEW_SWEEP_CONFIG=scripts/acceptance/fixtures/habamax bash scripts/acceptance/visual-sweep.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/visual-sweep.sh
+      - env -u VIEW_ACCEPTANCE_PREFLIGHT VIEW_SWEEP_CONFIG=scripts/acceptance/fixtures/habamax bash scripts/acceptance/visual-sweep.sh
       - |
         if [ -d "$HOME/.config/nvim" ]; then
-          VIEW_SWEEP_CONFIG=$HOME/.config VIEW_SWEEP_DATA=$HOME/.local/share \
-            bash scripts/acceptance/visual-sweep.sh
+          env -u VIEW_ACCEPTANCE_PREFLIGHT VIEW_SWEEP_CONFIG=$HOME/.config \
+            VIEW_SWEEP_DATA=$HOME/.local/share bash scripts/acceptance/visual-sweep.sh
         else
           printf 'visual sweep: SKIPPED (%s/.config/nvim, this machine has no nvim config of its own)\n' "$HOME"
         fi
@@ -305,7 +309,7 @@ tasks:
     # 1 provisions the real adapter over the network, so every other leg is
     # runnable on a CI box -- and a gate that is runnable and not run is a
     # gate that drifts. The script names the leg it is skipping.
-    cmd: bash scripts/acceptance/ai-conformance.sh 2 3 4 5 6 7 8 9
+    cmd: env -u VIEW_ACCEPTANCE_PREFLIGHT bash scripts/acceptance/ai-conformance.sh 2 3 4 5 6 7 8 9
 
   acceptance:install:
     desc: Install a release bundle into an empty folder with nothing else on the machine, then check that it starts, passes view doctor and edits a file (task acceptance:install ARTIFACT=path takes an archive; without one it builds and stages a bundle for this host, the engine from VIEW_ENGINE_PREFIX or the pinned download and the adapter from VIEW_ADAPTER_TARBALL or the pinned fetch. A bundle staged from VIEW_ENGINE_PREFIX may load the engine's libraries from that prefix, so the run passes --this-machine-only and prints those libraries as a note)

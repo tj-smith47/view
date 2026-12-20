@@ -20,6 +20,7 @@ REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 VIEW_BIN=${VIEW_BIN:-$TARGET_ROOT/release/view}
 FAKE_MPV=$REPO_ROOT/scripts/test-fixtures/fake-mpv
 OPEN_RS=$REPO_ROOT/crates/view-core/src/update/open.rs
+NATIVE_OPEN_RS=$REPO_ROOT/crates/view-core/src/native/open.rs
 MEDIA_RS=$REPO_ROOT/crates/view/src/media.rs
 # The scratch buffer's text, which no tree or picker row lists, so it reads
 # as the editor frame and nothing drawn over it.
@@ -95,14 +96,22 @@ reap_players() {
     fi
 }
 
-# The head of a notice format string in `returned`, up to its first
-# placeholder or its end.
+# The whole string literal a `format!` call in a source file opens with that
+# holds a notice's needle. The call wraps its literal onto the next line once
+# it outgrows one, so both lines are read, and comments and the test module
+# are skipped so a doc line or a test literal holding the needle is not read.
 notice_text() {
-    local needle="$1" text
-    text=$(grep -oE "format!\(\"[^\"]*${needle}[^\"]*\"" "$OPEN_RS" | head -1 |
-        sed -E 's/^format!\("//; s/"$//') || true
+    local file="$1" needle="$2" text
+    text=$(awk '
+        /^#\[cfg\(test\)\]/ { exit }
+        /^[[:space:]]*\/\// { next }
+        opened { print; opened = 0; next }
+        /format!\($/ { opened = 1; next }
+        /format!\("/ { sub(/.*format!\(/, ""); print }
+    ' "$file" | grep -oE "^[[:space:]]*\"[^\"]*${needle}[^\"]*\"" | head -1 |
+        sed -E 's/^[[:space:]]*"//; s/"$//') || true
     if [ -z "$text" ]; then
-        printf 'FAIL: no notice holding "%s" in %s any more\n' "$needle" "$OPEN_RS" >&2
+        printf 'FAIL: no notice holding "%s" in %s any more\n' "$needle" "$file" >&2
         return 1
     fi
     printf '%s' "$text"
@@ -455,7 +464,7 @@ leg_hangup() {
 }
 
 for tool in tmux awk sed grep pgrep; do
-    command -v "$tool" >/dev/null 2>&1 || {
+    preflight_only || command -v "$tool" >/dev/null 2>&1 || {
         printf 'FAIL: %s is not on PATH; this acceptance drives a real terminal\n' "$tool" >&2
         exit 1
     }
@@ -474,17 +483,19 @@ BANNER=$(sed -n "s/^printf '\\([^'\\\\]*\\).*/\\1/p" "$FAKE_MPV" | head -1)
 }
 # Two or three words of each notice, so a toast that wraps its line still
 # shows the needle on one row.
-MISSING_NOTICE=$(notice_text 'not found; set') || exit 1
-read -r first second _ <<<"${MISSING_NOTICE#\{\} }"
-MISSING_NOTICE="$first $second"
-EXIT_NOTICE=$(notice_text 'exited with code') || exit 1
-EXIT_NOTICE=${EXIT_NOTICE%\{code\}}
+MISSING_NOTICE=$(notice_text "$NATIVE_OPEN_RS" '\{\} was not found\. Set') || exit 1
+read -r first second third _ <<<"${MISSING_NOTICE#*\{\} }"
+MISSING_NOTICE="$first $second $third"
+EXIT_NOTICE=$(notice_text "$OPEN_RS" 'exited with code') || exit 1
+EXIT_NOTICE=${EXIT_NOTICE%\{code\}*}
 EXIT_NOTICE="${EXIT_NOTICE##* exited }2"
 STOP_LOG=$(sed -n 's/.*vlog::log("loan", "\(stopping the player\)").*/\1/p' "$MEDIA_RS" | head -1)
 [ -n "$STOP_LOG" ] || {
     printf 'FAIL: no stopping-the-player log line in %s any more\n' "$MEDIA_RS" >&2
     exit 1
 }
+
+preflight_done
 
 # `bash scripts/acceptance/media.sh tree picker` runs those legs alone.
 LEGS="command_line tree picker missing_player interrupt exit_code back_to_back engine_edit mid_playback hangup"

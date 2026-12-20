@@ -70,6 +70,7 @@ KEY_LOG_RS=$REPO_ROOT/crates/view-core/src/native/key_log.rs
 DVR_RS=$REPO_ROOT/crates/view/src/dvr.rs
 SURFACES_RS=$REPO_ROOT/crates/view-core/src/update/surfaces.rs
 CHORDS_RS=$REPO_ROOT/crates/view-core/src/native/chords.rs
+WINDOW_VERBS_RS=$REPO_ROOT/crates/view-core/src/update/window_verbs.rs
 OVERLAY_RS=$REPO_ROOT/crates/view-surface/src/overlay.rs
 TEXT_RS=$REPO_ROOT/crates/view-core/src/native/text.rs
 NVIM_API_RS=$REPO_ROOT/crates/view-engine/src/nvim_api.rs
@@ -77,6 +78,7 @@ NVIM_API_RS=$REPO_ROOT/crates/view-engine/src/nvim_api.rs
 # an anchor that has moved between them (mappings.rs holds this one today) is
 # still found by searching both
 NVIM_API_DIR=$REPO_ROOT/crates/view-engine/src/nvim_api
+REVIEW_MARKS_RS=$NVIM_API_DIR/review_marks.rs
 
 # The pane most legs read. The width is what the agent panel's own title
 # needs whole: the panel takes a fixed share of the terminal, and its
@@ -1065,7 +1067,7 @@ dismiss() {
 }
 
 for tool in tmux awk grep cmp; do
-    command -v "$tool" >/dev/null 2>&1 || {
+    preflight_only || command -v "$tool" >/dev/null 2>&1 || {
         printf 'FAIL: %s is not on PATH; this acceptance drives a real terminal\n' "$tool" >&2
         exit 1
     }
@@ -1220,7 +1222,7 @@ chmod +x "$TILES_LAUNCHER"
 # config on earth.
 probe_palette() {
     local derive=$WORK/derive.lua out
-    awk '/^local function derive\(\)$/, /^end$/' "$NVIM_API_RS" >"$derive"
+    awk '/^local function derive\(\)$/, /^end$/' "$REVIEW_MARKS_RS" >"$derive"
     # a floor on what came out, not just its first and last lines: any
     # truncation ending on a column-0 `end` would satisfy those two while
     # lifting an arithmetic missing most of the groups it sets
@@ -1228,9 +1230,11 @@ probe_palette() {
         grep -qx 'end' "$derive" &&
         [ "$(grep -c nvim_set_hl "$derive")" -ge 5 ] || {
         printf 'FAIL: no `derive()` to lift out of %s any more, so this sweep would have to re-implement the review'"'"'s own arithmetic\n' \
-            "$NVIM_API_RS" >&2
+            "$REVIEW_MARKS_RS" >&2
         return 1
     }
+    # the lift is the source read, and the probe needs an engine
+    preflight_only && return 0
     cat >>"$derive" <<'PROBE'
 derive()
 local out = {}
@@ -1280,71 +1284,6 @@ probed_bg() {
 }
 
 PALETTE=$(probe_palette) || exit 1
-# What `<leader>` types under this config, read off the config itself: a
-# rebound leader (a space, in most configs that rebind it at all) makes
-# every default mapping a different keystroke, and a leg typing nvim's
-# default would press nothing and report the feature as unreachable.
-#
-# Read with `sed` rather than through `probed_bg`, whose awk splits on
-# whitespace: a space is the very value this exists for, and a field split
-# would hand back an empty leader for it.
-LEADER=$(printf '%s\n' "$PALETTE" | sed -n 's/^mapleader //p')
-[ -n "$LEADER" ] || {
-    printf 'FAIL: the probe of %s answered no mapleader, so no leg here could type a default mapping\n' \
-        "$SWEEP_CONFIG" >&2
-    exit 1
-}
-NORMAL_BG=$(probed_bg Normal) || exit 1
-CURSORLINE_BG=$(probed_bg CursorLine) || exit 1
-FLOAT_BG=$(probed_bg NormalFloat) || exit 1
-# What a review is drawn with: not the colorscheme's diff groups themselves
-# but the four view derives from them at show time (see `REVIEW_SHOW_CHUNK`),
-# which carry none of those groups' attributes. A group that defines a
-# background hands it over as it stands; one that does not is a fifth of its
-# foreground over `Normal`'s background, or over black or white by
-# `'background'` when `Normal` has none either. Both cases are the probe's
-# to answer, since both are what the engine's own `derive` just did.
-REVIEW_ADDED_BG=$(probed_bg ViewReviewAdded) || exit 1
-REVIEW_REMOVED_BG=$(probed_bg ViewReviewRemoved) || exit 1
-REVIEW_HEADER_BG=$(probed_bg ViewReviewHeader) || exit 1
-# what a stale hunk paints with, read by `leg_review_stale` and by the
-# distinctness gate below. It is also what `StyleRole::GitModified`
-# resolves to in the tree float, so a scheme that let it collide with
-# another group fails the gate before any leg has to notice.
-REVIEW_STALE_BG=$(probed_bg ViewReviewStale) || exit 1
-# A derived group with no background is not a scheme this sweep can read a
-# transparent case out of -- it is `derive` having stopped setting one,
-# which every review assertion below would then match against the terminal
-# default and pass on a review that painted nothing.
-for derived in "$REVIEW_ADDED_BG" "$REVIEW_REMOVED_BG" "$REVIEW_HEADER_BG" "$REVIEW_STALE_BG"; do
-    [ "$derived" != - ] || {
-        printf 'FAIL: a ViewReview* group came back with no background at all, so the review derives nothing to paint with:\n%s\n' \
-            "$PALETTE" >&2
-        exit 1
-    }
-done
-# An overlay the user cannot tell from the buffer beneath it. A scheme is
-# free to leave `Normal` transparent -- that is the terminal's own
-# background showing through, and every assertion here can name it -- but a
-# float has to own its cells, and view derives its interior from this
-# group.
-[ "$FLOAT_BG" != - ] || {
-    printf 'FAIL: %s leaves NormalFloat with no background, so every overlay view paints reads as the buffer beneath it\n' \
-        "$SWEEP_CONFIG" >&2
-    exit 1
-}
-# Every one of them distinct from every other: two that shared a value would
-# leave a bleed through an overlay indistinguishable from correct paint, and
-# a proposed line indistinguishable from the row it replaces. Two groups
-# with no background at all share the loudest value of the lot -- the
-# terminal default, which a capture spells the same way for both.
-printf '%s\n' "Normal $NORMAL_BG" "CursorLine $CURSORLINE_BG" "NormalFloat $FLOAT_BG" \
-    "ViewReviewAdded $REVIEW_ADDED_BG" "ViewReviewRemoved $REVIEW_REMOVED_BG" \
-    "ViewReviewHeader $REVIEW_HEADER_BG" "ViewReviewStale $REVIEW_STALE_BG" |
-    awk -v scheme="$SWEEP_CONFIG" '
-        { if ($2 in owner) { printf "FAIL: the scheme %s resolves to gives %s and %s the same background (%s), so this sweep cannot tell them apart\n", scheme, owner[$2], $1, $2 > "/dev/stderr"; bad = 1 }
-          owner[$2] = $1 }
-        END { exit bad }' || exit 1
 
 # A `&str` constant value, read out of the source that declares it. The
 # source is an argument rather than one fixed file: more than one surface is
@@ -1486,20 +1425,27 @@ DVR_BAR=$(grep -oE '"DVR  -' "$DVR_RS" | head -1 | tr -d '"') || true
 }
 # Joined across the two tables that decide it: which `Source` a picker verb
 # resolves to, and what title that source paints.
-PICKER_MARKERS=$(awk -v surfaces="$SURFACES_RS" -v picker="$PICKER_RS" '
-    FILENAME == surfaces && /=> Some\(Source::/ {
-        if (match($0, /"[a-z]+"/)) v = substr($0, RSTART + 1, RLENGTH - 2)
-        if (match($0, /Source::[A-Za-z]+/)) s = substr($0, RSTART + 8, RLENGTH - 8)
-        if (v != "" && s != "") { variant[v] = s; v = ""; s = "" }
-    }
-    FILENAME == picker && match($0, /Source::[A-Za-z]+[^=]*=> "[^"]+"/) {
-        line = substr($0, RSTART, RLENGTH)
-        match(line, /Source::[A-Za-z]+/); s = substr(line, RSTART + 8, RLENGTH - 8)
-        match(line, /"[^"]+"$/); t = substr(line, RSTART + 1, RLENGTH - 2)
-        title[s] = t
-    }
-    END { for (v in variant) if (variant[v] in title) printf "%s\t%s\n", v, title[variant[v]] }
-' "$SURFACES_RS" "$PICKER_RS")
+# The two files are told apart by their order on the command line: a path
+# handed through `-v` has its backslashes read as escapes, and the bash
+# Windows ships rewrites a path argument on its way to a native awk.
+picker_markers() {
+    awk '
+        FNR == 1 { file++ }
+        file == 1 && /=> Some\(Source::/ {
+            if (match($0, /"[a-z]+"/)) v = substr($0, RSTART + 1, RLENGTH - 2)
+            if (match($0, /Source::[A-Za-z]+/)) s = substr($0, RSTART + 8, RLENGTH - 8)
+            if (v != "" && s != "") { variant[v] = s; v = ""; s = "" }
+        }
+        file == 2 && match($0, /Source::[A-Za-z]+[^=]*=> "[^"]+"/) {
+            line = substr($0, RSTART, RLENGTH)
+            match(line, /Source::[A-Za-z]+/); s = substr(line, RSTART + 8, RLENGTH - 8)
+            match(line, /"[^"]+"$/); t = substr(line, RSTART + 1, RLENGTH - 2)
+            title[s] = t
+        }
+        END { for (v in variant) if (variant[v] in title) printf "%s\t%s\n", v, title[variant[v]] }
+    ' "$1" "$2"
+}
+PICKER_MARKERS=$(picker_markers "$SURFACES_RS" "$PICKER_RS")
 
 # The marker for one (feature, verb) pair. A pair with none fails the run
 # rather than falling back to a weaker check: a surface this script cannot
@@ -1620,6 +1566,102 @@ REVIEW_KEYS=$(review_keys_of "$MAPPINGS_RS") || exit 1
 # (crates/view-core/src/update/mod.rs), which is this table's first row for
 # it.
 DEFAULT_VERBS=$(printf '%s\n' "$ENTRY_POINTS" | awk '!seen[$1]++ { print $1, $3 }')
+
+# Every desktop chord's twin key and its Alt form, a tab between them, read
+# out of the table both are declared in.
+chord_twins() {
+    awk '
+        /with_alt: "/ { a = $0; sub(/.*with_alt: "/, "", a); sub(/".*/, "", a) }
+        /twin: "/ { t = $0; sub(/.*twin: "/, "", t); sub(/".*/, "", t); print t "\t" a }
+    ' "$1"
+}
+CHORD_TWINS=$(chord_twins "$CHORDS_RS")
+if [ -z "$CHORD_TWINS" ]; then
+    printf 'FAIL: %s declares no desktop chord with a twin key any more\n' "$CHORDS_RS" >&2
+    exit 1
+fi
+
+# The answer a `window` verb gives where it has nothing to act on, with
+# `{verb}` standing where the verb's name goes.
+window_idle() {
+    awk 'match($0, /format!\("Window \{verb\}[^"]*"/) {
+        print substr($0, RSTART + 9, RLENGTH - 10)
+        exit
+    }' "$1"
+}
+WINDOW_IDLE=$(window_idle "$WINDOW_VERBS_RS")
+if [ -z "$WINDOW_IDLE" ]; then
+    printf 'FAIL: %s no longer words the window verb with nothing to act on\n' "$WINDOW_VERBS_RS" >&2
+    exit 1
+fi
+
+preflight_done
+
+# What `<leader>` types under this config, read off the config itself: a
+# rebound leader (a space, in most configs that rebind it at all) makes
+# every default mapping a different keystroke, and a leg typing nvim's
+# default would press nothing and report the feature as unreachable.
+#
+# Read with `sed` rather than through `probed_bg`, whose awk splits on
+# whitespace: a space is the very value this exists for, and a field split
+# would hand back an empty leader for it.
+LEADER=$(printf '%s\n' "$PALETTE" | sed -n 's/^mapleader //p')
+[ -n "$LEADER" ] || {
+    printf 'FAIL: the probe of %s answered no mapleader, so no leg here could type a default mapping\n' \
+        "$SWEEP_CONFIG" >&2
+    exit 1
+}
+NORMAL_BG=$(probed_bg Normal) || exit 1
+CURSORLINE_BG=$(probed_bg CursorLine) || exit 1
+FLOAT_BG=$(probed_bg NormalFloat) || exit 1
+# What a review is drawn with: not the colorscheme's diff groups themselves
+# but the four view derives from them at show time (see `REVIEW_SHOW_CHUNK`),
+# which carry none of those groups' attributes. A group that defines a
+# background hands it over as it stands; one that does not is a fifth of its
+# foreground over `Normal`'s background, or over black or white by
+# `'background'` when `Normal` has none either. Both cases are the probe's
+# to answer, since both are what the engine's own `derive` just did.
+REVIEW_ADDED_BG=$(probed_bg ViewReviewAdded) || exit 1
+REVIEW_REMOVED_BG=$(probed_bg ViewReviewRemoved) || exit 1
+REVIEW_HEADER_BG=$(probed_bg ViewReviewHeader) || exit 1
+# what a stale hunk paints with, read by `leg_review_stale` and by the
+# distinctness gate below. It is also what `StyleRole::GitModified`
+# resolves to in the tree float, so a scheme that let it collide with
+# another group fails the gate before any leg has to notice.
+REVIEW_STALE_BG=$(probed_bg ViewReviewStale) || exit 1
+# A derived group with no background is not a scheme this sweep can read a
+# transparent case out of -- it is `derive` having stopped setting one,
+# which every review assertion below would then match against the terminal
+# default and pass on a review that painted nothing.
+for derived in "$REVIEW_ADDED_BG" "$REVIEW_REMOVED_BG" "$REVIEW_HEADER_BG" "$REVIEW_STALE_BG"; do
+    [ "$derived" != - ] || {
+        printf 'FAIL: a ViewReview* group came back with no background at all, so the review derives nothing to paint with:\n%s\n' \
+            "$PALETTE" >&2
+        exit 1
+    }
+done
+# An overlay the user cannot tell from the buffer beneath it. A scheme is
+# free to leave `Normal` transparent -- that is the terminal's own
+# background showing through, and every assertion here can name it -- but a
+# float has to own its cells, and view derives its interior from this
+# group.
+[ "$FLOAT_BG" != - ] || {
+    printf 'FAIL: %s leaves NormalFloat with no background, so every overlay view paints reads as the buffer beneath it\n' \
+        "$SWEEP_CONFIG" >&2
+    exit 1
+}
+# Every one of them distinct from every other: two that shared a value would
+# leave a bleed through an overlay indistinguishable from correct paint, and
+# a proposed line indistinguishable from the row it replaces. Two groups
+# with no background at all share the loudest value of the lot -- the
+# terminal default, which a capture spells the same way for both.
+printf '%s\n' "Normal $NORMAL_BG" "CursorLine $CURSORLINE_BG" "NormalFloat $FLOAT_BG" \
+    "ViewReviewAdded $REVIEW_ADDED_BG" "ViewReviewRemoved $REVIEW_REMOVED_BG" \
+    "ViewReviewHeader $REVIEW_HEADER_BG" "ViewReviewStale $REVIEW_STALE_BG" |
+    awk -v scheme="$SWEEP_CONFIG" '
+        { if ($2 in owner) { printf "FAIL: the scheme %s resolves to gives %s and %s the same background (%s), so this sweep cannot tell them apart\n", scheme, owner[$2], $1, $2 > "/dev/stderr"; bad = 1 }
+          owner[$2] = $1 }
+        END { exit bad }' || exit 1
 
 printf 'view acceptance: visual sweep (%s, %s, %sx%s)\n' \
     "${VIEW_BIN#"$REPO_ROOT/"}" "$(nvim --version | head -1)" "$COLS" "$ROWS"
@@ -1791,13 +1833,10 @@ scratch_right_of() {
     [ "$col" -gt "$1" ]
 }
 
-# The Alt form of the desktop chord whose twin is `lhs`, read out of the
-# table both are declared in.
+# The Alt form of the desktop chord whose twin is `lhs`, out of the table
+# read before the legs (`CHORD_TWINS`).
 chord_twin() {
-    awk -v twin="$1" '
-        /with_alt: "/ { a = $0; sub(/.*with_alt: "/, "", a); sub(/".*/, "", a) }
-        /twin: "/ { t = $0; sub(/.*twin: "/, "", t); sub(/".*/, "", t); if (t == twin) { print a; exit } }
-    ' "$CHORDS_RS"
+    printf '%s\n' "$CHORD_TWINS" | awk -F '\t' -v twin="$1" '$1 == twin { print $2; exit }'
 }
 
 # Drives a pair whose key acts on the tiles or on a standing toast, in a
@@ -1907,7 +1946,7 @@ drive_action() {
         # buffer's own tile it answers that there is none
         "$@"
         took=$(wait_until "$REACTION_SECS" "the answer to $feature $verb in a buffer tile" \
-            shows "window float has nothing to act on") || return 1
+            shows "${WINDOW_IDLE%%"{verb}"*}$verb${WINDOW_IDLE#*"{verb}"}") || return 1
         # and pressed where it acts, as the Alt chord the key is the twin
         # of: the tree in a tile of its own goes back over the buffer,
         # titled as the floating tree is

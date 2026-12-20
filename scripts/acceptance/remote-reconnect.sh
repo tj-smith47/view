@@ -66,7 +66,7 @@ cleanup() {
     done
     # the client owns the far side's editor, and a run that ended between the
     # drop and the recovery would otherwise leave one behind
-    pkill -f "view-reconnect-$$" 2>/dev/null || true
+    preflight_only || pkill -f "view-reconnect-$$" 2>/dev/null || true
     for root in ${ROOTS[@]+"${ROOTS[@]}"}; do
         [ -n "$root" ] && rm -rf "$root"
     done
@@ -241,7 +241,7 @@ type_unsaved() {
 }
 
 for tool in tmux awk sed grep pgrep pkill python3; do
-    command -v "$tool" >/dev/null 2>&1 || {
+    preflight_only || command -v "$tool" >/dev/null 2>&1 || {
         printf 'FAIL: %s is not on PATH; this acceptance drives a real terminal\n' "$tool" >&2
         exit 1
     }
@@ -259,10 +259,15 @@ RECONNECT_FMT=$(awk '
     index($0, "pub fn notice") { inside = 1 }
     inside && index($0, "{}") && index($0, "\"") { print; exit }
 ' "$SUPERVISION_RS" | sed -E 's/.*"(.*)".*/\1/')
-[ -n "$RECONNECT_FMT" ] || {
+# the banner's first line: the format runs on into the key strip
+RECONNECT_FMT=${RECONNECT_FMT%%\\n*}
+case "$RECONNECT_FMT" in
+(*"{}"*"{}"*) ;;
+(*)
     printf 'FAIL: ReconnectProgress::notice no longer formats a banner in %s\n' "$SUPERVISION_RS" >&2
     exit 1
-}
+    ;;
+esac
 DEAD_NOTICE=$(wedge_arm banner_lead Dead)
 GONE_TITLE=$(wedge_arm title Dead)
 RESTART_NOTATION=$(const_str "$SUPERVISION_RS" RESTART_NOTATION)
@@ -288,7 +293,7 @@ PRESERVED='File preserved'
 # file, and the whole reason the report above comes down without a keypress
 # (see `swap_recovery_notice`). Held to the source's own wording by the same
 # rule as everything else asserted here.
-RECOVERY_NOTICE='unsaved changes recovered for'
+RECOVERY_NOTICE='Unsaved changes recovered for'
 grep -qF -- "$RECOVERY_NOTICE" "$SUPERVISION_RS" || {
     printf 'FAIL: a recovery no longer reports "%s" in %s\n' "$RECOVERY_NOTICE" "$SUPERVISION_RS" >&2
     exit 1
@@ -324,6 +329,8 @@ LAST_WAIT=$(awk -v b="$BACKOFF_BASE" -v n="$MAX_ATTEMPTS" 'BEGIN { printf "%.2f"
 # every attempt on top of its wait also spends a refused connection, and the
 # give-up is timed from before the drop was even detected
 LADDER_BUDGET=$(plus "$LADDER_TOTAL" 20)
+
+preflight_done
 
 printf 'view acceptance: remote reconnect (%s, %s, %sx%s)\n' \
     "${VIEW_BIN#"$REPO_ROOT/"}" "$(nvim --version | head -1)" "$COLS" "$ROWS"

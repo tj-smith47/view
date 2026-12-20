@@ -2067,6 +2067,13 @@ impl EngineModel {
         self.record_native_notice_once_as("native_sticky", family, &[family], text)
     }
 
+    /// Whether a native notice reading exactly `text` stands on the stack.
+    pub(crate) fn native_notice_stands(&self, text: &str) -> bool {
+        self.messages.entries.iter().any(|e| {
+            e.is_native() && !e.is_condition() && matches!(e.content(), [(0, line)] if line == text)
+        })
+    }
+
     /// The shared body of [`Self::record_native_notice_once`] and
     /// [`Self::record_native_notice_sticky_once`]: same de-duplication, same
     /// family withdrawal, differing only in the `kind` the entry carries and
@@ -2083,7 +2090,6 @@ impl EngineModel {
         families: &[&str],
         text: String,
     ) -> Vec<crate::msg::Effect> {
-        let content = vec![(0, text)];
         // anything at all landing between two detections (one ordinary
         // nvim message is enough) takes the last slot, so a tail-only scan
         // would stack the copy this exists to suppress; scanning every
@@ -2091,14 +2097,10 @@ impl EngineModel {
         // standing, an expired transient is retain-removed from it, so a
         // notice that has aged out is gone and the next detection speaks
         // again
-        if self
-            .messages
-            .entries
-            .iter()
-            .any(|e| e.is_native() && !e.is_condition() && e.content() == content)
-        {
+        if self.native_notice_stands(&text) {
             return Vec::new();
         }
+        let content = vec![(0, text)];
         let standing = |e: &MessageEntry| families.iter().any(|f| is_standing_native_notice(e, f));
         let rewords = self
             .messages

@@ -205,8 +205,8 @@ column reads `n/a`.
 Every felt row is recorded on the `user` fixture, and the matrix seats six
 cells there: `echo.user`, `echo_speculated.user`, `scroll.user`,
 `flood.user`, `startup.user` and `reattach.user`. `reattach.user` is recorded
-on dev-linux alone and has its own paragraph under the class table, and the
-rest of this section up to that table is about the other five. dev-linux
+on dev-linux and gh-linux and has its own paragraph under the class table, and
+the rest of this section up to that table is about the other five. dev-linux
 records all five, re-recorded 2026-10-02 at `7f1762e8` on kernel 7.0.0-34 with
 a view built by rustc 1.99.0. The record took two runs of the whole matrix and
 kept the lower reading of each cell. The conditions those two runs were taken
@@ -304,10 +304,11 @@ On dev-linux `reattach.settled_ratio_p50` reads 4.533 on the `user` fixture
 against the 1.0 bar, unmet and ledgered as a `[[shortfall]]`, recorded
 2026-12-04 at `3ad41e7f`.
 
-Three shared classes still owe the cell and commit it empty with a
-`[withdrawn.reattach.user]` reason: the Mac dev host and the two hosted
-runners. The controlled class holds no cell for it, as it holds none for the
-five.
+The hosted Linux runner records the cell from the measured artifact of bench
+run 50649968566. Two shared classes still owe the cell and commit it empty
+with a `[withdrawn.reattach.user]` reason: the Mac dev host and the hosted
+macOS runner. The controlled class holds no cell for it, as it holds none for
+the five.
 
 | cell, `user` fixture | view | bare Neovim | reading |
 |---|---|---|---|

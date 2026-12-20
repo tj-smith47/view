@@ -437,8 +437,8 @@ assert_exit_was_clean() {
         fail "the caret was never parked on the bottom row before the switch back, so the host shell resumes mid-screen over its own scrollback"
         return 1
     }
-    grep -qU $'\033\[?25h\033\[?1006l\033\[?1015l\033\[?1003l\033\[?1002l\033\[?1000l\033\[?2004l\033\[?1049l\033\[?25h' "$ROOT/pane.raw" || {
-        fail "the caret show, the mouse-reporting and bracketed-paste disables, the switch back and the caret show on the screen the shell resumes on never reached the pty as one sequence"
+    grep -qU $'\033\[?25h\033\[?1006l\033\[?1015l\033\[?1003l\033\[?1002l\033\[?1000l\033\[?1004l\033\[?2004l\033\[?1049l\033\[?25h' "$ROOT/pane.raw" || {
+        fail "the caret show, the mouse-reporting, focus-reporting and bracketed-paste disables, the switch back and the caret show on the screen the shell resumes on never reached the pty as one sequence"
         return 1
     }
 
@@ -460,7 +460,7 @@ assert_exit_was_clean() {
 }
 
 for tool in tmux awk sed grep pgrep; do
-    command -v "$tool" >/dev/null 2>&1 || {
+    preflight_only || command -v "$tool" >/dev/null 2>&1 || {
         printf 'FAIL: %s is not on PATH; this acceptance drives a real terminal\n' "$tool" >&2
         exit 1
     }
@@ -547,7 +547,7 @@ PRESERVED='File preserved'
 # file, and the whole reason the report above comes down without a keypress
 # (see `swap_recovery_notice`). Held to the source's own wording by the same
 # rule as everything else asserted here.
-RECOVERY_NOTICE='unsaved changes recovered for'
+RECOVERY_NOTICE='Unsaved changes recovered for'
 grep -qF -- "$RECOVERY_NOTICE" "$SUPERVISION_RS" || {
     printf 'FAIL: a recovery no longer reports "%s" in %s\n' "$RECOVERY_NOTICE" "$SUPERVISION_RS" >&2
     exit 1
@@ -555,8 +555,10 @@ grep -qF -- "$RECOVERY_NOTICE" "$SUPERVISION_RS" || {
 
 # The clause the modal adds once an interrupt has gone unanswered for longer
 # than a reply could still be in flight. Held to the source's own wording by
-# the same rule as everything else asserted here.
-INTERRUPT_UNANSWERED='interrupt sent'
+# the same rule as everything else asserted here. Its tail is the needle: the
+# modal wraps its message, and the tail is the part one row always shows
+# whole.
+INTERRUPT_UNANSWERED='nothing has answered since'
 grep -qF -- "$INTERRUPT_UNANSWERED" "$SUPERVISION_RS" || {
     printf 'FAIL: the modal no longer reports "%s" in %s\n' "$INTERRUPT_UNANSWERED" "$SUPERVISION_RS" >&2
     exit 1
@@ -588,6 +590,10 @@ LUA_WEDGE=':lua while true do end'
 # answering the probe just the same, and it is the wedge class `<C-c>`
 # reaches, so it is what proves the modal's first choice recovers anything.
 VIM_WEDGE=':while 1 | endwhile'
+
+detach_note || exit 1
+
+preflight_done
 
 printf 'view acceptance: supervision (%s, %s, %sx%s)\n' \
     "${VIEW_BIN#"$REPO_ROOT/"}" "$(nvim --version | head -1)" "$COLS" "$ROWS"
@@ -726,8 +732,8 @@ code=$(cat "$ROOT/exit.code" 2>/dev/null || true)
 if [ "$code" != 0 ]; then
     fail "view left the detach with status ${code:-<none>}, expected 0" || exit 1
 fi
-if ! holds "Detached from session '$DETACH_NAME'" "$(pane)"; then
-    fail "view left without the note 'Detached from session '$DETACH_NAME''" || exit 1
+if ! holds "$DETACH_HEAD$DETACH_NAME$DETACH_TAIL" "$(pane)"; then
+    fail "view left without the note '$DETACH_HEAD$DETACH_NAME$DETACH_TAIL'" || exit 1
 fi
 now_server=$(cat "$DETACH_PID_FILE" 2>/dev/null || true)
 if [ "$now_server" != "$DETACH_SERVER" ]; then

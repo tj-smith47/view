@@ -71,6 +71,10 @@ const MAPPING_FAMILY: &str = "Now mapping ";
 /// stand. A launch shows one box, so raising it withdraws the others.
 const LAUNCH_FAMILIES: [&str; 3] = [HELD_FAMILY, DRAWING_FAMILY, MAPPING_FAMILY];
 
+/// The close of the launch box's last line, after the key that reaches the
+/// message history.
+const STARTUP_ACCOUNT: &str = " shows the startup messages.";
+
 /// What kind of thing a held channel was holding, which decides how the
 /// history entry words it. The box names the channel alone for both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +177,30 @@ pub(super) fn on_taken_over(model: &mut Model, taken: Vec<(String, Taken)>) -> V
     raise_launch_box(model, spoke, news)
 }
 
+/// Re-words a standing launch box once the engine has answered the mapping
+/// registration, so its last line names the history key the answer carries.
+/// A box raised before the answer named the history's `:View` form.
+///
+/// Only a box that already names where the startup messages went is
+/// re-worded: a restart reopens the startup window, and a box raised after
+/// the first key is not about a launch.
+pub(super) fn on_keys_claimed(model: &mut Model) -> Vec<Effect> {
+    let standing = model.engine.messages.entries.iter().any(|entry| {
+        entry.is_native()
+            && !entry.is_condition()
+            && entry.content().first().is_some_and(|(_, line)| {
+                line.ends_with(STARTUP_ACCOUNT)
+                    && LAUNCH_FAMILIES
+                        .iter()
+                        .any(|family| line.starts_with(family))
+            })
+    });
+    if !standing || !model.surface_conflicts.startup_window_open() {
+        return Vec::new();
+    }
+    raise_launch_box(model, true, Vec::new())
+}
+
 /// Whether the launch box has something that changed hands to name, so
 /// that it stands.
 fn box_speaks(model: &Model) -> bool {
@@ -230,7 +258,9 @@ fn raise_launch_box(model: &mut Model, spoke: bool, mut news: Vec<String>) -> Ve
             }
         }
     }
-    model.dirty = true;
+    if !model.engine.native_notice_stands(&text) {
+        model.dirty = true;
+    }
     // a held channel is the config fighting view, which stands until the
     // user acts; a feature or a key view took is told and times out
     let kind = if model.surface_conflicts.told().is_empty() {
@@ -356,9 +386,7 @@ fn launch_notice(
         rows.len() + drawing.len() + keys.len(),
         config_was_read,
     );
-    let account = startup.map_or_else(String::new, |key| {
-        format!("\n{key} shows the startup messages.")
-    });
+    let account = startup.map_or_else(String::new, |key| format!("\n{key}{STARTUP_ACCOUNT}"));
     let body: Vec<String> = lines
         .iter()
         .map(|(opening, rest)| format!("{opening}{rest}"))
@@ -945,6 +973,15 @@ mod tests {
     /// The wire capture's own session: a 100x30 terminal whose nvim grid is
     /// 29 rows, with every surface externalized.
     fn captured_session() -> Model {
+        let mut model = unclaimed_session();
+        // the launch box names the key registered for the message history
+        claim_history_key(&mut model);
+        model
+    }
+
+    /// A sized session whose engine has not yet answered the mapping
+    /// registration.
+    fn unclaimed_session() -> Model {
         let mut model = Model::with_term_size(100, 30);
         let _ = update(
             &mut model,
@@ -954,9 +991,12 @@ mod tests {
                 height: 29,
             }]),
         );
-        // the launch box names the key registered for the message history
-        let _ = update(
-            &mut model,
+        model
+    }
+
+    fn claim_history_key(model: &mut Model) -> Vec<Effect> {
+        update(
+            model,
             Msg::MappingsClaimed {
                 claimed: vec![crate::native::mappings::MappingClaim::new(
                     "notifications",
@@ -967,8 +1007,7 @@ mod tests {
                 colon_mapped: false,
                 generation: 0,
             },
-        );
-        model
+        )
     }
 
     fn open_cmdline(model: &mut Model) {
@@ -3957,6 +3996,105 @@ mod tests {
             standing[0].ends_with("\n:messages shows the startup messages."),
             "{standing:?}"
         );
+    }
+
+    /// A box raised before the engine answers the mapping registration
+    /// names the history's `:View` form, and is re-worded to the key once
+    /// the answer names one.
+    #[test]
+    fn the_launch_box_names_the_history_key_once_the_engine_answers() {
+        let mut model = unclaimed_session();
+        model.attach_surfaces(crate::native::ext::ALL.to_vec());
+        let _ = held(&mut model, "vim.notify", "function <a.renderer>");
+        let standing = notices(&model);
+        assert_eq!(standing.len(), 1, "{standing:?}");
+        assert!(
+            standing[0].ends_with("\n:View notifications history shows the startup messages."),
+            "{standing:?}"
+        );
+        claim_history_key(&mut model);
+        let standing = notices(&model);
+        assert_eq!(standing.len(), 1, "{standing:?}");
+        assert!(
+            standing[0].ends_with("\n<leader>fm shows the startup messages."),
+            "{standing:?}"
+        );
+    }
+
+    /// A box the user took down before the engine answered stays down.
+    #[test]
+    fn a_dismissed_launch_box_is_not_raised_again_by_the_answer() {
+        let mut model = unclaimed_session();
+        model.attach_surfaces(crate::native::ext::ALL.to_vec());
+        let _ = held(&mut model, "vim.notify", "function <a.renderer>");
+        assert_eq!(notices(&model).len(), 1, "{:?}", notices(&model));
+        let _ = update(
+            &mut model,
+            Msg::FeatureInvoke {
+                generation: None,
+                feature: "notifications".to_string(),
+                verb: "dismiss".to_string(),
+            },
+        );
+        assert!(notices(&model).is_empty(), "{:?}", notices(&model));
+        claim_history_key(&mut model);
+        assert!(notices(&model).is_empty(), "{:?}", notices(&model));
+    }
+
+    /// Once the user has pressed a key the box is no longer about the
+    /// launch, so the answer leaves its wording alone.
+    #[test]
+    fn the_answer_after_a_keypress_leaves_the_launch_box_as_it_stood() {
+        let mut model = unclaimed_session();
+        model.attach_surfaces(crate::native::ext::ALL.to_vec());
+        let _ = held(&mut model, "vim.notify", "function <a.renderer>");
+        key(&mut model);
+        assert!(!model.surface_conflicts.startup_window_open());
+        claim_history_key(&mut model);
+        let standing = notices(&model);
+        assert_eq!(standing.len(), 1, "{standing:?}");
+        assert!(
+            standing[0].ends_with("\n:View notifications history shows the startup messages."),
+            "{standing:?}"
+        );
+    }
+
+    /// A second answer naming the same key re-words nothing: one entry, no
+    /// second announcement and no repaint.
+    #[test]
+    fn a_repeated_answer_raises_no_second_launch_box() {
+        let mut model = unclaimed_session();
+        model.attach_surfaces(crate::native::ext::ALL.to_vec());
+        let _ = held(&mut model, "vim.notify", "function <a.renderer>");
+        claim_history_key(&mut model);
+        let history = model.engine.toast_history.entries().count();
+        model.dirty = false;
+        let effects = claim_history_key(&mut model);
+        assert!(effects.is_empty(), "{effects:?}");
+        assert!(!model.dirty);
+        assert_eq!(model.engine.toast_history.entries().count(), history);
+        assert_eq!(notices(&model).len(), 1, "{:?}", notices(&model));
+    }
+
+    /// A restart reopens the startup window, and a box raised after the
+    /// first key carried no startup line: the replacement's answer leaves it
+    /// without one.
+    #[test]
+    fn the_answer_after_a_restart_adds_no_startup_line_to_a_later_box() {
+        let mut model = unclaimed_session();
+        model.attach_surfaces(crate::native::ext::ALL.to_vec());
+        key(&mut model);
+        let _ = held(&mut model, "vim.notify", "function <a.renderer>");
+        let standing = notices(&model);
+        assert_eq!(standing.len(), 1, "{standing:?}");
+        assert!(
+            !standing[0].contains("shows the startup messages."),
+            "{standing:?}"
+        );
+        restart(&mut model);
+        assert!(model.surface_conflicts.startup_window_open());
+        claim_history_key(&mut model);
+        assert_eq!(notices(&model), standing);
     }
 
     /// The features view draws stand beside a held channel in the box's

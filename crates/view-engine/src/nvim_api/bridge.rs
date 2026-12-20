@@ -243,8 +243,8 @@ pub const BRANCH_READ_GIVE_UP: std::time::Duration = std::time::Duration::from_m
 ///   it with it.
 ///
 /// The `vim.on_key` hook runs in every session from startup, for every
-/// key nvim reads, whether or not a zoom stands. It costs about 0.13 µs
-/// per key inside nvim on an idle host and up to 0.4 µs on a loaded one.
+/// key nvim reads, whether or not a zoom stands. For a key that arms
+/// nothing its body is two flag tests, one table lookup and a compare.
 ///
 /// `ttimeout` is the one event the chunk sends before any autocommand
 /// fires: view's own terminal reader waits that long for the rest of a key

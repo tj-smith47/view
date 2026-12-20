@@ -444,6 +444,22 @@ in `view-oracle`'s shell guards fails when an `upload-artifact` path in
 root in a step of its own ahead of the upload, and when `dump_dir` writes
 anywhere else.
 
+## An acceptance script reads its source text before its first leg
+
+An acceptance script reads every string it asserts out of the source that words
+it, and reads all of them before its first leg, then calls `preflight_done` from
+`scripts/acceptance/artifacts.sh`. A script with no source reads calls it right
+after its setup. `scripts/acceptance-preflight.sh` runs every script under
+`VIEW_ACCEPTANCE_PREFLIGHT=1` in `task audit`, and the script stops at that call
+before any build, terminal, tool or engine. The scripts otherwise run on a
+hosted runner alone, and one push carried six stale needles there after the
+messages were reworded and `nvim_api.rs` was split. The gate fails by name on a
+script that never calls `preflight_done`, and on one whose run lacks the
+`preflight ok` line that call alone prints, so a script that leaves early
+through a skip is caught. A preflight variable leaked into a real run would turn
+it into a pass that ran no leg, so `preflight_done` exits 1 when
+`VIEW_ACCEPTANCE_REQUIRE` marks the run as real.
+
 ## A symbolic link a script makes is written `ln -sn`
 
 `ln -s` whose destination already exists as a symlink to a directory does not

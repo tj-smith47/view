@@ -242,7 +242,8 @@ check_that "an unparted Escape is found rather than read as a parted one" \
 eval "$(awk '/^entry_shape\(\) \{/,/^\}/' "$SWEEP")"
 eval "$(awk '/^entry_points_of\(\) \{/,/^\}/' "$SWEEP")"
 eval "$(awk '/^marker_for\(\) \{/,/^\}/' "$SWEEP")"
-eval "$(awk '/^PICKER_MARKERS=\$\(awk/,/^'"'"' "\$SURFACES_RS" "\$PICKER_RS"\)$/' "$SWEEP")"
+eval "$(awk '/^picker_markers\(\) \{/,/^\}/' "$SWEEP")"
+eval "$(grep -E '^PICKER_MARKERS=\$\(picker_markers ' "$SWEEP")"
 DRIVES=$(awk '/^drive_action\(\) \{/,/^\}/' "$SWEEP" | grep -E '^    \([a-z][a-z |]*\)$' | tr -d ' ()' | tr '|' '\n')
 # read by the sweep functions evaluated above, which shellcheck cannot follow
 # shellcheck disable=SC2034

@@ -1269,6 +1269,12 @@ printf '%s\n' '/// Measured spread 8-10ms over eleven trials.' \
 expect_doc_figures 1 'crates/view-x/src/lib.rs:13 doc-figures' \
   'a range written with a hyphen, whose ends are whole-unit figures'
 
+new_doc_figures_case
+printf '%s\n' '/// The hook is about 0.13 µs per key on an idle host.' \
+  >> "$CASE/crates/view-x/src/lib.rs"
+expect_doc_figures 1 'crates/view-x/src/lib.rs:13 doc-figures' \
+  'a decimal whose unit is written with the micro sign'
+
 # An escape exempts the figures on its own line and never the sentence the
 # words on it opened. Skipping the line outright left a reading word beside
 # a bound to open no sentence, so the figure rustfmt wrapped below it went

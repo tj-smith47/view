@@ -60,7 +60,7 @@ REVIEW_RS=$REPO_ROOT/crates/view-core/src/native/ai_panel/review.rs
 PERMISSION_RS=$REPO_ROOT/crates/view-core/src/native/ai_panel/permission.rs
 STUB_RS=$REPO_ROOT/crates/view-ai/tests/fixtures/stub_agent.rs
 MAPPINGS_RS=$REPO_ROOT/crates/view-core/src/native/mappings.rs
-NVIM_API_RS=$REPO_ROOT/crates/view-engine/src/nvim_api.rs
+REVIEW_MARKS_RS=$REPO_ROOT/crates/view-engine/src/nvim_api/review_marks.rs
 
 # The panel is a fixed-width column beside the buffer, so widening the
 # terminal does not widen it: these are chosen for the buffer and for having
@@ -1011,7 +1011,7 @@ leg_prompt_awaiting_its_answer() {
     tmux kill-session -t "$SESSION" 2>/dev/null || true
 }
 
-command -v tmux >/dev/null || {
+preflight_only || command -v tmux >/dev/null || {
     printf 'FAIL: tmux is required (this drives a real terminal session)\n' >&2
     exit 1
 }
@@ -1055,7 +1055,7 @@ REVIEW_LEAVE_HINT=$(const_str "$REVIEW_RS" LEAVE_HINT) || exit 1
 # same fixture.
 require_template "$STUB_RS" '("alpha\nbeta\ngamma\n", "alpha\nBETA\ngamma\n")' || exit 1
 require_template "$STUB_RS" '("alpha\nBETA\ngamma\n", "alpha\nBETA\nGAMMA\n")' || exit 1
-require_template "$NVIM_API_RS" \
+require_template "$REVIEW_MARKS_RS" \
     "virt[#virt + 1] = { { '+' .. line, 'ViewReviewAdded' } }" || exit 1
 PROPOSED_BETA='+BETA'
 PROPOSED_GAMMA='+GAMMA'
@@ -1112,7 +1112,7 @@ PLAN_ACTIVE_MARK=$(arm_mark "PlanEntryStatus::InProgress") || exit 1
 # (`docs/acp-v1-wire-capture.md`'s `Terminal` pin) slotted into a template
 # that lives in the source, so the template is what is checked and the wire
 # word is what is substituted.
-require_template "$REPO_ROOT/crates/view-ai/src/acp/driver.rs" '"[{kind} content]"' || exit 1
+require_template "$REPO_ROOT/crates/view-ai/src/acp/driver/diff.rs" '"[{kind} content]"' || exit 1
 TERMINAL_CONTENT='[terminal content]'
 # The crash banner's own opening, and the trust prompt's -- both `format!`
 # literals rather than `&str` constants, so both are read to their first
@@ -1376,6 +1376,8 @@ leg_always_allow_real_adapter() {
     pass "the pinned adapter kept the always-allow: it asked once for two '$tool_kind' calls"
     tmux kill-session -t "$SESSION" 2>/dev/null || true
 }
+
+preflight_done
 
 LEGS=(leg_session_lifecycle leg_streaming_and_tool_status leg_diff_accept_and_reject
     leg_cancel_mid_turn leg_agent_crash leg_permission_overlap leg_filesystem_round_trip

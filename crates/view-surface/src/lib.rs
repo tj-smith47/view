@@ -2041,7 +2041,9 @@ mod tests {
         };
         assert_eq!(view.title, WedgeKind::Dead.title());
         assert!(
-            view.message.contains(WedgeKind::Dead.notice()),
+            // the message closes its sentence after the elapsed time
+            view.message
+                .contains(WedgeKind::Dead.notice().trim_end_matches('.')),
             "the modal must say what is wrong: {}",
             view.message
         );

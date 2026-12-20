@@ -1894,6 +1894,11 @@ check_doc_figures() {
     # way. The inclusive range takes its `=` with it: blanking the two dots
     # alone left `=5 ms`, which no token pattern reads.
     function spread(t) {
+      # A microsecond is written with the micro sign as readily as with a
+      # `u`, and the awk macOS ships drops the sign in clean() and grades
+      # the `s` left behind while the other two grade nothing. Reading it
+      # as `us` here gives one verdict under all three.
+      gsub(/µs/, "us", t)
       gsub(/\.\.=?/, " ", t)
       gsub(/\+\/-/, " ", t)
       while (match(t, /[0-9]-[0-9]/)) {

@@ -222,8 +222,8 @@ detach() {
     send_text ':View session detach'
     send_key Enter
     wait_on_pane "VIEW-LEFT-$RUN_TAG status 0" "$WAIT_SECS" "view leaving with status 0 after the detach" >/dev/null || return 1
-    holds "Detached from session '$(target)'" "$(pane)" || {
-        fail "view left without the note 'Detached from session '$(target)''"
+    holds "$DETACH_HEAD$(target)$DETACH_TAIL" "$(pane)" || {
+        fail "view left without the note '$DETACH_HEAD$(target)$DETACH_TAIL'"
         return 1
     }
     wait_succeeds "view (pid $client) exiting after the detach" gone "$client" || return 1
@@ -373,7 +373,7 @@ leg_lost_terminal() {
 }
 
 for tool in tmux awk sed grep pgrep python3; do
-    command -v "$tool" >/dev/null 2>&1 || {
+    preflight_only || command -v "$tool" >/dev/null 2>&1 || {
         printf 'FAIL: %s is not on PATH; this acceptance drives a real terminal\n' "$tool" >&2
         exit 1
     }
@@ -384,6 +384,9 @@ ensure_artifact "$VIEW_BIN" "$TARGET_ROOT/release/view" \
     printf 'FAIL: the no-plugins fixture is missing at %s\n' "$FIXTURE" >&2
     exit 1
 }
+detach_note || exit 1
+
+preflight_done
 
 printf 'view acceptance: reattach (%s, %s, %sx%s)\n' \
     "${VIEW_BIN#"$REPO_ROOT/"}" "$(nvim --version | head -1)" "$COLS" "$ROWS"

@@ -20,6 +20,8 @@ REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 # shellcheck source=scripts/acceptance/artifacts.sh
 . "$SCRIPT_DIR/artifacts.sh"
 FIXTURES=$REPO_ROOT/scripts/test-fixtures
+# nothing here is read out of the source
+preflight_done
 
 if [ -z "${VIEW_REMOTE_TEST_HOST:-}" ]; then
     CURRENT_LEG=remote-socket

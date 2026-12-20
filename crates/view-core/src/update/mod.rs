@@ -822,7 +822,7 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.submit_hold.learn_invoke_keys(&claimed);
             model.record_claimed_keys(claimed);
             model.record_colon_mapped(colon_mapped);
-            Vec::new()
+            surface_conflict::on_keys_claimed(model)
         }
         Msg::ColonMappingRead { mapped } => {
             model.record_colon_mapped(mapped);

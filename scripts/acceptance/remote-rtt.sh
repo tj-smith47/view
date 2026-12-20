@@ -22,6 +22,8 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 # shellcheck source=scripts/acceptance/artifacts.sh
 . "$SCRIPT_DIR/artifacts.sh"
+# nothing here is read out of the source
+preflight_done
 
 # the bound this leg asserts against (budgets.toml's echo_speculated /
 # speculated_ratio_p50 row) is armed on controlled-linux alone, so there is

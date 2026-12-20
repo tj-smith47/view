@@ -2229,14 +2229,22 @@ mod cases {
         );
         let deadline = Instant::now() + host_deadline(Duration::from_secs(30));
         let (mut frame, mut titled) = (None, false);
+        // what the browser said of the page, for the failure to name
+        let mut pages = Vec::new();
         while frame.is_none() || !titled {
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
                 Ok(Msg::BrowserFrame { frame: f, .. }) => frame = Some(f),
-                Ok(Msg::BrowserPage { title, .. }) => titled |= title == TITLE,
+                Ok(Msg::BrowserPage { url, title, .. }) => {
+                    titled |= title == TITLE;
+                    pages.push((url, title));
+                }
                 Ok(Msg::BrowserEnded { reason, .. }) => panic!("the browser ended: {reason}"),
                 Ok(_) => {}
-                Err(err) => panic!("frame {:?}, titled {titled}: {err:?}", frame.is_some()),
+                Err(err) => panic!(
+                    "frame {:?}, titled {titled}, pages {pages:?}: {err:?}",
+                    frame.is_some()
+                ),
             }
         }
         let frame = frame.unwrap();

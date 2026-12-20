@@ -15034,7 +15034,7 @@ fn an_interrupt_the_engine_never_reacted_to_is_reported_on_the_modal() {
         !m.engine_busy()
             .expect("the modal stays up over an interrupt")
             .message()
-            .contains("interrupt sent"),
+            .contains("Interrupt sent"),
         "an interrupt whose answer could still be in flight must not be \
          reported as unanswered"
     );
@@ -15051,7 +15051,7 @@ fn an_interrupt_the_engine_never_reacted_to_is_reported_on_the_modal() {
         .expect("the wedge outlived the interrupt, so the modal is still up")
         .message();
     assert!(
-        message.ends_with("interrupt sent 5s ago, nothing has answered since"),
+        message.ends_with("Interrupt sent 5s ago; nothing has answered since."),
         "the modal says nothing about an interrupt that changed nothing: {message}"
     );
 
@@ -15069,7 +15069,7 @@ fn an_interrupt_the_engine_never_reacted_to_is_reported_on_the_modal() {
             .engine_busy()
             .expect("modal")
             .message()
-            .contains("interrupt"),
+            .contains("Interrupt"),
         "a modal nobody interrupted must not claim one was sent"
     );
 }

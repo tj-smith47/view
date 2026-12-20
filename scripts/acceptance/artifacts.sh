@@ -131,6 +131,29 @@ check_target_root
 # shellcheck disable=SC2034
 TARGET_ROOT=$(target_root)
 
+# `VIEW_ACCEPTANCE_PREFLIGHT=1` runs a script through its reads out of the
+# source and stops there, with no build, no terminal and no engine. The local
+# gate runs every script that way (`scripts/acceptance-preflight.sh`), since
+# these scripts otherwise run only on a hosted runner and a needle the source
+# stopped carrying waited there for the next push.
+preflight_only() { [ "${VIEW_ACCEPTANCE_PREFLIGHT:-}" = 1 ]; }
+
+# Called once a script has read everything it asserts out of the source.
+# `scripts/acceptance-preflight.sh` requires the `preflight ok` line, so a
+# script that exits 0 earlier is caught. `VIEW_ACCEPTANCE_REQUIRE` marks a
+# real run, and a preflight variable leaked into one would turn it into a
+# pass that ran no leg.
+preflight_done() {
+    preflight_only || return 0
+    if [ -n "${VIEW_ACCEPTANCE_REQUIRE:-}" ]; then
+        printf 'FAIL: %s: VIEW_ACCEPTANCE_PREFLIGHT=1 in a run VIEW_ACCEPTANCE_REQUIRE says is real, so no leg would run\n' \
+            "$(basename -- "$0")" >&2
+        exit 1
+    fi
+    printf 'preflight ok: %s\n' "$(basename -- "$0")"
+    exit 0
+}
+
 # Every `view` a run has started, reaped by pid when it ends, and the one
 # the most recent call recorded.
 VIEW_PIDS=()
@@ -315,7 +338,7 @@ refuse_subshelled_watch_view
 # source over a tool it never calls, with a message that was false for it.
 # Read off the caller's own text rather than a flag it must remember to
 # set, so a script is covered the run it starts recording.
-if grep -q watch_view "${BASH_SOURCE[${#BASH_SOURCE[@]} - 1]}" 2>/dev/null; then
+if ! preflight_only && grep -q watch_view "${BASH_SOURCE[${#BASH_SOURCE[@]} - 1]}" 2>/dev/null; then
     command -v tmux >/dev/null || {
         printf 'FAIL: tmux is required (this leg drives a real terminal session)\n' >&2
         exit 1
@@ -448,6 +471,7 @@ SOURCES
 ensure_artifact() {
     local path="$1" default="$2"
     shift 2
+    preflight_only && return 0
     if [ "$path" = "$default" ]; then
         printf 'building %s\n' "${path#"$REPO_ROOT/"}" >&2
         (cd -- "$REPO_ROOT" && "$@" >&2) || {
@@ -601,6 +625,31 @@ wedge_arm() {
         return 1
     fi
     printf '%s' "$value"
+}
+
+# The note view prints to the shell on leaving a named session running,
+# split around the session's name: the prefix `refusal::say` prints before
+# every shell line plus the sentence's head, and what closes the name. Read
+# so a reworded note moves every leg that waits for it.
+#
+#   detach_note || exit 1
+#   holds "$DETACH_HEAD$name$DETACH_TAIL" "$(pane)"
+detach_note() {
+    local sentence prefix
+    sentence=$(awk '
+        index($0, "Self::Session(name) => format!(") { getline; print; exit }
+    ' "$REPO_ROOT/crates/view-core/src/native/supervision.rs" |
+        sed -nE 's/^[[:space:]]*"([^";]*[{]name[}][^";]*);.*/\1/p')
+    prefix=$(sed -nE 's/.*let mut out = String::from[(]"([^"]+)"[)];.*/\1/p' \
+        "$REPO_ROOT/crates/view/src/refusal.rs")
+    if [ -z "$sentence" ] || [ -z "$prefix" ]; then
+        printf 'FAIL: the detach note is no longer built from a session literal in crates/view-core/src/native/supervision.rs (read: %s) printed behind the prefix in crates/view/src/refusal.rs (read: %s)\n' \
+            "${sentence:-nothing}" "${prefix:-nothing}" >&2
+        return 1
+    fi
+    # both read by the scripts that source this file
+    # shellcheck disable=SC2034
+    DETACH_HEAD=$prefix${sentence%%"{name}"*} DETACH_TAIL=${sentence#*"{name}"}
 }
 
 # The pane as it stands, for the session the leg drives. Empty rather than
