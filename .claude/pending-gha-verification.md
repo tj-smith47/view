@@ -10,19 +10,14 @@ One line per item, keyed to the run that proves it. A drained item is
 deleted, with the run id going into the commit that deletes it; the history
 of how a red run was fixed lives in the commit subjects.
 - gh-macos `picker.minimal.first_page_p50_ms` read 12.2843 against its 4.5053 bar in Bench 50649968566, after the submit-hold fix: open as a task.
-- gh-linux and gh-macos `reattach.user`: seated from the artifacts of Bench 50649968566; the gate legs stop reporting GATE COVERAGE FAIL: the next Bench run on master after the seat commit.
+- gh-linux and gh-macos `reattach.user`: seated from the artifacts of Bench 50649968566; the gh-linux leg reported no GATE COVERAGE FAIL in Bench 50732595875; the gh-macos leg has not finished a run since.
 - media_pane live tests skip on macOS and Windows (they ran on gh-linux with libmpv required, run 50683990221): the first run whose macOS and Windows legs reach media_pane.
 
 - The release workflow's Windows bundle unpacks the engine zip with the system tar in `package-bundle.sh` (the CI leg did, run 50683990221): the first tag.
 
 ## From the CI and test change (78abbdbf), 2026-12-18
 
-- [ ] ci / ubuntu-latest: terminfo_dirs_follow_the_engine ran and did not skip (the unshare step worked after the apparmor sysctl, run 50683990221; view-tui tests did not run).
 - [ ] ci / ubuntu-latest: `gh` is preinstalled (no step prints it; Chrome 159 at /usr/bin/google-chrome and the real-Chrome test passed in run 50683990221 after timing out once in 50649968565).
-- [ ] ci / all three legs: each finishes inside the 120-minute bound; mappings_live keys_typed_ahead_after_a_users_mapping_never_edit_the_buffer passes with the 4000 ms pause, and media_pane's Esc case passes on the Linux leg with libmpv.
-- [ ] ci / windows-latest: lifecycle_live_windows a_focus_report_fires_its_autocommand_once passes (ConPTY passes \e[I and \e[O on as focus events).
-- [ ] ci / windows-latest: view-tui's every_way_out_stops_focus_reports_before_leaving_the_alternate_screen and taking_the_terminal_back_asks_for_focus_reports_again pass.
-- [ ] ci / windows-latest: trust.rs's path_is_contained_errs_on_a_dangling_symlink is absent from the run, and the rest of view-ai passes.
 - [ ] acceptance: a failing install step leaves the four legs skipped, and a deliberately failing leg uploads its evidence directory.
 - [ ] Zoom matrix: a workflow_dispatch run finishes the full population inside 360 minutes with --test-threads=4, and no cell fails only because the host is starved.
 - [ ] Zoom matrix: a run with AXES_ONLY set to one action narrows to it, and a misspelled AXES_ONLY fails naming the action.
