@@ -252,6 +252,23 @@ pub(super) const STARTUP_FILE_UNREAD: &str = "view: cannot read its startup file
 /// stays, and what it costs is that a config deciding at this event
 /// whether it is on a terminal decides from the masked reading. Anything
 /// asking after the event, `SafeState` included, reads the real one.
+///
+/// # The claim before `VimEnter` returns
+///
+/// With the attach in, the hook waits up to [`CLAIM_WAIT_MS`] for an
+/// attached UI to hold `stdout_tty`. Keys typed while startup ran wait in typeahead,
+/// and once `VimEnter` returns nvim's loop reads typeahead ahead of any
+/// deferred call, the claim included: a paste among those keys would send
+/// its read query to no UI, and nvim's provider would wait out its second
+/// and leave a prompt. view writes the claim right behind its attach, so
+/// the wait ends on a call already queued.
+/// `view-engine/tests/tty_claim_order_live.rs` types the paste while the
+/// config sources.
+///
+/// The config's own `VimEnter` handlers run after the hook, so they read a
+/// claimed `stdout_tty`, as they do under nvim's own terminal UI. A query
+/// one of them sends through `nvim_ui_send` is dropped by view unless it
+/// is OSC 52, and none of nvim's runtime waits on such a reply there.
 pub(super) fn late_attach_cmd(width: u16, height: u16, wait: Option<Duration>) -> String {
     let wait = wait.map_or_else(String::new, |wait| {
         format!(
@@ -266,6 +283,11 @@ pub(super) fn late_attach_cmd(width: u16, height: u16, wait: Option<Duration>) -
         chunk(&width.to_string(), &height.to_string(), &wait)
     )
 }
+
+/// Milliseconds the startup hook waits, once the attach is in, for an
+/// attached UI to hold `stdout_tty`. Spent whole only by a client that
+/// attaches and never claims.
+pub(super) const CLAIM_WAIT_MS: u64 = 200;
 
 /// The chunk [`late_attach_cmd`] documents, with `width` and `height`
 /// written where the editor's size is read and `wait` as the line that
@@ -288,6 +310,7 @@ fn chunk(width: &str, height: &str, wait: &str) -> String {
     let command = view_core::native::mappings::COMMAND;
     let sync_parse_bytes = SYNC_PARSE_BYTES;
     let combined_parse_bytes = COMBINED_PARSE_BYTES;
+    let claim_wait_ms = CLAIM_WAIT_MS;
     format!(
         "vim.o.columns = {width} vim.o.lines = {height}\n\
          vim.g.view = 1\n\
@@ -351,6 +374,15 @@ fn chunk(width: &str, height: &str, wait: &str) -> String {
          -- the config's tab line took a row while no UI drew it, and an\n\
          -- attach at the same size leaves the windows as they were\n\
          vim.cmd('noautocmd let &showtabline = &showtabline')\n\
+         -- keys typed while startup ran wait in typeahead, which the loop\n\
+         -- reads ahead of the claim view sends behind its attach: a paste\n\
+         -- among them would query a terminal nobody holds yet\n\
+         vim.wait({claim_wait_ms}, function()\n\
+         for _, ui in ipairs(attached()) do\n\
+         if ui.stdout_tty then return true end\n\
+         end\n\
+         return false\n\
+         end, 1)\n\
          end\n\
          if not had_ui and #attached() > 0 then\n\
          -- in the hook rather than on the loop: nvim's own first screen\n\
