@@ -122,10 +122,15 @@ fn reported(session: &mut PtySession, engine: u32, at: &str) {
 /// Waits until engine `engine`'s fixture says how its complaints ended,
 /// and asserts view took both without writing a frame that carried
 /// either, and left the progress box on screen.
-fn complaint_taken(session: &mut PtySession, from: usize, engine: u32, at: &str) {
+///
+/// The whole recording is read: a mark taken between legs can cut a frame
+/// and leave a complaint's text split across it, and the confirm a branch
+/// opens hides the cursor, so its frames end with nothing that marks the
+/// end of a frame on a terminal without the synchronized update.
+fn complaint_taken(session: &mut PtySession, engine: u32, at: &str) {
     reported(session, engine, at);
     let taken = format!("{TAKEN} {engine}");
-    let written = session.raw_output()[from..].to_vec();
+    let written = session.raw_output().to_vec();
     for complaint in COMPLAINTS {
         assert!(
             !wrote(&written, complaint),
@@ -175,12 +180,11 @@ fn a_stacked_complaint_is_taken_at_launch_after_a_restart_and_after_a_branch() {
 
     let mut session = view_session(&paths.isolated_home);
     let launched = next_engine(&mut session, None);
-    complaint_taken(&mut session, 0, launched, "launch");
+    complaint_taken(&mut session, launched, "launch");
 
-    let from = session.raw_output().len();
     kill(launched);
     let restarted = next_engine(&mut session, Some(launched));
-    complaint_taken(&mut session, from, restarted, "restart");
+    complaint_taken(&mut session, restarted, "restart");
 
     session
         .send(b"\x1b:View dvr scrub\r")
@@ -199,10 +203,9 @@ fn a_stacked_complaint_is_taken_at_launch_after_a_restart_and_after_a_branch() {
         "the branch confirm never opened; screen:\n{}",
         session.screen()
     );
-    let from = session.raw_output().len();
     session.send(b"y").expect("the pty accepts the answer");
     let branched = next_engine(&mut session, Some(restarted));
-    complaint_taken(&mut session, from, branched, "branch");
+    complaint_taken(&mut session, branched, "branch");
 
     session
         .send(b"\x1b:qa!\r")

@@ -97,6 +97,9 @@ fn launch(label: &str, file: Option<&Path>) -> Launch {
     cmd.env_remove("TMUX_PANE");
     let servers = Stray::holding_dir(runtime.path());
     let mut session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
+    // `view_command` runs view on the full tier, which brackets every frame
+    // whatever the terminal answers
+    session.set_bracketed_frames(true);
     session.record_raw_output();
     Launch {
         session,
@@ -545,13 +548,16 @@ fn a_focus_change_with_nothing_changed_writes_no_bytes() {
     );
     // nvim answers the settle once it has taken `<Esc>`, and the text was on
     // screen from the insert on: the frame that takes the mode word off the
-    // tile's edge and steps its position back to `1:1` can come after both
-    let left_insert = wait_until(&mut view.session, BUDGET, |session| {
-        let screen = session.screen();
-        screen.contains(&format!("x{MARKER}"))
-            && !screen.contains("INSERT")
-            && screen.contains(" 1:1 ")
-    });
+    // tile's edge and steps its position back to `1:1` can come after both,
+    // and its first cells can satisfy the screen while its tail is unread
+    let left_insert =
+        view.session
+            .wait_for_frame(view_test_support::host_deadline(BUDGET), |screen, _| {
+                let screen = screen.contents();
+                screen.contains(&format!("x{MARKER}"))
+                    && !screen.contains("INSERT")
+                    && screen.contains(" 1:1 ")
+            });
     assert!(
         left_insert,
         "the screen never left insert mode:\n{}",

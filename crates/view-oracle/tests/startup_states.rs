@@ -437,7 +437,7 @@ fn a_restarted_engine_attaches_after_its_own_vim_enter() {
     );
     // the typed line moves the scratch text down a row, so the replacement's
     // own frame writes it again where the held frame shows the typed line
-    hold_a_line(&mut under_test, "view");
+    let mark = hold_a_line(&mut under_test, "view");
     let session_pid = under_test.pid().expect("the session under test has a pid");
     let engine = engine_child_of(session_pid).expect("view spawned an nvim child");
 
@@ -445,7 +445,6 @@ fn a_restarted_engine_attaches_after_its_own_vim_enter() {
     // start left stays on the screen through the restart, so a screen-side
     // wait for it would be answered by the dead engine's frame and this
     // would assert against a restart that never happened
-    let mark = under_test.raw_output().len();
     kill(engine);
     // whichever lands first, so a replacement that paints the pre-VimEnter
     // screen fails on that rather than on the wait: without the re-arm it writes
@@ -470,17 +469,27 @@ fn a_restarted_engine_attaches_after_its_own_vim_enter() {
 #[cfg(target_os = "linux")]
 const HELD: &str = "HELDFRAMELINE";
 
-/// Types [`HELD`] above the scratch window's text and waits for it.
+/// Types [`HELD`] above the scratch window's text, waits for the end of a
+/// frame showing it, and answers the recording's length there.
+///
+/// The frame that draws the typed line writes the scratch text again a row
+/// lower, so a mark inside it leaves [`SPLIT`] in the dead engine's tail
+/// after the mark.
 #[cfg(target_os = "linux")]
-fn hold_a_line(session: &mut PtySession, who: &str) {
+fn hold_a_line(session: &mut PtySession, who: &str) -> usize {
     session
         .send(format!("O{HELD}\x1b").as_bytes())
         .expect("the typed line reaches the session");
+    let mut mark = 0;
     assert!(
-        session.wait_for(HELD, view_test_support::host_deadline(BUDGET)),
-        "{who}: the typed line never showed; screen:\n{}",
+        session.wait_for_frame(view_test_support::host_deadline(BUDGET), |screen, raw| {
+            mark = raw.len();
+            screen.contents().contains(HELD)
+        }),
+        "{who}: no frame showing the typed line ended; screen:\n{}",
         session.screen()
     );
+    mark
 }
 
 /// From the engine's death to the replacement's first frame, every screen

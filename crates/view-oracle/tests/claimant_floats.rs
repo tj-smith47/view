@@ -142,7 +142,18 @@ fn a_superseded_claimants_float_reaches_the_history_and_never_the_terminal() {
          float standing; screen:\n{}",
         under_test.screen()
     );
-    let stream = under_test.raw_output().to_vec();
+    // each window ends where a frame ends and the next starts there, so a
+    // frame written across a key's mark is read whole in one window
+    let mut before = 0;
+    assert!(
+        under_test.wait_for_frame(view_test_support::host_deadline(BUDGET), |_, raw| {
+            before = raw.len();
+            true
+        }),
+        "the output stopped partway through a frame; screen:\n{}",
+        under_test.screen()
+    );
+    let stream = under_test.raw_output()[..before].to_vec();
     assert!(
         !wrote(&stream, FLOAT_TEXT),
         "view painted a superseded claimant's float; screen:\n{}",
@@ -150,25 +161,26 @@ fn a_superseded_claimants_float_reaches_the_history_and_never_the_terminal() {
     );
 
     for key in 1..=KEYS {
-        let before = under_test.raw_output().len();
         under_test
             .send(b"\x1b[B")
             .expect("the pty under test accepts a scroll key");
-        let deadline = std::time::Instant::now() + view_test_support::host_deadline(BUDGET);
-        while under_test.raw_output().len() == before && std::time::Instant::now() < deadline {
-            std::thread::sleep(view_test_support::host_deadline(Duration::from_millis(5)));
-        }
-        let written = under_test.raw_output()[before..].to_vec();
+        let mut after = before;
         assert!(
-            !written.is_empty(),
-            "key {key} drew no frame at all, so the assertion below is vacuous"
+            under_test.wait_for_frame(view_test_support::host_deadline(BUDGET), |_, raw| {
+                after = raw.len();
+                after > before
+            }),
+            "key {key} drew no whole frame; screen:\n{}",
+            under_test.screen()
         );
+        let written = under_test.raw_output()[before..after].to_vec();
         assert!(
             !wrote(&written, FLOAT_TEXT),
             "key {key} carried a superseded claimant's float onto the screen; \
              screen:\n{}",
             under_test.screen()
         );
+        before = after;
     }
 
     // read after the stream is taken, since the history view puts the text

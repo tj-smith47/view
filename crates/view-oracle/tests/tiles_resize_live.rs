@@ -15,6 +15,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+use view_oracle::pty::FRAME_END;
 use view_oracle::{PtySession, QueryPolicy};
 use view_test_support::host_deadline;
 
@@ -26,13 +27,9 @@ const BUDGET: Duration = Duration::from_secs(20);
 /// How long the slow `VimResized` handler a plugin-heavy config runs takes.
 const HANDLER: Duration = Duration::from_millis(1500);
 
-/// The close of the synchronized-output bracket. view writes it at the end
-/// of every frame that writes anything once the terminal admits the
-/// bracket, and a terminal applies each bracketed frame whole, so the
-/// sessions here answer the probe for it.
-const FRAME_END: &[u8] = b"\x1b[?2026l";
-
-/// The terminal answers every view session here spawns with.
+/// The terminal answers every view session here spawns with. It admits the
+/// synchronized-output bracket, so every frame ends with [`FRAME_END`] and a
+/// terminal applies each one whole.
 const POLICY: QueryPolicy = QueryPolicy::AnswerFullTier;
 
 /// The cursor position the status row shows once each `VimResized` handler
@@ -291,14 +288,11 @@ fn notices(screen: &vt100::Screen) -> usize {
 /// Blocks until the recording ends where a painted frame ends, so a replay
 /// cut there holds no half of one.
 fn settle_on_a_frame_boundary(session: &mut PtySession) {
-    while !session.raw_output().ends_with(FRAME_END) {
-        let mut absorbed = false;
-        assert!(
-            session.wait_for_screen(BUDGET, |_| std::mem::replace(&mut absorbed, true)),
-            "the output stopped partway through a frame; screen:\n{}",
-            session.screen()
-        );
-    }
+    assert!(
+        session.wait_for_frame(BUDGET, |_, _| true),
+        "the output stopped partway through a frame; screen:\n{}",
+        session.screen()
+    );
 }
 
 /// What is wrong with the frames a resize painted, or `None` where the last
@@ -1052,7 +1046,11 @@ fn replayed_frames(rows: &[[&str; 3]]) -> Vec<Painted> {
         })
         .collect();
     let script = format!("stty -echo; printf '{printed}'; read _");
-    let mut session = PtySession::spawn("/bin/sh", &["-c", &script], 10, 3).unwrap();
+    let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
+    cmd.args(["-c", &script]);
+    // the terminal the frames are bracketed for, which is what tells the
+    // frame wait where one ends
+    let mut session = PtySession::spawn_configured_with(cmd, 10, 3, POLICY).unwrap();
     session.record_raw_output();
     let last = rows.last().unwrap();
     assert!(

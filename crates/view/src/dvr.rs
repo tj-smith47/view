@@ -595,12 +595,16 @@ mod tests {
     use view_core::grid::GridOp;
     use view_core::msg::{Key, Msg, RpcCall};
     use view_core::update::update;
-    use view_proc::writer::QUIT_WAIT;
     use view_tui::dvr::RingBuilder;
 
     use super::*;
 
     const MAX: usize = 1 << 20;
+
+    /// How long a test waits on a reply the file thread owes. It bounds a
+    /// wedge: a clip's write ends in a sync to disk, which a loaded runner
+    /// can hold for seconds.
+    const REPLY_WAIT: Duration = Duration::from_secs(10);
 
     /// A loop over six frames painted 400 ms apart.
     fn recorded(model: &mut Model) -> DvrLoop {
@@ -1109,7 +1113,7 @@ mod tests {
         assert!(dvr.finish_within(Duration::ZERO).is_some());
         drop(gate);
         let reply = wrote
-            .recv_timeout(view_test_support::host_deadline(QUIT_WAIT))
+            .recv_timeout(view_test_support::host_deadline(REPLY_WAIT))
             .unwrap();
         assert!(matches!(reply, DvrIoReply::Failed { .. }), "{reply:?}");
         let left = io::listed(dir.path());
@@ -1186,7 +1190,7 @@ mod tests {
         assert!(left.is_empty(), "{left:?}");
         drop(gate);
         let cancelled = seen
-            .recv_timeout(view_test_support::host_deadline(QUIT_WAIT))
+            .recv_timeout(view_test_support::host_deadline(REPLY_WAIT))
             .unwrap();
         assert!(cancelled, "the writer is told to stop");
     }
@@ -1252,7 +1256,7 @@ mod tests {
         let (mut dvr, rx) = wired(&mut model);
         export(&mut model, &mut dvr, "a.vdvr");
         let reply = rx
-            .recv_timeout(view_test_support::host_deadline(QUIT_WAIT))
+            .recv_timeout(view_test_support::host_deadline(REPLY_WAIT))
             .unwrap();
         assert!(
             matches!(reply, Msg::DvrIo(DvrIoReply::Exported { .. })),
@@ -1312,7 +1316,7 @@ mod tests {
         model.dvr.branched(plan.at_frame, plan.replay);
         assert_eq!(model.dvr.inputs().count(), 0, "the branch cut the log");
         let reply = std::iter::from_fn(|| {
-            rx.recv_timeout(view_test_support::host_deadline(QUIT_WAIT))
+            rx.recv_timeout(view_test_support::host_deadline(REPLY_WAIT))
                 .ok()
         })
         .find(|reply| !matches!(reply, Msg::DvrIo(DvrIoReply::DiskChecked { .. })))
@@ -1378,7 +1382,7 @@ mod tests {
         );
         let _ = dvr.poll(model);
         let reply = rx
-            .recv_timeout(view_test_support::host_deadline(QUIT_WAIT))
+            .recv_timeout(view_test_support::host_deadline(REPLY_WAIT))
             .unwrap();
         let _ = update(model, reply);
         let _ = dvr.poll(model);
@@ -1497,7 +1501,7 @@ mod tests {
         drop(gate);
         let mut io = dvr.io.take().unwrap();
         assert_eq!(
-            io.finish_within(view_test_support::host_deadline(QUIT_WAIT)),
+            io.finish_within(view_test_support::host_deadline(REPLY_WAIT)),
             view_proc::writer::Finished::Done
         );
         assert_eq!(read.try_iter().count(), 0, "the second clip is never read");
@@ -1523,7 +1527,7 @@ mod tests {
         );
         assert!(dvr.live.is_none(), "the first clip's frames are freed");
         let reply = rx
-            .recv_timeout(view_test_support::host_deadline(QUIT_WAIT))
+            .recv_timeout(view_test_support::host_deadline(REPLY_WAIT))
             .unwrap();
         let _ = update(&mut model, reply);
         let _ = dvr.poll(&mut model);
@@ -1574,7 +1578,7 @@ mod tests {
         export(&mut model, &mut dvr, &clip.display().to_string());
         for _ in 0..2 {
             let reply = rx
-                .recv_timeout(view_test_support::host_deadline(QUIT_WAIT))
+                .recv_timeout(view_test_support::host_deadline(REPLY_WAIT))
                 .expect("the file thread answers the play and the export");
             let _ = update(&mut model, reply);
         }

@@ -30,6 +30,18 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 
 use crate::OracleError;
 
+/// The end of a synchronized update, the last bytes of every frame view
+/// paints on a terminal that holds frames back.
+pub const FRAME_END: &[u8] = b"\x1b[?2026l";
+
+/// The cursor shown again, the last bytes of every frame view paints cells
+/// in under a shown cursor on a terminal that holds no frame back. view
+/// hides the cursor ahead of a frame's cells and shows it once placed, and
+/// writes the show nowhere else in a frame, so a recording ending with it
+/// ends a frame. A frame that only moves the cursor, or paints with the
+/// cursor hidden, ends with nothing a frame's middle cannot also carry.
+pub const UNBRACKETED_FRAME_END: &[u8] = b"\x1b[?25h";
+
 /// A pty writer shared between the caller (typed input) and the reply
 /// thread (autonomous answers to a child's capability queries).
 type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -694,6 +706,7 @@ pub struct PtySession {
     // read by the reader thread, which answers the queries its policy
     // withholds once this is set
     released: Arc<AtomicBool>,
+    frame_end: &'static [u8],
     // declared after `child` and dropped after `Drop::drop` has reaped it.
     // The `--embed` server a TUI starts runs in a session of its own, so it
     // outlives the directory by about half a second and unlinks its own
@@ -957,6 +970,11 @@ impl PtySession {
             screen_unsized: rows == 0 || cols == 0,
             reaped: false,
             released,
+            frame_end: if policy.answers().contains(&SYNC) {
+                FRAME_END
+            } else {
+                UNBRACKETED_FRAME_END
+            },
             _socket: socket,
         })
     }
@@ -1263,6 +1281,66 @@ impl PtySession {
         predicate: impl FnMut(&vt100::Screen) -> bool,
     ) -> bool {
         self.wait_until(timeout, predicate)
+    }
+
+    /// The bytes every frame view paints on this session's terminal ends
+    /// with: [`FRAME_END`] where the session's query policy admits the
+    /// synchronized update, else [`UNBRACKETED_FRAME_END`], unless
+    /// [`set_bracketed_frames`](Self::set_bracketed_frames) said otherwise.
+    ///
+    /// A policy that answers late admits the bracket only once view reads
+    /// the answer, so the frames ahead of that end unbracketed and are not
+    /// counted.
+    #[must_use]
+    pub fn frame_end(&self) -> &'static [u8] {
+        self.frame_end
+    }
+
+    /// Sets whether the child brackets its frames, for a child whose tier
+    /// is named on its command line (view's `--tier`) and so ignores what
+    /// the query policy answers.
+    pub fn set_bracketed_frames(&mut self, bracketed: bool) {
+        self.frame_end = if bracketed {
+            FRAME_END
+        } else {
+            UNBRACKETED_FRAME_END
+        };
+    }
+
+    /// Blocks (up to `timeout`) until `predicate` holds against the screen
+    /// and the recording at a moment the recording ends with
+    /// [`frame_end`](Self::frame_end), returning whether it did.
+    ///
+    /// A screen wait can be answered by the first cells of a frame whose
+    /// tail is still in the pty, and a recording length read after it then
+    /// cuts that frame in two. Both arguments are read off the same bytes,
+    /// so a predicate that keeps the recording's length has a mark at a
+    /// frame's end. A session that never called
+    /// [`record_raw_output`](Self::record_raw_output) ends no frame, so this
+    /// returns false at its deadline.
+    #[must_use]
+    pub fn wait_for_frame(
+        &mut self,
+        timeout: Duration,
+        mut predicate: impl FnMut(&vt100::Screen, &[u8]) -> bool,
+    ) -> bool {
+        self.drain_available();
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(raw) = self.raw.as_deref() {
+                if raw.ends_with(self.frame_end) && predicate(self.parsed_screen(), raw) {
+                    return true;
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            match self.rx.recv_timeout(remaining) {
+                Ok(chunk) => self.absorb(&chunk),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return false,
+            }
+        }
     }
 
     /// Blocks (up to `timeout`) until the cell at `(row, col)` holds exactly
@@ -1931,6 +2009,65 @@ mod tests {
             raw.contains("recorded-by-the-wait"),
             "the wait observed the needle but the recording never saw it; raw:\n{raw:?}"
         );
+    }
+
+    /// Spawns a shell under `policy` that prints `head`, then `end` once a
+    /// line is typed, and asserts a frame wait is answered only after it.
+    fn assert_a_frame_wait_answers_at(policy: QueryPolicy, end: &str) {
+        let script = format!("printf head; read x; printf '{end}'; read y");
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", &script]);
+        let mut session =
+            testenv::spawning(|| PtySession::spawn_configured_with(cmd, 80, 24, policy)).unwrap();
+        session.record_raw_output();
+        let bound = view_test_support::host_deadline(Duration::from_secs(5));
+        assert!(session.wait_for("head", bound));
+        let head = |screen: &vt100::Screen, _: &[u8]| screen.contents().contains("head");
+        assert!(!session.wait_for_frame(Duration::from_millis(50), head));
+        session.send(b"\r").unwrap();
+        assert!(session.wait_for_frame(bound, head));
+        let end = session.frame_end();
+        assert!(session.raw_output().ends_with(end));
+    }
+
+    #[test]
+    fn a_frame_wait_answers_only_once_the_frame_satisfying_it_has_ended() {
+        assert_a_frame_wait_answers_at(QueryPolicy::AnswerFullTier, "\\033[?2026l");
+    }
+
+    #[test]
+    fn a_frame_wait_on_an_unbracketed_terminal_answers_once_the_cursor_shows() {
+        assert_a_frame_wait_answers_at(QueryPolicy::AnswerDa1, "\\033[?25h");
+    }
+
+    #[test]
+    fn a_frame_wait_reads_the_frame_end_off_the_query_policy() {
+        // the other kind's end answers no frame wait: a bracketed frame
+        // shows the cursor ahead of its close
+        let cases = [
+            (QueryPolicy::AnswerFullTier, "\\033[?25h", FRAME_END),
+            (
+                QueryPolicy::AnswerDa1,
+                "\\033[?2026l",
+                UNBRACKETED_FRAME_END,
+            ),
+        ];
+        for (policy, other, end) in cases {
+            let script = format!("printf 'x{other}'; read y");
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            cmd.args(["-c", &script]);
+            let mut session =
+                testenv::spawning(|| PtySession::spawn_configured_with(cmd, 80, 24, policy))
+                    .unwrap();
+            session.record_raw_output();
+            assert_eq!(session.frame_end(), end, "{policy:?}");
+            let bound = view_test_support::host_deadline(Duration::from_secs(5));
+            assert!(session.wait_for("x", bound), "{policy:?}");
+            assert!(
+                !session.wait_for_frame(Duration::from_millis(50), |_, _| true),
+                "{policy:?}"
+            );
+        }
     }
 
     #[test]

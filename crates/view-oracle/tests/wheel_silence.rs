@@ -200,7 +200,18 @@ fn a_wheel_burst_that_scrolls_nothing_writes_nothing_at_either_editor() {
     let view_at = burst(&mut under_test);
     let nvim_at = burst(&mut reference);
     watch(&mut under_test, view_at, &mut reference, nvim_at);
-    let view_settled = under_test.raw_output().len();
+    // a frame the settle burst caused can still be in the pty when its
+    // window closes, and its tail would be counted against the measured
+    // burst
+    let mut view_settled = 0;
+    assert!(
+        under_test.wait_for_frame(view_test_support::host_deadline(BUDGET), |_, raw| {
+            view_settled = raw.len();
+            true
+        }),
+        "view's output stopped partway through a frame; screen:\n{}",
+        under_test.screen()
+    );
     let nvim_settled = reference.raw_output().len();
 
     let view_at = burst(&mut under_test);

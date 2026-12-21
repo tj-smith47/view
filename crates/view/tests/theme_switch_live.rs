@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
+use view_oracle::pty::FRAME_END;
 use view_oracle::PtySession;
 use view_test_support::reap::Stray;
 use view_test_support::{host_deadline, ScratchDir};
@@ -50,10 +51,6 @@ const CLIENT_BUDGET: Duration = Duration::from_secs(10);
 /// Enough to hold the whole session, startup frames included, so the replay
 /// starts from an empty terminal and every frame it rebuilds is complete.
 const RAW_LIMIT: usize = 8 << 20;
-
-/// The close of a synchronized-update block, which ends every frame view
-/// writes.
-const FRAME_END: &[u8] = b"\x1b[?2026l";
 
 /// One launch: its scratch home, its pty session and the engine it started.
 struct Launch {
