@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use view_core::model::Model;
@@ -19,10 +19,13 @@ use view_core::native::ext::Ext;
 use view_core::native::submit_hold::replace;
 use view_core::native::supervision::{
     connect_notice, connect_session_notice, connect_unanswered_notice, left_engine_stopped_line,
-    reattach_failed_notice, CONNECT_UNAVAILABLE_NOTICE, DETACH_UNAVAILABLE_NOTICE,
-    RESTARTED_SERVER_LEFT_NOTICE,
+    reattach_failed_notice, restart_unanswered_notice, CONNECT_UNAVAILABLE_NOTICE,
+    DETACH_UNAVAILABLE_NOTICE, RESTARTED_SERVER_LEFT_NOTICE, RESTART_UNANSWERED_FAMILY,
 };
-use view_engine::process::{AttachTarget, EngineAddr};
+use view_engine::process::{
+    remote_reconnect_backoff, AttachTarget, EngineAddr, REMOTE_RECONNECT_BACKOFF_BASE,
+    REMOTE_RECONNECT_MAX_ATTEMPTS,
+};
 use view_engine::{Engine, EngineConfig, EngineError, EngineHandle};
 
 use crate::recovery::{forget_engine, install, Bound, LoopChannels, LoopState, Restarted};
@@ -59,6 +62,8 @@ pub(crate) struct Reattach {
     failed: Option<u64>,
     /// The restart a typed leave asked for where no engine can be attached.
     restart: Option<Restart>,
+    /// Whether a restart's reattach failed, which ends the session.
+    lost: bool,
 }
 
 /// A restart where no engine can be attached, owed once the stop of the
@@ -98,6 +103,8 @@ enum Leave {
 /// An attach running on its thread.
 struct Flight {
     stage: Receiver<Stage>,
+    /// Dropped to end a restart's retries early, as the session ends.
+    cancel: Sender<()>,
     leave: Leave,
     /// The parked engine a `:connect` returns to.
     from: Option<Parked>,
@@ -139,9 +146,28 @@ struct Owed {
 
 /// What the attach thread answers.
 enum Stage {
-    Attached(Box<Result<Engine, EngineError>>),
+    /// The attach, and what became of a restarted editor no attempt
+    /// reached.
+    Attached(Box<Result<Engine, EngineError>>, Stranded),
+    /// The restarted editor did not answer, and attempt `.0` follows.
+    Retrying(u32),
     /// Whether the engine a `:connect` left exited within its bound.
     OldExited(bool),
+}
+
+/// What became of a restarted editor no attempt reached, looked at on the
+/// attach thread once the last attempt failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// off unix no editor is looked at, since none is ever reattached to there
+#[cfg_attr(not(unix), allow(dead_code))]
+enum Stranded {
+    /// Nothing was found listening, or nothing was looked at.
+    Unknown,
+    /// An editor listens where the restart said it would, or a far one
+    /// could not be reached to stop it.
+    Listens,
+    /// A far editor no name reaches was stopped.
+    Stopped,
 }
 
 /// The attach a reattach runs: [`Engine::attach_replacing`]'s shape.
@@ -344,7 +370,7 @@ impl Reattach {
         attach: A,
     ) -> bool
     where
-        A: FnOnce(&AttachTarget, &EngineConfig, Option<u32>) -> Result<Engine, EngineError>
+        A: FnMut(&AttachTarget, &EngineConfig, Option<u32>) -> Result<Engine, EngineError>
             + Send
             + 'static,
     {
@@ -504,9 +530,9 @@ impl Reattach {
         model: &Model,
         wake: &LoopSender,
         state: &mut LoopState,
-        attach: A,
+        mut attach: A,
     ) where
-        A: FnOnce(&AttachTarget, &EngineConfig, Option<u32>) -> Result<Engine, EngineError>
+        A: FnMut(&AttachTarget, &EngineConfig, Option<u32>) -> Result<Engine, EngineError>
             + Send
             + 'static,
     {
@@ -530,38 +556,47 @@ impl Reattach {
             EngineAddr::Socket(sock) => sock.clone(),
             _ => PathBuf::new(),
         };
-        let target = AttachTarget::new(addr, guest_after || detachable);
+        let kept = guest_after || detachable;
+        let target = AttachTarget::new(addr, kept);
         let fuse = leave == Leave::Restart && !self.guest;
         let rows = model.grid_target().1;
         let old = engine.reaper();
         let bound = engine.shutdown_timeout();
+        // a restarted server waits for its UI before it runs anything, so
+        // one a slow link kept from answering is tried again, on the
+        // schedule a lost connection is
+        let retries = leave == Leave::Restart && !probe;
+        let (cancel, cancelled) = mpsc::channel::<()>();
         let work = move |tx: &Sender<Stage>, wake: &LoopSender| {
             let began = Instant::now();
             let cfg = EngineConfig::default();
-            let attached = attach(&target, &cfg, gone).and_then(|fresh| {
-                if leave != Leave::Restart {
-                    // a window left out of the first redraw is a smaller
-                    // loss than the reattach
-                    if let Err(err) = fresh.drop_window_grids(rows, cfg.handshake_timeout) {
-                        crate::vlog::log_with("engine", || {
-                            format!("the window grids were kept: {err}")
-                        });
-                    }
+            let mut attempt = 1;
+            let mut ended = false;
+            let attached = loop {
+                let attached = attach_once(&mut attach, &target, &cfg, gone, (leave, rows, fuse));
+                if attached.is_ok() || !retries || attempt >= REMOTE_RECONNECT_MAX_ATTEMPTS {
+                    break attached;
                 }
-                fresh.handle.reattach(fresh.api_info.channel_id)?;
-                // after the attach: until a UI is on the restarted server,
-                // no autocommand of the fuse can run
-                if fuse {
-                    fresh.handle.arm_orphan_fuse()?;
+                let _ = tx.send(Stage::Retrying(attempt + 1));
+                let _ = wake.send(Msg::EngineReady);
+                let wait = remote_reconnect_backoff(REMOTE_RECONNECT_BACKOFF_BASE, attempt);
+                if !matches!(cancelled.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                    ended = true;
+                    break attached;
                 }
-                Ok(fresh)
-            });
+                attempt += 1;
+            };
+            let stranded = if attached.is_err() && retries && !ended {
+                stranded(&target, !kept, cfg.handshake_timeout)
+            } else {
+                Stranded::Unknown
+            };
             if leave == Leave::Restart {
                 // the old child exits on its own; reaped here, its engine
                 // drops on the loop without a wait
                 let _ = old.exited_by(began + bound);
             }
-            let _ = tx.send(Stage::Attached(Box::new(attached)));
+            let _ = tx.send(Stage::Attached(Box::new(attached), stranded));
             let _ = wake.send(Msg::EngineReady);
             if leave == Leave::Connect {
                 let exited = old.exited_by(began + bound).unwrap_or(false);
@@ -571,6 +606,7 @@ impl Reattach {
         let stage = run_off_loop("view-reattach", wake, work);
         self.flight = Some(Flight {
             stage,
+            cancel,
             leave,
             from,
             unsaved: view_core::model::unsaved_files(&model.buffers),
@@ -621,13 +657,36 @@ impl Reattach {
         state.returns_to_session = self.returns_to_session();
         let attached = match self.flight.as_ref()?.stage.try_recv() {
             Err(TryRecvError::Empty) => return None,
-            Ok(Stage::Attached(attached)) => *attached,
+            Ok(Stage::Retrying(attempt)) => {
+                let text = restart_unanswered_notice(attempt, REMOTE_RECONNECT_MAX_ATTEMPTS);
+                let family = RESTART_UNANSWERED_FAMILY;
+                // keys typed behind the restart stay held through every
+                // attempt, and reach the editor that answers whole
+                let rearmed = replace::rearm_replacement(model);
+                for effect in rearmed
+                    .into_iter()
+                    .chain(model.engine.record_native_notice_once(family, text))
+                {
+                    let _ = executor.run(effect);
+                }
+                model.dirty = true;
+                // a pass of `update`, which wraps the notice for its column
+                pending.push_front(Msg::EngineReady);
+                return None;
+            }
+            Ok(Stage::Attached(attached, stranded)) => (*attached, stranded),
             // the thread ended without answering: a panic, or a host that
             // refused the thread
-            Ok(Stage::OldExited(_)) | Err(TryRecvError::Disconnected) => Err(EngineError::Closed),
+            Ok(Stage::OldExited(_)) | Err(TryRecvError::Disconnected) => {
+                (Err(EngineError::Closed), Stranded::Unknown)
+            }
         };
+        let (attached, stranded) = attached;
         let flight = self.flight.take()?;
         state.reattaching = false;
+        model.dirty |= model
+            .engine
+            .withdraw_native_notice(RESTART_UNANSWERED_FAMILY);
         let mut fresh = match attached {
             Ok(fresh) => fresh,
             Err(err) => {
@@ -653,12 +712,25 @@ impl Reattach {
                     self.launch(plan, engine, model, &wake, state, Engine::attach_replacing);
                     return None;
                 }
-                let held = std::mem::take(&mut self.held);
+                let mut held = std::mem::take(&mut self.held);
                 self.failed = Some(flight.generation);
                 let why = err.to_string();
                 // a restart has no engine left to recover from, and ends
-                let reason = (flight.leave == Leave::Restart && !flight.probe)
+                let mut reason = (flight.leave == Leave::Restart && !flight.probe)
                     .then(|| format!("the restarted editor did not connect: {why}"));
+                if let Some(said) = reason.as_mut() {
+                    self.lost = true;
+                    note_stranded(model, engine, &flight.target, stranded);
+                    // no editor is left to take what was typed behind the
+                    // restart, and view says so as it exits
+                    let mut dropped = std::mem::take(&mut held);
+                    if model.submit_hold.holds_replacement() {
+                        dropped.extend(model.submit_hold.take_held());
+                    }
+                    if !dropped.is_empty() {
+                        said.push_str(&undelivered(dropped.len()));
+                    }
+                }
                 if !flight.probe {
                     notice(
                         model,
@@ -763,7 +835,7 @@ impl Reattach {
         let exited = match owed.stage.try_recv() {
             Err(TryRecvError::Empty) => return,
             Ok(Stage::OldExited(exited)) => exited,
-            Ok(Stage::Attached(_)) | Err(TryRecvError::Disconnected) => false,
+            Ok(Stage::Attached(..) | Stage::Retrying(_)) | Err(TryRecvError::Disconnected) => false,
         };
         if exited && !owed.left_guest {
             // the engine view left quit, as `:connect!` quits it: there is
@@ -799,10 +871,17 @@ impl Reattach {
         self.end()
     }
 
+    /// Whether a restart's reattach failed, ending the session as a
+    /// failure.
+    pub(crate) fn lost_restart(&self) -> bool {
+        self.lost
+    }
+
     fn end(&mut self) -> Vec<String> {
-        if let Some(flight) = self.flight.take() {
+        if let Some(Flight { stage, cancel, .. }) = self.flight.take() {
+            drop(cancel);
             // an engine the attach brought back ends with this session
-            drop(flight.stage.recv());
+            while let Ok(Stage::Retrying(_)) = stage.recv() {}
         }
         let mut lines = Vec::new();
         for Parked {
@@ -917,6 +996,104 @@ fn notice(model: &mut Model, executor: &Executor<EngineHandle>, text: String) {
     for effect in model.engine.record_native_notice(text, false) {
         let _ = executor.run(effect);
     }
+}
+
+/// One attach to `target` through `attach`, readied as the leave asks: the
+/// window grids dropped unless it is a restart's, the UI attached, and the
+/// orphan fuse armed when `fuse`.
+fn attach_once<A>(
+    attach: &mut A,
+    target: &AttachTarget,
+    cfg: &EngineConfig,
+    gone: Option<u32>,
+    (leave, rows, fuse): (Leave, u16, bool),
+) -> Result<Engine, EngineError>
+where
+    A: FnMut(&AttachTarget, &EngineConfig, Option<u32>) -> Result<Engine, EngineError>,
+{
+    let fresh = attach(target, cfg, gone)?;
+    if leave != Leave::Restart {
+        // a window left out of the first redraw is a smaller loss than the
+        // reattach
+        if let Err(err) = fresh.drop_window_grids(rows, cfg.handshake_timeout) {
+            crate::vlog::log_with("engine", || format!("the window grids were kept: {err}"));
+        }
+    }
+    fresh.handle.reattach(fresh.api_info.channel_id)?;
+    // after the attach: until a UI is on the restarted server, no
+    // autocommand of the fuse can run
+    if fuse {
+        fresh.handle.arm_orphan_fuse()?;
+    }
+    Ok(fresh)
+}
+
+/// Looks at what listens where `target` points once the last attempt to
+/// reach a restarted editor there failed, and first stops a far one when
+/// `stop`, since no name reaches it and it has opened no file yet. A far
+/// look is bounded by `handshake` and the far side's own waits.
+fn stranded(target: &AttachTarget, stop: bool, handshake: Duration) -> Stranded {
+    #[cfg(unix)]
+    match target.addr() {
+        EngineAddr::Socket(sock) => {
+            let wait = view_engine::sessions::PROBE_WAIT;
+            if view_engine::sessions::probe_at(sock, wait).is_some() {
+                return Stranded::Listens;
+            }
+        }
+        EngineAddr::Forwarded { remote, far } => {
+            use view_engine::sessions::{far_waiting, FarWaiting};
+            return match far_waiting(remote, far, stop, handshake) {
+                Ok(FarWaiting::Stopped) => Stranded::Stopped,
+                Ok(FarWaiting::Listens) => Stranded::Listens,
+                Ok(_) => Stranded::Unknown,
+                Err(err) => {
+                    crate::vlog::log_with("engine", || format!("the far look failed: {err}"));
+                    // a stop that could not reach the host leaves the
+                    // editor where it may still wait
+                    if stop {
+                        Stranded::Listens
+                    } else {
+                        Stranded::Unknown
+                    }
+                }
+            };
+        }
+        _ => {}
+    }
+    let _ = (target, stop, handshake);
+    Stranded::Unknown
+}
+
+/// Owes the shell the line that says what became of the restarted editor
+/// at `target` that no attempt reached, as `stranded` found it.
+fn note_stranded(model: &mut Model, engine: &Engine, target: &std::path::Path, stranded: Stranded) {
+    let session = model.supervision.detachable_session().is_some();
+    match (engine.addr(), stranded) {
+        (_, Stranded::Unknown) => {}
+        (Some(EngineAddr::Socket(_)), _) => {
+            let socket = target.display().to_string();
+            model.supervision.note_restart_waiting(Some(socket));
+        }
+        (_, _) if session => model.supervision.note_restart_waiting(None),
+        (Some(EngineAddr::Forwarded { remote, .. }), Stranded::Stopped) => {
+            model.supervision.note_far_restart(None, &remote.target);
+        }
+        (Some(EngineAddr::Forwarded { remote, .. }), _) => {
+            let at = target.display().to_string();
+            model
+                .supervision
+                .note_far_restart(Some(&at), &remote.target);
+        }
+        _ => {}
+    }
+}
+
+/// The clause a failed restart's exit line adds for the `count` inputs
+/// typed behind it that no editor took.
+fn undelivered(count: usize) -> String {
+    let inputs = if count == 1 { "input" } else { "inputs" };
+    format!("; the {count} {inputs} typed after it reached no editor")
 }
 
 /// Runs `work` on a thread named `label`, waking the loop when it ends
@@ -1394,6 +1571,221 @@ mod tests {
         let told = format!("{:?}", f.model.engine.messages.entries);
         let notice = view_core::native::submit_hold::replace::dropped_input_notice(2);
         assert!(told.contains(&notice), "{told}");
+    }
+
+    /// A restart whose restarted editor does not answer at first is tried
+    /// again, says so in the standing notice while it waits, and attaches
+    /// once the editor answers.
+    #[test]
+    fn a_restart_the_editor_does_not_answer_yet_is_tried_again() {
+        let mut f = Fixture::spawned();
+        let stop = f.stop_after("restart");
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        let mut tries = 0;
+        assert!(reattach.begin_with(
+            &stop,
+            &mut f.engine,
+            &f.model,
+            &wake,
+            &mut f.state,
+            move |target, cfg, gone| {
+                tries += 1;
+                if tries == 1 {
+                    return Err(EngineError::Closed);
+                }
+                Engine::attach_replacing(target, cfg, gone)
+            },
+        ));
+        let mut pending = VecDeque::new();
+        let before = toast_text(&f.model);
+        let mut shown = Vec::new();
+        wait_until("the retry is told", || {
+            let _ = f.advance(&mut reattach, &mut pending);
+            shown = toast_text(&f.model);
+            shown != before
+        });
+        let told = "The restarted editor does not answer yet. Reconnecting (2/5).";
+        assert!(shown.iter().any(|line| line == told), "{shown:?}");
+        assert!(
+            matches!(pending.pop_front(), Some(Msg::EngineReady)),
+            "no pass of update wraps the notice"
+        );
+        f.installed(&mut reattach, &mut pending);
+        assert!(
+            !toast_text(&f.model).iter().any(|line| line == told),
+            "the notice outlived the attach"
+        );
+    }
+
+    /// A session that ends while a restart waits out a retry ends the
+    /// retries with it, so no attempt follows the end.
+    #[test]
+    fn a_session_ending_mid_retry_makes_no_further_attempt() {
+        let mut f = Fixture::spawned();
+        let stop = f.stop_after("restart");
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        let tries = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = Arc::clone(&tries);
+        assert!(reattach.begin_with(
+            &stop,
+            &mut f.engine,
+            &f.model,
+            &wake,
+            &mut f.state,
+            move |_, _, _| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(EngineError::Closed)
+            },
+        ));
+        let mut pending = VecDeque::new();
+        wait_until("the retry is told", || {
+            let _ = f.advance(&mut reattach, &mut pending);
+            pending.iter().any(|msg| matches!(msg, Msg::EngineReady))
+        });
+        drop(reattach);
+        assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// Keys typed behind a restart stay held while its reattach retries past
+    /// the bound the hold was armed with, and reach the restarted editor
+    /// ahead of the keys typed during the retries.
+    #[test]
+    fn keys_typed_behind_a_restart_outlast_its_retries() {
+        let mut f = Fixture::spawned();
+        f.model.engine.mode.current = "normal".to_owned();
+        let armed = replace::hold_for_replacement(&mut f.model, false);
+        let first = armed.iter().find_map(|effect| match effect {
+            view_core::msg::Effect::ScheduleSubmitHold { generation, .. } => Some(*generation),
+            _ => None,
+        });
+        let first = first.expect("the hold armed no bound");
+        let early = view_core::update::update(&mut f.model, key("i"));
+        assert_eq!(inputs(&early), Vec::<String>::new(), "{early:?}");
+        let stop = f.stop_after("restart");
+        let mut reattach = Reattach::default();
+        let wake = f.channels.msg.clone();
+        let mut tries = 0;
+        assert!(reattach.begin_with(
+            &stop,
+            &mut f.engine,
+            &f.model,
+            &wake,
+            &mut f.state,
+            move |target, cfg, gone| {
+                tries += 1;
+                if tries == 1 {
+                    return Err(EngineError::Closed);
+                }
+                Engine::attach_replacing(target, cfg, gone)
+            },
+        ));
+        let mut pending = VecDeque::new();
+        wait_until("the retry is told", || {
+            let _ = f.advance(&mut reattach, &mut pending);
+            pending.iter().any(|msg| matches!(msg, Msg::EngineReady))
+        });
+        let spent =
+            view_core::update::update(&mut f.model, Msg::SubmitHoldExpired { generation: first });
+        assert_eq!(
+            inputs(&spent),
+            Vec::<String>::new(),
+            "the first bound released"
+        );
+        assert!(reattach.hold(key("h")).is_none());
+        f.installed(&mut reattach, &mut pending);
+        for msg in pending.drain(..) {
+            let early = view_core::update::update(&mut f.model, msg);
+            assert_eq!(inputs(&early), Vec::<String>::new(), "{early:?}");
+        }
+        let vim_enter = view_core::msg::EngineRequest::VimEnter {
+            token: view_core::msg::ReplyToken { msgid: 1 },
+            leader: view_core::msg::DEFAULT_MAPLEADER.to_owned(),
+        };
+        let mut early = view_core::update::update(&mut f.model, Msg::EngineRequest(vim_enter));
+        early.extend(view_core::update::update(&mut f.model, Msg::EngineAttached));
+        assert_eq!(inputs(&early), Vec::<String>::new(), "{early:?}");
+        let resized = Msg::Resized {
+            width: 80,
+            height: 24,
+        };
+        let sent = inputs(&view_core::update::update(&mut f.model, resized));
+        assert_eq!(sent, ["i", "h"]);
+    }
+
+    /// A restart's reattach that failed for good ends the session as a
+    /// failure, names the editor left waiting only where one was found
+    /// listening, and says how many inputs typed after it reached no
+    /// editor.
+    #[test]
+    fn a_failed_restart_says_what_became_of_the_restarted_editor() {
+        let waiting = "the restarted editor is still running; reattach with view --connect \
+                       /run/w.sock";
+        for (stranded, note) in [
+            (Stranded::Unknown, None),
+            (Stranded::Listens, Some(waiting)),
+        ] {
+            let mut f = Fixture::spawned();
+            let mut reattach = Reattach::default();
+            let _ = replace::hold_for_replacement(&mut f.model, false);
+            let early = view_core::update::update(&mut f.model, key("i"));
+            assert_eq!(inputs(&early), Vec::<String>::new(), "{early:?}");
+            let (answers, stage) = mpsc::channel();
+            let failed = Stage::Attached(Box::new(Err(EngineError::Closed)), stranded);
+            answers.send(failed).unwrap();
+            let (cancel, _cancelled) = mpsc::channel();
+            reattach.flight = Some(Flight {
+                stage,
+                cancel,
+                leave: Leave::Restart,
+                from: None,
+                unsaved: Vec::new(),
+                generation: f.engine.generation(),
+                guest_after: false,
+                left_guest: false,
+                target: PathBuf::from("/run/w.sock"),
+                notice: None,
+                probe: false,
+            });
+            assert!(reattach.hold(key("h")).is_none());
+            let mut pending = VecDeque::new();
+            assert!(f.advance(&mut reattach, &mut pending).is_none());
+            assert_eq!(f.model.supervision.take_exit_note().as_deref(), note);
+            assert!(
+                reattach.lost_restart(),
+                "{stranded:?}: the session ends well"
+            );
+            let Some(Msg::EngineStopped {
+                reason: Some(reason),
+                ..
+            }) = pending.pop_front()
+            else {
+                panic!("{stranded:?}: no stop with a reason");
+            };
+            let told = "; the 2 inputs typed after it reached no editor";
+            assert!(reason.ends_with(told), "{reason}");
+            assert!(pending.is_empty(), "input left for the loop: {pending:?}");
+        }
+    }
+
+    /// The look after the last failed attempt finds an editor listening on
+    /// this host, and nothing where none listens.
+    #[test]
+    fn the_look_after_a_failed_restart_finds_what_listens_here() {
+        let dir = view_test_support::ScratchDir::for_sockets("reattach-look").unwrap();
+        let sock = dir.path().join("w.sock");
+        let target = AttachTarget::new(EngineAddr::Socket(sock.clone()), false);
+        let handshake = Duration::from_secs(5);
+        assert_eq!(stranded(&target, false, handshake), Stranded::Unknown);
+        let _listens = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert_eq!(stranded(&target, false, handshake), Stranded::Listens);
+    }
+
+    /// The text of every notice standing in `model`.
+    fn toast_text(model: &Model) -> Vec<String> {
+        let entries = &model.engine.messages.entries;
+        entries.iter().flat_map(|entry| entry.lines()).collect()
     }
 
     #[test]
@@ -2367,8 +2759,10 @@ mod tests {
         let mut pending = VecDeque::new();
         f.installed(&mut reattach, &mut pending);
         let (_answers, stage) = mpsc::channel();
+        let (cancel, _cancelled) = mpsc::channel();
         reattach.flight = Some(Flight {
             stage,
+            cancel,
             leave: Leave::Connect,
             from: None,
             unsaved: Vec::new(),

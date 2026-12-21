@@ -208,6 +208,29 @@ view drops the keys typed after them and a notice says how many it dropped.
 View drops them with a notice as well when the editor closed and none came
 up in its place within ten seconds.
 
+When the restarted editor does not answer at once, view makes up to five
+attempts, waiting longer between them, and a notice counts the attempts:
+
+```
+The restarted editor does not answer yet. Reconnecting (2/5).
+```
+
+What you type meanwhile waits for the restarted editor. When the last
+attempt fails, view exits with status 1. If the restarted editor is still
+running, the terminal shows the command that reaches it:
+
+```
+view: the restarted editor is still running; reattach with view --connect devbox:work
+```
+
+`view --connect work`, `view --session work`, or
+`view --remote devbox --session work` for a session on another machine,
+reaches the same editor. `--list` shows it.
+
+A restarted editor on another machine that no session name reaches is
+stopped before it has opened a file. When view cannot reach the machine to
+stop it, the terminal shows where it may still wait.
+
 In a session on another machine, `:connect PATH` is refused, because the path
 names a socket on this machine:
 
@@ -236,12 +259,14 @@ socket nothing answers on is cleaned up the next time view looks.
 
 ## Names
 
-A session name holds letters, digits, `.`, `_` and `-`.
+A session name holds letters, digits, `.`, `_` and `-`, and does not start
+with `-`.
 
 | how you start it | the name |
 | --- | --- |
 | `view --session work` | `work` |
 | `view --detachable` in `~/src/my notes!` | `mynotes`, the directory's name with every other character taken out |
+| `view --detachable` in `~/src/--notes` | `notes`, the directory's name without the `-` it starts with |
 | `view --detachable` in a directory whose name keeps none of them | `session` |
 | a second `view --session work` while `work` runs | `work-2`, then `work-3` and on |
 
@@ -272,7 +297,7 @@ Status 2 means the command line is wrong, and 1 means view refused to run it.
 | exit | when |
 | --- | --- |
 | `0` | a detach, a quit, a `--list`, a `--kill` that stopped the session |
-| `1` | a refusal from the list below |
+| `1` | a refusal from the list below, or a restarted editor view could not reach |
 | `2` | a wrong command line, such as `--ssh-port` or `--ssh-opt` with no host named, or `--clean` with `--config` |
 | other | the status a `:cq` named |
 
@@ -296,7 +321,7 @@ Each refusal starts with one line naming the problem.
 | `view: session 'devbox:work' does not answer, and devbox cannot confirm which process serves it, so nothing was killed` | log in to devbox and end the process yourself |
 | `view: devbox has no nvim to run` | install nvim on devbox, or name it with `--nvim-bin` |
 | `view: ":work" is no session: give a session name, a socket path, HOST:NAME, or HOST: for the only session on HOST` | write the host, as in `devbox:work` |
-| `view: "a b" is not a session name: use letters, digits, '.', '_' and '-'` | pick a name from those characters |
+| `view: "a b" is not a session name: use letters, digits, '.', '_' and '-', with no '-' first` | pick a name from those characters that does not start with `-` |
 | `error: --remote devbox;x names a destination ssh refuses: ssh takes no ';' in a host name on its command line. ...` | write the host as ssh knows it, or name it in `~/.ssh/config` and pass that name |
 | `error: --ssh-port and --ssh-opt need a host: --remote HOST, --connect HOST:NAME, --list HOST or --kill HOST:NAME` | add the host, as in `view --list devbox --ssh-port 2222` |
 | `view: detachable sessions arrive with Windows support` | run sessions on Linux or macOS. On Windows, start view without session flags. |

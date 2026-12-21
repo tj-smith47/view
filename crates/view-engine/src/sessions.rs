@@ -13,7 +13,9 @@ use crate::handle::EngineError;
 use crate::process::attach::{request_once, serves, write_once, AttachTarget, EngineAddr};
 pub use crate::process::remote::far_sessions::{list_remote, stop_remote};
 use crate::process::remote::session::FAR_START_STALE_MINUTES;
-pub use crate::process::remote::session::{far_launch_within, launch_remote, FarSession};
+pub use crate::process::remote::session::{
+    far_launch_within, far_waiting, launch_remote, FarSession, FarWaiting,
+};
 use crate::process::socket::{connect, SOCKET_PATH_MAX};
 use crate::process::{Engine, EngineConfig};
 use rmpv::Value;
@@ -68,8 +70,12 @@ pub enum SessionError {
         /// The path refused.
         path: PathBuf,
     },
-    /// A session name with a character outside the ones a name may hold.
-    #[error("{name:?} is not a session name: use letters, digits, '.', '_' and '-'")]
+    /// A session name with a character outside the ones a name may hold, or
+    /// opening with `-`.
+    #[error(
+        "{name:?} is not a session name: use letters, digits, '.', '_' and \
+         '-', with no '-' first"
+    )]
     BadName {
         /// The name refused.
         name: String,
@@ -173,6 +179,23 @@ impl SessionSlot {
             },
             answers @ Status::Answers(_) => answers,
         })
+    }
+
+    /// Whether the server on the session's socket is a restarted one still
+    /// waiting for its UI: no view holds the name's lock, and the server
+    /// answers within `within`, holds no UI, and has written no pid file,
+    /// which it does once a UI attaches.
+    #[must_use]
+    pub fn waits_for_ui(&self, within: Duration) -> bool {
+        // a view starting a server under the name holds the lock until its
+        // UI is attached, and its server answers with none meanwhile
+        let Ok(Some(_lock)) = try_lock(&self.lock_file) else {
+            return false;
+        };
+        if !self.sock.exists() || self.pid_file.exists() {
+            return false;
+        }
+        matches!(self.probe(within), Some(Status::Answers(info)) if info.uis() == 0)
     }
 
     /// Removes a dead server's socket and pid file under the name's lock,
@@ -371,8 +394,8 @@ pub(crate) fn state_root_from(
 }
 
 /// The session name for a launch in `cwd`: the directory's own name with
-/// every character a name may not hold removed, or `session` when nothing
-/// is left.
+/// every character a name may not hold removed, and the dashes it opens
+/// with, or `session` when nothing is left.
 #[must_use]
 pub fn session_name_for(cwd: &Path) -> String {
     let base = cwd
@@ -380,10 +403,11 @@ pub fn session_name_for(cwd: &Path) -> String {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let name: String = base.chars().filter(|&c| name_char(c)).collect();
+    let name = name.trim_start_matches('-');
     if name.chars().all(|c| c == '.') {
         FALLBACK_NAME.to_string()
     } else {
-        name
+        name.to_owned()
     }
 }
 
@@ -395,10 +419,10 @@ pub fn session_name_for(cwd: &Path) -> String {
 /// # Errors
 ///
 /// [`SessionError::BadName`] for a name holding anything but letters,
-/// digits, `.`, `_` and `-`, [`sessions_dir`]'s, [`SessionError::Colon`]
-/// for a sessions directory with a `:` in its path, and
-/// [`SessionError::TooLong`] when the socket's path would not fit a socket
-/// address.
+/// digits, `.`, `_` and `-`, or opening with `-`, [`sessions_dir`]'s,
+/// [`SessionError::Colon`] for a sessions directory with a `:` in its path,
+/// and [`SessionError::TooLong`] when the socket's path would not fit a
+/// socket address.
 pub fn allocate(base: &str) -> Result<SessionSlot, SessionError> {
     allocate_in(&sessions_dir()?, base)
 }
@@ -425,8 +449,8 @@ pub(crate) fn allocate_in(dir: &Path, base: &str) -> Result<SessionSlot, Session
     }
 }
 
-/// Refuses a session name that is empty or holds anything but letters,
-/// digits, `.`, `_` and `-`, on this host or another.
+/// Refuses a session name that is empty, holds anything but letters,
+/// digits, `.`, `_` and `-`, or opens with `-`, on this host or another.
 ///
 /// # Errors
 ///
@@ -697,9 +721,10 @@ pub enum StopError {
     Unconfirmed,
 }
 
-/// Whether `name` is a session name: not empty, and only [`name_char`]s.
+/// Whether `name` is a session name: not empty, only [`name_char`]s, and
+/// no `-` first, which `view --connect NAME` would read as a flag.
 pub(crate) fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(name_char)
+    !name.is_empty() && !name.starts_with('-') && name.chars().all(name_char)
 }
 
 pub(crate) fn name_char(c: char) -> bool {
@@ -1034,6 +1059,16 @@ mod tests {
         assert_eq!(session_name_for(Path::new("/src/★")), "session");
     }
 
+    /// A name a shell hands view as `--connect NAME` never opens with a
+    /// dash, which the command line would read as a flag.
+    #[test]
+    fn a_derived_name_starts_with_no_dash() {
+        assert_eq!(session_name_for(Path::new("/src/--notes")), "notes");
+        assert_eq!(session_name_for(Path::new("/src/-.x")), ".x");
+        assert_eq!(session_name_for(Path::new("/src/---")), "session");
+        assert_eq!(session_name_for(Path::new("/src/a-b")), "a-b");
+    }
+
     #[test]
     fn session_name_never_contains_a_colon() {
         for cwd in ["/src/host:1", "/src/:", "/src/a:b:c"] {
@@ -1046,7 +1081,7 @@ mod tests {
     #[test]
     fn a_name_outside_the_name_characters_is_refused() {
         let dir = scratch("sess-badname");
-        for name in ["", "a:b", "a/b", "a b"] {
+        for name in ["", "a:b", "a/b", "a b", "-x", "--"] {
             let err = allocate_in(dir.path(), name).unwrap_err();
             assert!(matches!(err, SessionError::BadName { .. }), "{name}: {err}");
         }
@@ -1120,7 +1155,14 @@ mod tests {
             script.contains(&stale),
             "the script's stale age is no longer {stale}"
         );
-        assert!(START_GUARD_STALE > Duration::from_millis(u64::from(tenths) * 100));
+        let probe = crate::process::remote::session::FAR_PROBE_WAIT_TENTHS;
+        let probing = format!("[ $j -lt {probe} ]");
+        assert!(
+            script.contains(&probing),
+            "the script's probe wait is no longer {probing}"
+        );
+        let held = u64::from(tenths) + u64::from(probe);
+        assert!(START_GUARD_STALE > Duration::from_millis(held * 100));
     }
 
     #[test]
@@ -1133,6 +1175,43 @@ mod tests {
         assert_eq!(slot.name(), "notes");
         assert!(!sock.exists(), "the stale socket was kept");
         assert!(!slot.pid_file().exists(), "the stale pid file was kept");
+    }
+
+    /// A restarted server writes its pid file once a UI attaches, so one
+    /// that answers with none beside its socket is waiting for a UI.
+    #[test]
+    fn a_server_with_no_pid_file_waits_for_its_ui() {
+        let dir = scratch("sess-waiting");
+        let slot = find_in(dir.path(), "notes").unwrap();
+        assert!(!slot.waits_for_ui(PROBE_WAIT), "no socket, no server");
+        let nvim = EngineConfig::isolated().nvim_bin;
+        let server = std::process::Command::new(&nvim)
+            .args(["--clean", "--headless", "--listen"])
+            .arg(slot.socket())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let _server =
+            view_test_support::reap::ChildGuard::new(server, slot.socket().to_string_lossy());
+        assert!(
+            wait_for_host(std::time::Duration::from_secs(10), || slot
+                .waits_for_ui(PROBE_WAIT)),
+            "a server with no pid file was not read as waiting"
+        );
+        let starting = try_lock(&slot.lock_file).unwrap();
+        assert!(starting.is_some(), "the name's lock was held");
+        assert!(
+            !slot.waits_for_ui(PROBE_WAIT),
+            "a server another view is still starting was read as waiting"
+        );
+        drop(starting);
+        std::fs::write(slot.pid_file(), "1\n").unwrap();
+        assert!(
+            !slot.waits_for_ui(PROBE_WAIT),
+            "a pid file marks a started server"
+        );
     }
 
     #[test]

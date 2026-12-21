@@ -1255,7 +1255,8 @@ fn session_refusals_are_one_view_line_with_status_1() {
     refused(
         &["--session", "a b"],
         &state,
-        "\"a b\" is not a session name: use letters, digits, '.', '_' and '-'",
+        "\"a b\" is not a session name: use letters, digits, '.', '_' and '-', with no \
+         '-' first",
     );
     refused(
         &["--connect", ":work"],
@@ -1529,4 +1530,32 @@ fn kill_force_stops_a_wedged_server_a_restart_started() {
     );
     assert!(!view.socket("work").exists(), "the socket was left");
     assert!(!guard.pid_file.exists(), "the pid file was left");
+}
+
+/// A restarted session server that view could not attach to waits under
+/// the session's name with no pid file beside its socket. A launch under
+/// that name gives it its UI, and starts no second session beside it.
+#[test]
+fn a_launch_under_a_name_reaches_the_server_waiting_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, runtime) = dirs("sessions-waiting");
+    let _guard = ServerGuard::new(runtime.path(), "work");
+    let sessions = common::sessions::sessions_dir(runtime.path());
+    std::fs::create_dir_all(&sessions).unwrap();
+    let state = common::sessions::state_home(runtime.path());
+    for dir in [&state, &state.join("view"), &sessions] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let _waiting = guest(&sessions.join("work.sock"));
+    let mut view = launch(home, runtime, &["--session", "work"], "work");
+    view.assert_shows("GUEST LINE");
+    let listed = view.run_cli(&["--list"]);
+    assert_eq!(
+        listed.out.lines().count(),
+        1,
+        "a second session: {:?}",
+        listed.out
+    );
+    assert!(!view.socket("work-2").exists(), "a second server started");
+    view.detach();
 }

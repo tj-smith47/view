@@ -31,11 +31,13 @@ use view_test_support::ScratchDir;
 
 /// The far host's half of a test: the directory `ssh` resolves to the
 /// fixture in, the far user's runtime directory, the file each forward
-/// appends its pid to, and a line the far login shell prints first.
+/// appends its pid to, the file holding how many forwards the link refuses,
+/// and a line the far login shell prints first.
 struct Far {
     bin: ScratchDir,
     runtime: ScratchDir,
     forwards: PathBuf,
+    refusals: PathBuf,
     banner: Option<&'static str>,
 }
 
@@ -45,12 +47,20 @@ impl Far {
         std::os::unix::fs::symlink(forward_fixture(), bin.join("ssh")).unwrap();
         let runtime = ScratchDir::for_sockets(&format!("{label}-far")).unwrap();
         let forwards = bin.join("forwards");
+        let refusals = bin.join("refusals");
         Self {
             bin,
             runtime,
             forwards,
+            refusals,
             banner: None,
         }
+    }
+
+    /// Makes the link refuse the next `count` forwards, as a link too slow
+    /// for a forward to open in time does.
+    fn refuse_forwards(&self, count: u32) {
+        std::fs::write(&self.refusals, format!("{count}\n")).unwrap();
     }
 
     /// The variables view runs under: the fixture first on `PATH`, the far
@@ -66,6 +76,7 @@ impl Far {
             ("FAKE_SSH_FAR_RUNTIME", self.runtime.path().into()),
             ("FAKE_SSH_FAR_STATE", state_home(self.runtime.path()).into()),
             ("FAKE_SSH_FORWARD_PIDS", self.forwards.clone().into()),
+            ("FAKE_SSH_FORWARD_REFUSALS", self.refusals.clone().into()),
         ];
         if let Some(banner) = self.banner {
             env.push(("FAKE_SSH_BANNER", banner.into()));
@@ -635,4 +646,122 @@ fn a_far_restart_after_a_refused_one_restarts() {
     let pid = guard.pid().expect("the far session wrote its server's pid");
     view.refused_restart(pid);
     view.restart_after_a_refused_one(&mut guard, &far.address("work"), pid);
+}
+
+/// Restarts the far session `work` over a link that never lets a forward
+/// open, and returns its guard and the pid of the restarted editor left
+/// waiting at the session's socket, once view has exited naming the command
+/// that reaches it, beside the view that exited, which holds every server
+/// under the far runtime until it drops. The link lets forwards open again.
+fn strand(far: &Far, label: &str) -> (ServerGuard, Launch, u32) {
+    let mut guard = far.guard("work");
+    let mut view = far.launch(label, &["--remote", "devbox", "--session", "work"]);
+    view.assert_shows(MARKER);
+    let old = guard.pid().expect("the far session wrote its server's pid");
+    far.refuse_forwards(1000);
+    view.type_keys(":restart\r");
+    assert_eq!(
+        view.exit_code(),
+        1,
+        "a restart no reattach reached is a failure"
+    );
+    view.assert_shows("view --connect devbox:work");
+    let mut waiting = None;
+    assert!(
+        eventually(|| {
+            waiting = common::pid_at(&far.address("work")).filter(|pid| *pid != old);
+            waiting.is_some()
+        }),
+        "no restarted far editor answers at the session's socket"
+    );
+    let waiting = waiting.unwrap();
+    guard.note(waiting);
+    far.refuse_forwards(0);
+    let ran = far.run_cli(&view, &["--list", "devbox"]);
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.err);
+    assert!(
+        ran.out.starts_with(&format!("  work   pid {waiting}  ")),
+        "the far list does not show the waiting editor: {}",
+        ran.out
+    );
+    (guard, view, waiting)
+}
+
+/// Asserts `again` is on the far editor `waiting`, which then writes its
+/// pid file, and that the host runs that one session alone.
+fn assert_on_the_waiting_editor(
+    far: &Far,
+    again: &mut Launch,
+    guard: &mut ServerGuard,
+    waiting: u32,
+) {
+    again.assert_shows(MARKER);
+    assert!(
+        eventually(|| guard.pid() == Some(waiting)),
+        "the waiting editor never wrote its pid file"
+    );
+    again.type_keys("ggIback \x1b");
+    again.assert_shows("back SESSION MARKER");
+    let ran = far.run_cli(again, &["--list", "devbox"]);
+    assert_eq!(ran.out.lines().count(), 1, "a second session: {}", ran.out);
+    again.type_keys(":qa!\r");
+    assert_eq!(again.exit_code(), 0, "a quit is a clean exit");
+}
+
+/// A far `:restart` over a link that never lets a forward open leaves the
+/// restarted far editor waiting for a view, and view exits naming the
+/// command that reaches it. That command attaches to the waiting editor,
+/// which then starts and writes its pid file, and the far list shows it.
+#[test]
+fn a_far_restart_that_cannot_reconnect_leaves_the_editor_reachable_by_name() {
+    let far = Far::new("far-restart-stranded");
+    let (mut guard, _left, waiting) = strand(&far, "far-restart-stranded");
+    let mut again = far.launch("far-restart-stranded-again", &["--connect", "devbox:work"]);
+    assert_on_the_waiting_editor(&far, &mut again, &mut guard, waiting);
+}
+
+/// A launch under the session's name on the far host reaches the restarted
+/// editor a far `:restart` left waiting there, and starts no second session.
+#[test]
+fn a_far_launch_under_a_name_reaches_the_restarted_editor_waiting_there() {
+    let far = Far::new("far-restart-relaunch");
+    let (mut guard, _left, waiting) = strand(&far, "far-restart-relaunch");
+    let mut again = far.launch(
+        "far-restart-relaunch-again",
+        &["--remote", "devbox", "--session", "work"],
+    );
+    assert_on_the_waiting_editor(&far, &mut again, &mut guard, waiting);
+}
+
+/// A far `:restart` over a link that fails its first forwards keeps trying,
+/// says so, and reattaches to the restarted editor once a forward opens.
+#[test]
+fn a_far_restart_over_a_slow_link_reattaches_once_a_forward_opens() {
+    let far = Far::new("far-restart-slow");
+    let mut guard = far.guard("work");
+    let mut view = far.launch(
+        "far-restart-slow",
+        &["--remote", "devbox", "--session", "work"],
+    );
+    view.assert_shows(MARKER);
+    let old = guard.pid().expect("the far session wrote its server's pid");
+    far.refuse_forwards(2);
+    view.type_keys(":restart\r");
+    // the notice wraps inside its box before the attempt count
+    view.assert_shows("The restarted editor does not answer yet. Reconnecting");
+    view.assert_shows("(2/5).");
+    view.assert_shows(MARKER);
+    assert!(
+        eventually(|| guard.pid().is_some_and(|pid| pid != old)),
+        "the restarted far editor never wrote its pid file"
+    );
+    if let Some(pid) = guard.pid() {
+        guard.note(pid);
+    }
+    view.type_keys("ggIback \x1b");
+    view.assert_shows("back SESSION MARKER");
+    let ran = far.run_cli(&view, &["--list", "devbox"]);
+    assert_eq!(ran.out.lines().count(), 1, "a second session: {}", ran.out);
+    view.type_keys(":qa!\r");
+    assert_eq!(view.exit_code(), 0, "a quit is a clean exit");
 }

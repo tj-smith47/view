@@ -16,12 +16,18 @@ use std::time::Duration;
 /// it started to bind its socket, holding the name's `<name>.start` guard.
 pub(crate) const FAR_START_WAIT_TENTHS: u32 = 100;
 
+/// How many tenths of a second [`FAR_LAUNCH_SCRIPT`] waits for a server
+/// waiting for its UI to answer the probe, holding the name's guard.
+pub(crate) const FAR_PROBE_WAIT_TENTHS: u32 = 10;
+
 /// How long a detachable launch on another host waits for its answer when
-/// a session's handshake is given `handshake`: that time, and the time the
-/// far launch waits for the server it started to bind its socket.
+/// a session's handshake is given `handshake`: that time, the time the far
+/// launch waits for a waiting server to answer its probe, and the time it
+/// waits for the server it started to bind its socket.
 #[must_use]
 pub const fn far_launch_within(handshake: Duration) -> Duration {
-    handshake.saturating_add(Duration::from_millis(100).saturating_mul(FAR_START_WAIT_TENTHS))
+    let tenths = FAR_START_WAIT_TENTHS + FAR_PROBE_WAIT_TENTHS;
+    handshake.saturating_add(Duration::from_millis(100).saturating_mul(tenths))
 }
 
 /// How many minutes old a `<name>.start` guard is before whoever finds it,
@@ -44,7 +50,11 @@ pub(crate) const FAR_REPLY_MARK: &str = "view-far-reply";
 /// streams on `/dev/null`, so it outlives the ssh session that started it;
 /// its pid goes to `<name>.pid`. Once its socket is bound the script prints
 /// [`FAR_REPLY_MARK`] and three lines, the name, the pid and the socket,
-/// and exits 0.
+/// and exits 0. A server that answers at the name's socket with no pid file
+/// beside it is a restarted one still waiting for its UI, and the script
+/// answers its name, its pid and its socket with a fourth line, `waiting`,
+/// and starts nothing. The probe asking that server its pid is given
+/// [`FAR_PROBE_WAIT_TENTHS`], and a server silent past it is a taken name.
 ///
 /// A far host with no `NVIM` exits 127, and a refused directory or an editor
 /// that never binds its socket exits 1, each with one line on stderr.
@@ -63,12 +73,13 @@ if ! (umask 077 && mkdir -p "$d") 2>/dev/null || [ ! -O "$d" ]; then
 echo "view: $d cannot be made a directory of this user's own" >&2; exit 1; fi
 case $(ls -ld "$d") in (drwx------*) ;; (*) echo "view: $d is a link or open to other users" >&2; exit 1;; esac
 n=$1
-case $n in (*[!A-Za-z0-9._-]*) echo "view: a session name holds only letters, digits, '.', '_' and '-'" >&2; exit 1;; esac
+case $n in (-*|*[!A-Za-z0-9._-]*) echo "view: a session name holds only letters, digits, '.', '_' and '-', with no '-' first" >&2; exit 1;; esac
 if [ -z "$n" ]; then
 p=$2
 case $p in ("") p=$HOME;; ("~") p=$HOME;; ("~/"*) p=$HOME/${p#"~/"};; (/*) ;; (*) p=$HOME/$p;; esac
 [ -d "$p" ] || p=$(dirname "$p")
 n=$(basename "$p" | tr -cd 'A-Za-z0-9._-')
+n=${n#"${n%%[!-]*}"}
 case $n in (*[!.]*) ;; (*) n=session;; esac
 fi
 i=1
@@ -79,6 +90,15 @@ if [ ${#s} -ge 104 ]; then echo "view: $s is too long for a socket address" >&2;
 find "$d/$m.start" -prune -type d -mmin +1 -exec rmdir {} \; 2>/dev/null
 if mkdir "$d/$m.start" 2>/dev/null; then
 q=$(cat "$d/$m.pid" 2>/dev/null)
+if [ $i = 1 ] && [ -S "$s" ] && [ -z "$q" ]; then
+"$x" --headless --server "$s" --remote-expr 'getpid()' </dev/null >"$d/$m.start/w" 2>/dev/null &
+c=$!
+j=0
+while kill -0 $c 2>/dev/null && [ $j -lt 10 ]; do sleep 0.1; j=$((j+1)); done
+kill $c 2>/dev/null; wait $c 2>/dev/null
+w=$(cat "$d/$m.start/w" 2>/dev/null); rm -f "$d/$m.start/w"
+case $w in (""|*[!0-9]*) ;; (*) rmdir "$d/$m.start"; printf 'view-far-reply\n%s\n%s\n%s\nwaiting\n' "$m" "$w" "$s"; exit 0;; esac
+fi
 if [ -S "$s" ] && { [ -z "$q" ] || kill -0 "$q" 2>/dev/null; }; then rmdir "$d/$m.start"; else break; fi
 fi
 i=$((i+1))
@@ -158,6 +178,9 @@ pub struct FarSession {
     name: String,
     pid: u32,
     sock: PathBuf,
+    /// Whether the server was a restarted one waiting for its UI, which
+    /// the launch found under the name and started nothing beside.
+    waiting: bool,
 }
 
 impl FarSession {
@@ -175,9 +198,12 @@ impl FarSession {
 
     /// The first attach to the server just started: through a forward of
     /// its socket, refused unless the server answering there is the one
-    /// started.
+    /// started. A waiting server is attached to as `--connect` attaches.
     #[must_use]
     pub fn started(&self) -> AttachTarget {
+        if self.waiting {
+            return self.reattach();
+        }
         AttachTarget::started(self.reattach().addr().clone(), self.pid)
     }
 
@@ -186,6 +212,81 @@ impl FarSession {
     pub fn reattach(&self) -> AttachTarget {
         let addr = EngineAddr::forwarded(self.remote.clone(), self.sock.clone());
         AttachTarget::new(addr, true)
+    }
+}
+
+/// What a far editor waiting for its UI was found doing by [`far_waiting`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FarWaiting {
+    /// Nothing listens at the path.
+    Gone,
+    /// An editor listens there.
+    Listens,
+    /// The editor listening there was stopped.
+    Stopped,
+}
+
+/// The tenths of a second `FAR_WAITING_SCRIPT` waits at the most: twenty for
+/// a stopped editor's socket to go and ten for the probe.
+const FAR_WAITING_TENTHS: u32 = 30;
+
+/// The far side of [`far_waiting`], run as `sh -c SCRIPT sh NVIM LISTEN OP`:
+/// with `OP` `stop` it asks the editor at `LISTEN` to quit and waits up to
+/// two seconds for its socket to go, and then, either way, answers `gone`,
+/// `stopped` or `listens` after [`FAR_REPLY_MARK`]. The probe of a listening
+/// editor is given a second.
+const FAR_WAITING_SCRIPT: &str = r#"x=$1; s=$2; r=gone
+if [ -S "$s" ] && [ "$3" = stop ]; then
+"$x" --headless --server "$s" --remote-expr 'execute("qa!")' </dev/null >/dev/null 2>&1 &
+c=$!
+k=0
+while [ -S "$s" ] && [ $k -lt 20 ]; do sleep 0.1; k=$((k+1)); done
+kill $c 2>/dev/null; wait $c 2>/dev/null
+[ -S "$s" ] || r=stopped
+fi
+if [ -S "$s" ]; then
+"$x" --headless --server "$s" --remote-expr 1 </dev/null >/dev/null 2>&1 &
+c=$!
+k=0
+while kill -0 $c 2>/dev/null && [ $k -lt 10 ]; do sleep 0.1; k=$((k+1)); done
+if kill -0 $c 2>/dev/null; then kill $c; wait $c; r=listens; elif wait $c; then r=listens; fi
+fi
+printf 'view-far-reply
+%s
+' "$r""#;
+
+/// Looks at the editor `remote`'s far host has listening at `listen`, a
+/// restarted one no attach reached, and stops it first when `stop`. One ssh
+/// command does both, bounded by `handshake` beside the far script's own
+/// three seconds of waiting.
+///
+/// # Errors
+///
+/// One line naming the host and what went wrong, as a far list's.
+pub fn far_waiting(
+    remote: &RemoteSpec,
+    listen: &std::path::Path,
+    stop: bool,
+    handshake: Duration,
+) -> Result<FarWaiting, String> {
+    let within = handshake + Duration::from_millis(100) * FAR_WAITING_TENTHS;
+    let listen = listen.to_string_lossy();
+    let op = if stop { "stop" } else { "look" };
+    let mut tokens = Vec::new();
+    for token in ["sh", "-c", FAR_WAITING_SCRIPT, "sh"] {
+        tokens.push(token.as_bytes().to_vec());
+    }
+    for token in [remote.remote_nvim_bin.as_str(), &listen, op] {
+        tokens.push(token.as_bytes().to_vec());
+    }
+    let line = joined_line(&tokens).map_err(|err| format!("{}: {err}", remote.target))?;
+    let out = super::far_sessions::run_far(remote, line, within)?;
+    match String::from_utf8_lossy(&out).lines().next() {
+        Some("gone") => Ok(FarWaiting::Gone),
+        Some("listens") => Ok(FarWaiting::Listens),
+        Some("stopped") => Ok(FarWaiting::Stopped),
+        _ => Err(format!("{}: the far look was unreadable", remote.target)),
     }
 }
 
@@ -217,7 +318,8 @@ const BAD_LAUNCH_NAME: &str =
     "the launch answered a session name with characters a session name never holds";
 
 /// The session the far launch script's reply `out` names: its name, pid
-/// and socket, a line each. A name outside the name characters is refused,
+/// and socket, a line each, and `waiting` on a fourth for a server that
+/// waits for its UI. A name outside the name characters is refused,
 /// since it is printed to this terminal and typed back in an attach.
 fn launched(remote: &RemoteSpec, out: &[u8]) -> Result<FarSession, String> {
     let host = &remote.target;
@@ -233,6 +335,7 @@ fn launched(remote: &RemoteSpec, out: &[u8]) -> Result<FarSession, String> {
                 name: name.to_owned(),
                 pid,
                 sock: PathBuf::from(sock),
+                waiting: lines.next() == Some("waiting"),
             }),
             Err(_) => Err(format!("{host}: the launch answered no pid: {pid:?}")),
         },
@@ -254,6 +357,16 @@ mod tests {
         let remote = RemoteSpec::new("devbox");
         let far = launched(&remote, b"work\n42\n/far/work.sock\n").unwrap();
         assert_eq!((far.name(), far.pid), ("work", 42));
+        assert_eq!(
+            far.started(),
+            AttachTarget::started(far.reattach().addr().clone(), 42)
+        );
+        let waiting = launched(&remote, b"work\n42\n/far/work.sock\nwaiting\n").unwrap();
+        assert_eq!(
+            waiting.started(),
+            waiting.reattach(),
+            "a server waiting for its UI is attached as --connect attaches"
+        );
         for hostile in ["\x1b]52;c;QQ==\x07", "\x1b[2;5H", "\u{202e}"] {
             let out = format!("w{hostile}\n42\n/far/work.sock\n");
             let refused = launched(&remote, out.as_bytes()).err().unwrap();
@@ -269,7 +382,7 @@ mod tests {
     fn a_far_launch_waits_the_handshake_and_the_far_start_wait() {
         assert_eq!(
             far_launch_within(Duration::from_secs(5)),
-            Duration::from_secs(15)
+            Duration::from_secs(16)
         );
     }
 
@@ -442,6 +555,47 @@ mod tests {
         }
     }
 
+    /// A restarted server waits for its UI with no pid file beside its
+    /// socket, and a launch under its name reaches it.
+    #[test]
+    fn the_far_launch_answers_a_server_waiting_under_the_name() {
+        let scratch = view_test_support::ScratchDir::for_sockets("far-waiting").unwrap();
+        let rt = scratch.path().join("rt");
+        let sessions = rt.join("view").join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for dir in [&rt, &rt.join("view"), &sessions] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let sock = sessions.join("work.sock");
+        let nvim = EngineConfig::default().nvim_bin;
+        let server = std::process::Command::new(&nvim)
+            .args(["--clean", "--headless", "--listen"])
+            .arg(&sock)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let server = view_test_support::reap::ChildGuard::new(server, sock.to_string_lossy());
+        let deadline =
+            std::time::Instant::now() + view_test_support::host_deadline(Duration::from_secs(10));
+        while !sock.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let out = launch(&rt, "work", "", nvim.to_str().unwrap(), &["--clean"]);
+        let _beside = started(&out);
+        let got = lines(&out);
+        let sock = sock.to_string_lossy().into_owned();
+        let want = ["work", &server.id().to_string(), &sock, "waiting"];
+        assert_eq!(got, want, "{out:?}");
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            !sessions.join("work-2.sock").exists(),
+            "a second server started"
+        );
+        assert!(!sessions.join("work.start").exists(), "the guard was kept");
+    }
+
     #[test]
     fn the_far_launch_removes_a_start_guard_nothing_holds() {
         let scratch = view_test_support::ScratchDir::for_sockets("far-stale").unwrap();
@@ -465,6 +619,103 @@ mod tests {
         assert_eq!(got.first().map(String::as_str), Some("work"), "{out:?}");
     }
 
+    /// A name taken from a directory never opens with a dash, which a
+    /// shell running `view --connect NAME` would hand view as a flag.
+    #[test]
+    fn the_far_launch_names_a_session_with_no_leading_dash() {
+        let scratch = view_test_support::ScratchDir::for_sockets("far-dash").unwrap();
+        let rt = scratch.path().join("rt");
+        let hint = scratch.path().join("--notes");
+        std::fs::create_dir(&hint).unwrap();
+        let nvim = EngineConfig::default().nvim_bin;
+        let hint = hint.to_str().unwrap();
+        let out = launch(&rt, "", hint, nvim.to_str().unwrap(), &["--clean"]);
+        let _server = started(&out);
+        let got = lines(&out);
+        assert_eq!(got.first().map(String::as_str), Some("notes"), "{out:?}");
+    }
+
+    /// A socket that takes the probe and never answers it holds the launch
+    /// for the probe's bound alone, and the name is numbered past it.
+    #[test]
+    fn the_far_launch_gives_up_on_a_socket_that_never_answers() {
+        let scratch = view_test_support::ScratchDir::for_sockets("far-mute").unwrap();
+        let rt = scratch.path().join("rt");
+        let sessions = rt.join("view").join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for dir in [&rt, &rt.join("view"), &sessions] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let _mute = std::os::unix::net::UnixListener::bind(sessions.join("work.sock")).unwrap();
+        let nvim = EngineConfig::default().nvim_bin;
+        let mut command = std::process::Command::new("sh");
+        command
+            .args(["-c", FAR_LAUNCH_SCRIPT, "sh", "work", ""])
+            .arg(&nvim)
+            .arg("--clean")
+            .env("XDG_RUNTIME_DIR", &rt)
+            .env("XDG_STATE_HOME", &rt)
+            .env("HOME", "/view/far-home")
+            .stdin(std::process::Stdio::null());
+        let bound = view_test_support::host_deadline(far_launch_within(Duration::ZERO));
+        let out = view_proc::output_within(command, bound).unwrap();
+        let out = out.expect("the launch waited on a socket that never answers");
+        let _server = started(&out);
+        let got = lines(&out);
+        assert_eq!(got.first().map(String::as_str), Some("work-2"), "{out:?}");
+        assert!(!sessions.join("work.start").exists(), "the guard was kept");
+    }
+
+    /// Runs [`FAR_WAITING_SCRIPT`] as the far shell would, and returns the
+    /// line it answers.
+    fn look(nvim: &str, listen: &Path, op: &str) -> String {
+        let out = std::process::Command::new("sh")
+            .args(["-c", FAR_WAITING_SCRIPT, "sh", nvim])
+            .arg(listen)
+            .arg(op)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        lines(&out).join("\n")
+    }
+
+    /// The far look finds a waiting editor listening, stops it when asked,
+    /// and then finds nothing there.
+    #[test]
+    fn the_far_look_finds_and_stops_a_waiting_editor() {
+        let scratch = view_test_support::ScratchDir::for_sockets("far-look").unwrap();
+        let sock = scratch.path().join("w.sock");
+        let nvim = EngineConfig::default().nvim_bin;
+        let bin = nvim.to_str().unwrap();
+        assert_eq!(look(bin, &sock, "look"), "gone");
+        let server = std::process::Command::new(&nvim)
+            .args(["--clean", "--headless", "--listen"])
+            .arg(&sock)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut server = view_test_support::reap::ChildGuard::new(server, sock.to_string_lossy());
+        let deadline =
+            std::time::Instant::now() + view_test_support::host_deadline(Duration::from_secs(10));
+        while !sock.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(look(bin, &sock, "look"), "listens");
+        assert_eq!(look(bin, &sock, "stop"), "stopped");
+        assert!(!sock.exists(), "the socket outlived the stop");
+        let deadline =
+            std::time::Instant::now() + view_test_support::host_deadline(Duration::from_secs(5));
+        let mut exited = None;
+        while exited.is_none() && std::time::Instant::now() < deadline {
+            exited = server.child().try_wait().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(exited.is_some(), "the stopped editor still runs");
+    }
+
     #[test]
     fn the_far_launch_refuses_a_name_outside_the_name_characters() {
         let scratch = view_test_support::ScratchDir::for_sockets("far-bad-name").unwrap();
@@ -472,7 +723,7 @@ mod tests {
         std::fs::create_dir(&rt).unwrap();
         std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o700)).unwrap();
         let nvim = EngineConfig::default().nvim_bin;
-        for name in ["../x", "a b", "x\ny"] {
+        for name in ["../x", "a b", "x\ny", "-x", "--"] {
             let out = launch(&rt, name, "", nvim.to_str().unwrap(), &["--clean"]);
             let _server = started(&out);
             assert_eq!(out.status.code(), Some(1), "{name:?}: {out:?}");

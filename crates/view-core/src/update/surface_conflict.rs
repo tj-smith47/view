@@ -2599,6 +2599,7 @@ mod tests {
             crate::update::surfaces::TERMINAL_COPY_LOST_FAMILY.to_string(),
             crate::update::thread_ends::BACKGROUND_FAILURE_FAMILY.to_string(),
             crate::update::open::PANE_UNAVAILABLE_FAMILY.to_string(),
+            crate::native::supervision::RESTART_UNANSWERED_FAMILY.to_string(),
         ];
         // what a plugin can call a float, through the wire boundary rather
         // than around it: what a family may be built from is exactly what

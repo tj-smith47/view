@@ -616,6 +616,12 @@ impl Session {
     fn allocate(cfg: EngineConfig, named: Option<&str>) -> Result<(EngineConfig, Self), Refusal> {
         let cwd = std::env::current_dir().unwrap_or_default();
         let name = session_name(named, &cwd);
+        let found = view_engine::sessions::find(&name);
+        // a restart view could not attach to left its server waiting under
+        // the name, and a launch under it gives that server its UI
+        if found.is_ok_and(|slot| slot.waits_for_ui(view_engine::sessions::PROBE_WAIT)) {
+            return Ok(Self::connect(cfg, Some(&name))?);
+        }
         let slot = view_engine::sessions::allocate(&name)?;
         let cfg = cfg.with_session(slot.clone());
         let slot = Some(slot);
@@ -900,7 +906,7 @@ mod tests {
     fn a_remote_session_name_outside_the_name_characters_is_refused_before_ssh() {
         let spec =
             view_engine::process::RemoteSpec::new("devbox").with_ssh_bin("/view/no-such-ssh");
-        for name in ["../x", "a b", "x\ny", ""] {
+        for name in ["../x", "a b", "x\ny", "", "-x"] {
             let args = SessionArgs {
                 session: Some(name.to_owned()),
                 ..SessionArgs::default()
@@ -910,7 +916,8 @@ mod tests {
             assert_eq!(
                 refused.map(|refused| refused.line()),
                 Some(format!(
-                    "view: {name:?} is not a session name: use letters, digits, '.', '_' and '-'"
+                    "view: {name:?} is not a session name: use letters, digits, '.', '_' and \
+                     '-', with no '-' first"
                 ))
             );
         }

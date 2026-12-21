@@ -1649,7 +1649,8 @@ fn start() -> Result<()> {
 /// Restores the terminal with `restore`, then ends the engine, the
 /// replacement a branch in `flight` spawned and never installed, and the
 /// engines `reattach` holds, and
-/// returns the code view exits with ([`end_engine`]).
+/// returns the code view exits with ([`end_engine`]), or 1 where the editor
+/// a restart left exited cleanly and no reattach reached the restarted one.
 ///
 /// The engine, the replacement and the agent session `run` owned are all
 /// stopped once this returns, and the log says so: a log that goes silent
@@ -1666,6 +1667,13 @@ fn end_session(
     restore();
     vlog::log("exit", "terminal restored");
     let code = end_engine(engine, code);
+    // the editor a restart left exits cleanly, and the session it was to
+    // become never came up
+    let code = if reattach.lost_restart() && code == 0 {
+        1
+    } else {
+        code
+    };
     drop(flight);
     for line in reattach.finish() {
         refusal::say(&line);

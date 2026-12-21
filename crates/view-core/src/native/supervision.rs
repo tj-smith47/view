@@ -624,6 +624,17 @@ pub fn left_engine_stopped_line(addr: &str, unsaved: &[String]) -> String {
     )
 }
 
+/// The opening every [`restart_unanswered_notice`] shares, which a later
+/// attempt's notice replaces the earlier one by.
+pub const RESTART_UNANSWERED_FAMILY: &str = "The restarted editor does not answer yet. ";
+
+/// The notice a restart's reattach raises while the restarted editor does
+/// not answer yet, before attempt `attempt` of `max`.
+#[must_use]
+pub fn restart_unanswered_notice(attempt: u32, max: u32) -> String {
+    format!("{RESTART_UNANSWERED_FAMILY}Reconnecting ({attempt}/{max}).")
+}
+
 /// The notice a reattach that failed raises: why, and whether the session
 /// restarts the engine from its swap files (`recovers`) or ends.
 #[must_use]
@@ -887,6 +898,16 @@ impl DetachTarget {
             ),
         }
     }
+
+    /// The line the shell is shown once view has exited from a restarted
+    /// editor it could not attach to, which still waits for one.
+    fn waiting_note(&self) -> String {
+        let (Self::Session(at) | Self::Socket(at)) = self;
+        format!(
+            "the restarted editor is still running; reattach with view --connect {}",
+            crate::path::shell_word(at)
+        )
+    }
 }
 
 impl Default for SupervisionState {
@@ -937,6 +958,27 @@ impl SupervisionState {
         if self.exit_note.is_none() {
             self.exit_note = self.session.as_ref().map(DetachTarget::detached_note);
         }
+    }
+
+    /// Owes the shell the line that says how to reattach to a restarted
+    /// editor view could not attach to: by the session's name, else by
+    /// `socket`, the path it listens on, when it is on this host.
+    pub fn note_restart_waiting(&mut self, socket: Option<String>) {
+        let target = self.session.clone().or(socket.map(DetachTarget::Socket));
+        self.exit_note = target.as_ref().map(DetachTarget::waiting_note);
+    }
+
+    /// Owes the shell the line that says what became of a restarted editor
+    /// on `host` that no attach reached and no name reaches: stopped, or
+    /// still waiting at `waiting`, the path it listens on there.
+    pub fn note_far_restart(&mut self, waiting: Option<&str>, host: &str) {
+        self.exit_note = Some(match waiting {
+            None => format!("the restarted editor on {host} was stopped before it opened a file"),
+            Some(at) => format!(
+                "the restarted editor still waits on {host} at {}",
+                crate::path::shell_word(at)
+            ),
+        });
     }
 
     /// The name of the detachable session this view runs, or the socket
@@ -1907,6 +1949,50 @@ mod tests {
         assert_eq!(
             state.take_exit_note().as_deref(),
             Some("detached from /run/g.sock; reattach with view --connect /run/g.sock")
+        );
+    }
+
+    #[test]
+    fn a_restart_left_waiting_names_the_command_that_reaches_it() {
+        let mut session = SupervisionState::default();
+        session.mark_detachable("devbox:my work".into());
+        session.note_restart_waiting(Some("/run/w.sock".into()));
+        assert_eq!(
+            session.take_exit_note().as_deref(),
+            Some(
+                "the restarted editor is still running; reattach with view --connect \
+                 'devbox:my work'"
+            )
+        );
+        let mut default = SupervisionState::default();
+        default.note_restart_waiting(Some("/run/my w.sock".into()));
+        assert_eq!(
+            default.take_exit_note().as_deref(),
+            Some(
+                "the restarted editor is still running; reattach with view --connect \
+                 '/run/my w.sock'"
+            )
+        );
+        let mut far = SupervisionState::default();
+        far.note_restart_waiting(None);
+        assert_eq!(far.take_exit_note(), None, "no path this host can reach");
+    }
+
+    /// A far restarted editor no name reaches is stopped, or named where
+    /// it still waits, its path quoted for the shell.
+    #[test]
+    fn a_far_restart_no_name_reaches_says_what_became_of_it() {
+        let mut stopped = SupervisionState::default();
+        stopped.note_far_restart(None, "devbox");
+        assert_eq!(
+            stopped.take_exit_note().as_deref(),
+            Some("the restarted editor on devbox was stopped before it opened a file")
+        );
+        let mut waiting = SupervisionState::default();
+        waiting.note_far_restart(Some("/run/my w.sock"), "devbox");
+        assert_eq!(
+            waiting.take_exit_note().as_deref(),
+            Some("the restarted editor still waits on devbox at '/run/my w.sock'")
         );
     }
 

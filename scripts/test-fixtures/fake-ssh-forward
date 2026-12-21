@@ -12,7 +12,7 @@ things:
 - without it, it runs the remote command the way `fake-ssh` does: every
   argument after the destination joined with spaces and handed to `sh -c`.
 
-Five variables stand in for the far host and what a test reads of it.
+Six variables stand in for the far host and what a test reads of it.
 `FAKE_SSH_FAR_RUNTIME` and `FAKE_SSH_FAR_STATE` are the far user's
 `XDG_RUNTIME_DIR` and `XDG_STATE_HOME`, set for the remote command, so the
 two hosts of a test keep their sockets and sessions apart. The remote
@@ -23,7 +23,10 @@ connection does. `FAKE_SSH_BANNER` is a line the far login shell prints on
 stdout ahead of the remote command, as a chatty `.bashrc` does.
 `FAKE_SSH_FORWARD_REFUSED` names a file a forward appends a line to once a
 write toward a far end that closed has failed and the forward has shut that
-direction down, so a test can wait for it.
+direction down, so a test can wait for it. `FAKE_SSH_FORWARD_REFUSALS` names
+a file holding a count: while it is above zero, a forward takes one off and
+exits as a client that could not reach the host does, so a test sets how many
+forwards a slow link fails.
 """
 
 import os
@@ -130,10 +133,29 @@ def relay(client, far):
     pump(upstream, client, WHOLE)
 
 
+def refused_by_the_link():
+    """Takes one off the refusal count, and says whether one was left."""
+    path = os.environ.get("FAKE_SSH_FORWARD_REFUSALS")
+    if not path:
+        return False
+    try:
+        with open(path, encoding="ascii") as held:
+            left = int(held.read().strip() or "0")
+    except (FileNotFoundError, ValueError):
+        return False
+    if left <= 0:
+        return False
+    with open(path, "w", encoding="ascii") as out:
+        out.write(f"{left - 1}\n")
+    return True
+
+
 def serve(spec):
     local, sep, far = spec.partition(":")
     if not sep or not local or not far:
         refuse(f"bad forward specification {spec!r}")
+    if refused_by_the_link():
+        refuse("connect to host devbox port 22: Connection timed out")
     pids = os.environ.get("FAKE_SSH_FORWARD_PIDS")
     if pids:
         with open(pids, "a", encoding="ascii") as out:

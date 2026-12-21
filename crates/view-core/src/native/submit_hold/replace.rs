@@ -274,6 +274,22 @@ pub(crate) fn hold_for_restart(model: &mut Model, drop: bool) -> Vec<Effect> {
     effects
 }
 
+/// Arms [`BOUND`] afresh on a replacement hold standing, so it outlasts
+/// another attempt to reach the replacement, and arms nothing where no
+/// replacement hold stands. The bound armed before is spent.
+#[must_use]
+pub fn rearm_replacement(model: &mut Model) -> Vec<Effect> {
+    let hold = &mut model.submit_hold;
+    if !hold.holds_replacement() {
+        return Vec::new();
+    }
+    hold.generation = hold.generation.wrapping_add(1);
+    vec![Effect::ScheduleSubmitHold {
+        after: BOUND,
+        generation: hold.generation,
+    }]
+}
+
 /// Keeps `input`, held while view waited for an editor to leave, behind
 /// what a replacement hold keeps, so it is released, or dropped, with it.
 /// Hands it back where no replacement hold stands.
@@ -458,6 +474,39 @@ mod tests {
             Effect::ScheduleSubmitHold { after, .. } => Some(*after),
             _ => None,
         })
+    }
+
+    /// A hold re-armed while view tries the replacement again outlives the
+    /// bound armed before it, and keeps every key for the replacement.
+    #[test]
+    fn a_rearmed_replacement_hold_outlives_its_first_bound() {
+        let mut model = normal_mode();
+        let submitted = submit(&mut model, "restart");
+        let first = submitted.iter().find_map(|effect| match effect {
+            Effect::ScheduleSubmitHold { generation, .. } => Some(*generation),
+            _ => None,
+        });
+        assert!(first.is_some(), "the line armed no bound");
+        let first = first.unwrap_or_default();
+        assert!(inputs(&type_keys(&mut model, &TYPED[..3])).is_empty());
+        let rearmed = rearm_replacement(&mut model);
+        assert_eq!(bound_of(&rearmed), Some(BOUND));
+        let spent = crate::update::update(&mut model, Msg::SubmitHoldExpired { generation: first });
+        assert!(
+            inputs(&spent).is_empty(),
+            "the spent bound released {spent:?}"
+        );
+        assert!(
+            model.submit_hold.holds_replacement(),
+            "the spent bound ended the hold"
+        );
+        assert!(inputs(&type_keys(&mut model, &TYPED[3..])).is_empty());
+        let _ = replace_engine(&mut model);
+        assert_eq!(inputs(&enter(&mut model)), TYPED);
+        assert!(
+            rearm_replacement(&mut model).is_empty(),
+            "a bound was armed with no hold standing"
+        );
     }
 
     #[test]
