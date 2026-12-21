@@ -129,16 +129,18 @@ jobs:
           nvim --version | head -1 | grep -F "${ENGINE_PIN#v}"
 
       # the media tile's live tests (crates/view/tests/media_pane.rs) play
-      # through libmpv and make their fixtures with ffmpeg, and the picture
-      # tests behind tmux need tmux and the xterm-kitty terminfo entry. Each
-      # skips on a host without them; the VIEW_*_TEST_REQUIRE switches,
-      # exported below on this leg alone, turn those skips into failures
-      - name: Install libmpv, ffmpeg, tmux and the kitty terminfo (linux)
+      # through libmpv and make their fixtures with ffmpeg, the picture
+      # tests behind tmux need tmux and the xterm-kitty terminfo entry, and
+      # the far search's rg tests need rg. Each skips on a host without
+      # them; the VIEW_*_TEST_REQUIRE switches, exported below on this leg
+      # alone, turn those skips into failures
+      - name: Install libmpv, ffmpeg, tmux, the kitty terminfo and ripgrep (linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libmpv2 ffmpeg tmux kitty-terminfo
+          sudo apt-get install -y libmpv2 ffmpeg tmux kitty-terminfo ripgrep
           infocmp xterm-kitty >/dev/null
+          command -v rg
 
       # the terminfo test runs nvim inside `unshare -rm`, which an AppArmor
       # policy restricting unprivileged user namespaces refuses
@@ -201,6 +203,7 @@ jobs:
             export VIEW_TMUX_TEST_REQUIRE=1
             export VIEW_TERMINFO_TEST_REQUIRE=1
             export VIEW_BROWSER_TEST_REQUIRE_CHROME=1
+            export VIEW_RG_TEST_REQUIRE=1
           fi
           task ci
 

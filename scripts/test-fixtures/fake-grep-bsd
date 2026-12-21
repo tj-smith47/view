@@ -1,0 +1,82 @@
+#!/bin/sh
+# A stand-in for the BSD grep a Mac has, as far as its --exclude and
+# --exclude-dir rules go. BSD grep matches each pattern with fnmatch and no
+# flags, so `*` and `?` match a `/` as well: a file's pattern against its
+# whole path and its base name, a folder's against its whole path and its
+# name. A `case` pattern matches the same way. The search of each file kept
+# is handed to the host's grep, linked beside this script as host-grep.
+set -f
+files=
+dirs=
+roots=
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1
+  shift
+  n=$((n - 1))
+  case $a in
+    (--exclude=*) files="$files ${a#--exclude=}" ;;
+    (--exclude-dir=*) dirs="$dirs ${a#--exclude-dir=}" ;;
+    (-r) ;;
+    (--)
+      while [ "$n" -gt 0 ]; do
+        roots="$roots $1"
+        shift
+        n=$((n - 1))
+      done
+      ;;
+    (*) set -- "$@" "$a" ;;
+  esac
+done
+
+# true where any of the patterns after the first two arguments matches
+# either of them
+excluded() {
+  p=$1
+  b=$2
+  shift 2
+  for pat in "$@"; do
+    # case reads $pat as the pattern it holds
+    # shellcheck disable=SC2254
+    case $p in ($pat) return 0 ;; esac
+    # case reads $pat as the pattern it holds
+    # shellcheck disable=SC2254
+    case $b in ($pat) return 0 ;; esac
+  done
+  return 1
+}
+
+status=1
+walk() {
+  d=$1
+  shift
+  set +f
+  for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+    set -f
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    if [ -d "$e" ]; then
+      # the callee reads each pattern of the list as a word of its own
+      # shellcheck disable=SC2086
+      excluded "$e" "${e##*/}" $dirs || walk "$e" "$@"
+      continue
+    fi
+    # the callee reads each pattern of the list as a word of its own
+    # shellcheck disable=SC2086
+    excluded "$e" "${e##*/}" $files && continue
+    host-grep -H "$@" -- "$e"
+    code=$?
+    case $code in
+      (0) status=0 ;;
+      (1) ;;
+      (*) [ "$status" = 0 ] || status=$code ;;
+    esac
+  done
+  set -f
+}
+
+for r in $roots; do
+  # the callee reads each pattern of the list as a word of its own
+  # shellcheck disable=SC2086
+  excluded "$r" "$r" $dirs || walk "$r" "$@"
+done
+exit "$status"

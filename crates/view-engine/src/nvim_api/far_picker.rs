@@ -225,8 +225,11 @@ local function grep()
   if over then
     return
   end
+  -- BSD grep matches these against the whole `./` path as well, where a
+  -- `*` matches a `/` too, so a pattern has to refuse the `/` after a
+  -- leading dot or it leaves out every file
   if not run({ 'grep', '-r', '-n', '-I', '-F', '--null',
-    '--exclude=.*', '--exclude-dir=.?*', '-e', needle, '--', '.' },
+    '--exclude=.[!/]*', '--exclude-dir=.[!/]*', '-e', needle, '--', '.' },
     done('grep')) then
     finish(tried)
   end

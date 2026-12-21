@@ -387,7 +387,7 @@ mod private {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
     /// A fresh directory under the build tree's isolated root.
@@ -444,7 +444,10 @@ mod tests {
     #[test]
     fn a_directory_another_user_may_write_to_is_refused() {
         let dir = scratch("open");
-        std::fs::create_dir_all(&dir).unwrap();
+        // made as a launch makes it: one made plainly inherits the build
+        // tree's entries, and a hosted runner's drive lets every signed-in
+        // user write there, which is refused before the entry this test adds
+        private::ensure(&dir).unwrap();
         // S-1-1-0 is Everyone, under whatever name the host's language
         // gives it
         icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)M"]);
@@ -581,7 +584,16 @@ mod tests {
         let refused = keep(&EngineConfig::default(), &body).inspect(|path| {
             let _ = std::fs::remove_file(path);
         });
-        let said = refused.unwrap_err().to_string();
+        let exe = std::env::current_exe();
+        let said = match refused {
+            Err(err) => err.to_string(),
+            Ok(path) => panic!(
+                "a test binary kept {}; this binary is {exe:?}, judged a test \
+                 binary: {}, and the state directory read is {own:?}",
+                path.display(),
+                exe.as_deref().is_ok_and(is_test_binary),
+            ),
+        };
         assert!(said.contains("with_isolated_sockets(true)"), "{said}");
         assert!(
             said.contains("this account's own state directory"),

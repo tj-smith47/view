@@ -3,11 +3,15 @@
 //! and none, and the preview of a file no buffer holds. The chunks are the
 //! same text whichever host runs them.
 //!
-//! What a real far host can do that this stand-in cannot: run a BSD
-//! `grep` or an old git, or answer across a link slow enough to stretch
-//! the batches. A host without `rg`, without git, or without any of the
-//! three is reproduced by emptying the editor's `PATH` down to a scratch
-//! directory of links.
+//! What a real far host can do that this stand-in cannot: run an old git,
+//! or answer across a link slow enough to stretch the batches. A BSD
+//! `grep`'s way of matching what it leaves out is reproduced by a fixture
+//! in front of the host's own. A host without `rg`, without git, or
+//! without any of the three is reproduced by emptying the editor's `PATH`
+//! down to a scratch directory of links.
+//!
+//! The tests of the `rg` search skip where this host has no `rg`, unless
+//! `VIEW_RG_TEST_REQUIRE` is set, as on the CI leg that installs it.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -26,6 +30,10 @@ use view_test_support::ScratchDir;
 
 /// The base of the wait for an answer to come back.
 const WAIT: Duration = Duration::from_secs(20);
+
+/// Set on a host that runs the `rg` tests, where a skip would hide them
+/// never running.
+const REQUIRE_RG: &str = "VIEW_RG_TEST_REQUIRE";
 
 /// A spawned editor with its pump running, ended on drop.
 struct Live {
@@ -163,10 +171,41 @@ fn root_str(root: &Path) -> &str {
 
 /// Where this host's `name` lives, read off the test's own `PATH`.
 fn host_program(name: &str) -> PathBuf {
+    find_program(name).unwrap_or_else(|| panic!("{name} is on this host's PATH"))
+}
+
+/// The first file named `name` on this host's `PATH`.
+fn find_program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("{name} is on this host's PATH"))
+}
+
+/// Where this host's `rg` lives, or `None`, printing why, on a host with
+/// none. Where [`REQUIRE_RG`] is set a missing one fails the test.
+fn host_rg() -> Option<PathBuf> {
+    let found = find_program("rg");
+    if found.is_none() {
+        let missing = "no rg on this host, so the rg search is not run";
+        assert!(
+            std::env::var_os(REQUIRE_RG).is_none(),
+            "{missing}, and {REQUIRE_RG} says this host runs it"
+        );
+        eprintln!("skipped: {missing}");
+    }
+    found
+}
+
+/// The programs a search is run with in turn: `rg` where this host has
+/// one, then git and grep.
+fn each_program() -> Vec<(u64, &'static str, PathBuf)> {
+    let rg = host_rg().map(|rg| (1, "rg", rg));
+    rg.into_iter()
+        .chain([
+            (2, "git", host_program("git")),
+            (3, "grep", host_program("grep")),
+        ])
+        .collect()
 }
 
 /// A directory holding a link per `(name, target)`, to stand as the whole
@@ -252,10 +291,13 @@ fn tree(root: &Path) {
 
 #[test]
 fn rg_finds_the_literal_text_and_leaves_hidden_and_ignored_files_out() {
+    let Some(rg) = host_rg() else {
+        return;
+    };
     let scratch = ScratchDir::new("far-grep-rg").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
-    let path = bin(scratch.path(), &[("rg", host_program("rg"))]);
+    let path = bin(scratch.path(), &[("rg", rg)]);
     let live = live();
     live.path_only(&path);
     live.engine
@@ -464,6 +506,36 @@ fn a_git_that_fails_is_answered_by_grep() {
     );
 }
 
+/// The BSD grep a Mac far host has matches what it leaves out against the
+/// whole path, `./` included, where `*` matches a `/` too, and still finds
+/// every file but the hidden ones.
+#[test]
+fn grep_leaves_out_hidden_files_alone_where_it_matches_as_bsd_grep_does() {
+    let scratch = ScratchDir::new("far-grep-bsd").unwrap();
+    let root = scratch.path().join("repo");
+    tree(&root);
+    write(&root, ".hidden.txt", "needle\n");
+    write(&root, "src/.cache/c.txt", "needle\n");
+    let path = bin(
+        scratch.path(),
+        &[
+            ("grep", fixture("fake-grep-bsd")),
+            ("host-grep", host_program("grep")),
+        ],
+    );
+    let live = live();
+    live.path_only(&path);
+    live.engine
+        .handle
+        .far_grep(1, root_str(&root), "needle")
+        .unwrap();
+    let found = live.search(1);
+    assert_eq!(found.failure, None);
+    let expected =
+        [("ignored.txt", 1), ("notes.txt", 3), ("src/main.rs", 2)].map(|(p, l)| (p.to_owned(), l));
+    assert_eq!(sites(&found.items), expected);
+}
+
 /// An rg that fails with no match reports the failure, its code and what
 /// it wrote to its error output, and never reads as an empty result.
 #[test]
@@ -499,10 +571,10 @@ fn a_name_holding_a_newline_gives_no_match_in_a_wrong_file() {
     tree(&root);
     write(&root, "odd\nnotes.txt", "needle\n");
     let live = live();
-    for (generation, program) in [(1, "rg"), (2, "git"), (3, "grep")] {
+    for (generation, program, host) in each_program() {
         let dir = scratch.path().join(program);
         std::fs::create_dir_all(&dir).unwrap();
-        std::os::unix::fs::symlink(host_program(program), dir.join(program)).unwrap();
+        std::os::unix::fs::symlink(host, dir.join(program)).unwrap();
         live.path_only(&dir);
         live.engine
             .handle
@@ -532,10 +604,10 @@ fn the_text_is_searched_for_as_written() {
     write(&root, "a.txt", &format!("before\n{needle}\n"));
     git(&root, &["init", "-q"]);
     let live = live();
-    for (generation, program) in [(1, "rg"), (2, "git"), (3, "grep")] {
+    for (generation, program, host) in each_program() {
         let dir = scratch.path().join(program);
         std::fs::create_dir_all(&dir).unwrap();
-        std::os::unix::fs::symlink(host_program(program), dir.join(program)).unwrap();
+        std::os::unix::fs::symlink(host, dir.join(program)).unwrap();
         live.path_only(&dir);
         live.engine
             .handle
@@ -753,13 +825,16 @@ fn the_far_preview_reads_its_window_and_nothing_of_a_folder() {
 /// in, whatever `:cd` has run since, and search the folder holding it.
 #[test]
 fn a_search_root_resolves_as_the_listing_does_and_a_missing_one_says_so() {
+    let Some(rg) = host_rg() else {
+        return;
+    };
     let scratch = ScratchDir::new("far-grep-roots").unwrap();
     let login = scratch.path().join("login");
     let root = login.join("repo");
     tree(&root);
     let elsewhere = scratch.path().join("elsewhere");
     write(&elsewhere.join("repo"), "wrong.txt", "needle\n");
-    let path = bin(scratch.path(), &[("rg", host_program("rg"))]);
+    let path = bin(scratch.path(), &[("rg", rg)]);
     let live = live();
     live.path_only(&path);
     live.lua(
