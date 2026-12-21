@@ -692,6 +692,263 @@ fn every_evidence_upload_reads_the_dump_directory() {
     assert!(uploads > 0, "the walk found no upload in ci.yml");
 }
 
+/// The variable that stands the window-zoom cells down in a `task ci` run,
+/// and the one that makes them run, as the binary names them.
+const ZOOM_OWN_STEP: &str = "VIEW_ZOOM_TEST_OWN_STEP";
+const ZOOM_REQUIRE: &str = "VIEW_ZOOM_TEST_REQUIRE";
+
+/// The `Taskfile.yml` target that runs the zoom cells on their own, and the
+/// two lines of a CI step that runs it whatever the suite before it did.
+const ZOOM_TARGET: &str = "test:zoom";
+const ZOOM_STEP_IF: &str = "if: ${{ !cancelled() }}";
+const ZOOM_STEP_RUN: &str = "run: task test:zoom";
+
+/// The steps of one job's text, each from its `- ` line to the next.
+fn job_steps(job: &str) -> Vec<&str> {
+    job.split("\n      - ").skip(1).collect()
+}
+
+/// Whether a step carries `line` as one of its own lines, exactly.
+fn step_has_line(step: &str, line: &str) -> bool {
+    step.lines().any(|own| own.trim() == line)
+}
+
+/// The jobs of `ci` that name [`ZOOM_OWN_STEP`] anywhere (a shell export,
+/// a step or job `env:` key, or a workflow `env:` key above `jobs:`) and
+/// carry no step that runs [`ZOOM_TARGET`] under exactly [`ZOOM_STEP_IF`]
+/// with nothing after the target, each named.
+fn zoom_cells_stood_down_and_never_run(ci: &str) -> Vec<String> {
+    let workflow_wide = ci
+        .split("\njobs:\n")
+        .next()
+        .is_some_and(|head| head.contains(ZOOM_OWN_STEP));
+    ci_jobs(ci)
+        .into_iter()
+        .filter(|(_, text)| workflow_wide || text.contains(ZOOM_OWN_STEP))
+        .filter(|(_, text)| {
+            !job_steps(text)
+                .into_iter()
+                .any(|step| step_has_line(step, ZOOM_STEP_IF) && step_has_line(step, ZOOM_STEP_RUN))
+        })
+        .map(|(job, _)| job.to_owned())
+        .collect()
+}
+
+/// What the [`ZOOM_TARGET`] body in `taskfile` lacks or carries that it
+/// must not, each named: the require variable, the zoom binary run from
+/// the workspace build, a thread count with nothing after it, and no
+/// `VIEW_ZOOM_MATRIX`, which would run the whole population.
+fn zoom_target_faults(taskfile: &str) -> Vec<&'static str> {
+    let header = format!("\n  {ZOOM_TARGET}:\n");
+    let Some(at) = taskfile.find(&header).map(|at| at + header.len()) else {
+        return vec!["no test:zoom target"];
+    };
+    let body: String = taskfile[at..]
+        .lines()
+        .take_while(|line| line.is_empty() || line.starts_with("    "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let cmd = body
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("cmd: "))
+        .unwrap_or_default();
+    let threads = cmd
+        .rsplit_once(" -- --test-threads=")
+        .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let mut faults = Vec::new();
+    if !body.contains(&format!("{ZOOM_REQUIRE}: \"1\"")) {
+        faults.push("no VIEW_ZOOM_TEST_REQUIRE");
+    }
+    if !cmd.contains("cargo test --workspace --test window_zoom_matrix_live ") {
+        faults.push("no workspace run of the zoom binary");
+    }
+    if !threads {
+        faults.push("no --test-threads=N ending the command");
+    }
+    if body.contains("VIEW_ZOOM_MATRIX") {
+        faults.push("VIEW_ZOOM_MATRIX set");
+    }
+    faults
+}
+
+/// A CI job that stands the window-zoom cells down in its suite runs them
+/// in a step of its own, whatever the suite did, so moving, narrowing or
+/// dropping that step loses no cell on a push without failing here.
+#[test]
+fn every_job_standing_the_zoom_cells_down_runs_them() {
+    let root = repo_root();
+    let binary =
+        std::fs::read_to_string(root.join("crates/view-oracle/tests/window_zoom_matrix_live.rs"))
+            .unwrap();
+    for name in [ZOOM_OWN_STEP, ZOOM_REQUIRE] {
+        assert!(
+            binary.contains(&format!("\"{name}\"")),
+            "the zoom binary no longer reads {name}"
+        );
+    }
+    let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    assert!(
+        ci.contains(ZOOM_OWN_STEP),
+        "ci.yml no longer stands the zoom cells down"
+    );
+    let missing = zoom_cells_stood_down_and_never_run(&ci);
+    assert!(
+        missing.is_empty(),
+        "these jobs name {ZOOM_OWN_STEP} and have no step with `{ZOOM_STEP_IF}` \
+         and `{ZOOM_STEP_RUN}`: {missing:?}"
+    );
+    let taskfile = std::fs::read_to_string(root.join("Taskfile.yml")).unwrap();
+    let faults = zoom_target_faults(&taskfile);
+    assert!(
+        faults.is_empty(),
+        "Taskfile.yml's {ZOOM_TARGET}: {faults:?}"
+    );
+}
+
+const ZOOM_SUITE: &str =
+    "name: CI\n\njobs:\n  ci:\n    steps:\n      - name: Run CI suite\n        \
+     run: |\n          export VIEW_ZOOM_TEST_OWN_STEP=1\n          task ci\n";
+
+/// The zoom step as `ci.yml` writes it, with `if` set to `cond`.
+fn zoom_step(cond: &str) -> String {
+    format!(
+        "      - name: Run the window-zoom cells\n        {cond}\n        run: task test:zoom\n"
+    )
+}
+
+#[test]
+fn the_zoom_walk_passes_a_job_that_runs_the_cells_in_their_own_step() {
+    let good = format!("{ZOOM_SUITE}\n{}", zoom_step("if: ${{ !cancelled() }}"));
+    assert!(zoom_cells_stood_down_and_never_run(&good).is_empty());
+}
+
+#[test]
+fn the_zoom_walk_names_a_job_whose_step_is_gone() {
+    assert_eq!(zoom_cells_stood_down_and_never_run(ZOOM_SUITE), ["ci"]);
+}
+
+#[test]
+fn the_zoom_walk_names_a_job_whose_step_runs_on_one_system() {
+    let narrowed = format!(
+        "{ZOOM_SUITE}\n{}",
+        zoom_step("if: ${{ !cancelled() && runner.os == 'Linux' }}")
+    );
+    assert_eq!(zoom_cells_stood_down_and_never_run(&narrowed), ["ci"]);
+}
+
+#[test]
+fn the_zoom_walk_names_a_job_whose_step_never_runs() {
+    let off = format!("{ZOOM_SUITE}\n{}", zoom_step("if: false"));
+    assert_eq!(zoom_cells_stood_down_and_never_run(&off), ["ci"]);
+}
+
+#[test]
+fn the_zoom_walk_names_a_job_standing_the_cells_down_in_its_env() {
+    let job_env = "name: CI\n\njobs:\n  ci:\n    env:\n      VIEW_ZOOM_TEST_OWN_STEP: 1\n    \
+         steps:\n      - name: Run CI suite\n        run: task ci\n";
+    assert_eq!(zoom_cells_stood_down_and_never_run(job_env), ["ci"]);
+    let workflow_env = "name: CI\n\nenv:\n  VIEW_ZOOM_TEST_OWN_STEP: \"1\"\n\njobs:\n  ci:\n    \
+         steps:\n      - name: Run CI suite\n        run: task ci\n";
+    assert_eq!(zoom_cells_stood_down_and_never_run(workflow_env), ["ci"]);
+}
+
+#[test]
+fn the_zoom_target_walk_names_each_fault() {
+    let good = "tasks:\n  test:zoom:\n    env:\n      VIEW_ZOOM_TEST_REQUIRE: \"1\"\n    \
+         cmd: bash scripts/hold-awake.sh cargo test --workspace --test window_zoom_matrix_live \
+         -- --test-threads=16\n\n  next:\n    cmd: VIEW_ZOOM_MATRIX=full true\n";
+    assert!(zoom_target_faults(good).is_empty());
+    assert_eq!(
+        zoom_target_faults(&good.replace("--test-threads=16", "--test-threads=16 s04::")),
+        ["no --test-threads=N ending the command"]
+    );
+    assert_eq!(
+        zoom_target_faults(&good.replace("--workspace", "-p view-oracle")),
+        ["no workspace run of the zoom binary"]
+    );
+    assert_eq!(
+        zoom_target_faults(
+            &good.replace("VIEW_ZOOM_TEST_REQUIRE: \"1\"", "VIEW_ZOOM_MATRIX: full")
+        ),
+        ["no VIEW_ZOOM_TEST_REQUIRE", "VIEW_ZOOM_MATRIX set"]
+    );
+    assert_eq!(zoom_target_faults("tasks:\n"), ["no test:zoom target"]);
+}
+
+/// The step that clears the editors' per-run folders before anything in
+/// the job starts one, as `ci.yml` writes its `run` line.
+const VIEW_RUN_CLEAR: &str = "run: rm -rf target/view-run";
+
+/// The jobs of `ci` that restore `Swatinem/rust-cache` and run `task ci` or
+/// a `task test` target with no [`VIEW_RUN_CLEAR`] step before the first
+/// such step, each named.
+fn cached_jobs_keeping_view_run(ci: &str) -> Vec<String> {
+    let runs_suite = |step: &str| {
+        step.lines().any(|line| {
+            let line = line.trim();
+            let cmd = line.strip_prefix("run: ").unwrap_or(line);
+            cmd == "task ci"
+                || cmd.starts_with("task ci ")
+                || cmd == "task test"
+                || cmd.starts_with("task test ")
+                || cmd.starts_with("task test:")
+        })
+    };
+    ci_jobs(ci)
+        .into_iter()
+        .filter(|(_, text)| text.contains("uses: Swatinem/rust-cache@"))
+        .filter_map(|(job, text)| {
+            let steps = job_steps(text);
+            let first = steps.iter().position(|step| runs_suite(step))?;
+            let cleared = steps[..first]
+                .iter()
+                .any(|step| step_has_line(step, VIEW_RUN_CLEAR));
+            (!cleared).then(|| job.to_owned())
+        })
+        .collect()
+}
+
+/// `target/view-run` holds per-run folders an editor refuses once another
+/// user may write to them, and a Windows cache restore brings them back
+/// that way, so every cached job clears it before its suite starts one.
+#[test]
+fn every_cached_suite_job_clears_the_per_run_folders_first() {
+    let ci = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+    assert!(
+        ci.contains(VIEW_RUN_CLEAR),
+        "ci.yml clears no per-run folder"
+    );
+    let missing = cached_jobs_keeping_view_run(&ci);
+    assert!(
+        missing.is_empty(),
+        "these jobs restore a rust-cache and run the suite with no `{VIEW_RUN_CLEAR}` \
+         step before it: {missing:?}"
+    );
+}
+
+#[test]
+fn the_per_run_walk_names_a_cached_job_that_clears_too_late_or_never() {
+    let cache = "      - uses: Swatinem/rust-cache@v2\n";
+    let clear = "      - name: Remove the per-run folders\n        run: rm -rf target/view-run\n";
+    let suite = "      - name: Run CI suite\n        run: |\n          task ci\n";
+    let zoom = "      - run: task test:zoom\n";
+    let job = |steps: &str| format!("name: CI\n\njobs:\n  ci:\n    steps:\n{steps}");
+    assert!(cached_jobs_keeping_view_run(&job(&format!("{cache}{clear}{suite}"))).is_empty());
+    assert_eq!(
+        cached_jobs_keeping_view_run(&job(&format!("{cache}{suite}"))),
+        ["ci"]
+    );
+    assert_eq!(
+        cached_jobs_keeping_view_run(&job(&format!("{cache}{suite}{clear}"))),
+        ["ci"]
+    );
+    assert_eq!(
+        cached_jobs_keeping_view_run(&job(&format!("{cache}{zoom}"))),
+        ["ci"]
+    );
+    assert!(cached_jobs_keeping_view_run(&job(suite)).is_empty());
+}
+
 /// The release stages no bundle without the adapter tarball, and every leg
 /// that asks the staged binary for its engine pin asks it for the adapter it
 /// ships with in the same arm, so the name the tarball is staged under and

@@ -143,6 +143,14 @@ tasks:
       RUST_TEST_THREADS: "32"
     cmd: bash scripts/hold-awake.sh cargo test -p view-oracle --test window_zoom_matrix_live -- {{.CLI_ARGS}}
 
+  test:zoom:
+    desc: The window-zoom cells on their own, sixteen threads (the CI leg's own step)
+    # the --workspace feature set the suite compiles, so this target reuses
+    # its build; each cell mostly waits on nvim, hence more threads than cores
+    env:
+      VIEW_ZOOM_TEST_REQUIRE: "1"
+    cmd: bash scripts/hold-awake.sh cargo test --workspace --test window_zoom_matrix_live -- --test-threads=16
+
   handoff:population:
     desc: "Every cell of the open hand-off population against bare nvim, where `task test` runs its cover set (about an hour on eight cores; VIEW_HANDOFF_POPULATION_RANGE=0..4500 task handoff:population for a slice)"
     env:

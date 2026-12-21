@@ -49,7 +49,8 @@ jobs:
 
       # every engine lands under $RUNNER_TEMP: lint:shell lints each .sh under
       # the tree, tracked or not, and the runtime scripts the engine ships
-      # would be linted (with CRLF line ends on Windows) if it were unpacked here
+      # would be linted (with CRLF line ends on Windows) if it were unpacked
+      # here
       - name: Install neovim (linux)
         if: runner.os == 'Linux'
         run: |
@@ -186,6 +187,13 @@ jobs:
           $pin = (Get-Content .engine-pin).Trim().TrimStart("v")
           if (-not ((nvim --version | Select-Object -First 1) -match [regex]::Escape($pin))) { exit 1 }
 
+      # target/view-run holds the editors' per-run folders. rust-cache saves
+      # it with the build, and tar keeps no Windows access lists, so a
+      # restored startup folder is one view refuses as writable by others.
+      - name: Remove the per-run folders a cache restored
+        shell: bash
+        run: rm -rf target/view-run
+
       # the comment-frame ratchet's base is the commit before this push
       # (github.event.before); a first push to a branch or a PR run carries
       # no such sha, so it falls back to the immediate parent.
@@ -205,7 +213,20 @@ jobs:
             export VIEW_BROWSER_TEST_REQUIRE_CHROME=1
             export VIEW_RG_TEST_REQUIRE=1
           fi
+          export VIEW_ZOOM_TEST_OWN_STEP=1
           task ci
+
+      # The zoom cells spend most of their time waiting on nvim, and the one
+      # thread per core `task ci` gives a binary left them close to an hour of
+      # the leg on four cores. Sixteen threads bring the binary down to its
+      # longest test with cores still to spare. Runs after a failed suite
+      # too, so a lint failure hides none of the cells. The binary is unix
+      # only, so on Windows both this step and the suite's stand-down are
+      # empty, and no system can run the suite without the cells.
+      - name: Run the window-zoom cells
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: task test:zoom
 
       # One host, not three: the sweep reads the same tracked text on every
       # runner, and it costs two minutes a leg.

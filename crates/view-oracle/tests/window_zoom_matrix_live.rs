@@ -102,6 +102,17 @@ const SHARE: u16 = 30;
 const QUIESCE_SILENCE: Duration = Duration::from_millis(200);
 const QUIESCE_DEADLINE: Duration = Duration::from_secs(10);
 
+/// Set where a later step of the same CI job runs this binary on its own,
+/// with more test threads than the host has cores: each cell spends most
+/// of its time waiting for nvim to fall silent, so the one thread per core
+/// a whole-workspace run gives it leaves the cores idle. The cells stand
+/// down here unless [`REQUIRE`] is set.
+const OWN_STEP: &str = "VIEW_ZOOM_TEST_OWN_STEP";
+
+/// Set by the step that runs this binary on its own, so its cells run
+/// whatever [`OWN_STEP`] says.
+const REQUIRE: &str = "VIEW_ZOOM_TEST_REQUIRE";
+
 const LAYOUT: &str = "luaeval(\"(function() \
     local o = { vim.o.cmdheight } \
     for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do \
@@ -3460,9 +3471,15 @@ fn run(setup_id: &str, shape_id: &str) {
     if chosen.is_empty() {
         // Most layouts draw no gated cell and some run no action at all, so
         // an empty choice here is ordinary; what has to hold is that the
-        // run as a whole chooses cells.
-        let unchosen = unchosen_population(only.as_deref());
+        // run as a whole chooses cells. The answer reads the environment
+        // alone and walks the whole population, so it is taken once.
+        static UNCHOSEN: OnceLock<Vec<String>> = OnceLock::new();
+        let unchosen = UNCHOSEN.get_or_init(|| unchosen_population(only.as_deref()));
         assert!(unchosen.is_empty(), "{}", unchosen.join("\n"));
+        return;
+    }
+    if std::env::var_os(OWN_STEP).is_some() && std::env::var_os(REQUIRE).is_none() {
+        eprintln!("skipped: {OWN_STEP} says a later step of this job runs these cells");
         return;
     }
     matrix_in(setup, shape, &chosen);
