@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::test_binary::is_test_binary;
 use crate::process::EngineConfig;
 
 /// The path of a file holding exactly `body`, written if no such file is
@@ -47,8 +48,9 @@ pub(super) fn keep(cfg: &EngineConfig, body: &str) -> io::Result<PathBuf> {
         let dir = root.join("view").join("startup");
         if own && std::env::current_exe().is_ok_and(|exe| is_test_binary(&exe)) {
             return Err(io::Error::other(format!(
-                "a test started an editor that would keep view's startup \
-                 file in {}, this account's own state directory: build its \
+                "this binary is named and placed like a test, and its \
+                 editor would keep view's startup file in {}, this \
+                 account's own state directory: build its \
                  config with `EngineConfig::isolated()` or \
                  `with_isolated_sockets(true)`, or point XDG_STATE_HOME at \
                  a scratch folder",
@@ -58,20 +60,6 @@ pub(super) fn keep(cfg: &EngineConfig, body: &str) -> io::Result<PathBuf> {
         dir
     };
     keep_in(&dir, body)
-}
-
-/// Whether `exe` is a test binary: one cargo built, named with a dash and
-/// sixteen hex digits in a folder named `deps`, or a doctest, which rustdoc
-/// names `rust_out`. No view a person installs is named either way.
-fn is_test_binary(exe: &Path) -> bool {
-    let stem = exe.file_stem().and_then(|stem| stem.to_str());
-    let hashed = stem
-        .and_then(|stem| stem.rsplit_once('-'))
-        .is_some_and(|(_, hash)| {
-            hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        });
-    let in_deps = exe.parent().and_then(Path::file_name) == Some("deps".as_ref());
-    (hashed && in_deps) || stem == Some("rust_out")
 }
 
 /// The directory view's per-user state goes under, by the rule the view
@@ -487,34 +475,6 @@ mod tests {
             "{said}"
         );
         let _ = std::fs::remove_file(dir);
-    }
-
-    /// Cargo's and rustdoc's names for a test binary are told from every
-    /// name a person's view has.
-    #[test]
-    fn a_test_binary_is_told_by_its_name_and_its_folder() {
-        for (exe, test) in [
-            (r"C:\src\target\debug\deps\view-0123456789abcdef.exe", true),
-            (
-                r"C:\src\target\debug\deps\bridge_live-0123456789ABCDEF.exe",
-                true,
-            ),
-            ("/tmp/rustdoctestXyZ/rust_out", true),
-            (
-                r"C:\Users\a\AppData\Local\Temp\rustdoctestXyZ\rust_out.exe",
-                true,
-            ),
-            (r"C:\src\target\debug\view.exe", false),
-            (r"C:\tools\deps\view.exe", false),
-            (r"C:\tools\deps\view-nightly.exe", false),
-            (r"C:\tools\bin\view-0123456789abcdef.exe", false),
-        ] {
-            assert_eq!(
-                is_test_binary(Path::new(&exe.replace('\\', "/"))),
-                test,
-                "{exe}"
-            );
-        }
     }
 
     /// The state directory is the account's own unless a variable moved it:

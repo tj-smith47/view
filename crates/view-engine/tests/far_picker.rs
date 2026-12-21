@@ -294,7 +294,7 @@ fn rg_finds_the_literal_text_and_leaves_hidden_and_ignored_files_out() {
     let Some(rg) = host_rg() else {
         return;
     };
-    let scratch = ScratchDir::new("far-grep-rg").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-rg").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
     let path = bin(scratch.path(), &[("rg", rg)]);
@@ -317,7 +317,7 @@ fn rg_finds_the_literal_text_and_leaves_hidden_and_ignored_files_out() {
 
 #[test]
 fn without_rg_git_searches_a_work_tree_tracked_and_untracked_leaving_hidden_files_out() {
-    let scratch = ScratchDir::new("far-grep-git").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-git").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
     let path = bin(scratch.path(), &[("git", host_program("git"))]);
@@ -340,7 +340,7 @@ fn without_rg_git_searches_a_work_tree_tracked_and_untracked_leaving_hidden_file
 /// and that question reads the index where `git grep --untracked` does not.
 #[test]
 fn a_git_search_runs_no_program_the_repository_config_names() {
-    let scratch = ScratchDir::new("far-grep-fsmonitor").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-fsmonitor").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
     let hook = format!("sh '{}'", fixture("fsmonitor-marker").display());
@@ -378,7 +378,7 @@ fn a_git_search_runs_no_program_the_repository_config_names() {
 
 #[test]
 fn without_rg_or_a_work_tree_grep_searches_everything_but_hidden_files() {
-    let scratch = ScratchDir::new("far-grep-grep").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-grep").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
     // git is on the path, and the root holds a `.git` folder that is no
@@ -418,7 +418,7 @@ fn without_rg_or_a_work_tree_grep_searches_everything_but_hidden_files() {
 /// the files are still there to search, so the search falls back to grep.
 #[test]
 fn a_root_inside_a_folder_git_ignores_is_searched_with_grep() {
-    let scratch = ScratchDir::new("far-grep-ignored").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-ignored").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
     write(&root, "build/out/log.txt", "x\nneedle\n");
@@ -447,7 +447,7 @@ fn a_root_inside_a_folder_git_ignores_is_searched_with_grep() {
 
 #[test]
 fn a_host_with_none_of_the_three_programs_says_so() {
-    let scratch = ScratchDir::new("far-grep-none").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-none").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     let path = bin(scratch.path(), &[]);
@@ -481,7 +481,7 @@ fn a_host_with_none_of_the_three_programs_says_so() {
 /// exit 129, and grep searches in its place.
 #[test]
 fn a_git_that_fails_is_answered_by_grep() {
-    let scratch = ScratchDir::new("far-grep-old-git").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-old-git").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
     let path = bin(
@@ -511,7 +511,7 @@ fn a_git_that_fails_is_answered_by_grep() {
 /// every file but the hidden ones.
 #[test]
 fn grep_leaves_out_hidden_files_alone_where_it_matches_as_bsd_grep_does() {
-    let scratch = ScratchDir::new("far-grep-bsd").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-bsd").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
     write(&root, ".hidden.txt", "needle\n");
@@ -540,7 +540,7 @@ fn grep_leaves_out_hidden_files_alone_where_it_matches_as_bsd_grep_does() {
 /// it wrote to its error output, and never reads as an empty result.
 #[test]
 fn an_rg_that_fails_with_no_match_reports_its_error() {
-    let scratch = ScratchDir::new("far-grep-rg-error").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-rg-error").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     let path = bin(scratch.path(), &[("rg", fixture("fake-rg-error"))]);
@@ -566,7 +566,7 @@ fn an_rg_that_fails_with_no_match_reports_its_error() {
 /// and neither half is offered as a match in a file of the wrong name.
 #[test]
 fn a_name_holding_a_newline_gives_no_match_in_a_wrong_file() {
-    let scratch = ScratchDir::new("far-grep-newline").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-newline").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
     write(&root, "odd\nnotes.txt", "needle\n");
@@ -599,7 +599,7 @@ fn a_name_holding_a_newline_gives_no_match_in_a_wrong_file() {
 #[test]
 fn the_text_is_searched_for_as_written() {
     let needle = "-e '$(touch pwned)\"; x";
-    let scratch = ScratchDir::new("far-grep-literal").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-literal").unwrap();
     let root = scratch.path().join("repo");
     write(&root, "a.txt", &format!("before\n{needle}\n"));
     git(&root, &["init", "-q"]);
@@ -625,7 +625,7 @@ fn the_text_is_searched_for_as_written() {
 #[test]
 fn a_burst_of_matches_comes_in_small_batches_and_none_is_held() {
     let _watchdog = view_test_support::watchdog();
-    let scratch = ScratchDir::new("far-grep-burst").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-burst").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     let dir = bin(
@@ -660,7 +660,7 @@ fn a_burst_of_matches_comes_in_small_batches_and_none_is_held() {
 #[test]
 fn a_search_ends_with_the_far_editor() {
     let _watchdog = view_test_support::watchdog();
-    let scratch = ScratchDir::new("far-grep-exit").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-exit").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     let dir = bin(
@@ -688,7 +688,7 @@ fn a_search_ends_with_the_far_editor() {
 #[test]
 fn a_second_client_leaves_the_first_ones_search_running() {
     let _watchdog = view_test_support::watchdog();
-    let scratch = ScratchDir::new("far-grep-two").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-two").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     let dir = bin(scratch.path(), &[("rg", fixture("fake-rg-endless"))]);
@@ -739,7 +739,7 @@ fn a_second_client_leaves_the_first_ones_search_running() {
 #[test]
 fn a_search_ends_at_its_cap_and_when_a_new_query_supersedes_it() {
     let _watchdog = view_test_support::watchdog();
-    let scratch = ScratchDir::new("far-grep-endless").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-endless").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     let dir = bin(scratch.path(), &[("rg", fixture("fake-rg-endless"))]);
@@ -777,7 +777,7 @@ fn a_search_ends_at_its_cap_and_when_a_new_query_supersedes_it() {
 
 #[test]
 fn the_far_preview_reads_its_window_and_nothing_of_a_folder() {
-    let scratch = ScratchDir::new("far-preview").unwrap();
+    let scratch = ScratchDir::resolved("far-preview").unwrap();
     let file = scratch.path().join("a.txt");
     let long = "ü".repeat(4000);
     let text: String = (1..=50)
@@ -828,7 +828,7 @@ fn a_search_root_resolves_as_the_listing_does_and_a_missing_one_says_so() {
     let Some(rg) = host_rg() else {
         return;
     };
-    let scratch = ScratchDir::new("far-grep-roots").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-roots").unwrap();
     let login = scratch.path().join("login");
     let root = login.join("repo");
     tree(&root);
@@ -871,7 +871,7 @@ fn a_search_root_resolves_as_the_listing_does_and_a_missing_one_says_so() {
 
 #[test]
 fn the_far_listing_gives_the_picker_its_files() {
-    let scratch = ScratchDir::new("far-picker-files").unwrap();
+    let scratch = ScratchDir::resolved("far-picker-files").unwrap();
     let root = scratch.path().join("repo");
     tree(&root);
     let live = live();
@@ -912,7 +912,7 @@ fn the_far_listing_gives_the_picker_its_files() {
 #[test]
 #[ignore = "a measurement: run with --ignored --nocapture"]
 fn the_far_editor_stall_for_a_search_at_its_cap() {
-    let scratch = ScratchDir::new("far-grep-stall").unwrap();
+    let scratch = ScratchDir::resolved("far-grep-stall").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     let dir = bin(scratch.path(), &[("rg", fixture("fake-rg-endless"))]);

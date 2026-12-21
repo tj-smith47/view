@@ -104,7 +104,9 @@ tasks:
     # a monotonic clock stops, so an unheld run reports durations nothing
     # produced. `crates/view-oracle/tests/macos_clock.rs` fails on a timed
     # harness in this file, or in a macOS workflow job, that skips it.
-    cmd: bash scripts/hold-awake.sh cargo test --workspace
+    # On CI every failing test binary is reported in one run, so a hosted
+    # run shows each platform's whole set of failures.
+    cmd: bash scripts/hold-awake.sh cargo test --workspace{{if env "CI"}} --no-fail-fast{{end}}
 
   test-arms:
     desc: Run the tests of the bench feature arms the matrix measures with (bench-no-speculate and its tapped combination)

@@ -10,6 +10,8 @@ use super::{COMBINED_PARSE_BYTES, SYNC_PARSE_BYTES};
 
 #[cfg(windows)]
 mod startup_file;
+#[cfg(any(windows, test))]
+mod test_binary;
 
 /// The most UTF-16 units Windows takes for one process's whole command
 /// line, the NUL that ends it included.

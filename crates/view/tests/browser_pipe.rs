@@ -1085,13 +1085,28 @@ mod cases {
     }
 
     fn a_profile_path_that_is_not_utf8_reaches_the_browser_whole() {
-        if !cfg!(target_os = "linux") {
-            // macOS file systems refuse a name that is not UTF-8
-            return;
-        }
         use std::os::unix::ffi::OsStrExt as _;
         let dir = ScratchDir::new("browser-pipe-bytes").unwrap();
         let root = dir.join(std::ffi::OsStr::from_bytes(b"view-\xff-state"));
+        match std::fs::create_dir(&root) {
+            Ok(()) => {}
+            // APFS refuses such a name, which another file system on a Mac
+            // may allow
+            Err(err) if err.raw_os_error() == Some(rustix::io::Errno::ILSEQ.raw_os_error()) => {
+                if cfg!(target_os = "linux") {
+                    panic!(
+                        "the hosted Linux leg is the one that runs this, and {} refuses the name: {err}",
+                        dir.display()
+                    );
+                }
+                println!(
+                    "skipped: the file system under {} refuses a name that is not UTF-8: {err}",
+                    dir.display()
+                );
+                return;
+            }
+            Err(err) => panic!("the name that is not UTF-8 could not be made: {err}"),
+        }
         let h = start_at(dir, root, "", false, RunAs::default());
         h.page(START);
         assert_eq!(

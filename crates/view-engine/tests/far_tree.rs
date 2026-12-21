@@ -260,7 +260,7 @@ fn fixture(name: &str) -> PathBuf {
 
 #[test]
 fn far_tree_lists_a_git_work_tree_without_ignored_files() {
-    let scratch = ScratchDir::new("far-tree-git").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-git").unwrap();
     let root = scratch.path();
     repo(root);
     write(root, ".gitignore");
@@ -291,7 +291,7 @@ fn far_tree_lists_a_git_work_tree_without_ignored_files() {
 /// repository's own `core.fsmonitor` names.
 #[test]
 fn far_git_runs_no_program_the_repository_config_names() {
-    let scratch = ScratchDir::new("far-tree-fsmonitor").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-fsmonitor").unwrap();
     let root = scratch.path();
     repo(root);
     write(root, "a.txt");
@@ -389,7 +389,7 @@ fn far_marks(live: &Live, generation: u64, root: &Path) -> Vec<(String, GitMark)
 /// repository's own config names, and the file keeps its mark.
 #[test]
 fn far_git_runs_no_clean_filter_the_repository_config_names() {
-    let scratch = ScratchDir::new("far-tree-clean").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-clean").unwrap();
     let root = scratch.path();
     repo(root);
     stage_through_filter(root, &[]);
@@ -423,7 +423,7 @@ fn far_git_runs_no_clean_filter_the_repository_config_names() {
 /// tree, a filter and an fsmonitor program, is read as no repository.
 #[test]
 fn a_far_root_shaped_like_a_bare_repository_is_no_repository() {
-    let scratch = ScratchDir::new("far-tree-bare").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-bare").unwrap();
     let root = scratch.path();
     git(root, &["init", "-q", "--bare", "."]);
     git(root, &["config", "core.bare", "false"]);
@@ -459,7 +459,7 @@ fn a_far_root_shaped_like_a_bare_repository_is_no_repository() {
 /// far status or listing of the repository holding it.
 #[test]
 fn far_git_runs_no_program_a_submodule_config_names() {
-    let scratch = ScratchDir::new("far-tree-submodule").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-submodule").unwrap();
     let source = scratch.path().join("source");
     let top = scratch.path().join("top");
     for dir in [&source, &top] {
@@ -510,7 +510,7 @@ fn far_git_runs_no_program_a_submodule_config_names() {
 /// status: Git LFS lives there.
 #[test]
 fn a_filter_the_far_global_config_names_still_runs() {
-    let scratch = ScratchDir::new("far-tree-global").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-global").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     repo(&root);
@@ -541,7 +541,7 @@ fn a_filter_the_far_global_config_names_still_runs() {
 
 #[test]
 fn far_tree_outside_git_stops_at_the_cap() {
-    let scratch = ScratchDir::new("far-tree-find").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-find").unwrap();
     let root = scratch.path();
     for i in 0..12 {
         write(root, &format!("sub/f{i:02}"));
@@ -568,7 +568,7 @@ fn far_tree_outside_git_stops_at_the_cap() {
 
 #[test]
 fn far_tree_status_reports_porcelain_v2() {
-    let scratch = ScratchDir::new("far-tree-status").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-status").unwrap();
     let root = scratch.path();
     repo(root);
     write(root, "a.txt");
@@ -610,7 +610,7 @@ fn far_tree_status_reports_porcelain_v2() {
 
 #[test]
 fn the_far_listing_never_blocks_typing() {
-    let scratch = ScratchDir::new("far-tree-typing").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-typing").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     // a git that answers nothing for seconds holds the listing open while
@@ -651,7 +651,7 @@ fn the_far_listing_never_blocks_typing() {
 
 #[test]
 fn far_listing_round_trips_spaces_and_non_ascii_names() {
-    let scratch = ScratchDir::new("far-tree-names").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-names").unwrap();
     let names = ["dir with space/naïve file.txt", "日本/語.rs", "plain"];
 
     let plain = scratch.path().join("plain");
@@ -702,7 +702,7 @@ fn far_listing_round_trips_spaces_and_non_ascii_names() {
 /// apart from an empty folder.
 #[test]
 fn a_missing_far_root_answers_that_it_is_missing() {
-    let scratch = ScratchDir::new("far-tree-missing").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-missing").unwrap();
     let gone = scratch.path().join("gone");
     let deeper = gone.join("deeper");
     let empty = scratch.path().join("empty");
@@ -762,7 +762,7 @@ fn a_missing_far_root_answers_that_it_is_missing() {
 /// `nvim newfile` opens a buffer for it there.
 #[test]
 fn a_new_file_in_a_folder_that_exists_lists_that_folder() {
-    let scratch = ScratchDir::new("far-tree-new-file").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-new-file").unwrap();
     let rel = scratch.path().join("rel");
     std::fs::create_dir_all(&rel).unwrap();
     repo(&rel);
@@ -806,7 +806,7 @@ fn a_new_file_in_a_folder_that_exists_lists_that_folder() {
 
 #[test]
 fn a_root_inside_a_folder_git_ignores_lists_what_it_holds() {
-    let scratch = ScratchDir::new("far-tree-ignored").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-ignored").unwrap();
     let repo_root = scratch.path().join("repo");
     std::fs::create_dir_all(&repo_root).unwrap();
     repo(&repo_root);
@@ -834,7 +834,7 @@ fn a_root_inside_a_folder_git_ignores_lists_what_it_holds() {
 
 #[test]
 fn a_far_host_without_git_lists_with_find() {
-    let scratch = ScratchDir::new("far-tree-nogit").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-nogit").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     repo(&root);
@@ -872,7 +872,7 @@ fn a_far_host_without_git_lists_with_find() {
 /// folder is the one listed.
 #[test]
 fn a_far_root_spelled_with_home_or_naming_a_file_lists_its_folder() {
-    let scratch = ScratchDir::new("far-tree-spelled").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-spelled").unwrap();
     let root = scratch.path().join("app");
     std::fs::create_dir_all(&root).unwrap();
     repo(&root);
@@ -976,7 +976,7 @@ fn git_dir_pairs(dir: &Path, prefix: &str) -> Vec<(String, bool)> {
 /// it is listed.
 #[test]
 fn a_subdirectory_root_lists_and_reports_paths_relative_to_itself() {
-    let scratch = ScratchDir::new("far-tree-subdir").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-subdir").unwrap();
     let repo_root = scratch.path();
     repo(repo_root);
     write(repo_root, "top.txt");
@@ -1032,7 +1032,7 @@ fn a_subdirectory_root_lists_and_reports_paths_relative_to_itself() {
 #[test]
 fn a_grandchild_holding_the_pipe_never_holds_the_answer() {
     let _watchdog = view_test_support::watchdog();
-    let scratch = ScratchDir::new("far-tree-orphan").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-orphan").unwrap();
     let path = bin(
         scratch.path(),
         &[
@@ -1087,7 +1087,7 @@ fn a_grandchild_holding_the_pipe_never_holds_the_answer() {
 /// is ended with it.
 fn ends_with_the_editor(name: &str, ask: impl Fn(&Live, &str)) {
     let _watchdog = view_test_support::watchdog();
-    let scratch = ScratchDir::new(name).unwrap();
+    let scratch = ScratchDir::resolved(name).unwrap();
     let root = scratch.path().join("root");
     std::fs::create_dir_all(&root).unwrap();
     let path = bin(
@@ -1142,7 +1142,7 @@ fn a_status_ends_with_the_far_editor() {
 #[test]
 fn an_endless_listing_answers_at_its_cap_and_is_ended() {
     let _watchdog = view_test_support::watchdog();
-    let scratch = ScratchDir::new("far-tree-endless").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-endless").unwrap();
     let root = scratch.path().join("root");
     std::fs::create_dir_all(&root).unwrap();
     let dir = bin(scratch.path(), &[("find", fixture("fake-find-endless"))]);
@@ -1172,7 +1172,7 @@ fn an_endless_listing_answers_at_its_cap_and_is_ended() {
 /// made of characters several bytes wide, come back whole in both modes.
 #[test]
 fn long_wide_names_split_across_reads_come_back_whole() {
-    let scratch = ScratchDir::new("far-tree-wide").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-wide").unwrap();
     let plain = scratch.path().join("plain");
     let tracked = scratch.path().join("tracked");
     let names: Vec<String> = (0..300)
@@ -1205,7 +1205,7 @@ fn long_wide_names_split_across_reads_come_back_whole() {
 #[test]
 fn a_wedged_program_answers_stopped_short_at_a_short_bound() {
     let _watchdog = view_test_support::watchdog();
-    let scratch = ScratchDir::new("far-tree-short").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-short").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     let path = bin(
@@ -1238,10 +1238,28 @@ fn a_wedged_program_answers_stopped_short_at_a_short_bound() {
 #[test]
 fn a_name_that_is_not_utf8_is_left_out_and_the_listing_says_so() {
     use std::os::unix::ffi::OsStrExt;
-    let scratch = ScratchDir::new("far-tree-bytes").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-bytes").unwrap();
     let root = scratch.path();
     write(root, "good.txt");
-    std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"bad\xff.txt")), "").unwrap();
+    match std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"bad\xff.txt")), "") {
+        Ok(()) => {}
+        // APFS refuses such a name, which another file system on a Mac
+        // far host may allow
+        Err(err) if err.raw_os_error() == Some(rustix::io::Errno::ILSEQ.raw_os_error()) => {
+            if cfg!(target_os = "linux") {
+                panic!(
+                    "the hosted Linux leg is the one that runs this, and {} refuses the name: {err}",
+                    root.display()
+                );
+            }
+            println!(
+                "skipped: the file system under {} refuses a name that is not UTF-8: {err}",
+                root.display()
+            );
+            return;
+        }
+        Err(err) => panic!("the name that is not UTF-8 could not be written: {err}"),
+    }
 
     let live = live();
     live.engine.handle.list_far_tree(1, root_str(root)).unwrap();
@@ -1258,7 +1276,7 @@ fn a_name_that_is_not_utf8_is_left_out_and_the_listing_says_so() {
 /// inside a submodule or a nested repository.
 #[test]
 fn the_far_listing_reads_like_the_local_scan_in_both_modes() {
-    let scratch = ScratchDir::new("far-tree-shapes").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-shapes").unwrap();
     let root = scratch.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     repo(&root);
@@ -1338,7 +1356,7 @@ fn the_far_listing_reads_like_the_local_scan_in_both_modes() {
 #[test]
 #[ignore = "a measurement: run with --ignored --nocapture"]
 fn the_far_editor_stall_for_a_listing_at_the_cap() {
-    let scratch = ScratchDir::new("far-tree-stall").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-stall").unwrap();
     let root = scratch.path().join("root");
     std::fs::create_dir_all(&root).unwrap();
     let dir = bin(scratch.path(), &[("find", fixture("fake-find-flood"))]);
@@ -1398,7 +1416,7 @@ fn the_far_editor_stall_for_a_listing_at_the_cap() {
 /// name.
 #[test]
 fn a_far_root_is_never_expanded() {
-    let scratch = ScratchDir::new("far-tree-literal").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-literal").unwrap();
     let dollar = scratch.path().join("$VIEW_FAR_ROOT_PROBE");
     write(&dollar, "inside.txt");
     let elsewhere = scratch.path().join("elsewhere");
@@ -1434,7 +1452,7 @@ fn the_editor_records_the_folder_it_started_in() {
 /// folder.
 #[test]
 fn a_relative_root_resolves_from_the_folder_the_editor_started_in() {
-    let scratch = ScratchDir::new("far-tree-relative").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-relative").unwrap();
     let login = scratch.path().join("login");
     let rel = login.join("rel");
     std::fs::create_dir_all(&rel).unwrap();
@@ -1503,7 +1521,7 @@ fn a_relative_root_resolves_from_the_folder_the_editor_started_in() {
 /// quote, a space and a backslash, and reaches the editor intact.
 #[test]
 fn an_empty_root_names_the_path_the_spawn_was_handed() {
-    let scratch = ScratchDir::new("far-tree-named").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-named").unwrap();
     let named = scratch.path().join("it's \"a\" sp\\ace");
     write(&named, "inside.txt");
     let file = named.join("inside.txt");
@@ -1548,7 +1566,7 @@ fn an_empty_root_names_the_path_the_spawn_was_handed() {
 /// root is taken from.
 #[test]
 fn the_start_folder_survives_a_config_that_changes_folder() {
-    let scratch = ScratchDir::new("far-tree-config-cd").unwrap();
+    let scratch = ScratchDir::resolved("far-tree-config-cd").unwrap();
     let init = scratch.path().join("init.vim");
     std::fs::write(&init, "cd /\n").unwrap();
     let live = live_with(
