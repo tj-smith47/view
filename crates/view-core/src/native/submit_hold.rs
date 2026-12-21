@@ -371,8 +371,9 @@ pub struct SubmitHold {
     /// may still show the cursor in the window left.
     pub(crate) leave_unflushed: bool,
     /// Whether the input being routed is input this hold kept and has let
-    /// go. It was typed behind a submitted line, so a question that line
-    /// raised is what it answers, painted yet or not.
+    /// go. It was typed behind a submitted line, so a question nvim relays
+    /// for that line is what it answers. A question of view's own refuses
+    /// it, since it was typed before that question's box was painted.
     pub(crate) releasing: bool,
     /// The line a command hold waits for nvim to report.
     armed_line: String,

@@ -8761,6 +8761,192 @@ fn input_a_hold_lets_go_answers_no_question_view_asks() {
     }
 }
 
+/// A model in normal mode holding the keys behind a typed `:View` line
+/// nvim has not yet reported, with each question view asks of its own
+/// opened over it.
+fn held_behind_a_view_line(question: &Question) -> Model {
+    let name = question.name;
+    let mut m = model();
+    m.engine.mode.current = "normal".to_string();
+    let line = if name == "agent permission" {
+        "View ai open"
+    } else {
+        "View none"
+    };
+    if name == "agent permission" {
+        m.ai_trusted = true;
+    }
+    let keys: Vec<String> = std::iter::once(":".to_string())
+        .chain(line.chars().map(String::from))
+        .chain(std::iter::once("<CR>".to_string()))
+        .collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let _ = typed(&mut m, &keys);
+    assert!(m.submit_hold.is_holding(), "{name}: the line arms a hold");
+    if name == "agent permission" {
+        let _ = update(
+            &mut m,
+            Msg::FeatureInvoke {
+                generation: None,
+                feature: "ai".to_string(),
+                verb: "open".to_string(),
+            },
+        );
+        let _ = update(&mut m, permission_requested_msg(7, everyday_options()));
+    } else {
+        (question.open)(&mut m);
+    }
+    assert!((question.still_open)(&m), "{name}: the question opens");
+    assert!(m.submit_hold.is_holding(), "{name}: the hold still stands");
+    m
+}
+
+/// A question view asks of its own, painted while the hold of the typed
+/// `:View` line that raised it still stands, takes the key a person types
+/// at its box, and the key typed before the box was painted answers
+/// nothing.
+#[test]
+fn a_key_typed_at_a_painted_question_answers_it_while_a_view_line_is_held() {
+    for question in &QUESTIONS[1..] {
+        let name = question.name;
+        let mut m = held_behind_a_view_line(question);
+        let early = update(&mut m, key(question.key));
+        assert!(
+            !(question.answered)(&m, &early),
+            "{name}: a key typed before the paint answered it: {early:?}"
+        );
+        m.note_frame_painted();
+        let answer = update(&mut m, key(question.key));
+        assert!(
+            (question.answered)(&m, &answer),
+            "{name}: the key at the painted box answered nothing: {answer:?}"
+        );
+        assert!(!m.submit_hold.is_holding(), "{name}: the hold ended");
+    }
+}
+
+/// The key typed before a question of view's own was painted, kept by the
+/// hold of a typed `:View` line and let go by the line's report after the
+/// paint, answers nothing, and the key typed at the box next does.
+#[test]
+fn a_key_held_from_before_the_paint_answers_no_question_on_the_lines_report() {
+    for question in &QUESTIONS[1..] {
+        let name = question.name;
+        let mut m = held_behind_a_view_line(question);
+        let early = update(&mut m, key(question.key));
+        m.note_frame_painted();
+        let line = if name == "agent permission" {
+            "View ai open"
+        } else {
+            "View none"
+        };
+        let released = update(
+            &mut m,
+            Msg::CommandLineRan {
+                line: line.to_string(),
+            },
+        );
+        assert!(!m.submit_hold.is_holding(), "{name}: the report ends it");
+        assert!(
+            !(question.answered)(&m, &[early, released.clone()].concat()),
+            "{name}: the held key answered it: {released:?}"
+        );
+        assert!((question.still_open)(&m), "{name}: {released:?}");
+        let answer = update(&mut m, key(question.key));
+        assert!((question.answered)(&m, &answer), "{name}: {answer:?}");
+    }
+}
+
+/// A painted question of view's own ends the hold of a typed `:View` line
+/// once a key answers it, so the line's report arriving after it ends no
+/// newer line's hold.
+#[test]
+fn a_view_lines_report_after_its_question_was_answered_ends_no_newer_hold() {
+    let question = &QUESTIONS[2];
+    let mut m = held_behind_a_view_line(question);
+    m.note_frame_painted();
+    let _ = update(&mut m, key(question.key));
+    assert!(!m.submit_hold.is_holding());
+    let keys: Vec<String> = std::iter::once(":".to_string())
+        .chain("View tree".chars().map(String::from))
+        .chain(["<CR>".to_string(), "j".to_string()])
+        .collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let _ = typed(&mut m, &keys);
+    assert!(m.submit_hold.is_holding(), "the newer line arms a hold");
+    let late = update(
+        &mut m,
+        Msg::CommandLineRan {
+            line: "View none".to_string(),
+        },
+    );
+    assert!(
+        m.submit_hold.is_holding(),
+        "the older line's report released the newer one's keys: {late:?}"
+    );
+}
+
+/// The key typed at a painted question of view's own answers it, and the
+/// different key held from before the paint, let go as the hold ends,
+/// answers nothing: a held `y` trusts no project once `n` is pressed, and
+/// a held `1` loses to the `2` pressed at the permission box.
+#[test]
+fn a_painted_question_takes_the_key_typed_at_it_over_a_different_held_key() {
+    let mut m = held_behind_a_view_line(&QUESTIONS[1]);
+    let early = update(&mut m, key("y"));
+    m.note_frame_painted();
+    let answer = update(&mut m, key("n"));
+    let effects = [early, answer].concat();
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::AiTrustSet { trusted: true, .. })),
+        "the held y trusted the project: {effects:?}"
+    );
+    assert!(!a_prompt_is_on_top(&m), "the n left the question open");
+    assert!(!m.submit_hold.is_holding(), "AI trust: the hold ended");
+
+    let mut m = held_behind_a_view_line(&QUESTIONS[3]);
+    let early = update(&mut m, key("1"));
+    m.note_frame_painted();
+    let answer = update(&mut m, key("2"));
+    let effects = [early, answer].concat();
+    let chosen: Vec<&str> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::AiTo {
+                command:
+                    AiCommand::AnswerPermission {
+                        outcome: PermissionOutcome::Selected { option_id },
+                        ..
+                    },
+                ..
+            } => Some(option_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chosen, ["allow-always"], "the held 1 chose an option");
+}
+
+/// A key typed at a painted question of view's own while the editor is
+/// being replaced is held with the rest, and the question stays open: an
+/// answer that reaches the editor is owed to the one that closes, and the
+/// held keys belong to its replacement.
+#[test]
+fn a_key_at_a_painted_question_leaves_a_replacement_hold_standing() {
+    let mut m = model();
+    m.engine.mode.current = "normal".to_string();
+    let _ = typed(&mut m, &[":", "r", "e", "s", "t", "a", "r", "t", "<CR>"]);
+    assert!(m.submit_hold.holds_replacement(), "the restart arms a hold");
+    (QUESTIONS[1].open)(&mut m);
+    assert!(a_prompt_is_on_top(&m), "the question opens");
+    m.note_frame_painted();
+    let effects = update(&mut m, key("y"));
+    assert!(m.submit_hold.holds_replacement(), "{effects:?}");
+    assert!(!(QUESTIONS[1].answered)(&m, &effects), "{effects:?}");
+    assert!(a_prompt_is_on_top(&m), "the question closed: {effects:?}");
+}
+
 /// A question stacked beneath the focused one is covered in every frame
 /// until the one above it closes, so a quick second `y` after answering
 /// the top prompt does not trust the project.

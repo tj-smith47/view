@@ -12,15 +12,18 @@ things:
 - without it, it runs the remote command the way `fake-ssh` does: every
   argument after the destination joined with spaces and handed to `sh -c`.
 
-Three variables stand in for the far host. `FAKE_SSH_FAR_RUNTIME` and
-`FAKE_SSH_FAR_STATE` are the far user's `XDG_RUNTIME_DIR` and
-`XDG_STATE_HOME`, set for the remote command, so the two hosts of a test
-keep their sockets and sessions apart. The remote command runs in a session of its
-own, as it does on a far host. `FAKE_SSH_FORWARD_PIDS` names a file each
-forward appends its pid to, so a test can end the forward and leave the far
-editor running, as a dropped connection does. `FAKE_SSH_BANNER` is a line
-the far login shell prints on stdout ahead of the remote command, as a
-chatty `.bashrc` does.
+Five variables stand in for the far host and what a test reads of it.
+`FAKE_SSH_FAR_RUNTIME` and `FAKE_SSH_FAR_STATE` are the far user's
+`XDG_RUNTIME_DIR` and `XDG_STATE_HOME`, set for the remote command, so the
+two hosts of a test keep their sockets and sessions apart. The remote
+command runs in a session of its own, as it does on a far host.
+`FAKE_SSH_FORWARD_PIDS` names a file each forward appends its pid to, so a
+test can end the forward and leave the far editor running, as a dropped
+connection does. `FAKE_SSH_BANNER` is a line the far login shell prints on
+stdout ahead of the remote command, as a chatty `.bashrc` does.
+`FAKE_SSH_FORWARD_REFUSED` names a file a forward appends a line to once a
+write toward a far end that closed has failed and the forward has shut that
+direction down, so a test can wait for it.
 """
 
 import os
@@ -80,15 +83,19 @@ WHOLE = (socket.SHUT_RDWR, socket.SHUT_RDWR)
 TOWARD_FAR = (socket.SHUT_WR, socket.SHUT_RD)
 
 
-def pump(src, dst, ends):
+def pump(src, dst, ends, refused=None):
     """Copies `src` to `dst` until `src` ends or a write fails, then shuts
-    `dst` and `src` down as `ends` says."""
+    `dst` and `src` down as `ends` says and, for a failed write, calls
+    `refused`."""
+    failed = False
     try:
         while True:
             chunk = src.recv(65536)
             if not chunk:
                 break
+            failed = True
             dst.sendall(chunk)
+            failed = False
     except OSError:
         pass
     for end, how in zip((dst, src), ends):
@@ -96,6 +103,15 @@ def pump(src, dst, ends):
             end.shutdown(how)
         except OSError:
             pass
+    if failed and refused:
+        refused()
+
+
+def note_refused():
+    path = os.environ.get("FAKE_SSH_FORWARD_REFUSED")
+    if path:
+        with open(path, "a", encoding="ascii") as out:
+            out.write("refused\n")
 
 
 def relay(client, far):
@@ -107,7 +123,9 @@ def relay(client, far):
         upstream.close()
         return
     threading.Thread(
-        target=pump, args=(client, upstream, TOWARD_FAR), daemon=True
+        target=pump,
+        args=(client, upstream, TOWARD_FAR, note_refused),
+        daemon=True,
     ).start()
     pump(upstream, client, WHOLE)
 

@@ -343,15 +343,38 @@ fn query_new(session: &mut PtySession, open: &[u8]) {
     );
 }
 
-/// The id of the autocmd that reports each `:` line, read through a
-/// message carrying `tag` so an earlier answer on screen is never read.
-/// The marker is joined in nvim, so the typed line never carries it.
+/// The id of the autocmd that reports each `:` line, read once view has
+/// registered its keys. That registration makes the autocmd again, and on
+/// a slow host it can land after the first `:` lines a test types.
 fn line_report_hook(session: &mut PtySession, tag: &str) -> String {
+    let deadline = std::time::Instant::now() + budget();
+    let mut attempt = 0;
+    loop {
+        let hook = read_line_report_hook(session, &format!("{tag}{attempt}"));
+        if hook != "unset" {
+            return hook;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "view never registered its keys; screen:\n{}",
+            session.screen()
+        );
+        attempt += 1;
+    }
+}
+
+/// [`line_report_hook`] read through a message carrying `tag`, so an
+/// earlier answer on screen is never read, or `unset` while view has
+/// registered no key. The marker is joined in nvim, so the typed line
+/// never carries it.
+fn read_line_report_hook(session: &mut PtySession, tag: &str) -> String {
     session
         .send(
             format!(
-                ":echo 'hook' . '{tag}=' . luaeval(\"vim.api.nvim_get_autocmds(\
-                 {{ group = 'view_line_ran' }})[1].id\") . '='\r"
+                ":echo 'hook' . '{tag}=' . luaeval(\"next(\
+                 vim.g.view_registered_keys or {{}}) and \
+                 vim.api.nvim_get_autocmds({{ group = 'view_line_ran' }})\
+                 [1].id or 'unset'\") . '='\r"
             )
             .as_bytes(),
         )

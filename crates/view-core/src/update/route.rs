@@ -553,6 +553,23 @@ pub(super) fn answers_a_view_prompt(model: &Model, msg: &Msg) -> bool {
         && !relays_a_prompt(model)
 }
 
+/// Whether a key arriving now meets a question view asks of its own that a
+/// painted frame has shown: the focused prompt, or the agent's permission
+/// question where the panel has the keyboard.
+pub(super) fn meets_a_painted_view_question(model: &Model) -> bool {
+    let prompt = matches!(
+        model.focused_overlay().map(|ov| &ov.kind),
+        Some(OverlayKind::Prompt(p)) if !p.relays_the_engine() && p.shown()
+    );
+    prompt
+        || permission_owns_the_keys(model)
+            && model
+                .ai_panel()
+                .pending_permission
+                .as_ref()
+                .is_some_and(|p| p.shown())
+}
+
 /// Whether the focused overlay is a question nvim has asked and whose
 /// choices have not arrived.
 fn focused_prompt_awaits_choices(model: &Model) -> bool {

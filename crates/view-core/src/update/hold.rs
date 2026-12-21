@@ -38,8 +38,28 @@ pub(super) fn update_input(model: &mut Model, msg: Msg) -> Vec<Effect> {
             return effects;
         }
     }
-    let Some(msg) = model.submit_hold.hold(msg, replayed) else {
-        return effects;
+    // a key at a question of view's own whose box was painted was typed by
+    // someone who read it, so the hold standing ends ahead of it, and what
+    // the hold kept reaches the question as input it lets go. A replacement
+    // hold stands, since what it kept belongs to the editor that follows
+    // and an answer that reaches the editor would go to the one closing
+    let answers = !replayed
+        && !model.submit_hold.releasing
+        && matches!(msg, Msg::Key(_) | Msg::Paste(_))
+        && model.submit_hold.is_holding()
+        && !model.submit_hold.holds_replacement()
+        && route::meets_a_painted_view_question(model);
+    if answers {
+        let held = model.submit_hold.end_for_painted_question();
+        effects.extend(route_released(model, held, Vec::new()));
+    }
+    let msg = if answers {
+        msg
+    } else {
+        let Some(msg) = model.submit_hold.hold(msg, replayed) else {
+            return effects;
+        };
+        msg
     };
     // a prompt view raised itself answers in view, and a replay would type
     // its answer into the engine
@@ -70,7 +90,13 @@ pub(super) fn update_input(model: &mut Model, msg: Msg) -> Vec<Effect> {
 /// window being entered or a leave nvim has not answered that the ended one
 /// stood in the way of.
 fn release_held(model: &mut Model) -> Vec<Effect> {
-    let (held, mut effects) = crate::native::submit_hold::replace::take_released(model);
+    let (held, effects) = crate::native::submit_hold::replace::take_released(model);
+    route_released(model, held, effects)
+}
+
+/// Routes `held`, input a hold that ended kept, behind `effects` and the
+/// holds [`release_held`] arms.
+fn route_released(model: &mut Model, held: Vec<Msg>, mut effects: Vec<Effect>) -> Vec<Effect> {
     effects.extend(crate::native::submit_hold::hold_for_window(model));
     effects.extend(crate::native::submit_hold::hold_for_owed_leave(model));
     effects.extend(model.submit_hold.take_deferred());

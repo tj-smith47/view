@@ -191,29 +191,52 @@ pub fn note_line_msg(model: &mut Model, msg: &Msg) -> Option<u64> {
     if super::replace::probes(hold, msg) {
         return Some(hold.lines_armed);
     }
-    // a replacement waits on a line only where one was typed
-    let reports = match hold.held {
-        Some((Armed::Command, _)) => true,
-        Some((armed, _)) => armed.reports() && !hold.armed_line.is_empty(),
-        None => false,
-    };
-    if !reports {
+    if !hold.waits_on_line() {
         return None;
     }
     let bounds =
         matches!(msg, Msg::SubmitHoldExpired { generation } if *generation == hold.generation);
     let prompted = matches!(msg, Msg::Redraw(events) if events.iter().any(shows_a_prompt));
     if bounds || prompted {
-        if hold.timed_out.len() == TIMED_OUT_KEPT {
-            hold.timed_out.pop_front();
-            hold.evicted = hold.evicted.saturating_add(1);
-        }
-        hold.timed_out.push_back(Unreported {
-            line: std::mem::take(&mut hold.armed_line),
-            seq: hold.lines_armed,
-        });
+        hold.keep_unreported();
     }
     bounds.then_some(hold.lines_armed)
+}
+
+impl SubmitHold {
+    /// Whether the standing hold waits for nvim's report of its line. A
+    /// replacement waits on a line only where one was typed.
+    fn waits_on_line(&self) -> bool {
+        match self.held {
+            Some((Armed::Command, _)) => true,
+            Some((armed, _)) => armed.reports() && !self.armed_line.is_empty(),
+            None => false,
+        }
+    }
+
+    /// Keeps the line the standing hold waits for among the lines owed a
+    /// report, for a hold ending before nvim reported it.
+    fn keep_unreported(&mut self) {
+        if self.timed_out.len() == TIMED_OUT_KEPT {
+            self.timed_out.pop_front();
+            self.evicted = self.evicted.saturating_add(1);
+        }
+        self.timed_out.push_back(Unreported {
+            line: std::mem::take(&mut self.armed_line),
+            seq: self.lines_armed,
+        });
+    }
+
+    /// Ends the standing hold ahead of an answer to a question of view's
+    /// own that a painted frame showed, handing back what it kept, which
+    /// was typed before the box. A line it waits on is kept as owed a
+    /// report, which may still come once the question is answered.
+    pub(crate) fn end_for_painted_question(&mut self) -> Vec<Msg> {
+        if self.waits_on_line() {
+            self.keep_unreported();
+        }
+        self.take_held()
+    }
 }
 
 /// Whether nvim showing `shown` is showing keys still in flight: a text

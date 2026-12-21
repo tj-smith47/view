@@ -25,6 +25,8 @@ use common::sessions::{
     MARKER,
 };
 use common::try_remote_expr;
+#[cfg(target_os = "linux")]
+use view_test_support::host_deadline;
 use view_test_support::ScratchDir;
 
 /// The far host's half of a test: the directory `ssh` resolves to the
@@ -184,10 +186,12 @@ fn a_forward_delivers_what_the_far_end_sent_before_it_closed() {
     let dir = ScratchDir::for_sockets("forward-tail").unwrap();
     let (far_path, near_path) = (dir.join("far.sock"), dir.join("near.sock"));
     let listener = UnixListener::bind(&far_path).unwrap();
+    let refused_mark = dir.join("refused");
     let spec = format!("{}:{}", near_path.display(), far_path.display());
     let forward = Reaped(
         Command::new(forward_fixture())
             .args(["-N", "-L", &spec, "devbox"])
+            .env("FAKE_SSH_FORWARD_REFUSED", &refused_mark)
             .spawn()
             .unwrap(),
     );
@@ -216,14 +220,44 @@ fn a_forward_delivers_what_the_far_end_sent_before_it_closed() {
         }
     }
     drop(far);
+    near.write_all(b"k").unwrap();
     assert!(
-        eventually(|| near.write(b"k").is_err()),
-        "the forward kept taking writes for a far end that closed"
+        eventually(|| refused_mark.exists()),
+        "the forward never met a failed write toward the far end"
     );
+    // macOS takes writes to a unix socket whose peer shut its read side
+    #[cfg(target_os = "linux")]
+    refuses_writes(&near);
     let mut got = Vec::new();
     let _ = near.read_to_end(&mut got);
     drop(forward);
     assert_eq!(got.len(), sent, "the forward lost what the far end sent");
+}
+
+/// Asserts the forward takes no more of what `near` writes: a write ends
+/// on an error other than a full buffer, or a full buffer stands through
+/// ten tries in a row.
+#[cfg(target_os = "linux")]
+fn refuses_writes(mut near: &std::os::unix::net::UnixStream) {
+    use std::io::{ErrorKind, Write};
+    near.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + host_deadline(BUDGET);
+    let mut full = 0;
+    while full < 10 {
+        match near.write(b"k") {
+            Ok(_) => full = 0,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                full += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => break,
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the forward kept taking writes for a far end that closed"
+        );
+    }
+    near.set_nonblocking(false).unwrap();
 }
 
 /// A child this test started, killed and reaped once the test is done
