@@ -7,6 +7,7 @@ use crate::msg::{Effect, Msg, RpcCall, TerminalLoan};
 use crate::native::ai_panel::TranscriptScroll;
 use crate::native::geometry::NativeSurface;
 use crate::native::keys::{notation_char, Action, Resolved};
+use crate::native::prompt::Held;
 use crate::native::submit_hold::Sequence;
 use crate::native::toast::HoldOutcome;
 
@@ -212,8 +213,9 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
     // neither has a paired cmdline_show to have gone quiet, so
     // `cmdline_open` reads `false` for either from the moment it opens, and
     // this heuristic would otherwise pop it before the answer arm below
-    // ever sees the keystroke meant to resolve it
-    if !cmdline_open && relays_a_prompt(model) {
+    // ever sees the keystroke meant to resolve it. A question whose
+    // choices have not arrived has no cmdline yet to have gone quiet.
+    if !cmdline_open && relays_a_prompt(model) && !focused_prompt_awaits_choices(model) {
         model.pop_focused_overlay();
         let _ = model.engine.messages.dismiss_answered_prompt();
         model.dirty = true;
@@ -226,6 +228,7 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
             return effects;
         }
     }
+    let releasing = model.submit_hold.releasing;
     match model.focus() {
         // `native_pane_focus()` reads nvim's own cursor grid, and the
         // palette carries no grid of its own to put that cursor on,
@@ -312,7 +315,27 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
             // doc): it resolves locally, so this returns
             // Effect::AiTrustSet instead of forwarding the key.
             Some(OverlayKind::Prompt(p)) => {
-                if !p.shown() || !p.accepts(&notation) {
+                // a question view asks of its own decides trust or a
+                // write, so only a key read after it was painted answers
+                // it, whoever kept the key
+                let releasing = releasing && p.relays_the_engine();
+                // a key read before the box was painted was aimed at the
+                // screen before it, and one a submit hold lets go was typed
+                // behind the line that asks this question
+                if (p.shown() || releasing) && p.awaits_choices() {
+                    // every shape nvim asks a question in cancels on
+                    // either, so the choices still on the way cannot
+                    // change the answer, and a question whose choices never
+                    // come still lets go of the keyboard
+                    if matches!(notation.as_str(), "<Esc>" | "<C-c>") {
+                        dismiss_top_prompt(model);
+                        model.dirty = true;
+                        return vec![Effect::Rpc(RpcCall::Input { notation })];
+                    }
+                    p.hold(Held::Key(notation));
+                    return Vec::new();
+                }
+                if !(p.shown() || releasing) || !p.accepts(&notation) {
                     return Vec::new();
                 }
                 if let Some(project_root) = p.ai_trust_project_root() {
@@ -534,15 +557,21 @@ pub(super) fn answers_a_view_prompt(model: &Model, msg: &Msg) -> bool {
         && !relays_a_prompt(model)
 }
 
+/// Whether the focused overlay is a question nvim has asked and whose
+/// choices have not arrived.
+fn focused_prompt_awaits_choices(model: &Model) -> bool {
+    matches!(
+        model.focused_overlay().map(|ov| &ov.kind),
+        Some(OverlayKind::Prompt(p)) if p.awaits_choices()
+    )
+}
+
 /// Whether the focused overlay is a prompt nvim relays from its own input
 /// loop, which reads every key itself.
 fn relays_a_prompt(model: &Model) -> bool {
     matches!(
         model.focused_overlay().map(|ov| &ov.kind),
-        Some(OverlayKind::Prompt(p))
-            if p.ai_trust_project_root().is_none()
-                && p.external_write_conflict_path().is_none()
-                && p.dvr_branch_at().is_none()
+        Some(OverlayKind::Prompt(p)) if p.relays_the_engine()
     )
 }
 

@@ -123,16 +123,13 @@ fn some_overlay_kind() -> OverlayKind {
 /// nvim leaves a `confirm()` dialog in once both halves of its paired
 /// `msg_show`/`cmdline_show` batch have arrived (see
 /// docs/prompt-overlay-wire-capture.md section 1). `MsgShow` alone
-/// leaves `cmdline` at `None`, a state a live dialog is never actually
-/// in: the lazy-dismiss check at the top of `Msg::Key` treats a Prompt
-/// overlay open with the cmdline closed as already resolved and
-/// awaiting its dismissal keystroke, which is correct for that case
-/// and wrong to build by construction here. This stays a raw stack
-/// push rather than replaying both events through `update`, so that
-/// stacking several of these still creates distinct overlays: a
-/// second `MsgShow` while one is already open replaces it in place
-/// instead of pushing (see the `MsgShow` handler above). Covers rows
-/// 6..18 and columns 20..60 of an 80x24 terminal.
+/// leaves `cmdline` at `None` and the choices unknown, the state a live
+/// dialog is in only until its second batch lands, which holds every key
+/// typed at it. This stays a raw stack push rather than replaying both
+/// events through `update`, so that stacking several of these still
+/// creates distinct overlays: a second `MsgShow` while one is already open
+/// replaces it in place instead of pushing (see the `MsgShow` handler
+/// above). Covers rows 6..18 and columns 20..60 of an 80x24 terminal.
 fn open_overlay(model: &mut Model) -> OverlayId {
     let cmdline = CmdlineState {
         content: vec![],
@@ -4117,6 +4114,271 @@ fn cmdline_show_pos_hide_set_and_clear_state() {
 
     let _ = update(&mut m, Msg::Redraw(vec![UiEvent::CmdlineHide { level: 1 }]));
     assert!(m.engine.cmdline.is_none());
+}
+
+#[test]
+fn a_key_typed_at_a_question_whose_choices_are_still_on_the_way_answers_it() {
+    // nvim flushes the question and its answer line in two batches, so a
+    // frame can show the question before the choices arrive
+    let mut m = model();
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::MsgShow {
+                kind: "confirm".into(),
+                content: vec![(0, "Delete made.rs?".into())],
+                replace_last: false,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    m.note_frame_painted();
+    let prompt_open = |m: &Model| {
+        matches!(
+            m.focused_overlay().map(|ov| &ov.kind),
+            Some(OverlayKind::Prompt(_))
+        )
+    };
+
+    let effects = update(&mut m, key("y"));
+    assert!(
+        effects.is_empty(),
+        "nothing is sent before the choices are known: {effects:?}"
+    );
+    assert!(prompt_open(&m), "the key took the question away");
+
+    let effects = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::CmdlineShow {
+                content: vec![],
+                pos: 0,
+                firstc: String::new(),
+                prompt: "[Y]es, (N)o: ".into(),
+                indent: 0,
+                level: 1,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    assert!(
+        matches!(
+            &effects[..],
+            [Effect::Rpc(RpcCall::Input { notation })] if notation == "y"
+        ),
+        "the key answers the question once its choices arrive: {effects:?}"
+    );
+    let _ = update(&mut m, Msg::Redraw(vec![UiEvent::CmdlineHide { level: 1 }]));
+    assert!(!prompt_open(&m), "the answer's cmdline_hide closes the box");
+}
+
+/// nvim's first batch of a question: the `msg_show` alone, with the
+/// choices still to come.
+fn question_without_choices(m: &mut Model) {
+    let _ = update(
+        m,
+        Msg::Redraw(vec![
+            UiEvent::MsgShow {
+                kind: "confirm".into(),
+                content: vec![(0, "Delete made.rs?".into())],
+                replace_last: false,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+}
+
+/// nvim's second batch of a question: the answer line carrying `prompt`.
+fn choices_arrive(m: &mut Model, prompt: &str) -> Vec<Effect> {
+    update(
+        m,
+        Msg::Redraw(vec![
+            UiEvent::CmdlineShow {
+                content: vec![],
+                pos: 0,
+                firstc: String::new(),
+                prompt: prompt.into(),
+                indent: 0,
+                level: 1,
+            },
+            UiEvent::Flush,
+        ]),
+    )
+}
+
+/// The keys `effects` sends to nvim, in order.
+fn inputs_in(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Rpc(RpcCall::Input { notation }) => Some(notation.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn engine_question_open(m: &Model) -> bool {
+    m.overlays().iter().any(
+        |ov| matches!(&ov.kind, OverlayKind::Prompt(p) if p.origin_name() == "prompt nvim relays"),
+    )
+}
+
+/// `keys` typed at a painted question whose choices have not arrived, each
+/// sending nothing.
+fn hold_at_a_painted_question(m: &mut Model, keys: &[&str]) {
+    question_without_choices(m);
+    m.note_frame_painted();
+    for k in keys {
+        let effects = update(m, key(k));
+        assert!(effects.is_empty(), "{k} was sent early: {effects:?}");
+    }
+    assert!(engine_question_open(m), "a held key took the question away");
+}
+
+#[test]
+fn a_held_key_that_is_no_choice_is_dropped_when_the_choices_arrive() {
+    let mut m = model();
+    hold_at_a_painted_question(&mut m, &["x", "y"]);
+    assert_eq!(inputs_in(&choices_arrive(&mut m, "[Y]es, (N)o: ")), ["y"]);
+}
+
+#[test]
+fn keys_held_after_the_one_that_answers_the_question_are_dropped() {
+    let mut m = model();
+    hold_at_a_painted_question(&mut m, &["y", "j"]);
+    assert_eq!(inputs_in(&choices_arrive(&mut m, "[Y]es, (N)o: ")), ["y"]);
+}
+
+#[test]
+fn held_text_reaches_a_text_question_in_order_up_to_the_enter_that_ends_it() {
+    let mut m = model();
+    hold_at_a_painted_question(&mut m, &["a", "b", "<CR>", "c"]);
+    assert_eq!(
+        inputs_in(&choices_arrive(&mut m, "New file: ")),
+        ["a", "b", "<CR>"]
+    );
+}
+
+#[test]
+fn a_held_enter_takes_the_questions_default() {
+    let mut m = model();
+    hold_at_a_painted_question(&mut m, &["<CR>"]);
+    assert_eq!(
+        inputs_in(&choices_arrive(&mut m, "[Y]es, (N)o: ")),
+        ["<CR>"]
+    );
+}
+
+#[test]
+fn a_second_question_drops_the_keys_held_at_the_first() {
+    let mut m = model();
+    hold_at_a_painted_question(&mut m, &["y"]);
+    question_without_choices(&mut m);
+    let effects = choices_arrive(&mut m, "[Y]es, (N)o: ");
+    assert!(inputs_in(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_key_read_before_a_question_without_choices_is_painted_is_dropped() {
+    let mut m = model();
+    question_without_choices(&mut m);
+    let effects = update(&mut m, key("y"));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(engine_question_open(&m), "the key took the question away");
+    let effects = choices_arrive(&mut m, "[Y]es, (N)o: ");
+    assert!(inputs_in(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn escape_or_ctrl_c_at_a_question_without_choices_cancels_it() {
+    // a key whose answer the choices cannot change, so a question whose
+    // second batch never comes still lets go of the keyboard
+    for (exit, sent) in [("<Esc>", "<Esc>"), ("<C-c>", "<C-c>"), ("<M-y>", "<M-y>")] {
+        let mut m = model();
+        hold_at_a_painted_question(&mut m, &["y"]);
+        let effects = update(&mut m, key(exit));
+        assert_eq!(inputs_in(&effects), [sent], "{exit}");
+        assert!(!engine_question_open(&m), "{exit} left the box up");
+        assert!(
+            !m.engine.messages.entries.iter().any(|e| e.is_prompt()),
+            "{exit} left the question's message behind"
+        );
+        let effects = choices_arrive(&mut m, "[Y]es, (N)o: ");
+        assert!(inputs_in(&effects).is_empty(), "{exit}: {effects:?}");
+    }
+}
+
+#[test]
+fn ctrl_c_at_a_question_with_its_choices_cancels_it_as_escape_does() {
+    for prompt in ["[Y]es, (N)o: ", "New file: "] {
+        let mut m = model();
+        question_without_choices(&mut m);
+        let _ = choices_arrive(&mut m, prompt);
+        m.note_frame_painted();
+        let effects = update(&mut m, key("<C-c>"));
+        assert_eq!(inputs_in(&effects), ["<C-c>"], "{prompt}");
+        let _ = update(&mut m, Msg::Redraw(vec![UiEvent::CmdlineHide { level: 1 }]));
+        assert!(!engine_question_open(&m), "{prompt}: the box outlived it");
+    }
+}
+
+#[test]
+fn an_engine_replacement_drops_a_relayed_question_and_the_keys_held_at_it() {
+    let mut m = model();
+    hold_at_a_painted_question(&mut m, &["y"]);
+    let _ = forget_native_windows(&mut m);
+    m.engine.forget_overlays();
+    assert!(
+        !engine_question_open(&m),
+        "the dead engine's question stayed"
+    );
+    assert!(
+        !m.engine.messages.entries.iter().any(|e| e.is_prompt()),
+        "the dead engine's question left its message behind"
+    );
+    let effects = choices_arrive(&mut m, "[Y]es, (N)o: ");
+    assert!(inputs_in(&effects).is_empty(), "{effects:?}");
+    assert!(!engine_question_open(&m));
+
+    let mut m = model();
+    hold_at_a_painted_question(&mut m, &["y"]);
+    let trust = crate::native::prompt::PromptState::ai_trust_prompt(
+        std::path::PathBuf::from("/p"),
+        String::new(),
+        "Trust /p?".into(),
+    );
+    let _ = m.push_overlay(OverlayBox::new(50, 50), OverlayKind::Prompt(trust));
+    let _ = forget_native_windows(&mut m);
+    assert!(
+        !engine_question_open(&m),
+        "the dead engine's question stayed"
+    );
+    assert!(
+        m.ai_trust_prompt_mut().is_some(),
+        "view's own question went"
+    );
+}
+
+#[test]
+fn a_paste_at_a_text_question_without_choices_reaches_it_once_they_arrive() {
+    let mut m = model();
+    hold_at_a_painted_question(&mut m, &[]);
+    let effects = update(&mut m, Msg::Paste("a<b.rs\n".into()));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(
+        inputs_in(&choices_arrive(&mut m, "New file: ")),
+        ["a<lt>b.rs"]
+    );
+
+    let mut m = model();
+    hold_at_a_painted_question(&mut m, &[]);
+    let _ = update(&mut m, Msg::Paste("text".into()));
+    let effects = choices_arrive(&mut m, "[Y]es, (N)o: ");
+    assert!(inputs_in(&effects).is_empty(), "{effects:?}");
+    assert!(
+        notice_lines(&m).iter().any(|l| l == NO_TEXT_INPUT_NOTICE),
+        "a paste at a question with choices says it went nowhere"
+    );
 }
 
 #[test]

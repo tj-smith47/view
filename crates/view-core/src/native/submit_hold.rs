@@ -363,6 +363,10 @@ pub struct SubmitHold {
     /// Whether keys a leave held went out since nvim's last flush, which
     /// may still show the cursor in the window left.
     pub(crate) leave_unflushed: bool,
+    /// Whether the input being routed is input this hold kept and has let
+    /// go. It was typed behind a submitted line, so a question that line
+    /// raised is what it answers, painted yet or not.
+    pub(crate) releasing: bool,
     /// The line a command hold waits for nvim to report.
     armed_line: String,
     /// Whether nvim had not shown that line open by its `<CR>`, so its `:`
@@ -2844,10 +2848,10 @@ mod tests {
         assert!(model.submit_hold.is_holding());
     }
 
-    /// A `:View` line that stops at a prompt (`input()`, a `confirm()`
-    /// dialog, an `:s///c` question) releases the keys behind it when nvim
-    /// shows the prompt, since they are its answer. The line's own show
-    /// and a message that asks nothing release nothing.
+    /// A `:View` line that stops at a prompt (`input()`, an `:s///c`
+    /// question) releases the keys behind it when nvim shows the prompt,
+    /// since they are its answer. The line's own show and a message that
+    /// asks nothing release nothing.
     #[test]
     fn a_prompt_the_line_stops_at_releases_the_keys_behind_it() {
         let line = |firstc: &str, prompt: &str| UiEvent::CmdlineShow {
@@ -2866,7 +2870,6 @@ mod tests {
         for (shows, releases) in [
             (line(":", ""), false),
             (line("", "name: "), true),
-            (question("confirm"), true),
             (question("confirm_sub"), true),
             (question("echo"), false),
         ] {
@@ -2875,6 +2878,70 @@ mod tests {
             let sent = crate::update::update(&mut model, Msg::Redraw(vec![shows.clone()]));
             assert_eq!(inputs(&sent) == ["x"], releases, "{shows:?}: {sent:?}");
         }
+    }
+
+    /// A `:View` line that stops at a `confirm()` dialog lets go of the
+    /// keys behind it when nvim shows the question, and the question keeps
+    /// them until its choices arrive in nvim's next batch: then the keys
+    /// it accepts are sent, up to the one that answers it.
+    #[test]
+    fn a_question_the_line_stops_at_answers_with_the_keys_behind_it() {
+        let question = UiEvent::MsgShow {
+            kind: "confirm".to_string(),
+            content: vec![(0, "Delete made.rs?".to_string())],
+            replace_last: false,
+        };
+        let choices = UiEvent::CmdlineShow {
+            content: Vec::new(),
+            pos: 0,
+            firstc: String::new(),
+            prompt: "[Y]es, (N)o: ".to_string(),
+            indent: 0,
+            level: 1,
+        };
+        let asks = |model: &Model| {
+            matches!(
+                model.focused_overlay().map(|ov| &ov.kind),
+                Some(crate::model::OverlayKind::Prompt(_))
+            )
+        };
+        for (behind, answer) in [
+            (&["y"][..], &["y"][..]),
+            (&["x"][..], &[][..]),
+            (&["y", "n"][..], &["y"][..]),
+            (&["x", "<CR>", "n"][..], &["<CR>"][..]),
+        ] {
+            let mut model = normal_mode();
+            submit_behind(&mut model, "call confirm('?') | View tree", behind);
+            let sent = crate::update::update(&mut model, Msg::Redraw(vec![question.clone()]));
+            assert!(inputs(&sent).is_empty(), "{behind:?}: {sent:?}");
+            assert!(!model.submit_hold.is_holding(), "{behind:?}");
+            assert!(asks(&model), "{behind:?}: the keys took the question away");
+            let sent = crate::update::update(&mut model, Msg::Redraw(vec![choices.clone()]));
+            assert_eq!(inputs(&sent), answer, "{behind:?}");
+        }
+        // both halves in one batch, the choices known by the release
+        let mut model = normal_mode();
+        submit_behind(&mut model, "call confirm('?') | View tree", &["n"]);
+        let sent = crate::update::update(&mut model, Msg::Redraw(vec![question.clone(), choices]));
+        assert_eq!(inputs(&sent), ["n"]);
+        assert!(!model.submit_hold.is_holding());
+        // a paste behind the line is typed into a text question
+        let mut model = normal_mode();
+        submit_behind(&mut model, "call input('?') | View tree", &[]);
+        let held = crate::update::update(&mut model, Msg::Paste("a.rs".to_string()));
+        assert!(inputs(&held).is_empty(), "{held:?}");
+        let _ = crate::update::update(&mut model, Msg::Redraw(vec![question]));
+        let text = UiEvent::CmdlineShow {
+            content: Vec::new(),
+            pos: 0,
+            firstc: String::new(),
+            prompt: "New file: ".to_string(),
+            indent: 0,
+            level: 1,
+        };
+        let sent = crate::update::update(&mut model, Msg::Redraw(vec![text]));
+        assert_eq!(inputs(&sent), ["a.rs"]);
     }
 
     /// `A` and then `:View tree<CR>` typed before nvim answers the `A`:
@@ -3357,8 +3424,14 @@ mod tests {
     /// Submits `:line` typed key by key and types an `x` behind it, which
     /// the hold the line arms keeps.
     fn submit(model: &mut Model, line: &str) {
+        submit_behind(model, line, &["x"]);
+    }
+
+    /// Submits `:line` typed key by key and types `behind` after it, which
+    /// the hold the line arms keeps.
+    fn submit_behind(model: &mut Model, line: &str, behind: &[&str]) {
         let mut keys = line_keys(line);
-        keys.push("x".to_string());
+        keys.extend(behind.iter().map(|k| k.to_string()));
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         let sent = type_keys(model, &keys);
         assert!(model.submit_hold.is_holding(), "{line}: {sent:?}");

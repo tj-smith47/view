@@ -135,6 +135,7 @@ impl SubmitHold {
     /// | `armed_line`, `armed_unshown`, `timed_out`, `evicted`, `entering`, `leaves_answered`, `leaving` | dropped at the attach (`note_engine_replaced`): only the replaced engine owed those reports and answers |
     /// | `sequence` | dropped at teardown by `forget_native_windows`, the keys handed back to the focus |
     /// | `leave_unflushed` | cleared at the replacement's first flush |
+    /// | `releasing` | kept: true only inside a release, which an engine replacement never runs within |
     /// | `generation`, `sequence_generation`, `lines_armed`, `leaves_sent`, `leave_owed`, `hand_off_leave` | kept: counters that outstanding timers, requests and answers are matched against, which only rise |
     /// | `invoke_keys`, `user_keys`, `user_longest`, `cmdline_maps`, `longest_lhs`, `timeoutlen`, `timeout_off` | kept: the user's config, until the replacement reports its own |
     pub fn forget_engine(&mut self) {

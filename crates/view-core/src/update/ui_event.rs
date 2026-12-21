@@ -11,7 +11,7 @@ use crate::hl::HlAttr;
 use crate::model::{CmdlineState, Model, OverlayKind, PopupmenuState, TablineState};
 use crate::msg::{Effect, RpcCall, TerminalLoan};
 use crate::native::geometry::NativeSurface;
-use crate::native::prompt::PromptState;
+use crate::native::prompt::{Held, PromptState};
 use crate::native::statusline::SegmentUpdate;
 
 /// Applies one decoded redraw sub-event to `model`, returning any effects
@@ -351,6 +351,8 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
             // an unmatched key: the two are wire-identical, so re-learning
             // unconditionally on every CmdlineShow is simpler than trying
             // to tell them apart
+            let mut effects = Vec::new();
+            let mut refused_paste = false;
             if let Some(ov) = model.focused_overlay_mut() {
                 if let OverlayKind::Prompt(p) = &mut ov.kind {
                     p.learn_cmdline(&cmdline);
@@ -358,7 +360,32 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
                     // the box was first sized to, and a confirm() whose
                     // widest label beats its question needs the extra cells
                     ov.geometry = p.overlay_box();
+                    for held in p.take_held() {
+                        if p.answered() {
+                            break;
+                        }
+                        match held {
+                            Held::Key(notation) if p.accepts(&notation) => {
+                                p.note_answer(&notation);
+                                effects.push(Effect::Rpc(RpcCall::Input { notation }));
+                            }
+                            Held::Text(notation) if p.takes_typed_text() => {
+                                effects.push(Effect::Rpc(RpcCall::Input { notation }));
+                            }
+                            Held::Text(_) => refused_paste = true,
+                            Held::Key(_) => {}
+                        }
+                    }
                 }
+            }
+            if refused_paste {
+                model.dirty = true;
+                effects.extend(
+                    model.engine.record_native_notice(
+                        super::paste::NO_TEXT_INPUT_NOTICE.to_string(),
+                        false,
+                    ),
+                );
             }
             model.submit_hold.note_line_shown(&cmdline);
             if !model.cmdline_floats.is_open() {
@@ -381,7 +408,7 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
             // very next paint, so nvim's cmdline arriving is still the
             // palette's whole open signal and costs no `OpenNativeWindow`,
             // no `pending`, and no generation to say so.
-            Vec::new()
+            effects
         }
         UiEvent::CmdlinePos { pos, level } => {
             if let Some(cmdline) = &mut model.engine.cmdline {

@@ -128,11 +128,20 @@ fn path_to_wire(path: &std::path::Path) -> String {
 /// claims are the only record of which surfaces were windowed. Each closed
 /// surface opens again at the replacement's `VimEnter`, the way a floating
 /// one stays open across the restart.
+///
+/// Every question nvim was asking goes too, with the input held for it:
+/// the engine reading the answer is gone, and the replacement's first
+/// `cmdline_show` would otherwise read that input as an answer of its own.
 #[must_use]
 pub fn forget_native_windows(model: &mut Model) -> Vec<Effect> {
     // runs outside `update`, so its focus comparison never sees the
     // surfaces this closes
     model.submit_hold.take_sequence();
+    let relayed =
+        model.take_overlays(|kind| matches!(kind, OverlayKind::Prompt(p) if p.relays_the_engine()));
+    if !relayed.is_empty() {
+        let _ = model.engine.messages.dismiss_answered_prompt();
+    }
     if model.resize_mode().is_some() {
         model.set_resize_mode(None);
     }
@@ -341,9 +350,9 @@ fn release_held(model: &mut Model) -> Vec<Effect> {
     let mut effects = crate::native::submit_hold::hold_for_window(model);
     effects.extend(crate::native::submit_hold::hold_for_owed_leave(model));
     effects.extend(model.submit_hold.take_deferred());
-    for msg in held {
-        effects.extend(update(model, msg));
-    }
+    let outer = std::mem::replace(&mut model.submit_hold.releasing, true);
+    effects.extend(held.into_iter().flat_map(|msg| update(model, msg)));
+    model.submit_hold.releasing = outer;
     effects
 }
 

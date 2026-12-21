@@ -8,6 +8,7 @@
 
 use crate::model::{Model, OverlayKind};
 use crate::msg::{Effect, RpcCall};
+use crate::native::prompt::Held;
 
 /// Delivers one bracketed paste to whichever native surface owns the
 /// keyboard: the picker takes it into its filter, a `vim.fn.input()` prompt
@@ -34,6 +35,7 @@ pub(super) fn paste_into_focused_surface(model: &mut Model, text: &str) -> Vec<E
     // One read of the focused overlay, and every surface that answers the
     // paste itself answers from inside it: what falls out is the single
     // question the panel below still has to ask of `model`.
+    let releasing = model.submit_hold.releasing;
     let panel_has_the_keyboard = match model.focused_overlay_mut().map(|ov| &mut ov.kind) {
         Some(OverlayKind::Picker(p)) => {
             let generation = p.paste_query(text);
@@ -43,13 +45,25 @@ pub(super) fn paste_into_focused_surface(model: &mut Model, text: &str) -> Vec<E
         // `Prompt` arm in `route_key`), because the engine is blocked inside
         // `vim.fn.input()` waiting for exactly them
         Some(OverlayKind::Prompt(p)) if p.takes_typed_text() => {
+            let releasing = releasing && p.relays_the_engine();
             // a paste landing before the question was painted was meant
-            // for whatever stood there before it
+            // for whatever stood there before it, unless a submit hold
+            // kept it behind the line that asks the question
             let keys = as_prompt_keys(text);
-            if keys.is_empty() || !p.shown() {
+            if keys.is_empty() || !(p.shown() || releasing) {
                 return Vec::new();
             }
             return vec![Effect::Rpc(RpcCall::Input { notation: keys })];
+        }
+        // held as the keys are, and read against the question once its
+        // choices say whether it takes text
+        Some(OverlayKind::Prompt(p)) if p.awaits_choices() => {
+            let releasing = releasing && p.relays_the_engine();
+            let keys = as_prompt_keys(text);
+            if !keys.is_empty() && (p.shown() || releasing) {
+                p.hold(Held::Text(keys));
+            }
+            return Vec::new();
         }
         Some(OverlayKind::Ai) => true,
         _ => false,

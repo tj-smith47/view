@@ -74,9 +74,11 @@ struct Choice {
 /// only place the two actually differ (see the module doc).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Answer {
-    /// The paired `cmdline_show` has not arrived yet. Refuses every key: a
+    /// The paired `cmdline_show` has not arrived yet. Forwards no key: a
     /// keystroke that races the two events must not reach the engine as an
-    /// answer to choices view has not read yet.
+    /// answer to choices view has not read yet. A key typed once the
+    /// question is shown is held and read against the choices when they
+    /// arrive (see [`PromptState::hold`]).
     Pending,
     /// A `:confirm()`-style prompt, or the swapfile ATTENTION dialog, which
     /// captures identically: one key resolves it.
@@ -132,6 +134,18 @@ pub struct PromptState {
     /// Whether a frame carrying this question has reached the terminal.
     /// See [`PromptState::note_shown`].
     shown: bool,
+    /// Input typed at the question before its choices arrived. See
+    /// [`PromptState::hold`].
+    held: Vec<Held>,
+}
+
+/// One piece of input a question kept until its choices arrived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// A key, in the notation it would be sent in.
+    Key(String),
+    /// A paste, already in the keys a text question is typed with.
+    Text(String),
 }
 
 impl PromptState {
@@ -151,6 +165,7 @@ impl PromptState {
             origin: Origin::Engine,
             answered: false,
             shown: false,
+            held: Vec::new(),
         })
     }
 
@@ -185,6 +200,7 @@ impl PromptState {
             origin: Origin::AiTrust { project_root, verb },
             answered: false,
             shown: false,
+            held: Vec::new(),
         }
     }
 
@@ -218,6 +234,7 @@ impl PromptState {
             origin: Origin::ExternalWriteConflict { path },
             answered: false,
             shown: false,
+            held: Vec::new(),
         }
     }
 
@@ -309,6 +326,7 @@ impl PromptState {
             origin: Origin::DvrBranch { at },
             answered: false,
             shown: false,
+            held: Vec::new(),
         }
     }
 
@@ -403,10 +421,11 @@ impl PromptState {
     /// Whether `notation` is one of this prompt's captured choice keys.
     ///
     /// A choice prompt accepts its accelerator letters case-insensitively,
-    /// `<CR>` (selects the bracketed default), and `<Esc>` (cancels) --
-    /// all three empirically resolve the dialog rather than re-arming it.
-    /// A free-text prompt accepts a digit, `<BS>`, `<CR>`, `<Esc>`, and `q`
-    /// -- the keys its own prompt text documents as accepted
+    /// `<CR>` (selects the bracketed default), and `<Esc>` or `<C-c>`
+    /// (cancels) -- all of them empirically resolve the dialog rather than
+    /// re-arming it. A free-text prompt accepts a digit, `<BS>`, `<CR>`,
+    /// `<Esc>`, `<C-c>`, and `q` -- the keys its own prompt text documents
+    /// as accepted, and the cancel nvim reads as `<Esc>`
     /// ("...or click with the mouse (q or empty cancels)"). Every other key
     /// is refused: nvim re-arms the prompt rather than dismissing it, and
     /// the overlay must do the same.
@@ -415,7 +434,7 @@ impl PromptState {
         match &self.answer {
             Answer::Pending => false,
             Answer::Choices(choices) => {
-                if notation == "<CR>" || notation == "<Esc>" {
+                if matches!(notation, "<CR>" | "<Esc>" | "<C-c>") {
                     return true;
                 }
                 let Some(c) = notation_char(notation) else {
@@ -428,7 +447,7 @@ impl PromptState {
             Answer::FreeText {
                 digits_only: true, ..
             } => {
-                matches!(notation, "<CR>" | "<Esc>" | "<BS>" | "q")
+                matches!(notation, "<CR>" | "<Esc>" | "<C-c>" | "<BS>" | "q")
                     || notation_char(notation).is_some_and(|c| c.is_ascii_digit())
             }
             // an ordinary `input()` prompt (see `Answer::FreeText`'s doc):
@@ -440,7 +459,7 @@ impl PromptState {
             Answer::FreeText {
                 digits_only: false, ..
             } => {
-                matches!(notation, "<CR>" | "<Esc>" | "<BS>")
+                matches!(notation, "<CR>" | "<Esc>" | "<C-c>" | "<BS>")
                     || notation_char(notation).is_some_and(|c| !c.is_control())
             }
         }
@@ -454,8 +473,8 @@ impl PromptState {
     /// re-arms via `cmdline_hide` + `cmdline_show` alone), so which one a
     /// hide is cannot be read off the wire and is named here instead. Every
     /// key a choice prompt accepts resolves it; a free-text `input()` echoes
-    /// each printable it takes and ends only on `<CR>` or `<Esc>`, with
-    /// `inputlist()` adding the `q` its own prompt text documents.
+    /// each printable it takes and ends only on `<CR>`, `<Esc>` or `<C-c>`,
+    /// with `inputlist()` adding the `q` its own prompt text documents.
     #[must_use]
     fn resolves(&self, notation: &str) -> bool {
         match &self.answer {
@@ -463,10 +482,10 @@ impl PromptState {
             Answer::Choices(_) => self.accepts(notation),
             Answer::FreeText {
                 digits_only: true, ..
-            } => matches!(notation, "<CR>" | "<Esc>" | "q"),
+            } => matches!(notation, "<CR>" | "<Esc>" | "<C-c>" | "q"),
             Answer::FreeText {
                 digits_only: false, ..
-            } => matches!(notation, "<CR>" | "<Esc>"),
+            } => matches!(notation, "<CR>" | "<Esc>" | "<C-c>"),
         }
     }
 
@@ -493,6 +512,33 @@ impl PromptState {
     #[must_use]
     pub fn shown(&self) -> bool {
         self.shown
+    }
+
+    /// Whether the paired `cmdline_show` has yet to bring this question's
+    /// choices.
+    #[must_use]
+    pub(crate) fn awaits_choices(&self) -> bool {
+        matches!(self.answer, Answer::Pending)
+    }
+
+    /// Keeps a key typed at a shown question whose choices have not
+    /// arrived. nvim flushes the question and its answer line in two
+    /// batches, so a frame can carry the question alone, and a key typed
+    /// at it is meant for it.
+    pub(crate) fn hold(&mut self, held: Held) {
+        self.held.push(held);
+    }
+
+    /// What [`hold`](Self::hold) kept, in the order it was typed.
+    pub(crate) fn take_held(&mut self) -> Vec<Held> {
+        std::mem::take(&mut self.held)
+    }
+
+    /// Whether nvim asked this question from its own input loop, which
+    /// reads every key itself.
+    #[must_use]
+    pub(crate) fn relays_the_engine(&self) -> bool {
+        matches!(self.origin, Origin::Engine)
     }
 
     /// Whether the last key forwarded from this prompt was one that ends
