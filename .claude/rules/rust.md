@@ -585,6 +585,16 @@ paths: ["**/*.rs"] template-source: "rules/rust.md.tmpl"
   agent permission), and a new kind of question joins by adding a row. The
   engine supervision modal is exempt: its answers are `<C-c>`, `<F5>` and
   `<C-q>`, chords a person does not type by accident at a buffer.
+- **A Lua chunk that runs on an event reads a buffer's options with
+  `vim.fn.getbufvar`.** `vim.bo[buf]`, `nvim_buf_call` and
+  `nvim_get_option_value` with `buf =` make nvim allocate its autocommand
+  window for a buffer no window of the current tab page shows, and that
+  window takes a window handle at the moment the event fired. A reattached
+  session showed window 1004 where its twin showed 1003. `view-engine`'s
+  `nvim_api/event_chunks.rs` fails on a chunk that registers an autocommand,
+  a timer or a scheduled callback and is missing from its `EVENT_DRIVEN`
+  table, and on a member that spells one of those reads with no grounds in
+  its row.
 - The `[ui] theme` and `[ui.tokens] accent` key paths in `view.toml` are a
   contract with theme switchers that edit the file; renaming one or moving it
   to another file is refused (`theme_switcher_key_paths_are_frozen`).

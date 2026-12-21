@@ -736,6 +736,12 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
         // the input it releases is held by the runtime loop's session state,
         // which this crate does not see
         Msg::StdoutTtyClaimed { .. } => Vec::new(),
+        Msg::GridRequestRefused {
+            grid,
+            width,
+            height,
+            ..
+        } => look::request_refused(model, grid, (width, height)),
         Msg::EngineLiveness {
             wedge,
             observed_for,

@@ -498,6 +498,90 @@ pub(super) fn resolve(
                 });
             }
         }
+        Some(Waiter::GridRequest {
+            grid,
+            width,
+            height,
+        }) => {
+            if let Some(pump) = reader_pump.as_ref().filter(|_| error != Value::Nil) {
+                pump.route_grid_refused(Msg::GridRequestRefused {
+                    generation: pump.generation(),
+                    grid: view_core::grid::registry::GridId(grid),
+                    width,
+                    height,
+                });
+            }
+        }
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use std::sync::mpsc;
+    use view_core::grid::registry::GridId;
+
+    fn answer(error: Value) -> Vec<Msg> {
+        let shared = PumpShared::new();
+        let (tx, rx) = mpsc::sync_channel::<Msg>(4);
+        let (_pump, _cutover) = shared.attach_sink(tx);
+        let (writes, _unread) = mpsc::channel::<Vec<u8>>();
+        let outbox = Arc::new(crate::outbox::Outbox::new(
+            Box::new(std::io::sink()),
+            writes,
+            #[cfg(any(unix, windows))]
+            None,
+        ));
+        let waiter = Waiter::GridRequest {
+            grid: 2,
+            width: 38,
+            height: 18,
+        };
+        let generation = shared.generation();
+        resolve(
+            Some(waiter),
+            error,
+            Value::Nil,
+            &Some(shared),
+            &Arc::new(Mutex::new(HashMap::new())),
+            &outbox,
+        );
+        rx.try_iter()
+            .inspect(|msg| {
+                assert!(
+                    matches!(msg, Msg::GridRequestRefused { generation: g, .. } if *g == generation),
+                    "stamped with the connection's generation: {msg:?}"
+                );
+            })
+            .collect()
+    }
+
+    /// nvim refuses a grid request for a window outside its current tab
+    /// page, and the refusal reaches the loop naming the grid and the size
+    /// it asked for, so the window can ask again.
+    #[test]
+    fn a_refused_grid_request_reaches_the_loop_with_the_size_it_asked_for() {
+        let seen = answer(Value::from("Invalid window handle: 2"));
+        assert!(
+            matches!(
+                &seen[..],
+                [Msg::GridRequestRefused {
+                    grid: GridId(2),
+                    width: 38,
+                    height: 18,
+                    ..
+                }]
+            ),
+            "{seen:?}"
+        );
+    }
+
+    /// An accepted grid request sends the loop nothing.
+    #[test]
+    fn an_accepted_grid_request_reaches_the_loop_as_nothing() {
+        let seen = answer(Value::Nil);
+        assert!(seen.is_empty(), "{seen:?}");
     }
 }

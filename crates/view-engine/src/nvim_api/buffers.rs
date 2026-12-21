@@ -62,12 +62,16 @@ local armed = false
 local function report()
   local current = vim.api.nvim_get_current_buf()
   local listed = {}
+  -- `vim.bo` on a buffer the current tab page does not show makes nvim
+  -- spend a window handle on its autocommand window, at whatever moment
+  -- this report happens to run; `getbufvar` reads it without one
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.bo[buf].buflisted then
+    if vim.fn.getbufvar(buf, '&buflisted') == 1 then
       local name = vim.api.nvim_buf_get_name(buf)
       listed[#listed + 1] = { buf, vim.fn.fnamemodify(name, ':t'),
-        vim.bo[buf].modified, buf == current,
-        vim.bo[buf].buftype == '' and name or '', vim.fn.swapname(buf) }
+        vim.fn.getbufvar(buf, '&modified') == 1, buf == current,
+        vim.fn.getbufvar(buf, '&buftype') == '' and name or '',
+        vim.fn.swapname(buf) }
     end
   end
   pcall(vim.rpcnotify, channel, 'view_bridge', 'buffers', listed)

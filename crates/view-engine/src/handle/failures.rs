@@ -103,6 +103,11 @@ mod tests {
             Waiter::ReplayBlocking { generation: 1 },
             Waiter::WindowLeft { seq: 1 },
             Waiter::TtyClaim,
+            Waiter::GridRequest {
+                grid: 2,
+                width: 1,
+                height: 1,
+            },
         ]
     }
 
@@ -134,6 +139,7 @@ mod tests {
             Waiter::ReplayBlocking { .. } => 21,
             Waiter::WindowLeft { .. } => 22,
             Waiter::TtyClaim => 23,
+            Waiter::GridRequest { .. } => 24,
         }
     }
 

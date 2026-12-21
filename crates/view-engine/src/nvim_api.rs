@@ -13,6 +13,8 @@ mod lifecycle;
 mod buffers;
 mod clipboard;
 mod decode;
+#[cfg(test)]
+mod event_chunks;
 mod far_files;
 pub(crate) mod far_picker;
 pub(crate) mod far_tree;
@@ -1586,7 +1588,8 @@ for _, b in ipairs(vim.api.nvim_list_bufs()) do
   if not vim.api.nvim_buf_is_loaded(b) then
   elseif not shown then
     loaded[canon(vim.api.nvim_buf_get_name(b))] = b
-  elseif vim.bo[b].buftype == '' and #vim.fn.win_findbuf(b) > 0 then
+  elseif vim.fn.getbufvar(b, '&buftype') == ''
+    and #vim.fn.win_findbuf(b) > 0 then
     local name = canon(vim.api.nvim_buf_get_name(b))
     local st = name ~= '' and vim.uv.fs_stat(name)
     if st and st.type == 'file' and loaded[name] == nil then
@@ -1605,14 +1608,14 @@ for i, path in ipairs(paths) do
     local st = vim.uv.fs_stat(canonical)
     if st == nil or st.type ~= 'file' then
       results[i] = { found = true, gone = true,
-        modified = vim.bo[bufnr].modified }
+        modified = vim.fn.getbufvar(bufnr, '&modified') == 1 }
     elseif force then
       local reloaded = pcall(vim.api.nvim_buf_call, bufnr,
         function() vim.cmd('edit!') end)
       local after = vim.uv.fs_stat(canonical)
       local ok = reloaded and after ~= nil and after.type == 'file'
       results[i] = { found = true, forced = true, ok = ok,
-        modified = vim.bo[bufnr].modified }
+        modified = vim.fn.getbufvar(bufnr, '&modified') == 1 }
     else
       local fired = false
       local group = vim.api.nvim_create_augroup('view_checktime_probe',
@@ -1622,7 +1625,7 @@ for i, path in ipairs(paths) do
         buffer = bufnr,
         once = true,
         callback = function()
-          if vim.bo[bufnr].modified then
+          if vim.fn.getbufvar(bufnr, '&modified') == 1 then
             fired = true
             vim.v.fcs_choice = ''
           else
@@ -1633,7 +1636,7 @@ for i, path in ipairs(paths) do
       local checked = pcall(vim.cmd, 'checktime ' .. bufnr)
       pcall(vim.api.nvim_del_augroup_by_id, group)
       results[i] = { found = true, fired = checked and fired,
-        modified = vim.bo[bufnr].modified }
+        modified = vim.fn.getbufvar(bufnr, '&modified') == 1 }
     end
   end
 end
@@ -2312,20 +2315,27 @@ impl EngineHandle {
     /// it is replaced, so a caller re-sends whenever the slot changes.
     /// `0, 0` clears the request and returns the grid to its slot's size.
     ///
-    /// Fire-and-forget for the same reason as [`input`](Self::input): the
-    /// request is issued from the paint loop and must not block it.
+    /// nvim refuses the request for a window outside its current tab page,
+    /// and that refusal crosses back as `Msg::GridRequestRefused`, so the
+    /// window can ask again. Async: the request is issued from the paint
+    /// loop and its reply is read by the reader thread, so neither waits.
     ///
     /// # Errors
     ///
-    /// Returns `EngineError::Closed` if the connection's writer thread has
-    /// already exited.
+    /// Returns `EngineError::Closed` if the connection is already closed or
+    /// the writer thread has already exited.
     pub fn try_resize_grid(&self, grid: u64, width: u16, height: u16) -> Result<(), EngineError> {
         crate::redraw_log::note(|| {
             format!("try_resize_grid grid={grid} width={width} height={height}")
         });
-        self.notify(
+        self.request_async(
             "nvim_ui_try_resize_grid",
             vec![Value::from(grid), Value::from(width), Value::from(height)],
+            crate::handle::Waiter::GridRequest {
+                grid,
+                width,
+                height,
+            },
         )
     }
 
@@ -4672,7 +4682,7 @@ mod tests {
              wire contract"
         );
         assert!(
-            REGISTER_BUFFERS_CHUNK.contains("vim.bo[buf].buflisted"),
+            REGISTER_BUFFERS_CHUNK.contains("(buf, '&buflisted') == 1"),
             "an unlisted buffer is not one a person switches to by name"
         );
     }

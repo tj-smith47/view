@@ -106,13 +106,13 @@ CHUNK(paths={"case3_modified.txt"}, force=false)
 
 `fired = true`: `FileChangedShell` DOES trigger for a modified buffer facing
 an external change (the case case 0 shows would otherwise block). The
-chunk's handler sets `v:fcs_choice = ''` (do nothing) because
-`vim.bo[bufnr].modified` was true when it ran, so nvim neither reloads nor
+chunk's handler sets `v:fcs_choice = ''` (do nothing) because the buffer's
+`'modified'` was set when it ran, so nvim neither reloads nor
 touches the buffer; `lines` is exactly the local edit, untouched. This is the
 signal `RpcCall::Checktime`'s caller decodes as `CheckTimeOutcome::Conflict`
 and raises the conflict prompt for: `fired` alone already implies the buffer
 was modified, since the chunk only ever reaches the modified branch of its own
-handler when `vim.bo[bufnr].modified` was true at the moment `FileChangedShell`
+handler when the buffer's `'modified'` was set at the moment `FileChangedShell`
 ran.
 
 ## 4. Self-write: nvim's own `:w`, `checktime` immediately after; a no-op
@@ -767,7 +767,8 @@ for _, b in ipairs(vim.api.nvim_list_bufs()) do
   if not vim.api.nvim_buf_is_loaded(b) then
   elseif not shown then
     loaded[canon(vim.api.nvim_buf_get_name(b))] = b
-  elseif vim.bo[b].buftype == '' and #vim.fn.win_findbuf(b) > 0 then
+  elseif vim.fn.getbufvar(b, '&buftype') == ''
+    and #vim.fn.win_findbuf(b) > 0 then
     local name = canon(vim.api.nvim_buf_get_name(b))
     local st = name ~= '' and vim.uv.fs_stat(name)
     if st and st.type == 'file' and loaded[name] == nil then
@@ -786,14 +787,14 @@ for i, path in ipairs(paths) do
     local st = vim.uv.fs_stat(canonical)
     if st == nil or st.type ~= 'file' then
       results[i] = { found = true, gone = true,
-        modified = vim.bo[bufnr].modified }
+        modified = vim.fn.getbufvar(bufnr, '&modified') == 1 }
     elseif force then
       local reloaded = pcall(vim.api.nvim_buf_call, bufnr,
         function() vim.cmd('edit!') end)
       local after = vim.uv.fs_stat(canonical)
       local ok = reloaded and after ~= nil and after.type == 'file'
       results[i] = { found = true, forced = true, ok = ok,
-        modified = vim.bo[bufnr].modified }
+        modified = vim.fn.getbufvar(bufnr, '&modified') == 1 }
     else
       local fired = false
       local group = vim.api.nvim_create_augroup('view_checktime_probe',
@@ -803,7 +804,7 @@ for i, path in ipairs(paths) do
         buffer = bufnr,
         once = true,
         callback = function()
-          if vim.bo[bufnr].modified then
+          if vim.fn.getbufvar(bufnr, '&modified') == 1 then
             fired = true
             vim.v.fcs_choice = ''
           else
@@ -814,7 +815,7 @@ for i, path in ipairs(paths) do
       local checked = pcall(vim.cmd, 'checktime ' .. bufnr)
       pcall(vim.api.nvim_del_augroup_by_id, group)
       results[i] = { found = true, fired = checked and fired,
-        modified = vim.bo[bufnr].modified }
+        modified = vim.fn.getbufvar(bufnr, '&modified') == 1 }
     end
   end
 end

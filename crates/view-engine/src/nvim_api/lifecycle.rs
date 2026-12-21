@@ -406,7 +406,7 @@ local unsaved = {}
 for _, buf in ipairs(vim.fn.getbufinfo({ bufmodified = 1 })) do
   -- `getbufinfo` counts a changed `nofile`, `nowrite` or terminal buffer,
   -- which `'modified'` and `:qa` both pass over
-  if vim.bo[buf.bufnr].modified then
+  if vim.fn.getbufvar(buf.bufnr, '&modified') == 1 then
     local name = buf.name == '' and '[No Name]'
       or vim.fn.fnamemodify(buf.name, ':~:.')
     table.insert(unsaved, name)

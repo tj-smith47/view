@@ -50,6 +50,7 @@ use view_tui::terminal::Term;
 
 mod executor;
 mod paint_gate;
+mod replaced;
 #[cfg(unix)]
 mod wait;
 
@@ -961,6 +962,7 @@ fn intake(
             });
             return None;
         }
+        Ok(ref msg) if replaced::dropped(msg, engine.generation()) => return None,
         Ok(Msg::EngineStopped { generation, reason }) => {
             // An editor that announced its exit is read with one
             // `try_wait` and left to end its jobs after the restore. Any
@@ -7602,6 +7604,34 @@ mod tests {
         assert!(
             matches!(current, Some(Msg::StdoutTtyClaimed { generation }) if generation == live),
             "a claim answer from the running connection must pass, got {current:?}"
+        );
+    }
+
+    /// A grid refusal stamped by a replaced connection never reaches the
+    /// dispatch, where it would ask the replacement again for a window that
+    /// never refused. One stamped by the running connection passes through.
+    #[test]
+    fn grid_refusals_from_a_replaced_engine_are_dropped_at_intake() {
+        let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
+        let (tx, _rx) = mpsc::sync_channel::<Msg>(64);
+        let (pump, _cutover) = engine.start_pump(tx);
+        let mut model = Model::with_term_size(80, 24);
+        let refused = |generation| Msg::GridRequestRefused {
+            generation,
+            grid: view_core::grid::registry::GridId(2),
+            width: 38,
+            height: 18,
+        };
+        let live = engine.generation();
+        let stale = intake(Ok(refused(live + 1)), &mut engine, &pump, &mut model);
+        assert!(
+            stale.is_none(),
+            "a refusal from another connection reached the dispatch: {stale:?}"
+        );
+        let current = intake(Ok(refused(live)), &mut engine, &pump, &mut model);
+        assert!(
+            matches!(current, Some(Msg::GridRequestRefused { generation, .. }) if generation == live),
+            "a refusal from the running connection must pass, got {current:?}"
         );
     }
 

@@ -1132,6 +1132,17 @@ impl PumpShared {
         self.route_queued(msg);
     }
 
+    /// Routes a `Msg::GridRequestRefused` without ever dropping it on a
+    /// full sink, and without blocking, on the terms
+    /// [`route_buf_detached`](Self::route_buf_detached) states.
+    ///
+    /// nvim answers a refused request once and nothing sends it again, so
+    /// a dropped refusal leaves the window's text laid out at the size
+    /// nvim held before until a placement event happens to ask.
+    pub(crate) fn route_grid_refused(&self, msg: Msg) {
+        self.route_queued(msg);
+    }
+
     /// Routes a `Msg::PickerPreviewReply` without ever dropping it on a full
     /// sink, and without blocking, on the same terms as
     /// [`route_probe_reply`](Self::route_probe_reply).
@@ -2585,6 +2596,33 @@ mod tests {
                     Msg::WindowLeft { .. }
                 ]
             ),
+            "{seen:?}"
+        );
+    }
+
+    /// A grid refusal a full channel refused is kept and reaches the loop
+    /// behind what filled it, since nvim answers it once.
+    #[test]
+    fn a_refused_grid_request_answer_is_kept_through_a_full_channel() {
+        let shared = PumpShared::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(1);
+        let (pump, _cutover) = shared.attach_sink(tx);
+        shared
+            .route_msg(Msg::FloatSweep)
+            .expect("the channel has room for the fill");
+        shared.route_grid_refused(Msg::GridRequestRefused {
+            generation: shared.generation(),
+            grid: view_core::grid::registry::GridId(2),
+            width: 38,
+            height: 18,
+        });
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            seen.extend(rx.try_recv().ok());
+            pump.retry_deferred();
+        }
+        assert!(
+            matches!(&seen[..], [Msg::FloatSweep, Msg::GridRequestRefused { .. }]),
             "{seen:?}"
         );
     }

@@ -686,9 +686,13 @@ local function report_float(win)
     return
   end
   local buf = vim.api.nvim_win_get_buf(win)
+  -- `vim.bo` on a buffer the current tab page does not show makes nvim
+  -- spend a window handle on its autocommand window, at whatever moment
+  -- this scan happens to run; `getbufvar` reads it without one
   pcall(vim.rpcnotify, channel, 'view_bridge', 'float', win, buf,
     math.floor(cfg.row or 0), math.floor(cfg.col or 0),
-    cfg.width, cfg.height, cfg.zindex or 0, vim.bo[buf].filetype,
+    cfg.width, cfg.height, cfg.zindex or 0,
+    vim.fn.getbufvar(buf, '&filetype'),
     vim.api.nvim_buf_get_name(buf), cfg.anchor or 'NW',
     cfg.hide == true)
 end

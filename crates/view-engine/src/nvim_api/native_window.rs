@@ -49,7 +49,7 @@ macro_rules! native_window_helpers {
         "\
 local function is_scratch(buf)
   return vim.api.nvim_buf_is_valid(buf)
-    and vim.api.nvim_get_option_value('buftype', { buf = buf }) == 'nofile'
+    and vim.fn.getbufvar(buf, '&buftype') == 'nofile'
 end
 local function is_ours(entry)
   return entry ~= nil
@@ -71,7 +71,7 @@ local function hand_back_look(win)
       vim.api.nvim_get_option_value(opt, { scope = 'global' }),
       { win = win, scope = 'local' })
   end
-  if vim.api.nvim_get_option_value('filetype', { buf = buf }) ~= '' then
+  if vim.fn.getbufvar(buf, '&filetype') ~= '' then
     vim.api.nvim_win_call(win, function()
       vim.api.nvim_exec_autocmds('FileType',
         { buffer = buf, modeline = false })

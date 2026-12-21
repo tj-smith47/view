@@ -649,7 +649,8 @@ _G.view_review_forget = function(chan)
         hand_back(b, restore)
         if made[b] == chan and not others
           and next(vim.fn.win_findbuf(b)) == nil
-          and vim.fn.buflisted(b) == 0 and not vim.bo[b].modified then
+          and vim.fn.buflisted(b) == 0
+          and vim.fn.getbufvar(b, '&modified') == 0 then
           pcall(vim.api.nvim_buf_delete, b, {})
         end
       end

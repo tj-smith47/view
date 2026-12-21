@@ -349,6 +349,19 @@ pub fn log_msg(msg: &view_core::msg::Msg) {
             log_with("native", || format!("startup-messages {}", capped(text)));
         }
         Msg::StdoutTtyClaimed { .. } => log("native", "stdout_tty claim ran"),
+        // the one record that nvim held a window at its old size for a
+        // while, which no redraw event says
+        Msg::GridRequestRefused {
+            grid,
+            width,
+            height,
+            ..
+        } => log_with("layout", || {
+            format!(
+                "grid-request-refused grid={} width={width} height={height}",
+                grid.0
+            )
+        }),
         Msg::NotifySinkRead { foreign } => {
             log_with("native", || format!("notify-sink foreign={foreign}"));
         }

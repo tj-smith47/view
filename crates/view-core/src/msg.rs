@@ -39,6 +39,7 @@ mod engine_leave;
 mod engine_request;
 mod far_grep;
 mod media;
+mod open_in;
 mod takeover;
 mod win_split;
 pub use browser::{BrowserCall, BrowserScroll};
@@ -47,6 +48,7 @@ pub use engine_leave::{EngineLeave, Reattached};
 pub use engine_request::{EngineRequest, RegisterType, ReplyToken, ReplyValue};
 pub use far_grep::FarGrepFailure;
 pub use media::{LoanOutcome, MediaCall, MediaCommand, TerminalLoan};
+pub use open_in::{OpenIn, TabpageDestination};
 pub use takeover::TakeoverStep;
 pub use win_split::WinSplit;
 
@@ -236,6 +238,17 @@ pub enum Msg {
     /// replaced engine releases nothing the replacement holds.
     StdoutTtyClaimed {
         generation: u64,
+    },
+    /// nvim refused the [`RpcCall::TryResizeGrid`] asking `grid` for
+    /// `width` by `height`, which it does for a window outside its current
+    /// tab page. Tagged with the connection's generation, like
+    /// [`Msg::StdoutTtyClaimed`], so a refusal from a replaced engine never
+    /// names a grid the replacement numbers afresh.
+    GridRequestRefused {
+        generation: u64,
+        grid: GridId,
+        width: u16,
+        height: u16,
     },
     /// The runtime loop's folded reading of both sides of the engine
     /// connection, and how long that reading has held.
@@ -2217,32 +2230,6 @@ pub enum ImageUse {
     PickerPreview,
     /// The file tree's hover preview.
     TreeHover,
-}
-
-/// The window a picker result opens in.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpenIn {
-    /// The window the picker was opened from.
-    Current,
-    /// A vertical split of it.
-    Vertical,
-    /// A horizontal split of it.
-    Horizontal,
-    /// A new tab.
-    Tab,
-}
-
-/// Where [`RpcCall::MoveWindowToTabpage`] takes a window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TabpageDestination {
-    /// Tabpage N, one-based in `tabpagenr('$')`'s own numbering. Past the
-    /// last tabpage a new one opens at the end.
-    Tabpage(u32),
-    /// A new tabpage after the current one, where `<C-w>T` opens it.
-    NewAfterCurrent,
-    /// A new tabpage before tabpage N, where `<C-w>{N}T` opens it.
-    NewBefore(u32),
 }
 
 /// A closed vocabulary of RPC calls instead of `(method, Vec<Value>)`: core

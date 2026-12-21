@@ -24807,6 +24807,85 @@ fn toggle_gaps_reattaches_the_outer_grid_and_resends_every_request() {
     );
 }
 
+/// The grid requests one update produced, as `(grid, width, height)`.
+fn grid_requests(effects: &[Effect]) -> Vec<(GridId, u16, u16)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Rpc(RpcCall::TryResizeGrid {
+                grid,
+                width,
+                height,
+            }) => Some((*grid, *width, *height)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `vsplit_model`'s left window placed again at the slot it holds.
+fn left_window_placed() -> Msg {
+    Msg::Redraw(vec![UiEvent::WinPos {
+        grid: 6,
+        win: crate::events::WinHandle(1003),
+        startrow: 0,
+        startcol: 0,
+        width: 40,
+        height: 24,
+    }])
+}
+
+/// nvim refuses a grid request for a window outside the current tab page,
+/// so a window a tab switch hid asks again when the switch back shows it at
+/// the slot it held, and asks once.
+#[test]
+fn a_window_shown_again_after_a_tab_switch_sends_its_grid_request_again() {
+    let mut m = vsplit_model();
+    m.look = crate::model::Look::new(crate::model::Panes::Tiles, true);
+    let first = grid_requests(&update(&mut m, left_window_placed()));
+    assert!(
+        matches!(&first[..], [(GridId(6), _, _)]),
+        "the window placed under a new look asks: {first:?}"
+    );
+    let _ = update(&mut m, Msg::Redraw(vec![UiEvent::WinHide { grid: 6 }]));
+    let shown = grid_requests(&update(&mut m, left_window_placed()));
+    assert_eq!(shown, first, "the window shown again asks again");
+    let again = grid_requests(&update(&mut m, left_window_placed()));
+    assert!(
+        again.is_empty(),
+        "a third placement asks nothing: {again:?}"
+    );
+}
+
+/// A refusal nvim sends with no hide after it, as `tabnext | tabprev` in
+/// one command leaves, sends the request again; a second refusal in a row
+/// sends nothing, and the next placement asks.
+#[test]
+fn a_refused_grid_request_is_sent_again_once_and_then_at_the_next_placement() {
+    let mut m = vsplit_model();
+    m.look = crate::model::Look::new(crate::model::Panes::Tiles, true);
+    let first = grid_requests(&update(&mut m, left_window_placed()));
+    let [(grid, width, height)] = first[..] else {
+        panic!("the window placed under a new look asks: {first:?}");
+    };
+    let same = grid_requests(&update(&mut m, left_window_placed()));
+    assert!(same.is_empty(), "the same slot asks nothing: {same:?}");
+    let refused = || Msg::GridRequestRefused {
+        generation: 0,
+        grid,
+        width,
+        height,
+    };
+    let retry = grid_requests(&update(&mut m, refused()));
+    assert_eq!(retry, first, "a refusal sends the request again");
+    let second = grid_requests(&update(&mut m, refused()));
+    assert!(
+        second.is_empty(),
+        "a second refusal sends nothing: {second:?}"
+    );
+    let placed = grid_requests(&update(&mut m, left_window_placed()));
+    assert_eq!(placed, first, "the next placement asks");
+}
+
 /// A resize key inside the stream's own left tile carries the stepped
 /// share to nvim as a width, the same axis [`a_resize_key_in_the_windowed_tree_resizes_its_window`]
 /// asserts for the sidebar -- proving `resize_windowed_step`'s width arm

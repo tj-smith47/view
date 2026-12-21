@@ -165,7 +165,8 @@ watch()";
 /// `:preserve` writes the current buffer's alone.
 const PRESERVE_CHANGED_CHUNK: &str = "\
 for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-  if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified then
+  if vim.api.nvim_buf_is_loaded(buf)
+    and vim.fn.getbufvar(buf, '&modified') == 1 then
     vim.api.nvim_buf_call(buf, function()
       vim.cmd('silent! preserve')
     end)

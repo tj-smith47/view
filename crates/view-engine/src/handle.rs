@@ -303,6 +303,11 @@ pub(crate) enum Waiter {
     /// Whether nvim is blocked on a prompt while flush `generation` waits,
     /// answered as `Msg::ReplayBlocking`.
     ReplayBlocking { generation: u64 },
+    /// A grid's inner size request (see [`EngineHandle::try_resize_grid`]),
+    /// whose error reply is routed to `pump` as `Msg::GridRequestRefused`
+    /// with the size it asked for, so a refusal of a request since replaced
+    /// can be told apart. A success reply routes nothing.
+    GridRequest { grid: u64, width: u16, height: u16 },
 }
 
 /// The set of in-flight request waiters plus a `closed` flag, guarded by a

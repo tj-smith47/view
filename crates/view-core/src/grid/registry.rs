@@ -15,6 +15,7 @@ use crate::native::geometry::NativeSurface;
 
 mod border;
 mod relay;
+mod request;
 mod slot;
 
 pub use border::{Border, BorderAxis};
@@ -298,6 +299,9 @@ struct Window {
     /// The key the standing inner request answers for, `None` while this
     /// grid owes one.
     requested: Option<RequestKey>,
+    /// Whether the standing request is the one sent again after nvim
+    /// refused the request before it.
+    retried: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -588,6 +592,13 @@ impl GridRegistry {
                 if let Some(slot) = self.slot_mut(grid) {
                     if let Some(placed) = slot.placed.as_mut() {
                         placed.hidden = true;
+                    }
+                    // nvim refuses a grid request outside the current tab
+                    // page, and one sent before a tab switch view had not
+                    // heard of yet was refused, so the window asks again
+                    // once it is shown
+                    if let Some(window) = slot.window.as_mut() {
+                        window.requested = None;
                     }
                 }
             }
@@ -1160,6 +1171,7 @@ impl GridRegistry {
                 shown,
                 margin_top,
                 requested,
+                retried: false,
             });
         }
         let origin = inner_origin(look, shown, self.margin_top(grid));
@@ -1573,39 +1585,6 @@ impl GridRegistry {
             .collect();
         ids.sort_unstable();
         ids
-    }
-
-    /// The inner request `grid` owes, or `None` when nothing has changed
-    /// since the last request this registry answered for it under this
-    /// `look` and this top margin.
-    ///
-    /// Keyed on the part of the slot no docked float covers, the look and
-    /// the top margin, since the slot alone is not enough: a gaps flip
-    /// changes what every window owes while leaving slots whose neighbours
-    /// absorb the ring change exactly where they were, and a slot-only key
-    /// would drop the re-send that flip exists to make.
-    ///
-    /// Every `nvim_ui_try_resize_grid` costs a full redraw of the window it
-    /// names, so the guard is what keeps an attach from relaying out a
-    /// screen nvim has already drawn.
-    #[must_use]
-    pub fn pending_inner_request(&mut self, grid: GridId, look: Look) -> Option<(u16, u16)> {
-        let entry = self.slots.iter_mut().find(|slot| slot.id == grid)?;
-        let window = entry.window.as_mut()?;
-        let key = (window.shown, look, window.margin_top);
-        if window.requested == Some(key) {
-            return None;
-        }
-        window.requested = Some(key);
-        let (_, _, width, height) = window.shown;
-        let request = look.inner_request((width, height), window.margin_top);
-        // a window a docked float covers part of asks for the part it is
-        // shown in even where it carries no frame, since nvim otherwise
-        // lays its text out under the float
-        if request == (0, 0) && window.shown != window.slot {
-            return Some((width, height.saturating_sub(window.margin_top)));
-        }
-        Some(request)
     }
 
     /// Whether view is holding `grid`'s float off the screen.
@@ -2311,6 +2290,137 @@ mod tests {
             registry.pending_inner_request(GridId(3), tiles(true)),
             Some((38, 18)),
             "the neighbour has no winbar and owes its whole inner height"
+        );
+    }
+
+    /// nvim resolves a grid request against the current tab page alone, so
+    /// one that reaches it after a tab switch it has not reported yet is
+    /// refused, and the window owes the request again once it is shown.
+    #[test]
+    fn a_window_hidden_by_a_tab_switch_asks_again_when_it_is_shown() {
+        for gone in [
+            GridEvent::Hide { grid: GridId(2) },
+            GridEvent::External { grid: GridId(2) },
+        ] {
+            let mut registry = GridRegistry::new();
+            registry.set_look(tiles(true));
+            window_slot(&mut registry, GridId(2), (0, 0, 40, 20));
+            assert_eq!(
+                registry.pending_inner_request(GridId(2), tiles(true)),
+                Some((38, 18))
+            );
+            registry.apply(gone.clone());
+            window_slot(&mut registry, GridId(2), (0, 0, 40, 20));
+            assert_eq!(
+                registry.pending_inner_request(GridId(2), tiles(true)),
+                Some((38, 18)),
+                "{gone:?}"
+            );
+            assert_eq!(
+                registry.pending_inner_request(GridId(2), tiles(true)),
+                None,
+                "{gone:?}: a window shown again asks once"
+            );
+        }
+    }
+
+    /// A look flip or a docked float asks every window grid at once, and
+    /// nvim refuses the request of a window on another tab page, so a
+    /// hidden window records nothing and asks under the new look once a
+    /// placement shows it.
+    #[test]
+    fn a_hidden_window_records_no_request_and_asks_when_shown() {
+        let mut registry = GridRegistry::new();
+        registry.set_look(tiles(true));
+        window_slot(&mut registry, GridId(2), (0, 0, 40, 20));
+        assert_eq!(
+            registry.pending_inner_request(GridId(2), tiles(true)),
+            Some((38, 18))
+        );
+        registry.apply(GridEvent::Hide { grid: GridId(2) });
+        registry.set_look(tiles(false));
+        assert_eq!(
+            registry.pending_inner_request(GridId(2), tiles(false)),
+            None,
+            "a hidden window owes nvim nothing"
+        );
+        window_slot(&mut registry, GridId(2), (0, 0, 40, 20));
+        assert_eq!(
+            registry.pending_inner_request(GridId(2), tiles(false)),
+            Some((0, 0)),
+            "the placement that shows it asks under the look it is shown in"
+        );
+    }
+
+    /// nvim can serve a request while it is on another tab page and return
+    /// before it flushes, so a refusal can come with no hide after it: the
+    /// window then asks again at once, and a second refusal waits for the
+    /// next placement event.
+    #[test]
+    fn a_refused_request_is_sent_again_once_and_then_at_the_next_placement() {
+        let mut registry = GridRegistry::new();
+        registry.set_look(tiles(true));
+        window_slot(&mut registry, GridId(2), (0, 0, 40, 20));
+        assert_eq!(
+            registry.pending_inner_request(GridId(2), tiles(true)),
+            Some((38, 18))
+        );
+        window_slot(&mut registry, GridId(2), (0, 0, 40, 20));
+        assert_eq!(
+            registry.pending_inner_request(GridId(2), tiles(true)),
+            None,
+            "the same slot asks nothing more"
+        );
+        assert_eq!(
+            registry.refused_inner_request(GridId(2), tiles(true), (38, 18)),
+            Some((38, 18)),
+            "a refusal sends the request again"
+        );
+        assert_eq!(
+            registry.refused_inner_request(GridId(2), tiles(true), (38, 18)),
+            None,
+            "a second refusal in a row sends nothing"
+        );
+        window_slot(&mut registry, GridId(2), (0, 0, 40, 20));
+        assert_eq!(
+            registry.pending_inner_request(GridId(2), tiles(true)),
+            Some((38, 18)),
+            "the next placement event asks"
+        );
+        assert_eq!(
+            registry.refused_inner_request(GridId(2), tiles(true), (38, 18)),
+            Some((38, 18)),
+            "a request a placement sent gets its own retry"
+        );
+    }
+
+    /// A refusal of a request a newer one of another size has replaced
+    /// leaves the newer one standing, since its own answer is still to
+    /// come.
+    #[test]
+    fn a_refusal_of_a_replaced_request_changes_nothing() {
+        let mut registry = GridRegistry::new();
+        registry.set_look(tiles(true));
+        window_slot(&mut registry, GridId(2), (0, 0, 40, 20));
+        let _ = registry.pending_inner_request(GridId(2), tiles(true));
+        window_slot(&mut registry, GridId(2), (0, 0, 30, 20));
+        assert_eq!(
+            registry.pending_inner_request(GridId(2), tiles(true)),
+            Some((28, 18))
+        );
+        assert_eq!(
+            registry.refused_inner_request(GridId(2), tiles(true), (38, 18)),
+            None
+        );
+        assert_eq!(
+            registry.pending_inner_request(GridId(2), tiles(true)),
+            None,
+            "the newer request still stands"
+        );
+        assert_eq!(
+            registry.refused_inner_request(GridId(2), tiles(true), (28, 18)),
+            Some((28, 18)),
+            "the newer request keeps its own retry"
         );
     }
 

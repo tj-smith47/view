@@ -93,7 +93,10 @@ local function report(win)
     errors = counts[vim.diagnostic.severity.ERROR] or 0
     warnings = counts[vim.diagnostic.severity.WARN] or 0
   end
-  local buftype = vim.bo[buf].buftype
+  -- `vim.bo` on a buffer the current tab page does not show makes nvim
+  -- spend a window handle on its autocommand window, at whatever moment
+  -- this report happens to run; `getbufvar` reads it without one
+  local buftype = vim.fn.getbufvar(buf, '&buftype')
   local name = vim.api.nvim_buf_get_name(buf)
   if buftype == 'terminal' then
     name = name:match('^term://.-//%d+:(.*)$') or name
@@ -107,8 +110,9 @@ local function report(win)
   end
   pcall(vim.rpcnotify, channel, 'view_bridge', 'window', win, buf,
     vim.fn.fnamemodify(name, ':t'),
-    vim.bo[buf].modified, cursor[1], cursor[2] + 1, errors, warnings,
-    buftype, vim.bo[buf].filetype, vim.fn.getwininfo(win)[1].loclist,
+    vim.fn.getbufvar(buf, '&modified') == 1, cursor[1], cursor[2] + 1,
+    errors, warnings, buftype, vim.fn.getbufvar(buf, '&filetype'),
+    vim.fn.getwininfo(win)[1].loclist,
     vim.api.nvim_buf_line_count(buf), vim.wo[win].winfixwidth)
 end
 local function flush()

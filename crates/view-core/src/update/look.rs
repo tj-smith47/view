@@ -15,11 +15,24 @@ use crate::msg::{Effect, RpcCall};
 /// look and its top margin are all where the last request left them.
 pub(crate) fn request_for(model: &mut Model, grid: GridId) -> Vec<Effect> {
     let look = model.look;
-    model
+    let size = model.engine.grids_mut().pending_inner_request(grid, look);
+    resize_grid(grid, size)
+}
+
+/// What `grid`'s window owes once nvim has refused the request asking it
+/// for `size`: the same request once more while it is shown, and nothing
+/// after a second refusal in a row, which the next placement event answers.
+pub(crate) fn request_refused(model: &mut Model, grid: GridId, size: (u16, u16)) -> Vec<Effect> {
+    let look = model.look;
+    let again = model
         .engine
         .grids_mut()
-        .pending_inner_request(grid, look)
-        .into_iter()
+        .refused_inner_request(grid, look, size);
+    resize_grid(grid, again)
+}
+
+fn resize_grid(grid: GridId, size: Option<(u16, u16)>) -> Vec<Effect> {
+    size.into_iter()
         .map(|(width, height)| {
             Effect::Rpc(RpcCall::TryResizeGrid {
                 grid,
