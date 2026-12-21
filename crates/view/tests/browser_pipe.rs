@@ -107,6 +107,9 @@ mod fake {
         held: Option<Value>,
         /// Whether it has said its mark.
         marked: bool,
+        /// A `Page.enable` the fake has not answered yet: its page sends no
+        /// document events until it is.
+        enabling: Option<Value>,
     }
 
     impl Fake {
@@ -374,9 +377,51 @@ mod fake {
             true
         }
 
+        /// Answers the `Page.enable` it holds, if any.
+        fn enabled(&mut self) {
+            if let Some(enable) = self.enabling.take() {
+                self.send(&json!({ "id": enable["id"], "sessionId": "S1", "result": {} }));
+            }
+        }
+
+        /// Navigates to `url` before the page's events are on, which a real
+        /// Chrome loads and draws without saying the document committed or
+        /// loaded, and which it titles with its address.
+        fn navigated_unheard(&mut self, id: &Value, url: &str) {
+            self.send(&json!({ "id": id, "sessionId": "S1", "result": { "frameId": "F1" } }));
+            self.url = url.to_owned();
+            self.event(
+                "Page.frameStartedNavigating",
+                json!({ "frameId": "F1", "url": url }),
+            );
+            self.event("Page.frameStartedLoading", json!({ "frameId": "F1" }));
+            self.info_changed("T1", url, url);
+            self.event("Page.frameStoppedLoading", json!({ "frameId": "F1" }));
+            self.enabled();
+            // a local Chrome said the load once the page's events were on,
+            // and still nothing of the commit
+            if self.mode == "late-enable-loads" {
+                self.event("Page.domContentEventFired", json!({ "timestamp": 1.0 }));
+                self.loaded();
+            }
+        }
+
         fn answer(&mut self, message: &Value) {
             let id = message["id"].clone();
             let params = &message["params"];
+            if self.mode.starts_with("late-enable") {
+                match message["method"].as_str() {
+                    Some("Page.enable") => {
+                        self.enabling = Some(message.clone());
+                        return;
+                    }
+                    Some("Page.navigate") if self.enabling.is_some() => {
+                        self.navigated_unheard(&id, params["url"].as_str().unwrap_or_default());
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             if message["method"] == "Page.navigate"
                 && self.fail_navigate(&id, params["url"].as_str().unwrap_or_default())
             {
@@ -586,6 +631,7 @@ mod fake {
             navigates: 0,
             held: None,
             marked: false,
+            enabling: None,
         };
         fake.note(&json!({
             "argv": args,
@@ -607,14 +653,34 @@ mod fake {
                 .unwrap();
             fake.note(&json!({ "helper": helper.id() }));
         }
+        // read on a thread of its own, so a held `Page.enable` is answered
+        // once nothing else has come for a while. The pipe's end reaches the
+        // loop after every chunk read before it, which the loop answers
+        let (chunks, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = vec![0_u8; 64 * 1024];
+            while let Ok(n @ 1..) = input.read(&mut buf) {
+                let _ = chunks.send(buf[..n].to_vec());
+            }
+        });
         let mut held = Vec::new();
-        let mut buf = vec![0_u8; 64 * 1024];
         loop {
-            let n = match input.read(&mut buf) {
-                Ok(0) | Err(_) => std::process::exit(0),
-                Ok(n) => n,
+            let chunk = if fake.enabling.is_some() {
+                match read.recv_timeout(std::time::Duration::from_millis(200)) {
+                    Ok(chunk) => chunk,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        fake.enabled();
+                        continue;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::process::exit(0),
+                }
+            } else {
+                match read.recv() {
+                    Ok(chunk) => chunk,
+                    Err(_) => std::process::exit(0),
+                }
             };
-            held.extend_from_slice(&buf[..n]);
+            held.extend_from_slice(&chunk);
             while let Some(end) = held.iter().position(|&b| b == 0) {
                 let message: Value = serde_json::from_slice(&held[..end]).unwrap();
                 held.drain(..=end);
@@ -2178,6 +2244,32 @@ mod cases {
         h.close();
     }
 
+    fn a_browser_slow_to_turn_on_page_events_still_reports_the_address_and_title() {
+        let h = start("late-enable", "late-enable", false);
+        h.page_titled(START, &format!("title of {START}"));
+        h.close();
+    }
+
+    fn a_browser_that_reports_only_the_load_of_an_early_navigation_still_reports_the_address_and_title(
+    ) {
+        let h = start("late-enable-loads", "late-enable-loads", false);
+        h.page_titled(START, &format!("title of {START}"));
+        h.close();
+    }
+
+    fn an_address_asked_for_while_the_browser_turns_on_page_events_is_the_one_the_page_opens() {
+        let h = start("late-enable-asked", "late-enable", false);
+        let asked = "https://asked.example/page";
+        h.call(BrowserCall::Navigate {
+            generation: h.generation,
+            url: asked.to_owned(),
+        });
+        h.page_titled(asked, &format!("title of {asked}"));
+        let log = h.log();
+        assert_eq!(navigates_to(&log, START), 0, "{log:?}");
+        h.close();
+    }
+
     fn the_title_becomes_the_pages_own_once_it_has_loaded() {
         let h = start("title", "late-host", false);
         let own = format!("title of {START}");
@@ -2628,6 +2720,18 @@ mod cases {
             (
                 "a_start_page_the_persons_own_navigation_aborts_is_not_asked_again",
                 a_start_page_the_persons_own_navigation_aborts_is_not_asked_again,
+            ),
+            (
+                "a_browser_slow_to_turn_on_page_events_still_reports_the_address_and_title",
+                a_browser_slow_to_turn_on_page_events_still_reports_the_address_and_title,
+            ),
+            (
+                "a_browser_that_reports_only_the_load_of_an_early_navigation_still_reports_the_address_and_title",
+                a_browser_that_reports_only_the_load_of_an_early_navigation_still_reports_the_address_and_title,
+            ),
+            (
+                "an_address_asked_for_while_the_browser_turns_on_page_events_is_the_one_the_page_opens",
+                an_address_asked_for_while_the_browser_turns_on_page_events_is_the_one_the_page_opens,
             ),
             #[cfg(target_os = "linux")]
             (

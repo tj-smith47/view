@@ -65,6 +65,13 @@ const DECLARED_ABSOLUTES: &[DeclaredAbsolute] = &[
                   only makes the measured gap longer",
     },
     DeclaredAbsolute {
+        file: "view/tests/browser_pipe.rs",
+        line: "match read.recv_timeout(std::time::Duration::from_millis(200)) {",
+        grounds: "it is the quiet a scripted browser waits before it answers a held \
+                  request, so a loaded host only answers later, and no assertion \
+                  reads the span",
+    },
+    DeclaredAbsolute {
         file: "view-proc/src/bounded.rs",
         line: "let deadline = Instant::now() + Duration::from_secs(10);",
         grounds: "it turns a child that never exits, or a tied child that outlives \

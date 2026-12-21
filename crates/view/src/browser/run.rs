@@ -154,6 +154,8 @@ enum Pending {
     Discover,
     CreateTarget,
     Attach,
+    /// The page's events turned on, which the first navigation waits for.
+    Enable,
     /// The navigation to the tile's page, on this try.
     Navigate(u8),
     History(i8),
@@ -195,6 +197,9 @@ struct Shared {
     /// The id of the latest command that navigates the page.
     last_navigate: AtomicU64,
     session: Mutex<Option<String>>,
+    /// The address the first navigation goes to, while it waits for the
+    /// page's events to turn on.
+    first: Mutex<Option<String>>,
     pending: Mutex<HashMap<u64, Pending>>,
     geometry: Mutex<Geometry>,
     /// The page's main frame, which the hint script's world is made in.
@@ -310,6 +315,19 @@ impl Shared {
         true
     }
 
+    /// Navigates the page to `url`, or makes `url` the address the first
+    /// navigation goes to while that one still waits. The lock is held
+    /// while queueing, so this one goes out after the first.
+    fn navigate_page(&self, url: &str) {
+        let mut first = lock(&self.first);
+        match first.as_mut() {
+            Some(first) => url.clone_into(first),
+            None => {
+                let _ = self.queue(&cdp::navigate(url), true);
+            }
+        }
+    }
+
     /// Asks the page for the elements hint request `request` labels: an
     /// isolated world in its main frame first, which the script runs in.
     /// What an earlier request still waits on is let go first, so presses
@@ -397,6 +415,7 @@ pub(crate) fn start(
         next_id: AtomicU64::new(1),
         last_navigate: AtomicU64::new(0),
         session: Mutex::new(None),
+        first: Mutex::new(Some(url.clone())),
         pending: Mutex::new(HashMap::new()),
         geometry: Mutex::new(geometry),
         main_frame: Mutex::new(None),
@@ -430,7 +449,8 @@ pub(crate) fn start(
 
 impl Run {
     /// Carries out one of the tile's calls for this run. A call for another
-    /// generation, or one for a page not attached yet, is dropped.
+    /// generation, or one for a page not attached yet, is dropped, apart
+    /// from a navigation, which the first navigation goes to.
     pub(crate) fn call(&self, call: BrowserCall) {
         let shared = &self.shared;
         let page = |command: CdpCommand| {
@@ -442,7 +462,7 @@ impl Run {
                 // the tile admits every address it sends; a refused one is
                 // dropped here as well, whatever sent it
                 if let Ok(url) = admit_url(&url) {
-                    page(cdp::navigate(&url));
+                    shared.navigate_page(&url);
                 }
             }
             BrowserCall::Key {

@@ -111,6 +111,13 @@ out of order: 7 and 8 before 5 and 6.
 << {"id": 6, "result": {}, "sessionId": "10A9F4B9"}
 ```
 
+In this capture the navigation went out before the reply to `Page.enable`
+and still reported its commit. On Chrome 159 on Linux, a run that
+committed before that reply sent no `Page.frameNavigated`. A run on the
+hosted ubuntu-latest runner sent no load event either. view sends the
+first `Page.navigate` once `Page.enable` is answered, to the address asked
+for last while it waited.
+
 The reply to `Page.navigate` names the frame and says whether the
 navigation is a download.
 
@@ -222,6 +229,7 @@ END The browser closed the page.
 | `Target.attachedToTarget` comes before the attach reply | it takes the session id from the reply to its own `Target.attachToTarget` |
 | a reply on a session carries `sessionId` | it matches replies by `id`, and events by the page's session |
 | replies on a session can come out of order | it keeps each pending command by its id |
+| a navigation that commits before the reply to `Page.enable` can send no `Page.frameNavigated`, and on the hosted runner no load event either | it sends the first `Page.navigate` once `Page.enable` is answered, to the address asked for last while it waited |
 | the first title is the host | it takes a title equal to the address, the address without its scheme, or the host as a placeholder, and asks `Page.getNavigationHistory` for the title on each load event |
 | `Page.screencastVisibilityChanged` can report the page hidden | the tile says the browser is not drawing the page while no frame has arrived |
 | a frame's ack id is the number inside `params` | it acknowledges each frame with that number |
