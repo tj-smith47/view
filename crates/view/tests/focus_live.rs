@@ -543,7 +543,20 @@ fn a_focus_change_with_nothing_changed_writes_no_bytes() {
         "mode(1) . getline(1)",
         &format!("nx{MARKER}"),
     );
-    view.assert_shows(&format!("x{MARKER}"));
+    // nvim answers the settle once it has taken `<Esc>`, and the text was on
+    // screen from the insert on: the frame that takes the mode word off the
+    // tile's edge and steps its position back to `1:1` can come after both
+    let left_insert = wait_until(&mut view.session, BUDGET, |session| {
+        let screen = session.screen();
+        screen.contains(&format!("x{MARKER}"))
+            && !screen.contains("INSERT")
+            && screen.contains(" 1:1 ")
+    });
+    assert!(
+        left_insert,
+        "the screen never left insert mode:\n{}",
+        view.session.screen()
+    );
     let before = view.session.raw_output().len();
     view.send(LOST);
     view.assert_logged(&["Gn", "Ln"]);

@@ -1114,7 +1114,7 @@ fn connect_beside_an_attached_view_counts_both() {
     assert!(
         eventually(|| {
             let now = view.session.screen();
-            let still = now == before && !now.contains("terminal capabilities");
+            let still = now == before && !now.contains("Terminal capabilities");
             rests = if still { rests + 1 } else { 0 };
             before = now;
             rests >= 50
