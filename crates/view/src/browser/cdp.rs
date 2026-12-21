@@ -950,6 +950,21 @@ pub fn session_id(result: &RawValue) -> Option<String> {
     bounded_name("sessionId", wire.session_id).ok()
 }
 
+/// The `errorText` of a `Page.navigate` reply, which names why the
+/// navigation failed, or `None` for one that went ahead.
+#[must_use]
+pub fn navigate_error(result: &RawValue) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Wire {
+        error_text: Option<String>,
+    }
+    let wire: Wire = parse_str(result).ok()?;
+    wire.error_text
+        .filter(|text| !text.is_empty())
+        .map(|text| display_title(&text))
+}
+
 /// The history entry `step` places from the current one in a
 /// `Page.getNavigationHistory` reply (`-1` back, `1` forward), `None` past
 /// either end.

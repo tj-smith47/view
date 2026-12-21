@@ -100,6 +100,13 @@ mod fake {
         max: (u64, u64),
         /// The page's address now.
         url: String,
+        /// How many `Page.navigate` commands to the start page it has read.
+        navigates: u32,
+        /// The id of a `Page.navigate` the fake answers only once the next
+        /// one arrives.
+        held: Option<Value>,
+        /// Whether it has said its mark.
+        marked: bool,
     }
 
     impl Fake {
@@ -288,9 +295,93 @@ mod fake {
             self.created_by("W3", "worker", "https://worker.example/", Some("T1"));
         }
 
+        /// Says a title of no address's own, which a case waits for to know
+        /// the fake has sent everything before it. The page's history says
+        /// it from then on, since the tile is offered only its latest title.
+        fn mark(&mut self) {
+            self.marked = true;
+            self.info_changed("T1", "marked", "about:blank");
+        }
+
+        fn navigate_failed(&mut self, id: &Value, error: &str) {
+            self.send(&json!({
+                "id": id, "sessionId": "S1",
+                "result": { "frameId": "F1", "loaderId": "L1", "errorText": error }
+            }));
+        }
+
+        fn loaded(&mut self) {
+            self.event("Page.loadEventFired", json!({ "timestamp": 1.0 }));
+        }
+
+        /// Answers a `Page.navigate` to `url` the way the mode has the
+        /// browser fail it, answering whether it did.
+        fn fail_navigate(&mut self, id: &Value, url: &str) -> bool {
+            const ABORTED: &str = "net::ERR_ABORTED";
+            let start = url == crate::cases::START;
+            if start {
+                self.navigates += 1;
+            }
+            match self.mode.as_str() {
+                "abort-then-load" if start && self.navigates == 1 => {
+                    self.navigate_failed(id, ABORTED);
+                    self.loaded();
+                }
+                "load-then-abort" if start && self.navigates == 1 => {
+                    self.loaded();
+                    self.navigate_failed(id, ABORTED);
+                }
+                "abort-start-nav" if start => {
+                    self.navigate_failed(id, ABORTED);
+                    self.loaded();
+                    if self.navigates == 3 {
+                        self.mark();
+                    }
+                }
+                // a download or a 204 aborts and loads nothing
+                "download-start" if start => {
+                    self.navigate_failed(id, ABORTED);
+                    self.mark();
+                }
+                "unresolved-start" if start => {
+                    self.navigate_failed(id, "net::ERR_NAME_NOT_RESOLVED");
+                    self.loaded();
+                    self.mark();
+                }
+                "refuse-nav" if start => {
+                    self.send(&json!({
+                        "id": id, "sessionId": "S1",
+                        "error": { "code": -32000, "message": "Cannot navigate to invalid URL" }
+                    }));
+                    self.mark();
+                }
+                "abort-after-commit" if start => {
+                    self.navigated(url);
+                    self.navigate_failed(id, ABORTED);
+                }
+                "person-first" if start => self.held = Some(id.clone()),
+                // the person's navigation supersedes the start page's, which
+                // is answered aborted first
+                "person-first" => {
+                    if let Some(held) = self.held.take() {
+                        self.navigate_failed(&held, ABORTED);
+                        self.loaded();
+                    }
+                    return false;
+                }
+                _ => return false,
+            }
+            true
+        }
+
         fn answer(&mut self, message: &Value) {
             let id = message["id"].clone();
             let params = &message["params"];
+            if message["method"] == "Page.navigate"
+                && self.fail_navigate(&id, params["url"].as_str().unwrap_or_default())
+            {
+                return;
+            }
             match (message["method"].as_str(), self.mode.as_str()) {
                 (Some("Runtime.evaluate"), "eval-error") => {
                     self.send(&json!({
@@ -365,7 +456,11 @@ mod fake {
                     "currentIndex": 1,
                     "entries": [
                         { "id": 10, "url": "https://history.example/10", "title": "ten" },
-                        { "id": 11, "url": self.url, "title": Self::title_of(&self.url) },
+                        { "id": 11, "url": self.url, "title": if self.marked {
+                            "marked".to_owned()
+                        } else {
+                            Self::title_of(&self.url)
+                        } },
                         { "id": 12, "url": "https://history.example/12", "title": "twelve" }
                     ]
                 }),
@@ -488,6 +583,9 @@ mod fake {
             metrics: (0, 0),
             max: (u64::MAX, u64::MAX),
             url: String::new(),
+            navigates: 0,
+            held: None,
+            marked: false,
         };
         fake.note(&json!({
             "argv": args,
@@ -2120,6 +2218,95 @@ mod cases {
         h.close();
     }
 
+    /// Waits for the title the fake says once it has sent everything a
+    /// case needs read first.
+    fn marked(h: &Harness) {
+        h.next("the fake's mark", |msg| match msg {
+            Msg::BrowserPage {
+                generation, title, ..
+            } if *generation == h.generation && title == "marked" => Some(()),
+            _ => None,
+        });
+    }
+
+    /// The `Page.navigate` commands among `log` that asked for `url`.
+    fn navigates_to(log: &[Value], url: &str) -> usize {
+        sent(log, "Page.navigate")
+            .iter()
+            .filter(|line| line["params"]["url"] == url)
+            .count()
+    }
+
+    fn a_start_page_aborted_before_the_start_tab_loads_is_asked_again_once_it_has() {
+        let h = start("abort-then-load", "abort-then-load", false);
+        h.page(START);
+        let log = h.log();
+        assert_eq!(navigates_to(&log, START), 2, "{log:?}");
+        let trace = h.run.trace();
+        assert!(
+            trace.iter().any(|line| line.ends_with(" net::ERR_ABORTED")),
+            "the abort is missing from what a failed case prints: {trace:?}"
+        );
+        h.close();
+    }
+
+    fn a_start_page_aborted_after_the_start_tab_loaded_is_asked_again_at_once() {
+        let h = start("load-then-abort", "load-then-abort", false);
+        h.page(START);
+        let log = h.log();
+        assert_eq!(navigates_to(&log, START), 2, "{log:?}");
+        h.close();
+    }
+
+    fn a_start_page_the_browser_keeps_aborting_is_asked_three_times_and_the_tile_stays() {
+        let h = start("abort-start-nav", "abort-start-nav", false);
+        marked(&h);
+        let log = h.barrier(1);
+        assert_eq!(navigates_to(&log, START), 3, "{log:?}");
+        h.close();
+    }
+
+    fn a_start_page_that_loads_nothing_fails_otherwise_or_is_refused_is_not_asked_again() {
+        for mode in ["download-start", "unresolved-start", "refuse-nav"] {
+            let h = start(mode, mode, false);
+            marked(&h);
+            let log = h.barrier(1);
+            assert_eq!(navigates_to(&log, START), 1, "{mode}: {log:?}");
+            h.close();
+        }
+    }
+
+    fn a_start_page_aborted_after_it_was_shown_is_not_asked_again() {
+        let h = start("abort-after-commit", "abort-after-commit", false);
+        h.page(START);
+        let log = h.barrier(1);
+        assert_eq!(navigates_to(&log, START), 1, "{log:?}");
+        h.close();
+    }
+
+    fn a_start_page_the_persons_own_navigation_aborts_is_not_asked_again() {
+        let h = start("person-first", "person-first", false);
+        let _ = drawn(&h);
+        let person = "https://person.example/";
+        h.call(BrowserCall::Navigate {
+            generation: GENERATION,
+            url: person.to_owned(),
+        });
+        h.page(person);
+        let log = h.barrier(1);
+        assert_eq!(navigates_to(&log, START), 1, "{log:?}");
+        let urls: Vec<_> = sent(&log, "Page.navigate")
+            .iter()
+            .map(|line| line["params"]["url"].clone())
+            .collect();
+        assert_eq!(
+            urls,
+            [START, person, "https://barrier.example/1"],
+            "{log:?}"
+        );
+        h.close();
+    }
+
     fn only_the_page_the_browser_opened_at_start_is_shown() {
         let h = start("targets", "", false);
         h.page(START);
@@ -2257,8 +2444,9 @@ mod cases {
                 Ok(Msg::BrowserEnded { reason, .. }) => panic!("the browser ended: {reason}"),
                 Ok(_) => {}
                 Err(err) => panic!(
-                    "frame {:?}, titled {titled}, pages {pages:?}: {err:?}",
-                    frame.is_some()
+                    "frame {:?}, titled {titled}, pages {pages:?}: {err:?}\nmessages: {:?}",
+                    frame.is_some(),
+                    run.0.trace()
                 ),
             }
         }
@@ -2416,6 +2604,30 @@ mod cases {
             (
                 "only_the_page_the_browser_opened_at_start_is_shown",
                 only_the_page_the_browser_opened_at_start_is_shown,
+            ),
+            (
+                "a_start_page_aborted_before_the_start_tab_loads_is_asked_again_once_it_has",
+                a_start_page_aborted_before_the_start_tab_loads_is_asked_again_once_it_has,
+            ),
+            (
+                "a_start_page_aborted_after_the_start_tab_loaded_is_asked_again_at_once",
+                a_start_page_aborted_after_the_start_tab_loaded_is_asked_again_at_once,
+            ),
+            (
+                "a_start_page_the_browser_keeps_aborting_is_asked_three_times_and_the_tile_stays",
+                a_start_page_the_browser_keeps_aborting_is_asked_three_times_and_the_tile_stays,
+            ),
+            (
+                "a_start_page_that_loads_nothing_fails_otherwise_or_is_refused_is_not_asked_again",
+                a_start_page_that_loads_nothing_fails_otherwise_or_is_refused_is_not_asked_again,
+            ),
+            (
+                "a_start_page_aborted_after_it_was_shown_is_not_asked_again",
+                a_start_page_aborted_after_it_was_shown_is_not_asked_again,
+            ),
+            (
+                "a_start_page_the_persons_own_navigation_aborts_is_not_asked_again",
+                a_start_page_the_persons_own_navigation_aborts_is_not_asked_again,
             ),
             #[cfg(target_os = "linux")]
             (

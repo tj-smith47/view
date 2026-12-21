@@ -4,6 +4,7 @@
 
 use std::fs::File;
 use std::io::Read as _;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use view_core::native::browser_view::admit_url;
@@ -17,6 +18,15 @@ const READ_BYTES: usize = 64 * 1024;
 /// How many pages the tile's page opened with no address yet are watched
 /// for one. A page opened past that is closed at once.
 const MAX_OPENED: usize = 16;
+
+/// How many times the tile's page is navigated to while the browser aborts
+/// it.
+const NAVIGATE_TRIES: u8 = 3;
+
+/// The `errorText` of a navigation that ended without committing a
+/// document: one another navigation cancelled, a download, a 204 answer, or
+/// an address handed to another program.
+const ABORTED: &str = "net::ERR_ABORTED";
 
 /// What the reader keeps about the page.
 #[derive(Default)]
@@ -36,6 +46,12 @@ struct Page {
     /// Pages opened since the tile's page was chosen, waiting for their
     /// first address.
     opened: Vec<String>,
+    /// The aborted navigation to the tile's page, by id and try, that the
+    /// page's next load asks for again.
+    owed: Option<(u64, u8)>,
+    /// Whether the page loaded since the latest navigation to the tile's
+    /// page was sent.
+    loaded: bool,
 }
 
 /// Starts the reader, which tells the run's thread how the reading ended.
@@ -84,6 +100,15 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
     match incoming {
         Incoming::Response { id, result, .. } => {
             let pending = lock(&shared.pending).remove(id);
+            // a frame's ack is answered too, and noting those would push
+            // out the replies a failed case needs
+            let error = cdp::navigate_error(result);
+            if pending.is_some() || error.is_some() {
+                shared.note(|| match &error {
+                    Some(error) => format!("< {id} {error}"),
+                    None => format!("< {id}"),
+                });
+            }
             match pending {
                 Some(Pending::Discover) if !page.chosen => {
                     page.chosen = true;
@@ -113,9 +138,24 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
                         cdp::page_enable(),
                         cdp::inspector_enable(),
                         screencast,
-                        cdp::navigate(url),
                     ]) {
                         shared.queue(&command, true);
+                    }
+                    navigate(shared, page, url, 1);
+                }
+                Some(Pending::Navigate(tries)) => {
+                    // the browser's own load of the page it opened at start
+                    // can cancel this one, which leaves the page blank with
+                    // nothing said; asked again once that load is over. A
+                    // download or a 204 answer loads nothing, so the tile
+                    // stays blank with its address bar
+                    let aborted = error.as_deref() == Some(ABORTED);
+                    if aborted && retry_due(shared, page, *id) && tries < NAVIGATE_TRIES {
+                        if page.loaded {
+                            navigate(shared, page, url, tries + 1);
+                        } else {
+                            page.owed = Some((*id, tries));
+                        }
                     }
                 }
                 Some(Pending::Title) => {
@@ -167,6 +207,7 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
             }
         }
         Incoming::Error { id, code, message } => {
+            shared.note(|| format!("< {id} error {code}"));
             let pending = lock(&shared.pending).remove(id);
             match pending {
                 Some(Pending::Discover | Pending::CreateTarget | Pending::Attach) => {
@@ -181,19 +222,29 @@ fn handle(shared: &Shared, page: &mut Page, incoming: &Incoming, url: &str) -> R
                 _ => {}
             }
         }
-        Incoming::Event { .. } => {
+        Incoming::Event {
+            method, session, ..
+        } => {
+            shared.note(|| {
+                let whose = if session.is_some() && *session == page.session {
+                    " (page)"
+                } else {
+                    ""
+                };
+                format!("! {method}{whose}")
+            });
             let event = incoming
                 .event()
                 .map_err(|err| format!("The browser tile closed: {err}."))?;
             if let Some(event) = event {
-                on_event(shared, page, event)?;
+                on_event(shared, page, event, url)?;
             }
         }
     }
     Ok(())
 }
 
-fn on_event(shared: &Shared, page: &mut Page, event: Event) -> Result<(), String> {
+fn on_event(shared: &Shared, page: &mut Page, event: Event, url: &str) -> Result<(), String> {
     let ours = |session: &Option<String>| session.is_some() && *session == page.session;
     match event {
         Event::ScreencastFrame(frame) if ours(&frame.session) => {
@@ -220,7 +271,15 @@ fn on_event(shared: &Shared, page: &mut Page, event: Event) -> Result<(), String
             set_page(shared, page, Some(url), None);
             ask_title(shared);
         }
-        Event::Loaded { session } if ours(&session) => ask_title(shared),
+        Event::Loaded { session } if ours(&session) => {
+            ask_title(shared);
+            match page.owed.take() {
+                Some((id, tries)) if retry_due(shared, page, id) => {
+                    navigate(shared, page, url, tries + 1);
+                }
+                _ => page.loaded = true,
+            }
+        }
         Event::ScreencastVisibility { session, visible } if ours(&session) => {
             deliver::post_visible(shared, visible);
         }
@@ -284,6 +343,18 @@ fn on_event(shared: &Shared, page: &mut Page, event: Event) -> Result<(), String
         _ => {}
     }
     Ok(())
+}
+
+/// Navigates the tile's page to `url`, on try `tries`.
+fn navigate(shared: &Shared, page: &mut Page, url: &str, tries: u8) {
+    page.loaded = false;
+    shared.queue_pending(&cdp::navigate(url), true, Pending::Navigate(tries));
+}
+
+/// Whether the aborted navigation `id` to the tile's page is still to be
+/// asked again: the page is still blank and nothing navigated it since.
+fn retry_due(shared: &Shared, page: &Page, id: u64) -> bool {
+    blank(&page.url) && shared.last_navigate.load(Ordering::SeqCst) == id
 }
 
 /// Whether a new page's address is still the one it opens with.

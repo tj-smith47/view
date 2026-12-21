@@ -233,6 +233,16 @@ fn reply_fields_are_read() {
 }
 
 #[test]
+fn a_navigation_reply_names_its_failure_only_when_it_failed() {
+    let failed = reply(r#"{"frameId":"F","loaderId":"L","errorText":"net::ERR_ABORTED"}"#);
+    assert_eq!(navigate_error(&failed).as_deref(), Some("net::ERR_ABORTED"));
+    assert_eq!(navigate_error(&reply(r#"{"frameId":"F"}"#)), None);
+    assert_eq!(navigate_error(&reply(r#"{"errorText":""}"#)), None);
+    let bell = reply(r#"{"errorText":"net::ERR\u0007"}"#);
+    assert_eq!(navigate_error(&bell).as_deref(), Some("net::ERR"));
+}
+
+#[test]
 fn a_screencast_frame_parses_and_decodes() {
     let jpeg = photo();
     let text = frame_json(&b64(&jpeg), 17);

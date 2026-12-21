@@ -12,6 +12,8 @@
 //! queues: every call is a channel send and a short lock.
 
 use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::fs::File;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::process::CommandExt as _;
@@ -152,6 +154,8 @@ enum Pending {
     Discover,
     CreateTarget,
     Attach,
+    /// The navigation to the tile's page, on this try.
+    Navigate(u8),
     History(i8),
     /// The title of the entry the page shows.
     Title,
@@ -188,6 +192,8 @@ struct Shared {
     wake: mpsc::Sender<Wake>,
     writes: writes::Writes,
     next_id: AtomicU64,
+    /// The id of the latest command that navigates the page.
+    last_navigate: AtomicU64,
     session: Mutex<Option<String>>,
     pending: Mutex<HashMap<u64, Pending>>,
     geometry: Mutex<Geometry>,
@@ -204,6 +210,10 @@ struct Shared {
     fps: Mutex<Option<u32>>,
     outbox: Mutex<deliver::Outbox>,
     offered: Condvar,
+    /// The run's messages with the browser, each with how many times it
+    /// came in a row, for a failed case to print.
+    #[cfg(test)]
+    trace: Mutex<VecDeque<(String, u32)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -214,6 +224,27 @@ impl Shared {
     fn stopped(&self) -> bool {
         *lock(&self.stopped)
     }
+
+    /// Notes one message with the browser: a method's name, or a reply's
+    /// id and outcome. Only the latest are kept, and nothing a page wrote.
+    #[cfg(test)]
+    fn note(&self, line: impl FnOnce() -> String) {
+        const KEPT: usize = 64;
+        let line = line();
+        let mut trace = lock(&self.trace);
+        match trace.back_mut() {
+            Some((last, times)) if *last == line => *times += 1,
+            _ => {
+                trace.push_back((line, 1));
+                if trace.len() > KEPT {
+                    trace.pop_front();
+                }
+            }
+        }
+    }
+
+    #[cfg(not(test))]
+    fn note(&self, _line: impl FnOnce() -> String) {}
 
     /// Hands `msg` to the loop unless the run was stopped, answering
     /// whether it is done with: taken, or no longer wanted.
@@ -250,8 +281,22 @@ impl Shared {
             None
         };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let method = command.method;
+        // stored before the write, so a reply never arrives ahead of it
+        if matches!(
+            method,
+            "Page.navigate" | "Page.navigateToHistoryEntry" | "Page.reload"
+        ) {
+            self.last_navigate.store(id, Ordering::SeqCst);
+        }
         let bytes = command.encode(id, session.as_deref());
-        self.writes.push(bytes, replaceable).then_some(id)
+        let queued = self.writes.push(bytes, replaceable);
+        // a frame's ack is sent for every frame, and noting those would
+        // push out the messages a failed case needs
+        if queued && method != "Page.screencastFrameAck" {
+            self.note(|| format!("> {id} {method}"));
+        }
+        queued.then_some(id)
     }
 
     /// Queues `command` and remembers that its reply is `pending`,
@@ -350,6 +395,7 @@ pub(crate) fn start(
         wake,
         writes: writes::Writes::default(),
         next_id: AtomicU64::new(1),
+        last_navigate: AtomicU64::new(0),
         session: Mutex::new(None),
         pending: Mutex::new(HashMap::new()),
         geometry: Mutex::new(geometry),
@@ -359,6 +405,8 @@ pub(crate) fn start(
         fps: Mutex::new(fps),
         outbox: Mutex::new(deliver::Outbox::default()),
         offered: Condvar::new(),
+        #[cfg(test)]
+        trace: Mutex::default(),
     });
     let (finished, done) = mpsc::channel::<()>();
     let worker = Arc::clone(&shared);
@@ -508,6 +556,20 @@ impl Run {
             .values()
             .filter(|pending| matches!(pending, Pending::World(_) | Pending::Hints(_)))
             .count()
+    }
+
+    /// The run's latest messages with the browser, oldest first.
+    // the binary's own tests start no browser, so nothing there reads it
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn trace(&self) -> Vec<String> {
+        lock(&self.shared.trace)
+            .iter()
+            .map(|(line, times)| match times {
+                1 => line.clone(),
+                _ => format!("{line} x{times}"),
+            })
+            .collect()
     }
 
     /// The generation this run draws for.
