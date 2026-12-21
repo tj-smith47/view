@@ -116,12 +116,29 @@ fn a_late_answer_cut_inside_its_first_bytes_types_nothing() {
     }
 
     let mut input = InputSource::open_after_probe(&ProbeOutcome::default()).unwrap();
+    let opened = std::time::Instant::now();
     write(b"\x1bP");
     assert!(drained(&mut input).is_empty());
-    let due = input.next_deadline().expect("a held run is due at the cap");
-    assert!(due <= std::time::Instant::now() + PROBE_HARD_CAP);
-    std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
-    let typed = drained(&mut input);
+    // the handle wakes at the key timeout, to see whether the rest of the
+    // run arrived by then, and then at the cap
+    let mut typed = Vec::new();
+    let mut wakes = 0;
+    let mut last = None;
+    while let Some(due) = input.next_deadline() {
+        wakes += 1;
+        last = Some(due);
+        std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+        typed.extend(drained(&mut input));
+        if wakes == 1 {
+            assert!(typed.is_empty(), "the key timeout typed the run: {typed:?}");
+            assert!(input.still_listening(), "the guard listens to the cap");
+        }
+    }
+    assert_eq!(wakes, 2, "one wake at the key timeout and one at the cap");
+    assert!(
+        last.is_some_and(|due| due <= opened + PROBE_HARD_CAP),
+        "the last wake is the cap"
+    );
     assert!(
         matches!(typed.as_slice(), [Msg::Key(key)] if key.notation == "<M-P>"),
         "a cut no read completes is the keypress it spells: {typed:?}"

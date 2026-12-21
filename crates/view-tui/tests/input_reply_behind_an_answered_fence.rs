@@ -80,6 +80,7 @@ fn answers_behind_a_fence_answered_on_the_terminals_behalf_type_nothing() {
     );
     assert!(!outcome.caps.kitty_kbd, "ConPTY answered no keyboard flags");
     let mut input = InputSource::open_after_probe(&outcome).unwrap();
+    let opened = std::time::Instant::now();
     assert!(
         input.still_listening(),
         "a fence in time still arms the guard"
@@ -118,9 +119,29 @@ fn answers_behind_a_fence_answered_on_the_terminals_behalf_type_nothing() {
         typed.is_empty(),
         "`ESC P` behind ConPTY's fence waits: {typed:?}"
     );
-    let due = input.next_deadline().expect("a held run asks to be woken");
-    std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
-    input.drain(&size, |msg| typed.push(msg));
+    assert!(
+        input.next_deadline().is_some(),
+        "a held run asks to be woken"
+    );
+    // the handle wakes at the key timeout, to see whether the rest of the
+    // run arrived by then, and then at the cap
+    let mut wakes = 0;
+    let mut last = None;
+    while let Some(due) = input.next_deadline() {
+        wakes += 1;
+        last = Some(due);
+        std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+        input.drain(&size, |msg| typed.push(msg));
+        if wakes == 1 {
+            assert!(typed.is_empty(), "the key timeout typed the run: {typed:?}");
+            assert!(input.still_listening(), "the guard listens to the cap");
+        }
+    }
+    assert_eq!(wakes, 2, "one wake at the key timeout and one at the cap");
+    assert!(
+        last.is_some_and(|due| due <= opened + PROBE_HARD_CAP),
+        "the last wake is the cap"
+    );
     assert!(!input.still_listening(), "the run was held until the cap");
     assert_eq!(keys(&typed), ["<M-P>"], "Alt+Shift+P once the cap passes");
     drop(input);

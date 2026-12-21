@@ -451,12 +451,17 @@ pub struct InputSource {
 struct LateReplyGuard {
     until: std::time::Instant,
     buf: Vec<u8>,
-    /// When the last byte arrived, which dates a run held for the read
+    /// When the last byte was read, which dates a run held for the read
     /// that finishes it.
     last_read: std::time::Instant,
     /// Whether every read since the buffer was last empty brought a single
     /// byte, the shape of keys typed one at a time.
     typed_bytewise: bool,
+    /// Whether a sweep found nothing to read after the key timeout had
+    /// passed on the held run. A byte is dated at the read that takes it,
+    /// and a loop kept off the CPU reads a byte late that arrived in time,
+    /// so only an empty sweep shows the next byte arrived late.
+    lapsed_idle: bool,
     /// Whether `until` has already been moved past the cap once, to let a
     /// stalled answer's tail arrive and be discarded with it.
     overtime: bool,
@@ -745,9 +750,11 @@ impl InputSource {
     /// held the same way. Those runs are also Escape and Alt chords, so
     /// they wait for the read that decides. While the fence is owed, and
     /// behind a fence a ConPTY answered with its own parameters, that wait
-    /// is the cap, unless the next read comes later than nvim's key timeout
-    /// and does not complete an answer with the run, or the run and that
-    /// read each brought one byte. Behind any other fence the wait is nvim's
+    /// is the cap, unless nvim's key timeout passes with nothing more to
+    /// read and the next read does not complete an answer with the run, or
+    /// the run and that read each brought one byte. A byte that had already
+    /// arrived when the key timeout passed is read with the run, however
+    /// late the read that takes it. Behind any other fence the wait is nvim's
     /// key timeout. Either way the run is then typed as the keys it spells.
     ///
     /// The answers to the two graphics queries sent wrapped for tmux are
@@ -786,6 +793,7 @@ impl InputSource {
             buf: outcome.partial_reply.clone(),
             last_read: now,
             typed_bytewise: outcome.partial_reply.is_empty(),
+            lapsed_idle: false,
             overtime: false,
             caps: outcome.caps,
             fence_owed: !outcome.fence_seen,
@@ -888,15 +896,18 @@ impl InputSource {
         if guard.buf.is_empty() {
             guard.typed_bytewise = true;
         }
-        // a held run the key timeout lapsed on before the next read is what
-        // the steady decoder would already have typed. Typed one byte per
-        // read and followed by one more byte, it is typed now, before that
-        // byte can extend it into an answer prefix. Otherwise it is typed
-        // after the scan, unless the new bytes complete an answer with it
+        // a held run the key timeout lapsed on before the next byte arrived
+        // is what the steady decoder would already have typed. Typed one
+        // byte per read and followed by one more byte, it is typed now,
+        // before that byte can extend it into an answer prefix. Otherwise it
+        // is typed after the scan, unless the new bytes complete an answer
+        // with it. A byte read late with no empty sweep before it may have
+        // arrived in time, so it is scanned with the run, as the steady
+        // decoder scans it
         let mut lapsed = 0;
+        let mut read_any = false;
         while let Some(chunk) = read_ready(self.tty.as_fd()) {
-            let now = std::time::Instant::now();
-            if !guard.buf.is_empty() && now.duration_since(guard.last_read) > self.escape_timeout {
+            if !guard.buf.is_empty() && guard.lapsed_idle {
                 if guard.typed_bytewise && chunk.len() == 1 {
                     let held = std::mem::take(&mut guard.buf);
                     self.queue_residue(&held);
@@ -904,9 +915,14 @@ impl InputSource {
                     lapsed = guard.buf.len();
                 }
             }
+            read_any = true;
+            guard.lapsed_idle = false;
             guard.typed_bytewise &= chunk.len() == 1;
             guard.buf.extend_from_slice(&chunk);
-            guard.last_read = now;
+            guard.last_read = std::time::Instant::now();
+        }
+        if !read_any && !guard.buf.is_empty() {
+            guard.lapsed_idle |= std::time::Instant::now() >= guard.last_read + self.escape_timeout;
         }
         let mut replies = crate::tiers::scan_replies(&guard.buf, guard.cpr_wanted);
         // a question answered stays answered, whichever sweep answered it:
@@ -1173,6 +1189,11 @@ impl InputSource {
     /// zero, which is the engine's own reading of them.
     pub fn set_escape_timeout(&mut self, within: Duration) {
         self.escape_timeout = within;
+        // a lapse seen under the old timeout may not have happened under
+        // this one; the next empty sweep finds it again if it has
+        if let Some(guard) = &mut self.guard {
+            guard.lapsed_idle = false;
+        }
     }
 
     /// Replaces the keys the session registers in nvim, as
@@ -1188,6 +1209,9 @@ impl InputSource {
     /// timeout bounds. A run the late-reply guard holds is due at the
     /// guard's cap while the fence is owed or the run can only be the
     /// terminal's, and otherwise at nvim's key timeout from its last byte.
+    /// Held to the cap, it is also due at the key timeout after each read
+    /// that leaves it held, when a drain tells a next byte that arrived late
+    /// from one read late.
     ///
     /// A deadline in the past is a flush the next
     /// [`drain`](Self::drain) performs, so a caller that turns this into a
@@ -1199,11 +1223,18 @@ impl InputSource {
         if is_lent() {
             return None;
         }
+        // the guard also wakes when the key timeout passes on the read that
+        // left its run held, so a sweep can see whether the next byte has
+        // arrived by then
         let held = self
             .guard
             .as_ref()
             .filter(|guard| !guard.buf.is_empty())
-            .map(|guard| guard.held_until(self.escape_timeout));
+            .into_iter()
+            .flat_map(|guard| {
+                let lapse = (!guard.lapsed_idle).then(|| guard.last_read + self.escape_timeout);
+                std::iter::once(guard.held_until(self.escape_timeout)).chain(lapse)
+            });
         escape_deadline(
             self.pending.as_ref(),
             self.escape_timeout,

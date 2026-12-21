@@ -11,10 +11,14 @@
 //! lets the terminal in front of it answer behind it; and no fence, the
 //! probe's window having closed before one arrived.
 //!
-//! A cell's outcome depends on gaps measured against the key timeout, so a
-//! cell that disagrees with its expectation is run again before it fails: a
-//! host that stalls the test thread moves a gap across the timeout once, and
-//! a defect moves it every time.
+//! A cell's outcome depends on gaps measured against the key timeout. The
+//! handle reads a byte late without effect, so a run is stretched only where
+//! a drain that read nothing may have come after a timeout its gap was meant
+//! to stay under, the way a person's late key does. A stretched run is
+//! taken again and is graded only where it holds; a cell the host stretched
+//! on every run is named and left ungraded, up to [`UNGRADED_CEILING`]. A
+//! cell that disagrees with its expectation on a run that kept its gaps is
+//! run again before it fails.
 //!
 //! Descriptor 0 is process state, so this file holds one test.
 #![cfg(unix)]
@@ -89,6 +93,33 @@ type Stall = (
 /// How often a cell that disagrees with its expectation is run.
 const ATTEMPTS: usize = 3;
 
+/// Most runs one cell takes when the host stretches its gaps.
+const STRETCHED_RUNS: usize = 12;
+
+/// Most cells left ungraded, 1 % of the reply cells, so a host that
+/// stretches nearly everything fails the test where it would grade nothing.
+const UNGRADED_CEILING: usize = 26;
+
+/// What [`settled`] made of a cell.
+#[derive(Clone, Copy, PartialEq)]
+enum Verdict {
+    Held,
+    Failed,
+    /// Every run was stretched.
+    Ungraded,
+}
+
+impl Verdict {
+    /// Whether the cell failed, naming `line` in `ungraded` when the host
+    /// stretched every run of it.
+    fn failed(self, line: &str, ungraded: &mut Vec<String>) -> bool {
+        if self == Verdict::Ungraded {
+            ungraded.push(line.to_owned());
+        }
+        self == Verdict::Failed
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Owner {
     Terminal,
@@ -128,6 +159,9 @@ fn keys(seen: &[Msg]) -> Vec<String> {
 struct Pty {
     master: rustix::fd::OwnedFd,
     slave: std::fs::File,
+    /// Whether a feed since the last [`settled`] run had a gap the host
+    /// stretched past the key timeout it was meant to stay under.
+    stretched: std::cell::Cell<bool>,
 }
 
 impl Pty {
@@ -172,6 +206,8 @@ impl Pty {
     ) -> Fed {
         let size = TermSizeCell::default();
         input.set_escape_timeout(timeout);
+        let start = Instant::now();
+        let guarded = input.still_listening();
         let mut fed = Fed {
             seen: Vec::new(),
             last_write: Instant::now(),
@@ -184,18 +220,94 @@ impl Pty {
                 fed.last_key = Some((Instant::now(), input.still_listening()));
             }
         };
+        // the handle tells a late byte from a late read by a drain that
+        // finds nothing once a run's key timeout has passed. `opened` is the
+        // instant before the drain that took the last write, with the gap
+        // meant since, so the span to after a drain that took no write bounds
+        // how long past that read it looked. `capped` is the same from the
+        // first drain after a gap meant to outlast the cap, the drain that
+        // starts the guard's one key timeout more, which the next write's
+        // drain has to land inside. Either decides a key only when a write
+        // follows it, so it stretches the run then
+        let lapse = |meant: Duration, at: Instant| {
+            (!timeout.is_zero() && meant < timeout && at.elapsed() >= timeout).then(|| {
+                format!(
+                    "a {meant:?} gap measured as up to {:?} against a {timeout:?} key timeout",
+                    at.elapsed()
+                )
+            })
+        };
+        let mut opened: Option<(Instant, Duration)> = None;
+        let mut capped: Option<(Instant, Duration)> = None;
+        let mut late: Option<String> = None;
+        let mut meant_total = Duration::ZERO;
         for (bytes, gap) in reads {
-            if !bytes.is_empty() {
+            let wrote = !bytes.is_empty();
+            if wrote {
                 self.write(bytes);
                 fed.last_write = Instant::now();
             }
+            let before = Instant::now();
             drain(&mut input, &mut fed);
+            if wrote {
+                let past_cap = capped.take().and_then(|(at, meant)| lapse(meant, at));
+                // a write meant to arrive inside the cap that is read after
+                // it reaches a guard the host let expire
+                let expired =
+                    (guarded && meant_total < PROBE_HARD_CAP && start.elapsed() > PROBE_HARD_CAP)
+                        .then(|| {
+                            format!(
+                                "a write meant {meant_total:?} in read {:?} in, past the cap",
+                                start.elapsed()
+                            )
+                        });
+                if let Some(why) = late.take().or(past_cap).or(expired) {
+                    eprintln!("STRETCH {why}");
+                    self.stretched.set(true);
+                }
+                opened = Some((before, Duration::ZERO));
+            } else if let Some((at, meant)) = opened {
+                late = late.or_else(|| lapse(meant, at));
+            }
             std::thread::sleep(*gap);
+            meant_total += *gap;
+            let before = Instant::now();
             drain(&mut input, &mut fed);
+            if let Some((_, meant)) = &mut capped {
+                *meant += *gap;
+            }
+            if let Some((at, meant)) = &mut opened {
+                *meant += *gap;
+                late = late.or_else(|| lapse(*meant, *at));
+                if *meant > PROBE_HARD_CAP && capped.is_none() {
+                    capped = Some((before, Duration::ZERO));
+                }
+            }
         }
+        // these drains read nothing more, so they decide no key; a wake late
+        // by half the cap can only move the last key out of the window the
+        // prompt cells grade. Only the sleep's own overshoot is the host's:
+        // a deadline already past when the drain before it ended is the
+        // product's, and only the first may be, since only the drain before
+        // the first wake can have read the bytes it dates
+        let mut drained = Instant::now();
+        let mut first = true;
         while let Some(due) = input.next_deadline() {
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            assert!(
+                first || due >= drained,
+                "a deadline {:?} past when the drain before it ended",
+                drained - due
+            );
+            let asked = Instant::now();
+            std::thread::sleep(due.saturating_duration_since(asked));
+            let late = Instant::now() - due.max(asked);
+            if late >= PROBE_HARD_CAP / 2 {
+                eprintln!("STRETCH a deadline woken {late:?} late");
+                self.stretched.set(true);
+            }
             drain(&mut input, &mut fed);
+            drained = Instant::now();
+            first = false;
         }
         fed
     }
@@ -246,25 +358,52 @@ struct Fed {
 }
 
 /// Runs `cell` until `holds` accepts what it returns, at most
-/// [`ATTEMPTS`] times, and returns the last result with whether it held.
-fn settled<T>(mut cell: impl FnMut() -> T, holds: impl Fn(&T) -> bool) -> (T, bool) {
-    let mut last = cell();
-    for _ in 1..ATTEMPTS {
-        if holds(&last) {
-            return (last, true);
+/// [`ATTEMPTS`] times among the runs whose gaps the host kept, and returns
+/// the last result with its verdict. A run the host stretched is retaken
+/// without grading where `retake_stretched` says so, and is otherwise
+/// accepted when it holds. A cell the host stretched on every one of
+/// [`STRETCHED_RUNS`] runs is [`Verdict::Ungraded`].
+fn settled<T>(
+    pty: &Pty,
+    retake_stretched: bool,
+    mut cell: impl FnMut() -> T,
+    holds: impl Fn(&T) -> bool,
+) -> (T, Verdict) {
+    let mut kept = 0;
+    let mut runs = 0;
+    loop {
+        let last = cell();
+        runs += 1;
+        let stretched = pty.stretched.take();
+        if !(stretched && retake_stretched) && holds(&last) {
+            return (last, Verdict::Held);
         }
-        last = cell();
+        kept += usize::from(!stretched);
+        if kept == ATTEMPTS {
+            return (last, Verdict::Failed);
+        }
+        if runs == STRETCHED_RUNS {
+            let verdict = if kept > 0 {
+                Verdict::Failed
+            } else {
+                Verdict::Ungraded
+            };
+            return (last, verdict);
+        }
     }
-    let ok = holds(&last);
-    (last, ok)
 }
 
 #[test]
 fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_scope() {
     let (master, slave) = common::stdin_pty();
-    let pty = Pty { master, slave };
+    let pty = Pty {
+        master,
+        slave,
+        stretched: std::cell::Cell::new(false),
+    };
     let ms = Duration::from_millis;
     let mut failures = Vec::new();
+    let mut ungraded = Vec::new();
 
     // every reply cut at every byte: behind ConPTY's fence, or while the
     // fence is owed, nothing is typed; behind the terminal's own, a head a
@@ -295,7 +434,9 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                             && KEYBOARD_HEADS.contains(&head)
                             && (timeout.is_zero() || gap > timeout);
                         scope += usize::from(in_scope);
-                        let (typed, held) = settled(
+                        let (typed, verdict) = settled(
+                            &pty,
+                            false,
                             || {
                                 let outcome = pty.outcome(owner);
                                 pty.typed(&outcome, timeout, &[(head, gap), (tail, ms(0))])
@@ -311,7 +452,7 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                         if !typed.is_empty() {
                             eprintln!("LEAK {line}");
                         }
-                        if !held {
+                        if verdict.failed(&line, &mut ungraded) {
                             failures.push(format!("reply cell, in scope {in_scope}: {line}"));
                         }
                     }
@@ -348,7 +489,9 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                 // arrives, well before the cap
                 let prompt_due = timeout.is_zero() && gap.is_zero();
                 for owner in [Owner::Terminal, Owner::ConPty, Owner::Owed] {
-                    let ((typed, delay, prompt), held) = settled(
+                    let ((typed, delay, prompt), verdict) = settled(
+                        &pty,
+                        false,
                         || pty.typed_traced(&pty.outcome(owner), timeout, &reads),
                         |(typed, _, prompt)| typed == &want && (*prompt || !prompt_due),
                     );
@@ -358,7 +501,7 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                         owner.label()
                     );
                     eprintln!("BYTEWISE {line}");
-                    if !held || want.is_empty() == lapses {
+                    if verdict.failed(&line, &mut ungraded) || want.is_empty() == lapses {
                         failures.push(format!("one byte per read: {line}, want {want:?}"));
                     }
                 }
@@ -483,15 +626,26 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
     for (name, reads) in &typed {
         for timeout in TIMEOUTS {
             let steady = keys(&pty.feed(InputSource::open().unwrap(), timeout, reads));
+            // the steady run shared by every owner's first run counts as
+            // stretched in each of them
+            let steady_stretched = pty.stretched.take();
             for owner in [Owner::Terminal, Owner::ConPty, Owner::Owed] {
                 let mut first = Some(steady.clone());
-                let ((guarded, steady, delay, prompt), held) = settled(
+                // both decoders read a stretched gap the same way, so a
+                // stretched pair that agrees is retaken
+                let ((guarded, steady, delay, prompt), verdict) = settled(
+                    &pty,
+                    true,
                     || {
                         let outcome = pty.outcome(owner);
                         let (guarded, delay, prompt) = pty.typed_traced(&outcome, timeout, reads);
-                        let steady = first.take().unwrap_or_else(|| {
-                            keys(&pty.feed(InputSource::open().unwrap(), timeout, reads))
-                        });
+                        let steady = match first.take() {
+                            Some(steady) => {
+                                pty.stretched.set(pty.stretched.get() || steady_stretched);
+                                steady
+                            }
+                            None => keys(&pty.feed(InputSource::open().unwrap(), timeout, reads)),
+                        };
                         (guarded, steady, delay, prompt)
                     },
                     |(guarded, steady, _, prompt)| {
@@ -513,7 +667,7 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                     owner.label()
                 );
                 eprintln!("KEYS {line}");
-                if !held {
+                if verdict.failed(&line, &mut ungraded) {
                     failures.push(format!("keystroke cell: {line}"));
                 }
                 if *name == "chain-push" && guarded != ["<Esc>", "a", "<M-P>", "<S-CR>", "<C-Left>"]
@@ -612,7 +766,9 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                 if !key.is_empty() {
                     reads.push((key, ms(0)));
                 }
-                let (typed, held) = settled(
+                let (typed, verdict) = settled(
+                    &pty,
+                    false,
                     || pty.typed(&pty.outcome(owner), timeout, &reads),
                     |typed| typed == want,
                 );
@@ -621,7 +777,7 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                     owner.label()
                 );
                 eprintln!("STALL {line}");
-                if !held {
+                if verdict.failed(&line, &mut ungraded) {
                     failures.push(format!("stalled reply: {line}, want {want:?}"));
                 }
             }
@@ -663,7 +819,9 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                     } else {
                         &[notation]
                     };
-                    let (typed, held) = settled(
+                    let (typed, verdict) = settled(
+                        &pty,
+                        false,
                         || {
                             let outcome = pty.outcome(owner);
                             pty.typed(
@@ -680,7 +838,7 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                         owner.label()
                     );
                     eprintln!("STALL {line}");
-                    if !held {
+                    if verdict.failed(&line, &mut ungraded) {
                         failures.push(format!("key in the overtime: {line}, want {want:?}"));
                     }
                 }
@@ -700,7 +858,9 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                 (b"2$y", ms(0)),
             ];
             let want: &[&str] = &["2", "$", "y"];
-            let (typed, held) = settled(
+            let (typed, verdict) = settled(
+                &pty,
+                false,
                 || pty.typed(&pty.outcome(owner), timeout, &reads),
                 |typed| typed == want,
             );
@@ -709,7 +869,7 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
                 owner.label()
             );
             eprintln!("STALL {line}");
-            if !held {
+            if verdict.failed(&line, &mut ungraded) {
                 failures.push(format!("late tail: {line}, want {want:?}"));
             }
         }
@@ -762,8 +922,14 @@ fn every_reply_cut_anywhere_behind_an_answered_fence_types_only_its_documented_s
     drop(pty);
     assert!(
         failures.is_empty(),
-        "{} cells disagree after {ATTEMPTS} runs:\n{}",
+        "{} cells disagree with their expectation on runs that kept their gaps:\n{}",
         failures.len(),
         failures.join("\n")
+    );
+    assert!(
+        ungraded.len() <= UNGRADED_CEILING,
+        "{} cells the host stretched on every run, past the {UNGRADED_CEILING} allowed:\n{}",
+        ungraded.len(),
+        ungraded.join("\n")
     );
 }

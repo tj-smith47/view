@@ -219,9 +219,15 @@ mod tests {
     static PTY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     impl Pty {
-        /// Descriptor 0 is the pty only while the source opens, which takes
-        /// a duplicate of it.
         fn open() -> Self {
+            Self::open_with(view_tui::input::InputSource::open)
+        }
+
+        /// Descriptor 0 is the pty only while `source` opens, which takes
+        /// a duplicate of it.
+        fn open_with(
+            source: impl FnOnce() -> std::io::Result<view_tui::input::InputSource>,
+        ) -> Self {
             use rustix::pty::OpenptFlags;
             use std::os::unix::ffi::OsStrExt;
             let serial = PTY_TESTS
@@ -242,7 +248,7 @@ mod tests {
             rustix::termios::tcsetattr(&slave, rustix::termios::OptionalActions::Now, &attrs)
                 .unwrap();
             rustix::stdio::dup2_stdin(&slave).unwrap();
-            let input = view_tui::input::InputSource::open().unwrap();
+            let input = source().unwrap();
             drop(restore);
             Self {
                 master,
@@ -379,6 +385,66 @@ mod tests {
             matches!(&taken, Some(Msg::Key(key)) if key.notation == "<Esc>"),
             "the Escape waited for the redraws to stop: {taken:?}"
         );
+    }
+
+    /// While the late-reply guard holds a lone Escape to its cap, the wait
+    /// still returns at the key timeout, so the empty sweep it makes there
+    /// types a later key as a key of its own.
+    #[test]
+    fn a_guarded_escape_wakes_the_wait_at_the_key_timeout() {
+        let _watchdog = view_test_support::watchdog();
+        let timeout = std::time::Duration::from_millis(50);
+        let cap = view_tui::tiers::PROBE_HARD_CAP;
+        let mut pty =
+            Pty::open_with(|| view_tui::input::InputSource::open_after_probe(&Default::default()));
+        pty.input.set_escape_timeout(timeout);
+        let watch = super::super::OutboxStallWatch::new(cap);
+        let heartbeat = super::super::HeartbeatWatch::new(cap);
+        let fold = super::super::SupervisionFold::default();
+        let wakeups = || super::super::Wakeups {
+            write: &watch,
+            read: &heartbeat,
+            supervision: &fold,
+            speculation: None,
+            spinner: None,
+            attach_wait: None,
+            pictures: None,
+            input: None,
+            reconnect: None,
+        };
+        let pass = Pass::new();
+        let mut pending = std::collections::VecDeque::new();
+        let mut state = WaitState::default();
+        let mut wait = |input: &mut view_tui::input::InputSource| {
+            wait_for_msg_unified(
+                &pass.rx,
+                wakeups(),
+                input,
+                &pass.waker,
+                &pass.size,
+                &mut pending,
+                &mut state,
+            )
+            .unwrap()
+            .map(Result::unwrap)
+        };
+        let typed_at = std::time::Instant::now();
+        pty.type_bytes(b"\x1b");
+        assert!(wait(&mut pty.input).is_none(), "the Escape was typed early");
+        assert!(
+            typed_at.elapsed() < cap / 2,
+            "the wait slept {:?}, toward the cap",
+            typed_at.elapsed()
+        );
+        pty.type_bytes(b"j");
+        let keys: Vec<_> = std::iter::from_fn(|| wait(&mut pty.input))
+            .take(2)
+            .map(|msg| match msg {
+                Msg::Key(key) => key.notation,
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(keys, ["<Esc>", "j"]);
     }
 
     /// A message the engine sends while the terminal floods the loop with
