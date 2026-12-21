@@ -2425,20 +2425,25 @@ impl EngineHandle {
     /// `ui_send` here (see `STDOUT_TTY_OPTION` for what that carries and
     /// why the declaration waits until after startup).
     ///
-    /// A notification, not a request, for the same reason
-    /// [`redraw`](Self::redraw) is one: the runtime loop issues it and
-    /// nothing reads a result. Ordering is what matters instead, and the
-    /// connection provides it -- every later call on this channel, a yank's
-    /// clipboard write included, is written behind this one.
+    /// An async request whose reply crosses back as
+    /// `Msg::StdoutTtyClaimed` once nvim has run the claim. Being written
+    /// ahead of a key does not make the claim run first: nvim takes
+    /// `nvim_input` into typeahead as it reads it, runs this call later from
+    /// its main loop, and reads typeahead first. So a paste written behind
+    /// the claim can send its `ui_send` while no UI holds the option, and
+    /// nvim drops it. The reply is what tells the caller keys written from
+    /// then on run behind the claim (`tty_claim_order_live.rs`).
     ///
     /// # Errors
     ///
-    /// Returns `EngineError::Closed` if the connection's writer thread has
-    /// already exited.
+    /// Returns `EngineError::Closed` if the connection is already closed or
+    /// the writer thread has already exited; the request is never written in
+    /// either case.
     pub fn claim_stdout_tty(&self) -> Result<(), EngineError> {
-        self.notify(
+        self.request_async(
             "nvim_ui_set_option",
             vec![Value::from(STDOUT_TTY_OPTION), Value::from(true)],
+            crate::handle::Waiter::TtyClaim,
         )
     }
 

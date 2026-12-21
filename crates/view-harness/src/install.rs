@@ -1072,10 +1072,16 @@ mod tests {
     #[test]
     fn a_doctor_that_exits_with_neither_verdict_fails_with_its_own_reason() {
         let scratch = view_test_support::ScratchDir::new("install-doctor-reason").unwrap();
-        // ls takes the word doctor for a file it cannot find, says so on
-        // standard error and exits 2
+        // sh runs the word doctor as the script of that name in the working
+        // folder; a system tool's own failure code varies by system, and BSD
+        // ls exits 1 for a missing file, which reads as a verdict
+        std::fs::write(
+            scratch.join("doctor"),
+            "echo 'no report from this stand-in' >&2\nexit 2\n",
+        )
+        .unwrap();
         let err = doctor(
-            Path::new("/bin/ls"),
+            Path::new("/bin/sh"),
             &system_env(&scratch),
             &scratch,
             &[],
@@ -1083,8 +1089,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("view doctor exited 2"), "{err}");
-        assert!(err.contains("doctor"), "{err}");
-        assert!(err.contains("No such file or directory"), "{err}");
+        assert!(err.contains("no report from this stand-in"), "{err}");
     }
 
     #[cfg(unix)]

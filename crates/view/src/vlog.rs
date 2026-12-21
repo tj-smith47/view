@@ -343,6 +343,7 @@ pub fn log_msg(msg: &view_core::msg::Msg) {
         Msg::StartupMessages { text } => {
             log_with("native", || format!("startup-messages {}", capped(text)));
         }
+        Msg::StdoutTtyClaimed { .. } => log("native", "stdout_tty claim ran"),
         Msg::NotifySinkRead { foreign } => {
             log_with("native", || format!("notify-sink foreign={foreign}"));
         }

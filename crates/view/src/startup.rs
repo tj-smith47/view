@@ -1916,10 +1916,15 @@ mod tests {
             &executor,
             &mut follow_ups,
             CutoverInput {
-                presink: vec![Msg::EngineRequest(EngineRequest::VimEnter {
-                    token: ReplyToken { msgid: 1 },
-                    leader: view_core::msg::DEFAULT_MAPLEADER.to_string(),
-                })],
+                // the claim's answer leads, so the chord's own hold is what
+                // keeps it back
+                presink: vec![
+                    Msg::EngineRequest(EngineRequest::VimEnter {
+                        token: ReplyToken { msgid: 1 },
+                        leader: view_core::msg::DEFAULT_MAPLEADER.to_string(),
+                    }),
+                    claimed(),
+                ],
                 pending_redraw: vec![],
                 resize: None,
                 keys: vec![key(chord)],
@@ -2566,11 +2571,114 @@ mod tests {
         view_core::native::chords::desktop_chords()[0].lhs(modifier)
     }
 
+    /// A `"+p` typed behind the takeover reaches nvim only once nvim has
+    /// answered the `stdout_tty` claim, even after every registration has
+    /// answered, and then once and in the order it was typed. nvim runs a
+    /// key as it reads it and the claim later, so the paste's read query
+    /// would otherwise go out while no UI holds the option, and nvim drops
+    /// it (`tty_claim_order_live.rs`).
+    #[test]
+    fn a_paste_typed_behind_the_takeover_waits_for_the_tty_claim() {
+        let ops = crate::engine_ops::FakeOps::default();
+        let before_claim = std::cell::RefCell::new(Vec::new());
+        let msgs = vec![
+            vim_enter(),
+            Msg::Key(key("\"")),
+            Msg::Key(key("+")),
+            Msg::Key(key("p")),
+            claims(),
+            claims(),
+            claimed(),
+        ];
+        let answered_at = msgs.len() - 1;
+        let flows = dispatch_desktop(&ops, msgs, |at| {
+            if at == answered_at {
+                *before_claim.borrow_mut() = ops.calls.borrow().clone();
+            }
+        });
+        assert!(flows.iter().all(|f| *f == crate::runtime::Flow::Continue));
+        let before_claim = before_claim.into_inner();
+        assert!(
+            before_claim.iter().any(|c| c == "claim_stdout_tty()"),
+            "the takeover sends the claim: {before_claim:?}"
+        );
+        assert!(
+            !before_claim.iter().any(|c| c.starts_with("input(")),
+            "a key reached nvim ahead of the claim's answer: {before_claim:?}"
+        );
+        let sent: Vec<String> = ops
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("input("))
+            .cloned()
+            .collect();
+        assert_eq!(sent, ["input(\")", "input(+)", "input(p)"]);
+    }
+
+    /// Plain keys typed ahead of a chord while both the `stdout_tty` claim
+    /// and the chord registration are owed reach nvim on the claim's
+    /// answer. The chord and the key behind it reach nvim on the
+    /// registration's answer, in the order typed. Answered the other way
+    /// round, everything reaches nvim on the second answer.
+    #[test]
+    fn the_claims_answer_releases_the_keys_typed_ahead_of_a_held_chord() {
+        let chord = first_chord();
+        let typed = ["a", "b", chord, "c"];
+        let all: Vec<String> = typed.iter().map(|k| format!("input({k})")).collect();
+        let inputs = |calls: &[String]| -> Vec<String> {
+            calls
+                .iter()
+                .filter(|c| c.starts_with("input("))
+                .cloned()
+                .collect()
+        };
+        for claim_first in [true, false] {
+            let ops = crate::engine_ops::FakeOps::default();
+            let mut msgs = vec![vim_enter()];
+            msgs.extend(typed.map(|k| Msg::Key(key(k))));
+            let first_answer = msgs.len();
+            if claim_first {
+                msgs.extend([claimed(), claims(), claims()]);
+            } else {
+                msgs.extend([claims(), claims(), claimed()]);
+            }
+            let last_answer = msgs.len() - 1;
+            let before = std::cell::RefCell::new(Vec::new());
+            let flows = dispatch_desktop(&ops, msgs, |_| {
+                before.borrow_mut().push(inputs(&ops.calls.borrow()));
+            });
+            assert!(flows.iter().all(|f| *f == crate::runtime::Flow::Continue));
+            let before = before.into_inner();
+            assert!(
+                before[first_answer].is_empty(),
+                "{claim_first}: a key reached nvim while both answers were owed: {:?}",
+                before[first_answer]
+            );
+            let expected: &[String] = if claim_first { &all[..2] } else { &[] };
+            assert_eq!(
+                before[first_answer + 1],
+                expected,
+                "{claim_first}: what the first answer released"
+            );
+            assert_eq!(
+                before[last_answer], expected,
+                "{claim_first}: what went out ahead of the last answer"
+            );
+            assert_eq!(
+                inputs(&ops.calls.borrow()),
+                all,
+                "{claim_first}: every key goes out once, in order"
+            );
+        }
+    }
+
     /// Input typed between `VimEnter` and the key registration's reply,
-    /// under both profiles and a space leader: a plain key, text, a mouse
-    /// press and a resize reach nvim at once. The leader waits for the
-    /// registration's reply, and a plain key typed behind it waits behind
-    /// it, so nvim runs the chord mapped and in the order it was typed.
+    /// under both profiles and a space leader, once the `stdout_tty` claim
+    /// has run: a plain key, text, a mouse press and a resize reach nvim at
+    /// once. The leader waits for the registration's reply, and a plain key
+    /// typed behind it waits behind it, so nvim runs the chord mapped and in
+    /// the order it was typed.
     #[test]
     fn only_input_that_could_begin_an_unmapped_key_waits_for_the_registration() {
         for native in [
@@ -2583,6 +2691,8 @@ mod tests {
                 native,
                 vec![
                     vim_enter_with(" "),
+                    // the claim answered first, so only the registration holds
+                    claimed(),
                     Msg::Key(key("j")),
                     Msg::Paste("hello".to_string()),
                     Msg::Mouse(view_core::msg::MouseInput {
@@ -2646,6 +2756,13 @@ mod tests {
         }
     }
 
+    /// nvim's answer to the `stdout_tty` claim, which the takeover sends
+    /// behind its batch, so it arrives between the batch's claims and the
+    /// chord registration's.
+    fn claimed() -> Msg {
+        Msg::StdoutTtyClaimed { generation: 0 }
+    }
+
     /// A chord typed after the first bound expired, into a takeover that has
     /// not answered yet, still reaches nvim behind its mapping: 350 ms into
     /// a takeover that answers at 400 ms, the expiry at 300 ms arms the
@@ -2658,6 +2775,7 @@ mod tests {
             &ops,
             vec![
                 vim_enter(),
+                claimed(),
                 Msg::ChordHoldExpired { generation: 1 },
                 Msg::Key(key(chord)),
                 claims(),
@@ -2691,6 +2809,7 @@ mod tests {
             &ops,
             vec![
                 vim_enter(),
+                claimed(),
                 Msg::Key(key(chord)),
                 Msg::Resized {
                     width: 100,
@@ -2720,14 +2839,20 @@ mod tests {
         let ops = crate::engine_ops::FakeOps::default();
         let flows = dispatch_desktop(
             &ops,
-            vec![vim_enter(), Msg::Key(key(chord)), claims(), claims()],
+            vec![
+                vim_enter(),
+                claimed(),
+                Msg::Key(key(chord)),
+                claims(),
+                claims(),
+            ],
             |at| {
-                if at == 2 {
+                if at == 3 {
                     *ops.fail_next.borrow_mut() = true;
                 }
             },
         );
-        assert_eq!(flows[2], crate::runtime::Flow::EngineLost);
+        assert_eq!(flows[3], crate::runtime::Flow::EngineLost);
         let calls = ops.calls.borrow().clone();
         assert!(
             !calls.iter().any(|c| *c == format!("input({chord})")),

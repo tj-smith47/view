@@ -230,6 +230,13 @@ pub enum Msg {
     HeartbeatReply {
         generation: u64,
     },
+    /// nvim has run [`RpcCall::ClaimStdoutTty`], so a key written from now
+    /// on runs with the claim in force. Tagged with the connection's
+    /// generation, like [`Msg::MappingsClaimed`], so an answer from a
+    /// replaced engine releases nothing the replacement holds.
+    StdoutTtyClaimed {
+        generation: u64,
+    },
     /// The runtime loop's folded reading of both sides of the engine
     /// connection, and how long that reading has held.
     ///
@@ -2543,9 +2550,15 @@ pub enum RpcCall {
     ///
     /// What the late claim gives up: nvim drops an `ui_send` issued before
     /// any UI holds the option, so a yank performed by config during startup
-    /// is lost. That window closes before the user can press a key, and it is
-    /// what every session did prior to this claim existing, so the trade runs
-    /// one way.
+    /// is lost, and so is the read query of a paste typed before the claim
+    /// runs. nvim runs a key as soon as it reads it and this call only later,
+    /// from its main loop, so a key written behind the claim can still run
+    /// first. Input from the `VimEnter` pass on is therefore held until
+    /// [`Msg::StdoutTtyClaimed`] says the claim has run. A key that reaches
+    /// nvim before the `VimEnter` pass is not held, since a startup prompt
+    /// may be waiting on it; a paste among those keys loses its query. Keys
+    /// buffered while view attaches are replayed behind the pass and are
+    /// held.
     ClaimStdoutTty,
     /// Every takeover call this session owes nvim, as one `nvim_exec_lua`
     /// request answering once.

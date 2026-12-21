@@ -102,6 +102,7 @@ mod tests {
             Waiter::ReplayFlush { generation: 1 },
             Waiter::ReplayBlocking { generation: 1 },
             Waiter::WindowLeft { seq: 1 },
+            Waiter::TtyClaim,
         ]
     }
 
@@ -132,6 +133,7 @@ mod tests {
             Waiter::ReplayFlush { .. } => 20,
             Waiter::ReplayBlocking { .. } => 21,
             Waiter::WindowLeft { .. } => 22,
+            Waiter::TtyClaim => 23,
         }
     }
 

@@ -1058,11 +1058,15 @@ fn a_check_killed_before_the_sweep_is_out_of_time_ends_the_checking() {
 #[test]
 fn a_startup_chunk_sent_over_standard_input_runs_and_leaves_nothing_behind() {
     let far_tmp = scratch("startup-stdin");
+    let far_runtime = ScratchDir::for_sockets("startup-stdin-rt").unwrap();
+    // with no runtime folder named, nvim keeps its own server socket under
+    // $TMPDIR/nvim.<user>, the default on macOS
     let engine = Engine::spawn(
         remote_clean()
             .with_remote(stub_spec().with_startup_over_stdin(true))
             .with_late_attach(97, 31)
-            .with_env("TMPDIR", far_tmp.path()),
+            .with_env("TMPDIR", far_tmp.path())
+            .with_env("XDG_RUNTIME_DIR", far_runtime.path()),
     )
     .expect("a remote spawn must handshake");
     assert_eq!(

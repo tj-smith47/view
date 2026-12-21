@@ -793,6 +793,9 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             // would repaint on every probe interval for the whole session
             Vec::new()
         }
+        // the input it releases is held by the runtime loop's session state,
+        // which this crate does not see
+        Msg::StdoutTtyClaimed { .. } => Vec::new(),
         Msg::EngineLiveness {
             wedge,
             observed_for,

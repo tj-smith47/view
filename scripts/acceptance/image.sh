@@ -147,7 +147,20 @@ needs() {
 # display: Xvfb's own lock refuses a number another server holds and
 # xvfb-run retries the next, so two runs never share one. The display it
 # took is written to the root for the shots to name.
+#
+# The command starts once kitty answers on its own socket. A kitty still
+# starting on a loaded runner answers none of view's startup questions
+# inside the 400 ms view gives a terminal, and view then runs the whole
+# session with no pictures.
 start_kitty() {
+    # read by the sh the wrapper below starts, which expands them itself
+    # shellcheck disable=SC2016
+    local ready='i=0
+while [ "$i" -lt 100 ] && ! kitten @ --to "unix:$0" ls >/dev/null 2>&1; do
+    sleep 0.1
+    i=$((i + 1))
+done
+exec "$@"'
     (cd "$ROOT/work" && exec xvfb-run -a -f "$ROOT/xauth" \
         -s '-screen 0 1280x800x24' \
         sh -c 'printf "%s\n" "$DISPLAY" >"$0" && exec "$@"' "$ROOT/display" \
@@ -158,7 +171,7 @@ start_kitty() {
         -o allow_remote_control=yes --listen-on "unix:$ROOT/kitty.sock" \
         -o cursor_blink_interval=0 -o remember_window_size=no \
         -o initial_window_width=1270 -o initial_window_height=790 \
-        -e "$@" >"$ROOT/kitty.log" 2>&1) &
+        -e sh -c "$ready" "$ROOT/kitty.sock" "$@" >"$ROOT/kitty.log" 2>&1) &
     XVFB_PID=$!
 }
 
@@ -186,6 +199,8 @@ ls_number() {
 # Whether `$1` is a whole number above zero.
 is_count() { case "$1" in ('' | *[!0-9]* | 0*) return 1 ;; esac; }
 
+comm_is_view() { [ "$(ps -o comm= -p "$1" 2>/dev/null | tr -d ' ')" = view ]; }
+
 # The `view` kitty runs, or the one in the tmux pane kitty runs.
 record_view() {
     local pid
@@ -198,10 +213,9 @@ record_view() {
     else
         pid=$(ls_number pid) || return 1
     fi
-    [ "$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ')" = view ] || {
-        fail "the process kitty shows (pid $pid) is not view"
-        return 1
-    }
+    # the wrapper start_kitty runs keeps this pid and becomes view
+    wait_succeeds "the process kitty shows (pid $pid) to be view" \
+        comm_is_view "$pid" || return 1
     VIEW_PIDS+=("$pid")
     VIEW_PID=$pid
 }

@@ -238,6 +238,15 @@ pub(super) fn resolve(
                 }
             }
         }
+        Some(Waiter::TtyClaim) => {
+            if let Some(pump) = &reader_pump {
+                // an error reply answers too: nvim ran the call, so keys
+                // written from here on run behind it either way
+                pump.route_claims(Msg::StdoutTtyClaimed {
+                    generation: pump.generation(),
+                });
+            }
+        }
         Some(Waiter::WindowLeft { seq }) => {
             if let Some(pump) = &reader_pump {
                 let win = crate::nvim_api::native_window::decode_window_left_reply(&error, &result);

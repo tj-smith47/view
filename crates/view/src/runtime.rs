@@ -898,6 +898,18 @@ fn intake(
             });
             return None;
         }
+        // a claim answer from a replaced connection would release input
+        // held for the replacement's own claim, which has not run yet
+        Ok(Msg::StdoutTtyClaimed { generation }) if generation != engine.generation() => {
+            crate::vlog::log_with("native", || {
+                format!(
+                    "dropped a tty claim answer from replaced engine generation {generation} \
+                     (running {})",
+                    engine.generation()
+                )
+            });
+            return None;
+        }
         // an answer from a replaced connection names a window in an engine
         // that is gone, and read against the replacement's grids it could
         // give the keyboard back to a window the cursor never stayed in
@@ -7321,6 +7333,7 @@ mod tests {
         let mut model = Model::with_term_size(80, 24);
         let mut native = NativeSession::desktop(7, None);
         let _ = native.follow_up(&mut model, crate::native::Stage::VimEnter);
+        let _ = native.follow_up(&mut model, crate::native::Stage::TtyClaimed);
         assert!(native.holds_input());
         let mut bridge = ThemeBridge::new(None, None);
         let mut follow_ups = FollowUps {
@@ -7427,6 +7440,30 @@ mod tests {
         assert!(
             matches!(current, Some(Msg::MappingsClaimed { generation, .. }) if generation == live),
             "claims from the running connection must pass, got {current:?}"
+        );
+    }
+
+    /// A `stdout_tty` claim answer stamped by a replaced connection never
+    /// reaches the dispatch, where it would release input held for the
+    /// replacement's own claim. One stamped by the running connection
+    /// passes through.
+    #[test]
+    fn tty_claim_answers_from_a_replaced_engine_are_dropped_at_intake() {
+        let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
+        let (tx, _rx) = mpsc::sync_channel::<Msg>(64);
+        let (pump, _cutover) = engine.start_pump(tx);
+        let mut model = Model::with_term_size(80, 24);
+        let claimed = |generation| Msg::StdoutTtyClaimed { generation };
+        let live = engine.generation();
+        let stale = intake(Ok(claimed(live + 1)), &mut engine, &pump, &mut model);
+        assert!(
+            stale.is_none(),
+            "a claim answer from another connection reached the dispatch: {stale:?}"
+        );
+        let current = intake(Ok(claimed(live)), &mut engine, &pump, &mut model);
+        assert!(
+            matches!(current, Some(Msg::StdoutTtyClaimed { generation }) if generation == live),
+            "a claim answer from the running connection must pass, got {current:?}"
         );
     }
 

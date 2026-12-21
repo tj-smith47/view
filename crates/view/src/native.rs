@@ -42,6 +42,8 @@ pub(crate) enum Stage {
     /// The registration answered with what it claimed, which is the last
     /// fact the first-run notice was waiting on.
     Claims,
+    /// nvim ran the `stdout_tty` claim, so input it held can go.
+    TtyClaimed,
     /// The terminal answered the kitty keyboard protocol probe after the
     /// takeover already ran with `kitty_kbd` unknown (assumed `false`): the
     /// chords it registered may be spelled with the wrong modifier now that
@@ -81,6 +83,7 @@ pub(crate) fn stage(msg: &Msg) -> Stage {
     match msg {
         Msg::EngineRequest(EngineRequest::VimEnter { .. }) => Stage::VimEnter,
         Msg::MappingsClaimed { .. } => Stage::Claims,
+        Msg::StdoutTtyClaimed { .. } => Stage::TtyClaimed,
         Msg::CapsAnsweredLate(_) => Stage::CapsAnsweredLate,
         Msg::FeatureInvoke { feature, .. } if feature == "keys" => Stage::ProfileFlip,
         Msg::FeatureInvoke { feature, .. } if feature == "doctor" => Stage::Doctor,
@@ -214,6 +217,12 @@ pub(crate) struct NativeSession {
     /// toward nvim's own startup clock. Cleared the moment the follow-up
     /// that registers them is sent.
     chords_pending: bool,
+    /// Set by `take_over` as it sends the `stdout_tty` claim, and cleared
+    /// when nvim answers that it ran ([`Msg::StdoutTtyClaimed`]). nvim runs
+    /// a key as it reads it and the claim later, so every engine-bound input
+    /// waits for the answer: a paste that ran ahead of the claim would send
+    /// a read query nvim drops (see `RpcCall::ClaimStdoutTty`).
+    tty_claim_owed: bool,
     /// The leader nvim reported at `VimEnter`, which `<leader>` in a
     /// registered key stands for.
     leader: String,
@@ -504,6 +513,7 @@ impl NativeSession {
             desktop_modifier_choice,
             desktop,
             chords_pending: false,
+            tty_claim_owed: false,
             leader: view_core::msg::DEFAULT_MAPLEADER.to_string(),
             hold_starts: HoldStarts::default(),
             claims_owed: 0,
@@ -538,6 +548,7 @@ impl NativeSession {
         // input held for the connection that died was addressed to it, and
         // the replacement's own takeover decides afresh whether to hold
         self.chords_pending = false;
+        self.tty_claim_owed = false;
         self.claims_owed = 0;
         self.claims_unanswered = 0;
         self.held_input.clear();
@@ -559,12 +570,13 @@ impl NativeSession {
     }
 
     /// Whether the hold is in force: from the takeover that left the keys
-    /// out until nvim has answered the registration that carries them, or
-    /// until the hold is lifted ([`CHORD_HOLD_BOUND`],
+    /// out and sent the `stdout_tty` claim until nvim has answered the
+    /// claim and the registration that carries the keys, or until the hold
+    /// is lifted ([`CHORD_HOLD_BOUND`],
     /// [`CHORD_HOLD_CEILING`], [`Self::note_redraw`]). What it holds is
     /// [`Self::holds`]'s answer.
     pub(crate) fn holds_input(&self) -> bool {
-        !self.hold_lifted && (self.chords_pending || self.claims_owed > 0)
+        !self.hold_lifted && (self.chords_pending || self.claims_owed > 0 || self.tty_claim_owed)
     }
 
     /// Whether every registration this session sent has answered and none
@@ -579,15 +591,18 @@ impl NativeSession {
     /// Whether `effect`, which input produced, waits for the registration:
     /// keys that could begin a key not yet mapped, since nvim would run them
     /// as its own, and anything behind held input, so input reaches nvim in
-    /// the order it was typed. Every other key, a mouse event, a paste and
-    /// a resize go to nvim at once.
+    /// the order it was typed. Until the `stdout_tty` claim has run, every
+    /// engine-bound effect waits. Past that, every other key, a mouse event,
+    /// a paste and a resize go to nvim at once.
     pub(crate) fn holds(&self, effect: &Effect) -> bool {
         if !self.holds_input() || !matches!(effect, Effect::Rpc(_)) {
             return false;
         }
-        if !self.held_input.is_empty() {
-            return true;
-        }
+        self.tty_claim_owed || !self.held_input.is_empty() || self.starts_a_key(effect)
+    }
+
+    /// Whether `effect` is a key that could begin a key not yet mapped.
+    fn starts_a_key(&self, effect: &Effect) -> bool {
         matches!(effect, Effect::Rpc(RpcCall::Input { notation }) if self.hold_starts.starts(notation))
     }
 
@@ -642,28 +657,35 @@ impl NativeSession {
         if self.holds_input() {
             self.hold_lifted = true;
             crate::vlog::log_with("native", || {
-                format!("input hold lifted: {why} claims_owed={}", self.claims_owed)
+                format!(
+                    "input hold lifted: {why} claims_owed={} tty_claim_owed={}",
+                    self.claims_owed, self.tty_claim_owed
+                )
             });
         }
     }
 
-    /// Lifts the hold when `events` show nvim raising a hit-enter or more
-    /// prompt: nvim runs no registration until a key dismisses it, and the
-    /// key that would is one this hold keeps. A scrolled message area is
-    /// the one sign of the prompt a UI that leaves messages to nvim is
-    /// sent under multigrid. A single-grid session sends none: its hold
+    /// Lifts the hold when `events` show nvim raising a prompt it leaves
+    /// only on a key: nvim runs no registration and no claim until a key
+    /// dismisses it, and the key that would is one this hold keeps. Under
+    /// `ext_messages` a `confirm()` arrives as a `msg_show` of a prompt
+    /// kind, and the pinned engine sends no hit-enter prompt there
+    /// (`docs/prompt-overlay-wire-capture.md`). A UI that leaves messages
+    /// to nvim is sent a scrolled message area for a hit-enter or more
+    /// prompt under multigrid. A single-grid session sends none: its hold
     /// ends at [`CHORD_HOLD_CEILING`] for a prompt raised ahead of the
     /// takeover's reply, and at the bound armed from that reply once it
     /// has come back.
     pub(crate) fn note_redraw(&mut self, events: &[view_core::events::UiEvent]) {
+        use view_core::events::UiEvent;
+        use view_core::native::toast::{route, Route};
         if !self.holds_input() {
             return;
         }
-        let prompt = events.iter().any(|event| {
-            matches!(
-                event,
-                view_core::events::UiEvent::MsgSetPos { scrolled: true, .. }
-            )
+        let prompt = events.iter().any(|event| match event {
+            UiEvent::MsgSetPos { scrolled, .. } => *scrolled,
+            UiEvent::MsgShow { kind, .. } => route(kind) == Route::Prompt,
+            _ => false,
         });
         if prompt {
             self.lift_hold("nvim raised a message prompt");
@@ -671,18 +693,29 @@ impl NativeSession {
     }
 
     /// Queues `effect`, which input produced while [`Self::holds_input`],
-    /// behind the chord registration's reply.
+    /// behind the `stdout_tty` claim's reply or the chord registration's.
     pub(crate) fn hold_input(&mut self, effect: Effect) {
         self.held_input.push(effect);
     }
 
-    /// The held input, in arrival order, once nothing holds it any more;
-    /// empty while [`Self::holds_input`].
+    /// The held input nothing holds any more, in arrival order: all of it
+    /// once the hold has ended, none while the `stdout_tty` claim is owed,
+    /// and while only the registrations are owed, the effects ahead of the
+    /// first key that could begin a key not yet mapped. A plain key typed
+    /// before the registrations answer then waits one reply, the claim's.
     pub(crate) fn release_input(&mut self) -> Vec<Effect> {
-        if self.holds_input() {
+        if !self.holds_input() {
+            return std::mem::take(&mut self.held_input);
+        }
+        if self.tty_claim_owed {
             return Vec::new();
         }
-        std::mem::take(&mut self.held_input)
+        let ahead = self
+            .held_input
+            .iter()
+            .position(|effect| self.starts_a_key(effect))
+            .unwrap_or(self.held_input.len());
+        self.held_input.drain(..ahead).collect()
     }
 
     /// Drops the held input: a pass that lost the connection or ended the
@@ -780,6 +813,10 @@ impl NativeSession {
                 effects
             }
             Stage::CapsAnsweredLate | Stage::ProfileFlip => self.reissue_mappings(model, stage),
+            Stage::TtyClaimed => {
+                self.tty_claim_owed = false;
+                Vec::new()
+            }
             Stage::HoldExpired { .. } => Vec::new(),
             Stage::Doctor => self.report_doctor(model),
         }
@@ -1068,6 +1105,7 @@ impl NativeSession {
         // `ui_send` delivery without the startup query and keystroke-eating
         // wait that finding it earlier would have cost
         effects.push(Effect::Rpc(RpcCall::ClaimStdoutTty));
+        self.tty_claim_owed = true;
         effects
     }
 
@@ -1242,6 +1280,7 @@ impl NativeSession {
             desktop: default_desktop(),
             profile_marker: None,
             chords_pending: false,
+            tty_claim_owed: false,
             leader: view_core::msg::DEFAULT_MAPLEADER.to_string(),
             hold_starts: HoldStarts::default(),
             claims_owed: 0,
@@ -1284,6 +1323,7 @@ impl NativeSession {
             desktop: default_desktop(),
             profile_marker: None,
             chords_pending: false,
+            tty_claim_owed: false,
             leader: view_core::msg::DEFAULT_MAPLEADER.to_string(),
             hold_starts: HoldStarts::default(),
             claims_owed: 0,
@@ -1681,6 +1721,7 @@ mod tests {
             desktop: default_desktop(),
             profile_marker: None,
             chords_pending: false,
+            tty_claim_owed: false,
             leader: view_core::msg::DEFAULT_MAPLEADER.to_string(),
             hold_starts: HoldStarts::default(),
             claims_owed: 0,
@@ -1807,6 +1848,7 @@ mod tests {
             desktop: default_desktop(),
             profile_marker: None,
             chords_pending: false,
+            tty_claim_owed: false,
             leader: view_core::msg::DEFAULT_MAPLEADER.to_string(),
             hold_starts: HoldStarts::default(),
             claims_owed: 0,
@@ -2420,6 +2462,7 @@ composer_newline = \"<A-x>\"
         let mut session = NativeSession::desktop(7, None);
         let mut m = model();
         let _ = session.follow_up(&mut m, Stage::VimEnter);
+        let _ = session.follow_up(&mut m, Stage::TtyClaimed);
         assert!(session.holds_input());
         let reissue = session.follow_up(&mut m, Stage::CapsAnsweredLate);
         assert!(
@@ -2491,6 +2534,9 @@ composer_newline = \"<A-x>\"
             let mut m = model();
             session.note_vim_enter(&leader_vim_enter(" "));
             let _ = session.follow_up(&mut m, Stage::VimEnter);
+            // `input_is_held_until_the_tty_claim_has_run` covers the claim's
+            // hold
+            let _ = session.follow_up(&mut m, Stage::TtyClaimed);
             assert!(
                 session.holds_input(),
                 "{typed:?}: the takeover starts the hold"
@@ -2547,6 +2593,141 @@ composer_newline = \"<A-x>\"
         }
     }
 
+    /// Every engine-bound input waits for nvim's answer to the `stdout_tty`
+    /// claim, whichever of that answer and the registrations' comes first:
+    /// nvim runs a key as it reads it and the claim later, so a `"+p` typed
+    /// right behind the claim sends its read query while no UI holds the
+    /// option, and nvim drops it (`tty_claim_order_live.rs`).
+    #[test]
+    fn input_is_held_until_the_tty_claim_has_run() {
+        let paste = ["\"", "+", "p"];
+        for claim_first in [false, true] {
+            let mut session = NativeSession::all_enabled(7, None);
+            let mut m = model();
+            session.note_vim_enter(&leader_vim_enter(" "));
+            let take_over = unbatched(session.follow_up(&mut m, Stage::VimEnter));
+            assert!(
+                take_over
+                    .iter()
+                    .any(|e| matches!(e, Effect::Rpc(RpcCall::ClaimStdoutTty))),
+                "the takeover sends the claim: {take_over:?}"
+            );
+            if claim_first {
+                let _ = session.follow_up(&mut m, Stage::TtyClaimed);
+                assert!(
+                    session.holds(&input(" ff")),
+                    "the claim's answer released a chord its registration has not mapped"
+                );
+                assert!(!session.holds(&input("j")), "the claim has run");
+            }
+            for key in paste {
+                if claim_first {
+                    break;
+                }
+                assert!(session.holds(&input(key)), "{key:?} overtook the claim");
+                session.hold_input(input(key));
+            }
+            let _ = session.follow_up(&mut m, Stage::Claims);
+            let _ = session.follow_up(&mut m, Stage::Claims);
+            if claim_first {
+                assert!(!session.holds_input(), "nothing is owed any more");
+                continue;
+            }
+            assert!(
+                session.release_input().is_empty(),
+                "the registrations answered, and the claim has not run"
+            );
+            let _ = session.follow_up(&mut m, Stage::TtyClaimed);
+            let released: Vec<String> = session
+                .release_input()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Effect::Rpc(RpcCall::Input { notation }) => Some(notation),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(released, paste, "the held keys go out once, in order");
+            assert!(!session.holds_input());
+        }
+    }
+
+    /// The claim's answer releases the keys held ahead of the first one that
+    /// could begin a key not yet mapped. That key and everything behind it
+    /// wait for the registrations' answer. Answered the other way round,
+    /// the second answer releases everything.
+    #[test]
+    fn the_claims_answer_releases_the_keys_ahead_of_the_first_chord_start() {
+        let typed = ["a", "b", " ", "c"];
+        let keys = |effects: Vec<Effect>| -> Vec<String> {
+            effects
+                .into_iter()
+                .filter_map(|e| match e {
+                    Effect::Rpc(RpcCall::Input { notation }) => Some(notation),
+                    _ => None,
+                })
+                .collect()
+        };
+        for claim_first in [true, false] {
+            let mut session = NativeSession::all_enabled(7, None);
+            let mut m = model();
+            session.note_vim_enter(&leader_vim_enter(" "));
+            let _ = session.follow_up(&mut m, Stage::VimEnter);
+            for key in typed {
+                assert!(session.holds(&input(key)), "{key:?} overtook the claim");
+                session.hold_input(input(key));
+            }
+            if claim_first {
+                let _ = session.follow_up(&mut m, Stage::TtyClaimed);
+                assert_eq!(keys(session.release_input()), ["a", "b"]);
+                assert!(
+                    keys(session.release_input()).is_empty(),
+                    "a released key went out twice"
+                );
+                assert!(
+                    session.holds(&input("d")),
+                    "a key typed behind the held leader overtook it"
+                );
+                let _ = session.follow_up(&mut m, Stage::Claims);
+                assert!(session.release_input().is_empty());
+                let _ = session.follow_up(&mut m, Stage::Claims);
+                assert_eq!(keys(session.release_input()), [" ", "c"]);
+            } else {
+                let _ = session.follow_up(&mut m, Stage::Claims);
+                let _ = session.follow_up(&mut m, Stage::Claims);
+                assert!(session.release_input().is_empty());
+                let _ = session.follow_up(&mut m, Stage::TtyClaimed);
+                assert_eq!(keys(session.release_input()), typed);
+            }
+            assert!(!session.holds_input(), "{claim_first}: nothing is owed");
+        }
+    }
+
+    /// nvim at a `confirm()` waits for a key, and under `ext_messages` its
+    /// question arrives as a `msg_show` of the `confirm` kind, so the hold
+    /// ends there and the key that answers reaches nvim. Any other message
+    /// changes nothing.
+    #[test]
+    fn a_confirm_prompt_releases_input_held_for_the_tty_claim() {
+        let msg_show = |kind: &str| view_core::events::UiEvent::MsgShow {
+            kind: kind.to_string(),
+            content: vec![(0, "Save changes?".to_string())],
+            replace_last: false,
+        };
+        let mut session = NativeSession::desktop(7, None);
+        let mut m = model();
+        let _ = session.follow_up(&mut m, Stage::VimEnter);
+        assert!(session.holds(&input("<CR>")), "the claim is owed");
+        session.hold_input(input("<CR>"));
+        session.note_redraw(&[msg_show("echo")]);
+        assert!(session.holds_input(), "an echo raised no prompt");
+        session.note_redraw(&[msg_show("confirm")]);
+        assert_eq!(
+            session.release_input().len(),
+            1,
+            "the key that answers the prompt must reach nvim"
+        );
+    }
+
     /// The leader nvim reports at `VimEnter` decides which key waits: under
     /// a `,` leader a `,` is held and a space goes to nvim at once.
     #[test]
@@ -2554,7 +2735,9 @@ composer_newline = \"<A-x>\"
         for (leader, held, passes) in [(",", ",", " "), (" ", " ", ","), ("\\", "\\", " ")] {
             let mut session = NativeSession::all_enabled(7, None);
             session.note_vim_enter(&leader_vim_enter(leader));
-            let _ = session.follow_up(&mut model(), Stage::VimEnter);
+            let mut m = model();
+            let _ = session.follow_up(&mut m, Stage::VimEnter);
+            let _ = session.follow_up(&mut m, Stage::TtyClaimed);
             assert!(session.holds(&input(held)), "{leader:?}: {held:?} passed");
             assert!(
                 !session.holds(&input(passes)),

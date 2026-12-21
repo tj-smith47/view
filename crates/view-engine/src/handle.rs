@@ -204,6 +204,10 @@ pub(crate) enum Waiter {
     /// to `pump` as `Msg::WindowLeft` carrying `seq`, the number the
     /// request went out with.
     WindowLeft { seq: u64 },
+    /// The `stdout_tty` claim (see [`EngineHandle::claim_stdout_tty`]),
+    /// whose reply says the claim has run and is routed to `pump` as
+    /// `Msg::StdoutTtyClaimed`.
+    TtyClaim,
     /// A `RpcCall::LoadHidden` reply: the real buffer handle nvim holds
     /// `path` under, routed to the pump as `Msg::HiddenBufferLoaded` tagged
     /// with `generation` so a review superseded while its resolve was in
