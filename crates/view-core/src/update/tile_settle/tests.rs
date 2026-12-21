@@ -389,6 +389,7 @@ fn a_second_hold_never_moves_the_bound() {
     let effects = update(
         &mut m,
         Msg::OpenHandedOver {
+            generation: None,
             path: PathBuf::from("b.png"),
         },
     );
@@ -406,6 +407,7 @@ fn a_second_hand_over_while_one_is_held_keeps_the_first_bound() {
     let generation = bound(&update(
         &mut m,
         Msg::OpenHandedOver {
+            generation: None,
             path: PathBuf::from("a.png"),
         },
     ))
@@ -413,6 +415,7 @@ fn a_second_hand_over_while_one_is_held_keeps_the_first_bound() {
     let effects = update(
         &mut m,
         Msg::OpenHandedOver {
+            generation: None,
             path: PathBuf::from("b.png"),
         },
     );
@@ -588,6 +591,7 @@ fn an_edit_handed_over_paints_nothing_until_the_tile_is_up() {
             let effects = update(
                 &mut m,
                 Msg::OpenHandedOver {
+                    generation: None,
                     path: PathBuf::from(path),
                 },
             );
@@ -597,7 +601,7 @@ fn an_edit_handed_over_paints_nothing_until_the_tile_is_up() {
             // the edited buffer, drawn before nvim's queued callback runs
             let _ = update(&mut m, unrelated_flush());
             assert!(m.holds_tile_paint(), "{what}: the empty buffer paints");
-            let _ = update(&mut m, Msg::OpenSettled);
+            let _ = update(&mut m, Msg::OpenSettled { generation: None });
             assert!(m.holds_tile_paint(), "{what}: held past the redraw");
             if placement == SurfacePlacement::Windowed {
                 let _ = update(&mut m, unrelated_flush());
@@ -619,6 +623,7 @@ fn a_hand_over_of_text_holds_nothing() {
     let effects = update(
         &mut m,
         Msg::OpenHandedOver {
+            generation: None,
             path: PathBuf::from("notes.txt"),
         },
     );

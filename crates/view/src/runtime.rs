@@ -925,6 +925,26 @@ fn intake(
             });
             return None;
         }
+        // a hand-off from a replaced connection names a window in an engine
+        // that is gone, and would hold paint over one the replacement never
+        // drew
+        Ok(
+            Msg::OpenHandedOver {
+                generation: Some(generation),
+                ..
+            }
+            | Msg::OpenSettled {
+                generation: Some(generation),
+            },
+        ) if generation != engine.generation() => {
+            crate::vlog::log_with("native", || {
+                format!(
+                    "dropped a hand-off from replaced engine generation {generation} (running {})",
+                    engine.generation()
+                )
+            });
+            return None;
+        }
         Ok(Msg::EngineStopped { generation, reason }) => {
             // An editor that announced its exit is read with one
             // `try_wait` and left to end its jobs after the restore. Any
@@ -7323,6 +7343,108 @@ mod tests {
         assert!(queue.is_empty());
     }
 
+    /// A loop that reaches its drain only once nvim has drawn the frame
+    /// before a picture's hand-off, the window with the edited buffer and
+    /// the frame after the callback's word paints the first, holds paint
+    /// over the second and ends the hold on the third.
+    #[test]
+    fn a_late_loop_holds_paint_over_the_frame_between_a_hand_off_and_its_word() {
+        use view_core::events::UiEvent;
+        use view_core::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+        use view_core::native::open::{MediaMode, OpenConfig};
+        const CODE_GRID: u64 = 2;
+        let mut model = Model::with_term_size(80, 24);
+        model.open = OpenConfig {
+            image: true,
+            media: true,
+            media_mode: MediaMode::Pane,
+            ..OpenConfig::default()
+        };
+        model.media_pane_available = true;
+        model.surfaces.set_layout(
+            NativeSurface::Image,
+            SurfaceLayout::new(SurfacePlacement::Overlay, Anchor::Right, 50),
+        );
+        let _ = update(
+            &mut model,
+            Msg::Redraw(vec![
+                UiEvent::GridResize {
+                    grid: CODE_GRID,
+                    width: 80,
+                    height: 24,
+                },
+                UiEvent::WinPos {
+                    grid: CODE_GRID,
+                    win: view_core::events::WinHandle(1000),
+                    startrow: 0,
+                    startcol: 0,
+                    width: 80,
+                    height: 24,
+                },
+                UiEvent::GridCursorGoto {
+                    grid: CODE_GRID,
+                    row: 0,
+                    col: 0,
+                },
+                UiEvent::Flush,
+            ]),
+        );
+        let frame = |row| {
+            vec![
+                UiEvent::GridLine {
+                    grid: CODE_GRID,
+                    row,
+                    col_start: 0,
+                    cells: Vec::new(),
+                },
+                UiEvent::Flush,
+            ]
+        };
+        let (tx, rx) = mpsc::sync_channel::<Msg>(8);
+        let pump = view_engine::DamagePump::attached_for_test(tx);
+        pump.fold_redraw_for_test(frame(0));
+        pump.route_bridge_for_test(Msg::OpenHandedOver {
+            generation: None,
+            path: std::path::PathBuf::from("/w/a.png"),
+        });
+        pump.fold_redraw_for_test(frame(1));
+        pump.route_bridge_for_test(Msg::OpenSettled { generation: None });
+        pump.fold_redraw_for_test(frame(2));
+
+        let mut held = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            let msg = match msg {
+                Msg::RedrawReady => Msg::Redraw(pump.take_damage_folded().0),
+                msg => msg,
+            };
+            let mut queue = pump.admit(msg).into_stack();
+            let mut drained_residue = false;
+            while let Some(msg) = queue.pop() {
+                let rows: Vec<u64> = match &msg {
+                    Msg::Redraw(events) => events
+                        .iter()
+                        .filter_map(|event| match event {
+                            UiEvent::GridLine { row, .. } => Some(*row),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let _ = update(&mut model, msg);
+                held.extend(rows.into_iter().map(|row| (row, model.holds_tile_paint())));
+                if queue.is_empty() && !drained_residue {
+                    drained_residue = true;
+                    let (residue, _) = pump.take_damage_folded();
+                    if !residue.is_empty() {
+                        queue.push(Msg::Redraw(residue));
+                    }
+                }
+            }
+        }
+        assert_eq!(held, [(0, false), (1, true), (2, false)]);
+        assert!(!model.holds_tile_paint(), "the hold stands to its bound");
+    }
+
     /// A key held behind an open goes out on nvim's answer, a message that
     /// is no input, and still waits behind the input the launch hold holds,
     /// so nvim reads the keys in the order they were typed.
@@ -7493,6 +7615,43 @@ mod tests {
                 matches!(current, Some(Msg::WindowLeft { .. })),
                 "{generation:?}: the answer must pass, got {current:?}"
             );
+        }
+    }
+
+    /// A picture's hand-off or its callback's word stamped by a replaced
+    /// connection never reaches the dispatch, where it would hold paint
+    /// over a window the replacement never drew. One stamped by the running
+    /// connection, or by no connection, passes.
+    #[test]
+    fn hand_offs_from_a_replaced_engine_are_dropped_at_intake() {
+        let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
+        let (tx, _rx) = mpsc::sync_channel::<Msg>(64);
+        let (pump, _cutover) = engine.start_pump(tx);
+        let mut model = Model::with_term_size(80, 24);
+        let handed = |generation| Msg::OpenHandedOver {
+            generation,
+            path: std::path::PathBuf::from("/w/a.png"),
+        };
+        let settled = |generation| Msg::OpenSettled { generation };
+        let live = engine.generation();
+        for stale in [handed(Some(live + 1)), settled(Some(live + 1))] {
+            let stale = intake(Ok(stale), &mut engine, &pump, &mut model);
+            assert!(
+                stale.is_none(),
+                "a hand-off from another connection reached the dispatch: {stale:?}"
+            );
+        }
+        for generation in [Some(live), None] {
+            for msg in [handed(generation), settled(generation)] {
+                let current = intake(Ok(msg), &mut engine, &pump, &mut model);
+                assert!(
+                    matches!(
+                        current,
+                        Some(Msg::OpenHandedOver { .. } | Msg::OpenSettled { .. })
+                    ),
+                    "{generation:?}: the hand-off must pass, got {current:?}"
+                );
+            }
         }
     }
 

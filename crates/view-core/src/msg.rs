@@ -1294,12 +1294,24 @@ pub enum Msg {
     /// ([`RpcCall::RegisterOpenHandoff`]). A path view sorts as text is
     /// dropped, since an edit of it would be handed straight back.
     OpenHandedOver {
+        /// The connection whose reader routed this, as
+        /// [`Msg::FeatureInvoke`] carries one, or `None` until the reader
+        /// routes it. The loop applies what nvim drew before the hand-off
+        /// ahead of it and the window with the edited buffer after it, since
+        /// paint is held from the hand-off.
+        generation: Option<u64>,
         path: std::path::PathBuf,
     },
     /// nvim has put back the buffer of the window an edit it handed over
     /// ([`Msg::OpenHandedOver`]) was made in. The redraw that shows it
     /// follows.
-    OpenSettled,
+    OpenSettled {
+        /// The connection whose reader routed this, as
+        /// [`Msg::FeatureInvoke`] carries one, or `None` until the reader
+        /// routes it. The loop applies the redraw that shows the buffer back
+        /// after this, since that redraw is what ends the hold on paint.
+        generation: Option<u64>,
+    },
     /// A pattern of another group's autocmd that the hand-off
     /// ([`RpcCall::RegisterOpenHandoff`]) cannot compile, and so leaves out
     /// of the plugins that keep a picture or a video in nvim. Sent once per

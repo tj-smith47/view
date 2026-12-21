@@ -22,6 +22,9 @@ use view_test_support::ScratchDir;
 /// How long a hand-off that is not coming is waited for.
 const QUIET: Duration = Duration::from_millis(300);
 
+/// How long a callback's word that is coming is waited for.
+const SETTLED: Duration = Duration::from_secs(10);
+
 fn scratch_root(label: &str) -> ScratchDir {
     let root = ScratchDir::resolved(&format!("open-handoff-{label}")).expect("create test root");
     for (name, body) in [
@@ -148,7 +151,7 @@ fn shown(engine: &Engine) -> Shown {
 fn handed(rx: &Receiver<Msg>, within: Duration) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     while let Ok(msg) = rx.recv_timeout(view_test_support::host_deadline(within)) {
-        if let Msg::OpenHandedOver { path } = msg {
+        if let Msg::OpenHandedOver { path, .. } = msg {
             paths.push(path);
         }
     }
@@ -3034,7 +3037,7 @@ fn a_pattern_nothing_can_compile_is_logged_and_left_out() {
                     pattern,
                     group,
                 } => seen.push(format!("{event} {pattern} {group}")),
-                Msg::OpenHandedOver { path } => paths.push(path),
+                Msg::OpenHandedOver { path, .. } => paths.push(path),
                 _ => {}
             }
         }
@@ -3155,6 +3158,14 @@ fn a_redirect_open_across_an_edit_receives_what_the_chunk_doc_names() {
 /// buffer it had back, and the callback says so once it has, with a flush
 /// behind it that draws the window with that buffer. The flush between the
 /// hand-off and the callback's word is the one view holds paint over.
+///
+/// Every message is taken off the channel only once nvim has gone quiet,
+/// the way a loop that falls behind nvim takes them, and is then drained
+/// the way `runtime::run`'s loop drains: each message through
+/// `DamagePump::admit`, a wakeup through `take_damage_folded`, and one
+/// more such drain once a message is applied. A loop that far behind
+/// finds every frame staged at its first drain, so the order seen is the
+/// order the drain keeps.
 #[test]
 fn a_typed_edit_says_when_the_window_has_its_buffer_back() {
     let root = scratch_root("settled");
@@ -3164,23 +3175,40 @@ fn a_typed_edit_says_when_the_window_has_its_buffer_back() {
         view_engine::UI_EXT_OPTIONS,
         (80, 24),
     );
-    handed(&rx, QUIET);
+    // admitted as the loop admits them, so a barrier startup raised is
+    // passed before the edit is typed
+    while let Ok(msg) = rx.recv_timeout(view_test_support::host_deadline(QUIET)) {
+        let _ = pump.admit(msg);
+    }
     let _ = pump.take_damage();
     engine.handle.input(":edit pic.png<CR>").unwrap();
-    let mut seen = Vec::new();
+    let mut received = Vec::new();
+    while let Ok(msg) = rx.recv_timeout(view_test_support::host_deadline(SETTLED)) {
+        let settled = matches!(msg, Msg::OpenSettled { .. });
+        received.push(msg);
+        if settled {
+            break;
+        }
+    }
+    // the flush that draws the buffer back follows the callback's word
     while let Ok(msg) = rx.recv_timeout(view_test_support::host_deadline(QUIET)) {
-        match msg {
+        received.push(msg);
+    }
+    let flushes = |events: &[UiEvent]| events.iter().any(|e| matches!(e, UiEvent::Flush));
+    let mut seen = Vec::new();
+    for msg in received {
+        let admitted = pump.admit(msg);
+        if admitted.before.is_some_and(|(events, _)| flushes(&events)) {
+            seen.push("flush");
+        }
+        match admitted.msg {
             Msg::OpenHandedOver { .. } => seen.push("open"),
-            Msg::OpenSettled => seen.push("settled"),
-            Msg::RedrawReady
-                if pump
-                    .take_damage()
-                    .iter()
-                    .any(|e| matches!(e, UiEvent::Flush)) =>
-            {
-                seen.push("flush");
-            }
+            Msg::OpenSettled { .. } => seen.push("settled"),
+            Msg::RedrawReady if flushes(&pump.take_damage_folded().0) => seen.push("flush"),
             _ => {}
+        }
+        if flushes(&pump.take_damage_folded().0) {
+            seen.push("flush");
         }
     }
     let at = |what: &str| seen.iter().position(|name| *name == what);
@@ -3213,7 +3241,7 @@ fn a_hand_off_callback_that_raises_still_says_it_is_done() {
     engine.handle.input(":edit pic.png<CR>").unwrap();
     let mut settled = false;
     while let Ok(msg) = rx.recv_timeout(view_test_support::host_deadline(QUIET)) {
-        settled |= matches!(msg, Msg::OpenSettled);
+        settled |= matches!(msg, Msg::OpenSettled { .. });
     }
     assert!(settled, "the callback raised and said nothing");
 }

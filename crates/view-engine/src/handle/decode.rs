@@ -255,9 +255,10 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
             prompted: rest.get(1).and_then(Value::as_str).map(str::to_owned),
         }),
         "open" => Some(Msg::OpenHandedOver {
+            generation: None,
             path: std::path::PathBuf::from(first.as_str()?),
         }),
-        "open_settled" => Some(Msg::OpenSettled),
+        "open_settled" => Some(Msg::OpenSettled { generation: None }),
         "open_pattern_skipped" => Some(Msg::OpenPatternSkipped {
             event: first.as_str()?.to_owned(),
             pattern: rest.first()?.as_str()?.to_owned(),

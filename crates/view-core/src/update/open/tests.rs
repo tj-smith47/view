@@ -263,6 +263,7 @@ fn a_remote_session_opens_nothing_an_engine_hands_over() {
         let effects = update(
             &mut m,
             Msg::OpenHandedOver {
+                generation: None,
                 path: PathBuf::from(path),
             },
         );
@@ -277,6 +278,7 @@ fn a_handed_over_path_view_opens_as_text_is_never_edited_back() {
         let effects = update(
             &mut m,
             Msg::OpenHandedOver {
+                generation: None,
                 path: PathBuf::from(path),
             },
         );
@@ -286,6 +288,7 @@ fn a_handed_over_path_view_opens_as_text_is_never_edited_back() {
     let effects = update(
         &mut pictures_off,
         Msg::OpenHandedOver {
+            generation: None,
             path: PathBuf::from("/w/a.png"),
         },
     );
@@ -293,6 +296,7 @@ fn a_handed_over_path_view_opens_as_text_is_never_edited_back() {
     let effects = update(
         &mut m,
         Msg::OpenHandedOver {
+            generation: None,
             path: PathBuf::from("/w/a.mp4"),
         },
     );

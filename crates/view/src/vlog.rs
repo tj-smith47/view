@@ -268,7 +268,7 @@ pub fn log_msg(msg: &view_core::msg::Msg) {
         // every hand-off as it arrives, the ones view then drops as text
         // included: a dropped path is otherwise seen only as an edit that
         // opened nothing
-        Msg::OpenHandedOver { path } => {
+        Msg::OpenHandedOver { path, .. } => {
             log_with("native", || {
                 format!("open-handed-over path={}", path.display())
             });

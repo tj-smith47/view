@@ -4809,7 +4809,7 @@ pub(crate) mod tests {
         assert!(
             matches!(
                 &decoded,
-                Some(Msg::OpenHandedOver { path })
+                Some(Msg::OpenHandedOver { path, .. })
                     if path == std::path::Path::new(
                         "/root/.claude/tmp/s7/media/fix/handoff/root-46761pmv/pic.png"
                     )

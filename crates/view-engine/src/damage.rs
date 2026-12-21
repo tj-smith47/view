@@ -55,30 +55,36 @@
 //! the drain that already ran never observed that fold's event, leaving it
 //! staged with nothing to wake the consumer for it.
 //!
-//! # Invocation barrier
+//! # Barrier
 //!
-//! A `Msg::FeatureInvoke` ends a held `:View` line, and nvim redraws the
-//! screen as it leaves that line, so a redraw nvim sent after the
-//! invocation read before it can release the held keys into the buffer.
-//! The runtime's drain keeps the wire order:
+//! A message routed behind a barrier is an invocation
+//! (`Msg::FeatureInvoke`), a picture's hand-off (`Msg::OpenHandedOver`) or
+//! its callback's word (`Msg::OpenSettled`); the rest of this file calls
+//! it a barred message. An invocation ends a held `:View` line, and nvim
+//! redraws the screen as it leaves that line, so a redraw nvim sent after
+//! the invocation read before it can release the held keys into the
+//! buffer. Paint is held from a hand-off until a flush after its
+//! callback's word, so a frame read across the hand-off paints the window
+//! the hold covers, and one read across the word leaves the hold standing
+//! to its bound. The runtime's drain keeps the wire order:
 //!
-//! 1. The reader, routing the invocation, records a barrier at the end of
-//!    the flushed prefix staged so far, then sends the message tagged with
-//!    this connection's generation. A send the full channel refused waits
-//!    on the never-drop queue with its barrier standing, and a retry sends
-//!    it.
+//! 1. The reader, routing a barred message, records a barrier at the end
+//!    of the flushed prefix staged so far, then sends the message tagged
+//!    with this connection's generation. A send the full channel refused
+//!    waits on the never-drop queue with its barrier standing, and a retry
+//!    sends it.
 //! 2. [`DamagePump::take_damage_folded`] drains up to the oldest barrier
 //!    and no further. What stands past it stays staged with `pending`
-//!    armed, since the invocation, in the channel or on its way there, is
-//!    the wakeup for it.
+//!    armed, since the barred message, in the channel or on its way there,
+//!    is the wakeup for it.
 //! 3. The runtime passes every message it receives through
-//!    [`DamagePump::admit`]. For an invocation of this connection, that
+//!    [`DamagePump::admit`]. For a barred message of this connection, that
 //!    drains whatever still stands before the oldest barrier, for the
-//!    runtime to apply ahead of the invocation, and removes the barrier.
-//! 4. The runtime's drain after the invocation takes the rest.
+//!    runtime to apply ahead of the message, and removes the barrier.
+//! 4. The runtime's drain after the barred message takes the rest.
 //!
-//! Barriers pair in channel order with invocations of their own
-//! generation, one each. An invocation an engine being replaced routed
+//! Barriers pair in channel order with barred messages of their own
+//! generation, one each. A barred message an engine being replaced routed
 //! can still be queued once the replacement's pump is live, and it
 //! removes no barrier there. A drain
 //! that ignores them ([`DamagePump::take_damage`]) moves a barrier it
@@ -183,8 +189,8 @@ pub(crate) struct DamageBuffer {
     /// The reading [`take`](Self::take) handed its caller, kept so a caller
     /// that drains and then asks can still be answered in the same lock.
     drained_at: Option<Instant>,
-    /// One per invocation routed and not yet delivered, oldest first (see
-    /// the module docs' invocation barrier).
+    /// One per barred message routed and not yet delivered, oldest first
+    /// (see the module docs' barrier).
     barriers: VecDeque<Barrier>,
     /// The number the reader gave the batch that staged the `Flush` at
     /// `flush_index`.
@@ -196,7 +202,8 @@ pub(crate) struct DamageBuffer {
     drained_batch: u64,
 }
 
-/// Where an invocation was routed among the staged events.
+/// Where a barred message (see the module docs' barrier) was routed among
+/// the staged events.
 #[derive(Clone, Copy)]
 struct Barrier {
     /// The length of the flushed prefix staged before it.
@@ -365,8 +372,8 @@ impl DamageBuffer {
     }
 
     /// [`take`](Self::take), stopping at the oldest barrier. Where flushed
-    /// events stand past it, `pending` stays armed: the invocation in the
-    /// channel is the wakeup for them.
+    /// events stand past it, `pending` stays armed: the barred message in
+    /// the channel is the wakeup for them.
     pub(crate) fn take_to_barrier(&mut self) -> Vec<UiEvent> {
         let Some(&barrier) = self
             .barriers
@@ -384,7 +391,8 @@ impl DamageBuffer {
         self.drain_to(barrier.end, barrier.flushed_at)
     }
 
-    /// Records a barrier where an invocation is being routed.
+    /// Records a barrier where a barred message (see the module docs'
+    /// barrier) is being routed.
     pub(crate) fn raise_barrier(&mut self) {
         self.barriers.push_back(Barrier {
             end: self.compaction_start(),
@@ -394,7 +402,7 @@ impl DamageBuffer {
         });
     }
 
-    /// Removes the oldest barrier once its invocation has been received,
+    /// Removes the oldest barrier once its barred message has been received,
     /// draining what still stands before it for the receiver to apply
     /// first.
     pub(crate) fn pass_barrier(&mut self) -> Vec<UiEvent> {
@@ -807,17 +815,29 @@ impl PumpShared {
 
     /// Routes a `Msg::FeatureInvoke` tagged with this connection's
     /// generation on the never-drop queue, behind a barrier at the damage
-    /// staged so far (see the module docs' invocation barrier). nvim sends
+    /// staged so far (see the module docs' barrier). nvim sends
     /// it once, with nothing that sends it again, so it is never dropped: a
     /// dropped one is a `:View` command the person typed that does nothing
     /// and says nothing. Before a sink is attached it stages with no barrier:
     /// the loop that drains in order is not running yet.
     pub(crate) fn route_invocation(&self, feature: String, verb: String) {
-        let msg = Msg::FeatureInvoke {
+        self.route_behind_barrier(Msg::FeatureInvoke {
             generation: Some(self.generation),
             feature,
             verb,
-        };
+        });
+    }
+
+    /// Routes a message behind a barrier at the damage staged so far, on
+    /// the terms [`route_invocation`](Self::route_invocation) states. One
+    /// whose [`barrier_generation`] is not this connection's raises none
+    /// and is routed on the never-drop queue alone, since
+    /// [`DamagePump::admit`] would never pass a barrier raised for it.
+    fn route_behind_barrier(&self, msg: Msg) {
+        if barrier_generation(&msg) != Some(self.generation) {
+            self.route_queued(msg);
+            return;
+        }
         {
             let mut route = self.route.lock().unwrap_or_else(PoisonError::into_inner);
             if route.sink.is_none() {
@@ -881,9 +901,9 @@ impl PumpShared {
     /// `Msg::SettleStarted` or `Msg::StartupPrompt` on the never-drop,
     /// never-reorder terms [`route_ai_fs`](Self::route_ai_fs) states: a
     /// dropped answer leaves the drain open, and every review, DVR and
-    /// agent list verb dropped, for the rest of the session, a dropped start leaves the
-    /// drain bounded from its send, and a dropped settle start or startup
-    /// prompt leaves the replay to its ceiling.
+    /// agent list verb dropped, for the rest of the session, a dropped start
+    /// leaves the drain bounded from its send, and a dropped settle start or
+    /// startup prompt leaves the replay to its ceiling.
     pub(crate) fn route_replay_flushed(&self, msg: Msg) {
         self.route_queued(msg);
     }
@@ -908,6 +928,16 @@ impl PumpShared {
             // every later report of its text is credited to, so each `:View`
             // line of that text holds the keys behind it to the bound
             Msg::CommandLineRan { .. } | Msg::LineReportRestored { .. } => self.route_queued(msg),
+            // paint is held from a hand-off until a flush after its
+            // callback's word, so a frame drained across either one paints
+            // the window the hold covers, or leaves the hold to its bound
+            Msg::OpenHandedOver { path, .. } => self.route_behind_barrier(Msg::OpenHandedOver {
+                generation: Some(self.generation),
+                path,
+            }),
+            Msg::OpenSettled { .. } => self.route_behind_barrier(Msg::OpenSettled {
+                generation: Some(self.generation),
+            }),
             // sent only when a view joins or leaves the server, and a dropped
             // one leaves this view acting on keys typed in another view, or
             // ignoring its own
@@ -919,13 +949,11 @@ impl PumpShared {
             | Msg::EscapeTimeout(_)
             | Msg::NativeWindowTaken { .. }
             | Msg::NativeWindowClosed { .. } => self.route_queued(msg),
-            // once per scheme switch, hand-off, skipped autocmd, failed
-            // apply, launch settle or channel set back, and a layout report
+            // once per scheme switch, skipped autocmd, failed apply, launch
+            // settle or channel set back, and a layout report
             // sends nothing while the layout matches the last one sent
             Msg::ColorSchemeChanged { .. }
             | Msg::ColorSchemeMissing { .. }
-            | Msg::OpenHandedOver { .. }
-            | Msg::OpenSettled
             | Msg::OpenPatternSkipped { .. }
             | Msg::EngineSettled { .. }
             | Msg::ChannelHeld { .. }
@@ -1306,21 +1334,34 @@ pub struct SinkCutover {
     pub redraw_pending: bool,
 }
 
+/// The generation of a message that stands behind a barrier (see the
+/// module docs' barrier), the one predicate routing and
+/// [`DamagePump::admit`] both read, so no barrier is raised that nothing
+/// passes.
+fn barrier_generation(msg: &Msg) -> Option<u64> {
+    match msg {
+        Msg::FeatureInvoke { generation, .. }
+        | Msg::OpenHandedOver { generation, .. }
+        | Msg::OpenSettled { generation } => *generation,
+        _ => None,
+    }
+}
+
 /// A received message as [`DamagePump::admit`] hands it back: `before`
 /// is applied first, then `msg`.
 #[must_use]
 #[non_exhaustive]
 pub struct Admitted {
-    /// What nvim drew ahead of an invocation and no drain had taken, with
-    /// when the reader folded it. `None` for every other message, and where
-    /// nothing stood before the invocation.
+    /// What nvim drew ahead of a barred message (see the module docs'
+    /// barrier) and no drain had taken, with when the reader folded it.
+    /// `None` for every other message, and where nothing stood before it.
     pub before: Option<(Vec<UiEvent>, Option<Instant>)>,
     pub msg: Msg,
 }
 
 impl Admitted {
     /// The queue for this admission, popped from the back: what nvim drew
-    /// before an invocation is applied first, and the invocation itself
+    /// before a barred message is applied first, and the message itself
     /// after. The one ordering both `runtime::run`'s loop and a test driver
     /// replaying its admission need, kept beside `admit` so both call it.
     #[must_use]
@@ -1344,23 +1385,25 @@ impl DamagePump {
 
     /// Clears the pending flag and drains every compacted event staged up
     /// to the last `Flush`, in one lock acquisition. Non-blocking: this
-    /// never waits on the reader thread. Drains past a routed invocation,
-    /// for a consumer that never admits one.
+    /// never waits on the reader thread. Drains past a routed barred message
+    /// (see the module docs' barrier), for a consumer that never admits
+    /// one.
     #[must_use]
     pub fn take_damage(&self) -> Vec<UiEvent> {
         self.shared.take_damage(DamageBuffer::take).0
     }
 
     /// The runtime's drain: up to the last `Flush` staged before the oldest
-    /// invocation not yet passed through [`admit`](Self::admit), with the moment
+    /// barred message (see the module docs' barrier) not yet passed through
+    /// [`admit`](Self::admit), with the moment
     /// the reader thread folded the batch being returned -- the moment
     /// those bytes were on the wire, which is several milliseconds before a
     /// busy loop reaches them and is what a caller dating engine traffic
     /// wants. `None` where the drain returned nothing. One lock
     /// acquisition, as [`take_damage`](Self::take_damage) is.
     ///
-    /// A batch that straddles an invocation takes the loop one more drain,
-    /// after the invocation; with no invocation in flight this is
+    /// A batch that straddles a barred message takes the loop one more
+    /// drain, after the message; with none in flight this is
     /// `take_damage`.
     #[must_use]
     pub fn take_damage_folded(&self) -> (Vec<UiEvent>, Option<Instant>) {
@@ -1368,28 +1411,25 @@ impl DamagePump {
     }
 
     /// Takes a received message in the order the consumer applies it: for
-    /// a `Msg::FeatureInvoke` this connection routed, what nvim drew before
-    /// sending it that no drain has taken yet, then the message. Every
-    /// message a consumer of
+    /// a barred message (see the module docs' barrier) this connection
+    /// routed, what nvim drew before sending it that no drain has taken
+    /// yet, then the message. Every message a consumer of
     /// [`take_damage_folded`](Self::take_damage_folded) receives passes
-    /// through here, or the damage nvim draws after an invocation is never
-    /// drained. Anything else, an invocation included whose generation is
-    /// not this connection's, comes back alone with no damage lock taken.
+    /// through here, or the damage nvim draws after a barred message is
+    /// never drained. Anything else, a barred message included whose
+    /// generation is not this connection's, comes back alone with no damage
+    /// lock taken.
     /// A message a full channel refused earlier is retried first, as
     /// [`retry_deferred`](Self::retry_deferred) states.
     pub fn admit(&self, msg: Msg) -> Admitted {
         // taking a message off the channel is what frees the room a refused
         // one needs, and an idle reader makes no routing attempt to carry it
         self.retry_deferred();
-        let before = match &msg {
-            Msg::FeatureInvoke {
-                generation: Some(generation),
-                ..
-            } if *generation == self.shared.generation => {
-                let (events, folded_at) = self.shared.take_damage(DamageBuffer::pass_barrier);
-                (!events.is_empty()).then_some((events, folded_at))
-            }
-            _ => None,
+        let before = if barrier_generation(&msg) == Some(self.shared.generation) {
+            let (events, folded_at) = self.shared.take_damage(DamageBuffer::pass_barrier);
+            (!events.is_empty()).then_some((events, folded_at))
+        } else {
+            None
         };
         Admitted { before, msg }
     }
@@ -2133,6 +2173,59 @@ mod tests {
         }
     }
 
+    /// A loop that takes a picture's hand-off and its callback's word only
+    /// once nvim has drawn all three frames applies them in the order nvim
+    /// sent them: the frame before the hand-off ahead of it, the window
+    /// with the edited buffer between the two, and the buffer back after
+    /// the word.
+    #[test]
+    fn the_runtimes_drain_keeps_a_hand_off_between_the_frames_around_it() {
+        let frame = |row| vec![line(row, 0, 3), UiEvent::Flush];
+        let shared = PumpShared::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(8);
+        let (pump, _cutover) = shared.attach_sink(tx);
+        shared.fold_redraw(frame(0));
+        shared.route_bridge(Msg::OpenHandedOver {
+            generation: None,
+            path: std::path::PathBuf::from("/a.png"),
+        });
+        shared.fold_redraw(frame(1));
+        shared.route_bridge(Msg::OpenSettled { generation: None });
+        shared.fold_redraw(frame(2));
+        let rows = |events: Vec<UiEvent>| {
+            events
+                .into_iter()
+                .filter_map(|event| match event {
+                    UiEvent::GridLine { row, .. } => Some(row.to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut seen = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            let admitted = pump.admit(msg);
+            seen.extend(
+                admitted
+                    .before
+                    .map(|(events, _)| rows(events))
+                    .unwrap_or_default(),
+            );
+            match admitted.msg {
+                Msg::RedrawReady => seen.extend(rows(pump.take_damage_folded().0)),
+                Msg::OpenHandedOver {
+                    generation: Some(_),
+                    ..
+                } => seen.push("open".to_string()),
+                Msg::OpenSettled {
+                    generation: Some(_),
+                } => seen.push("settled".to_string()),
+                msg => seen.push(format!("{msg:?}")),
+            }
+            seen.extend(rows(pump.take_damage_folded().0));
+        }
+        assert_eq!(seen, ["0", "open", "1", "settled", "2"]);
+    }
+
     /// `admit` hands an invocation back behind the redraw nvim sent before
     /// it, and any other message alone with the barrier left standing.
     #[test]
@@ -2159,6 +2252,29 @@ mod tests {
         assert_eq!(
             pump.take_damage_folded().0,
             vec![line(1, 0, 3), UiEvent::Flush]
+        );
+    }
+
+    /// A message of a kind no barrier stands behind, routed through
+    /// `route_behind_barrier`, raises none, so the next drain takes every
+    /// frame staged.
+    #[test]
+    fn a_message_of_another_kind_raises_no_barrier() {
+        let shared = PumpShared::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(8);
+        let (pump, _cutover) = shared.attach_sink(tx);
+        shared.fold_redraw(vec![line(0, 0, 3), UiEvent::Flush]);
+        shared.route_behind_barrier(Msg::OpenPatternSkipped {
+            event: "BufReadCmd".to_string(),
+            pattern: "*.png".to_string(),
+            group: "y".to_string(),
+        });
+        shared.fold_redraw(vec![line(1, 0, 3), UiEvent::Flush]);
+        assert!(matches!(rx.try_recv(), Ok(Msg::RedrawReady)));
+        assert!(matches!(rx.try_recv(), Ok(Msg::OpenPatternSkipped { .. })));
+        assert_eq!(
+            pump.take_damage_folded().0,
+            vec![line(0, 0, 3), UiEvent::Flush, line(1, 0, 3), UiEvent::Flush]
         );
     }
 
@@ -2571,6 +2687,7 @@ mod tests {
             name: "y".to_string(),
         });
         shared.route_bridge(Msg::OpenHandedOver {
+            generation: None,
             path: std::path::PathBuf::from("/a.png"),
         });
         shared.route_bridge(Msg::OpenPatternSkipped {

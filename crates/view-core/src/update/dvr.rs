@@ -3084,6 +3084,7 @@ mod tests {
             let effects = update(
                 &mut m,
                 Msg::OpenHandedOver {
+                    generation: None,
                     path: std::path::PathBuf::from("a.flac"),
                 },
             );
