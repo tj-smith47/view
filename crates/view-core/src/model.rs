@@ -737,12 +737,15 @@ impl Model {
     /// the counterpart to [`EngineModel::forget_overlays`] for the floats
     /// view has already acted on
     /// ([`SurfaceConflicts::forget_engine`](crate::native::surfaces::SurfaceConflicts::forget_engine)
-    /// carries the per-field reasoning), and for the floats the command
+    /// carries the per-field reasoning), for the floats the command
     /// line took
-    /// ([`crate::native::palette::CmdlineFloats::forget_engine`]).
+    /// ([`crate::native::palette::CmdlineFloats::forget_engine`]), and for
+    /// the command line view tracked as typed
+    /// ([`crate::native::submit_hold::SubmitHold::forget_engine`]).
     pub fn forget_engine_conflicts(&mut self) {
         self.surface_conflicts.forget_engine();
         self.cmdline_floats.forget_engine();
+        self.submit_hold.forget_engine();
     }
 
     /// Releases the startup hold on the deadline its attach armed -- and
@@ -3195,6 +3198,15 @@ mod tests {
         for field in declared_fields(messages, "pub struct Messages {") {
             if !classified(&hold, &field) {
                 unclassified.push(format!("Messages::{field} (forget_engine)"));
+            }
+        }
+
+        let submit = &without_test_modules(include_str!("native/submit_hold.rs"));
+        let report = &without_test_modules(include_str!("native/submit_hold/line_report.rs"));
+        let typed = doc_above(report, "pub fn forget_engine(&mut self)");
+        for field in declared_fields(submit, "pub struct SubmitHold {") {
+            if !classified(&typed, &field) {
+                unclassified.push(format!("SubmitHold::{field} (forget_engine)"));
             }
         }
 

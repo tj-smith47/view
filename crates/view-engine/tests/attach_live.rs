@@ -1934,3 +1934,85 @@ fn a_review_clear_keeps_the_persons_new_key_and_another_views_review() {
         Value::from("mine <Cmd>let g:mine = 1<CR> 0 0")
     );
 }
+
+/// The text of every `cmdline_show` in the redraws `rx` carries up to the
+/// next `flush`, or `None` where none arrives by the host deadline.
+fn cmdlines_to_flush(rx: &mpsc::Receiver<view_engine::EngineNotification>) -> Option<Vec<String>> {
+    let deadline = Instant::now() + wait();
+    let mut shown = Vec::new();
+    loop {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        let notification = rx.recv_timeout(left).ok()?;
+        let mut flushed = false;
+        for batch in notification.params.iter().filter_map(Value::as_array) {
+            match batch.first().and_then(Value::as_str) {
+                Some("flush") => flushed = true,
+                Some("cmdline_show") => {
+                    for call in batch.iter().skip(1).filter_map(Value::as_array) {
+                        let chunks = call.first().and_then(Value::as_array).cloned();
+                        let text: String = chunks
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(|chunk| {
+                                chunk.as_array()?.get(1)?.as_str().map(str::to_owned)
+                            })
+                            .collect();
+                        shown.push(text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if flushed {
+            return Some(shown);
+        }
+    }
+}
+
+/// A UI attaching to a server whose command line is open is shown that
+/// line in the first redraws after its attach, so a session reattaching to
+/// the editor it left running learns the line again from nvim. The line is
+/// opened through one UI that then leaves, as a dropped forward leaves.
+#[test]
+fn a_ui_attaching_to_an_open_command_line_is_shown_it() {
+    let scratch = ScratchDir::for_sockets("attach-cmdline").unwrap();
+    let sock = scratch.path().join("nvim.sock");
+    let _server = server(&sock, &["-n"]);
+    let open = || {
+        let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        view_engine::EngineHandle::start(stream.try_clone().unwrap(), stream)
+    };
+    let (first, first_rx) = open();
+    first
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS_MULTIGRID)
+        .unwrap();
+    first.input(":abc").unwrap();
+    let mut seen = false;
+    while let Some(shown) = cmdlines_to_flush(&first_rx) {
+        if shown.last().map(String::as_str) == Some("abc") {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "the first UI never saw its own line");
+    first.request("nvim_ui_detach", Vec::new()).unwrap();
+    drop(first);
+
+    let (second, second_rx) = open();
+    second
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS_MULTIGRID)
+        .unwrap();
+    let shown = cmdlines_to_flush(&second_rx);
+    let mode = second
+        .request_timeout("nvim_get_mode", Vec::new(), wait())
+        .unwrap();
+    let _ = second.request("nvim_ui_detach", Vec::new());
+    assert!(
+        mode.as_map()
+            .into_iter()
+            .flatten()
+            .any(|(k, v)| k.as_str() == Some("mode") && v.as_str() == Some("c")),
+        "the line closed when its UI left: {mode:?}"
+    );
+    assert_eq!(shown, Some(vec!["abc".to_string()]), "the first flush");
+}

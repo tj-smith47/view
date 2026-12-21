@@ -1,5 +1,6 @@
 //! The line a `<CR>` submits, and what nvim tells view about it after: the
-//! report that the line has run, and a prompt the line stopped at.
+//! report that the line has run, and a prompt the line stopped at. Both
+//! are forgotten when the engine is replaced.
 
 use super::{in_flight, names_view, Armed, Line, State, SubmitHold, Typed, WordEnd};
 use crate::events::UiEvent;
@@ -113,6 +114,46 @@ impl SubmitHold {
         self.entering = None;
         self.leaves_answered = self.leaves_sent;
         self.leaving = false;
+    }
+
+    /// Forgets what view read of the keys the replaced engine was sent,
+    /// for an engine being replaced. A new editor starts with no command
+    /// line, and one the session reattaches to shows the line it still
+    /// holds in the first redraw after the attach, which
+    /// `note_line_shown` reads as a line nvim holds.
+    ///
+    /// | field | how it is taken down |
+    /// | --- | --- |
+    /// | `typed`, `states`, `opened` | dropped here: no key the replacement reads was typed into that line |
+    /// | `unhidden`, `end_unsent`, `ended_at` | dropped here: only the replaced engine owed those hides |
+    /// | `flushed` | dropped here, so the replacement's first redraw is read as the one that shows a line it already holds |
+    /// | `recent`, `argument_of`, `log` | dropped here ([`Self::forget_argument`]): the replacement never read the key that owed an argument or began a mapping |
+    /// | `unsettled`, `doubt`, `sent`, `last_key` | dropped here: no key sent to the replacement is in flight |
+    /// | `sent_apart`, `key_alone` | kept: read only beside `sent` and `last_key`, and set again with them |
+    /// | `answered`, `mode_reported`, `mode_answers` | kept: stamps older than any key the replacement is sent, so they answer none of its keys |
+    /// | `held`, `deferred` | kept: the person's keys, released when [`Msg::EngineAttached`] ends the hold |
+    /// | `armed_line`, `armed_unshown`, `timed_out`, `evicted`, `entering`, `leaves_answered`, `leaving` | dropped at the attach (`note_engine_replaced`): only the replaced engine owed those reports and answers |
+    /// | `sequence` | dropped at teardown by `forget_native_windows`, the keys handed back to the focus |
+    /// | `leave_unflushed` | cleared at the replacement's first flush |
+    /// | `generation`, `sequence_generation`, `lines_armed`, `leaves_sent`, `leave_owed`, `hand_off_leave` | kept: counters that outstanding timers, requests and answers are matched against, which only rise |
+    /// | `invoke_keys`, `user_keys`, `user_longest`, `cmdline_maps`, `longest_lhs`, `timeoutlen`, `timeout_off` | kept: the user's config, until the replacement reports its own |
+    pub fn forget_engine(&mut self) {
+        self.set_typed(None);
+        self.unhidden = 0;
+        self.end_unsent = false;
+        self.ended_at = None;
+        self.flushed = false;
+        self.forget_argument();
+        self.unsettled = false;
+        self.doubt = false;
+        self.sent = None;
+        self.last_key = None;
+    }
+
+    /// Notes a flush from the engine, after which a line it shows is one
+    /// a key view saw opened.
+    pub(crate) fn note_flush(&mut self) {
+        self.flushed = true;
     }
 
     /// Whether `line` is the report of a timed-out line by its text.

@@ -289,6 +289,7 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
             effects.extend(model.settle_held(true));
             super::tile_settle::note_flush(model);
             model.submit_hold.leave_unflushed = false;
+            model.submit_hold.note_flush();
             effects
         }
         UiEvent::ModeInfoSet {

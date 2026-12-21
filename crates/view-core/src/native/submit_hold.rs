@@ -327,6 +327,8 @@ pub struct SubmitHold {
     states: Vec<State>,
     /// Whether nvim has shown the tracked line open.
     opened: bool,
+    /// Whether the engine has flushed a redraw since it attached.
+    flushed: bool,
     /// Lines the tracker has seen end that nvim has not yet hidden.
     unhidden: u32,
     /// Whether a line end was folded whose key has not yet been sent.
@@ -1196,7 +1198,17 @@ impl SubmitHold {
     /// still unhidden, every show is that older line's. Otherwise a first
     /// level `:` show holding a prefix of the keys typed, or what the
     /// user's command-line mappings made of one, is the tracked line open.
+    ///
+    /// A first-level `:` line shown before the engine attached has flushed,
+    /// with none tracked, is one nvim held open when view attached: a
+    /// reconnect's, or one open on a server view starts against. Its text
+    /// is nvim's, read at its `<CR>`.
     pub(crate) fn note_line_shown(&mut self, line: &CmdlineState) {
+        if !self.flushed && self.typed.is_none() && line.level == 1 && line.firstc == ":" {
+            self.set_typed(Some(Typed::unknown()));
+            self.opened = true;
+            return;
+        }
         if self.opened || self.unhidden > 0 || line.level != 1 || line.firstc != ":" {
             return;
         }
@@ -3931,5 +3943,170 @@ mod tests {
             })
             .collect();
         assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+    }
+
+    /// What `recovery::forget_engine` does to the model before an engine
+    /// attaches in place of the one being replaced.
+    fn replace_engine(model: &mut Model) {
+        let _ = crate::update::forget_native_windows(model);
+        model.engine.forget_overlays();
+        model.forget_engine_windows();
+        model.forget_engine_conflicts();
+    }
+
+    fn redraw(model: &mut Model, events: Vec<UiEvent>) {
+        let _ = crate::update::update(model, Msg::Redraw(events));
+    }
+
+    /// The first redraw of an editor attached in normal mode.
+    fn normal_flush(model: &mut Model) {
+        redraw(
+            model,
+            vec![
+                UiEvent::ModeChange {
+                    mode: "normal".to_string(),
+                    mode_idx: 0,
+                },
+                UiEvent::Flush,
+            ],
+        );
+    }
+
+    /// The first redraw of an editor that holds the `:` line `text` open
+    /// when a UI attaches.
+    fn replayed_line(model: &mut Model, text: &str) {
+        redraw(
+            model,
+            vec![
+                UiEvent::CmdlineShow {
+                    content: vec![(0, text.to_string())],
+                    pos: 0,
+                    firstc: ":".to_string(),
+                    prompt: String::new(),
+                    indent: 0,
+                    level: 1,
+                },
+                UiEvent::ModeChange {
+                    mode: "cmdline_normal".to_string(),
+                    mode_idx: 4,
+                },
+                UiEvent::Flush,
+            ],
+        );
+    }
+
+    /// A crash, `:restart`, `:connect` or a branch puts a new editor in
+    /// normal mode behind the session. A `:View` line typed into the one
+    /// replaced, shown or still in flight, is no line of the new one: no
+    /// command line is drawn, and its `<CR>` and the key after it go to
+    /// the new editor as normal-mode keys, holding nothing.
+    #[test]
+    fn a_line_typed_into_a_replaced_editor_is_no_line_of_the_new_one() {
+        for shown in [false, true] {
+            let mut model = normal_mode();
+            let _ = type_keys(&mut model, &[":"]);
+            if shown {
+                show_line(&mut model, "");
+            }
+            let _ = type_keys(&mut model, &["V", "i", "e", "w"]);
+            if shown {
+                show_line(&mut model, "View");
+            }
+            replace_engine(&mut model);
+            normal_flush(&mut model);
+            assert!(model.engine.cmdline.is_none(), "shown {shown}");
+            assert!(!model.engine.paints_cmdline(), "shown {shown}");
+            assert!(!model.submit_hold.types_a_line(), "shown {shown}");
+            let submitted = type_keys(&mut model, &["<CR>"]);
+            assert!(!arms(&submitted), "shown {shown}: {submitted:?}");
+            assert_eq!(inputs(&submitted), vec!["<CR>".to_string()]);
+            let next = type_keys(&mut model, &["j"]);
+            assert_eq!(inputs(&next), vec!["j".to_string()], "shown {shown}");
+        }
+    }
+
+    /// A line submitted just before the editor was replaced is one whose
+    /// hide the replaced editor never sent, and the new editor's mode
+    /// report answers no key of the old one. The new editor's first line
+    /// is its own, and is read open when it shows it.
+    #[test]
+    fn a_hide_the_replaced_editor_owed_is_not_waited_for_by_the_new_one() {
+        let mut model = normal_mode();
+        for (key, at) in [":", "l", "s", "<CR>"].into_iter().zip((0..).step_by(10)) {
+            let _ = send_at(&mut model, key, at);
+        }
+        replace_engine(&mut model);
+        normal_flush(&mut model);
+        let _ = send_at(&mut model, ":", 50);
+        show_line(&mut model, "");
+        assert!(model.submit_hold.line_opened());
+    }
+
+    /// A reconnect to the editor the session left running finds its line
+    /// still open, and nvim shows it again in the first redraw after the
+    /// attach (`attach_live.rs`'s
+    /// `a_ui_attaching_to_an_open_command_line_is_shown_it`). The line is
+    /// what nvim shows, its `<CR>` holds the keys behind a `:View` line
+    /// until nvim reports it ran, and a key typed on it goes to nvim.
+    #[test]
+    fn a_reattached_editor_shows_the_line_it_still_holds() {
+        let mut model = normal_mode();
+        let keys = [":", "V", "i", "e", "w", " ", "p", "i", "c"];
+        let _ = type_keys(&mut model, &keys);
+        show_line(&mut model, "View pic");
+        replace_engine(&mut model);
+        replayed_line(&mut model, "View pic");
+        let line = model.engine.cmdline.as_ref().map(|line| {
+            let text: String = line.content.iter().map(|(_, s)| s.as_str()).collect();
+            (text, line.firstc.clone(), line.level)
+        });
+        assert_eq!(line, Some(("View pic".to_string(), ":".to_string(), 1)));
+        assert!(model.engine.paints_cmdline());
+        assert!(model.submit_hold.types_a_line());
+        let typed = type_keys(&mut model, &["s"]);
+        assert_eq!(inputs(&typed), vec!["s".to_string()]);
+        show_line(&mut model, "View pics");
+        let submitted = type_keys(&mut model, &["<CR>"]);
+        assert!(arms(&submitted), "{submitted:?}");
+        assert_eq!(waits_for(&model).as_deref(), Some("View pics"));
+        let behind = type_keys(&mut model, &["j"]);
+        assert!(inputs(&behind).is_empty(), "{behind:?}");
+        assert!(model.submit_hold.is_holding());
+    }
+
+    /// A view started with `--connect` onto a server whose `:` line is
+    /// open is shown that line in its first redraw, the way a reconnect
+    /// is, and its `<CR>` holds the same way. A line shown after that
+    /// first redraw with no key of view's behind it is no line view types.
+    #[test]
+    fn a_line_open_when_view_first_attaches_holds_at_its_cr() {
+        let mut model = normal_mode();
+        replayed_line(&mut model, "View pic");
+        assert!(model.submit_hold.types_a_line());
+        let submitted = type_keys(&mut model, &["<CR>"]);
+        assert!(arms(&submitted), "{submitted:?}");
+        assert_eq!(waits_for(&model).as_deref(), Some("View pic"));
+        assert!(inputs(&type_keys(&mut model, &["j"])).is_empty());
+
+        let mut model = normal_mode();
+        normal_flush(&mut model);
+        replayed_line(&mut model, "View pic");
+        assert!(!model.submit_hold.types_a_line());
+    }
+
+    /// A key that takes an argument, pressed just before the editor was
+    /// replaced, is a key the new editor never read. Its first keys are
+    /// read as themselves, so `<Space>e` there invokes view.
+    #[test]
+    fn a_key_owing_an_argument_in_a_replaced_editor_owes_none_in_the_new_one() {
+        let mut model = claiming(&[Some("<Space>e")]);
+        let _ = send_at(&mut model, "f", 0);
+        let _ = answer_at(&mut model, None, 1);
+        replace_engine(&mut model);
+        normal_flush(&mut model);
+        let _ = send_at(&mut model, " ", 20);
+        let _ = answer_at(&mut model, None, 21);
+        let _ = send_at(&mut model, "e", 30);
+        assert!(model.submit_hold.is_holding());
     }
 }
