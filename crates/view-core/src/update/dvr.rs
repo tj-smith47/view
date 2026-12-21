@@ -513,11 +513,12 @@ pub(super) fn fold_replayed(
     effects
 }
 
-/// Closes every view overlay and drops any held keys, returning what each
-/// close owes the executor. A replayed launch reaches the frame from a
-/// screen with none of them open.
+/// Closes every view overlay and drops any held keys but those held for
+/// the editor replacing this one, returning what each close owes the
+/// executor. A replayed launch reaches the frame from a screen with none of
+/// them open.
 pub(super) fn close_view_surfaces(model: &mut Model) -> Vec<Effect> {
-    let _ = model.submit_hold.take_held();
+    model.submit_hold.drop_held_unless_replacing();
     let _ = model.submit_hold.take_deferred();
     let mut effects = Vec::new();
     if model.close_tree() {

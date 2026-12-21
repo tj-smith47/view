@@ -5,6 +5,7 @@
 use crate::model::{Model, OverlayKind};
 use crate::msg::{Effect, Msg, RpcCall};
 use crate::native::geometry::OverlayBox;
+use crate::native::submit_hold::replace;
 use crate::native::supervision::{
     swap_error_outcome, swap_recovery_damage_notice, swap_recovery_failure_notice,
     swap_recovery_notice, swap_recovery_warning_notice, EngineBusyState, ReconnectProgress,
@@ -66,7 +67,10 @@ pub(super) fn note_engine_liveness(
         if model.close_engine_busy() {
             model.dirty = true;
         }
-        return vec![Effect::RestartEngine];
+        // a key sent and never answered died with the engine, so the keys
+        // typed behind it are dropped (`submit_hold::hold_for_replacement`)
+        let lost = replace::leave_lost_keys(model, replace::LeftBy::Death);
+        return replace::hold_for_restart(model, lost);
     }
     match model.engine_busy_mut() {
         Some(open) if open.kind == kind => {
@@ -166,7 +170,7 @@ pub(super) fn note_supervision_choice(model: &mut Model, notation: &str) -> Vec<
         SupervisionChoice::Restart => {
             model.close_engine_busy();
             model.dirty = true;
-            vec![Effect::RestartEngine]
+            replace::hold_for_restart(model, false)
         }
         SupervisionChoice::Dismiss => {
             model.close_engine_busy();

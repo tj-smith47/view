@@ -884,6 +884,7 @@ fn fold_call(model: &mut Model, call: &RpcCall, now: SpecStamp, predicts: bool) 
                 model.engine.key_unanswered = None;
             }
             let answered = model.engine.key_unanswered.is_none();
+            model.submit_hold.count_unanswered(answered);
             if predicts {
                 fold_cmdline_key(model, notation, now);
             }
@@ -1029,6 +1030,7 @@ fn fold_cmdline_batch(model: &mut Model, redraw: &[UiEvent], now: SpecStamp) -> 
         model.submit_hold.note_refused();
     }
     if answers_input {
+        model.submit_hold.count_answered();
         let floor = slowest_trip(model);
         model.submit_hold.note_input_answered(now, floor, settled);
         let alone = model.submit_hold.newest_key_alone();
@@ -1069,6 +1071,8 @@ pub fn fold_expiry(model: &mut Model, now: SpecStamp) {
     model
         .submit_hold
         .age_line_ends(now, backstop, &model.engine.mode.current);
+    let wedged = model.supervision.wedge().is_some();
+    model.submit_hold.age_unanswered(now, backstop, wedged);
     // the pending list is read before anything else so a steady-state pass
     // costs one null check and one length compare: expiring an empty list is
     // a no-op, and a session outside a typing burst takes that pass forever

@@ -2,7 +2,7 @@
 //! report that the line has run, and a prompt the line stopped at. Both
 //! are forgotten when the engine is replaced.
 
-use super::{in_flight, names_view, Armed, Line, State, SubmitHold, Typed, WordEnd};
+use super::{names_view, Armed, Line, State, SubmitHold, Typed, WordEnd};
 use crate::events::UiEvent;
 use crate::model::Model;
 use crate::msg::Msg;
@@ -128,10 +128,10 @@ impl SubmitHold {
     /// | `unhidden`, `end_unsent`, `ended_at` | dropped here: only the replaced engine owed those hides |
     /// | `flushed` | dropped here, so the replacement's first redraw is read as the one that shows a line it already holds |
     /// | `recent`, `argument_of`, `log` | dropped here ([`Self::forget_argument`]): the replacement never read the key that owed an argument or began a mapping |
-    /// | `unsettled`, `doubt`, `sent`, `last_key` | dropped here: no key sent to the replacement is in flight |
+    /// | `unsettled`, `doubt`, `sent`, `last_key`, `unanswered` | dropped here: no key sent to the replacement is in flight |
     /// | `sent_apart`, `key_alone` | kept: read only beside `sent` and `last_key`, and set again with them |
     /// | `answered`, `mode_reported`, `mode_answers` | kept: stamps older than any key the replacement is sent, so they answer none of its keys |
-    /// | `held`, `deferred` | kept: the person's keys, released when [`Msg::EngineAttached`] ends the hold |
+    /// | `held`, `deferred` | kept: the person's keys, released when [`Msg::EngineAttached`] ends the hold, or a replacement hold ends behind the replacement's `VimEnter` |
     /// | `armed_line`, `armed_unshown`, `timed_out`, `evicted`, `entering`, `leaves_answered`, `leaving` | dropped at the attach (`note_engine_replaced`): only the replaced engine owed those reports and answers |
     /// | `sequence` | dropped at teardown by `forget_native_windows`, the keys handed back to the focus |
     /// | `leave_unflushed` | cleared at the replacement's first flush |
@@ -149,6 +149,7 @@ impl SubmitHold {
         self.doubt = false;
         self.sent = None;
         self.last_key = None;
+        self.unanswered = 0;
     }
 
     /// Notes a flush from the engine, after which a line it shows is one
@@ -180,13 +181,23 @@ impl SubmitHold {
 /// (`SubmitHold::note_report_restored`).
 #[must_use]
 pub fn note_line_msg(model: &mut Model, msg: &Msg) -> Option<u64> {
+    super::replace::note_replacement(model, msg);
     let hold = &mut model.submit_hold;
     match msg {
         Msg::EngineAttached => hold.note_engine_replaced(),
         Msg::LineReportRestored { armed } => hold.note_report_restored(*armed),
         _ => {}
     }
-    if !matches!(hold.held, Some((Armed::Command, _))) {
+    if super::replace::probes(hold, msg) {
+        return Some(hold.lines_armed);
+    }
+    // a replacement waits on a line only where one was typed
+    let reports = match hold.held {
+        Some((Armed::Command, _)) => true,
+        Some((armed, _)) => armed.reports() && !hold.armed_line.is_empty(),
+        None => false,
+    };
+    if !reports {
         return None;
     }
     let bounds =
@@ -203,6 +214,14 @@ pub fn note_line_msg(model: &mut Model, msg: &Msg) -> Option<u64> {
         });
     }
     bounds.then_some(hold.lines_armed)
+}
+
+/// Whether nvim showing `shown` is showing keys still in flight: a text
+/// `states` records, or what the user's mappings made of one.
+pub(super) fn in_flight(states: &[State], shown: &str) -> bool {
+    states
+        .iter()
+        .any(|state| state.typed == shown || state.mapped.as_deref() == Some(shown))
 }
 
 /// The line a `<CR>` submits, read from the engine's last `cmdline_show`

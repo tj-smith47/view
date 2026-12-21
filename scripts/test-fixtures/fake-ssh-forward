@@ -72,7 +72,17 @@ def parse(argv):
     return forward, no_command, args[1:]
 
 
-def pump(src, dst):
+# The far end closing ends the connection, as the server closing its channel
+# does. A write to a far end that has closed ends the client's direction
+# alone, so what the far end sent before it closed still arrives, as through
+# ssh: a far `:detach` sends `error_exit` and then closes.
+WHOLE = (socket.SHUT_RDWR, socket.SHUT_RDWR)
+TOWARD_FAR = (socket.SHUT_WR, socket.SHUT_RD)
+
+
+def pump(src, dst, ends):
+    """Copies `src` to `dst` until `src` ends or a write fails, then shuts
+    `dst` and `src` down as `ends` says."""
     try:
         while True:
             chunk = src.recv(65536)
@@ -81,9 +91,9 @@ def pump(src, dst):
             dst.sendall(chunk)
     except OSError:
         pass
-    for end in (dst, src):
+    for end, how in zip((dst, src), ends):
         try:
-            end.shutdown(socket.SHUT_RDWR)
+            end.shutdown(how)
         except OSError:
             pass
 
@@ -96,8 +106,10 @@ def relay(client, far):
         client.close()
         upstream.close()
         return
-    threading.Thread(target=pump, args=(client, upstream), daemon=True).start()
-    pump(upstream, client)
+    threading.Thread(
+        target=pump, args=(client, upstream, TOWARD_FAR), daemon=True
+    ).start()
+    pump(upstream, client, WHOLE)
 
 
 def serve(spec):

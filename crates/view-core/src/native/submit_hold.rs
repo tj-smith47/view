@@ -9,7 +9,8 @@
 //! submitted line holds them until nvim reports the whole line has run,
 //! which follows every invocation the line made, or until nvim shows a
 //! prompt the line stopped at, which the keys then answer. Keys behind a
-//! line that names no view command go to nvim at once.
+//! line that names no view command go to nvim at once. A command that
+//! replaces the editor holds them for its replacement (`replace`).
 //!
 //! Over a slow link a query typed ahead still reaches the buffer when an
 //! answer to an earlier key arrives later than the slowest of the recent
@@ -35,8 +36,10 @@
 pub mod commands;
 mod line_report;
 mod open;
+pub mod replace;
 pub mod shared;
 mod typed_ahead;
+mod typed_line;
 mod user_run;
 
 use std::time::Duration;
@@ -45,8 +48,8 @@ pub use line_report::{note_line_msg, shows_a_prompt, LINE_REPORT_CHARS};
 pub(crate) use typed_ahead::owed_after;
 pub(crate) use user_run::canonical_typed;
 
-use commands::names_view;
-use line_report::{same_line, submitted_line, TYPES_TEXT};
+use commands::{names_replace, names_view};
+use line_report::{in_flight, same_line, submitted_line, TYPES_TEXT};
 pub(crate) use open::{
     hold_for_leave, hold_for_open, hold_for_owed_leave, hold_for_window, released_by_open,
 };
@@ -55,8 +58,8 @@ use crate::events::UiEvent;
 use crate::model::{CmdlineState, Model};
 use crate::msg::{Effect, Msg};
 use crate::native::geometry::NativeSurface;
-use crate::native::keys::{canonical, key_tokens, modified, notation_char, Modified};
-use crate::native::speculate::SpecStamp;
+use crate::native::keys::{canonical, key_tokens, modified, notation_char};
+use crate::native::speculate::{cmdline_backstop, SpecStamp};
 
 /// The longest a tracked command line grows before it is given up on: a
 /// `:` typed in insert mode is text, and the tracker would otherwise keep
@@ -109,6 +112,10 @@ enum Armed {
     /// `nvim_input`, which nvim reads ahead of the request, so it waits for
     /// nvim's answer to the `ConfirmWindowLeave` sent behind the request.
     Leave,
+    /// A command that replaces the editor, until the replacement has run its
+    /// `VimEnter` (`replace`). A typed line waits, while its editor is the
+    /// one attached, for the same report a `:View` line waits for.
+    Replace(replace::Replacing),
 }
 
 /// What view knows of a `:` command line it has sent the engine.
@@ -317,7 +324,7 @@ fn is_keyword(c: char) -> bool {
 }
 
 /// The command line being typed and the input held behind a submitted
-/// `:View` or a key that invokes view.
+/// `:View`, a key that invokes view, or a command that replaces the editor.
 #[derive(Debug, Clone, Default)]
 pub struct SubmitHold {
     typed: Option<Typed>,
@@ -441,6 +448,8 @@ pub struct SubmitHold {
     /// Whether the user's config turned `'timeout'` off, so nvim waits
     /// for the next key however long it takes.
     timeout_off: bool,
+    /// How many keys went to nvim since it last answered one.
+    unanswered: u32,
 }
 
 /// One text the tracked line held.
@@ -451,14 +460,6 @@ struct State {
     /// differs from it. Expanded as the key that gave the line this text
     /// is folded, so the `<CR>` reading every state compares text only.
     mapped: Option<String>,
-}
-
-/// Whether nvim showing `shown` is showing keys still in flight: a text
-/// `states` records, or what the user's mappings made of one.
-fn in_flight(states: &[State], shown: &str) -> bool {
-    states
-        .iter()
-        .any(|state| state.typed == shown || state.mapped.as_deref() == Some(shown))
 }
 
 /// One key sent to nvim in normal mode.
@@ -770,7 +771,7 @@ impl SubmitHold {
 
     /// Ends the tracked line when the key just typed into it completed a
     /// mapping or an abbreviation whose rhs submits it, and returns that
-    /// line where it names a view command.
+    /// line where it names a view command or one that replaces the editor.
     fn submit_by_mapping(&mut self) -> Option<String> {
         let Some(Typed::Known(text)) = &self.typed else {
             return None;
@@ -787,7 +788,7 @@ impl SubmitHold {
             return None;
         }
         self.end_line(None);
-        names_view(&line.text).then_some(line.text)
+        (names_replace(&line.text) || names_view(&line.text)).then_some(line.text)
     }
 
     /// Notes that nvim reported `mode`, which answers every key that left
@@ -994,8 +995,10 @@ impl SubmitHold {
     /// armed ends on its bound here, and
     /// otherwise as [`released_by_open`] states. A hold a leave armed ends
     /// on nvim's answer to the `ConfirmWindowLeave` it armed on, or to any
-    /// sent after it, which nvim runs behind the leave. Every hold ends
-    /// when the engine is replaced, since the old one answers nothing more.
+    /// sent after it, which nvim runs behind the leave. Every other hold
+    /// ends when the engine is replaced, since the old one answers nothing
+    /// more. A hold for an editor replacement outlives the replacement and
+    /// ends as `replace::ended_by` reads it.
     ///
     /// A report of another text ends a command hold too where it names a
     /// view command and no line kept unreported is owed before it, since
@@ -1010,6 +1013,9 @@ impl SubmitHold {
         let Some((armed, _)) = &self.held else {
             return false;
         };
+        if let Some(ended) = replace::ended_by(self, *armed, msg) {
+            return ended;
+        }
         match msg {
             Msg::EngineAttached => true,
             Msg::FeatureInvoke { .. } => *armed == Armed::Sequence,
@@ -1022,7 +1028,7 @@ impl SubmitHold {
             Msg::SubmitHoldExpired { generation } => *generation == self.generation,
             Msg::WindowLeft { seq, .. } => *armed == Armed::Leave && *seq >= self.leave_owed,
             Msg::SubmitHoldSettle { generation } => {
-                *armed == Armed::Command
+                armed.reports()
                     && *generation == self.generation
                     && self.armed_unshown
                     && typed_ahead::settles_at_wake(self)
@@ -1045,7 +1051,7 @@ impl SubmitHold {
                 };
                 match armed {
                     Armed::Sequence => self.settled_out_of_normal(reads(&|m| m != "normal")),
-                    Armed::Command => {
+                    Armed::Command | Armed::Replace(_) => {
                         events.iter().any(shows_a_prompt)
                             || self.armed_unshown
                                 && self.settled_out_of_normal(reads(&|m| TYPES_TEXT.contains(&m)))
@@ -1283,189 +1289,9 @@ pub fn fold_engine_key(model: &mut Model, notation: &str) -> Vec<Effect> {
     }
     if typed_ahead::completes_invoke(model, notation) {
         model.submit_hold.set_typed(None);
-        return arm(model, Armed::Sequence);
+        return arm(model, Armed::Sequence, cmdline_backstop(model));
     }
-    fold_line(model, notation)
-}
-
-/// The command-line half of [`fold_engine_key`].
-fn fold_line(model: &mut Model, notation: &str) -> Vec<Effect> {
-    let hold = &mut model.submit_hold;
-    // an Escape typed quickly before its key arrives as one Meta key, which
-    // nvim runs as `<Esc>` and then the key: `<M-:>` opens a command line
-    // from any mode, and any other one leaves the line being typed. nvim
-    // reads an argument with mappings off, so there it stays one key.
-    let argument_pending = matches!(
-        hold.typed,
-        Some(Typed::Unknown {
-            argument: Some(_),
-            ..
-        })
-    );
-    if let Some(key) = crate::native::keys::escaped_key(notation).filter(|_| !argument_pending) {
-        let next = (key == ":").then(|| Typed::Known(String::new()));
-        match &mut hold.typed {
-            // the `<Esc>` leaves the expression line, and the key is typed
-            // into the line it returns to
-            Some(Typed::Unknown {
-                nested: nested @ Some(_),
-                ..
-            }) => {
-                *nested = None;
-                return fold_line(model, &key);
-            }
-            Some(_) => {
-                hold.end_line(next);
-            }
-            None => hold.set_typed(next),
-        }
-        return Vec::new();
-    }
-    let Some(typed) = hold.typed.as_mut() else {
-        if notation == ":" && may_open(model) {
-            model
-                .submit_hold
-                .set_typed(Some(Typed::Known(String::new())));
-        }
-        return Vec::new();
-    };
-    if let Typed::Unknown { nested, argument } = typed {
-        if let Some(of) = argument.take() {
-            let taken = match (of, notation) {
-                // these two change how the register is inserted and wait
-                // for its name
-                (Argument::Register, "<C-r>" | "<C-o>") => {
-                    *argument = Some(Argument::Register);
-                    true
-                }
-                (Argument::Register, "=") | (Argument::Backslash, "e") if nested.is_none() => {
-                    *nested = Some(Box::new(Typed::Known(String::new())));
-                    true
-                }
-                // an expression line refuses a second one inside it
-                (Argument::Register, "=") => true,
-                (Argument::Backslash, "<C-n>" | "<C-g>") => {
-                    if nested.take().is_none() {
-                        hold.end_line(None);
-                    }
-                    return Vec::new();
-                }
-                // the interrupt ends the line it was typed into, and the
-                // register's reaches the line beneath an expression line too
-                (of @ (Argument::Register | Argument::Digraph | Argument::DigraphSecond), key)
-                    if line_key(key) == LineKey::Interrupt =>
-                {
-                    if of == Argument::Register || nested.take().is_none() {
-                        hold.end_line(None);
-                    }
-                    return Vec::new();
-                }
-                (Argument::Digraph, key)
-                    if line_key(key) != LineKey::Escape && !special_key(key) =>
-                {
-                    *argument = Some(Argument::DigraphSecond);
-                    true
-                }
-                (of, _) => {
-                    // whatever was inserted into an expression line is
-                    // unknown to view
-                    if let Some(line) = nested.as_deref_mut() {
-                        *line = Typed::unknown();
-                    }
-                    of != Argument::Backslash
-                }
-            };
-            if taken {
-                return Vec::new();
-            }
-        }
-        if let Some(line) = nested {
-            // ending the expression line returns to the line beneath it
-            let key = line_key(notation);
-            if key.leaves() || key == LineKey::Submit {
-                *nested = None;
-            } else if let Some(of) = argument_of(notation) {
-                *argument = Some(of);
-            } else if line.edit(notation) {
-                *nested = None;
-            }
-            return Vec::new();
-        }
-    }
-    if let Some(of) = argument_of(notation) {
-        *typed = Typed::Unknown {
-            nested: None,
-            argument: Some(of),
-        };
-        return Vec::new();
-    }
-    let key = line_key(notation);
-    if key.leaves() {
-        hold.end_line(None);
-    } else if key == LineKey::Submit {
-        let opened = hold.line_opened();
-        let states = std::mem::take(&mut hold.states);
-        let typed = hold.end_line(None);
-        let line = submitted_line(model, opened, typed.as_ref(), &states);
-        if let Some(line) = line.filter(|line| names_view(line)) {
-            return arm_line(model, line, opened);
-        }
-    } else if typed.edit(notation) {
-        hold.end_line(None);
-    } else {
-        hold.note_edited();
-        let opened = hold.line_opened();
-        if let Some(line) = hold.submit_by_mapping() {
-            return arm_line(model, line, opened);
-        }
-    }
-    Vec::new()
-}
-
-/// The argument `notation` makes the next command-line key.
-fn argument_of(notation: &str) -> Option<Argument> {
-    match notation {
-        "<C-r>" => Some(Argument::Register),
-        "<C-\\>" => Some(Argument::Backslash),
-        "<C-v>" | "<C-q>" => Some(Argument::Literal),
-        "<C-k>" => Some(Argument::Digraph),
-        _ => None,
-    }
-}
-
-/// Whether nvim reads `notation` as a special key, judged by its base key
-/// with the modifiers set aside. A modified character is still a
-/// character, and the keypad's character keys reach the command line as
-/// their characters. `<C-@>` is `<Nul>`, and a shifted `<Tab>` is
-/// `<S-Tab>`, both special.
-fn special_key(notation: &str) -> bool {
-    let Some(Modified {
-        ctrl, shift, base, ..
-    }) = modified(notation)
-    else {
-        return false;
-    };
-    let named = |names: &[&str]| names.iter().any(|name| base.eq_ignore_ascii_case(name));
-    if base.chars().count() == 1 {
-        return ctrl && base == "@";
-    }
-    if base.eq_ignore_ascii_case("Tab") {
-        return shift;
-    }
-    let keypad = base
-        .strip_prefix('k')
-        .is_some_and(|key| key.len() == 1 && key.as_bytes()[0].is_ascii_digit())
-        || named(&[
-            "kPlus",
-            "kMinus",
-            "kMultiply",
-            "kDivide",
-            "kPoint",
-            "kComma",
-            "kEqual",
-            "kEnter",
-        ]);
-    !(keypad || named(&["Space", "lt", "Bslash", "Bar", "CR", "NL", "Esc"]))
+    typed_line::fold_line(model, notation)
 }
 
 /// Whether a `:` reaching the engine now can open a command line: the
@@ -1500,18 +1326,27 @@ pub fn releases(model: &Model, msg: &Msg) -> bool {
 pub fn released_by_input(model: &Model) -> bool {
     let hold = &model.submit_hold;
     let mode = model.engine.mode.current.as_str();
+    if replace::released_by_input(model) {
+        return true;
+    }
     hold.settled_out_of_normal(match hold.held {
         Some((Armed::Sequence, _)) => mode != "normal",
-        Some((Armed::Command, _)) => hold.armed_unshown && TYPES_TEXT.contains(&mode),
+        Some((armed, _)) if armed.reports() => hold.armed_unshown && TYPES_TEXT.contains(&mode),
         _ => false,
     })
 }
 
-/// Holds the input behind a submitted `:View` line until nvim reports
-/// `line` has run, where nvim had shown it open by its `<CR>` (`opened`)
-/// or not.
-fn arm_line(model: &mut Model, line: String, opened: bool) -> Vec<Effect> {
-    let mut effects = arm(model, Armed::Command);
+/// Holds the input behind a submitted line, as `armed` says, until nvim
+/// reports `line` has run, where nvim had shown it open by its `<CR>`
+/// (`opened`) or not, and at most for `after`.
+fn arm_line(
+    model: &mut Model,
+    line: String,
+    opened: bool,
+    armed: Armed,
+    after: Duration,
+) -> Vec<Effect> {
+    let mut effects = arm(model, armed, after);
     model.submit_hold.lines_armed = model.submit_hold.lines_armed.wrapping_add(1);
     model.submit_hold.armed_line = line;
     model.submit_hold.armed_unshown = !opened;
@@ -1526,9 +1361,9 @@ fn arm_line(model: &mut Model, line: String, opened: bool) -> Vec<Effect> {
     effects
 }
 
-/// Starts a hold, bounded by the link's own backstop so a command that
-/// never reports back releases the keys to wherever focus stands.
-fn arm(model: &mut Model, armed: Armed) -> Vec<Effect> {
+/// Starts a hold, bounded by `after`, so a command that never reports back
+/// releases the keys to wherever focus stands then.
+fn arm(model: &mut Model, armed: Armed, after: Duration) -> Vec<Effect> {
     let hold = &mut model.submit_hold;
     if armed == Armed::Command {
         // a line typed by hand runs the next invocation, whatever key last
@@ -1538,7 +1373,7 @@ fn arm(model: &mut Model, armed: Armed) -> Vec<Effect> {
     hold.generation = hold.generation.wrapping_add(1);
     hold.held = Some((armed, Vec::new()));
     vec![Effect::ScheduleSubmitHold {
-        after: crate::native::speculate::cmdline_backstop(model),
+        after,
         generation: model.submit_hold.generation,
     }]
 }

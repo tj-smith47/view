@@ -7,14 +7,36 @@ use unicode_segmentation::UnicodeSegmentation;
 /// spells `View`. A command that reads the `|` as its argument ends the
 /// reading.
 pub(super) fn names_view(line: &str) -> bool {
+    names(line, |word, command| {
+        word.starts_with('V') && "View".starts_with(word)
+            || abbreviates(word, "execute", 3) && command.contains("View")
+    })
+}
+
+/// The commands that end nvim's connection to view and leave view attaching
+/// another editor in its place, with the fewest characters nvim accepts for
+/// each.
+pub const REPLACES: [(&str, usize); 3] = [("connect", 4), ("detach", 3), ("restart", 4)];
+
+/// Whether one of the `|`-separated commands on `line` is one of
+/// [`REPLACES`], read the way [`names_view`] reads `View`.
+pub(super) fn names_replace(line: &str) -> bool {
+    names(line, |word, _| {
+        REPLACES
+            .iter()
+            .any(|&(full, shortest)| abbreviates(word, full, shortest))
+    })
+}
+
+/// Whether `matches` holds for one of the `|`-separated commands on `line`,
+/// given its name and its text up to the `|` that ends it.
+fn names(line: &str, matches: impl Fn(&str, &str) -> bool) -> bool {
     let mut rest = line;
     loop {
         let command = skip_modifiers(rest);
         let word = command_word(command);
         let bar = unescaped(command, '|');
-        let built = abbreviates(word, "execute", 3)
-            && command[..bar.unwrap_or(command.len())].contains("View");
-        if word.starts_with('V') && "View".starts_with(word) || built {
+        if matches(word, &command[..bar.unwrap_or(command.len())]) {
             return true;
         }
         if takes_bar(command) {
@@ -367,6 +389,54 @@ mod tests {
         }
         for line in ["", "vim", "Vex", "Views", "set ft=View", "edit View"] {
             assert!(!names_view(line), "{line:?}");
+        }
+    }
+
+    /// Each replacing command is read down to the fewest characters nvim
+    /// accepts for it, after a bar and behind a modifier, and never inside
+    /// an argument, an expression or a command that takes the rest of the
+    /// line.
+    #[test]
+    fn a_replacing_command_is_read_with_its_abbreviations() {
+        for line in [
+            "restart",
+            "rest",
+            "restart +qall!",
+            "connect /tmp/a.sock",
+            "connect! /tmp/a.sock",
+            "conn /tmp/a.sock",
+            "detach",
+            "det",
+            "w | restart",
+            "silent restart",
+            "  :detach",
+            "s/a|restart/b/",
+            "echo \"a|detach\"",
+        ] {
+            assert!(names_replace(line), "{line:?}");
+        }
+        for line in [
+            "",
+            "res 10",
+            "re file",
+            "de",
+            "con",
+            "conf",
+            "cont",
+            "Restart",
+            "LspRestart",
+            "lsp restart",
+            "echo 'restart'",
+            "help restart",
+            "%s/restart/x/",
+            "g/connect/d",
+            "normal :restart",
+            "exe \"restart\"",
+            "lua vim.cmd.restart()",
+            "windo restart",
+            "!cmd restart",
+        ] {
+            assert!(!names_replace(line), "{line:?}");
         }
     }
 

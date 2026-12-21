@@ -8731,6 +8731,36 @@ fn every_question_reads_keys_only_after_it_was_painted() {
     }
 }
 
+/// Input a submit hold kept and lets go once a question view asks of its
+/// own has been painted was typed behind an earlier command, so it answers
+/// none of them: the trust question, the write-conflict question and the
+/// agent's permission question.
+#[test]
+fn input_a_hold_lets_go_answers_no_question_view_asks() {
+    for question in &QUESTIONS[1..4] {
+        let name = question.name;
+        let mut m = model();
+        (question.open)(&mut m);
+        m.note_frame_painted();
+        m.submit_hold.releasing = true;
+        let released = update(&mut m, key(question.key));
+        assert!(
+            !(question.answered)(&m, &released),
+            "{name}: a released key answered it: {released:?}"
+        );
+        assert!((question.still_open)(&m), "{name}: {released:?}");
+        let pasted = update(&mut m, Msg::Paste(question.key.to_string()));
+        assert!(
+            !(question.answered)(&m, &pasted),
+            "{name}: a released paste answered it: {pasted:?}"
+        );
+        m.submit_hold.releasing = false;
+        assert!((question.still_open)(&m), "{name}: {pasted:?}");
+        let answer = update(&mut m, key(question.key));
+        assert!((question.answered)(&m, &answer), "{name}: {answer:?}");
+    }
+}
+
 /// A question stacked beneath the focused one is covered in every frame
 /// until the one above it closes, so a quick second `y` after answering
 /// the top prompt does not trust the project.
@@ -14851,8 +14881,12 @@ fn a_dead_connection_is_recovered_without_asking_unless_the_user_said_otherwise(
         },
     );
     assert!(
-        matches!(&effects[..], [Effect::RestartEngine]),
-        "automatic recovery must respawn on the reading that saw the death: {effects:?}"
+        matches!(
+            &effects[..],
+            [Effect::ScheduleSubmitHold { .. }, Effect::RestartEngine]
+        ),
+        "automatic recovery must respawn on the reading that saw the death, \
+         holding the keys typed behind it: {effects:?}"
     );
     assert!(
         unattended.overlays().is_empty(),
@@ -15066,7 +15100,7 @@ fn unattended_recovery_gives_up_after_the_bound_and_asks_instead() {
             },
         );
         assert!(
-            matches!(&effects[..], [Effect::RestartEngine]),
+            matches!(effects.last(), Some(Effect::RestartEngine)),
             "recovery {attempt} was refused: {effects:?}"
         );
         // the fresh engine answers, which is what ends the episode
@@ -15417,7 +15451,9 @@ fn the_restart_key_reaches_the_respawn_and_no_other_key_does() {
 
 /// The banner names `<F5>` from the first reading, so the key restarts
 /// through the whole stretch before the modal opens, and the routed copy
-/// of the key sits behind the restart, which ends the batch before it.
+/// of the key sits behind the restart, which ends the batch before it. A
+/// dead engine is replaced unasked on its first reading, so the key is
+/// spent behind that restart and no editor reads it.
 #[test]
 fn f5_restarts_at_a_standing_wedge_with_no_modal_open() {
     for kind in [WedgeKind::ReadSide, WedgeKind::WriteSide, WedgeKind::Dead] {
@@ -15446,6 +15482,17 @@ fn f5_restarts_at_a_standing_wedge_with_no_modal_open() {
             let routed = effects
                 .iter()
                 .position(|e| matches!(e, Effect::Rpc(RpcCall::Input { .. })));
+            if kind == WedgeKind::Dead {
+                assert!(
+                    restart.is_none() && routed.is_none(),
+                    "{kind:?} at {secs}s: {effects:?}"
+                );
+                assert!(
+                    m.submit_hold.holds_replacement() && m.submit_hold.take_held().is_empty(),
+                    "{kind:?} at {secs}s: the key was held for the next editor"
+                );
+                continue;
+            }
             assert!(
                 restart.is_some_and(|at| routed.is_none_or(|key| at < key)),
                 "{kind:?} at {secs}s: {effects:?}"

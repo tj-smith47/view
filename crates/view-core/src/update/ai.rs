@@ -577,9 +577,11 @@ pub(super) fn ai_panel_key(
         return super::fleet::open_list(model);
     }
     // a key read before the question was painted was typed at the
-    // composer the question replaced, so it answers nothing and types
+    // composer the question replaced, and one a submit hold lets go was
+    // typed behind an earlier command, so it answers nothing and types
     // nothing
-    if matches!(&model.ai_panel().pending_permission, Some(p) if !p.shown()) {
+    let releasing = model.submit_hold.releasing;
+    if matches!(&model.ai_panel().pending_permission, Some(p) if releasing || !p.shown()) {
         return Vec::new();
     }
     // a request raised before a branch is the live agent's, and a key

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use view_core::model::Model;
 use view_core::msg::{EngineLeave, Msg, Reattached, RpcCall};
 use view_core::native::ext::Ext;
+use view_core::native::submit_hold::replace;
 use view_core::native::supervision::{
     connect_notice, connect_session_notice, connect_unanswered_notice, left_engine_stopped_line,
     reattach_failed_notice, CONNECT_UNAVAILABLE_NOTICE, DETACH_UNAVAILABLE_NOTICE,
@@ -315,7 +316,8 @@ impl Reattach {
         if let Some(text) = text {
             notice(model, executor, text.to_owned());
         }
-        for msg in std::mem::take(&mut self.held).into_iter().rev() {
+        let held = replace::keep_for_replacement(model, std::mem::take(&mut self.held));
+        for msg in held.into_iter().rev() {
             pending.push_front(msg);
         }
     }
@@ -685,6 +687,13 @@ impl Reattach {
             Leave::Connect => Reattached::Connect,
             Leave::Detach => Reattached::Detach,
         };
+        // the input held here waits behind the replacement's `VimEnter`, and
+        // is dropped where the editor that left took keys sent ahead of it
+        let lost = replace::leave_lost_keys(model, replace::LeftBy::Key);
+        for effect in replace::hold_for_replacement(model, lost) {
+            let _ = executor.run(effect);
+        }
+        let held = replace::keep_for_replacement(model, held);
         for effect in view_core::update::prepare_reattach_after(model, reattached) {
             // a close owes only local work, which answers no flow of its own
             let _ = executor.run(effect);
@@ -1258,10 +1267,133 @@ mod tests {
         assert!(!f.state.reattaching);
         assert_eq!(f.engine.pid(), pid, "the same server, reattached");
         assert!(
-            matches!(pending.front(), Some(Msg::Key(k)) if k.notation == "a"),
-            "the held key goes to the attached engine first: {pending:?}"
+            !pending.iter().any(|msg| matches!(msg, Msg::Key(_))),
+            "the held key waits behind the model's hold: {pending:?}"
+        );
+        let held = f.model.submit_hold.take_held();
+        assert!(
+            matches!(held.first(), Some(Msg::Key(k)) if k.notation == "a"),
+            "the held key goes to the attached engine first: {held:?}"
         );
         assert!(reattach.hold(key("b")).is_some(), "nothing is held after");
+    }
+
+    /// The keys of `effects` sent to nvim, in order.
+    fn inputs(effects: &[view_core::msg::Effect]) -> Vec<String> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                view_core::msg::Effect::Rpc(RpcCall::Input { notation }) => Some(notation.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Detaches, holds `typed` while the attach runs, and installs the
+    /// attach, whose held input moves into the model's hold.
+    fn reattached_holding(f: &mut Fixture, typed: &[&str]) {
+        let stop = f.detach();
+        let mut reattach = Reattach::default();
+        assert!(reattach.begin(
+            &stop,
+            &mut f.engine,
+            &f.model,
+            &f.channels.msg.clone(),
+            &mut f.state,
+        ));
+        for notation in typed {
+            assert!(reattach.hold(key(notation)).is_none());
+        }
+        let mut pending = VecDeque::new();
+        f.installed(&mut reattach, &mut pending);
+        assert!(
+            !pending.iter().any(|msg| matches!(msg, Msg::Key(_))),
+            "the held keys stay behind the model's hold: {pending:?}"
+        );
+        for msg in pending.drain(..) {
+            let early = view_core::update::update(&mut f.model, msg);
+            assert_eq!(inputs(&early), Vec::<String>::new(), "{early:?}");
+        }
+    }
+
+    /// [`reattached_holding`], then the cutover in the order it runs: the
+    /// attached engine's staged `VimEnter`, the attach, and the resize
+    /// behind them. Returns the keys the model sends, with nothing sent
+    /// before the resize.
+    fn keys_after_reattach(f: &mut Fixture, typed: &[&str]) -> Vec<String> {
+        reattached_holding(f, typed);
+        let vim_enter = view_core::msg::EngineRequest::VimEnter {
+            token: view_core::msg::ReplyToken { msgid: 1 },
+            leader: view_core::msg::DEFAULT_MAPLEADER.to_owned(),
+        };
+        let mut early = view_core::update::update(&mut f.model, Msg::EngineRequest(vim_enter));
+        early.extend(view_core::update::update(&mut f.model, Msg::EngineAttached));
+        assert_eq!(inputs(&early), Vec::<String>::new(), "{early:?}");
+        let resized = Msg::Resized {
+            width: 80,
+            height: 24,
+        };
+        inputs(&view_core::update::update(&mut f.model, resized))
+    }
+
+    /// Sends `keys` to nvim, none of which it answers.
+    fn send_unanswered(f: &mut Fixture, keys: &[&str]) {
+        for (notation, at) in keys.iter().zip(1..) {
+            for effect in view_core::update::update(&mut f.model, key(notation)) {
+                if let view_core::msg::Effect::Rpc(call) = &effect {
+                    let stamp =
+                        view_core::native::speculate::SpecStamp::new(Duration::from_millis(at));
+                    view_core::native::speculate::fold_engine_call(&mut f.model, call, stamp);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keys_typed_during_a_reattach_wait_for_the_attached_engines_vim_enter() {
+        let mut f = Fixture::spawned();
+        f.model.engine.mode.current = "normal".to_owned();
+        let typed = ["i", "h", "i", "<Esc>"];
+        assert_eq!(keys_after_reattach(&mut f, &typed), typed);
+    }
+
+    #[test]
+    fn keys_typed_during_a_reattach_are_dropped_where_the_engine_took_keys_before_them() {
+        let mut f = Fixture::spawned();
+        f.model.engine.mode.current = "normal".to_owned();
+        send_unanswered(&mut f, &["i", "h"]);
+        assert_eq!(
+            keys_after_reattach(&mut f, &["i", "<Esc>"]),
+            Vec::<String>::new()
+        );
+        let told = format!("{:?}", f.model.engine.messages.entries);
+        let notice = view_core::native::submit_hold::replace::dropped_input_notice(2);
+        assert!(told.contains(&notice), "{told}");
+    }
+
+    /// A prompt in the attached engine's startup ends the hold before its
+    /// `VimEnter`, and the keys typed during the attach are still dropped
+    /// where the engine that left took keys before them.
+    #[test]
+    fn a_startup_prompt_ending_the_hold_keeps_the_drop_of_the_keys_held_by_the_reattach() {
+        let mut f = Fixture::spawned();
+        f.model.engine.mode.current = "normal".to_owned();
+        send_unanswered(&mut f, &["i", "h"]);
+        reattached_holding(&mut f, &["i", "<Esc>"]);
+        let _ = view_core::update::update(&mut f.model, Msg::EngineAttached);
+        let prompt = Msg::Redraw(vec![view_core::events::UiEvent::CmdlineShow {
+            content: Vec::new(),
+            pos: 0,
+            firstc: String::new(),
+            prompt: "Name: ".to_owned(),
+            indent: 0,
+            level: 1,
+        }]);
+        let released = view_core::update::update(&mut f.model, prompt);
+        assert_eq!(inputs(&released), Vec::<String>::new(), "{released:?}");
+        let told = format!("{:?}", f.model.engine.messages.entries);
+        let notice = view_core::native::submit_hold::replace::dropped_input_notice(2);
+        assert!(told.contains(&notice), "{told}");
     }
 
     #[test]

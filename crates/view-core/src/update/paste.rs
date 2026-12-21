@@ -45,12 +45,10 @@ pub(super) fn paste_into_focused_surface(model: &mut Model, text: &str) -> Vec<E
         // `Prompt` arm in `route_key`), because the engine is blocked inside
         // `vim.fn.input()` waiting for exactly them
         Some(OverlayKind::Prompt(p)) if p.takes_typed_text() => {
-            let releasing = releasing && p.relays_the_engine();
             // a paste landing before the question was painted was meant
-            // for whatever stood there before it, unless a submit hold
-            // kept it behind the line that asks the question
+            // for whatever stood there before it
             let keys = as_prompt_keys(text);
-            if keys.is_empty() || !(p.shown() || releasing) {
+            if keys.is_empty() || !p.answerable(releasing) {
                 return Vec::new();
             }
             return vec![Effect::Rpc(RpcCall::Input { notation: keys })];
@@ -58,9 +56,8 @@ pub(super) fn paste_into_focused_surface(model: &mut Model, text: &str) -> Vec<E
         // held as the keys are, and read against the question once its
         // choices say whether it takes text
         Some(OverlayKind::Prompt(p)) if p.awaits_choices() => {
-            let releasing = releasing && p.relays_the_engine();
             let keys = as_prompt_keys(text);
-            if !keys.is_empty() && (p.shown() || releasing) {
+            if !keys.is_empty() && p.answerable(releasing) {
                 p.hold(Held::Text(keys));
             }
             return Vec::new();

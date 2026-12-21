@@ -5,6 +5,7 @@ use super::{arm, Armed, SubmitHold};
 use crate::model::{Focus, Model};
 use crate::msg::Effect;
 use crate::native::geometry::NativeSurface;
+use crate::native::speculate::cmdline_backstop;
 
 impl SubmitHold {
     /// Notes nvim's answer to the open carrying `generation`, which left
@@ -72,7 +73,11 @@ pub(crate) fn released_by_open(model: &Model, in_messages: fn(&Model) -> bool) -
 /// nvim answers the open, on [`arm`]'s bound. Returns the generation the
 /// open carries to nvim and the effect arming the bound.
 pub(crate) fn hold_for_open(model: &mut Model) -> (u64, Vec<Effect>) {
-    let effects = arm(model, Armed::Open { answered: None });
+    let effects = arm(
+        model,
+        Armed::Open { answered: None },
+        cmdline_backstop(model),
+    );
     (model.submit_hold.generation, effects)
 }
 
@@ -93,6 +98,7 @@ pub(crate) fn hold_for_window(model: &mut Model) -> Vec<Effect> {
         Armed::Open {
             answered: Some(Some(surface)),
         },
+        cmdline_backstop(model),
     )
 }
 
@@ -158,7 +164,7 @@ pub(crate) fn hold_for_leave(model: &mut Model) -> Vec<Effect> {
         return Vec::new();
     }
     model.submit_hold.leave_owed = model.submit_hold.leaves_sent;
-    arm(model, Armed::Leave)
+    arm(model, Armed::Leave, cmdline_backstop(model))
 }
 
 /// Holds again, behind a leave that went out while the hold just ended
@@ -172,5 +178,5 @@ pub(crate) fn hold_for_owed_leave(model: &mut Model) -> Vec<Effect> {
         return Vec::new();
     }
     hold.leave_owed = hold.leaves_sent;
-    arm(model, Armed::Leave)
+    arm(model, Armed::Leave, cmdline_backstop(model))
 }

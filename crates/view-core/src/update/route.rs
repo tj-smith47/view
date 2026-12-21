@@ -315,14 +315,10 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
             // doc): it resolves locally, so this returns
             // Effect::AiTrustSet instead of forwarding the key.
             Some(OverlayKind::Prompt(p)) => {
-                // a question view asks of its own decides trust or a
-                // write, so only a key read after it was painted answers
-                // it, whoever kept the key
-                let releasing = releasing && p.relays_the_engine();
                 // a key read before the box was painted was aimed at the
-                // screen before it, and one a submit hold lets go was typed
-                // behind the line that asks this question
-                if (p.shown() || releasing) && p.awaits_choices() {
+                // screen before it
+                let answerable = p.answerable(releasing);
+                if answerable && p.awaits_choices() {
                     // every shape nvim asks a question in cancels on
                     // either, so the choices still on the way cannot
                     // change the answer, and a question whose choices never
@@ -335,7 +331,7 @@ fn route_key(model: &mut Model, notation: String, modal_was_open: bool) -> Vec<E
                     p.hold(Held::Key(notation));
                     return Vec::new();
                 }
-                if !(p.shown() || releasing) || !p.accepts(&notation) {
+                if !answerable || !p.accepts(&notation) {
                     return Vec::new();
                 }
                 if let Some(project_root) = p.ai_trust_project_root() {

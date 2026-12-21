@@ -196,6 +196,18 @@ This session is not detachable, so it stayed attached. Start it with view --deta
 
 The player and the browser stay open, still playing and on the same page.
 
+What you type after `:restart`, `:connect PATH` or `:detach` goes to the
+editor that comes up in its place, in the order you typed it. Where the
+session cannot detach, `:detach` keeps the same editor, and what you typed
+goes to it. `:restart<CR>ihello<Esc>` typed in one go writes `hello` in the
+restarted editor. The same holds for `<F5>` pressed at the banner that says
+the editor stopped answering or closed. Pressing `<F5>` again while that
+restart is under way does nothing. When an editor restarts from a mapping or
+after a crash and keys typed just before it went to the editor that closed,
+view drops the keys typed after them and a notice says how many it dropped.
+View drops them with a notice as well when the editor closed and none came
+up in its place within ten seconds.
+
 In a session on another machine, `:connect PATH` is refused, because the path
 names a socket on this machine:
 

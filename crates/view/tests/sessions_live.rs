@@ -384,6 +384,54 @@ fn typed_detach_on_a_guest_returns_to_the_session() {
     );
 }
 
+/// Keys typed in one go behind a `:connect` reach the guest it reaches,
+/// and keys typed in one go behind the `:detach` that leaves the guest
+/// reach the session's own server.
+#[test]
+fn keys_typed_behind_connect_and_detach_reach_the_editor_that_comes_up() {
+    let (home, runtime) = dirs("sessions-typed-behind");
+    let mut guard = ServerGuard::new(runtime.path(), "notes");
+    let far = ScratchDir::for_sockets("sessions-behind").unwrap();
+    let sock = far.join("g.sock");
+    let _other = guest(&sock);
+    let mut view = launch(home, runtime, &["--session", "notes"], ".");
+    view.edit_unsaved();
+    let _ = guard.pid().expect("the session wrote its server's pid");
+    let guest_address = sock.display().to_string();
+    view.type_keys(&format!(":connect {guest_address}\rggIfast \x1b"));
+    view.assert_shows("fast GUEST LINE");
+    assert!(
+        eventually(
+            || try_remote_expr(&guest_address, "getline(1)").as_deref() == Some("fast GUEST LINE")
+        ),
+        "the keys behind :connect missed the guest"
+    );
+    view.type_keys(":detach\rggIback \x1b");
+    view.assert_shows("back unsaved SESSION MARKER");
+    assert_eq!(
+        try_remote_expr(&view.address("notes"), "getline(1)").as_deref(),
+        Some("back unsaved SESSION MARKER"),
+        "the keys behind :detach missed the session's server"
+    );
+    assert_eq!(
+        try_remote_expr(&guest_address, "getline(1)").as_deref(),
+        Some("fast GUEST LINE"),
+        "keys behind :detach reached the guest it left"
+    );
+    view.type_keys(":set nomodified\r");
+    assert!(eventually(|| try_remote_expr(
+        &view.address("notes"),
+        "&modified"
+    )
+    .as_deref()
+        == Some("0")));
+    let view_pid = view.session.pid().unwrap();
+    let _ = Command::new("kill")
+        .args(["-HUP", &view_pid.to_string()])
+        .status();
+    let _ = view.exit_code();
+}
+
 /// Asserts the server at `address` answers and holds no group, global or
 /// key of view's.
 fn assert_nothing_of_views_left(address: &str) {

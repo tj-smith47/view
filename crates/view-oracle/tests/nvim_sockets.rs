@@ -416,11 +416,11 @@ const SOCKET_TOKENS: &[&str] = &[
     "\"TMPDIR\"",
 ];
 
-/// What roots a directory under the temporary directory, where macOS spends
+/// What roots a directory under the temp directory, where macOS spends
 /// about 50 of a socket path's 104 bytes before the test's own names.
 const TEMP_ROOTS: &[&str] = &["ScratchDir::new(", "ScratchDir::resolved(", "temp_dir()"];
 
-/// A function that puts a socket under a temporary-directory root and fits
+/// A function that puts a socket under a temp-directory root and fits
 /// on every platform, as (path under `crates/`, the function, the grounds).
 const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[
     (
@@ -487,7 +487,7 @@ const SHORT_UNDER_TEMP: &[(&str, &str, &str)] = &[
 ];
 
 /// Every test function in `text` (all of it when `whole`) that puts a
-/// socket somewhere and roots a directory under the temporary directory. A
+/// socket somewhere and roots a directory under the temp directory. A
 /// function puts a socket when it holds a [`SOCKET_TOKENS`] site or calls a
 /// function that does: one of the same file, or one `helpers` names. A
 /// function `exempt` names puts no socket in a directory it roots, and
@@ -507,7 +507,7 @@ fn sockets_under_temp(
 
 /// Every function [`sockets_under_temp`] reads as putting a socket
 /// somewhere, as (line, name, whether it roots a directory under the
-/// temporary directory, whether it takes `self`).
+/// temp directory, whether it takes `self`).
 ///
 /// A function that takes `self` is followed where it is called as a method
 /// (`.name(`) or by path (`Type::name(`), and any other where it is called
@@ -879,14 +879,14 @@ fn names_test(predicate: &str) -> bool {
 }
 
 /// macOS holds a socket path to 104 bytes and its `TMPDIR` spends about 50,
-/// so a socket a test puts a few directories down a temporary-directory
+/// so a socket a test puts a few directories down a temp-directory
 /// scratch fails to bind there and nowhere else.
 #[test]
 fn every_socket_a_test_puts_in_a_scratch_directory_has_a_short_root() {
     let (found, used) = long_rooted_sockets(&sources());
     assert!(
         found.is_empty(),
-        "a socket under a temporary-directory scratch outgrows macOS's 104-byte \
+        "a socket under a temp-directory scratch outgrows macOS's 104-byte \
          socket path; root it with `view_test_support::ScratchDir::for_sockets`:\n{}",
         found.join("\n")
     );
@@ -904,7 +904,7 @@ fn every_socket_a_test_puts_in_a_scratch_directory_has_a_short_root() {
 }
 
 /// Each test function of `sources` that puts a socket under a
-/// temporary-directory root, as `file:line: fn name`, and how many times
+/// temp-directory root, as `file:line: fn name`, and how many times
 /// each [`SHORT_UNDER_TEMP`] row matched one.
 fn long_rooted_sockets(sources: &[(String, String)]) -> (Vec<String>, Vec<usize>) {
     let mut found = Vec::new();
@@ -1090,7 +1090,7 @@ fn through_a_caller() {
             "editor_tmpdir",
             "through_a_caller"
         ],
-        "every function that puts a socket under a temporary root, and only those"
+        "every function that puts a socket under a temp root, and only those"
     );
 }
 
@@ -1316,6 +1316,16 @@ const DECLARED_STARTS: &[(&str, &str, &str)] = &[
         "view/src/sessions.rs",
         "parse_from(",
         "parses the session flags and starts nothing",
+    ),
+    (
+        "view-core/src/native/submit_hold/commands.rs",
+        "fn a_replacing_command_is_read_with_its_abbreviations(",
+        "reads the text of a typed line in a crate that starts no process",
+    ),
+    (
+        "view-core/src/native/submit_hold/replace.rs",
+        "fn keys_typed_behind_each_replacing_command_reach_the_next_editor_whole(",
+        "reads the text of a typed line in a crate that starts no process",
     ),
     (
         "view-proc/src/lib.rs",

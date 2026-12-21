@@ -40,9 +40,7 @@ struct Far {
 impl Far {
     fn new(label: &str) -> Self {
         let bin = ScratchDir::new(&format!("{label}-bin")).unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../scripts/test-fixtures/fake-ssh-forward");
-        std::os::unix::fs::symlink(fixture, bin.join("ssh")).unwrap();
+        std::os::unix::fs::symlink(forward_fixture(), bin.join("ssh")).unwrap();
         let runtime = ScratchDir::for_sockets(&format!("{label}-far")).unwrap();
         let forwards = bin.join("forwards");
         Self {
@@ -167,6 +165,76 @@ fn assert_forwards_ended(far: &Far, view: &Launch) {
         left.is_empty(),
         "a forward's socket directory was left: {left:?}"
     );
+}
+
+/// The ssh stand-in that serves `-L` forwards.
+fn forward_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-fixtures/fake-ssh-forward")
+}
+
+/// What the far end sent before it closed reaches the client whole, though
+/// the client wrote to it after it closed, as view writes while a far
+/// `:detach` sends `error_exit` and closes. The far end fills every buffer
+/// on the way, so the forward still holds some of it when the write fails.
+#[test]
+fn a_forward_delivers_what_the_far_end_sent_before_it_closed() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Duration;
+    let dir = ScratchDir::for_sockets("forward-tail").unwrap();
+    let (far_path, near_path) = (dir.join("far.sock"), dir.join("near.sock"));
+    let listener = UnixListener::bind(&far_path).unwrap();
+    let spec = format!("{}:{}", near_path.display(), far_path.display());
+    let forward = Reaped(
+        Command::new(forward_fixture())
+            .args(["-N", "-L", &spec, "devbox"])
+            .spawn()
+            .unwrap(),
+    );
+    let mut near = None;
+    assert!(
+        eventually(|| {
+            near = UnixStream::connect(&near_path).ok();
+            near.is_some()
+        }),
+        "the forward never listened"
+    );
+    let mut near = near.unwrap();
+    let (mut far, _) = listener.accept().unwrap();
+    far.set_nonblocking(true).unwrap();
+    // full once ten writes in a row are refused, which leaves the forward
+    // blocked on the client with bytes in hand
+    let (mut sent, mut refused) = (0, 0);
+    while refused < 10 {
+        match far.write(&[b'x'; 65536]) {
+            Ok(written) => (sent, refused) = (sent + written, 0),
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                refused += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("the far end could not write: {err}"),
+        }
+    }
+    drop(far);
+    assert!(
+        eventually(|| near.write(b"k").is_err()),
+        "the forward kept taking writes for a far end that closed"
+    );
+    let mut got = Vec::new();
+    let _ = near.read_to_end(&mut got);
+    drop(forward);
+    assert_eq!(got.len(), sent, "the forward lost what the far end sent");
+}
+
+/// A child this test started, killed and reaped once the test is done
+/// with it, a failing one included.
+struct Reaped(std::process::Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// Starts the far session `work`, edits unsaved text, leaves it with `how`,

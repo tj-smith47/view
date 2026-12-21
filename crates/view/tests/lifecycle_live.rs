@@ -350,6 +350,40 @@ fn typed_restart_leaves_one_engine_process() {
     assert!(gone(new), "the restarted engine outlived view");
 }
 
+/// Keys typed in the same write as `:restart` reach the restarted editor
+/// whole, as typed: `hello` is inserted and nothing else changes.
+#[test]
+fn keys_typed_behind_a_restart_reach_the_restarted_editor_whole() {
+    let mut strays = Strays::default();
+    let mut view = launch("lifecycle-restart-typed", &[]);
+    let (address, old) = view.engine(&mut strays);
+    view.assert_shows(MARKER);
+    std::fs::remove_file(view.home.join("vimenter.txt")).unwrap();
+    view.type_keys(":restart\rihello\x1b");
+    let (restarted, new) = view.engine(&mut strays);
+    assert_eq!(restarted, address);
+    assert_ne!(new, old);
+    let expected = format!("hello{MARKER}");
+    let buffer = |address: &str| try_remote_expr(address, "join(getline(1, '$'), '|')");
+    let reached = wait_until(&mut view.session, BUDGET, |_| {
+        buffer(&address).as_deref() == Some(expected.as_str())
+    });
+    assert!(
+        reached,
+        "the restarted editor holds {:?}; screen:\n{}",
+        buffer(&address),
+        view.session.screen()
+    );
+    assert_eq!(
+        try_remote_expr(&address, "mode()").as_deref(),
+        Some("n"),
+        "the <Esc> typed behind the text reached the restarted editor"
+    );
+    view.assert_no_error();
+    view.terminate();
+    assert!(gone(new), "the restarted engine outlived view");
+}
+
 /// `keys`, a restart that discards unsaved text, typed over unsaved text:
 /// view shows the restarted engine, which runs where the old one did.
 fn restart_discarding_unsaved_text(label: &str, keys: &str) {

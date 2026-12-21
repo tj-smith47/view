@@ -541,6 +541,19 @@ impl PromptState {
         matches!(self.origin, Origin::Engine)
     }
 
+    /// Whether input arriving now may answer this prompt: input read after
+    /// the box was painted, or input a submit hold lets go (`releasing`)
+    /// where nvim relays the question, since that input was typed behind
+    /// the line that asks it. View's own questions decide trust or a
+    /// write, so input a hold kept answers none of them.
+    pub(crate) fn answerable(&self, releasing: bool) -> bool {
+        if releasing {
+            self.relays_the_engine()
+        } else {
+            self.shown()
+        }
+    }
+
     /// Whether the last key forwarded from this prompt was one that ends
     /// it, which is what makes the next `cmdline_hide` a resolution rather
     /// than a re-arm.

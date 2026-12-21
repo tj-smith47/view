@@ -428,6 +428,9 @@ pub(crate) type Bound<'a> = (
 /// here, behind `started`, which stages any replay the settle bounds. One
 /// that attaches late is asked where that attach is taken
 /// ([`view_core::update::take_attach`]).
+///
+/// Input arriving from here on is held for the replacement
+/// ([`view_core::native::submit_hold::replace::hold_for_replacement`]).
 pub(crate) fn replace_engine(
     engine: &mut Engine,
     cfg: view_engine::EngineConfig,
@@ -437,6 +440,16 @@ pub(crate) fn replace_engine(
     started: impl FnOnce(&mut Model),
 ) -> Result<Restarted, crate::startup::AttachFailure> {
     let (width, height) = model.grid_target();
+    // read before the forget below, which drops what the editor owed
+    // a leave reaching here with no hold standing is one a key made, the
+    // newest key unanswered maybe that key
+    let lost = view_core::native::submit_hold::replace::leave_lost_keys(
+        model,
+        view_core::native::submit_hold::replace::LeftBy::Key,
+    );
+    for effect in view_core::native::submit_hold::replace::hold_for_replacement(model, lost) {
+        let _ = executor.run(effect);
+    }
     forget_engine(model, executor);
     let engine =
         crate::startup::respawn_engine(engine, cfg.with_late_attach(width, height), || {
