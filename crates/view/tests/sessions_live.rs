@@ -20,9 +20,9 @@ use std::time::{Duration, Instant};
 mod common;
 
 use common::sessions::{
-    assert_refused, beside, command_of, dirs, eventually, init_lua, launch, launch_with, run_view,
-    run_view_in, running_process, sessions_dir, Launch, ServerGuard, BUDGET, EXIT_BOUND, MARKER,
-    PICKER,
+    assert_attached_anew, assert_refused, attached, beside, command_of, dirs, eventually, init_lua,
+    launch, launch_with, run_view, run_view_in, running_process, sessions_dir, Launch, ServerGuard,
+    BUDGET, EXIT_BOUND, MARKER, PICKER,
 };
 use common::{channel_group_autocmds, pid_at, try_remote_expr, wait_until};
 use view_core::msg::{EngineRequest, Msg, ReplyValue};
@@ -195,6 +195,7 @@ fn a_dead_detachable_session_respawns_under_its_name() {
     let mut view = launch(home, runtime, &["--session", "work"], ".");
     view.assert_shows(MARKER);
     let old = guard.pid().expect("the session wrote its server's pid");
+    let before = attached(&view.address("work"));
     let _ = Command::new("kill")
         .args(["-KILL", &old.to_string()])
         .status();
@@ -208,6 +209,7 @@ fn a_dead_detachable_session_respawns_under_its_name() {
         eventually(|| try_remote_expr(&address, "getpid()") == Some(new.to_string())),
         "the respawned server does not answer at the session's socket"
     );
+    let _ = assert_attached_anew(&address, before, &mut view.session);
     view.assert_shows(MARKER);
     view.type_keys("ggIback \x1b");
     view.assert_shows("back SESSION");
@@ -344,10 +346,13 @@ fn typed_detach_on_a_guest_returns_to_the_session() {
     let mut view = launch(home, runtime, &["--session", "notes"], ".");
     view.edit_unsaved();
     let pid = guard.pid().expect("the session wrote its server's pid");
+    let session = attached(&view.address("notes"));
     view.type_keys(&format!(":connect {}\r", sock.display()));
     view.assert_shows("GUEST LINE");
+    let _ = assert_attached_anew(&sock.display().to_string(), None, &mut view.session);
     view.type_keys(":detach\r");
     view.assert_shows("unsaved SESSION MARKER");
+    let _ = assert_attached_anew(&view.address("notes"), session, &mut view.session);
     assert!(
         other.0.try_wait().unwrap().is_none(),
         "the guest stopped with the detach"
@@ -514,10 +519,13 @@ fn a_hung_quit_after_returning_from_a_guest_is_killed() {
     );
     view.edit_unsaved();
     let pid = guard.pid().expect("the session wrote its server's pid");
+    let session = attached(&view.address("notes"));
     view.type_keys(&format!(":connect {}\r", sock.display()));
     view.assert_shows("GUEST LINE");
+    let _ = assert_attached_anew(&sock.display().to_string(), None, &mut view.session);
     view.type_keys(":detach\r");
     view.assert_shows("unsaved SESSION MARKER");
+    let _ = assert_attached_anew(&view.address("notes"), session, &mut view.session);
     let quit = Instant::now();
     view.type_keys(":qa!\r");
     let bound = host_deadline(view_engine::process::JOB_KILL_GRACE + Duration::from_secs(3));
@@ -549,6 +557,7 @@ fn session_detach_on_a_guest_detaches_the_session() {
     let pid = guard.pid().expect("the session wrote its server's pid");
     view.type_keys(&format!(":connect {}\r", sock.display()));
     view.assert_shows("GUEST LINE");
+    let _ = assert_attached_anew(&sock.display().to_string(), None, &mut view.session);
     view.type_keys(":View session detach\r");
     assert_eq!(view.exit_code(), 0, "a detach is a clean exit");
     view.assert_shows("view: detached from session 'notes'; reattach with view --connect notes");
@@ -605,9 +614,11 @@ fn a_guest_that_ends_returns_to_the_session(label: &str, end: GuestEnd) {
     let mut view = launch(home, runtime, &["--session", "notes"], ".");
     view.edit_unsaved();
     let pid = guard.pid().expect("the session wrote its server's pid");
+    let session = attached(&view.address("notes"));
     view.type_keys(&format!(":connect {}\r", sock.display()));
     view.assert_shows("GUEST LINE");
     view.assert_shows("Session 'notes' keeps running");
+    let _ = assert_attached_anew(&sock.display().to_string(), None, &mut view.session);
     match end {
         GuestEnd::Typed(quit) => {
             view.type_keys(&format!(":set nomodified\r{quit}\r"));
@@ -619,8 +630,9 @@ fn a_guest_that_ends_returns_to_the_session(label: &str, end: GuestEnd) {
         "the guest never ended"
     );
     view.assert_shows("unsaved SESSION MARKER");
-    assert!(running_process(pid), "the session's server stopped");
     let address = view.address("notes");
+    let _ = assert_attached_anew(&address, session, &mut view.session);
+    assert!(running_process(pid), "the session's server stopped");
     assert_eq!(
         try_remote_expr(&address, "getline(1)").as_deref(),
         Some("unsaved SESSION MARKER"),
@@ -676,6 +688,7 @@ fn on_a_guest_with_nothing_unsaved(label: &str, sock: &Path) -> (Launch, ServerG
     view.type_keys(&format!(":connect {}\r", sock.display()));
     view.assert_shows("GUEST LINE");
     view.assert_shows("Session 'notes' keeps running");
+    let _ = assert_attached_anew(&sock.display().to_string(), None, &mut view.session);
     (view, guard, pid)
 }
 
@@ -756,17 +769,32 @@ fn cquit_on_a_guest_exits_with_its_status_and_keeps_the_session() {
     assert_the_session_outlived_view(&mut view, pid);
 }
 
+/// A config that shows [`MARKER`] and writes each editor's address to the
+/// file `served` at `VimEnter`.
+fn serving_init_lua(served: &Path) -> String {
+    format!(
+        "{}vim.api.nvim_create_autocmd('VimEnter', {{ once = true, callback = function()\n  \
+         vim.fn.writefile({{ vim.v.servername }}, '{}')\nend }})\n",
+        init_lua(),
+        served.display()
+    )
+}
+
 /// A session `notes` that `:connect!` ended for the guest at `sock`, and
-/// the guard on its server's pid file.
+/// the guard on its server's pid file. Every editor it starts writes its
+/// address to `served` under its home, so the one that replaces the guest
+/// can be read.
 fn ended_by_connect_bang(label: &str, sock: &Path) -> (Launch, ServerGuard) {
     let (home, runtime) = dirs(label);
     let mut guard = ServerGuard::new(runtime.path(), "notes");
-    let mut view = launch(home, runtime, &["--session", "notes"], ".");
+    let config = serving_init_lua(&home.join("served"));
+    let mut view = launch_with(home, runtime, &["--session", "notes"], ".", &config);
     view.assert_shows(MARKER);
     let pid = guard.pid().expect("the session wrote its server's pid");
     view.type_keys(&format!(":connect! {}\r", sock.display()));
     view.assert_shows("GUEST LINE");
     view.assert_shows("The previous editor quit.");
+    let _ = assert_attached_anew(&sock.display().to_string(), None, &mut view.session);
     assert!(
         eventually(|| !running_process(pid)),
         "the session's server outlived :connect!"
@@ -813,8 +841,21 @@ fn a_guest_dying_after_connect_bang_restarts_no_session() {
     let sock = far.join("g.sock");
     let mut other = guest(&sock);
     let (mut view, guard) = ended_by_connect_bang("sessions-bang-kill", &sock);
+    let served = view.home.join("served");
+    let session = std::fs::read_to_string(&served).unwrap_or_default();
     other.0.kill().unwrap();
-    // the restarted editor runs the config, which writes the marker
+    // the restarted editor runs the config, which writes its address over
+    // the session's
+    let mut restarted = String::new();
+    assert!(
+        eventually(|| {
+            restarted = std::fs::read_to_string(&served).unwrap_or_default();
+            restarted != session && !restarted.trim().is_empty()
+        }),
+        "the restarted editor never wrote its address:\n{}",
+        view.session.screen()
+    );
+    let _ = assert_attached_anew(restarted.trim(), None, &mut view.session);
     view.assert_shows(MARKER);
     assert_the_session_stays_ended(&mut view, &guard);
     view.type_keys(":qa!\r");
@@ -824,12 +865,15 @@ fn a_guest_dying_after_connect_bang_restarts_no_session() {
 /// Asserts a `:q` on the guest view is on takes it back to the session
 /// `notes`, whose server `pid` runs, and detaches from it.
 fn assert_a_quit_returns_to_the_session(view: &mut Launch, pid: u32) {
+    let address = view.address("notes");
+    let session = attached(&address);
     view.type_keys(":set nomodified\r:q\r");
     view.assert_shows(MARKER);
+    let _ = assert_attached_anew(&address, session, &mut view.session);
     view.type_keys("ggIback \x1b");
     view.assert_shows("back SESSION");
     assert_eq!(
-        try_remote_expr(&view.address("notes"), "getline(1)").as_deref(),
+        try_remote_expr(&address, "getline(1)").as_deref(),
         Some("back SESSION MARKER"),
         "view is not on the session's server"
     );
@@ -847,8 +891,9 @@ fn a_restart_of_a_guest_keeps_the_session() {
     let restarts = Stray::holding(sock.to_string_lossy());
     let other = guest(&sock);
     let (mut view, _guard, pid) = on_a_guest_with_nothing_unsaved("sessions-guest-restart", &sock);
-    view.type_keys(":set nomodified\r:restart\r");
     let address = sock.display().to_string();
+    let before = attached(&address);
+    view.type_keys(":set nomodified\r:restart\r");
     let first = other.0.id();
     let mut restarted = None;
     assert!(
@@ -870,6 +915,7 @@ fn a_restart_of_a_guest_keeps_the_session() {
         }),
         "the socket is held by {held:?}, and the restarted guest is {restarted:?}"
     );
+    let _ = assert_attached_anew(&address, before, &mut view.session);
     view.assert_shows("GUEST LINE");
     assert_a_quit_returns_to_the_session(&mut view, pid);
 }
@@ -885,13 +931,7 @@ fn a_connect_to_a_third_editor_keeps_the_session() {
     let _third = guest(&third);
     let (mut view, _guard, pid) = on_a_guest_with_nothing_unsaved("sessions-guest-third", &sock);
     view.type_keys(&format!(":connect {}\r", third.display()));
-    assert!(
-        eventually(
-            || try_remote_expr(&third.display().to_string(), "len(nvim_list_uis())").as_deref()
-                == Some("1")
-        ),
-        "view never reached the third editor"
-    );
+    let _ = assert_attached_anew(&third.display().to_string(), None, &mut view.session);
     assert_a_quit_returns_to_the_session(&mut view, pid);
     assert!(
         other.0.try_wait().unwrap().is_none(),
@@ -914,13 +954,7 @@ fn a_connect_bang_from_a_guest_keeps_the_session() {
         eventually(|| other.0.try_wait().unwrap().is_some()),
         "the guest outlived :connect!"
     );
-    assert!(
-        eventually(
-            || try_remote_expr(&third.display().to_string(), "len(nvim_list_uis())").as_deref()
-                == Some("1")
-        ),
-        "view never reached the third editor"
-    );
+    let _ = assert_attached_anew(&third.display().to_string(), None, &mut view.session);
     assert_a_quit_returns_to_the_session(&mut view, pid);
 }
 
@@ -1374,6 +1408,7 @@ fn a_restart_with_a_quit_bang_restarts_over_unsaved_text() {
     view.edit_unsaved();
     let old = guard.pid().expect("the session wrote its server's pid");
     let address = view.address("work");
+    let before = attached(&address);
     view.type_keys(":restart +qall!\r");
     let mut new = None;
     assert!(
@@ -1393,6 +1428,7 @@ fn a_restart_with_a_quit_bang_restarts_over_unsaved_text() {
         "view never showed the restarted server:\n{}",
         view.session.screen()
     );
+    let _ = assert_attached_anew(&address, before, &mut view.session);
     view.type_keys("ggIagain \x1b");
     view.assert_shows("again SESSION MARKER");
 }

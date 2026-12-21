@@ -246,11 +246,15 @@ impl Launch {
             .exit_code()
     }
 
-    /// Types unsaved text into the session and waits for it on screen.
+    /// Types unsaved text into the session and waits for it on screen, and
+    /// for the cursor readout of normal mode.
     pub fn edit_unsaved(&mut self) {
         self.assert_shows(MARKER);
         self.type_keys("ggIunsaved \x1b");
         self.assert_shows("unsaved SESSION");
+        // view holds an Escape for its key timeout, and a connection cut
+        // while it is held loses it; insert mode reads 1:9 here
+        self.assert_shows("╰ 1:8 ");
     }
 }
 
@@ -272,6 +276,52 @@ pub fn command_of(pid: u32) -> String {
         .output()
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
         .unwrap_or_default()
+}
+
+/// An editor and the one UI attached to it: the editor's pid and the
+/// channel that UI is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attached {
+    pid: u32,
+    chan: u64,
+}
+
+/// The editor at `address` and its one UI, or `None` while it does not
+/// answer or lists no UI or more than one.
+pub fn attached(address: &str) -> Option<Attached> {
+    let answer = super::try_remote_expr(
+        address,
+        "getpid() . ' ' . (len(nvim_list_uis()) == 1 ? nvim_list_uis()[0].chan : 0)",
+    )?;
+    let (pid, chan) = answer.split_once(' ')?;
+    let chan = chan.parse().ok().filter(|&chan| chan != 0)?;
+    Some(Attached {
+        pid: pid.parse().ok()?,
+        chan,
+    })
+}
+
+/// Waits until the editor at `address` lists exactly one UI attached since
+/// `before` was read: on a channel of its own, or on an editor with a pid
+/// of its own. view drops a key whose write reaches an editor that has
+/// gone, so a test types into the replacement once its UI is listed.
+/// `screen` is the view's, for the failure.
+pub fn assert_attached_anew(
+    address: &str,
+    before: Option<Attached>,
+    screen: &mut PtySession,
+) -> Attached {
+    let mut now = None;
+    assert!(
+        eventually(|| {
+            now = attached(address).filter(|now| Some(*now) != before);
+            now.is_some()
+        }),
+        "no UI attached anew to {address} (before: {before:?}, now: {:?}):\n{}",
+        attached(address),
+        screen.screen()
+    );
+    now.unwrap()
 }
 
 /// Waits until `ready` holds, re-checking every 20 ms.
@@ -412,8 +462,9 @@ impl Launch {
 
     /// Types `:restart`, asserts the server at `address` then answers from
     /// a pid other than `pid`, which `guard` stops, and returns that pid
-    /// once view shows the restarted server.
+    /// once view is attached to the restarted server and shows it.
     pub fn restarted(&mut self, guard: &mut ServerGuard, address: &str, pid: u32) -> u32 {
+        let before = attached(address);
         self.type_keys(":restart\r");
         let mut new = None;
         assert!(
@@ -426,6 +477,7 @@ impl Launch {
         );
         let new = new.unwrap_or(pid);
         guard.note(new);
+        let _ = assert_attached_anew(address, before, &mut self.session);
         self.assert_shows(MARKER);
         new
     }

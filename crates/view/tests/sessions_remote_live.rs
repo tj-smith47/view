@@ -20,8 +20,9 @@ use std::process::Command;
 mod common;
 
 use common::sessions::{
-    assert_refused, beside, eventually, init_lua, launch_in, run_view_in, running_process,
-    sessions_dir, state_home, Launch, Ran, ServerGuard, BUDGET, MARKER,
+    assert_attached_anew, assert_refused, attached, beside, eventually, init_lua, launch_in,
+    run_view_in, running_process, sessions_dir, state_home, Launch, Ran, ServerGuard, BUDGET,
+    MARKER,
 };
 use common::try_remote_expr;
 use view_test_support::ScratchDir;
@@ -411,6 +412,7 @@ fn a_restart_in_a_far_session_reattaches_to_the_far_editor() {
         .wait_for_exit(view_test_support::host_deadline(BUDGET))
         .is_some());
     let forwards = far.forward_pids().len();
+    let before = attached(&far.address("work"));
     view.type_keys(":restart\r");
     assert!(
         eventually(|| guard
@@ -424,6 +426,7 @@ fn a_restart_in_a_far_session_reattaches_to_the_far_editor() {
         eventually(|| far.forward_pids().len() > forwards),
         "no forward was opened to the restarted server"
     );
+    let _ = assert_attached_anew(&far.address("work"), before, &mut view.session);
     view.assert_shows(MARKER);
     view.type_keys("ggIfar \x1b");
     view.assert_shows("far SESSION MARKER");
@@ -481,6 +484,7 @@ fn a_dropped_forward_reconnects_to_the_same_far_editor() {
     let [forward] = first.as_slice() else {
         panic!("one forward expected: {first:?}");
     };
+    let before = attached(&far.address("work"));
     let _ = Command::new("kill")
         .args(["-KILL", &forward.to_string()])
         .status();
@@ -489,6 +493,7 @@ fn a_dropped_forward_reconnects_to_the_same_far_editor() {
         "no forward was opened again:\n{}",
         view.session.screen()
     );
+    let _ = assert_attached_anew(&far.address("work"), before, &mut view.session);
     view.type_keys("AAGAIN\x1b");
     view.assert_shows("unsaved SESSION MARKERAGAIN");
     assert_eq!(guard.pid(), Some(pid), "the far server was started again");
