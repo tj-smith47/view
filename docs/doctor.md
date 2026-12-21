@@ -434,7 +434,8 @@ What a row prints:
 | Variable | Row |
 |---|---|
 | `HOME` | the folder, written out whole |
-| `PATH`, `LD_LIBRARY_PATH`, `TERMINFO_DIRS` | the folders it lists, with your home folder written `~` |
+| `PATH`, `LD_LIBRARY_PATH` | the folders it lists, with your home folder written `~` |
+| `TERMINFO_DIRS` | the folders view searches for key names, split on `:` on every system, with your home folder written `~` |
 | a single path, a word or a number | the value, with your home folder written `~` |
 | a config key's variable | `set`. The key's row in the Config section shows the value |
 | one that can hold a list, a command line, a web address or a password | `set` |

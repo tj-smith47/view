@@ -133,7 +133,8 @@ static FILE_WATCHER_SEEN: std::sync::Mutex<std::collections::BTreeSet<std::path:
 /// start it again cold.
 ///
 /// The daemon's status and the start run once per canonical root per
-/// session, and the start is waited on until `timeout` at most. A daemon
+/// session, and both are over by `deadline`. Returns whether they ran, since
+/// the time they took is no part of the read behind them. A daemon
 /// that ends later is started again by the user's next git, as it would be
 /// from a shell. Only git's own daemon is started here, so a stale entry
 /// costs a cold start and runs nothing the repository names.
@@ -141,11 +142,11 @@ static FILE_WATCHER_SEEN: std::sync::Mutex<std::collections::BTreeSet<std::path:
 fn keep_the_file_watcher_outside_view(
     root: &Path,
     program: &Path,
-    timeout: Duration,
+    deadline: Instant,
     guard: &git_guard::Guard,
-) {
+) -> bool {
     if !guard.daemon {
-        return;
+        return false;
     }
     // outside the lock: canonicalize can block on a slow drive
     let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -154,31 +155,32 @@ fn keep_the_file_watcher_outside_view(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(key);
     if !first {
-        return;
+        return false;
     }
     let guarded = |args: &[&str]| {
         let mut all: Vec<&str> = guard.options.iter().map(String::as_str).collect();
         all.extend_from_slice(args);
         git_in(root, program, &all)
     };
-    let running = view_proc::output_within(guarded(&["fsmonitor--daemon", "status"]), timeout)
+    let left = deadline.saturating_duration_since(Instant::now());
+    let running = view_proc::output_within(guarded(&["fsmonitor--daemon", "status"]), left)
         .ok()
         .flatten()
         .is_some_and(|out| out.status.success());
     if running {
-        return;
+        return true;
     }
     let mut start = guarded(&["fsmonitor--daemon", "start", "--start-timeout=5"]);
     start.stdout(std::process::Stdio::null());
     // untied and in no job of view's, so the daemon it starts outlives view;
     // a starter still running at the deadline is left to finish on its own
     let Ok(mut starter) = start.spawn() else {
-        return;
+        return true;
     };
-    let deadline = Instant::now() + timeout;
     while matches!(starter.try_wait(), Ok(None)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
+    true
 }
 
 /// `status`'s implementation, taking the program to run so a test can prove
@@ -214,8 +216,14 @@ fn run_git_status(
         Answer::Refused => return Ok((Vec::new(), false)),
         Answer::Wrote(guard) => guard,
     };
+    // a start that outlasts the deadline would otherwise leave the status
+    // behind it no time, and a tree that only waited reads as a timeout
     #[cfg(windows)]
-    keep_the_file_watcher_outside_view(root, program, timeout, &guard);
+    let deadline = if keep_the_file_watcher_outside_view(root, program, deadline, &guard) {
+        Instant::now() + timeout
+    } else {
+        deadline
+    };
     let lead: Vec<&str> = guard.options.iter().map(String::as_str).collect();
     // porcelain names a path from the top of the work tree, and the tree's
     // rows name it from `root`
@@ -1147,6 +1155,7 @@ mod tests {
             ("daemon start", runs_of(&root, "fsmonitor--daemon start")),
             ("status", runs_of(&root, "--porcelain=v2")),
         ];
+        let seen = std::fs::read_to_string(root.join("args.txt")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&root);
 
         assert_eq!(
@@ -1156,7 +1165,8 @@ mod tests {
                 ("daemon status", 1),
                 ("daemon start", 1),
                 ("status", 2)
-            ]
+            ],
+            "the stand-in's runs:\n{seen}"
         );
     }
 
@@ -1198,6 +1208,9 @@ mod tests {
             ("daemon start", runs_in_both("fsmonitor--daemon start")),
             ("status", runs_in_both("--porcelain=v2")),
         ];
+        let seen = [&root, &sub]
+            .map(|dir| std::fs::read_to_string(dir.join("args.txt")).unwrap_or_default())
+            .concat();
         let _ = std::fs::remove_dir_all(&root);
 
         assert_eq!(
@@ -1207,7 +1220,8 @@ mod tests {
                 ("daemon status", 2),
                 ("daemon start", 2),
                 ("status", 3)
-            ]
+            ],
+            "the stand-in's runs:\n{seen}"
         );
     }
 
@@ -1231,12 +1245,13 @@ mod tests {
         for pid in &hung {
             end_pid(*pid);
         }
+        let seen = std::fs::read_to_string(root.join("args.txt")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&root);
 
         assert!(
             !hung.is_empty(),
             "the fixture's start was not running at the deadline, so this \
-             run shows nothing"
+             run shows nothing; the stand-in's runs:\n{seen}"
         );
         assert!(entries.is_empty() && !timed_out, "{entries:?} {timed_out}");
         assert!(

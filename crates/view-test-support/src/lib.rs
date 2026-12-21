@@ -140,7 +140,17 @@ impl ScratchDir {
     /// setup failure surfaces (typically `.expect(...)` at the test's own
     /// `#[cfg(test)]` boundary, where that lint is already relaxed).
     pub fn new(label: &str) -> std::io::Result<Self> {
-        Self::new_at(std::env::temp_dir().join(format!(
+        Self::new_in(&std::env::temp_dir(), label)
+    }
+
+    /// [`new`](Self::new) under `parent`, for a fixture that has to sit on
+    /// a particular drive or filesystem.
+    ///
+    /// # Errors
+    ///
+    /// The [`new`](Self::new) errors.
+    pub fn new_in(parent: &Path, label: &str) -> std::io::Result<Self> {
+        Self::new_at(parent.join(format!(
             "view-{label}-{}-{}",
             std::process::id(),
             NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)

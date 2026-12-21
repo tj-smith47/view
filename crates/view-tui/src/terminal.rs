@@ -415,14 +415,19 @@ fn suspend_to<W: Write>(out: &mut W, rows: u16, kitty_kbd_pushed: bool) -> std::
     } else {
         out.write_all(b"\r")?;
     }
-    // mouse capture disabled unconditionally, even though it is only ever
-    // turned on dynamically (see Term::draw_surface): leaving it enabled
-    // across process exit would swallow the host shell's own mouse
-    // gestures until the terminal emulator itself is reset
+    crossterm::queue!(out, crossterm::cursor::Show)?;
+    // mouse capture disabled on every exit, though only a frame turns it on
+    // (see Term::draw_surface): left enabled past exit it swallows the host
+    // shell's own mouse gestures until the terminal itself is reset
+    // on Windows the disable is a console-mode call that puts back the mode
+    // the enable saved, and fails where capture was never turned on; the
+    // bytes after it still leave the alternate screen and stop the reports
+    #[cfg(windows)]
+    let _ = crossterm::queue!(out, DisableMouseCapture);
+    #[cfg(not(windows))]
+    crossterm::queue!(out, DisableMouseCapture)?;
     crossterm::execute!(
         out,
-        crossterm::cursor::Show,
-        DisableMouseCapture,
         crossterm::event::DisableFocusChange,
         crossterm::event::DisableBracketedPaste,
         crossterm::terminal::LeaveAlternateScreen
@@ -2257,14 +2262,6 @@ pub(crate) mod tests {
         );
     }
 
-    // restore_bytes drives crossterm's LeaveAlternateScreen/DisableMouseCapture
-    // through execute!; on Windows those touch the WinAPI console layer and
-    // fail ("Initial console modes not set") when no console was entered, so
-    // this ANSI-byte-ordering assertion can only be exercised where crossterm
-    // emits the raw sequences unconditionally. The production restore path is
-    // exercised after a real EnterAlternateScreen; this isolated unit check is
-    // a unix/VT-terminal concern.
-    #[cfg(unix)]
     #[test]
     fn restore_bytes_closes_the_sync_bracket_before_leaving_the_alternate_screen() {
         let mut buf = Vec::new();
@@ -2324,10 +2321,8 @@ pub(crate) mod tests {
 
     /// A [`tiers::ReplySource`] a terminal that answers nothing looks like,
     /// so the probe's query batch is written and its window closes at once.
-    #[cfg(unix)]
     struct SilentTerminal;
 
-    #[cfg(unix)]
     impl tiers::ReplySource for SilentTerminal {
         fn next_chunk(&mut self, _budget: std::time::Duration) -> Option<Vec<u8>> {
             None
@@ -2341,7 +2336,6 @@ pub(crate) mod tests {
     /// -- a `Vec<u8>` stands in for the one stdout they share -- because
     /// the claim is about the whole stream and no single one of them can
     /// see it.
-    #[cfg(unix)]
     fn session_bytes(kitty_kbd: bool) -> Vec<u8> {
         let mut wire = Vec::new();
         enter_bytes(&mut wire).unwrap();
@@ -2358,10 +2352,6 @@ pub(crate) mod tests {
         wire
     }
 
-    // Same unix gate and same reason as the restore_bytes test above:
-    // enter_bytes drives EnterAlternateScreen through execute!, which on
-    // Windows reaches the WinAPI console layer instead of emitting bytes.
-    #[cfg(unix)]
     #[test]
     fn no_escape_a_session_writes_lands_on_the_main_screen() {
         for kitty_kbd in [false, true] {
@@ -2421,7 +2411,6 @@ pub(crate) mod tests {
     /// now, which is what makes the ordering above free: the glyph the
     /// cell-width query borrows a line for never reaches the screen the
     /// shell resumes on, whatever the emulator does with either buffer.
-    #[cfg(unix)]
     #[test]
     fn the_cell_width_glyph_is_printed_and_erased_on_the_alternate_screen() {
         let wire = session_bytes(false);
@@ -2439,7 +2428,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_keyboard_protocol_push_lands_inside_the_alternate_screen() {
         let on = session_bytes(true);
@@ -2477,7 +2465,6 @@ pub(crate) mod tests {
     /// The only test that touches [`RESTORED`], and it leaves the flag set
     /// on purpose: the flag is the process's, and nothing else in this
     /// binary reaches [`restore_bytes_once`].
-    #[cfg(unix)]
     #[test]
     fn the_teardown_escapes_are_written_once_per_process() {
         for _ in 0..2 {
@@ -2510,7 +2497,6 @@ pub(crate) mod tests {
     /// leaves [`RESTORED`] alone is checked by
     /// `the_teardown_escapes_are_written_once_per_process`, the one test
     /// that reads the flag.
-    #[cfg(unix)]
     #[test]
     fn suspend_writes_the_teardown_without_marking_restored() {
         for _ in 0..2 {
@@ -2527,7 +2513,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn resume_reenters_and_repushes_kitty_keyboard_when_the_terminal_has_it() {
         let mut with = Vec::new();
@@ -2639,7 +2624,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn restore_bytes_pops_the_kitty_keyboard_protocol_before_leaving_the_alternate_screen() {
         let mut buf = Vec::new();
@@ -3458,10 +3442,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// On Windows both mouse commands are console-API calls, and the disable
-    /// reads a console mode that only the enable stores, so a disable written
-    /// before any enable is an error and the frame that carries it fails. The
-    /// bytes are readable on unix, which is where the contract can be pinned.
+    /// The first frame, with mouse reporting off, writes no mouse-tracking
+    /// mode. On Windows a disable written before any enable is an error and
+    /// fails the frame that carries it.
     #[test]
     fn a_first_frame_with_reporting_off_writes_no_mouse_toggle() {
         let model = probe_model(TermCaps::from_probe(true, true, true));

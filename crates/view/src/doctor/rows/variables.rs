@@ -45,7 +45,11 @@ pub(super) fn section(facts: &Facts, every: bool, named: &dyn Fn(&str) -> bool) 
                 .iter()
                 .map(|dir| tilde(Path::new(dir), home))
                 .collect::<Vec<_>>()
-                .join(separator),
+                .join(match variable.shows {
+                    // written back with the separator the reader split it on
+                    Shows::TerminfoDirs => ":",
+                    _ => separator,
+                }),
             State::Unread(_) => continue,
         };
         rows.push(if internal {
@@ -156,6 +160,20 @@ mod tests {
                 "VIEW_REMOTE_ROOT"
             ]
         );
+    }
+
+    #[test]
+    fn the_terminfo_row_joins_its_folders_with_a_colon_on_every_platform() {
+        let mut facts = with_variables();
+        facts.variables.push(variable(
+            "TERMINFO_DIRS",
+            Shows::TerminfoDirs,
+            false,
+            State::Dirs(vec!["C".to_owned(), r"\a;D".to_owned(), r"\b".to_owned()]),
+        ));
+        let report = report(&facts, None);
+        let rows = section(&report, "Variables");
+        assert_eq!(labelled(rows, "TERMINFO_DIRS").value, r"C:\a;D:\b");
     }
 
     #[test]

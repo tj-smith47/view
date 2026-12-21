@@ -11,4 +11,4 @@ pub mod tap;
 pub mod terminal;
 pub mod tiers;
 
-pub use fkeys::search_terminfo_as;
+pub use fkeys::{search_terminfo_as, split_terminfo_dirs};

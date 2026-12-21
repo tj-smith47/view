@@ -13,6 +13,9 @@ pub(crate) enum Shows {
     Value,
     /// The folders it lists, a search path such as `PATH`.
     Dirs,
+    /// The folders `TERMINFO_DIRS` lists, split as the key reader splits
+    /// it: on `:` on every platform, with empty members left out.
+    TerminfoDirs,
     /// Whether it is set and nothing more: a config key's variable, whose
     /// resolved value the Config section prints, every name the hand list
     /// does not mark as plain, and every variable that can carry a list, a
@@ -54,7 +57,7 @@ const OTHER_VARIABLES: [Other; 43] = [
     ("TERM", Shows::Value, true),
     ("TERM_PROGRAM", Shows::Value, false),
     ("TERMINFO", Shows::Value, false),
-    ("TERMINFO_DIRS", Shows::Dirs, false),
+    ("TERMINFO_DIRS", Shows::TerminfoDirs, false),
     ("COLORTERM", Shows::Value, false),
     ("TMUX", Shows::SetOnly, false),
     ("TMUX_PANE", Shows::Value, false),
@@ -169,6 +172,11 @@ pub(crate) fn variables(lookup: &dyn Fn(&str) -> Option<OsString>) -> Vec<Variab
                         .map(|dir| dir.to_string_lossy().into_owned())
                         .collect(),
                 ),
+                (Some(value), Shows::TerminfoDirs) => State::Dirs(
+                    view_tui::split_terminfo_dirs(&value)
+                        .map(|dir| dir.to_string_lossy().into_owned())
+                        .collect(),
+                ),
                 (Some(_), Shows::SetOnly | Shows::Internal) => State::Set,
             };
             VariableFacts {
@@ -267,6 +275,43 @@ mod tests {
             .find(|variable| variable.name == "VIEW_AI_AGENT")
             .unwrap();
         assert_eq!(agent.state, State::Set);
+    }
+
+    /// The folders the `TERMINFO_DIRS` row lists under `value`.
+    fn terminfo_dirs(value: &str) -> Vec<String> {
+        let gathered = variables(&|name| (name == "TERMINFO_DIRS").then(|| value.into()));
+        let row = gathered
+            .into_iter()
+            .find(|variable| variable.name == "TERMINFO_DIRS")
+            .unwrap();
+        match row.state {
+            State::Dirs(dirs) => dirs,
+            state => panic!("{state:?}"),
+        }
+    }
+
+    /// The folders the key reader searches under `value`.
+    fn searched(value: &str) -> Vec<String> {
+        view_tui::split_terminfo_dirs(value.as_ref())
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_terminfo_row_lists_the_folders_the_key_reader_searches() {
+        assert_eq!(terminfo_dirs("/a:/b"), ["/a", "/b"]);
+        assert_eq!(terminfo_dirs("/a:/b"), searched("/a:/b"));
+        assert_eq!(terminfo_dirs("/a::/b:"), searched("/a::/b:"));
+        assert_eq!(terminfo_dirs("/a::/b:"), ["/a", "/b"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_terminfo_row_splits_on_a_colon_on_windows() {
+        assert_eq!(terminfo_dirs(r"\a:\b"), [r"\a", r"\b"]);
+        assert_eq!(terminfo_dirs(r"\a:\b"), searched(r"\a:\b"));
+        assert_eq!(terminfo_dirs(r"C:\a;D:\b"), ["C", r"\a;D", r"\b"]);
+        assert_eq!(terminfo_dirs(r"C:\a;D:\b"), searched(r"C:\a;D:\b"));
     }
 
     /// Each `VIEW_` name this process carries that no key or hand-listed

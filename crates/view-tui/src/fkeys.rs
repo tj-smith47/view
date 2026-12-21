@@ -298,15 +298,17 @@ impl SearchPath {
                 .cloned()
                 .unwrap_or_else(|| RELEASE_DIRS.into())
         });
-        dirs.extend(split_list(&listed).filter(|dir| !dir.as_os_str().is_empty()));
+        dirs.extend(split_terminfo_dirs(&listed));
         Self { terminfo, dirs }
     }
 }
 
-/// The directories of a list, split on `:` as unibilium splits it on every
-/// platform: on Windows `C:\terminfo` is the directory `C` and the
-/// directory `\terminfo` on the current drive.
-fn split_list(list: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
+/// The folders a `TERMINFO_DIRS` list names, as the key reader searches
+/// them: split on `:` on every platform, the way nvim's terminfo reader
+/// unibilium splits it, with empty members left out. On Windows
+/// `C:\terminfo` is the folder `C` and the folder `\terminfo` on the
+/// current drive.
+pub fn split_terminfo_dirs(list: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
     #[cfg(unix)]
     let dirs = std::env::split_paths(list);
     #[cfg(not(unix))]
@@ -316,7 +318,7 @@ fn split_list(list: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
         .map(PathBuf::from)
         .collect::<Vec<_>>()
         .into_iter();
-    dirs
+    dirs.filter(|dir| !dir.as_os_str().is_empty())
 }
 
 /// The list each release build of nvim carries, for an editor whose own
@@ -1085,14 +1087,22 @@ mod tests {
         assert_eq!(path.dirs, ["/h/.terminfo", "/b", "/c"].map(PathBuf::from));
         assert_eq!(
             SearchPath::from_env(|_| None).dirs,
-            split_list(RELEASE_DIRS.as_ref())
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .collect::<Vec<_>>()
+            split_terminfo_dirs(RELEASE_DIRS.as_ref()).collect::<Vec<_>>()
         );
         let empty = |name: &str| matches!(name, "TERMINFO" | "HOME").then(|| "".into());
         let path = SearchPath::from_env(empty);
         assert_eq!(path.terminfo, Some(PathBuf::from("/")));
         assert_eq!(path.dirs.first(), Some(&PathBuf::from("/.terminfo")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_listed_dirs_split_on_a_colon_on_windows() {
+        let listed =
+            |list: &'static str| move |name: &str| (name == "TERMINFO_DIRS").then(|| list.into());
+        let dirs = |list| SearchPath::from_env(listed(list)).dirs;
+        assert_eq!(dirs(r"\a:\b"), [r"\a", r"\b"].map(PathBuf::from));
+        assert_eq!(dirs(r"C:\a;D:\b"), ["C", r"\a;D", r"\b"].map(PathBuf::from));
     }
 
     #[cfg(unix)]
@@ -1336,8 +1346,23 @@ mod tests {
     /// search path.
     #[test]
     fn a_compiled_entry_is_read_exactly_where_nvim_reads_it() {
-        let root = view_test_support::ScratchDir::new("fkeys-crafted").unwrap();
+        // a `TERMINFO_DIRS` entry carries no drive on Windows (see
+        // `listed`), so the entries sit on the drive of the current folder;
+        // the checkout's drive is the current one under cargo
+        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        std::fs::create_dir_all(&parent).unwrap();
+        let root = view_test_support::ScratchDir::new_in(&parent, "fkeys-crafted").unwrap();
         let at = |dir: &str| root.join(dir);
+        // unibilium splits the list on `:` on Windows as well, where an
+        // entry written without its drive names a folder on the current one
+        let listed = |dir: &str| {
+            let path = at(dir);
+            let mut parts = path.components().peekable();
+            if let Some(std::path::Component::Prefix(_)) = parts.peek() {
+                parts.next();
+            }
+            parts.collect::<PathBuf>()
+        };
         let put = |dir: &str, term: &str, entry: &[u8]| {
             let sub = if dir.ends_with("72") { "" } else { &term[..1] };
             let path = at(dir).join(sub);
@@ -1537,7 +1562,7 @@ mod tests {
                 .split(':')
                 .map(|dir| match dir {
                     "" => String::new(),
-                    dir => at(dir).to_string_lossy().into_owned(),
+                    dir => listed(dir).to_string_lossy().into_owned(),
                 })
                 .collect();
             Some(std::ffi::OsString::from(dirs.join(":")))

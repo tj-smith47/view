@@ -895,7 +895,19 @@ fn engine_identity_matches_the_pin() {
             .take(3)
             .map(str::to_string),
     );
-    pin("## Engine identity", "identity.txt", &lines);
+    artifact("identity.txt", &lines);
+    // the LuaJIT line counts commits of whichever LuaJIT the engine was
+    // built with, so two builds of one pinned version print two numbers
+    let same_engine = |lines: &[String]| lines.iter().take(3).cloned().collect::<Vec<_>>();
+    assert_eq!(
+        same_engine(&fence),
+        same_engine(&lines),
+        "{DOC}'s \"## Engine identity\" fence has parted from the live engine"
+    );
+    assert!(
+        fence.get(3).is_some_and(|line| line.starts_with("LuaJIT ")),
+        "{DOC}'s engine identity must record the LuaJIT it was captured on"
+    );
     let pin_file = std::fs::read_to_string(view_oracle::workspace_root().join(".engine-pin"))
         .unwrap_or_default();
     let pinned = pin_file.trim();

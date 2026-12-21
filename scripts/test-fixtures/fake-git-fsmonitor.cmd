@@ -9,6 +9,9 @@ REM a start that outlasts the status deadline and ends by itself in about a
 REM minute, and its size tells the test which ping is this run's.
 >>args.txt echo %*
 set "ARGS=%*"
+REM Rust quotes an argument holding = for a batch file, and a quote left
+REM in ARGS ends the quoted operand of the comparisons below early.
+set "ARGS=%ARGS:"=%"
 if not "%ARGS: config =%"=="%ARGS%" goto config
 if not "%ARGS:fsmonitor--daemon status=%"=="%ARGS%" exit /b 1
 if not "%ARGS:fsmonitor--daemon start=%"=="%ARGS%" goto start
