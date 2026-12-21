@@ -925,6 +925,22 @@ fn intake(
             });
             return None;
         }
+        // a closed-window notice from a replaced connection names a handle
+        // the replacement numbers afresh, and could close a surface whose
+        // live window now carries it
+        Ok(Msg::NativeWindowGone {
+            generation: Some(generation),
+            ..
+        }) if generation != engine.generation() => {
+            crate::vlog::log_with("native", || {
+                format!(
+                    "dropped a closed-window notice from replaced engine generation {generation} \
+                     (running {})",
+                    engine.generation()
+                )
+            });
+            return None;
+        }
         // a hand-off from a replaced connection names a window in an engine
         // that is gone, and would hold paint over one the replacement never
         // drew
@@ -7614,6 +7630,35 @@ mod tests {
             assert!(
                 matches!(current, Some(Msg::WindowLeft { .. })),
                 "{generation:?}: the answer must pass, got {current:?}"
+            );
+        }
+    }
+
+    /// A closed-window notice stamped by a replaced connection never
+    /// reaches the dispatch, where its handle could name a live window of
+    /// the replacement. One stamped by the running connection, or by no
+    /// connection, passes.
+    #[test]
+    fn closed_window_notices_from_a_replaced_engine_are_dropped_at_intake() {
+        let mut engine = Engine::spawn(view_engine::process::EngineConfig::isolated()).unwrap();
+        let (tx, _rx) = mpsc::sync_channel::<Msg>(64);
+        let (pump, _cutover) = engine.start_pump(tx);
+        let mut model = Model::with_term_size(80, 24);
+        let notice = |generation| Msg::NativeWindowGone {
+            win: view_core::events::WinHandle(1001),
+            generation,
+        };
+        let live = engine.generation();
+        let stale = intake(Ok(notice(Some(live + 1))), &mut engine, &pump, &mut model);
+        assert!(
+            stale.is_none(),
+            "a notice from another connection reached the dispatch: {stale:?}"
+        );
+        for generation in [Some(live), None] {
+            let current = intake(Ok(notice(generation)), &mut engine, &pump, &mut model);
+            assert!(
+                matches!(current, Some(Msg::NativeWindowGone { .. })),
+                "{generation:?}: the notice must pass, got {current:?}"
             );
         }
     }

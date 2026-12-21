@@ -1056,6 +1056,21 @@ pub enum Msg {
         /// opened again, and names the window it no longer holds.
         win: crate::events::WinHandle,
     },
+    /// nvim closed a window view opened for a surface of its own, by any
+    /// close that runs `WinClosed`. The open registers a one-shot
+    /// `WinClosed` autocommand on the window it made, which sends this
+    /// after the open's answer, so a window closed before nvim ever drew
+    /// it, which leaves no `win_pos` and no `win_close` on the wire, still
+    /// ends the open that claimed it.
+    NativeWindowGone {
+        /// The window nvim closed.
+        win: crate::events::WinHandle,
+        /// The connection that sent it, or `None` from a driver with no
+        /// connection of its own. A notice from a replaced connection
+        /// names a window in an engine that is gone, whose handle the
+        /// replacement may have given to a live window.
+        generation: Option<u64>,
+    },
     /// The decoded answer to one `RpcCall::PreviewBufferWindow`, resolving the
     /// preview pane's text for the picker's selected candidate; see
     /// `docs/picker-preview-wire-capture.md`. `path` echoes back the path

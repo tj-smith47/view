@@ -292,6 +292,11 @@ pub fn log_msg(msg: &view_core::msg::Msg) {
                 None => format!("leave-answer seq={seq} win=none"),
             });
         }
+        // a surface this notice closes leaves the screen with no close of
+        // view's own on the wire to explain it
+        Msg::NativeWindowGone { win, .. } => {
+            log_with("native", || format!("window-gone win={}", win.0));
+        }
         // The payload, not a kind label: an AI triage question is almost
         // always about one (which path a proposal named, which stop reason
         // ended a turn), and a log that recorded only which arm arrived

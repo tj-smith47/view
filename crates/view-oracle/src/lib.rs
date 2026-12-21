@@ -237,15 +237,19 @@ fn apply_rpc(handle: &view_engine::handle::EngineHandle, effects: &[Effect]) -> 
                 size,
                 generation,
                 enter,
-            } => handle
-                .open_native_window_sync(*surface, *split, *size, *enter)
-                .map(|win| {
-                    // a `None` here still has to clear `pending_open`, the
-                    // same reason production's own async reply routes an
-                    // error to `NativeWindowOpenFailed`: this driver's own
-                    // scripted sessions reuse `SurfaceState`, and a call
-                    // this arm dropped silently would leave a surface
-                    // refusing every later open for the rest of the run
+            } => {
+                // a `None` or an error the chunk raised still has to clear
+                // `pending_open`, the same reason production's own async
+                // reply routes both to `NativeWindowOpenFailed`: this
+                // driver's own scripted sessions reuse `SurfaceState`, and
+                // a call this arm dropped silently would leave a surface
+                // refusing every later open for the rest of the run
+                let reply = handle.open_native_window_sync(*surface, *split, *size, *enter);
+                let answered = match reply {
+                    Err(view_engine::handle::EngineError::Remote(_)) => Ok(None),
+                    other => other,
+                };
+                answered.map(|win| {
                     follow_ups.push(match win {
                         Some(win) => Msg::NativeWindowOpened {
                             generation: *generation,
@@ -257,7 +261,8 @@ fn apply_rpc(handle: &view_engine::handle::EngineHandle, effects: &[Effect]) -> 
                             surface: *surface,
                         },
                     });
-                }),
+                })
+            }
             RpcCall::CloseNativeWindow { win } => handle.close_native_window(*win),
             RpcCall::SetWindowSize {
                 win,

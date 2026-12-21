@@ -6,7 +6,7 @@
 //! so the router keeps to routing.
 
 use crate::model::{Focus, Model, OverlayKind};
-use crate::msg::{Effect, RegisterType, RpcCall, WinSplit};
+use crate::msg::{Effect, Msg, RegisterType, RpcCall, WinSplit};
 use crate::native::geometry::{Anchor, NativeSurface, OverlayBox};
 use crate::native::keys::{Action, Resolved};
 use crate::native::palette::MessageHistoryState;
@@ -475,6 +475,65 @@ fn close_windowed_state(model: &mut Model, surface: NativeSurface) -> Vec<Effect
     }
 }
 
+/// What nvim's word about a window view opened for a surface owes the
+/// model: `native_window_taken` for a window given to something else,
+/// `native_window_gone` for one nvim closed.
+pub(super) fn native_window_notice(model: &mut Model, msg: Msg) -> Vec<Effect> {
+    match msg {
+        Msg::NativeWindowTaken { surface, win } => native_window_taken(model, surface, win),
+        Msg::NativeWindowGone { win, .. } => native_window_gone(model, win),
+        _ => Vec::new(),
+    }
+}
+
+/// What nvim closing a window view claimed owes the model, told by the
+/// one-shot `WinClosed` autocommand the open registered on that window.
+///
+/// The notice trails the open's answer, so it reaches a claim the answer
+/// took. It acts only on a claim no grid names: a window closed before
+/// nvim drew it, which leaves no `win_pos` and no `win_close` on the
+/// wire, ends the open that claimed it. A window view saw placed, hidden
+/// or shown, is owed a `win_close` or a `grid_destroy`, which closes the
+/// surface in the same redraw as the layout change; nvim sends the notice
+/// ahead of that redraw, and a close at the notice paints nvim's empty
+/// window for a frame. A window whose claim is already gone owes nothing.
+fn native_window_gone(model: &mut Model, win: crate::events::WinHandle) -> Vec<Effect> {
+    let grids = model.engine.grids();
+    if grids
+        .window_grids()
+        .into_iter()
+        .any(|grid| grids.window_handle(grid) == Some(win))
+    {
+        return Vec::new();
+    }
+    let Some(surface) = model
+        .engine
+        .grids()
+        .native_window_claims()
+        .into_iter()
+        .find_map(|(handle, surface)| (handle == win).then_some(surface))
+    else {
+        return Vec::new();
+    };
+    if !model.surfaces.pending_open(surface) {
+        return native_window_closed(model, surface, win);
+    }
+    model.engine.grids_mut().release_native_window(win);
+    end_unplaced_open(model, surface)
+}
+
+/// Ends `surface`'s open whose window nvim closed before placing it, or
+/// never made: the open is retired as a failed one (which drops the note a
+/// terminal resize left waiting on it), a held entry goes where focus
+/// stands, and the surface closes.
+fn end_unplaced_open(model: &mut Model, surface: NativeSurface) -> Vec<Effect> {
+    let mut effects = super::resize::retire_open(model, surface);
+    let now_in = model.engine.grids().native_pane_focus();
+    model.submit_hold.note_entry_failed(surface, now_in);
+    effects.extend(close_windowed_state(model, surface));
+    effects
+}
+
 /// What a window view opened for a surface holding something else owes the
 /// model: everything an nvim-side close owes it, minus the close.
 ///
@@ -484,7 +543,7 @@ fn close_windowed_state(model: &mut Model, surface: NativeSurface) -> Vec<Effect
 /// keeps painting the surface's rows over the file the person is now
 /// reading, and only the next toggle takes them off. The Lua that notices
 /// the buffer arrive hands the window's look back and reports it here.
-pub(super) fn native_window_taken(
+fn native_window_taken(
     model: &mut Model,
     surface: NativeSurface,
     win: crate::events::WinHandle,
@@ -992,13 +1051,22 @@ pub(super) fn native_window_opened(
 /// An `OpenNativeWindow` call answered with an error: nothing to claim,
 /// but `pending_open` still has to clear, or a guard gated on it refuses
 /// every later open of `surface` for the rest of the session.
+///
+/// A surface with no window placed ends closed, the way a window closed
+/// one tick after the open does, so it never reads as open with nothing
+/// on screen. A refused re-enter of a placed window leaves the surface
+/// open in that window.
 pub(super) fn native_window_open_failed(
     model: &mut Model,
     generation: u64,
     surface: NativeSurface,
 ) -> Vec<Effect> {
+    let current = generation == model.surfaces.generation(surface);
+    if current && model.engine.grids().native_window(surface).is_none() {
+        return end_unplaced_open(model, surface);
+    }
     let mut effects = Vec::new();
-    if generation == model.surfaces.generation(surface) {
+    if current {
         model.surfaces.clear_pending(surface);
         effects = super::resize::reshare_opened(model, surface);
     }

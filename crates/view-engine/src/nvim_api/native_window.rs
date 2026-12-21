@@ -136,6 +136,22 @@ end
 /// file chosen from a sidebar entered from another sidebar reads this list
 /// to find the window last edited in.
 ///
+/// The open ends by registering a one-shot `WinClosed` autocommand on the
+/// window it made, in the same augroup, which sends `native_window_gone`
+/// with the window handle on any close that runs `WinClosed`. A close under
+/// `noautocmd`, with `WinClosed` in `eventignore`, or from inside another
+/// window's `WinClosed` runs none and sends nothing. The notice is sent
+/// after the open's answer, so it reaches the claim that answer took, and
+/// it is how view hears of a window closed before nvim ever drew it, which
+/// leaves no `win_pos` and no `win_close` on the wire. nvim runs
+/// `WinClosed` while it can still refuse the close (where the buffer's
+/// unload closes the only other window), so view acts on the notice only
+/// for a window it never saw placed. `send` reads the channel
+/// record when it fires, so a view reattached to the server on a new
+/// channel hears it. A close of view's own deletes the augroup first, so
+/// it sends nothing. An open that fails takes back the window's entry and
+/// its augroup, so no autocommand of a failed open stays armed.
+///
 /// The window is made with `:split`. `nvim_open_win` allocates a second
 /// grid under `ext_multigrid` and leaves it behind, and view then holds one
 /// more grid than nvim has windows.
@@ -385,9 +401,32 @@ local ok, result = pcall(function()
     end
     vim.api.nvim_set_current_win(win_before)
   end
+  -- an autocommand the open ran can have closed the window already, and
+  -- an answer naming it would claim a window nvim never places
+  if not vim.api.nvim_win_is_valid(win) then
+    error('The window closed while it opened.')
+  end
+  vim.api.nvim_create_autocmd('WinClosed', {
+    group = group,
+    pattern = tostring(win),
+    once = true,
+    callback = function()
+      pcall(function()
+        send('view_bridge', 'native_window_gone', win)
+      end)
+    end,
+  })
   return win
 end)
+local function forget()
+  if win and wins[id] and wins[id].win == win then
+    wins[id] = nil
+    vim.g.view_native_windows = wins
+    pcall(vim.api.nvim_del_augroup_by_name, 'view_native_' .. id)
+  end
+end
 if not ok then
+  forget()
   if win and vim.api.nvim_win_is_valid(win) then
     pcall(vim.api.nvim_win_close, win, true)
   end
@@ -401,7 +440,14 @@ if not ok then
   error(result)
 end
 if not enter then
+  -- the restore runs `OptionSet` (`:noautocmd` puts back the value it
+  -- found over the one it sets), and a config closing the window there
+  -- has sent its closed notice ahead of this answer
   vim.o.eventignore = ei
+  if not vim.api.nvim_win_is_valid(win) then
+    forget()
+    error('The window closed while it opened.')
+  end
 end
 return result"
 );

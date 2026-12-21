@@ -2910,3 +2910,131 @@ fn a_post_split_failure_on_the_new_window_leaves_no_window_behind_against_real_n
         "winnr('$') must read exactly what it did before the failed open"
     );
 }
+
+/// A config that closes the tree's window from a `vim.schedule` callback,
+/// before nvim ever draws it, leaves the tree closed: one toggle opens it
+/// again. The close sends only a bare `grid_destroy` for a grid view never
+/// saw placed, so the open's own `WinClosed` notice is the one word view
+/// gets. The `:tabclose` arm closes the tab the window opened on.
+///
+/// Disconfirm: dropping the `WinClosed` autocommand from
+/// `OPEN_NATIVE_WINDOW_CHUNK` leaves the tree reading as open with nothing
+/// on screen, and the first toggle only closes it.
+#[test]
+fn a_tree_window_closed_before_nvim_draws_it_leaves_the_tree_closed() {
+    let work = common::ScratchPaths::new("close-battery-tree-closed-undrawn");
+    let dir = build_fixture(&work.isolated_home);
+    for (tab, close) in [
+        (false, "pcall(vim.api.nvim_win_close, win, true)"),
+        (true, "vim.cmd('tabclose')"),
+    ] {
+        let mut engine = windowed_tree_session(&dir);
+        if tab {
+            engine.arm_and_input(":tabnew<CR>").unwrap();
+            assert!(engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap());
+        }
+        engine
+            .arm_and_input(&format!(
+                ":lua vim.api.nvim_create_autocmd('WinNew', {{ once = true, \
+                 callback = function() local win = vim.api.nvim_get_current_win() \
+                 vim.schedule(function() {close} end) end }})<CR>"
+            ))
+            .unwrap();
+        assert!(engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap());
+        engine
+            .feed(view_core::msg::Msg::FeatureInvoke {
+                generation: None,
+                feature: "tree".to_string(),
+                verb: "toggle".to_string(),
+            })
+            .expect("the tree asks for its window");
+        assert!(engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap());
+        assert_eq!(
+            view_buffers(&mut engine),
+            "",
+            "{close}: the tree's window is still open in nvim"
+        );
+        assert!(
+            !engine.tree_is_open(),
+            "{close}: the tree reads as open over a window nvim closed"
+        );
+        assert!(
+            !engine
+                .model()
+                .surfaces
+                .pending_open(view_core::native::geometry::NativeSurface::Tree),
+            "{close}: the tree still reads as opening"
+        );
+        open_the_tree(&mut engine);
+        assert!(engine.tree_is_open(), "{close}: one toggle did not open it");
+    }
+}
+
+/// A config whose autocommand closes the tree's window while the open is
+/// still making it fails the open, and the failure leaves nothing behind:
+/// the tree is closed, nothing reads as opening, the table of view's
+/// windows holds no tree entry, no autocommand of the failed open stays
+/// armed, and one toggle opens the tree.
+///
+/// Disconfirm: the open's failure branch keeping the entry and augroup it
+/// wrote leaves both behind, and a failed open keeping the tree's state
+/// leaves the tree reading as open with nothing on screen.
+#[test]
+fn a_tree_window_an_autocommand_closes_during_its_open_leaves_nothing_behind() {
+    let work = common::ScratchPaths::new("close-battery-tree-closed-mid-open");
+    let dir = build_fixture(&work.isolated_home);
+    let mut engine = windowed_tree_session(&dir);
+    engine
+        .arm_and_input(
+            ":lua vim.api.nvim_create_autocmd('OptionSet', { pattern = 'readonly', \
+             callback = function() if vim.bo.filetype == 'view-tree' then \
+             pcall(vim.api.nvim_win_close, 0, true) return true end end })<CR>",
+        )
+        .unwrap();
+    assert!(engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap());
+    engine
+        .feed(view_core::msg::Msg::FeatureInvoke {
+            generation: None,
+            feature: "tree".to_string(),
+            verb: "toggle".to_string(),
+        })
+        .expect("the tree asks for its window");
+    assert!(engine.quiesce(QUIESCE_SILENCE, QUIESCE_DEADLINE).unwrap());
+    assert_eq!(
+        view_buffers(&mut engine),
+        "",
+        "the tree's window is still open in nvim"
+    );
+    assert!(
+        !engine.tree_is_open(),
+        "the tree reads as open after its open failed"
+    );
+    assert!(
+        !engine
+            .model()
+            .surfaces
+            .pending_open(view_core::native::geometry::NativeSurface::Tree),
+        "the tree still reads as opening"
+    );
+    assert_eq!(
+        engine
+            .eval_str("luaeval(\"(vim.g.view_native_windows or {}).tree and 1 or 0\")")
+            .unwrap()
+            .trim(),
+        "0",
+        "the failed open left its entry in the table of view's windows"
+    );
+    assert_eq!(
+        engine
+            .eval_str(
+                "luaeval(\"(function() local ok, found = pcall(vim.api.nvim_get_autocmds, \
+                 { group = 'view_native_tree' }) return ok and #found or 0 end)()\")"
+            )
+            .unwrap()
+            .trim(),
+        "0",
+        "an autocommand of the failed open stays armed"
+    );
+    open_the_tree(&mut engine);
+    assert!(engine.tree_is_open(), "one toggle did not open it");
+}

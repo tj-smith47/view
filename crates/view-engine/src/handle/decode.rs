@@ -202,7 +202,8 @@ fn decode_layout(params: &[Value]) -> Option<Msg> {
 /// the full path of a picture or a video nvim was asked to edit,
 /// `open_settled` that path once the window it was edited in shows its
 /// buffer again, read for its arrival alone, `native_window_closed` the
-/// window a close of view's ran on,
+/// window a close of view's ran on, `native_window_gone` a window of view's
+/// nvim closed,
 /// `open_pattern_skipped` the `(event, pattern, group)` of an autocmd the
 /// hand-off could not match, and `float` the twelve positional fields
 /// [`decode_float_observed`] names.
@@ -314,6 +315,12 @@ pub(super) fn decode_bridge_event(params: &[Value]) -> Option<Msg> {
         // a close view asked for has run, whatever it did
         "native_window_closed" => Some(Msg::NativeWindowClosed {
             win: view_core::events::WinHandle(first.as_u64()?),
+        }),
+        // the one-shot `WinClosed` the open chunk registers on its window;
+        // the connection is stamped where the message is routed
+        "native_window_gone" => Some(Msg::NativeWindowGone {
+            win: view_core::events::WinHandle(first.as_u64()?),
+            generation: None,
         }),
         "native_window_taken" => Some(Msg::NativeWindowTaken {
             surface: view_core::native::geometry::NativeSurface::from_id(first.as_str()?)?,

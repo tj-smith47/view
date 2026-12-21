@@ -1059,8 +1059,8 @@ fn dispatch(model: &mut Model, msg: Msg) -> Vec<Effect> {
             surface,
         } => surfaces::native_window_open_failed(model, generation, surface),
         Msg::NativeWindowClosed { win } => tile_settle::close_ran(model, win),
-        Msg::NativeWindowTaken { surface, win } => {
-            surfaces::native_window_taken(model, surface, win)
+        msg @ (Msg::NativeWindowTaken { .. } | Msg::NativeWindowGone { .. }) => {
+            surfaces::native_window_notice(model, msg)
         }
         Msg::WindowLeft { win, seq, .. } => {
             model.submit_hold.note_leave_answered(seq);

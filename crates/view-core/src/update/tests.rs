@@ -22945,6 +22945,501 @@ fn a_failed_open_a_resize_waited_on_drops_the_note() {
     assert_eq!(forgets(&next), [(60, 24)], "{next:?}");
 }
 
+/// nvim placing `grid`'s window `win` and closing it again in one flush.
+fn window_placed_and_closed(grid: u64, win: crate::events::WinHandle) -> Msg {
+    Msg::Redraw(vec![
+        UiEvent::GridResize {
+            grid,
+            width: 16,
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid,
+            win,
+            startrow: 0,
+            startcol: 0,
+            width: 16,
+            height: 24,
+        },
+        UiEvent::WinClose { grid },
+        UiEvent::GridDestroy { grid },
+        UiEvent::Flush,
+    ])
+}
+
+/// A sidebar whose window nvim closes before view reads the open's answer
+/// is claimed by that answer and ends closed on the window's closed
+/// notice: no claim, no open waiting, the note a terminal resize left
+/// waiting on it dropped, and one toggle opens it again. The answer used
+/// to claim a window no `win_pos` would ever place, so the tree read as
+/// opening for good and every later resize kept its note.
+#[test]
+fn a_sidebar_whose_window_closed_before_its_answer_ends_closed() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    let taken = update(&mut m, grid_resized(50, 24));
+    let _ = update(&mut m, window_placed_and_closed(TREE_GRID, TREE_WIN));
+    let answered = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    assert_eq!(m.engine.grids().native_claims(), 1, "the answer's claim");
+    assert!(m.surfaces.pending_open(NativeSurface::Tree));
+    let gone = update(&mut m, window_gone(TREE_WIN));
+    assert!(
+        !m.surfaces.pending_open(NativeSurface::Tree),
+        "still opening"
+    );
+    assert_eq!(
+        m.engine.grids().native_claims(),
+        0,
+        "the dead window is claimed"
+    );
+    assert!(
+        m.overlays().is_empty(),
+        "the tree stayed open: {:?}",
+        m.overlays()
+    );
+    assert!(
+        gone.iter()
+            .any(|effect| matches!(effect, Effect::TreeClose)),
+        "{gone:?}"
+    );
+    assert_eq!(
+        (forgets(&taken), forgets(&answered), forgets(&gone)),
+        (vec![], vec![], vec![(50, 24)]),
+        "{taken:?} {answered:?} {gone:?}"
+    );
+    let next = update(&mut m, grid_resized(60, 24));
+    assert_eq!(forgets(&next), [(60, 24)], "{next:?}");
+
+    let reopened = crate::events::WinHandle(TREE_WIN.0 + 1);
+    let generation = opened_generation(&update(&mut m, tree_toggle()));
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: reopened,
+        },
+    );
+    assert!(m.surfaces.pending_open(NativeSurface::Tree), "placed early");
+    let _ = update(&mut m, sidebar_placed(TREE_GRID + 10, reopened, 0, 12));
+    assert_eq!(
+        m.engine.grids().native_window(NativeSurface::Tree),
+        Some(reopened)
+    );
+    assert!(!m.surfaces.pending_open(NativeSurface::Tree));
+}
+
+/// A tile whose window nvim closes before view reads the open's answer
+/// is claimed by that answer and ends closed on the window's closed
+/// notice, with no claim and no open waiting.
+#[test]
+fn a_tile_whose_window_closed_before_its_answer_ends_closed() {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let mut m = model();
+    m.open.image = true;
+    m.surfaces.set_layout(
+        NativeSurface::Image,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 40),
+    );
+    let _ = update(&mut m, grid_resized(80, 24));
+    let opening = update(
+        &mut m,
+        Msg::OpenPaths {
+            paths: vec!["a.png".into()],
+        },
+    );
+    let _ = update(&mut m, window_placed_and_closed(12, IMAGE_WIN));
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation: opened_generation(&opening),
+            surface: NativeSurface::Image,
+            win: IMAGE_WIN,
+        },
+    );
+    assert_eq!(m.engine.grids().native_claims(), 1, "the answer's claim");
+    let _ = update(&mut m, window_gone(IMAGE_WIN));
+    assert!(
+        !m.surfaces.pending_open(NativeSurface::Image),
+        "still opening"
+    );
+    assert_eq!(
+        m.engine.grids().native_claims(),
+        0,
+        "the dead window is claimed"
+    );
+    assert!(
+        super::image::viewer(&m).is_none(),
+        "the viewer stayed open on a window nvim closed"
+    );
+}
+
+/// The notice nvim's `WinClosed` sends for `win`.
+fn window_gone(win: crate::events::WinHandle) -> Msg {
+    Msg::NativeWindowGone {
+        win,
+        generation: None,
+    }
+}
+
+/// A sidebar whose window nvim closes before it ever draws it, after the
+/// open's answer claimed it, ends closed on the window's closed notice:
+/// no claim, no open waiting, the note a terminal resize left waiting on
+/// it dropped, and one toggle opens it again. Only a bare `grid_destroy`
+/// for a grid view has no slot for reaches the wire, so the tree used to
+/// read as opening for good.
+#[test]
+fn a_sidebar_whose_window_closes_before_it_is_drawn_ends_closed() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    let taken = update(&mut m, grid_resized(50, 24));
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridDestroy { grid: TREE_GRID },
+            UiEvent::Flush,
+        ]),
+    );
+    assert!(m.surfaces.pending_open(NativeSurface::Tree));
+    let gone = update(&mut m, window_gone(TREE_WIN));
+    assert!(
+        !m.surfaces.pending_open(NativeSurface::Tree),
+        "still opening"
+    );
+    assert_eq!(m.engine.grids().native_claims(), 0, "the window is claimed");
+    assert!(m.overlays().is_empty(), "{:?}", m.overlays());
+    assert!(
+        gone.iter()
+            .any(|effect| matches!(effect, Effect::TreeClose)),
+        "{gone:?}"
+    );
+    assert_eq!(
+        (forgets(&taken), forgets(&gone)),
+        (vec![], vec![(50, 24)]),
+        "{taken:?} {gone:?}"
+    );
+    let next = update(&mut m, grid_resized(60, 24));
+    assert_eq!(forgets(&next), [(60, 24)], "{next:?}");
+
+    let reopened = crate::events::WinHandle(TREE_WIN.0 + 1);
+    let generation = opened_generation(&update(&mut m, tree_toggle()));
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: reopened,
+        },
+    );
+    let _ = update(&mut m, sidebar_placed(TREE_GRID + 10, reopened, 0, 12));
+    assert_eq!(
+        m.engine.grids().native_window(NativeSurface::Tree),
+        Some(reopened)
+    );
+    assert!(!m.surfaces.pending_open(NativeSurface::Tree));
+}
+
+/// A placed sidebar's closed notice, which nvim sends ahead of the redraw
+/// that removes its window, changes nothing and sends nothing: the
+/// `win_close` closes the sidebar once, in the same redraw as the layout
+/// change, so no frame paints the empty window where the tree stood.
+#[test]
+fn a_placed_sidebars_closed_notice_leaves_the_close_to_its_win_close() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let _ = update(&mut m, sidebar_placed(TREE_GRID, TREE_WIN, 0, 16));
+    assert!(!m.overlays().is_empty(), "the tree never opened");
+    m.dirty = false;
+    let gone = update(&mut m, window_gone(TREE_WIN));
+    assert!(gone.is_empty(), "{gone:?}");
+    assert!(!m.dirty, "the notice asked for a frame");
+    assert!(!m.overlays().is_empty(), "the notice closed the tree");
+    assert_eq!(
+        m.engine.grids().native_window(NativeSurface::Tree),
+        Some(TREE_WIN)
+    );
+    let closed = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: TREE_GRID },
+            UiEvent::GridDestroy { grid: TREE_GRID },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(
+        closed
+            .iter()
+            .filter(|effect| matches!(effect, Effect::TreeClose))
+            .count(),
+        1,
+        "{closed:?}"
+    );
+    assert!(m.overlays().is_empty(), "{:?}", m.overlays());
+    assert_eq!(m.engine.grids().native_claims(), 0);
+}
+
+/// The closed notice for a window whose `win_close` already closed the
+/// sidebar changes nothing, and neither does one for an earlier window
+/// once the sidebar has opened again in a new one.
+#[test]
+fn a_closed_notice_after_the_close_ran_changes_nothing() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let _ = update(&mut m, sidebar_placed(TREE_GRID, TREE_WIN, 0, 16));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinClose { grid: TREE_GRID },
+            UiEvent::GridDestroy { grid: TREE_GRID },
+            UiEvent::Flush,
+        ]),
+    );
+    assert!(m.overlays().is_empty(), "the win_close left the tree open");
+    let late = update(&mut m, window_gone(TREE_WIN));
+    assert!(late.is_empty(), "{late:?}");
+
+    let reopened = crate::events::WinHandle(TREE_WIN.0 + 1);
+    let generation = opened_generation(&update(&mut m, tree_toggle()));
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: reopened,
+        },
+    );
+    let _ = update(&mut m, sidebar_placed(TREE_GRID + 10, reopened, 0, 16));
+    let stale = update(&mut m, window_gone(TREE_WIN));
+    assert!(stale.is_empty(), "{stale:?}");
+    assert_eq!(
+        m.engine.grids().native_window(NativeSurface::Tree),
+        Some(reopened)
+    );
+    assert!(
+        !m.overlays().is_empty(),
+        "the old window's notice closed it"
+    );
+}
+
+/// A tab switch hides a window and leaves it alive: an open's answer
+/// naming a hidden window claims it as the surface's window, and the
+/// `win_pos` that shows it again places the surface there.
+#[test]
+fn an_answer_naming_a_hidden_window_claims_it() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    let _ = update(&mut m, sidebar_placed(TREE_GRID, TREE_WIN, 0, 16));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![UiEvent::WinHide { grid: TREE_GRID }, UiEvent::Flush]),
+    );
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    assert_eq!(m.engine.grids().native_claims(), 1, "the hidden window");
+    assert!(!m.overlays().is_empty(), "the tree closed");
+    let _ = update(&mut m, sidebar_placed(TREE_GRID, TREE_WIN, 0, 16));
+    assert_eq!(
+        m.engine.grids().native_window(NativeSurface::Tree),
+        Some(TREE_WIN)
+    );
+    assert!(!m.surfaces.pending_open(NativeSurface::Tree));
+    assert!(!m.overlays().is_empty(), "the tree closed");
+}
+
+/// `:tabclose` of a hidden tab sends a bare `grid_destroy` for each of
+/// its windows: an open's answer naming one of them claims it, and the
+/// closed notice behind it ends the open with the sidebar closed.
+#[test]
+fn an_answer_naming_a_window_its_tab_closed_ends_closed() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    let _ = update(&mut m, sidebar_placed(TREE_GRID, TREE_WIN, 0, 16));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::WinHide { grid: TREE_GRID },
+            UiEvent::GridDestroy { grid: TREE_GRID },
+            UiEvent::Flush,
+        ]),
+    );
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    assert_eq!(m.engine.grids().native_claims(), 1, "the answer's claim");
+    let gone = update(&mut m, window_gone(TREE_WIN));
+    assert!(
+        !m.surfaces.pending_open(NativeSurface::Tree),
+        "still opening"
+    );
+    assert_eq!(m.engine.grids().native_claims(), 0);
+    assert!(m.overlays().is_empty(), "{:?}", m.overlays());
+    assert!(
+        gone.iter()
+            .any(|effect| matches!(effect, Effect::TreeClose)),
+        "{gone:?}"
+    );
+}
+
+/// A placed sidebar whose tab is hidden keeps its grid, so its closed
+/// notice from a `:tabclose` of that tab changes nothing, and the
+/// `grid_destroy` behind it closes the sidebar once.
+#[test]
+fn a_hidden_sidebar_whose_tab_closes_ends_closed_on_its_grid_destroy() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let _ = update(&mut m, sidebar_placed(TREE_GRID, TREE_WIN, 0, 16));
+    let _ = update(
+        &mut m,
+        Msg::Redraw(vec![UiEvent::WinHide { grid: TREE_GRID }, UiEvent::Flush]),
+    );
+    let gone = update(&mut m, window_gone(TREE_WIN));
+    assert!(gone.is_empty(), "{gone:?}");
+    assert_eq!(
+        m.engine.grids().native_claims(),
+        1,
+        "the notice released it"
+    );
+    assert!(!m.overlays().is_empty(), "the notice closed the tree");
+    let destroyed = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridDestroy { grid: TREE_GRID },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(
+        destroyed
+            .iter()
+            .filter(|effect| matches!(effect, Effect::TreeClose))
+            .count(),
+        1,
+        "{destroyed:?}"
+    );
+    assert_eq!(m.engine.grids().native_claims(), 0);
+    assert!(m.overlays().is_empty(), "{:?}", m.overlays());
+    assert!(!m.surfaces.pending_open(NativeSurface::Tree));
+}
+
+/// An open nvim fails because an autocommand closed its window partway
+/// ends the way a window closed one tick later does: the tree closes,
+/// nothing is left opening, and one toggle opens it again.
+#[test]
+fn a_failed_open_closes_the_sidebar_it_was_opening() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    assert!(!m.overlays().is_empty(), "the toggle opened no tree");
+    let failed = update(
+        &mut m,
+        Msg::NativeWindowOpenFailed {
+            generation,
+            surface: NativeSurface::Tree,
+        },
+    );
+    assert!(!m.surfaces.pending_open(NativeSurface::Tree));
+    assert!(m.overlays().is_empty(), "{:?}", m.overlays());
+    assert!(
+        failed
+            .iter()
+            .any(|effect| matches!(effect, Effect::TreeClose)),
+        "{failed:?}"
+    );
+    let reopen = update(&mut m, tree_toggle());
+    assert!(m.surfaces.pending_open(NativeSurface::Tree), "{reopen:?}");
+    assert!(!m.overlays().is_empty(), "one toggle did not open it");
+}
+
+/// A re-enter of a placed sidebar that nvim refuses leaves the sidebar
+/// open in the window it still has.
+#[test]
+fn a_failed_re_enter_of_a_placed_sidebar_leaves_it_open() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let _ = update(&mut m, sidebar_placed(TREE_GRID, TREE_WIN, 0, 16));
+    let entering = update(
+        &mut m,
+        Msg::FeatureInvoke {
+            generation: None,
+            feature: "tree".to_string(),
+            verb: "focus".to_string(),
+        },
+    );
+    let generation = opened_generation(&entering);
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpenFailed {
+            generation,
+            surface: NativeSurface::Tree,
+        },
+    );
+    assert!(
+        !m.overlays().is_empty(),
+        "the refused re-enter closed the tree"
+    );
+    assert_eq!(
+        m.engine.grids().native_window(NativeSurface::Tree),
+        Some(TREE_WIN)
+    );
+    assert!(!m.surfaces.pending_open(NativeSurface::Tree));
+}
+
 /// A sidebar closed while a terminal resize waits on its open drops the
 /// note nvim took then, and holds back no later resize. Nothing else
 /// would have dropped it: the open it waited on is retired by the close.

@@ -938,6 +938,12 @@ impl PumpShared {
             Msg::OpenSettled { .. } => self.route_behind_barrier(Msg::OpenSettled {
                 generation: Some(self.generation),
             }),
+            // once per window, after the open's answer on the same queue,
+            // and a dropped one leaves the surface opening for good
+            Msg::NativeWindowGone { win, .. } => self.route_queued(Msg::NativeWindowGone {
+                win,
+                generation: Some(self.generation),
+            }),
             // sent only when a view joins or leaves the server, and a dropped
             // one leaves this view acting on keys typed in another view, or
             // ignoring its own
@@ -2658,7 +2664,9 @@ mod tests {
     /// loop, in the order nvim sent them, once the loop asks for a retry. A
     /// dropped line report leaves the line kept, and every later report of
     /// its text is then read as the kept line's; a dropped option reading
-    /// or taken window leaves view's state stale until the user acts.
+    /// or taken window leaves view's state stale until the user acts. An
+    /// open's answer and its window's closed notice keep their order, or
+    /// the notice finds no claim and the answer claims a closed window.
     #[test]
     fn line_reports_refused_by_a_full_sink_arrive_in_order_on_a_loop_retry() {
         let shared = PumpShared::new();
@@ -2678,6 +2686,15 @@ mod tests {
         shared.route_bridge(Msg::NativeWindowTaken {
             surface: view_core::native::geometry::NativeSurface::Tree,
             win: view_core::events::WinHandle(1001),
+        });
+        shared.route_native_window(Msg::NativeWindowOpened {
+            generation: 1,
+            surface: view_core::native::geometry::NativeSurface::Agent,
+            win: view_core::events::WinHandle(1002),
+        });
+        shared.route_bridge(Msg::NativeWindowGone {
+            win: view_core::events::WinHandle(1002),
+            generation: None,
         });
         shared.route_bridge(Msg::EscapeTimeout(std::time::Duration::from_millis(5)));
         shared.route_bridge(Msg::ColorSchemeChanged {
@@ -2716,7 +2733,7 @@ mod tests {
         ));
 
         let mut seen = Vec::new();
-        for _ in 0..13 {
+        for _ in 0..15 {
             seen.extend(rx.try_recv().ok());
             pump.retry_deferred();
         }
@@ -2727,6 +2744,11 @@ mod tests {
                 Msg::LineReportRestored { armed: 3 } => "restored",
                 Msg::ShowTablineChanged { value: 2 } => "showtabline",
                 Msg::NativeWindowTaken { .. } => "taken",
+                Msg::NativeWindowOpened { .. } => "opened",
+                Msg::NativeWindowGone {
+                    generation: Some(_),
+                    ..
+                } => "gone",
                 Msg::EscapeTimeout(_) => "ttimeout",
                 Msg::ColorSchemeChanged { .. } => "colorscheme",
                 Msg::ColorSchemeMissing { .. } => "colorscheme_failed",
@@ -2746,6 +2768,8 @@ mod tests {
                 "restored",
                 "showtabline",
                 "taken",
+                "opened",
+                "gone",
                 "ttimeout",
                 "colorscheme",
                 "colorscheme_failed",

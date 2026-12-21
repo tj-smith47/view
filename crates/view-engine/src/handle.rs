@@ -4662,6 +4662,11 @@ pub(crate) mod tests {
                 true,
             ),
             (
+                "native_window_gone",
+                v(&[s("native_window_gone"), s(1001)]),
+                true,
+            ),
+            (
                 "channel_held",
                 v(&[s("channel_held"), s("winhl"), s("x")]),
                 true,
