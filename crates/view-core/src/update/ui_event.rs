@@ -45,7 +45,12 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
                 // bridge noted, and a sidebar on a hidden tabpage spreads
                 // from the note its own tabpage takes when it is entered
                 let resized = before.0 > 0 && before.1 > 0 && after != before;
-                if resized && !super::resize::spreads(&reshared) {
+                // a sidebar whose open is unanswered spreads from the note
+                // once view knows its window
+                if resized
+                    && !super::resize::spreads(&reshared)
+                    && !super::resize::awaits_open(model)
+                {
                     effects.push(Effect::Rpc(RpcCall::ForgetResize {
                         width: after.0,
                         height: after.1,
@@ -137,11 +142,20 @@ pub(super) fn apply_ui_event(model: &mut Model, ev: UiEvent) -> Vec<Effect> {
             // in that gap read both signals as "go" and opened the palette
             // a second time; clearing pending here, at the placement that
             // is what the guard is actually waiting for, closes it.
-            if let Some(surface) = model.engine.grids().native_surface(grid) {
+            let opened = model
+                .engine
+                .grids()
+                .native_surface(grid)
+                .filter(|&surface| model.surfaces.pending_open(surface));
+            if let Some(surface) = opened {
                 model.surfaces.clear_pending(surface);
             }
             super::resize::note_sidebar_placed(model, grid);
-            super::look::request_for(model, grid)
+            let mut effects = opened
+                .map(|surface| super::resize::reshare_opened(model, surface))
+                .unwrap_or_default();
+            effects.extend(super::look::request_for(model, grid));
+            effects
         }
         UiEvent::WinFloatPos {
             grid,

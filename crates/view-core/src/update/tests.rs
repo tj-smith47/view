@@ -22489,6 +22489,360 @@ fn a_terminal_resize_sizes_each_windowed_sidebar_from_its_share() {
     }
 }
 
+/// A terminal resize that reaches view while a sidebar's open is still
+/// unanswered sizes that sidebar from its share once view knows its window,
+/// whether nvim placed the window before view read the answer or after.
+/// The resize found no window to size and nothing sized it later, so the
+/// sidebar kept its launch cells on the narrower screen.
+#[test]
+fn a_terminal_resize_during_a_sidebars_open_sizes_it_once_its_window_is_known() {
+    use crate::native::geometry::{share, Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let placed = |width: u16| {
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: TREE_GRID,
+                width: u64::from(width),
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: TREE_WIN,
+                startrow: 0,
+                startcol: 0,
+                width: u64::from(width),
+                height: 24,
+            },
+            UiEvent::Flush,
+        ])
+    };
+    for placed_first in [true, false] {
+        let mut m = model();
+        let _ = update(&mut m, grid_resized(80, 24));
+        m.surfaces.set_layout(
+            NativeSurface::Tree,
+            SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 20),
+        );
+        m.tree_width_pct = 20;
+        let generation = opened_generation(&update(&mut m, tree_toggle()));
+        let opened = Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        };
+        if placed_first {
+            let _ = update(&mut m, placed(share(80, 20)));
+        }
+        let taken = update(&mut m, grid_resized(50, 24));
+        assert!(
+            taken
+                .iter()
+                .all(|effect| !matches!(effect, Effect::Rpc(RpcCall::ForgetResize { .. }))),
+            "placed first {placed_first}: the note a later spread reads was \
+             dropped: {taken:?}"
+        );
+        // nvim keeps a sidebar's cells across a resize
+        let known = if placed_first {
+            let _ = update(&mut m, placed(share(80, 20)));
+            update(&mut m, opened)
+        } else {
+            let _ = update(&mut m, opened);
+            update(&mut m, placed(share(80, 20)))
+        };
+        assert_eq!(
+            (window_widths(&taken), window_widths(&known)),
+            (vec![], vec![(TREE_WIN.0, Some(share(50, 20)), None)]),
+            "placed first {placed_first}: the sidebar kept the cells its open \
+             asked for on the narrower screen"
+        );
+        assert!(
+            super::resize::spreads(&known),
+            "placed first {placed_first}: the size shared nothing over the \
+             windows beside it: {known:?}"
+        );
+    }
+}
+
+/// A sidebar whose open a terminal resize waited on, found at its share
+/// once view knows its window, is sized by nothing, and the note nvim took
+/// of the sizes ahead of the resize is dropped then.
+#[test]
+fn a_sidebar_opened_at_its_share_during_a_resize_drops_the_note() {
+    use crate::native::geometry::{share, Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let mut m = model();
+    let _ = update(&mut m, grid_resized(80, 24));
+    m.surfaces.set_layout(
+        NativeSurface::Tree,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 20),
+    );
+    m.tree_width_pct = 20;
+    let generation = opened_generation(&update(&mut m, tree_toggle()));
+    let taken = update(&mut m, grid_resized(50, 24));
+    let answered = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let width = u64::from(share(50, 20));
+    let known = update(
+        &mut m,
+        Msg::Redraw(vec![
+            UiEvent::GridResize {
+                grid: TREE_GRID,
+                width,
+                height: 24,
+            },
+            UiEvent::WinPos {
+                grid: TREE_GRID,
+                win: TREE_WIN,
+                startrow: 0,
+                startcol: 0,
+                width,
+                height: 24,
+            },
+            UiEvent::Flush,
+        ]),
+    );
+    assert_eq!(window_widths(&known), []);
+    assert_eq!(
+        (forgets(&taken), forgets(&answered), forgets(&known)),
+        (vec![], vec![], vec![(50, 24)]),
+        "{taken:?} {answered:?} {known:?}"
+    );
+}
+
+/// The sizes each [`RpcCall::ForgetResize`] in `effects` names.
+fn forgets(effects: &[Effect]) -> Vec<(u16, u16)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Rpc(RpcCall::ForgetResize { width, height }) => Some((*width, *height)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A model on an 80x24 grid whose tree, windowed on the left at 20 percent,
+/// has asked nvim for its window, with the generation that open carried.
+fn tree_opening() -> (Model, u64) {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    let mut m = model();
+    let _ = update(&mut m, grid_resized(80, 24));
+    m.surfaces.set_layout(
+        NativeSurface::Tree,
+        SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Left, 20),
+    );
+    m.tree_width_pct = 20;
+    let generation = opened_generation(&update(&mut m, tree_toggle()));
+    (m, generation)
+}
+
+/// nvim placing `grid`'s window `win` at `width` columns from `startcol`.
+fn sidebar_placed(grid: u64, win: crate::events::WinHandle, startcol: u16, width: u16) -> Msg {
+    Msg::Redraw(vec![
+        UiEvent::GridResize {
+            grid,
+            width: u64::from(width),
+            height: 24,
+        },
+        UiEvent::WinPos {
+            grid,
+            win,
+            startrow: 0,
+            startcol: u64::from(startcol),
+            width: u64::from(width),
+            height: 24,
+        },
+        UiEvent::Flush,
+    ])
+}
+
+/// A sidebar whose open fails after a terminal resize waited on it drops
+/// the note nvim took then, and a later resize drops its own at once.
+#[test]
+fn a_failed_open_a_resize_waited_on_drops_the_note() {
+    use crate::native::geometry::NativeSurface;
+    let (mut m, generation) = tree_opening();
+    let taken = update(&mut m, grid_resized(50, 24));
+    let failed = update(
+        &mut m,
+        Msg::NativeWindowOpenFailed {
+            generation,
+            surface: NativeSurface::Tree,
+        },
+    );
+    assert_eq!(
+        (forgets(&taken), forgets(&failed)),
+        (vec![], vec![(50, 24)]),
+        "{taken:?} {failed:?}"
+    );
+    assert!(m.surfaces.reshare.is_empty(), "{:?}", m.surfaces.reshare);
+    let next = update(&mut m, grid_resized(60, 24));
+    assert_eq!(forgets(&next), [(60, 24)], "{next:?}");
+}
+
+/// A sidebar closed while a terminal resize waits on its open drops the
+/// note nvim took then, and holds back no later resize. Nothing else
+/// would have dropped it: the open it waited on is retired by the close.
+#[test]
+fn a_sidebar_closed_while_a_resize_waits_on_its_open_drops_the_note() {
+    use crate::native::geometry::{Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    for what in ["tree toggled", "agent closed", "ring stepped"] {
+        let surface = if what == "agent closed" {
+            NativeSurface::Agent
+        } else {
+            NativeSurface::Tree
+        };
+        let close = match what {
+            "tree toggled" => tree_toggle(),
+            "ring stepped" => cycle_surfaces_invoke(),
+            _ => Msg::FeatureInvoke {
+                generation: None,
+                feature: "ai".to_string(),
+                verb: "close".to_string(),
+            },
+        };
+        let mut m = model();
+        m.ai_trusted = true;
+        let _ = update(&mut m, grid_resized(80, 24));
+        if what == "ring stepped" {
+            // the ring starts at its `config` stop; one step moves it to
+            // `windowed`, so the step under test moves the tree to overlay
+            let _ = update(&mut m, cycle_surfaces_invoke());
+        }
+        let anchor = if surface == NativeSurface::Tree {
+            Anchor::Left
+        } else {
+            Anchor::Right
+        };
+        m.surfaces.set_layout(
+            surface,
+            SurfaceLayout::new(SurfacePlacement::Windowed, anchor, 20),
+        );
+        let opening = if surface == NativeSurface::Tree {
+            tree_toggle()
+        } else {
+            agent_toggle()
+        };
+        let _ = opened_generation(&update(&mut m, opening));
+        let taken = update(&mut m, grid_resized(50, 24));
+        let closed = update(&mut m, close);
+        assert!(!m.surfaces.pending_open(surface), "{what}: still opening");
+        assert_eq!(
+            (forgets(&taken), forgets(&closed)),
+            (vec![], vec![(50, 24)]),
+            "{what}: {taken:?} {closed:?}"
+        );
+        assert!(
+            m.surfaces.reshare.is_empty(),
+            "{what}: {:?}",
+            m.surfaces.reshare
+        );
+        let next = update(&mut m, grid_resized(60, 24));
+        assert_eq!(forgets(&next), [(60, 24)], "{what}: {next:?}");
+    }
+}
+
+/// An engine replaced while a terminal resize waits on a sidebar's open
+/// leaves no wait behind: the window it waited on died with the engine.
+#[test]
+fn an_engine_replaced_while_a_resize_waits_on_an_open_leaves_no_wait() {
+    let (mut m, _) = tree_opening();
+    let _ = update(&mut m, grid_resized(50, 24));
+    let _ = forget_native_windows(&mut m);
+    assert!(m.surfaces.reshare.is_empty(), "{:?}", m.surfaces.reshare);
+    assert!(!super::resize::awaits_open(&m));
+}
+
+/// Two sidebars whose opens a terminal resize waited on drop the note once
+/// the last of them is known at its share, and a sidebar found off its share
+/// first is spread from the note at its own answer.
+#[test]
+fn two_sidebars_opening_through_a_resize_share_one_note() {
+    use crate::native::geometry::{share, Anchor, NativeSurface, SurfaceLayout, SurfacePlacement};
+    for tree_at_share in [true, false] {
+        let (mut m, tree) = tree_opening();
+        m.ai_trusted = true;
+        m.surfaces.set_layout(
+            NativeSurface::Agent,
+            SurfaceLayout::new(SurfacePlacement::Windowed, Anchor::Right, 30),
+        );
+        let agent = opened_generation(&update(&mut m, agent_toggle()));
+        let taken = update(&mut m, grid_resized(50, 24));
+        let _ = update(
+            &mut m,
+            Msg::NativeWindowOpened {
+                generation: tree,
+                surface: NativeSurface::Tree,
+                win: TREE_WIN,
+            },
+        );
+        let tree_width = if tree_at_share {
+            share(50, 20)
+        } else {
+            share(80, 20)
+        };
+        let first = update(&mut m, sidebar_placed(TREE_GRID, TREE_WIN, 0, tree_width));
+        let _ = update(
+            &mut m,
+            Msg::NativeWindowOpened {
+                generation: agent,
+                surface: NativeSurface::Agent,
+                win: AGENT_WIN,
+            },
+        );
+        let width = share(50, 30);
+        let second = update(
+            &mut m,
+            sidebar_placed(AGENT_GRID, AGENT_WIN, 50 - width, width),
+        );
+        assert_eq!(
+            (
+                super::resize::spreads(&first),
+                super::resize::spreads(&second)
+            ),
+            (!tree_at_share, false),
+            "tree at its share {tree_at_share}: {first:?} {second:?}"
+        );
+        assert_eq!(
+            (forgets(&taken), forgets(&first), forgets(&second)),
+            (vec![], vec![], vec![(50, 24)]),
+            "tree at its share {tree_at_share}: {taken:?} {first:?} {second:?}"
+        );
+        assert!(m.surfaces.reshare.is_empty(), "{:?}", m.surfaces.reshare);
+    }
+}
+
+/// A sidebar whose open several terminal resizes waited on is found at its
+/// share of the last of them, which drops the note that resize left.
+#[test]
+fn several_resizes_through_one_open_drop_the_last_note() {
+    use crate::native::geometry::{share, NativeSurface};
+    let (mut m, generation) = tree_opening();
+    let narrowed = update(&mut m, grid_resized(50, 24));
+    let widened = update(&mut m, grid_resized(80, 24));
+    let _ = update(
+        &mut m,
+        Msg::NativeWindowOpened {
+            generation,
+            surface: NativeSurface::Tree,
+            win: TREE_WIN,
+        },
+    );
+    let known = update(
+        &mut m,
+        sidebar_placed(TREE_GRID, TREE_WIN, 0, share(80, 20)),
+    );
+    assert!(!super::resize::spreads(&known), "{known:?}");
+    assert_eq!(
+        (forgets(&narrowed), forgets(&widened), forgets(&known)),
+        (vec![], vec![], vec![(80, 24)]),
+        "{narrowed:?} {widened:?} {known:?}"
+    );
+}
+
 /// A model on an 80x24 grid with each of `sidebars` windowed at its anchor
 /// and share, opened in the order given, each window placed at the cells
 /// its open asked for once that open is answered.

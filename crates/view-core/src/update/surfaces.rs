@@ -256,8 +256,7 @@ fn retile_open_surface(
                 // the open in flight is retired here, so it cannot land
                 // later and claim a window nothing wants any more
                 // (see `native_window_opened`'s own stale-generation arm)
-                model.surfaces.cancel_pending_open(surface);
-                return Vec::new();
+                return super::resize::retire_open(model, surface);
             };
             model.engine.grids_mut().release_native_window(win);
             vec![Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 })]
@@ -401,6 +400,7 @@ pub(super) fn close_windowed_agent(model: &mut Model) -> Vec<Effect> {
     if let Some(win) = win {
         model.engine.grids_mut().release_native_window(win);
     }
+    let mut effects = Vec::new();
     if model.surfaces.pending_open(NativeSurface::Agent) {
         // `:View ai close` reaches here whether or not the window it is
         // closing has been claimed yet -- unlike the toggle, which only
@@ -410,14 +410,14 @@ pub(super) fn close_windowed_agent(model: &mut Model) -> Vec<Effect> {
         // reply in flight of its own (a retile's re-enter, say): retiring
         // it here too is what keeps that reply from landing after this
         // close and reclaiming the handle the release above just gave up.
-        model.surfaces.cancel_pending_open(NativeSurface::Agent);
+        effects = super::resize::retire_open(model, NativeSurface::Agent);
     }
     model.close_ai_panel();
     model.dirty = true;
-    match win {
-        Some(win) => vec![Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 })],
-        None => Vec::new(),
+    if let Some(win) = win {
+        effects.push(Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 }));
     }
+    effects
 }
 
 /// What an nvim-side close of a windowed surface's window owes the model:
@@ -441,7 +441,9 @@ pub(super) fn native_window_closed(
     // then closed again within the same round) would otherwise leave
     // `pending_open` stuck true with nothing left to clear it
     model.surfaces.clear_pending(surface);
-    close_windowed_state(model, surface)
+    let mut effects = super::resize::reshare_opened(model, surface);
+    effects.extend(close_windowed_state(model, surface));
+    effects
 }
 
 /// Drops `surface`'s own state once its window is gone, returning what the
@@ -501,6 +503,8 @@ pub(super) fn native_window_taken(
 /// delivers reads as stale and claims nothing. The palette is only retired:
 /// its tile reopens on the next `cmdline_show`.
 pub(super) fn forget_native_windows(model: &mut Model) -> Vec<Effect> {
+    // every window a terminal resize set aside died with the engine
+    model.surfaces.reshare.clear();
     let claims = model.engine.grids().native_window_claims();
     let mut effects = Vec::new();
     for surface in NativeSurface::ALL {
@@ -803,6 +807,7 @@ fn close_windowed_tree(model: &mut Model) -> Vec<Effect> {
     if let Some(win) = win {
         model.engine.grids_mut().release_native_window(win);
     }
+    let mut effects = Vec::new();
     if model.surfaces.pending_open(NativeSurface::Tree) {
         // a close reached before the open it is closing was ever claimed
         // retires that open here (see `retile_open_surface`'s own pending
@@ -811,11 +816,10 @@ fn close_windowed_tree(model: &mut Model) -> Vec<Effect> {
         // was `Some`) still carries a reply in flight of its own: retiring
         // it here too is what keeps that reply from landing after this
         // close and reclaiming the handle the release above just gave up.
-        model.surfaces.cancel_pending_open(NativeSurface::Tree);
+        effects = super::resize::retire_open(model, NativeSurface::Tree);
     }
     let closed = model.close_tree();
     model.dirty = true;
-    let mut effects = Vec::new();
     if closed {
         effects.append(&mut vec![Effect::TreeClose]);
     }
@@ -976,11 +980,13 @@ pub(super) fn native_window_opened(
     model.engine.grids_mut().claim_native_window(win, surface);
     let layout = model.surfaces.layout(surface);
     sync_stacked_siblings(model, surface, layout.anchor, layout.size);
+    let mut effects = Vec::new();
     if model.engine.grids().native_window(surface) == Some(win) {
         model.surfaces.clear_pending(surface);
+        effects = super::resize::reshare_opened(model, surface);
     }
     model.dirty = true;
-    Vec::new()
+    effects
 }
 
 /// An `OpenNativeWindow` call answered with an error: nothing to claim,
@@ -991,12 +997,14 @@ pub(super) fn native_window_open_failed(
     generation: u64,
     surface: NativeSurface,
 ) -> Vec<Effect> {
+    let mut effects = Vec::new();
     if generation == model.surfaces.generation(surface) {
         model.surfaces.clear_pending(surface);
+        effects = super::resize::reshare_opened(model, surface);
     }
     let now_in = model.engine.grids().native_pane_focus();
     model.submit_hold.note_entry_failed(surface, now_in);
-    Vec::new()
+    effects
 }
 
 /// Opens the agent panel, anchored flush right like the tree sidebar is
@@ -1201,6 +1209,7 @@ fn close_windowed_notifications(model: &mut Model) -> Vec<Effect> {
     if let Some(win) = win {
         model.engine.grids_mut().release_native_window(win);
     }
+    let mut effects = Vec::new();
     if model.surfaces.pending_open(NativeSurface::Notifications) {
         // a close reached before the open it is closing was ever claimed
         // retires that open here (see `retile_open_surface`'s own pending
@@ -1209,16 +1218,14 @@ fn close_windowed_notifications(model: &mut Model) -> Vec<Effect> {
         // was `Some`) still carries a reply in flight of its own: retiring
         // it here too is what keeps that reply from landing after this
         // close and reclaiming the handle the release above just gave up.
-        model
-            .surfaces
-            .cancel_pending_open(NativeSurface::Notifications);
+        effects = super::resize::retire_open(model, NativeSurface::Notifications);
     }
     model.close_message_history();
     model.dirty = true;
-    match win {
-        Some(win) => vec![Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 })],
-        None => Vec::new(),
+    if let Some(win) = win {
+        effects.push(Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 }));
     }
+    effects
 }
 
 /// The rows the framed history overlay spends on everything that is not a

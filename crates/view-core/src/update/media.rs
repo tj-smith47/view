@@ -312,18 +312,20 @@ pub(super) fn close_media_state(model: &mut Model) -> Vec<Effect> {
 
 /// Gives up the tile's window and retires an open still in flight,
 /// answering the close the window owes nvim.
-fn release_window(model: &mut Model) -> Option<Effect> {
+fn release_window(model: &mut Model) -> Vec<Effect> {
     let win = model.engine.grids().native_window(NativeSurface::Media);
     if let Some(win) = win {
         model.engine.grids_mut().release_native_window(win);
         super::tile_settle::note_close(model, win);
     }
+    let mut effects = Vec::new();
     if model.surfaces.pending_open(NativeSurface::Media) {
         // an open still in flight would claim a window this close no
         // longer wants (see `close_windowed_tree`)
-        model.surfaces.cancel_pending_open(NativeSurface::Media);
+        effects = super::resize::retire_open(model, NativeSurface::Media);
     }
-    win.map(|win| Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 }))
+    effects.extend(win.map(|win| Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 })));
+    effects
 }
 
 fn stop(state: &MediaViewState) -> Effect {
@@ -371,7 +373,7 @@ pub(super) fn ended(model: &mut Model, generation: u64, outcome: LoanOutcome) ->
     if media(model).map(MediaViewState::generation) != Some(generation) {
         return Vec::new();
     }
-    let mut effects: Vec<Effect> = release_window(model).into_iter().collect();
+    let mut effects = release_window(model);
     let closed = model.close_media_tile();
     model.dirty = true;
     if let LoanOutcome::PaneUnavailable(why) = outcome {

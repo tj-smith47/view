@@ -272,16 +272,16 @@ pub(super) fn close_viewer(model: &mut Model) -> Vec<Effect> {
         model.engine.grids_mut().release_native_window(win);
         super::tile_settle::note_close(model, win);
     }
+    let mut effects = Vec::new();
     if model.surfaces.pending_open(NativeSurface::Image) {
         // an open still in flight would claim a window this close no
         // longer wants (see `close_windowed_tree`)
-        model.surfaces.cancel_pending_open(NativeSurface::Image);
+        effects = super::resize::retire_open(model, NativeSurface::Image);
     }
     model.close_image_viewer();
     model.dirty = true;
-    win.map(|win| Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 }))
-        .into_iter()
-        .collect()
+    effects.extend(win.map(|win| Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 })));
+    effects
 }
 
 /// The open viewer's state, wherever it sits in the stack.

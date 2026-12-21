@@ -673,18 +673,20 @@ pub(super) fn close_browser_state(model: &mut Model) -> Vec<Effect> {
 }
 
 /// Gives up the tile's window and retires an open still in flight.
-fn release_window(model: &mut Model) -> Option<Effect> {
+fn release_window(model: &mut Model) -> Vec<Effect> {
     let win = model.engine.grids().native_window(NativeSurface::Browser);
     if let Some(win) = win {
         model.engine.grids_mut().release_native_window(win);
         super::tile_settle::note_close(model, win);
     }
+    let mut effects = Vec::new();
     if model.surfaces.pending_open(NativeSurface::Browser) {
         // an open still in flight would claim a window this close no
         // longer wants (see `close_windowed_tree`)
-        model.surfaces.cancel_pending_open(NativeSurface::Browser);
+        effects = super::resize::retire_open(model, NativeSurface::Browser);
     }
-    win.map(|win| Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 }))
+    effects.extend(win.map(|win| Effect::Rpc(RpcCall::CloseNativeWindow { win: win.0 })));
+    effects
 }
 
 /// Takes the browser's report of the page it shows, when it is the tile's.
@@ -760,7 +762,7 @@ pub(super) fn ended(model: &mut Model, generation: u64, reason: String) -> Vec<E
     if browser(model).map(BrowserState::generation) != Some(generation) {
         return Vec::new();
     }
-    let mut effects: Vec<Effect> = release_window(model).into_iter().collect();
+    let mut effects = release_window(model);
     let _ = model.close_browser_tile();
     effects.extend(notice(model, reason));
     effects

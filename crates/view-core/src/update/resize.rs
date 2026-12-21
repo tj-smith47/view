@@ -86,6 +86,9 @@ pub(super) fn set_sidebar_share(
 /// squeezed, so the zoom stands. A sidebar on a tabpage nvim is not
 /// showing is sized once nvim reports that tabpage ([`reshare_shown`]):
 /// nvim lays a hidden tabpage out at the new size only when it is entered.
+/// A sidebar whose open is unanswered has no window view knows of, and is
+/// sized once the answer and its placement are both in
+/// ([`reshare_opened`]).
 pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -> Vec<Effect> {
     let after = model.engine.grids().global().size();
     let mut sized: Vec<crate::native::geometry::Anchor> = Vec::new();
@@ -115,9 +118,9 @@ pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -
             continue;
         }
         let grids = model.engine.grids();
-        if grids
-            .native_window(surface)
-            .is_some_and(|win| grids.window_slot(win).is_none())
+        let window = grids.native_window(surface);
+        if window.is_some_and(|win| grids.window_slot(win).is_none())
+            || window.is_none() && model.surfaces.pending_open(surface)
         {
             if !model.surfaces.reshare.contains(&surface) {
                 model.surfaces.reshare.push(surface);
@@ -130,6 +133,67 @@ pub(super) fn reshare_windowed_sidebars(model: &mut Model, before: (u16, u16)) -
         }
     }
     effects
+}
+
+/// Whether a windowed surface set aside by a terminal resize still has its
+/// open unanswered. The note nvim took of the sizes ahead of that resize is
+/// kept until then ([`reshare_opened`]).
+pub(super) fn awaits_open(model: &Model) -> bool {
+    model
+        .surfaces
+        .reshare
+        .iter()
+        .any(|&surface| model.surfaces.pending_open(surface))
+}
+
+/// Sizes `surface` from its share once its open, which a terminal resize
+/// found unanswered, is answered with a window nvim shows, where that
+/// window stands off its share. An open that ends with no window sizes
+/// nothing. Where no call follows, the note nvim took of the sizes ahead of
+/// the resize is dropped, as it is for a resize no spread follows. A window
+/// on a hidden tabpage waits for [`reshare_shown`].
+pub(super) fn reshare_opened(model: &mut Model, surface: NativeSurface) -> Vec<Effect> {
+    if !model.surfaces.reshare.contains(&surface) {
+        return Vec::new();
+    }
+    let grids = model.engine.grids();
+    let window = grids.native_window(surface);
+    let slot = window.and_then(|win| grids.window_slot(win));
+    if window.is_some() && slot.is_none() {
+        return Vec::new();
+    }
+    model.surfaces.reshare.retain(|&waiting| waiting != surface);
+    let mut effects = Vec::new();
+    if let Some((_, _, width, height)) = slot {
+        let size = model.surfaces.layout(surface).size;
+        let grid = model.engine.grids().global().size();
+        let (columns, rows) = super::surfaces::share_cells(model, surface, size, grid);
+        let off = columns.is_some_and(|cells| cells != width)
+            || rows.is_some_and(|cells| cells != height);
+        if off
+            && model.surfaces.windowed(surface)
+            && !super::window_verbs::zoom_squeezes(model, surface)
+        {
+            effects.extend(super::surfaces::window_size_call(
+                model, surface, size, true,
+            ));
+        }
+    }
+    if !spreads(&effects) && !awaits_open(model) {
+        let (width, height) = model.engine.grids().global().size();
+        effects.push(Effect::Rpc(RpcCall::ForgetResize { width, height }));
+    }
+    effects
+}
+
+/// Retires `surface`'s open in flight for a close or a retile that moved
+/// the surface on first, and ends a terminal resize's wait on that open
+/// ([`reshare_opened`]). The window's claim is released first, so the
+/// note nvim took ahead of the resize is dropped where no other open is
+/// awaited.
+pub(super) fn retire_open(model: &mut Model, surface: NativeSurface) -> Vec<Effect> {
+    model.surfaces.cancel_pending_open(surface);
+    reshare_opened(model, surface)
 }
 
 /// Whether `effects` carries a [`RpcCall::SpreadWindowSize`], the call
@@ -151,6 +215,10 @@ pub(super) fn reshare_shown(model: &mut Model, report: &LayoutReport) -> Vec<Eff
     let mut effects = Vec::new();
     for surface in std::mem::take(&mut model.surfaces.reshare) {
         let Some(win) = model.engine.grids().native_window(surface) else {
+            // an unanswered open is sized once its window is known
+            if model.surfaces.pending_open(surface) {
+                model.surfaces.reshare.push(surface);
+            }
             continue;
         };
         let Some(now) = report.windows.iter().find(|window| window.win == win.0) else {

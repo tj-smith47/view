@@ -88,8 +88,9 @@ pub struct SurfaceState {
     /// for a size the person gave a surface in nvim.
     pub(crate) last_report: Option<LayoutReport>,
     /// The windowed surfaces whose window a terminal resize found on a
-    /// tabpage nvim was not showing, sized again from their share once nvim
-    /// reports their tabpage.
+    /// tabpage nvim was not showing, or whose open it found unanswered,
+    /// sized again from their share once nvim reports their tabpage or view
+    /// knows the window.
     pub(crate) reshare: Vec<NativeSurface>,
 }
 
