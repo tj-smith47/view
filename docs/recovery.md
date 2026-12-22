@@ -18,7 +18,9 @@ name is the full path of your file with each `/` written as `%`, and it ends in
 
 The swap file stays until you save the text it gave you. The save removes it.
 If you leave without saving, the next open brings the text back again. A write
-made under `:noautocmd` leaves the swap file where it is.
+made under `:noautocmd` leaves the swap file where it is. So does a save after
+a plugin runs `:doautocmd BufReadPost` in the buffer, and the next open can
+bring the old text back.
 
 ## Older copies
 
@@ -29,6 +31,9 @@ and a notice says when another copy is left. To read the others:
 2. Run `:recover` in its window. With several swap files it asks for a number.
 3. Copy what you need, then run `:edit!` to return to the saved file.
 4. Delete the swap files you are done with.
+
+If you run `:noautocmd recover!` before you save, the next save deletes the
+newest text.
 
 `:recover` looks in every folder `:echo &directory` prints. A notice counts the
 copies in the first folder that has one.

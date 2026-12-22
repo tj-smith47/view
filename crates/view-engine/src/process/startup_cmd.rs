@@ -680,7 +680,7 @@ mod tests {
             assert!(sent.contains(lean(chunk).trim_end()), "{chunk}");
             let same = run_lua(&format!(
                 "local code = function(text)\n\
-                 return string.dump(assert(loadstring(text, 'chunk')), true)\n\
+                 return string.dump(assert(loadstring(text, 'chunk')), 'sd')\n\
                  end\n\
                  io.write(tostring(code([==[\n{chunk}\n]==])\n\
                  == code([==[\n{}\n]==])))",

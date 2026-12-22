@@ -2372,20 +2372,139 @@ fn an_announced_write_that_wrote_nothing_deletes_nothing() {
 }
 
 /// Another editor crashed under the same swap file name since the recovery,
-/// so the file there holds text nobody has read.
+/// so the file there holds text nobody has read. A coarse clock gives both
+/// writings one time, and the size or the inode tells them apart.
 #[test]
 fn a_copy_written_again_since_the_recovery_is_kept() {
-    let dir = scratch("written-again");
+    for differs in ["time", "size", "inode"] {
+        let dir = scratch(&format!("written-again-{differs}"));
+        let file = dir.join("doc.txt");
+        std::fs::write(&file, "disk\n").unwrap();
+        crash_with_unsaved_edit(&dir, &file, "unsaved");
+        let copy = swap_ending_in(&dir, "swp");
+        let time = std::fs::metadata(&copy).unwrap().modified().unwrap();
+        let engine = attached(editing(&dir, &file));
+        assert_eq!(first_line(&engine), "unsaved");
+        let mut bytes = std::fs::read(&copy).unwrap();
+        if differs == "size" {
+            bytes.extend([0; 4096]);
+        }
+        let written = dir.join("written");
+        let target = if differs == "inode" { &written } else { &copy };
+        std::fs::write(target, &bytes).unwrap();
+        if differs != "time" {
+            let again = std::fs::File::options().write(true).open(target).unwrap();
+            again.set_modified(time).unwrap();
+        }
+        if differs == "inode" {
+            std::fs::rename(&written, &copy).unwrap();
+        }
+        command(&engine, "write");
+        quit(engine);
+        assert_eq!(swap_endings(&dir), ["swp"], "{differs}");
+        assert!(std::fs::read(&copy).unwrap() == bytes, "{differs}");
+    }
+}
+
+/// Two views recovered one crash. The first saved, typed on and crashed, which
+/// left a newer copy under the first name. A save in the second view leaves it
+/// there, and the next open offers it.
+#[test]
+fn a_newer_crash_of_another_view_is_offered_after_a_save_in_this_one() {
+    let dir = scratch("newer-crash");
     let file = dir.join("doc.txt");
     std::fs::write(&file, "disk\n").unwrap();
     crash_with_unsaved_edit(&dir, &file, "unsaved");
-    let copy = swap_ending_in(&dir, "swp");
+    let first = swap_ending_in(&dir, "swp");
+    let here = attached(editing(&dir, &file));
+    assert_eq!(first_line(&here), "unsaved");
+
+    // the other view ends with its swap file under the first name, which a
+    // folder of its own gives it at once
+    let elsewhere = dir.join("elsewhere");
+    let other = attached(editing(&elsewhere, &file));
+    write_unsaved_edit(&other, "unsaved");
+    command(&other, "write");
+    write_unsaved_edit(&other, "typed later");
+    crash(other);
+    std::fs::rename(swap_ending_in(&elsewhere, "swp"), &first).unwrap();
+
+    write_unsaved_edit(&here, "saved here");
+    command(&here, "write!");
+    quit(here);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "saved here\n");
+
     let engine = attached(editing(&dir, &file));
-    assert_eq!(first_line(&engine), "unsaved");
-    std::fs::write(&copy, std::fs::read(&copy).unwrap()).unwrap();
+    assert_not_parked(&engine);
+    assert_eq!(first_line(&engine), "typed later");
+    assert_eq!(number(&engine, "&modified"), 1);
+    quit(engine);
+}
+
+/// A kill between taking a later name and the rename leaves an empty file. One
+/// copy from another host beside it is still the only copy.
+#[test]
+fn an_empty_file_beside_a_copy_from_another_host_does_not_hide_it() {
+    let dir = scratch("empty-beside-foreign");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "theirs");
+    let swap = swap_ending_in(&dir, "swp");
+    from_host(&swap, "elsewhere");
+    let before = std::fs::read(&swap).unwrap();
+    std::fs::write(swap.with_extension("swo"), "").unwrap();
+    let engine = attached(editing(&dir, &file));
+    assert_not_parked(&engine);
+    assert_eq!(first_line(&engine), "theirs");
+    assert!(told_of_copies(&engine, false));
     command(&engine, "write");
     quit(engine);
-    assert_eq!(swap_files(&dir).len(), 1);
+    assert_eq!(std::fs::read(&swap).unwrap(), before);
+}
+
+/// With nvim drawing its own messages, a notice wider than the window takes
+/// one line of it and stops at no prompt.
+#[test]
+fn a_kept_copy_is_named_without_a_prompt_when_nvim_owns_the_message_area() {
+    for name in [
+        "doc.txt",
+        "文書文書文書文書文書文書文書文書文書文書文書文書.txt",
+    ] {
+        let dir = scratch(&format!("kept-grid-messages-{}", name.len()));
+        let file = dir.join(name);
+        std::fs::write(&file, "disk\n").unwrap();
+        crash_with_unsaved_edit(&dir, &file, "older");
+        crash_with_unsaved_edit(&dir, &file, "newer");
+        let engine = Engine::spawn(session(&dir)).unwrap();
+        engine.handle.ui_attach(80, 24, NVIM_OWNS_MESSAGES).unwrap();
+        command(&engine, &format!("edit {}", file.display()));
+        assert_not_parked(&engine);
+        assert_eq!(first_line(&engine), "newer");
+        let said = text(&engine, "execute('messages')");
+        assert!(said.contains("Unsaved text of "), "{said}");
+        assert!(said.contains('…'), "{said}");
+    }
+}
+
+/// A config that deletes the group of the recovery's autocommands gets no
+/// error from a later read of the buffer.
+#[test]
+fn a_reload_after_the_recovery_group_is_deleted_raises_nothing() {
+    let dir = scratch("deleted-group");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "unsaved");
+    let engine = attached(editing(&dir, &file));
+    assert_eq!(first_line(&engine), "unsaved");
+    command(
+        &engine,
+        "lua vim.api.nvim_del_augroup_by_name('view_swap_copies')",
+    );
+    command(&engine, "let v:errmsg = ''");
+    command(&engine, "set shortmess+=A");
+    command(&engine, "noautocmd edit!");
+    assert_eq!(first_line(&engine), "disk");
+    assert_eq!(text(&engine, "v:errmsg"), "''");
 }
 
 /// nvim raises `E297` once for a swap file it cannot write, so the person is
@@ -2628,6 +2747,25 @@ fn an_older_copy_that_cannot_be_renamed_leaves_no_empty_file() {
     command(&engine, "write");
     quit(engine);
     assert_eq!(swap_endings(&dir), ["swp"]);
+}
+
+/// A network folder can report an error for a rename it made. The older copy
+/// is then under its new name, and stays there.
+#[test]
+fn an_older_copy_renamed_with_an_error_reported_is_kept() {
+    let dir = scratch("rename-misreported");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "older");
+    let older = std::fs::read(swap_ending_in(&dir, "swp")).unwrap();
+    crash_with_unsaved_edit(&dir, &file, "newer");
+    let misreport = "local rename = vim.uv.fs_rename \
+         vim.uv.fs_rename = function(...) rename(...) return nil, 'EIO' end";
+    let engine = attached(editing_with(&dir, &file, misreport));
+    command(&engine, "write");
+    quit(engine);
+    assert_eq!(swap_endings(&dir), ["swo"]);
+    assert_eq!(std::fs::read(swap_ending_in(&dir, "swo")).unwrap(), older);
 }
 
 /// The editor dies between the save and the delete, with an older copy whose

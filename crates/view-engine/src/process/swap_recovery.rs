@@ -336,11 +336,13 @@ pub(super) fn swap_recovery_cmd(cfg: &EngineConfig) -> std::borrow::Cow<'static,
 /// - the recovery read it by its path and ended with no error besides `E308`
 /// - the header names this host, no live process, and this buffer's file
 /// - the buffer was not read again since. `:recover`, `:edit!` and a reload
-///   after another program changed the file each put other text in it
+///   after another program changed the file each put other text in it.
+///   `:noautocmd recover!` raises no event a handler can see, so after it a
+///   save deletes the copy the buffer opened with
 /// - the write covered the whole buffer, went to the buffer's own file, and
 ///   gave that file a new time. nvim raises `FileWritePost` for a range,
 ///   and a handler can announce a write it did not make
-/// - the copy has the time it had when it was read
+/// - the copy has the time, size and inode it had when it was read
 ///
 /// nvim compares no host itself: `swapinfo().pid` is 0 for an editor that
 /// runs on another machine sharing the folder, or in a container. An editor
@@ -354,7 +356,9 @@ pub(super) fn swap_recovery_cmd(cfg: &EngineConfig) -> std::borrow::Cow<'static,
 /// that buffer's next crash. The write therefore moves the buffer back to the
 /// first name, by closing and opening its swap file while the text is saved.
 /// An older copy that holds the first name is renamed to a free later one,
-/// where it stays readable and no longer comes back over the saved file.
+/// where it stays readable and no longer comes back over the saved file. A
+/// copy written there since the recovery is another editor's crash: it keeps
+/// the first name, and the next open offers it.
 ///
 /// # A crash after a recovery
 ///
@@ -377,13 +381,29 @@ local function on(event, opts, callback)
   api.nvim_create_autocmd(event, opts)
 end
 local function say(text, err)
-  vim.schedule(function() api.nvim_echo({ { text } }, true, { err = err }) end)
+  vim.schedule(function()
+    -- where nvim draws its own messages, one that wraps waits for a key
+    local room = vim.v.echospace
+    for _, ui in ipairs(api.nvim_list_uis()) do
+      room = ui.ext_messages and math.huge or room
+    end
+    while room > 0 and fn.strdisplaywidth(text) > room do
+      text = fn.strcharpart(text, 0, fn.strchars(text) - 2) .. '…'
+    end
+    api.nvim_echo({ { text } }, true, { err = err })
+  end)
 end
 local function tell(text, path)
   say(text:format(fn.fnamemodify(path, ':t')))
 end
 local function age(stat)
   return stat and stat.mtime.sec + stat.mtime.nsec / 1e9
+end
+-- which writing of a file `stat` saw. A clock that ticks once a second or two
+-- gives two of them one time
+local function stamp(stat)
+  return stat and table.concat({
+    stat.mtime.sec, stat.mtime.nsec, stat.size, stat.ino }, ' ')
 end
 local function real(path)
   return uv.fs_realpath(path) or path
@@ -405,6 +425,7 @@ local function copy(path, name)
     -- nvim expands these in the name it takes from the header
     plain = of and not whose:find('%$') and not whose:find('[ ,]~'),
     at = age(stat),
+    stamp = stamp(stat),
     dirty = info.dirty == 1,
     live = here and info.pid ~= 0,
     dead = here and info.pid == 0,
@@ -442,17 +463,22 @@ local function letters(first)
     if at > 96 then return first:sub(1, -2) .. string.char(at) end
   end
 end
--- nvim looks for a crashed editor's text under the first name alone
-local function take_first(name, first)
+-- nvim looks for a crashed editor's text under the first name alone, so a copy
+-- written since the one `seen` keeps that name for the next open to find
+local function take_first(name, first, seen)
   local left = copy(first, name)
-  if left and left.dead and left.of then
+  if left and left.dead and left.of and left.stamp == seen then
     for free in letters(first) do
       -- an empty file holds the name, so no other editor's swap file is
       -- replaced
       local held = uv.fs_open(free, 'wx', 384)
       if held then
         uv.fs_close(held)
-        if not uv.fs_rename(first, free) then uv.fs_unlink(free) end
+        if not uv.fs_rename(first, free) then
+          -- a network folder can report an error for a rename it made
+          local stat = uv.fs_stat(free)
+          if stat and stat.size == 0 then uv.fs_unlink(free) end
+        end
         break
       end
     end
@@ -463,27 +489,28 @@ local function take_first(name, first)
   end
 end
 -- the text is in the file by the time this runs, so every step can be the last
-local function clear(used, name, first)
+local function clear(used, name, first, seen)
   local now = copy(used.path, name)
-  if now and now.dead and now.of and now.at == used.at
+  if now and now.dead and now.of and now.stamp == used.stamp
     and not uv.fs_unlink(used.path) then
     return tell('The old swap file of %s could not be removed. \
                  The next open can bring its old text back.', name)
   end
-  take_first(name, first)
+  take_first(name, first, seen)
 end
 local function forget(buf)
-  api.nvim_clear_autocmds({
+  -- a config can have deleted the group
+  pcall(api.nvim_clear_autocmds, {
     group = group, buffer = buf, event = 'BufWritePost' })
 end
 local function remember(buf, used, first)
   local name = api.nvim_buf_get_name(buf)
-  local was = age(uv.fs_stat(name))
+  local was, seen = age(uv.fs_stat(name)), stamp(uv.fs_stat(first))
   on('BufWritePost', { buffer = buf }, function(args)
     local now = age(uv.fs_stat(name))
     if now and now ~= was and real(args.match) == real(name)
       and api.nvim_buf_get_name(0) == name and not vim.bo.modified then
-      clear(used, name, first)
+      clear(used, name, first, seen)
       return true
     end
   end)
@@ -534,7 +561,8 @@ return function()
   local files, kept, saved, copies, live, broken, over = 0, 0, 0, {}
   for path in letters(first) do
     local it = copy(path, name)
-    if it then
+    -- an empty file under a later name is one a kill left in `take_first`
+    if it and (it.dirty or not it.broken or path == first) then
       files = files + 1
       if it.of or path == first then
         live, broken = live or it.live, it.broken
@@ -555,7 +583,9 @@ return function()
   end, copies)
   table.sort(copies, function(a, b) return a.at > b.at end)
   local act = copies[1] and replay
-    or over and not live and function() take_first(name, first) end
+    or over and not live and function()
+      take_first(name, first, stamp(uv.fs_stat(first)))
+    end
   if act then
     if copies[1] and copies[1].dead then kept = kept - 1 end
     -- one letter is an answer a config gives; the whole word is this one
