@@ -126,7 +126,14 @@ fn jumping_to_a_waiting_agent_lands_on_its_line() {
     wait(
         &mut session,
         "<leader>ai never came back to the question",
-        |s| every_row(s).contains("Allow once") && !cursor_row(s).contains("line 12"),
+        |s| {
+            let rows = every_row(s);
+            // The title is the sign the panel reads the keyboard: a `1`
+            // sent before it reaches the editor as a count.
+            rows.contains("Allow once")
+                && rows.contains(": Esc returns")
+                && !cursor_row(s).contains("line 12")
+        },
     );
     session.send(b"1").unwrap();
     wait(&mut session, "the question was never answered", |s| {
